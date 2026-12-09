@@ -515,6 +515,41 @@ const redirects: RedirectItem[] = [
 		to: '/guides/apps',
 		from: ['/guides/apps/reference'],
 	},
+	// Bare names agents guess from `provider` ids in a .pipe file, from the node
+	// source tree, or from the SDK folder names. Each points at the page that
+	// documents that provider.
+	{
+		to: '/nodes/response',
+		from: ['/nodes/response_answers', '/nodes/response_audio', '/nodes/response_documents', '/nodes/response_hash', '/nodes/response_image', '/nodes/response_json', '/nodes/response_questions', '/nodes/response_table', '/nodes/response_text', '/nodes/response_video'],
+	},
+	{
+		to: '/nodes/webhook/chat',
+		from: ['/nodes/chat'],
+	},
+	{
+		to: '/nodes/webhook/dropper',
+		from: ['/nodes/dropper'],
+	},
+	{
+		to: '/nodes/agent_rocketride',
+		from: ['/nodes/agent', '/nodes/ai_agent'],
+	},
+	{
+		to: '/nodes/llm_openai',
+		from: ['/nodes/llm/llm_openai.md'],
+	},
+	{
+		to: '/nodes/agent_rocketride',
+		from: ['/nodes/agents/agent_rocketride.md'],
+	},
+	{
+		to: '/clients/python',
+		from: ['/developers/python-sdk'],
+	},
+	{
+		to: '/clients/typescript',
+		from: ['/developers/typescript-sdk', '/developers/node-sdk'],
+	},
 	// Bare old URLs whose new prefix has no index route (createRedirects below only
 	// fires for paths that exist), or whose content moved to unpublished docs/development/.
 	{

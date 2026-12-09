@@ -168,6 +168,14 @@ _CORE_STUBS = (
     'ai.common.utils',
 )
 _saved_core = {_name: sys.modules.get(_name) for _name in _CORE_STUBS}
+# The node package alias and the modules built under it, against the stubs: put back too
+_saved_core.update(
+    {
+        _n: _m
+        for _n, _m in sys.modules.items()
+        if _n == 'tool_laserdata_memory' or _n.startswith('tool_laserdata_memory.')
+    }
+)
 
 _ensure_rocketlib()
 _ensure_ai_common()
@@ -179,6 +187,8 @@ try:
     from tool_laserdata_memory.IGlobal import IGlobal  # noqa: E402
     from tool_laserdata_memory.IInstance import NAMESPACE_PATH, IInstance, _shape_items  # noqa: E402
 finally:
+    for _name in [_n for _n in sys.modules if _n == 'tool_laserdata_memory' or _n.startswith('tool_laserdata_memory.')]:
+        _saved_core.setdefault(_name, None)
     for _name, _mod in _saved_core.items():
         if _mod is None:
             sys.modules.pop(_name, None)

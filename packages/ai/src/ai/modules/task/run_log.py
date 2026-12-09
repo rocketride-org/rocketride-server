@@ -50,7 +50,7 @@ import time
 import shutil
 import asyncio
 from collections import deque
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from ai.constants import (
     CONST_LOG_SEGMENT_BYTES,
@@ -2007,7 +2007,14 @@ class RunLogReader:
     # RAW SEGMENT FETCH (DVR v2 bulk path)
     # -------------------------------------------------------------------------
 
-    async def segment_raw(self, seg_id: int, *, offset: int = 0, max_bytes: int = 0) -> Dict[str, Any]:
+    async def segment_raw(
+        self,
+        seg_id: int,
+        *,
+        offset: int = 0,
+        max_bytes: int = 0,
+        view: Optional[Callable[[bytes, int, int], str]] = None,
+    ) -> Dict[str, Any]:
         """
         Fetch one segment's raw JSONL bytes, chunked by byte offset.
 
@@ -2020,11 +2027,18 @@ class RunLogReader:
         single line larger than the chunk ceiling is returned whole (jumbo
         events yield jumbo chunks rather than split lines).
 
+        With ``view``, the chunk served is ``view(segment, offset, next_offset)``
+        (the whole stored segment and the chunk's stored bounds; F74, the
+        reader's view of status records). The offsets returned are the stored
+        ones either way.
+
         Args:
             seg_id: Segment number within this stream.
             offset: Byte offset to continue from (0 = start).
             max_bytes: Caller's chunk ceiling (clamped to the server ceiling;
                 0 = server default).
+            view: The text to serve for a chunk, from the stored segment and
+                the chunk's bounds; None serves the stored bytes.
 
         Returns:
             Dict with 'segment', 'offset', 'data' (raw JSONL text), 'size'
@@ -2058,7 +2072,7 @@ class RunLogReader:
         return {
             'segment': seg_id,
             'offset': offset,
-            'data': chunk.decode('utf-8'),
+            'data': view(raw, offset, next_offset) if view is not None else chunk.decode('utf-8'),
             'size': size,
             'nextOffset': None if final else next_offset,
             'final': final,

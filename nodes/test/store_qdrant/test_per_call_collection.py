@@ -52,6 +52,12 @@ def node():
     definition = _definition()
     custom = {**definition, 'protocol': f'{_TEST_TYPE}://'}
     custom.pop('icon', None)  # a custom service's icon must be inline
+    # The node's form is already registered: a custom service may only reference its type
+    custom['credentials'] = {
+        key: value
+        for key, value in definition['credentials'].items()
+        if key not in ('label', 'description', 'properties')
+    }
     try:
         listed = IJson.toDict(getServiceDefinitions([custom], True))
     except Exception as error:  # registered by an earlier module in this process
@@ -72,6 +78,7 @@ def _pipeline(config, parameters=None):
     and the node test run syncs this tree's nodes into the engine first.
     """
     return {
+        'schema': 2,
         'name': 'Test',
         'project_id': 'test',
         'components': [{'id': 'store_1', 'provider': 'qdrant', 'name': 'Qdrant', 'config': config}],

@@ -9,8 +9,8 @@ connection by agents and other nodes that need an LLM (`classType: llm`, capabil
 `invoke`). Can also be used directly via lanes: text arriving on the `questions` lane is
 sent to the configured model and the generated text is emitted on the `answers` lane.
 
-Uses the **google-genai** library (`genai.Client`) against the Gemini Developer API,
-reaching it through the egress proxy. Prompts are sent with `client.models.generate_content` and the
+Uses the **google-genai** library (`genai.Client`) against the Gemini Developer API.
+Prompts are sent with `client.models.generate_content` and the
 plain text response is returned. Token counts for budgeting are estimated locally at
 roughly 0.75 tokens per word: an approximation, not the model's native tokenizer.
 
@@ -82,9 +82,8 @@ The node has no `apikey` field and holds no key. Its service declares a `gemini`
 credential, so the key is the one held by an **Agent Connections** connection of the
 Google Gemini type: add one in Settings → Agent Connections with your Google AI
 Developer API key (create it in Google AI Studio), then choose it for the node (for
-yourself, your team or the workspace). The node reaches Gemini through the egress
-proxy, which writes the connection's key into each request (`x-goog-api-key`); the
-node's client carries only a placeholder key. A pipeline started with no connection
+yourself, your team or the workspace). The node fetches its key when the pipeline starts.
+A pipeline started with no connection
 chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
 connection chosen"). A pipe saved before connections existed still opens: the
 `apikey` it stored is dropped when it is converted.

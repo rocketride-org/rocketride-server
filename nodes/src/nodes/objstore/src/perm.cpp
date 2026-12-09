@@ -110,17 +110,23 @@ Error IBaseInstance::getPermissions(Entry &entry) noexcept {
         return {};
     }
 
-    // Make request to get object ACL
-    auto request = endpoint.makeRequest<Aws::S3::Model::GetObjectAclRequest>(
+    // Make request to get object ACL. A bucket the node does not list is
+    // refused here as it is everywhere else, and this path fails the ONE
+    // object rather than the task, as its own errors below do
+    auto requestOr = endpoint.makeRequest<Aws::S3::Model::GetObjectAclRequest>(
         entryPath.toView());
+    if (!requestOr) {
+        entry.completionCode(requestOr.ccode());
+        return {};
+    }
 
-    auto permissionsResp = m_streamClient->GetObjectAcl(request);
+    auto permissionsResp = m_streamClient->GetObjectAcl(*requestOr);
     if (!permissionsResp.IsSuccess()) {
-        // Fail only one object
-        auto ccode = APERR(
-            Ec::Error, permissionsResp.GetError().GetExceptionName().c_str(),
-            permissionsResp.GetError().GetMessage().c_str());
-        entry.completionCode(ccode);
+        // THROUGH THE ONE MAPPING, and still failing only this object:
+        // the code now comes from the store's status, as it does for
+        // every other call, rather than being Ec::Error whatever happened
+        entry.completionCode(errorFromS3Error(m_streamClient, _location,
+                                              permissionsResp.GetError()));
         return {};
     }
 

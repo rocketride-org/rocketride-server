@@ -26,7 +26,7 @@ import '../../../themes/rocketride-vscode.css';
 import '../../styles/root.css';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConnectionManager, createMirroredPrefsStore, scopedPrefs } from 'shell';
-import { appPartition } from 'shell/src/workspace/workspaceStore';
+import { appPartition } from 'shell';
 import { AppBuilderScreen } from 'shared/tools/appdev/views';
 import { AppsToolFrame } from 'shared/tools/appdev/AppsToolFrame';
 import { ToolHostProvider } from 'shared/tools/core';

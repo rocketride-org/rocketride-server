@@ -1,5 +1,6 @@
 ---
-title: Introduction
+title: RocketRide for VS Code
+description: "Install the RocketRide extension for VS Code, Cursor, Windsurf or VSCodium to build pipelines on a visual canvas, run and debug them, and deploy apps."
 sidebar_label: Overview
 sidebar_position: 1
 ---

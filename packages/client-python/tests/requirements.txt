@@ -28,6 +28,20 @@ requests>=2.32.4
 # tighter pin would make the macOS leg build cmark-gfm from source.
 cmarkgfm>=2024.1.14
 
+# The optional reader both pipeline-file readers prefer. json5 is imported inside a
+# try in rocketride.mixins.execution and rocketride.cli.utils.config, and it is the
+# path that runs wherever it is installed -- so the cases that hold THAT path to the
+# numeric policy (tests/test_pipeline_file_numbers.py) are the ones that matter, and
+# without this line they skip here while running on any developer machine that has
+# json5 from something else. Nothing else this step installs declares it: none of
+# build-requirements.txt, nodes/src/nodes/requirements.txt, ai/requirements.txt or
+# ai/web/requirements.txt names it, and the one requirements file in the tree that
+# does (packages/ai/src/ai/common/requirements.txt) belongs to a module this step
+# never loads. Test-only and scoped to this step, like cmarkgfm above: it is not a
+# dependency of the package, and it is not an input to nodes/src/nodes/constraints.lock,
+# whose inputs are nodes/src/nodes/**/requirements.txt alone.
+json5>=0.9.0
+
 # A runtime dependency of the package (pyproject's dependencies) that the engine
 # interpreter does not otherwise carry: rocketride._app_pack imports it at
 # module scope for .gitignore matching, and tests/test_deploy_create_app.py

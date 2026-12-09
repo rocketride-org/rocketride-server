@@ -23,6 +23,8 @@ import requests
 
 from test.zone_audit import audit_time_fields
 
+from .._redirect import real_no_cookie_session, redirect_server
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src' / 'nodes'))
 
 
@@ -33,6 +35,9 @@ _STUB_MODULE_NAMES = ('rocketlib', 'ai', 'ai.common', 'ai.common.utils')
 # short, dot-free and under 64 characters, which is what selects api_token auth.
 TEST_TOKEN = 'pipedrive-test-not-a-real-token'
 PERSONAL_TOKEN = 'pipedrive-personal-token-placeholder'
+
+#: The HTTP session the transport tests hand to call(); requests.Session.request is patched per test.
+_SESSION = requests.Session()
 
 
 def _install_stubs() -> None:
@@ -88,6 +93,10 @@ def _install_stubs() -> None:
     mod_utils.normalize_tool_input = normalize_tool_input
     mod_utils.require_str = require_str
     mod_utils.require_int = require_int
+    # The REAL session helper, loaded from its own file: a stand-in returning a plain session would
+    # keep no cookie between calls and carry one through a redirect, which is the defect the node
+    # moved off, so the redirect test would pass on a session that still has it
+    mod_utils.no_cookie_session = real_no_cookie_session()
     sys.modules['ai.common.utils'] = mod_utils
 
 
@@ -106,6 +115,7 @@ def _scoped_stubs() -> Iterator[None]:
 
 
 with _scoped_stubs():
+    from tool_pipedrive.IGlobal import IGlobal
     from tool_pipedrive.IInstance import IInstance
     from tool_pipedrive.pipedrive_client import (
         BASE_URL,
@@ -170,18 +180,39 @@ def _instance(**overrides):
     inst = IInstance.__new__(IInstance)
     glob = Mock()
     glob.token = TEST_TOKEN
+    glob.session = _SESSION
     glob.base_url = BASE_URL
     glob.base_url_v2 = BASE_URL_V2
     inst.IGlobal = glob
-    # The write gate and the tool surface are the call's settings
+    # The write gate and the tool surface are the control's, read once at its start
     options = {'read_only': False, 'tool_groups': DEFAULT_GROUPS, 'allow_raw_request': True}
-    for key, value in overrides.items():
-        if key in options:
-            options[key] = value
-        else:
-            setattr(glob, key, value)
-    inst._call_options = types.SimpleNamespace(**options)
+    options.update(overrides)
+    for key, value in options.items():
+        setattr(glob, key, value)
     return inst
+
+
+class _Config(dict):
+    """A stand-in for the control's resolved config serving exactly these values, by ``get`` and as attributes."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+def _config(**values) -> _Config:
+    """A control's config as the schema fills it: the token and domain, the schema's defaults, then ``values``."""
+    config = _Config(
+        apiToken=TEST_TOKEN,
+        companyDomain='',
+        readOnly=False,
+        toolGroups=sorted(DEFAULT_GROUPS),
+        allowRawRequest=True,
+    )
+    config.update(values)
+    return config
 
 
 # ---------------------------------------------------------------------------
@@ -252,38 +283,38 @@ class TestAuth:
 
 
 class TestEnvelope:
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_call_unwraps_data(self, mock_request):
         mock_request.return_value = _ok({'id': 7, 'title': 'Deal'})
-        assert call(TEST_TOKEN, 'GET', '/deals/7') == {'id': 7, 'title': 'Deal'}
+        assert call(TEST_TOKEN, 'GET', '/deals/7', session=_SESSION) == {'id': 7, 'title': 'Deal'}
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_null_data_becomes_empty_dict(self, mock_request):
         mock_request.return_value = _ok(None)
-        assert call(TEST_TOKEN, 'DELETE', '/deals/7') == {}
+        assert call(TEST_TOKEN, 'DELETE', '/deals/7', session=_SESSION) == {}
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_204_returns_success_envelope(self, mock_request):
         mock_request.return_value = _resp(204, content=b'')
-        assert call_envelope(TEST_TOKEN, 'DELETE', '/deals/7') == {'success': True, 'data': {}}
+        assert call_envelope(TEST_TOKEN, 'DELETE', '/deals/7', session=_SESSION) == {'success': True, 'data': {}}
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_raw_returns_bytes(self, mock_request):
         mock_request.return_value = _resp(200, json_data={'success': True}, content=b'binary-bytes')
-        assert call(TEST_TOKEN, 'GET', '/files/1/download', raw=True) == b'binary-bytes'
+        assert call(TEST_TOKEN, 'GET', '/files/1/download', raw=True, session=_SESSION) == b'binary-bytes'
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_path_and_params_are_built(self, mock_request):
         mock_request.return_value = _ok([])
-        call(TEST_TOKEN, 'GET', 'deals', params={'limit': 10, 'start': None})
+        call(TEST_TOKEN, 'GET', 'deals', params={'limit': 10, 'start': None}, session=_SESSION)
         _, kwargs = mock_request.call_args
         assert mock_request.call_args[0] == ('GET', f'{BASE_URL}/deals')
         assert kwargs['params'] == {'limit': 10, 'api_token': TEST_TOKEN}
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_custom_base_url_is_used(self, mock_request):
         mock_request.return_value = _ok([])
-        call(TEST_TOKEN, 'GET', '/deals', base_url='https://acme.pipedrive.com/api/v1')
+        call(TEST_TOKEN, 'GET', '/deals', base_url='https://acme.pipedrive.com/api/v1', session=_SESSION)
         assert mock_request.call_args[0][1] == 'https://acme.pipedrive.com/api/v1/deals'
 
     def test_paginated_wraps_items(self):
@@ -308,7 +339,7 @@ class TestEnvelope:
 
 
 class TestErrors:
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_error_message_includes_info_and_code(self, mock_request):
         mock_request.return_value = _resp(
             403,
@@ -321,45 +352,45 @@ class TestErrors:
             text='Deal limit reached',
         )
         with pytest.raises(PipedriveAPIError) as exc:
-            call(TEST_TOKEN, 'POST', '/deals', body={'title': 'x'})
+            call(TEST_TOKEN, 'POST', '/deals', body={'title': 'x'}, session=_SESSION)
         assert exc.value.status_code == 403
         assert 'Deal limit reached' in exc.value.message
         assert 'Upgrade your plan' in exc.value.message
         assert exc.value.code == 'feature_capping_deals_limit'
         assert mock_request.call_count == 1  # a plain 403 is not retried
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_success_false_on_200_is_an_error(self, mock_request):
         mock_request.return_value = _resp(
             200, json_data={'success': False, 'error': 'Invalid filter'}, text='Invalid filter'
         )
         with pytest.raises(PipedriveAPIError) as exc:
-            call(TEST_TOKEN, 'GET', '/deals')
+            call(TEST_TOKEN, 'GET', '/deals', session=_SESSION)
         assert 'Invalid filter' in exc.value.message
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_non_json_error_falls_back_to_text(self, mock_request):
         mock_request.return_value = _resp(500, text='<html>boom</html>')
         with pytest.raises(PipedriveAPIError) as exc:
-            call(TEST_TOKEN, 'GET', '/deals')
+            call(TEST_TOKEN, 'GET', '/deals', session=_SESSION)
         assert 'boom' in exc.value.message
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_transport_failure_raises_value_error(self, mock_request):
         mock_request.side_effect = requests.ConnectionError('dns failure')
         with pytest.raises(ValueError, match='Pipedrive request failed'):
-            call(TEST_TOKEN, 'GET', '/deals')
+            call(TEST_TOKEN, 'GET', '/deals', session=_SESSION)
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_transport_failure_names_the_failure_and_the_call(self, mock_request):
         """The message has to stay useful once the exception text is dropped."""
         mock_request.side_effect = requests.ConnectTimeout('timed out')
         with pytest.raises(ValueError) as exc:
-            call(TEST_TOKEN, 'GET', '/deals/1')
+            call(TEST_TOKEN, 'GET', '/deals/1', session=_SESSION)
         assert 'ConnectTimeout' in str(exc.value)
         assert 'GET /deals/1' in str(exc.value)
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_api_token_is_not_in_the_transport_error_or_its_traceback(self, mock_request):
         """A personal token rides in the query string, so requests' exception text
         carries it. Neither the raised message nor a printed traceback may repeat it.
@@ -371,7 +402,7 @@ class TestErrors:
         )
 
         with pytest.raises(ValueError) as exc:
-            call(PERSONAL_TOKEN, 'GET', '/deals')
+            call(PERSONAL_TOKEN, 'GET', '/deals', session=_SESSION)
 
         assert PERSONAL_TOKEN not in str(exc.value)
         # `from None` is what this half pins: a chained cause would put the same URL
@@ -387,20 +418,20 @@ class TestErrors:
 
 class TestRateLimit:
     @patch('time.sleep')
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_429_retry_after_is_honoured(self, mock_request, mock_sleep):
         limited = _resp(
             429, json_data={'success': False, 'error': 'rate limit'}, headers={'Retry-After': '5'}, text='rate limit'
         )
         mock_request.side_effect = [limited, limited, _ok({'id': 1})]
 
-        assert call(TEST_TOKEN, 'GET', '/deals/1') == {'id': 1}
+        assert call(TEST_TOKEN, 'GET', '/deals/1', session=_SESSION) == {'id': 1}
         assert mock_request.call_count == 3
         assert mock_sleep.call_count == 2
         mock_sleep.assert_called_with(5.0)
 
     @patch('time.sleep')
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_ratelimit_reset_is_seconds_remaining_not_epoch(self, mock_request, mock_sleep):
         """Pipedrive's x-ratelimit-reset counts down; it is not a GitHub-style epoch."""
         limited = _resp(
@@ -411,11 +442,11 @@ class TestRateLimit:
         )
         mock_request.side_effect = [limited, _ok({'id': 1})]
 
-        assert call(TEST_TOKEN, 'GET', '/deals/1') == {'id': 1}
+        assert call(TEST_TOKEN, 'GET', '/deals/1', session=_SESSION) == {'id': 1}
         mock_sleep.assert_called_once_with(10.0)
 
     @patch('time.sleep')
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_403_with_rate_limit_markers_is_retried(self, mock_request, mock_sleep):
         limited = _resp(
             403,
@@ -426,13 +457,13 @@ class TestRateLimit:
         mock_request.side_effect = [limited, limited, limited]
 
         with pytest.raises(PipedriveAPIError) as exc:
-            call(TEST_TOKEN, 'GET', '/deals')
+            call(TEST_TOKEN, 'GET', '/deals', session=_SESSION)
         assert exc.value.status_code == 403
         assert mock_request.call_count == 3
         assert mock_sleep.call_count == 2
 
     @patch('time.sleep')
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     @pytest.mark.parametrize('bad_value', ['malformed', '-5', 'NaN', 'Inf'])
     def test_malformed_retry_after_falls_back_to_backoff(self, mock_request, mock_sleep, bad_value):
         limited = _resp(
@@ -443,12 +474,12 @@ class TestRateLimit:
         )
         mock_request.side_effect = [limited, _ok({'id': 1})]
 
-        assert call(TEST_TOKEN, 'GET', '/deals/1') == {'id': 1}
+        assert call(TEST_TOKEN, 'GET', '/deals/1', session=_SESSION) == {'id': 1}
         assert mock_sleep.call_count == 1
         assert mock_sleep.call_args[0][0] >= 2.0
 
     @patch('time.sleep')
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_excessive_wait_fails_fast_with_hint(self, mock_request, mock_sleep):
         limited = _resp(
             429,
@@ -459,14 +490,14 @@ class TestRateLimit:
         mock_request.return_value = limited
 
         with pytest.raises(PipedriveAPIError) as exc:
-            call(TEST_TOKEN, 'GET', '/deals')
+            call(TEST_TOKEN, 'GET', '/deals', session=_SESSION)
         assert exc.value.status_code == 429
         assert 'retry after 3600s' in exc.value.message
         assert mock_request.call_count == 1
         assert mock_sleep.call_count == 0
 
     @patch('time.sleep')
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_daily_budget_hint(self, mock_request, mock_sleep):
         limited = _resp(
             429,
@@ -477,7 +508,7 @@ class TestRateLimit:
         mock_request.return_value = limited
 
         with pytest.raises(PipedriveAPIError) as exc:
-            call(TEST_TOKEN, 'GET', '/deals')
+            call(TEST_TOKEN, 'GET', '/deals', session=_SESSION)
         assert 'daily API token budget exhausted' in exc.value.message
         assert mock_sleep.call_count == 0
 
@@ -613,7 +644,7 @@ class TestToolPublication:
 
 
 class TestReadOnly:
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_reads_are_allowed(self, mock_request):
         mock_request.return_value = _ok({'id': 1, 'title': 'Deal'})
         assert _instance(read_only=True).deal_get({'deal_id': 1})['id'] == 1
@@ -635,20 +666,20 @@ class TestReadOnly:
             ('project_task_delete', {'task_id': 1}),
         ],
     )
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_writes_are_blocked(self, mock_request, tool, args):
         inst = _instance(read_only=True)
         with pytest.raises(ValueError, match='read-only mode'):
             getattr(inst, tool)(args)
         mock_request.assert_not_called()
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_bulk_delete_is_blocked(self, mock_request):
         with pytest.raises(ValueError, match='read-only mode'):
             _instance(read_only=True).deal_delete_bulk({'ids': [1, 2]})
         mock_request.assert_not_called()
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_bulk_delete_reports_read_only_before_argument_problems(self, mock_request):
         """The write gate runs first: a read-only node has nothing to say about ids."""
         with pytest.raises(ValueError, match='read-only mode'):
@@ -671,7 +702,7 @@ class TestPathSegments:
             ('lead_get', {'lead_id': 'plain-uuid'}, '/leads/plain-uuid'),
         ],
     )
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_string_ids_are_encoded_into_one_segment(self, mock_request, tool, args, expected):
         """An agent-supplied id must not be able to re-target the request."""
         mock_request.return_value = _ok({'id': 1})
@@ -679,7 +710,7 @@ class TestPathSegments:
         assert mock_request.call_args[0][1] == f'{BASE_URL}{expected}'
 
     @pytest.mark.parametrize('bad_id', ['.', '..', ' .. '])
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_dot_segments_are_rejected_not_encoded(self, mock_request, bad_id):
         """quote() escapes nothing in ".."; it would reach the API and walk up a level."""
         with pytest.raises(ValueError, match='another resource'):
@@ -688,14 +719,14 @@ class TestPathSegments:
 
 
 class TestBulkDeleteParams:
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_extra_cannot_override_the_validated_ids(self, mock_request):
         """A pass-through "ids" must not replace the list that was validated."""
         mock_request.return_value = _ok({'success': True})
         _instance().deal_delete_bulk({'ids': [1], 'extra': {'ids': '2,3'}})
         assert mock_request.call_args[1]['params']['ids'] == '1'
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_extra_still_passes_other_params_through(self, mock_request):
         mock_request.return_value = _ok({'success': True})
         _instance().deal_delete_bulk({'ids': [1, 2], 'extra': {'force': 1}})
@@ -710,7 +741,7 @@ class TestBulkDeleteParams:
 
 
 class TestRawRequest:
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_get_passes_through_and_returns_envelope(self, mock_request):
         mock_request.return_value = _ok([{'id': 1}], additional={'pagination': {'next_start': 10}})
         result = _instance().request({'method': 'get', 'path': '/goals', 'params': {'limit': 1}})
@@ -718,13 +749,13 @@ class TestRawRequest:
         assert result['additional_data']['pagination']['next_start'] == 10
         assert mock_request.call_args[0] == ('GET', f'{BASE_URL}/goals')
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_write_blocked_in_read_only(self, mock_request):
         with pytest.raises(ValueError, match='read-only mode'):
             _instance(read_only=True).request({'method': 'POST', 'path': '/goals', 'body': {}})
         mock_request.assert_not_called()
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_get_allowed_in_read_only(self, mock_request):
         mock_request.return_value = _ok({'ok': True})
         assert _instance(read_only=True).request({'method': 'GET', 'path': '/currencies'})['data'] == {'ok': True}
@@ -748,7 +779,7 @@ class TestRawRequest:
 
 
 class TestRequestShapes:
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_deal_list_sends_filters_and_paging(self, mock_request):
         mock_request.return_value = _ok(
             [{'id': 1, 'title': 'Deal'}],
@@ -764,7 +795,7 @@ class TestRequestShapes:
         assert result['items'][0]['title'] == 'Deal'
         assert result['next_start'] == 50
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_person_create_expands_plain_email_strings(self, mock_request):
         mock_request.return_value = _ok({'id': 2, 'name': 'Ada'})
         _instance().person_create({'name': 'Ada', 'email': ['ada@example.com', 'a2@example.com']})
@@ -775,13 +806,13 @@ class TestRequestShapes:
             {'value': 'a2@example.com', 'primary': False},
         ]
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_search_unwraps_items(self, mock_request):
         mock_request.return_value = _ok({'items': [{'result_score': 0.9, 'item': {'id': 4, 'title': 'Acme deal'}}]})
         result = _instance().deal_search({'term': 'acme'})
         assert result['items'] == [{'id': 4, 'title': 'Acme deal', 'result_score': 0.9}]
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_field_entity_selects_the_endpoint(self, mock_request):
         mock_request.return_value = _ok([])
         _instance(tool_groups=ALL_GROUPS).field_list({'entity': 'organization'})
@@ -791,7 +822,7 @@ class TestRequestShapes:
         with pytest.raises(ValueError, match='must be one of'):
             _instance(tool_groups=ALL_GROUPS).field_list({'entity': 'spaceship'})
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_goal_find_uses_dotted_query_keys(self, mock_request):
         mock_request.return_value = _ok({'goals': []})
         _instance(tool_groups=ALL_GROUPS).goal_find({'assignee_id': 1, 'assignee_type': 'person'})
@@ -800,21 +831,21 @@ class TestRequestShapes:
         assert params['assignee.type'] == 'person'
         assert 'assignee_id' not in params
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_project_list_uses_cursor_pagination(self, mock_request):
         mock_request.return_value = _ok([{'id': 1, 'title': 'P'}], additional={'next_cursor': 'abc'})
         result = _instance(tool_groups=ALL_GROUPS).project_list({'limit': 10})
         assert result['next_cursor'] == 'abc'
         assert mock_request.call_args[1]['params']['limit'] == 10
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_file_download_returns_base64(self, mock_request):
         mock_request.return_value = _resp(200, json_data={'success': True}, content=b'hello')
         result = _instance(tool_groups=ALL_GROUPS).file_download({'file_id': 1})
         assert result['content_base64'] == 'aGVsbG8='
         assert result['size'] == 5
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_file_create_rejects_bad_base64(self, mock_request):
         with pytest.raises(ValueError, match='not valid base64'):
             _instance(tool_groups=ALL_GROUPS).file_create({'file_name': 'a.txt', 'content_base64': 'not base64!!'})
@@ -824,18 +855,18 @@ class TestRequestShapes:
 class TestNonDictPayloads:
     """Some endpoints answer with a bare list; the cleaner must not assume a dict."""
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_team_user_add_accepts_list_payload(self, mock_request):
         mock_request.return_value = _ok([1, 2, 3])
         result = _instance(tool_groups=ALL_GROUPS).team_user_add({'team_id': 1, 'users': [2]})
         assert result == [1, 2, 3]
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_note_comment_create_accepts_list_payload(self, mock_request):
         mock_request.return_value = _ok([{'uuid': 'x'}])
         assert _instance().note_comment_create({'note_id': 1, 'content': 'hi'}) == [{'uuid': 'x'}]
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_team_user_delete_sends_form_not_json(self, mock_request):
         mock_request.return_value = _ok(True)
         _instance(tool_groups=ALL_GROUPS).team_user_delete({'team_id': 1, 'users': [2]})
@@ -843,7 +874,7 @@ class TestNonDictPayloads:
         assert kwargs['data'] == {'users': [2]}
         assert kwargs['json'] is None
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_role_assignment_delete_sends_form_not_json(self, mock_request):
         mock_request.return_value = _ok(True)
         _instance(tool_groups=ALL_GROUPS).role_assignment_delete({'role_id': 1, 'user_id': 2})
@@ -851,7 +882,7 @@ class TestNonDictPayloads:
         assert kwargs['data'] == {'user_id': 2}
         assert kwargs['json'] is None
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_file_create_sends_multipart(self, mock_request):
         mock_request.return_value = _ok({'id': 5, 'name': 'a.txt'})
         _instance(tool_groups=ALL_GROUPS).file_create(
@@ -980,13 +1011,13 @@ class TestSearchUsesApiV2:
             ('lookup', {'term': 'acme'}, '/itemSearch'),
         ],
     )
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_search_tools_target_v2(self, mock_request, tool, args, path):
         mock_request.return_value = _ok({'items': []})
         getattr(_instance(tool_groups=ALL_GROUPS), tool)(args)
         assert mock_request.call_args[0][1] == f'{BASE_URL_V2}{path}'
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_item_search_by_field_targets_v2(self, mock_request):
         mock_request.return_value = _ok([])
         _instance(tool_groups=ALL_GROUPS).item_search_by_field(
@@ -994,7 +1025,7 @@ class TestSearchUsesApiV2:
         )
         assert mock_request.call_args[0][1] == f'{BASE_URL_V2}/itemSearch/field'
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_item_search_by_field_uses_the_v2_parameter_names(self, mock_request):
         """v2 renamed ``field_type`` to ``entity_type`` and replaced the ``exact_match`` flag with ``match``."""
         mock_request.return_value = _ok([])
@@ -1017,7 +1048,7 @@ class TestSearchUsesApiV2:
             ('recents_list', {'since_timestamp': '2026-07-16 00:00:00'}, '/recents'),
         ],
     )
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_non_search_tools_stay_on_v1(self, mock_request, tool, args, path):
         """Guards against an accidental global version swap."""
         mock_request.return_value = _ok([])
@@ -1082,7 +1113,7 @@ class TestCursorPagination:
         assert 'start' in PAGING()
         assert 'cursor' not in PAGING()
 
-    @patch('tool_pipedrive.pipedrive_client.requests.request')
+    @patch.object(requests.Session, 'request')
     def test_a_search_round_trips_the_cursor(self, mock_request):
         mock_request.return_value = _ok({'items': []}, additional={'next_cursor': 'page2'})
         result = _instance().person_search({'term': 'ada', 'cursor': 'page1'})
@@ -1109,18 +1140,213 @@ class TestEveryTimeFieldNamesItsZone:
         assert audit_time_fields(IInstance, self.ALLOWED) == []
 
 
-def test_one_control_publishes_each_calls_own_surface():
-    """The tool groups, the raw-request switch and the read-only gate are each call's settings."""
-    wide = _instance(tool_groups=ALL_GROUPS)
-    narrow = IInstance.__new__(IInstance)
-    narrow.IGlobal = wide.IGlobal
-    narrow.settings = types.SimpleNamespace(readOnly=True, toolGroups=['deals'], allowRawRequest=False)
+# ---------------------------------------------------------------------------
+# The write gate, the tool groups and the raw-request switch are the node's settings
+#
+# A call of a published pipeline must not be able to turn writes or the raw request
+# tool back on, or publish a group the node did not, with the builder's token, so
+# all three are read once from the control's config at its start and never from a
+# call's settings.
+# ---------------------------------------------------------------------------
 
-    published_wide = set(wide._collect_tool_methods())
-    published_narrow = set(narrow._collect_tool_methods())
+#: The three settings that decide what a call may do with the node's token.
+_SURFACE_KEYS = ('readOnly', 'toolGroups', 'allowRawRequest')
 
-    assert narrow._options().tool_groups == normalize_groups(['deals'])
-    assert 'request' in published_wide and 'request' not in published_narrow
-    assert published_narrow < published_wide
-    with pytest.raises(ValueError, match='read-only mode'):
-        narrow._require_write()
+
+def _started(config) -> IGlobal:
+    """A control started on ``config``, its warnings captured on ``.warned``."""
+    glb = IGlobal()
+    glb.config = config
+    with patch.object(sys.modules[IGlobal.__module__], 'warning') as warned:
+        glb.beginGlobal()
+    glb.warned = warned
+    return glb
+
+
+def _call_on(glb, **settings):
+    """One call of the control ``glb`` whose own settings say ``settings`` (the old parameters)."""
+    inst = IInstance.__new__(IInstance)
+    inst.IGlobal = glb
+    inst.settings = types.SimpleNamespace(**settings)
+    return inst
+
+
+class TestTheSurfaceIsTheNodesSetting:
+    def test_the_settings_come_from_the_configuration(self):
+        glb = _started(_config(readOnly=True, toolGroups=['deals'], allowRawRequest=False))
+        try:
+            assert (glb.read_only, glb.tool_groups, glb.allow_raw_request) == (True, frozenset({'deals'}), False)
+        finally:
+            glb.endGlobal()
+
+        glb = _started(_config(readOnly=False, toolGroups=['all'], allowRawRequest=True))
+        try:
+            assert (glb.read_only, glb.tool_groups, glb.allow_raw_request) == (False, ALL_GROUPS, True)
+        finally:
+            glb.endGlobal()
+
+    @pytest.mark.parametrize(
+        ('stored', 'expected'),
+        [
+            # Absent and None take the schema's defaults: writes on, the raw tool published
+            ({}, (False, True)),
+            ({'readOnly': None, 'allowRawRequest': None}, (False, True)),
+            ({'readOnly': False, 'allowRawRequest': False}, (False, False)),
+            ({'readOnly': True, 'allowRawRequest': True}, (True, True)),
+        ],
+        ids=['absent', 'none', 'false', 'true'],
+    )
+    def test_each_switch_reads_through_the_resolved_view(self, stored, expected):
+        """``(read_only, allow_raw_request)`` as a control starts with them: its stored config, the real view."""
+        from test.framework.controls import control_config
+
+        glb = _started(control_config('tool_pipedrive', {'apiToken': TEST_TOKEN, **stored}))
+        try:
+            assert (glb.read_only, glb.allow_raw_request) == expected
+        finally:
+            glb.endGlobal()
+
+    def test_they_are_no_longer_parameters_a_call_may_send(self):
+        """The definition flags none of them as a parameter, so a call's params naming one are refused."""
+        from rocketlib.config import ConfigError
+        from test.framework.controls import resolved_config
+
+        sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
+        for key in _SURFACE_KEYS:
+            assert 'param' not in _MANIFEST['propertyDefinitions'][f'pipedrive.{key}']
+            with pytest.raises(ConfigError):
+                resolved_config('tool_pipedrive', {'apiToken': 'k1'}).overlay({key: sent[key]})
+
+    def test_the_server_refuses_a_call_that_sends_one_before_the_engine(self):
+        """
+        The server's own per-call filter refuses each of them by name, so no call carrying one reaches the node.
+
+        The node reads none of them from a call; this is where such a call stops (``resolve_call_params``, which
+        ``task_control.resolve_params`` runs for every submitted call).
+        """
+        from ai.common.parameters import resolve_call_params
+
+        pipeline = {'components': [{'id': 'pd_1', 'provider': 'tool_pipedrive', 'config': {'apiToken': 'k1'}}]}
+        sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
+        for key in _SURFACE_KEYS:
+            per_node, errors = resolve_call_params(pipeline, {'widen': f'pd_1.{key}'}, {'widen': sent[key]})
+            assert per_node == {}, key
+            assert [error['name'] for error in errors] == ['widen'], key
+            assert 'is not a parameter of this node' in errors[0]['reason'], key
+
+    @patch('requests.Session.request')
+    def test_a_call_that_sends_the_old_parameters_cannot_widen_the_surface(self, mock_request):
+        """The node reads none of them from a call: settings that carried them (the server refuses such a call first) change nothing."""
+        glb = _started(_config(readOnly=True, toolGroups=['deals'], allowRawRequest=False))
+        try:
+            call = _call_on(glb, readOnly=False, toolGroups=['all'], allowRawRequest=True)
+            published = set(call._collect_tool_methods())
+            assert 'deal_list' in published
+            assert 'request' not in published
+            assert 'lead_list' not in published and 'webhook_create' not in published
+            with pytest.raises(ValueError, match='read-only mode'):
+                call._require_write()
+            with pytest.raises(ValueError, match='read-only mode'):
+                call.deal_delete_bulk({'ids': [1, 2]})
+            with pytest.raises(ValueError, match='read-only mode'):
+                call.request({'method': 'POST', 'path': '/goals', 'body': {}})
+        finally:
+            glb.endGlobal()
+        mock_request.assert_not_called()
+
+    @pytest.mark.parametrize(
+        'config',
+        [
+            _Config(apiToken=TEST_TOKEN, companyDomain=''),
+            _Config(apiToken=TEST_TOKEN, companyDomain='', readOnly=None, toolGroups=None, allowRawRequest=None),
+        ],
+        ids=['absent', 'none'],
+    )
+    def test_absent_or_none_keeps_the_narrower_choice(self, config):
+        """Only an explicit false allows writes and only an explicit true publishes the request tool."""
+        glb = _started(config)
+        try:
+            assert (glb.read_only, glb.tool_groups, glb.allow_raw_request) == (True, DEFAULT_GROUPS, False)
+            assert 'request' not in _call_on(glb)._collect_tool_methods()
+        finally:
+            glb.endGlobal()
+
+    @pytest.mark.parametrize(
+        'groups',
+        ['deals', 42, {'deals': True}, ['deals', 7], ['deals', 'nope'], ['nope'], [''], ['deals', '  ']],
+        ids=['string', 'number', 'object', 'non-string-entry', 'one-unknown', 'all-unknown', 'blank', 'one-blank'],
+    )
+    def test_a_malformed_tool_groups_value_fails_the_start(self, groups):
+        """The start fails with a sentence naming the setting, never its value, before any session is opened."""
+        glb = IGlobal()
+        glb.config = _config(toolGroups=groups)
+        with pytest.raises(Exception, match='toolGroups must list tool groups') as raised:
+            glb.beginGlobal()
+        assert 'nope' not in str(raised.value)
+        assert glb.session is None
+
+    def test_an_oversized_selection_warns_once_at_start_and_still_publishes(self):
+        glb = _started(_config(toolGroups=sorted(ALL_GROUPS)))
+        try:
+            glb.warned.assert_called_once()
+            assert glb.tool_groups == ALL_GROUPS
+            assert len(_call_on(glb)._collect_tool_methods()) > RECOMMENDED_TOOL_LIMIT
+        finally:
+            glb.endGlobal()
+
+        # "all" is an explicit opt-in to the whole surface: no warning
+        glb = _started(_config(toolGroups=['all']))
+        try:
+            assert not glb.warned.called
+        finally:
+            glb.endGlobal()
+
+
+def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
+    """The hop is the half a session's own policy never covered, and this reads the real hop.
+
+    ``requests`` prepares every request with a cookie store of its own under the DEFAULT policy,
+    so a 302's ``Set-Cookie`` was extracted into THAT store and sent on to the host the redirect
+    named, while the session's own store stayed empty -- which is why the store being empty
+    afterwards, asserted in the test below, never said anything about the hop. This session holds
+    every store it makes to the refusing policy now.
+    """
+    glb = IGlobal()
+    glb.config = _config()
+    glb.beginGlobal()
+    session = glb.session
+    try:
+        with redirect_server() as (base, seen):
+            assert session.get(base + '/login', timeout=5).status_code == 200
+        assert seen == [('/login', None), ('/home', None)]
+        assert len(session.cookies) == 0
+    finally:
+        glb.endGlobal()
+
+
+def test_session_is_built_once_at_start_and_closed_at_end():
+    """The one session is opened at start; two tool calls send through it; endGlobal closes it."""
+    glb = IGlobal()
+    glb.config = _config(apiToken=' ' + TEST_TOKEN + ' ')
+    glb.beginGlobal()
+    session = glb.session
+    assert isinstance(session, requests.Session)
+    assert session.trust_env is False
+    # A cookie a response sets is not kept, so nothing of one call reaches the next
+    sent = requests.Request('GET', 'https://api.pipedrive.com/v1/deals').prepare()
+    cookie = requests.cookies.create_cookie('sid', 'one-caller', domain='api.pipedrive.com')
+    session.cookies.set_cookie_if_ok(cookie, requests.cookies.MockRequest(sent))
+    assert len(session.cookies) == 0
+
+    inst = _instance()
+    inst.IGlobal = glb
+    with patch.object(session, 'request', return_value=_ok({'id': 1, 'title': 'Deal'})) as request:
+        inst.deal_get({'deal_id': 1})
+        inst.deal_get({'deal_id': 1})
+    assert request.call_count == 2
+    assert glb.session is session
+
+    with patch.object(session, 'close') as close:
+        glb.endGlobal()
+    close.assert_called_once_with()
+    assert glb.session is None

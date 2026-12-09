@@ -45,6 +45,10 @@ def node_modules(monkeypatch: pytest.MonkeyPatch):
     # the engine's schema for tool_http_request (rocketlib.filters is never stubbed).
     from rocketlib.filters import IGlobalBase
 
+    # The hook around IGlobal.beginGlobal imports rocketlib.process when it runs, after
+    # the stub below has replaced the package; loaded now, that import finds it
+    importlib.import_module('rocketlib.process')
+
     rocketlib = types.ModuleType('rocketlib')
     rocketlib.IGlobalBase = IGlobalBase
     rocketlib.IInstanceBase = object

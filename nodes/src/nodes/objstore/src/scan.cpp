@@ -142,13 +142,11 @@ Error IBaseEndpoint::scanObjects(Path &path,
     }
 
     // A bucket the node does not list is one its connection was never
-    // asked to grant: refused here, never sent
+    // asked to grant: refused where the bucket name is read out of the
+    // path, for this and every other operation, never sent
     Text bucket, prefix;
-    extractBucketAndKeyFromPath(tempPath, bucket, prefix);
-    if (!m_storeConfig.lists(bucket))
-        return APERR(Ec::InvalidParam,
-                     _ts("The bucket '", bucket,
-                         "' is not in buckets, so the node does not scan it"));
+    if (auto refused = extractBucketAndKeyFromPath(tempPath, bucket, prefix))
+        return refused;
 
     // Get the cached aws client shared by the scanner threads
     auto clientOr = getScanClient();
