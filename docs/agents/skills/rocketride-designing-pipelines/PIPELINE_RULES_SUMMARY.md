@@ -82,7 +82,9 @@ agents require ≥1 llm and don't support memory. `db_*` nodes require 1 llm (to
 Always read the node's `invoke` cardinality in the index and satisfy min/max.
 
 ## File shape (for reference; you assemble this in Phase 2)
-```json
+A skeleton of the shape, not a pipeline: its `"..."` values are placeholders, so it is not
+meant to validate.
+```text
 {
   "components": [ { "id": "...", "provider": "...", "config": {}, "input": [] } ],
   "project_id": "literal-guid-here",
