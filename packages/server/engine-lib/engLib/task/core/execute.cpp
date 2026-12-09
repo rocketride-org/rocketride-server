@@ -135,6 +135,15 @@ bool envMacroAt(const json::Value &task, Text &where) noexcept {
     return findEnvMacro(task, {}, where);
 }
 
+// Defined below, beside the failure that uses it, and declared here because
+// this exported entry point sits with its sibling envMacroAt
+static bool findUnexpandedEnv(const json::Value &value, const Text &at,
+                              Text &where, Text &key) noexcept;
+
+bool unexpandedEnvAt(const json::Value &task, Text &where, Text &key) noexcept {
+    return findUnexpandedEnv(task, {}, where, key);
+}
+
 Error refuseHostedEnvMacro(TextView config) noexcept {
     // Whether this engine is hosted is read from its command line and is not
     // a case's to change, so the RULE is the exported half and this is the
@@ -251,6 +260,64 @@ Error refuseEnvMacroInTree(const json::Value &task,
 
 //-------------------------------------------------------------------------
 /// @details
+///		THE FIRST STRING STILL CARRYING AN UNEXPANDED `$ENV[...]` after the
+///		task's macros have been expanded, as a path for the failure's
+///		sentence, with the key it names.
+///
+///		ANCHORED, and deliberately not the wider matcher the hosted refusal
+///		uses. The engine's own trigger is a string that STARTS with `$ENV[`
+///		and has a closing bracket (apLib/util/Vars.hpp expandEnvInplace), so
+///		this is exactly what the engine tried and failed to expand. The
+///		hosted refusal is wider on purpose - refusing early is free - but
+///		using a wider test here would fail tasks over text the engine never
+///		tried to expand: a note that mentions `$ENV[` in prose, or a value
+///		carrying it in the middle. Those run today and must keep running.
+///	@param[in]	value
+///		The node of the task's JSON being read, already expanded
+///	@param[in]	at
+///		The path to that node, for the sentence
+///	@param[out]	where
+///		The first place found; untouched when none is
+///	@param[out]	key
+///		The variable names it asked for; untouched when none is
+///	@returns
+///		True when a string is still carrying the macro
+//-------------------------------------------------------------------------
+static bool findUnexpandedEnv(const json::Value &value, const Text &at,
+                              Text &where, Text &key) noexcept {
+    const auto path = [&at](TextView part) -> Text {
+        return at.empty() ? Text{part} : _ts(at, ".", part);
+    };
+
+    if (value.isArray()) {
+        size_t index = 0;
+        for (const auto &item : value) {
+            if (findUnexpandedEnv(item, path(_ts(index)), where, key))
+                return true;
+            ++index;
+        }
+        return false;
+    }
+
+    if (value.isObject()) {
+        for (const auto &name : value.getMemberNames())
+            if (findUnexpandedEnv(value[name], path(name), where, key))
+                return true;
+        return false;
+    }
+
+    if (!value.isString()) return false;
+
+    const Text text{value.asString()};
+    if (!text.startsWith("$ENV[") || !text.contains("]")) return false;
+
+    where = at.empty() ? Text{"the task"} : at;
+    key = string::extract(text.slice(']', {}, true).first, '[', ']');
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Given a json job configuration, execute it
 ///	@param[in]	value
 ///		Complete json task configuration
@@ -314,6 +381,51 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
 
     // Expand any macros
     value.expandTree(config::vars());
+
+    // A MACRO THE EXPANSION LEFT BEHIND FAILS THIS TASK, AND ONLY THIS TASK.
+    // expandEnvInplace leaves the text exactly as written when it cannot
+    // read a variable - sealed on a hosted engine, or simply not set - and
+    // it cannot fail a task from where it sits: it is noexcept and shared by
+    // every caller in the engine. Here there is a task to fail, so a value
+    // the engine tried and failed to expand is reported with the member it
+    // sits at and the names it asked for, and the engine and every other
+    // task in it carry on.
+    //
+    // This replaces an always-on assertion that called std::abort(): one
+    // misspelled variable name in one task's configuration took the whole
+    // process down. The NAMES are safe to print - they are what the task
+    // asked for, never what the variable held
+    if (Text where, key; unexpandedEnvAt(value, where, key)) {
+        // WORDED BY THE REASON, not by a guess. A string reaches here
+        // because the expansion would not proceed, and there are two
+        // reasons for that: the variable is not set, or this engine has
+        // sealed its environment. On a sealed engine the doors and the
+        // backstop refuse a macro before the expansion runs, so this line
+        // is not expected to be reached sealed at all - but "no value is
+        // set" would be a false statement if it ever were, so the latch is
+        // asked rather than assumed.
+        //
+        // And the key text is bounded by the SAME helper the log line uses:
+        // on a hosted engine it is a tenant's, of any length and any
+        // content, and an error sentence travels further than a log line
+        if (application::environmentSealed())
+            return APERRL(Job, Ec::InvalidParam,
+                          "This engine does not read its environment after "
+                          "start, so the $ENV[...] macro at",
+                          where, "was not expanded");
+
+        if (util::printableEnvKeys(key))
+            return APERRL(Job, Ec::InvalidParam,
+                          "This engine could not expand the $ENV[...] macro "
+                          "at",
+                          where, "- no value is set for", key);
+
+        return APERRL(Job, Ec::InvalidParam,
+                      "This engine could not expand the $ENV[...] macro at",
+                      where, "- the variable it names could not be read, and "
+                             "its text is of length",
+                      key.size());
+    }
 
     // At this point we need setup some global state from the top level options
     if (auto paths = value.lookup<config::Paths>("paths"))

@@ -27,6 +27,26 @@ namespace ap::util {
 
 //-----------------------------------------------------------------------------
 /// @details
+///		WHETHER THE TEXT BETWEEN A `$ENV[...]`'s BRACKETS MAY BE PRINTED.
+///
+///		True only when it has the shape of a variable list - name characters
+///		and commas, nothing else, and short. On a hosted engine that text is
+///		a TENANT's, of any length and any content, so anything else is
+///		reported by its length instead of carried into a log line or an
+///		error sentence.
+///
+///		Shared rather than copied: the log line in this layer and the task's
+///		own failure sentence in the engine both ask it, so the two cannot
+///		drift into different ideas of what is safe to print
+///	@param[in]	keys
+///		The text between the brackets
+///	@returns
+///		True when it is safe and useful to print as written
+//-----------------------------------------------------------------------------
+ROCKETRIDE_CORE_API bool printableEnvKeys(TextView keys) noexcept;
+
+//-----------------------------------------------------------------------------
+/// @details
 ///		WHETHER AN ENVIRONMENT READ MAY NOT PROCEED, and the one place that
 ///		question is asked. True means the text must be left exactly as
 ///		written and nothing read.
@@ -47,11 +67,14 @@ namespace ap::util {
 ///		The `$ENV[...]` text, as it sits
 ///	@param[in]	length
 ///		Its length in characters
+///	@param[in]	keyMissing
+///		True when a named variable is not set in this process, which is the
+///		second reason an expansion may not proceed
 ///	@returns
 ///		True when the expansion must not proceed
 //-----------------------------------------------------------------------------
-ROCKETRIDE_CORE_API bool refuseEnvRead(const char *text,
-                                       size_t length) noexcept;
+ROCKETRIDE_CORE_API bool refuseEnvRead(const char *text, size_t length,
+                                       bool keyMissing) noexcept;
 
 // Vars is a contextual macro expansion utility to expand
 // custom keys enclosed by %'s
@@ -181,19 +204,37 @@ private:
             // is thrown either - this is noexcept and its callers are
             // everywhere - so the record is the log line and the refusal
             // belongs to whoever can fail the task
-            if (refuseEnvRead(val.data(), val.size())) return val;
+            if (refuseEnvRead(val.data(), val.size(), false)) return val;
 
             string::Str<ChrT, TraitsT, AllocT> res(val.get_allocator());
 
             // Extract the env keys from what may be trailing items in the list
             auto [keys, trailing] = val.slice(']', {}, true);
 
+            // EVERY NAMED KEY MUST BE SET, and a key that is not is no
+            // longer an abort. Both lines here were ASSERTD_MSG, the
+            // always-on form: in a release engine a misspelled variable
+            // name in one task's configuration called std::abort() and took
+            // the process down with every other task running in it.
+            //
+            // Nothing is expanded unless all of them are set, so the
+            // multi-key form keeps the meaning it had - a concatenation of
+            // every value, never a partial one
+            bool missing = false;
             for (auto key : string::extract(keys, '[', ']').split(',')) {
                 auto env = plat::env(key);
-                ASSERTD_MSG(env, "Invalid env added to vars", val);
+                if (!env) {
+                    missing = true;
+                    break;
+                }
                 res += env;
             }
-            ASSERTD_MSG(res, "Invalid env added to vars", val);
+
+            // Left exactly as written, and recorded once. The task-side
+            // check fails the task that carries it, naming the member
+            if (missing || !res)
+                if (refuseEnvRead(val.data(), val.size(), true)) return val;
+
             val = res.append(trailing);
         }
 

@@ -37,7 +37,7 @@ namespace ap::util {
 ///		short. Anything else is reported by its LENGTH, which is enough to
 ///		find the value without carrying it
 //-----------------------------------------------------------------------------
-static bool printableKeys(TextView keys) noexcept {
+bool printableEnvKeys(TextView keys) noexcept {
     static constexpr size_t Longest = 128;
     if (!keys || keys.size() > Longest) return false;
     for (const auto chr : keys) {
@@ -56,16 +56,24 @@ static bool printableKeys(TextView keys) noexcept {
 ///		is reached before the application and log APIs exist, and pulling
 ///		either into it is how an include cycle starts.
 ///
-///		Sealed, the caller leaves the text exactly as written and reads
-///		nothing. Not emptied: a value written expecting a secret and
+///		TWO REASONS, ONE MECHANISM: the environment is sealed, which a
+///		hosted engine does at the end of its own start; or a named key is
+///		NOT SET in this process, which used to reach an always-on assertion
+///		and abort the engine - every task in it - over one misspelled
+///		variable name.
+///
+///		In either case the caller leaves the text exactly as written and
+///		reads nothing. Not emptied: a value written expecting a secret and
 ///		silently given nothing is a pipeline that runs on nothing, which is
 ///		worse than one visibly carrying `$ENV[NAME]` where a value belongs.
 ///		Nothing is thrown - the caller is noexcept and is reached from
 ///		everywhere - so this line is the record and failing the task belongs
 ///		to whoever can
 //-----------------------------------------------------------------------------
-bool refuseEnvRead(const char *text, size_t length) noexcept {
-    if (!application::environmentSealed()) return false;
+bool refuseEnvRead(const char *text, size_t length,
+                   bool keyMissing) noexcept {
+    const bool sealed = application::environmentSealed();
+    if (!sealed && !keyMissing) return false;
 
     // Rate limited: the caller may be a loop over every string of a
     // pipeline, and one bad value repeated is one fact
@@ -83,16 +91,15 @@ bool refuseEnvRead(const char *text, size_t length) noexcept {
     const auto keys =
         string::extract(whole.slice(']', {}, true).first, '[', ']');
 
-    if (printableKeys(keys))
-        LOG(Error,
-            "This engine does not read its environment after start, so this "
-            "was left unexpanded:",
-            keys);
+    const auto why = sealed
+                         ? "does not read its environment after start"
+                         : "has no value set for that environment variable";
+
+    if (printableEnvKeys(keys))
+        LOG(Error, "This engine", why, "- left unexpanded:", keys);
     else
-        LOG(Error,
-            "This engine does not read its environment after start, so an "
-            "environment reference was left unexpanded, of length",
-            length);
+        LOG(Error, "This engine", why,
+            "- left an environment reference unexpanded, of length", length);
 
     return true;
 }

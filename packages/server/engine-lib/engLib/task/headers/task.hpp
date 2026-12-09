@@ -141,6 +141,31 @@ ROCKETRIDE_CORE_API Error refuseEnvMacroInTree(
 
 //-------------------------------------------------------------------------
 /// @details
+///		THE FIRST `$ENV[...]` THE EXPANSION COULD NOT READ, with the member
+///		it sits at and the names it asked for. Used to fail the task that
+///		carries it, after the task's macros have been expanded.
+///
+///		ANCHORED at the start of a string, which is the engine's own trigger
+///		- deliberately NOT the wider matcher the hosted refusal uses. That
+///		one may be wider than the trigger because refusing early is free;
+///		this one fails a task that would otherwise have run, so it must match
+///		exactly what the engine tried and failed to expand. A value
+///		mentioning the macro in prose, or carrying it mid-string, runs today
+///		and keeps running
+///	@param[in]	task
+///		The task's JSON, already expanded
+///	@param[out]	where
+///		The path to the first place found; untouched when there is none
+///	@param[out]	key
+///		The variable names that place asked for; untouched when none
+///	@returns
+///		True when a string still carries a macro the engine could not read
+//-------------------------------------------------------------------------
+ROCKETRIDE_CORE_API bool unexpandedEnvAt(const json::Value &task, Text &where,
+                                         Text &key) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Forward declare so that python dbgconn can see it
 //-------------------------------------------------------------------------
 extern Error executeArguments(std::vector<Text> args) noexcept;
