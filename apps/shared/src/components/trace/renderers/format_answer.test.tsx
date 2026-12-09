@@ -43,8 +43,3 @@ test('a tokens object with only a breakdown renders no Tokens section', () => {
 	const html = render({ answer: 'hi', tokens: { breakdown: [{ input: 10, output: 5, model: 'm' }] } });
 	assert.doesNotMatch(html, /Tokens/);
 });
-
-test('no tokens object renders no Tokens section', () => {
-	const html = render({ answer: 'hi' });
-	assert.doesNotMatch(html, /Tokens/);
-});

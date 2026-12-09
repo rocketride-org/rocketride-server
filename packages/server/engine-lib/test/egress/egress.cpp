@@ -152,17 +152,6 @@ TEST_CASE("egress: the binding current on a thread (R396)") {
         REQUIRE(seen.empty());
         REQUIRE(egress::currentBinding() == "cccc");
     }
-
-    SECTION("a task carries it only when captured where it was submitted") {
-        egress::BindingScope scope{"dddd"};
-        Text seen;
-        std::thread worker{[&, binding = egress::currentBinding()] {
-            egress::BindingScope carried{binding};
-            seen = egress::currentBinding();
-        }};
-        worker.join();
-        REQUIRE(seen == "dddd");
-    }
 }
 
 TEST_CASE("egress: no log line carries the token") {

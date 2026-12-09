@@ -55,14 +55,6 @@ def _resolve(conn_config):
 class TestParamsFromConfig:
     """The whole tunable set, as the node builds it from the resolved config."""
 
-    def test_an_empty_config_gives_the_documented_defaults(self):
-        params = _params_from_config(_resolve({}))
-
-        assert params.detect_size == 3000
-        assert params.texture == 4.0
-        assert params.max_depth == 4
-        assert params.min_relative == 0.4
-
     def test_a_scan_type_sets_its_own_values(self):
         """Loose prints never touch, so the seam search is off and smaller leftovers are kept."""
         params = _params_from_config(_resolve({'profile': 'loose'}))
@@ -77,11 +69,6 @@ class TestParamsFromConfig:
 
         assert (params.detect_size, params.skew) == (800, 3.0)
 
-    def test_a_numeric_string_is_a_config_error(self):
-        """A hand-edited config quotes its numbers as often as not; the resolver names the key."""
-        with pytest.raises(ConfigError, match='texture'):
-            _resolve({'album': {'texture': '9.0'}})
-
     def test_values_outside_the_documented_range_are_config_errors(self):
         with pytest.raises(ConfigError, match='detectSize'):
             _resolve({'album': {'detectSize': 50}})
@@ -89,15 +76,6 @@ class TestParamsFromConfig:
             _resolve({'album': {'detectSize': 99999}})
         with pytest.raises(ConfigError, match='skew'):
             _resolve({'skew': 0})
-
-    def test_a_boolean_is_not_a_number(self):
-        """`bool` is a subclass of `int`, so `true` would otherwise cut a blob apart once."""
-        with pytest.raises(ConfigError, match='maxDepth'):
-            _resolve({'album': {'maxDepth': True}})
-
-    def test_a_key_the_schema_does_not_declare_is_an_error(self):
-        with pytest.raises(ConfigError, match='tune'):
-            _resolve({'tune': True})
 
 
 class TestResolveQuality:

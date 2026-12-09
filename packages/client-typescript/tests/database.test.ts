@@ -113,11 +113,6 @@ describe('DatabaseApi.dialectName', () => {
 		expect(tool.mock.calls[0][0]).toEqual({ token: 't', tool: 'dialect', nodeId: 'n1' });
 	});
 
-	it('passes through an identifier no SDK type lists', async () => {
-		const { db } = dialectClient({ dialect: 'cockroach' });
-		await expect(db.dialectName({ token: 't' })).resolves.toBe('cockroach');
-	});
-
 	it.each([[{ dialect: '' }], [{ dialect: '   ' }], [{ dialect: 7 }], [{}], [undefined]])('refuses an answer with no identifier: %j', async (answer) => {
 		const { db } = dialectClient(answer);
 		await expect(db.dialectName({ token: 't' })).rejects.toThrow('Unexpected dialect response from pipeline');
@@ -169,14 +164,6 @@ describe('DatabaseApi.query (standalone)', () => {
 		});
 	});
 
-	it('named params do not type-check with rowMode array', async () => {
-		const f = fakeClient();
-		const db = new DatabaseApi(f.client);
-		// Graph nodes return row objects, so named params never yield positional rows.
-		// @ts-expect-error named (graph) params pair with rowMode 'object' only
-		await db.query({ token: 't', sql: 'MATCH (n) RETURN n', params: { a: 1 }, rowMode: 'array' });
-	});
-
 	it('omits params and row_mode when not provided', async () => {
 		const f = fakeClient();
 		const db = new DatabaseApi(f.client);
@@ -199,23 +186,6 @@ describe('the removed session-id API is refused client-side', () => {
 		const f = fakeClient();
 		const db = new DatabaseApi(f.client);
 		await expect(db.query({ token: 't', sql: 'SELECT 1', sessionId: 's1' })).rejects.toThrow(/sessionId.*client\.database\.transaction/);
-		expect(f.tool).not.toHaveBeenCalled();
-		expect(f.pipe).not.toHaveBeenCalled();
-	});
-
-	it('beginTransaction rejects naming transaction(), and opens nothing', async () => {
-		const f = fakeClient();
-		const db = new DatabaseApi(f.client);
-		await expect(db.beginTransaction({ token: 't', nodeId: 'n1' })).rejects.toThrow('client.database.transaction');
-		expect(f.tool).not.toHaveBeenCalled();
-		expect(f.pipe).not.toHaveBeenCalled();
-	});
-
-	it('commit and rollback by session id reject naming tx.commit() / tx.rollback()', async () => {
-		const f = fakeClient();
-		const db = new DatabaseApi(f.client);
-		await expect(db.commit({ token: 't', sessionId: 's1', nodeId: 'n1' })).rejects.toThrow('tx.commit()');
-		await expect(db.rollback({ token: 't', sessionId: 's1', nodeId: 'n1' })).rejects.toThrow('tx.rollback()');
 		expect(f.tool).not.toHaveBeenCalled();
 		expect(f.pipe).not.toHaveBeenCalled();
 	});

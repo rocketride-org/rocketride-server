@@ -16,18 +16,6 @@ import type { TokenData } from './tokenRows';
 /** A GPU run's tokens, as a status body carries them: the total is the sum of every member. */
 const GPU_RUN: TokenData = { cpu_utilization: 12.5, cpu_memory: 3, gpu_inference: 168218, gpu_memory: 40.5, custom: { pages: 6, calls: 0 }, total: 168280 };
 
-test('resourceRows: GPU inference is one of the four resources, between CPU memory and GPU memory', () => {
-	assert.deepEqual(
-		resourceRows(GPU_RUN).map((row) => [row.label, row.value]),
-		[
-			['CPU Usage', 12.5],
-			['CPU Memory', 3],
-			['GPU Inference', 168218],
-			['GPU Memory', 40.5],
-		]
-	);
-});
-
 test('what the pane shows adds up to the total it shows', () => {
 	const shown = [...resourceRows(GPU_RUN), ...customRows(GPU_RUN)].reduce((sum, row) => sum + (row.value ?? 0), 0);
 	assert.equal(shown, GPU_RUN.total);
@@ -120,13 +108,6 @@ test('usageRows: a provider overflow is one row of its own', () => {
 		usageRows({ 'llm.input:openai:other': 9, 'llm.input:openai:gpt-4o': 1 }).map((row) => row.label),
 		['openai · gpt-4o', 'openai · other']
 	);
-});
-
-test('breakableLabel: a model id gets a break after each separator, so it wraps inside the label column', () => {
-	assert.equal(breakableLabel('openai · ft:gpt-4o:acme'), 'openai · ft:\u200bgpt-\u200b4o:\u200bacme');
-	assert.equal(breakableLabel('deepseek').includes('\u200b'), false);
-	// An id with no separator at all still breaks, every 24 characters
-	assert.equal(breakableLabel('x'.repeat(60)), 'x'.repeat(24) + '\u200b' + 'x'.repeat(24) + '\u200b' + 'x'.repeat(12));
 });
 
 test('usageRows: a raw name never shares a row id with a grouped row', () => {

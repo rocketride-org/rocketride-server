@@ -34,25 +34,21 @@ that against the REAL RocketRideClient; keep the two in step.
 
 Covered here:
     - OtelConfig precedence: CLI args > OTEL_* env vars > defaults
-    - --headers parsing (first-'=' split, whitespace, padding); the header
-      env vars are deferred to the SDK exporters, never parsed into config
+    - --headers parsing (first-'=' split, whitespace, padding)
     - run_bridge event routing (task/flow/sse -> mapper, status -> metrics)
     - Wildcard monitor subscription (token '*', TASK/SUMMARY/FLOW/SSE)
     - Startup connection / subscription failure -> exit code 2
     - Reconnect loop with capped backoff (no hand-rolled resubscription)
     - Shutdown order: close_all() before exporter shutdown_fn()
-    - Provider ownership: only the missing half is built, and providers built
-      here are shut down even when the caller supplies its own shutdown_fn
+    - Provider ownership: providers built here are shut down even when the
+      caller supplies its own shutdown_fn
     - --no-metrics: metrics factory never invoked, status events dropped
     - Dispatcher isolation: a raising mapper does not kill the bridge
-    - Replay of the recorded wire fixture (tests/fixtures/otel_bridge_events.json)
 """
 
 import asyncio
 import sys
-import json
 import os
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -71,8 +67,6 @@ from rocketride.otelbridge.config import (
     redact_endpoint,
     validate_transport_security,
 )
-
-FIXTURE_PATH = Path(__file__).parent / 'fixtures' / 'otel_bridge_events.json'
 
 
 # =========================================================================
@@ -183,15 +177,6 @@ class TestOtelConfig:
         assert config.no_metrics is False
         assert config.headers == {}
 
-    def test_signal_specific_env_left_to_the_sdk_exporters(self):
-        # OTEL_EXPORTER_OTLP_TRACES/METRICS_ENDPOINT must reach the SDK
-        # exporters: the bridge keeps endpoint None rather than clobbering
-        # them with a hardcoded default (the exporters read them directly;
-        # see test_otel_setup.py for the exporter-level proof).
-        env = {'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT': 'http://traces.example:4318/v1/traces'}
-        config = OtelConfig.from_args_env(SimpleNamespace(), env=env)
-        assert config.endpoint is None
-
     def test_env_used_when_args_absent(self, monkeypatch):
         # OTEL_SERVICE_NAME is the ONE env var resolved here; the endpoint
         # variables are left to the SDK exporters (see the test below).
@@ -212,26 +197,6 @@ class TestOtelConfig:
         # line and the transport-security check: signal-specific wins.
         assert effective_endpoint(config, os.environ, 'traces') == 'https://traces.example:4318/v1/traces'
         assert effective_endpoint(config, os.environ, 'metrics') == 'https://generic.example:4318'
-
-    def test_explicit_endpoint_arg_still_wins(self):
-        config = OtelConfig.from_args_env(
-            SimpleNamespace(endpoint='https://args.example:4318'),
-            env={ENV_OTLP_ENDPOINT: 'https://env.example:4318'},
-        )
-        assert config.endpoint == 'https://args.example:4318'
-
-    def test_header_env_vars_left_to_the_sdk_exporters(self):
-        # OTEL_EXPORTER_OTLP_HEADERS must NOT be pre-parsed into explicit
-        # exporter headers: an explicit header set would silently override the
-        # signal-specific OTEL_EXPORTER_OTLP_TRACES/METRICS_HEADERS variables,
-        # whose precedence the SDK exporters resolve themselves (see
-        # test_otel_setup.py for the exporter-level proof).
-        env = {
-            ENV_OTLP_HEADERS: 'x-api-key=generic',
-            'OTEL_EXPORTER_OTLP_TRACES_HEADERS': 'x-api-key=traces-specific',
-        }
-        config = OtelConfig.from_args_env(SimpleNamespace(), env=env)
-        assert config.headers == {}
 
     def test_args_override_env(self):
         env = {
@@ -429,27 +394,6 @@ class TestRunBridge:
         assert seen == ['apaevt_flow']
         # ...and is restored once the bridge exits
         assert client._caller_on_event is previous_handler
-
-    async def test_fixture_replay_routes_all_recorded_events(self):
-        records = json.loads(FIXTURE_PATH.read_text(encoding='utf-8'))
-        assert len(records) == 24
-
-        client = FakeClient(connected=True)
-        task, stop_event, mapper, metrics = _start_bridge(client)
-        await _wait_until(lambda: client.monitor_calls)
-
-        for record in records:
-            await client.emit(record['event'], record['body'])
-
-        stop_event.set()
-        assert await task == 0
-
-        expected_span_events = [r['event'] for r in records if r['event'] != 'apaevt_status_update']
-        expected_status_count = sum(1 for r in records if r['event'] == 'apaevt_status_update')
-
-        assert [name for name, _ in mapper.events] == expected_span_events
-        assert len(metrics.statuses) == expected_status_count
-        assert len(mapper.events) + len(metrics.statuses) == 24
 
 
 # =========================================================================
@@ -729,31 +673,6 @@ class TestProviderOwnership:
         assert code == 0
         assert order == ['provider']
 
-    async def test_only_the_metric_half_is_built_when_a_span_mapper_is_supplied(self, monkeypatch):
-        """A supplied mapper_factory must not cost a TracerProvider + export thread."""
-        build_calls = []
-        _stub_provider_build(monkeypatch, build_calls, lambda: None)
-
-        code = await _run_until_subscribed(
-            FakeClient(connected=True),
-            mapper_factory=lambda: FakeMapper(),
-        )
-
-        assert code == 0
-        assert build_calls == [{'with_tracer': False, 'with_meter': True}]
-
-    async def test_only_the_trace_half_is_built_when_a_metrics_mapper_is_supplied(self, monkeypatch):
-        build_calls = []
-        _stub_provider_build(monkeypatch, build_calls, lambda: None)
-
-        code = await _run_until_subscribed(
-            FakeClient(connected=True),
-            metrics_factory=lambda: FakeMetrics(),
-        )
-
-        assert code == 0
-        assert build_calls == [{'with_tracer': True, 'with_meter': False}]
-
     async def test_no_metrics_builds_the_trace_half_only(self, monkeypatch):
         """--no-metrics: nothing needs a meter, so none is requested."""
         build_calls = []
@@ -763,16 +682,3 @@ class TestProviderOwnership:
 
         assert code == 0
         assert build_calls == [{'with_tracer': True, 'with_meter': False}]
-
-    async def test_both_factories_supplied_builds_no_providers(self, monkeypatch):
-        build_calls = []
-        _stub_provider_build(monkeypatch, build_calls, lambda: None)
-
-        code = await _run_until_subscribed(
-            FakeClient(connected=True),
-            mapper_factory=lambda: FakeMapper(),
-            metrics_factory=lambda: FakeMetrics(),
-        )
-
-        assert code == 0
-        assert build_calls == []

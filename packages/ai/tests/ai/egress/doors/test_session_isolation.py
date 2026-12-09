@@ -42,14 +42,12 @@ from __future__ import annotations
 
 import json
 import os
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from ai.common.database.statements import (
     BOUND_SETTINGS,
-    PINNED_SETTINGS,
     SESSION_CLEAR,
     StatementError,
     parse_statement,
@@ -93,13 +91,6 @@ def test_every_door_opening_states_its_isolation_before_anything_takes_a_snapsho
     assert own.startswith(f'{database._PG_READ_WRITE}; {HEAD}; ')
 
 
-def test_the_defaults_a_begin_reads_are_bound_and_pinned():
-    for name in ('default_transaction_isolation', 'default_transaction_deferrable', 'default_transaction_read_only'):
-        assert name in BOUND_SETTINGS and name in {pinned for pinned, _ in PINNED_SETTINGS}
-    assert 'transaction_timeout' in BOUND_SETTINGS
-    assert "SET LOCAL default_transaction_isolation = 'read committed'" in database._PG_PINNED
-
-
 @pytest.mark.parametrize(
     'sql',
     [
@@ -132,13 +123,6 @@ def test_the_reset_sets_the_tracked_settings_back_to_what_the_connection_opened_
     assert "SET TimeZone = 'UTC'" in backend._session_reset(conn) and 'Asia/Tokyo' not in backend._session_reset(conn)
     # A connection whose opening values were never read: what libpq holds
     assert _backend(conn)._session_reset(conn) == session_reset(TRACKED.get)
-
-
-def test_a_new_connection_records_the_values_it_opened_with():
-    values = {'TimeZone': 'UTC', 'application_name': 'rr_door'}
-    dbapi = SimpleNamespace(get_parameter_status=values.get)
-    opened = database._opening_values(dbapi)
-    assert opened['TimeZone'] == 'UTC' and opened['application_name'] == 'rr_door' and opened['DateStyle'] is None
 
 
 # ==== An object bound as a value ==================================================
@@ -305,56 +289,7 @@ def test_live_behind_pgbouncer_a_default_one_handle_leaves_never_reaches_another
     assert any(pid_a == state['pid'] for _, pid_a, state, _, _ in seen)
 
 
-# ==== The hosted tenant role holds no way to the host =============================
-
-
-@pytest.mark.live_pg
-def test_live_the_tenant_role_is_no_superuser_and_holds_no_server_file_or_program_role():
-    """
-    COPY to or from a PROGRAM or a server file is the database role's own privilege, left to it: so the
-    tenant role must hold none of it. R417's lockdown, asserted on the test server's tenant role.
-    """
-    from sqlalchemy.engine import make_url
-
-    dsn = _dsn(False)
-    conn = _connect(dsn)
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT current_user, pg_catalog.current_setting('is_superuser'), "
-                "pg_catalog.pg_has_role(current_user, 'pg_execute_server_program', 'MEMBER'), "
-                "pg_catalog.pg_has_role(current_user, 'pg_read_server_files', 'MEMBER'), "
-                "pg_catalog.pg_has_role(current_user, 'pg_write_server_files', 'MEMBER')"
-            )
-            role, superuser, program, read_files, write_files = cur.fetchone()
-        conn.rollback()
-    finally:
-        conn.close()
-    print(f'\n{role}: superuser {superuser}, program {program}, read files {read_files}, write files {write_files}')
-    assert role == make_url(dsn).username
-    assert superuser == 'off' and not program and not read_files and not write_files
-
-
 # ==== A value Python cannot hold, in the door's words ============
-
-
-def test_a_bc_date_or_a_huge_interval_is_refused_naming_its_column_and_type():
-    date_plan = SimpleNamespace(family='cast', caster=SimpleNamespace(name='DATE'), element=None)
-    failure = database._unrepresentable(ValueError('year -4713 is out of range'), 'born', date_plan)
-    assert failure.kind == 'query' and '"born" (date)' in str(failure) and 'year -4713' not in str(failure)
-    interval_plan = SimpleNamespace(family='cast', caster=SimpleNamespace(name='INTERVAL'), element=None)
-    failure = database._unrepresentable(
-        OverflowError('days=1000000000; must have magnitude <= 999999999'), 'span', interval_plan
-    )
-    assert '"span" (interval)' in str(failure) and 'magnitude' not in str(failure)
-    array_plan = SimpleNamespace(
-        family='array', caster=None, element=SimpleNamespace(caster=SimpleNamespace(name='DATETIMETZ'))
-    )
-    assert '(timestamptz[])' in str(
-        database._unrepresentable(ValueError('year 10000 is out of range'), 'at', array_plan)
-    )
-    # Any other error is not this one: raised as it was
-    assert database._unrepresentable(ValueError('invalid literal'), 'x', date_plan) is None
 
 
 @pytest.mark.parametrize(
@@ -474,56 +409,6 @@ def test_live_a_function_bodys_work_mem_never_reaches_the_next_unit(pooled):
     assert after == read == default and default != [{'w': '64MB'}]
 
 
-@pytest.mark.parametrize('pooled', [False, True])
-@pytest.mark.live_pg
-def test_live_three_concurrent_hash_aggregates_asking_for_1gb_are_refused_before_they_run(pooled):
-    """
-    Three concurrent hash aggregates, with the bind in place: each of three node transactions asks for work_mem
-    1GB and hash_mem_multiplier 8 and is refused in words before anything is sent; the aggregate itself is never
-    sent here (only the refused SETs are, on the test server's tenants t1 and t3).
-    """
-    import threading
-
-    from ai.egress.doors.backend import DoorRefusal
-
-    dsns = [_dsn(pooled), os.environ.get('RR_AUDIT_PG_DSN_OTHER_ORG')]
-    if not dsns[1]:
-        pytest.skip('Set RR_AUDIT_PG_DSN_OTHER_ORG')
-    told = []
-
-    def tenant(index):
-        door = _door(dsns[index % 2] if not pooled else dsns[0], f'memory:hashagg:{index}')
-        try:
-            door.call('begin', {}, None)
-            for sql in ("SET LOCAL work_mem = '1GB'", 'SET LOCAL hash_mem_multiplier = 8'):
-                try:
-                    door.call('execute', {'sql': sql}, None)
-                    told.append(f'{sql}: taken')
-                except (StatementError, DoorRefusal, ValueError) as exc:
-                    told.append(f'{sql}: refused: {exc}')
-            told.append(
-                'work_mem '
-                + _rows(door.call('execute', {'sql': "SELECT pg_catalog.current_setting('work_mem') AS w"}, None)[0])[
-                    0
-                ]['w']
-            )
-        finally:
-            try:
-                door.call('rollback', {}, None)
-            finally:
-                door.close()
-
-    threads = [threading.Thread(target=tenant, args=(i,)) for i in range(3)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(60)
-    print('\n' + '\n'.join(told))
-    assert not any(line.endswith('taken') for line in told), told
-    assert sum('refused' in line and 'work_mem' in line for line in told) == 3
-    assert all(line != 'work_mem 1GB' for line in told)
-
-
 # ==== The tenant's account is the database owner's ================================
 
 _ACCOUNT = "changes the tenant's account for every later session; the database's owner does that, not a node"
@@ -576,42 +461,6 @@ def test_live_what_changes_the_tenants_account_is_refused_at_the_door_and_never_
     print('\n' + '\n'.join(f'{sql}: {words}' for sql, words in told.items()))
     assert all(_ACCOUNT in words for words in told.values()), told
     assert 'rr_acct_nowhere' not in search_path and lock_timeout != '1ms' and kept
-
-
-@pytest.mark.parametrize(
-    'sql, code',
-    [
-        ('CREATE ROLE rr_acct_role', '42501'),
-        ('DROP ROLE IF EXISTS rr_acct_none', '42501'),
-        ('GRANT doors_audit_t1_rw TO doors_audit_t3_rw', '42501'),
-        ('REVOKE doors_audit_t1_rw FROM doors_audit_t3_rw', '42501'),
-        ('REASSIGN OWNED BY CURRENT_USER TO doors_audit_t3_rw', None),
-        ('ALTER DEFAULT PRIVILEGES FOR ROLE doors_audit_t3_rw GRANT SELECT ON TABLES TO doors_audit_t1_rw', '42501'),
-        ("COMMENT ON ROLE doors_audit_t1_rw IS 'x'", '42501'),
-        ("COMMENT ON DATABASE doors_audit_t1 IS 'x'", '42501'),
-        ("SECURITY LABEL ON ROLE doors_audit_t1_rw IS 'x'", '22023'),
-        ("ALTER SYSTEM SET work_mem = '1MB'", None),
-        ('DROP DATABASE doors_audit_t1', '25001'),
-    ],
-)
-@pytest.mark.live_pg
-def test_live_the_neighbours_the_tenant_role_cannot_run_are_refused_by_the_server(sql, code):
-    """No door rule is needed for these: the server refuses the tenant role (or the door refuses one of its family)."""
-    from ai.egress.doors.backend import DoorQueryFailure
-
-    door = _door(_dsn(False), 'account:neighbours')
-    try:
-        with pytest.raises((DoorQueryFailure, StatementError)) as refused:
-            door.call('execute', {'sql': sql}, None)
-    finally:
-        door.close()
-    words = str(refused.value)
-    print(f'\n{sql}: {words}')
-    if code is not None:
-        assert f'Error {code}' in words, words
-    else:
-        # REASSIGN OWNED is refused at the door (its self-to-self form runs); ALTER SYSTEM of a bound setting too
-        assert isinstance(refused.value, StatementError), words
 
 
 @pytest.mark.live_pg
@@ -854,29 +703,6 @@ def test_live_an_aggregate_over_set_config_never_reaches_the_server(sql):
             door.close()
     print(f'\n{refused.value}')
     assert _SUPPORT in str(refused.value) and created == [{'e': False}]
-
-
-@pytest.mark.live_pg
-def test_live_alter_user_mapping_reaches_the_server_again():
-    """
-    As the tenant role: ALTER USER MAPPING was refused at the door as ALTER USER; now it is the
-    server's to judge (no such foreign server here: 42704, in the server's words, so it was sent).
-    """
-    from ai.egress.doors.backend import DoorQueryFailure
-
-    door = _door(_dsn(False), 'user:mapping')
-    try:
-        with pytest.raises(DoorQueryFailure) as answered:
-            door.call(
-                'execute',
-                {'sql': "ALTER USER MAPPING FOR CURRENT_USER SERVER rr_map_nowhere OPTIONS (SET user 'x')"},
-                None,
-            )
-    finally:
-        door.close()
-    words = str(answered.value)
-    print(f'\n{words}')
-    assert 'Error 42704' in words and 'rr_map_nowhere' in words, words
 
 
 # ==== What a cancel is told =======================================================

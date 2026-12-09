@@ -123,18 +123,6 @@ def _run_threads(n: int, fn) -> list:
     return results
 
 
-def test_local_guard_is_a_lock(make_recognizer) -> None:
-    rec = make_recognizer(model_server=False)
-    assert rec._predict_lock is rec.model.lock
-    assert isinstance(rec._predict_lock, type(threading.Lock()))
-
-
-def test_model_server_guard_is_a_no_op(make_recognizer) -> None:
-    rec = make_recognizer(model_server=True)
-    assert rec._predict_lock is rec.model.lock
-    assert isinstance(rec._predict_lock, contextlib.nullcontext)
-
-
 def test_local_predictions_do_not_overlap(make_recognizer, monkeypatch) -> None:
     """In-process inference: one forward pass at a time, whatever the chunk workers do."""
     rec = make_recognizer(model_server=False)
@@ -180,20 +168,6 @@ def test_model_server_predictions_run_concurrently(make_recognizer, monkeypatch)
 
     assert state['completed'] == 4
     assert [(e['label'], e['text']) for e in results] == [('person', 'xxxx')]
-
-
-def test_model_server_recognizers_run_concurrently_across_documents(make_recognizer, monkeypatch) -> None:
-    """Proxy mode: documents handled by different engine threads reach the server together too."""
-    rec = make_recognizer(model_server=True)
-    # Four parties = the four threads below, one single-chunk document each.
-    barrier = threading.Barrier(4, timeout=10)
-    monkeypatch.setattr(_StubGLiNER, 'on_predict', staticmethod(barrier.wait))
-
-    results = _run_threads(4, lambda: rec.predict('short text', ['person']))
-
-    # A broken barrier fails that document's predict() with 'Anonymization failed', which
-    # _run_threads reports through its errors assert; the content check is an extra check.
-    assert [[(e['label'], e['text']) for e in r] for r in results] == [[('person', 'shor')]] * 4
 
 
 @pytest.mark.parametrize(

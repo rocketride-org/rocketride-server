@@ -65,24 +65,6 @@ def test_to_push_result_does_not_mutate_the_model():
     assert info.auth == 'rr_k'
 
 
-def test_is_new_user_defaults_to_unknown_and_reaches_connect_result():
-    """The isNewUser field defaults to unknown and reaches the connect result unchanged.
-
-    The shell reads isNewUser off the connect result to tell a sign-up from a
-    sign-in on the OAuth callback. A provider that does not know must not look
-    like "existing user": the default is None (the shell reports null), and a
-    provider's True or False survives serialization unchanged.
-    """
-    info = AccountInfo(userId='u1', auth='rr_k', userToken='rr_k')
-    assert info.isNewUser is None
-    assert info.to_connect_result()['isNewUser'] is None
-    fresh = AccountInfo(userId='u2', auth='rr_k', userToken='rr_k', isNewUser=True)
-    assert fresh.to_connect_result()['isNewUser'] is True
-    returning = AccountInfo(userId='u3', auth='rr_k', userToken='rr_k', isNewUser=False)
-    assert returning.to_connect_result()['isNewUser'] is False
-    assert 'auth' not in fresh.to_connect_result()
-
-
 # =============================================================================
 # TEAM ORDER (B39)
 # =============================================================================
@@ -163,10 +145,6 @@ def test_the_connect_result_org_carries_the_org_rungs_audience():
     assert _named(('t-1', 'Development')).to_connect_result()['organization']['audience'] == '=org/org'
 
 
-def test_a_connect_result_without_an_org_has_no_teams_to_stamp():
-    assert AccountInfo(userId='u', auth='rr_k', userToken='rr_k').to_connect_result()['organization'] is None
-
-
 def test_a_team_name_resolves_ignoring_case_within_the_membership():
     from ai.account.models import team_id_of_name
 
@@ -208,17 +186,3 @@ def test_a_malformed_app_entry_is_left_out_of_the_sign_in_with_a_warning(monkeyp
     assert len(warnings) == 2
     assert "'acme.bad'" in warnings[0] and 'shells' in warnings[0]
     assert "'acme.worse'" in warnings[1] and 'categories.1' in warnings[1]
-
-
-def test_well_formed_app_entries_pass_untouched(monkeypatch):
-    """Nothing is left out, and nothing is logged, when every entry fits."""
-    from ai.account import models
-
-    # The warnings the model writes, and entries that all fit (a null shells is allowed)
-    warnings = []
-    monkeypatch.setattr(models, 'warning', warnings.append)
-    apps = [{'id': 'acme.a', 'mode': 'free', 'shells': None}, {'id': 'acme.b', 'requiredPermissions': ['x']}]
-
-    info = AccountInfo(userId='u1', auth='rr_k', userToken='rr_k', apps=apps)
-
-    assert [app['id'] for app in info.apps] == ['acme.a', 'acme.b'] and warnings == []

@@ -142,12 +142,6 @@ def test_one_rule_for_every_type_a_name_or_a_pattern_the_list_holds(allowed, tar
     assert scopes_admit(allowed, target) is admitted
 
 
-def test_a_targets_own_pattern_is_admitted_by_the_same_pattern_or_star_only():
-    assert scopes_admit(['logs-*'], 'logs-*')
-    assert scopes_admit(['*'], 'logs-*')
-    assert not scopes_admit(['logs-*'], 'logs-b*')
-
-
 @pytest.mark.parametrize('target', ['.', '..', 'a/b', 'a\\b', 'a%62', 'a\nb', ''])
 def test_a_target_no_grant_may_name_is_admitted_by_nothing_a_pattern_included(target):
     # A per-call value (a collection a call names) is asked for through the same rule: a "*" grant

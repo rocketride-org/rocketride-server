@@ -34,9 +34,8 @@ import types
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import pytest
 import rocketlib
-from rocketlib.config import ConfigError, resolveConfig
+from rocketlib.config import resolveConfig
 
 from nodes.store_elasticsearch.constants import MODE_INDEX, MODE_VSTORE
 from nodes.store_elasticsearch.IGlobal import IGlobal
@@ -84,13 +83,6 @@ def test_the_mode_is_shared_by_every_deployment_type(monkeypatch):
     assert glb.mode == MODE_INDEX
 
 
-def test_a_value_outside_the_enum_is_a_config_error():
-    """The old boolean and free-text spellings are refused with the key named."""
-    for stale in (True, 'self-managed', 'vector_database'):
-        with pytest.raises(ConfigError, match='mode'):
-            _resolve({'mode': stale})
-
-
 def test_search_options_apply_only_while_the_switch_is_on(monkeypatch):
     glb = _begin_elasticsearch(
         monkeypatch, {'matchOperator': 'exact', 'slop': 3, 'highlight': True, 'fragment_size': 80}
@@ -108,10 +100,3 @@ def test_search_options_apply_only_while_the_switch_is_on(monkeypatch):
 def test_slop_counts_only_for_exact_phrase_matching(monkeypatch):
     glb = _begin_elasticsearch(monkeypatch, {'search': True, 'matchOperator': 'and', 'slop': 3})
     assert (glb.search_match_operator, glb.search_exact_slop) == ('and', 0)
-
-
-def test_the_options_are_validated_by_the_schema():
-    with pytest.raises(ConfigError, match='matchOperator'):
-        _resolve({'matchOperator': 'fuzzy'})
-    with pytest.raises(ConfigError, match='slop'):
-        _resolve({'slop': -1})

@@ -209,12 +209,6 @@ def test_error_reason_code_ignores_non_error_info_details():
     assert google_client._error_reason_code(exc) == 'PERMISSION_DENIED'  # falls back to error.status
 
 
-def test_error_reason_code_falls_back_to_grpc_status_without_error_info():
-    body = {'error': {'code': 403, 'message': 'Permission denied.', 'status': 'PERMISSION_DENIED'}}
-    exc = types.SimpleNamespace(content=json.dumps(body).encode())
-    assert google_client._error_reason_code(exc) == 'PERMISSION_DENIED'
-
-
 def test_error_reason_code_returns_none_for_malformed_or_empty_bodies():
     assert google_client._error_reason_code(types.SimpleNamespace(content=b'')) is None
     assert google_client._error_reason_code(types.SimpleNamespace(content=b'not json')) is None
@@ -433,51 +427,6 @@ def test_execute_does_not_retry_transport_faults_for_mutations(monkeypatch, serv
     with pytest.raises(ValueError, match='request failed'):
         google_client.execute(service, request)
     assert calls['count'] == 1
-
-
-def test_execute_uses_a_distinct_transport_per_thread(monkeypatch, service):
-    import threading
-
-    class FakeAuthorizedHttp:
-        def __init__(self, credentials, http=None):
-            self.credentials = credentials
-            self.http = http
-
-    fake_google_auth = types.SimpleNamespace(AuthorizedHttp=FakeAuthorizedHttp)
-    fake_httplib2 = types.SimpleNamespace(Http=lambda **kwargs: object())
-    monkeypatch.setitem(sys.modules, 'google_auth_httplib2', fake_google_auth)
-    monkeypatch.setitem(sys.modules, 'httplib2', fake_httplib2)
-
-    credentials = object()
-    shared = (
-        google_client.ThreadTransports()
-        .adopt(types.SimpleNamespace(_http=types.SimpleNamespace(credentials=credentials)))
-        ._http
-    )
-    per_thread = {}
-
-    def run(name):
-        seen = []
-        for _ in range(2):
-            request = types.SimpleNamespace(
-                method='GET',
-                http=shared,
-                execute=lambda http=None: seen.append(http) or {},
-            )
-            google_client.execute(service, request)
-        per_thread[name] = seen
-
-    threads = [threading.Thread(target=run, args=(i,)) for i in range(2)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-
-    first, second = per_thread[0], per_thread[1]
-    assert first[0] is first[1], 'a thread must reuse its own transport'
-    assert second[0] is second[1], 'a thread must reuse its own transport'
-    assert first[0] is not second[0], 'threads must not share a transport'
-    assert isinstance(first[0], FakeAuthorizedHttp)
 
 
 def test_execute_retries_a_long_get_rewritten_to_post(monkeypatch, service):

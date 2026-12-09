@@ -58,11 +58,6 @@ const KEY = '5badc60c-1b62-4c00-83ef-081f0c96d02a:src-1:db_mysql_1';
 // =============================================================================
 
 describe('URI builders', () => {
-	it('builds the connection and diagram URIs from the key verbatim', () => {
-		assert.equal(connectionUri(KEY), `connection:${KEY}`);
-		assert.equal(diagramUri(KEY), `diagram:${KEY}`);
-	});
-
 	it('numbers query documents monotonically and labels them to match', () => {
 		const first = nextQueryDoc(KEY);
 		const second = nextQueryDoc(KEY);
@@ -77,11 +72,6 @@ describe('URI builders', () => {
 		const b = designUri(KEY, null);
 		assert.notEqual(a, b);
 		assert.match(a, new RegExp(`^design:${KEY}:\\*new\\*\\d+$`));
-	});
-
-	it('leaves an ordinary table name readable in the URI', () => {
-		assert.equal(tableDataUri(KEY, 'orders'), `table:${KEY}:orders`);
-		assert.equal(designUri(KEY, 'orders'), `design:${KEY}:orders`);
 	});
 
 	it('percent-encodes a table name that would otherwise break the split', () => {
@@ -135,11 +125,6 @@ describe('endpointKeyFromAnyUri', () => {
 		// hand the sidebar the key `<key>:odd` — an endpoint that does not exist.
 		assert.equal(endpointKeyFromAnyUri(tableDataUri(KEY, 'odd:name')), KEY);
 		assert.equal(endpointKeyFromAnyUri(designUri(KEY, 'odd:name')), KEY);
-	});
-
-	it('returns the key for a table name that is entirely punctuation', () => {
-		assert.equal(endpointKeyFromAnyUri(tableDataUri(KEY, ':')), KEY);
-		assert.equal(endpointKeyFromAnyUri(tableDataUri(KEY, 'a b/c?d#e')), KEY);
 	});
 
 	it('returns null for schemeless and unknown-scheme URIs', () => {

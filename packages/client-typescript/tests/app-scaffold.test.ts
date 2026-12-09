@@ -77,10 +77,4 @@ describe('app scaffold display name', () => {
 		expect(files['src/App.tsx']).toContain(" * Tom & Jerry's (Café), v2.0_beta-1 — ");
 		expect(JSON.parse(files['package.json']).appManifest.name).toBe(appName);
 	});
-
-	it('leaves a plain name as it always was', () => {
-		const files = Object.fromEntries(renderTemplate('Blank', VARS).map((f) => [f.path, f.content]));
-		expect(files['src/AppDescriptor.ts']).toContain("\tname: 'Brand Studio',\n\tbranding: { appName: 'Brand Studio' },");
-		expect(files['src/App.tsx']).toContain('<h1 style={styles.title}>Brand Studio</h1>');
-	});
 });

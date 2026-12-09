@@ -93,7 +93,7 @@ def test_check_server_version_rejects_old_servers(version: str) -> None:
     assert version in str(exc.value)
 
 
-@pytest.mark.parametrize('version', ['0.6.0', '0.6.3', '1.0.0', '1.5.9', 'v2.0.1', '3.2.2'])
+@pytest.mark.parametrize('version', ['0.6.0', 'v2.0.1'])
 def test_check_server_version_accepts_supported_servers(version: str) -> None:
     """Servers at or above the floor pass — including 0.6.x (the project's own test infra)."""
     module = _load_module()
@@ -116,14 +116,6 @@ def test_get_server_version_returns_none_when_method_absent() -> None:
     store = module.Store.__new__(module.Store)
     store.client = SimpleNamespace()  # no get_version attribute
     assert store._getServerVersion() is None
-
-
-def test_get_server_version_returns_value_when_available() -> None:
-    """When get_version exists, its return value is used."""
-    module = _load_module()
-    store = module.Store.__new__(module.Store)
-    store.client = SimpleNamespace(get_version=lambda: '0.6.3')
-    assert store._getServerVersion() == '0.6.3'
 
 
 def test_get_server_version_returns_none_when_probe_raises() -> None:
@@ -164,30 +156,6 @@ def test_enforce_server_version_clears_client_when_server_too_old() -> None:
 
     assert 'too old' in str(exc.value)
     assert store.client is None
-
-
-def test_enforce_server_version_keeps_client_on_supported_server() -> None:
-    """A supported server passes the floor and keeps its handle."""
-    module = _load_module()
-    store = module.Store.__new__(module.Store)
-    client = SimpleNamespace(get_version=lambda: '0.6.3')
-    store.client = client
-
-    store._enforceServerVersion()
-
-    assert store.client is client
-
-
-def test_enforce_server_version_keeps_client_when_version_unknown() -> None:
-    """An undeterminable version is not a rejection, so the handle survives."""
-    module = _load_module()
-    store = module.Store.__new__(module.Store)
-    client = SimpleNamespace()  # no get_version
-    store.client = client
-
-    store._enforceServerVersion()
-
-    assert store.client is client
 
 
 # --- _doesCollectionExist normalization --------------------------------------

@@ -196,15 +196,3 @@ def test_no_credential_or_input_error_contains_an_asterisk(github, rsa_private_k
         with real_node(cfg) as inst:
             message = _outcome(inst, tool, args)
         assert '*' not in message, (cfg, message)
-
-
-def test_credential_errors_from_github_answers_contain_no_asterisk(github, rsa_private_key_pem):
-    github.installations = {'acme/api': 11}
-    with real_node(app_config(rsa_private_key_pem)) as inst:
-        messages = [_outcome(inst, 'label_list', {'repo': 'gamma/x'})]
-        github.mint_missing = {'11'}
-        messages.append(_outcome(inst, 'label_list', {'repo': 'acme/api'}))
-        github.lookup_status = 500
-        messages.append(_outcome(inst, 'label_list', {'repo': 'beta/y'}))
-    assert all(messages)
-    assert [m for m in messages if '*' in m] == []

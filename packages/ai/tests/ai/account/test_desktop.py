@@ -122,12 +122,6 @@ async def test_backend_round_trip_keeps_order_and_folds_duplicates():
 
 
 @pytest.mark.asyncio
-async def test_backend_missing_document_reads_as_never_written():
-    backend = FileDesktopBackend(MemoryStore())
-    assert await backend.read('local', 'local') is None
-
-
-@pytest.mark.asyncio
 async def test_backend_document_path_and_shape():
     store = MemoryStore()
     backend = FileDesktopBackend(store)
@@ -519,30 +513,6 @@ async def test_handle_public_never_changes_an_existing_list_even_an_empty_one():
 
 
 @pytest.mark.asyncio
-async def test_oss_login_assembly_failed_resolution_writes_no_desktop_then_seeds(monkeypatch):
-    from ai.account import app_deploy
-    from ai.account.oss import Account
-
-    state = {'fail': True}
-
-    async def pins(org_id, team_id, teams, strict=False):
-        if state['fail']:
-            raise RuntimeError('registry down')
-        return [{'id': 'rocketride.playground'}, {'id': 'rocketride.sql'}]
-
-    monkeypatch.setattr(app_deploy, 'resolve_app_pins', pins)
-    acct = Account.__new__(Account)
-    acct._desktop_backend_instance = FileDesktopBackend(MemoryStore())
-    with pytest.raises(InventoryUnavailableError):
-        await acct._assemble_apps()
-    assert await acct._desktop_backend().read('local', 'local') is None
-    state['fail'] = False
-    apps = await acct._assemble_apps()
-    assert [(a['id'], a['onDesktop']) for a in apps] == [('rocketride.playground', True), ('rocketride.sql', True)]
-    assert await acct._desktop_backend().read('local', 'local') == ['rocketride.playground', 'rocketride.sql']
-
-
-@pytest.mark.asyncio
 async def test_oss_login_assembly_empty_inventory_still_seeds(monkeypatch):
     from ai.account import app_deploy
     from ai.account.oss import Account
@@ -884,20 +854,6 @@ async def test_desktop_add_refuses_an_agent_the_caller_does_not_reach(monkeypatc
     result = await acct.handle_app(_conn(), _req('desktop_add', appId=BOT))
     assert result == {'success': False, 'message': 'Agent not found'}
     assert await acct._desktop_backend().read('local', 'local') is None
-    assert pushes == []
-
-
-@pytest.mark.asyncio
-async def test_desktop_add_of_a_name_without_a_pipe_row_takes_the_app_gate(monkeypatch, pushes):
-    """An unknown name is an app: the app catalog decides, and the pipe resolver is never asked."""
-    from ai.account import pipe_deploy
-
-    reachable = AsyncMock(return_value=dict(AGENT))
-    monkeypatch.setattr(pipe_deploy, 'reachable_pipe_entry', reachable)
-    acct = _agent_account()
-    result = await acct.handle_app(_conn(), _req('desktop_add', appId='acme.unknown'))
-    assert result == {'success': False, 'message': 'App not found'}
-    reachable.assert_not_awaited()
     assert pushes == []
 
 

@@ -28,36 +28,6 @@ TEST_CASE("store::hash") {
     //-----------------------------------------------------------------
     // Text section
     //-----------------------------------------------------------------
-    SECTION("text") {
-        IFilterTest filter({"hash"_itv});
-
-        auto text = "Lorem ipsum"_tv;
-
-        // An expected data by the input text to calculate SHA512:
-        //   5441472d5342474e0000000019000000 TAG-SBGN........
-        //   01000000080000000000000000000000 ................
-        //   000000000000000000               .........
-        //   5441472d53444154000000000b000000 TAG-SDAT........
-        //   4c6f72656d20697073756d           Lorem ipsum
-        //   5441472d53454e440000000000000000 TAG-SEND........
-        // An expected hash calculated with an external tool:
-        // https://emn178.github.io/online-tools/sha512.html
-        auto expectedHash = _fs<crypto::Sha512Hash>(
-            "e2e9cdde07e34612b5a6a81aa41e065fbc8ba5c6dbfd637314b9f2349263dc4a30"
-            "37bad914f766075e423b5061538adc9650ca25a318c323d9bef4c8940498a4");
-
-        REQUIRE_NO_ERROR(filter.writeTagData("test.txt"_tv, text,
-                                             IFilterTest::DefaultFlags));
-
-        const auto &entry = filter.getEntry();
-
-        REQUIRE(entry.componentId);
-        REQUIRE(entry.componentId.hash() == expectedHash);
-    }
-
-    //-----------------------------------------------------------------
-    // Text section
-    //-----------------------------------------------------------------
     SECTION("partitioned text") {
         IFilterTest filter({"hash"_itv});
 

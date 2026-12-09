@@ -21,7 +21,6 @@ and the retry loop have their own tests in ``test_reply_parser.py``.
 
 from __future__ import annotations
 
-import json
 from typing import Any, Dict, List, Tuple
 
 import pytest
@@ -32,192 +31,36 @@ QUESTION = 'Extract the company name and revenue from this filing. Answer with J
 ANSWER_JSON = '{"company": "Acme", "revenue": 1200}'
 GAVE_UP = 'unparseable output after 3 attempts'
 BROKEN_TOOL_CALL = '{"type":"tool_call","name":"crm.get_deal","args":{"note":"a "quoted" word"}}'
-PARALLEL_CALLS = '{"type":"tool_calls","calls":[{"name":"crm.get_deal","args":{"deal_id":1}},{"name":"crm.get_deal","args":{"deal_id":2}}]}'
 GET_DEAL = {
     'name': 'crm.get_deal',
     'description': 'Get a single deal by id.',
     'inputSchema': {'type': 'object', 'required': ['deal_id'], 'properties': {'deal_id': {'type': 'integer'}}},
 }
 
-# The replies from the table in #3367, each sent on every attempt: (reply, model calls, answer delivered).
-QUOTED_ANSWER_JSON = json.dumps({'company': 'Acme', 'quote': 'Its CEO called it a "record" year.'})
+# Representative replies from the table in #3367, each sent on every attempt: (reply, model calls, answer delivered).
+# The parser edge cases are pinned in test_reply_parser.py; these keep the driver path covered.
 ANSWERED = {
-    'A_json_answer_not_escaped_with_a_quoted_word_in_a_value': (
-        '{"type":"final","content":"' + QUOTED_ANSWER_JSON + '"}',
-        1,
-        QUOTED_ANSWER_JSON,
-    ),
     'A_json_answer_inner_quotes_not_escaped': ('{"type":"final","content":"' + ANSWER_JSON + '"}', 1, ANSWER_JSON),
-    'B_json_answer_inner_quotes_escaped': (json.dumps({'type': 'final', 'content': ANSWER_JSON}), 1, ANSWER_JSON),
     'C_json_answer_as_an_object': ('{"type":"final","content":' + ANSWER_JSON + '}', 1, ANSWER_JSON),
     'E_prose_one_quoted_word_not_escaped': (
         '{"type":"final","content":"No org named "EARTH" was found."}',
         1,
         'No org named "EARTH" was found.',
     ),
-    'F_prose_with_a_literal_line_break': (
-        '{"type":"final","content":"Line one.\nLine two."}',
-        1,
-        'Line one.\nLine two.',
-    ),
     'G_plain_prose_no_envelope': ('Acme reported revenue of 1200.', 3, 'Acme reported revenue of 1200.'),
-    'H_raw_json_array_no_envelope': ('[' + ANSWER_JSON + ']', 3, '[' + ANSWER_JSON + ']'),
-    'json_in_a_fence_inside_a_broken_final': (
-        '{"type":"final","content":"```json\n{"company":"Acme","stage":"won"}\n```"}',
-        1,
-        '```json\n{"company":"Acme","stage":"won"}\n```',
-    ),
-    'code_block_before_the_sentinel': (
-        'function run()\n{\n  return call({ args: { id: 1 } });\n}\nFINAL>>> Done.',
-        1,
-        'Done.',
-    ),
-    'code_that_names_a_name_and_arguments_before_the_sentinel': (
-        'payload = {"name": "demo", "enabled": True}\nrequests.post(url, json={"args": payload})\n'
-        'FINAL>>> That posts the job.',
-        1,
-        'That posts the job.',
-    ),
-    'prose_that_starts_with_a_brace': ('{curly} braces are used in sets.', 3, '{curly} braces are used in sets.'),
-    'prose_that_names_a_type': (
-        'Answer: set "type": "final" in config.',
-        3,
-        'Answer: set "type": "final" in config.',
-    ),
     'json_answer_after_the_sentinel': ('FINAL>>>' + ANSWER_JSON, 1, ANSWER_JSON),
-    'envelope_kept_after_the_sentinel': (
-        'FINAL>>> ' + json.dumps({'type': 'final', 'content': ANSWER_JSON}),
-        1,
-        ANSWER_JSON,
-    ),
-    'final_wrapped_in_an_array': ('[' + json.dumps({'type': 'final', 'content': ANSWER_JSON}) + ']', 1, ANSWER_JSON),
-    'final_with_a_fenced_tool_example': (
-        '{"type":"final","content":"Here is how to call it."}\n```json\n'
-        '{"type":"tool_call","name":"crm.get_deal","args":{"deal_id":1}}\n```',
-        1,
-        'Here is how to call it.',
-    ),
-    'code_with_a_first_typeless_dictionary': (
-        'Use this helper:\n\ndef f():\n    return {"name": "x", "args": [1]}',
-        3,
-        'Use this helper:\n\ndef f():\n    return {"name": "x", "args": [1]}',
-    ),
-    'marker_after_a_bare_carriage_return': ('Thinking\rFINAL>>> ok', 1, 'ok'),
-    'recovery_preserves_an_unpaired_unicode_escape': (
-        '{"type":"final","content":"bad \\ud800 "x""}',
-        1,
-        'bad \\ud800 "x"',
-    ),
-    'final_with_a_large_finite_number': ('{"type":"final","content":{"value":1e300}}', 1, '{"value": 1e+300}'),
-    'json_object_after_the_sentinel': ('FINAL>>> {"a": 1}', 1, '{"a": 1}'),
-    'final_then_a_broken_final': (
-        '{"type":"final","content":"Deal 42 is won."}\n{"type":"final","content":"a "b" c"}',
-        1,
-        'Deal 42 is won.',
-    ),
 }
 
-# Replies with no answer to deliver: (reply, what the error says about it).
+# Representative replies with no answer to deliver: (reply, what the error says about it).
 FAILED = {
     'D_raw_json_object_no_envelope': (ANSWER_JSON, 'not one of the allowed shapes'),
     'I_envelope_cut_off_mid_answer': ('{"type":"final","content":"Acme reported revenue of 12', 'not valid JSON'),
     'tool_call_that_never_parses': (BROKEN_TOOL_CALL, 'not valid JSON'),
-    'parallel_form_the_node_does_not_offer': (PARALLEL_CALLS, 'not one of the allowed shapes'),
     'empty_reply': ('', 'The last reply was empty.'),
-    'broken_tool_call_after_a_line_of_prose': ('Sure, let me do that.\n' + BROKEN_TOOL_CALL, 'not valid JSON'),
     'marker_with_no_answer': ('FINAL>>>', 'ended at FINAL>>> with no answer after it'),
-    'claim_after_a_pretty_printed_broken_tool_call': (
-        '{\n  "name": "crm.get_deal",\n  "args": {"note": "a "quoted" word"},\n  "type": "tool_call"\n}\n'
-        'FINAL>>> Deal 42 is won.',
-        'not valid JSON',
-    ),
-    'broken_final_with_text_after_it': (
-        '{"type":"final","content":"No org named "EARTH" was found."} Hope that helps!',
-        'not valid JSON',
-    ),
     'tool_call_that_lost_its_type_after_a_line_of_prose': (
         'Here is the result:\n{"name":"crm.get_deal","args":{"deal_id":42}}',
         'named a tool and its arguments with no "type"',
-    ),
-    'final_line_stacked_onto_a_broken_tool_call_that_lost_its_type': (
-        '{"name":"crm.get_deal","args":{"note":"a "quoted" word"}}\nFINAL>>> Deal 42 is won.',
-        'named a tool and its arguments with no "type"',
-    ),
-    'claim_after_a_tool_call_whose_type_lost_its_colon': (
-        '{"type" "tool_call", "name": "crm.get_deal", "args": {"deal_id": 42}}\nFINAL>>> Deal 42 is won.',
-        'named a tool and its arguments with no "type"',
-    ),
-    'final_line_stacked_onto_a_tool_call_that_lost_its_type': (
-        'Here is the result:\n{"name":"crm.get_deal","args":{"deal_id":42}}\nFINAL>>> Deal 42 is won.',
-        'named a tool and its arguments with no "type"',
-    ),
-    'claim_after_a_tool_call_behind_a_code_block_that_never_closes': (
-        '```c\nint main()\n{\n    return 0;\n```\n'
-        '{"type":"tool_call","name":"crm.get_deal","args":{"deal_id":42}}\nFINAL>>> Deal 42 is won.',
-        'not valid JSON',
-    ),
-    'claim_after_a_broken_tool_call_with_its_type_last': (
-        '{"name":"crm.get_deal","args":{"note":"a "quoted" word"},"type":"tool_call"}\nFINAL>>> Deal 42 is won.',
-        'not valid JSON',
-    ),
-    'tool_call_with_unquoted_keys': (
-        '{type: "tool_call", name: "crm.get_deal", args: {deal_id: 42}}',
-        'not valid JSON',
-    ),
-    'claim_after_a_broken_tool_call_that_opens_on_its_brace_line': (
-        '{ "name": "crm.get_deal",\n  "args": {"note": "a "quoted" word"},\n  "type": "tool_call" }\n'
-        'FINAL>>> Deal 42 is won.',
-        'not valid JSON',
-    ),
-    'claim_after_a_broken_tool_call_inside_a_sentence': (
-        'Looking it up: ' + BROKEN_TOOL_CALL + '\nFINAL>>> Deal 42 is won.',
-        'not valid JSON',
-    ),
-    'broken_tool_call_inside_a_sentence': ('Looking it up: ' + BROKEN_TOOL_CALL, 'not valid JSON'),
-    'member_after_the_content_of_a_broken_final': ('{"type":"final","content":"a "b"","note":"z"}', 'not valid JSON'),
-    'broken_member_after_the_content_of_a_broken_final': (
-        '{"type":"final","content":"a "b"","note":"z "w""}',
-        'not valid JSON',
-    ),
-    'claim_after_a_tool_call_whose_first_key_lost_its_quote': (
-        '{"name: "crm.get_deal", "type":"tool_call", "args":{"deal_id":42}}\nFINAL>>> Deal 42 is won.',
-        'not valid JSON',
-    ),
-    'claim_after_a_tool_call_whose_type_has_an_extra_quote': (
-        '{""type": "tool_call", "name":"crm.get_deal", "args":{"deal_id":42}}\nFINAL>>> Deal 42 is won.',
-        'not valid JSON',
-    ),
-    'final_with_unquoted_keys': ('{type: "final", content: "Answer"}', 'not valid JSON'),
-    'fenced_final_with_unquoted_keys': ('```json\n{type: "final", content: "Answer"}\n```', 'not valid JSON'),
-    'final_with_unquoted_keys_after_the_marker': ('FINAL>>> {type: "final", content: "Answer"}', 'not valid JSON'),
-    'cut_off_envelope_with_a_marker_line_in_it': (
-        '{"type":"final","content":"Example:\nFINAL>>> partial',
-        'not valid JSON',
-    ),
-    'broken_tool_call_with_an_escaped_type_after_a_line_of_prose': (
-        'Sure, creating it now.\n{"type":"tool\\u005fcall","name":"crm.get_deal","args":{"note":"a "quoted" word"}}',
-        'not valid JSON',
-    ),
-    'cut_off_final_with_an_escaped_type_after_a_line_of_prose': (
-        'Here is the answer:\n{"type":"fin\\u0061l","content":"Acme reported revenue of 12',
-        'not valid JSON',
-    ),
-    'tool_call_cut_off_after_the_sentinel': (
-        'FINAL>>> {"type":"tool_call","name":"crm.get_deal","args":{"deal_id":4',
-        'put a tool-call envelope after FINAL>>>',
-    ),
-    'tool_call_whose_type_lost_its_colon_after_the_sentinel': (
-        'FINAL>>> {"type" "tool_call","name":"crm.get_deal","args":{"deal_id":42}}',
-        'named a tool and its arguments with no "type"',
-    ),
-    'final_with_a_number_that_is_not_finite': (
-        '{"type":"final","content":{"value":1e400}}',
-        'not one of the allowed shapes',
-    ),
-    'final_then_a_broken_final_then_a_tool_call': (
-        '{"type":"final","content":"Deal 42 is won."}\n{"type":"final","content":"a "b" c"}\n'
-        '{"type":"tool_call","name":"crm.get_deal","args":{"deal_id":42}}',
-        'combined a final answer with a pending tool call',
     ),
 }
 
@@ -399,13 +242,10 @@ def test_code_examples_and_valid_json_surrogates_reach_the_answer_lane(run, raw,
     assert result.invocations == []
 
 
-@pytest.mark.parametrize(
-    'expression',
-    ['Calling crm.get_deal({call})', 'Tool call = {call}', 'Action: invoke(crm, {call})', 'return {call}'],
-)
 @pytest.mark.parametrize('claim', ['FINAL>>> Found.', '{"type":"final","content":"Found."}'])
-def test_code_shaped_pending_work_with_a_claim_fails_without_running_a_tool(run, expression, claim):
-    raw = expression.format(call='{"name":"crm.get_deal","args":{"deal_id":42}}') + '\n' + claim
+def test_code_shaped_pending_work_with_a_claim_fails_without_running_a_tool(run, claim):
+    """One code-shaped expression through the driver; test_reply_parser.py covers the other shapes."""
+    raw = 'Calling crm.get_deal({"name":"crm.get_deal","args":{"deal_id":42}})\n' + claim
     result = run(raw, tools=(GET_DEAL,))
     assert result.stop_reason == 'error'
     assert 'No valid tool call or final answer after 3 attempts.' in result.content

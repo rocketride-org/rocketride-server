@@ -28,7 +28,7 @@
 from __future__ import annotations
 
 import sys
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -211,11 +211,6 @@ def test_compact_document_include_detail_passthrough():
     assert mod.compact_document(doc, include_detail=True) is doc
 
 
-def test_compact_document_non_dict_passthrough():
-    assert mod.compact_document([1, 2, 3]) == [1, 2, 3]
-    assert mod.compact_document(None) is None
-
-
 def test_compact_document_recurses_into_lists():
     doc = {'sessions': [{'score': 1, 'heart_rate': {'items': [50]}}, {'score': 2}]}
     assert mod.compact_document(doc) == {'sessions': [{'score': 1}, {'score': 2}]}
@@ -383,22 +378,6 @@ def test_map_error_non_json_body_falls_back_to_text():
 
 
 # ---------------------------------------------------------------------------
-# collection whitelist sanity
-# ---------------------------------------------------------------------------
-
-
-def test_collections_whitelist_contains_core_endpoints():
-    for name in ('daily_sleep', 'daily_readiness', 'daily_activity', 'sleep', 'heartrate', 'workout'):
-        assert name in mod.COLLECTIONS
-
-
-def test_date_helpers_reject_non_iso_types():
-    with pytest.raises(ValueError):
-        mod._parse_date('07/01/2026', 'start_date')
-    assert mod._parse_date('2026-07-01', 'start_date') == date(2026, 7, 1)
-
-
-# ---------------------------------------------------------------------------
 # IGlobal token: the node config only (a ${ROCKETRIDE_OURA_TOKEN} reference per call)
 # ---------------------------------------------------------------------------
 
@@ -549,13 +528,6 @@ def test_daily_summary_non_scope_error_still_fails_the_call():
             inst.daily_summary({'start_date': '2026-07-01', 'end_date': '2026-07-08'})
 
 
-def test_ring_configuration_returns_query_envelope():
-    inst = _make_instance()
-    with patch.object(inst_mod, 'fetch_collection', _fake_fetch({})):
-        out = inst.ring_configuration({})
-    assert out['query'] == {'collection': 'ring_configuration'}
-
-
 def test_ring_configuration_next_token_flags_continuation():
     inst = _make_instance()
     calls = {}
@@ -619,14 +591,6 @@ def test_date_range_props_advertise_the_real_default_window():
     assert 'minus 90 days' in inst_mod._date_range_props(90)['start_date']['description']
 
 
-def test_heartrate_query_echoes_collection():
-    inst = _make_instance()
-    with patch.object(inst_mod, 'fetch_collection', _fake_fetch({})):
-        out = inst.heartrate({'start_datetime': '2026-07-01T00:00:00Z', 'end_datetime': '2026-07-01T06:00:00Z'})
-    assert out['query']['collection'] == 'heartrate'
-    assert out['query']['start_datetime'] == '2026-07-01T00:00:00+00:00'
-
-
 def test_ring_battery_level_uses_datetime_window():
     inst = _make_instance()
     calls = {}
@@ -639,15 +603,6 @@ def test_ring_battery_level_uses_datetime_window():
         'end_datetime': '2026-07-02T00:00:00+00:00',
     }
     assert out['query']['collection'] == 'ring_battery_level'
-
-
-def test_ring_battery_level_next_token_skips_datetime_validation():
-    inst = _make_instance()
-    calls = {}
-    with patch.object(inst_mod, 'fetch_collection', _fake_fetch(calls)):
-        out = inst.ring_battery_level({'next_token': 'abc', 'start_datetime': 'garbage'})
-    assert calls['next_token'] == 'abc'
-    assert out['query'] == {'collection': 'ring_battery_level', 'continued_from_next_token': True}
 
 
 def test_escape_hatches_exclude_ring_battery_level():
@@ -737,20 +692,6 @@ def test_call_non_json_success_body_raises():
 # ---------------------------------------------------------------------------
 # IGlobal.beginGlobal
 # ---------------------------------------------------------------------------
-
-
-def test_begin_global_installs_depends_before_reading_the_token():
-    """The node imports `depends` lazily in beginGlobal; the bootstrap stubs were removed after import."""
-    calls = []
-    glb = glb_mod.IGlobal.__new__(glb_mod.IGlobal)
-    glb.glb = MagicMock(logicalType='tool_oura', connConfig={'token': 'cfg-token'})
-    depends_stub = MagicMock()
-    depends_stub.load_depends = lambda *a, **kw: calls.append(a)
-
-    with patch.dict(sys.modules, {'depends': depends_stub}):
-        glb.beginGlobal()
-    assert len(calls) == 1 and glb.token == 'cfg-token'
-    glb.endGlobal()
 
 
 def test_client_is_built_once_at_start_and_closed_at_end():

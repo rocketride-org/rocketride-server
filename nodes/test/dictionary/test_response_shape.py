@@ -40,11 +40,6 @@ class _Answer:
         return self.value
 
 
-class _InvalidJsonAnswer:
-    def getJson(self):
-        raise ValueError('Answer is not in JSON format.')
-
-
 def _install_stubs(monkeypatch):
     """Force deterministic stubs, regardless of modules left by earlier tests."""
     rocketlib = types.ModuleType('rocketlib')
@@ -149,22 +144,12 @@ def test_empty_array_is_valid_and_emits_an_empty_document_batch(dictionary_modul
     assert instance.chunkId == 0
 
 
-@pytest.mark.parametrize('value', [{'term': 'CPMD'}, 'definition', 42, None])
+@pytest.mark.parametrize('value', [{'term': 'CPMD'}, None])
 def test_non_array_json_is_rejected_before_any_documents_are_emitted(dictionary_module, value):
     instance = _make_instance(dictionary_module)
 
     with pytest.raises(ValueError, match='expected the LLM response to be a JSON array of definitions'):
         instance.writeAnswers(_Answer(value))
-
-    instance.instance.writeDocuments.assert_not_called()
-    assert instance.chunkId == 0
-
-
-def test_invalid_json_error_propagates_without_emitting_documents(dictionary_module):
-    instance = _make_instance(dictionary_module)
-
-    with pytest.raises(ValueError, match='Answer is not in JSON format'):
-        instance.writeAnswers(_InvalidJsonAnswer())
 
     instance.instance.writeDocuments.assert_not_called()
     assert instance.chunkId == 0

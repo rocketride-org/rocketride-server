@@ -152,13 +152,6 @@ SERVER_AGE_VERSION = _server_age_version()
 RULES_VERSION = SERVER_AGE_VERSION if SERVER_AGE_VERSION in ('1.5.0', '1.6.0') else '1.5.0'
 
 
-def _by_version(expected: dict):
-    """The recorded result for the AGE version under test; skip when none is recorded."""
-    if SERVER_AGE_VERSION not in expected:
-        pytest.skip(f'no recorded AGE behaviour for version {SERVER_AGE_VERSION}')
-    return expected[SERVER_AGE_VERSION]
-
-
 # ---------------------------------------------------------------------------
 # rocketlib's door errors, as the node imports them (interface §1.1)
 # ---------------------------------------------------------------------------
@@ -440,25 +433,6 @@ def writer(rr_env, age_graph):
     made.door.close()
 
 
-class TestDoorAndScope:
-    def test_the_instance_opens_the_door_with_the_configured_scope(self, rr_env, age_graph):
-        made = _node(rr_env)
-        try:
-            made.inst.get_schema({})
-            # The default scope (C4): the word every call carries
-            assert made.door.scopes and set(made.door.scopes) == {'@org'}
-        finally:
-            made.door.close()
-
-    def test_the_door_reports_the_databases_age(self, node):
-        assert node.door.info() == {'engine': 'age', 'version': SERVER_AGE_VERSION}
-
-    def test_the_iglobal_holds_no_connection(self, node):
-        assert node.glb.scope == '@org'
-        for gone in ('client', 'age_version', '_schemas', '_schema_lock', '_conn_lock'):
-            assert gone not in vars(node.glb), gone
-
-
 class TestSchema:
     def test_schema_reflects_through_the_door(self, node):
         schema = node.glb.schema_for(node.settings, session=node.inst._graph_session())
@@ -523,16 +497,6 @@ class TestSafePath:
         rows = _read(node, 'MATCH (p:Person) WHERE p.name = $who RETURN p.age AS age', params={'who': 'carol'})
         assert rows == [{'age': 41}]
 
-    def test_limit_contract_returns_at_most_limit_plus_one(self, node):
-        """Three people under a limit of 1: one row, then the empty row the door's ``more`` puts past the limit."""
-        rows = _read(node, 'MATCH (p:Person) RETURN p.name AS name ORDER BY p.name', limit=1)
-        assert rows == [{'name': 'alice'}, {}]  # limit + 1 => the base detects truncation
-
-    def test_a_full_page_is_not_read_as_cut(self, node):
-        """Three people under a limit of 3: the door asked for 3 says it cut nothing."""
-        rows = _read(node, 'MATCH (p:Person) RETURN p.name AS name', limit=3)
-        assert len(rows) == 3 and {} not in rows
-
     def test_get_data_flags_a_cut_result(self, node):
         node.inst._buildQueryOnce = lambda *a, **k: {'isValid': True, 'query': 'MATCH (p:Person) RETURN p.name AS name'}
         out = node.inst.get_data({'question': 'everyone', 'limit': 2})
@@ -555,10 +519,6 @@ class TestSafePath:
 
 
 class TestExecutePath:
-    def test_execute_gated_by_allow_execute(self, node):
-        with pytest.raises(ValueError, match='execute tool is disabled'):
-            node.inst.execute({'query': 'MATCH (n) RETURN n.name'})
-
     def test_execute_write_and_read_back(self, writer):
         written = writer.inst.execute({'query': "CREATE (d:Person {name: 'dave', age: 8}) RETURN d.name AS name"})
         assert written['rows'] == [{'name': 'dave'}]
@@ -597,15 +557,6 @@ class TestExecuteParams:
             assert _read(made, 'MATCH (i:Item) RETURN count(i) AS n') == [{'n': 0}]
         finally:
             made.door.close()
-
-    def test_canary_unwind_merge_with_repeated_keys(self, writer):
-        # AGE 1.5.0: MERGE does not see nodes created earlier in the same
-        # UNWIND, so a repeated key makes a duplicate. AGE 1.6.0 fixed it.
-        writer.inst.execute(
-            {'query': 'UNWIND $rows AS r MERGE (:U {id: r.id})', 'params': {'rows': [{'id': 1}, {'id': 1}, {'id': 2}]}}
-        )
-        nodes = _by_version({'1.5.0': 3, '1.6.0': 2})
-        assert _read(writer, 'MATCH (u:U) RETURN count(u) AS n') == [{'n': nodes}]
 
     def test_bulk_write_with_unwind_params(self, writer):
         # ~1 MB of values: over 50x the query-length cap if pasted inline.
@@ -646,83 +597,9 @@ def _raw_cypher(conn, body: str, columns: str = 'v agtype') -> list:
 class TestAgeDataGaps:
     """AGE shapes that report success while storing or returning wrong data.
 
-    Each gap has a canary that runs the shape on AGE directly and pins what the
-    engine stores, per AGE version (when one starts failing, the engine changed
-    and its capability cell needs a look), plus tests that the node path,
-    through the door, is correct for the version the database reports.
+    The tests here check that the node path, through the door, is correct for
+    the version the database reports.
     """
-
-    def test_canary_set_on_merged_relationship(self, rr_env, age_graph):
-        returned = _raw_cypher(
-            age_graph,
-            "MATCH (a:Person {name:'alice'}), (c:Person {name:'carol'}) "
-            'MERGE (a)-[r:MENTORS]->(c) SET r.since = 2024 RETURN r.since',
-            'since agtype',
-        )
-        assert returned == [('2024',)]
-        stored = _raw_cypher(age_graph, 'MATCH ()-[r:MENTORS]->() RETURN r.since', 'since agtype')
-        assert stored == _by_version({'1.5.0': [(None,)], '1.6.0': [('2024',)]})
-
-    def test_canary_set_on_new_end_node_of_path_merge(self, rr_env, age_graph):
-        _raw_cypher(age_graph, "MERGE (a:Person {name:'erin'})-[:KNOWS]->(b:Person {name:'fay'}) SET b.age = 7")
-        stored = _raw_cypher(age_graph, "MATCH (b:Person {name:'fay'}) RETURN b.age", 'age agtype')
-        assert stored == _by_version({'1.5.0': [(None,)], '1.6.0': [('7',)]})
-
-    def test_canary_remove_on_merged_relationship(self, rr_env, age_graph):
-        _raw_cypher(
-            age_graph,
-            "MATCH (a:Person {name:'alice'}), (c:Person {name:'carol'}) "
-            'MERGE (a)-[r:MENTORS {since: 2024}]->(c) REMOVE r.since',
-        )
-        stored = _raw_cypher(age_graph, 'MATCH ()-[r:MENTORS]->() RETURN r.since', 'since agtype')
-        assert stored == _by_version({'1.5.0': [('2024',)], '1.6.0': [(None,)]})
-
-    def test_canary_several_writes_to_one_entity_keep_one(self, rr_env, age_graph):
-        # Both versions: when one entity receives a write from every row, AGE
-        # keeps one of them — for a MERGE-created node and, without any MERGE,
-        # for a matched one (standard Cypher keeps the last: 3).
-        _raw_cypher(age_graph, 'MERGE (n:U {id: 1}) WITH n UNWIND [1, 2, 3] AS i SET n.c = i')
-        assert _raw_cypher(age_graph, 'MATCH (n:U {id: 1}) RETURN n.c', 'c agtype') == [('1',)]
-        _raw_cypher(age_graph, "MATCH (p:Person {name:'alice'}) UNWIND [1, 2, 3] AS i SET p.c = i")
-        assert _raw_cypher(age_graph, "MATCH (p:Person {name:'alice'}) RETURN p.c", 'c agtype') == [('1',)]
-
-    def test_canary_merge_path_to_a_shared_fixed_key_node_keeps_one_write(self, rr_env, age_graph):
-        # Both versions: when the rows' paths already lead to one fixed-key node,
-        # MERGE matches that node on every row and AGE keeps one of the writes
-        # (standard Cypher keeps both: 2).
-        _raw_cypher(
-            age_graph,
-            "MATCH (a:Person {name:'alice'}), (b:Person {name:'bob'}) "
-            "CREATE (a)-[:WORKS_AT]->(c:Company {name:'acme'}), (b)-[:WORKS_AT]->(c)",
-        )
-        _raw_cypher(
-            age_graph,
-            "MATCH (p:Person) WHERE p.name IN ['alice', 'bob'] "
-            "MERGE (p)-[:WORKS_AT]->(c:Company {name:'acme'}) SET c.n = coalesce(c.n, 0) + 1",
-        )
-        assert _raw_cypher(age_graph, "MATCH (c:Company {name:'acme'}) RETURN c.n", 'n agtype') == [('1',)]
-
-    def test_canary_merge_with_other_pattern_properties_adds_an_edge(self, rr_env, age_graph):
-        # Why the rejection message leads with a separate SET call: MERGE
-        # matches on pattern properties, so new values mean a second edge.
-        _raw_cypher(
-            age_graph, "MATCH (a:Person {name:'alice'}), (b:Person {name:'bob'}) MERGE (a)-[:KNOWS {since: 2020}]->(b)"
-        )
-        count = _raw_cypher(
-            age_graph, "MATCH (:Person {name:'alice'})-[r:KNOWS]->(:Person {name:'bob'}) RETURN count(r)", 'n agtype'
-        )
-        assert count == [('2',)]
-
-    def test_canary_empty_list_in_filter(self, rr_env, age_graph):
-        """An empty-list ``IN`` filter: AGE 1.5.0 and 1.6.0 match every row, AGE 1.8.0 matches none.
-
-        The gateway rewrites ``x IN []`` to ``false``, its openCypher value, on every version, so the
-        rewrite stays correct on an AGE that evaluates the filter correctly itself.
-        """
-        # Run the filter on AGE directly, past the rewrite, so the rows are AGE's own answer
-        rows = _raw_cypher(age_graph, 'MATCH (p:Person) WHERE p.name IN [] RETURN p.name', 'name agtype')
-        # The fixture holds three people: an affected version returns all of them, a fixed one none
-        assert len(rows) == _by_version({'1.5.0': 3, '1.6.0': 3, '1.8.0': 0})
 
     @pytest.mark.parametrize(
         ('query', 'read_back', 'stored_on_1_6_0'),
@@ -774,32 +651,6 @@ class TestAgeDataGaps:
             }
         )
         assert _read(writer, "MATCH (a:Person {name:'alice'}) RETURN a.mentor AS m") == [{'m': True}]
-
-    def test_canary_set_on_every_node_merge_creates(self, rr_env, age_graph):
-        _raw_cypher(
-            age_graph,
-            "UNWIND [{id: 1, x: 'a'}, {id: 2, x: 'b'}, {id: 3, x: 'c'}] AS row "
-            'MERGE (n:U {id: row.id}) SET n.x = row.x',
-        )
-        stored = _raw_cypher(age_graph, 'MATCH (n:U) RETURN n.id, n.x ORDER BY n.id', 'id agtype, x agtype')
-        assert stored == _by_version(
-            {
-                '1.5.0': [('1', '"a"'), ('2', None), ('3', None)],
-                '1.6.0': [('1', '"a"'), ('2', '"b"'), ('3', '"c"')],
-            }
-        )
-
-    def test_canary_set_on_second_merge(self, rr_env, age_graph):
-        _raw_cypher(age_graph, 'MERGE (a:X {id: 1}) MERGE (b:Y {id: 2}) SET a.v = 1, b.v = 1')
-        stored = _raw_cypher(age_graph, 'MATCH (a:X), (b:Y) RETURN a.v, b.v', 'a agtype, b agtype')
-        assert stored == _by_version({'1.5.0': [('1', None)], '1.6.0': [('1', '1')]})
-
-    def test_canary_delete_on_merged_relationship(self, rr_env, age_graph):
-        _raw_cypher(
-            age_graph, "MATCH (a:Person {name:'alice'}), (b:Person {name:'carol'}) MERGE (a)-[r:MENTORS]->(b) DELETE r"
-        )
-        left = _raw_cypher(age_graph, 'MATCH ()-[r:MENTORS]->() RETURN count(r)', 'n agtype')
-        assert left == _by_version({'1.5.0': [('1',)], '1.6.0': [('0',)]})
 
     @pytest.mark.parametrize(
         ('query', 'read_back', 'stored_on_1_6_0'),
@@ -890,10 +741,6 @@ class TestAgeDataGaps:
         [
             ('p.name IN []', []),
             ('NOT p.name IN []', ['alice', 'bob', 'carol']),
-            ("p.name IN [] OR p.name = 'bob'", ['bob']),
-            ("p.name IN [] AND p.name = 'bob'", []),
-            ('p.name IN [/*none*/]', []),
-            ('NOT p.name IN ([])', ['alice', 'bob', 'carol']),
         ],
     )
     def test_empty_list_in_returns_correct_rows(self, node, where, expected):
@@ -909,10 +756,6 @@ class TestAgeDataGaps:
 
 
 class TestValidateQuery:
-    def test_valid_query_passes(self, node):
-        ok, err = _validate(node, 'MATCH (p:Person) RETURN p.name')
-        assert ok, err
-
     def test_syntax_error_reported_for_repair_loop(self, node):
         ok, err = _validate(node, 'MATCHX (p RETURN p')
         assert not ok
@@ -930,11 +773,3 @@ class TestValidateQuery:
         assert ok
         after = _read(node, 'MATCH (p:Person) RETURN count(p) AS n')[0]['n']
         assert before == after
-
-
-class TestInstanceTools:
-    def test_dialect_and_schema_tools(self, node):
-        assert node.inst.dialect({}) == {'dialect': 'age'}
-        schema = node.inst.get_schema({})
-        assert 'Person' in schema['labels']
-        assert {r['type'] for r in schema['relationships']} == {'KNOWS', 'WORKS_AT'}

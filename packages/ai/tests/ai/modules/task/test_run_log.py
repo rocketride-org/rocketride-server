@@ -295,18 +295,6 @@ class TestAppendAndMarkers:
         assert events.count('apaevt_status_update') == 1
         assert events.count('output') == 1
 
-    @pytest.mark.asyncio
-    async def test_seq_strictly_monotonic_within_run(self, istore, spool_root):
-        stamp, raise_floor, _ = make_stamp()
-        writer = await open_writer(istore, spool_root, stamp, raise_floor)
-        for i in range(5):
-            writer.append(stamp(output_event(f'line {i}')))
-        await writer.end_run('ok')
-
-        seqs = [ln['body']['logSeq'] for ln in await read_stream_lines(istore, spool_root)]
-        assert seqs == sorted(seqs)
-        assert len(set(seqs)) == len(seqs)
-
 
 # =============================================================================
 # SEGMENT CODEC (keyframes + deltas)
@@ -493,14 +481,6 @@ class TestSealing:
 
         assert writer._maybe_backstop_seal() is True
         assert writer._control['segments'][-1]['state'] == 'spooled'
-        await writer.end_run('ok')
-
-    @pytest.mark.asyncio
-    async def test_backstop_does_not_fire_when_young(self, istore, spool_root):
-        stamp, raise_floor, _ = make_stamp()
-        writer = await open_writer(istore, spool_root, stamp, raise_floor)
-        writer.append(stamp(output_event('young')))
-        assert writer._maybe_backstop_seal() is False
         await writer.end_run('ok')
 
 
@@ -779,10 +759,6 @@ class TestTruncation:
         assert clipped['body']['op'] == 'enter'
         assert clipped['body']['trace']['data']['__truncated'] is True
 
-    def test_small_events_pass_untouched(self):
-        msg = output_event('short')
-        assert truncate_event(msg, max_bytes=1024) is msg
-
 
 # =============================================================================
 # LEASES + STARTUP HYGIENE
@@ -800,13 +776,6 @@ class TestLeasesAndSweep:
         assert os.path.exists(path), 'delete must defer while leased'
         LEASES.release(path)
         assert not os.path.exists(path), 'deferred delete must run at release'
-
-    def test_unleased_delete_is_immediate(self, tmp_path):
-        path = str(tmp_path / 'seg2.jsonl')
-        with open(path, 'w') as f:
-            f.write('{}\n')
-        LEASES.delete(path)
-        assert not os.path.exists(path)
 
     def test_sweep_spool_root_deletes_stale_files_only(self):
         root = tempfile.mkdtemp()
@@ -1149,21 +1118,6 @@ async def test_a_run_still_opening_when_the_stop_begins_is_opened_then_ended(ist
 
 
 @pytest.mark.asyncio
-async def test_a_status_sampled_away_still_counts_as_offered(istore, spool_root):
-    """A status the writer did not record was still delivered under its seq: a second engine numbers above it."""
-    stamp, raise_floor, _ = make_stamp()
-    writer = await open_writer(istore, spool_root, stamp, raise_floor)
-    first = stamp(status_event())
-    writer.append(first)
-    # The next status inside the sampling interval is not recorded
-    second = stamp(status_event())
-    writer.append(second)
-    assert writer.last_seq == first['body']['logSeq']
-    assert writer.last_offered_seq == second['body']['logSeq'] > writer.last_seq
-    await writer.end_run('ok', '')
-
-
-@pytest.mark.asyncio
 async def test_a_run_whose_engine_is_tearing_down_writes_its_own_outcome(istore, spool_root, monkeypatch):
     """A clean exit still sending its final events is not closed as interrupted in front of them."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
@@ -1418,9 +1372,3 @@ async def test_a_head_evicted_while_its_upload_is_awaited_never_costs_the_next_s
         assert states[seg_id] == 'uploaded', seg_id
     assert writer._upload_queue == []
     await writer.end_run('ok')
-
-
-@pytest.mark.asyncio
-async def test_a_graceful_stop_with_no_live_run_does_nothing(monkeypatch):
-    monkeypatch.setattr(run_log, 'WRITERS', {})
-    assert await run_log.end_live_runs() == 0

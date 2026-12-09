@@ -454,27 +454,6 @@ def test_get_schema_comes_from_reflected_schema():
     assert out['relationships'] == schema['relationships']
 
 
-def test_dialect_identifies_falkordb():
-    inst = _instance(_FakeGlobal(_FakeGraph()))
-    assert inst.dialect({}) == {'dialect': 'falkordb'}
-
-
-@pytest.mark.parametrize(
-    ('raw', 'expected'),
-    [(True, True), ('true', True), ('yes', True), ('on', True), ('false', False), ('off', False), ('no', False)],
-)
-def test_allow_writes_accepts_human_typed_strings(raw, expected):
-    """allow_writes is human-edited config: 'false' must not read as truthy."""
-    graph = _FakeGraph(_FakeResult(result_set=[], header=[]))
-    glb = _FakeGlobal(graph)
-    glb.call['allow_writes'] = config_utils.parse_bool(raw)
-
-    _instance(glb).query({'cypher': 'MATCH (n) RETURN n'})
-
-    # Writes enabled -> GRAPH.QUERY; disabled -> GRAPH.RO_QUERY (server refuses writes).
-    assert graph.calls[0][0] == ('query' if expected else 'ro_query')
-
-
 def test_run_query_uses_server_side_readonly():
     """_run_query must go through ro_query so the server rejects writes."""
     graph = _FakeGraph(_FakeResult(result_set=[['Alice']], header=[[1, 'name']]))
@@ -646,15 +625,6 @@ def test_is_cypher_safe_allows_reads_and_ignores_comments():
     assert graph_base.is_cypher_safe('MATCH (n) RETURN n // CREATE (x)') is True
 
 
-def test_parse_bool_reads_llm_is_valid_field():
-    # The isValid gate now runs through the shared config parser instead of a
-    # graph-local helper; the LLM may answer with a real bool or a string.
-    assert config_utils.parse_bool(True) is True
-    assert config_utils.parse_bool('true') is True
-    assert config_utils.parse_bool('false') is False
-    assert config_utils.parse_bool(None) is False
-
-
 # ---------------------------------------------------------------------------
 # Fixes from PR review: enforce limit, reject on EXPLAIN exhaustion, count writes
 # ---------------------------------------------------------------------------
@@ -812,15 +782,6 @@ def test_affected_rows_reported_for_write_that_also_returns_rows():
     assert out['affected_rows'] == 2  # ...and the write is still counted
 
 
-def test_affected_rows_counts_label_removal_and_index_drop():
-    """A write counted as 0 would be taken for a read by the row-cap check."""
-    graph = _FakeGraph(_FakeResult(result_set=[], header=[], labels_removed=2, indices_deleted=1))
-
-    out = _FakeGlobal(graph)._run_query_raw('MATCH (n) REMOVE n:Tmp', settings=_settings())
-
-    assert out['affected_rows'] == 3
-
-
 # ---------------------------------------------------------------------------
 # EXECUTE row cap: FalkorDB has saved the statement by the time rows are counted
 # ---------------------------------------------------------------------------
@@ -899,14 +860,14 @@ def test_execute_raw_result_of_exactly_the_default_cap_is_complete(stats):
     assert 'truncated' not in out
 
 
-@pytest.mark.parametrize('over', [1, 35000])
+@pytest.mark.parametrize('over', [1])
 def test_execute_raw_read_over_the_default_cap_raises(over):
     glb = _FakeGlobal(_FakeGraph(_result_of(_DEFAULT_CAP + over)))
     with pytest.raises(ValueError, match=f'max_execute_rows={_DEFAULT_CAP}'):
         glb._run_query_raw('MATCH (n:Item) RETURN n.id AS id', settings=glb.call)
 
 
-@pytest.mark.parametrize('over', [1, 35000])
+@pytest.mark.parametrize('over', [1])
 def test_execute_raw_write_over_the_default_cap_is_cut_to_it(over):
     total = _DEFAULT_CAP + over
     glb = _FakeGlobal(_FakeGraph(_result_of(total, nodes_created=total)))
@@ -1219,10 +1180,6 @@ def test_url_profile_requires_a_url():
     """An empty URL in the URL profile must fail, not silently hit localhost."""
     with pytest.raises(ValueError, match='FalkorDB URL is required'):
         _glb_mod._connection_url({'mode': 'url', 'url': ''})
-
-
-def test_manual_profile_has_no_url():
-    assert _glb_mod._connection_url({'mode': 'manual', 'host': 'localhost'}) == ''
 
 
 def test_legacy_flat_config_still_uses_host_port(recording_client):

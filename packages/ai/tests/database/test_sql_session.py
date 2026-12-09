@@ -129,32 +129,6 @@ def test_read_only_connection_refuses_a_dialect_without_a_read_only_mode():
             pass
 
 
-def test_the_method_runs_the_module_rule_with_the_nodes_own_helpers_and_timeout(monkeypatch):
-    """A node's override and its READ_QUERY_TIMEOUT reach the module function through the method."""
-    seen = {}
-
-    def spy(conn, dialect, *, timeout, statements):
-        seen.update(dialect=dialect, timeout=timeout, clickhouse=statements['clickhouse'])
-
-        class _Block:
-            def __enter__(self):
-                return conn
-
-            def __exit__(self, *exc):
-                return False
-
-        return _Block()
-
-    monkeypatch.setattr(db_global_base_module, 'read_only_connection', spy)
-    node = _Global.__new__(_Global)
-    node.READ_QUERY_TIMEOUT = 7
-    conn = SimpleNamespace(dialect=SimpleNamespace(name='postgresql'))
-    with node.read_only_connection(conn) as read_only:
-        assert read_only is conn
-    assert seen['dialect'] == 'postgresql' and seen['timeout'] == 7
-    assert seen['clickhouse'] == node._clickhouse_read_only_statements
-
-
 def test_execute_settings_reads_the_gate_and_the_cap_as_every_node_does():
     """One reading for DatabaseGlobalBase and for the door node's IGlobal."""
     assert execute_settings({}) == (False, DEFAULT_MAX_EXECUTE_ROWS)

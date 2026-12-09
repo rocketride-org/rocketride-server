@@ -29,42 +29,7 @@ from __future__ import annotations
 import ast
 import inspect
 
-import pytest
-import rocketlib
 from rocketlib import gateway as gateway_module
-from rocketlib.filters import IEndpointBase, IGlobalBase, IInstanceBase
-from rocketlib.gateway import NodeServer, node_server
-
-
-def _instance():
-    """An instance as a node author writes one; ``server`` needs nothing the engine sets."""
-
-    class _Node(IInstanceBase):
-        pass
-
-    return _Node()
-
-
-def test_it_is_exported_beside_the_doors():
-    for name in ('setNodeGateway', 'GatewayError', 'NodeServer'):
-        assert name in rocketlib.__all__
-        assert getattr(rocketlib, name) is getattr(gateway_module, name)
-
-
-def test_every_base_has_the_one_server():
-    assert isinstance(node_server, NodeServer)
-    # Each base now hands back its own BindingServer, because that is where
-    # credentials(type) lives, and each one DELEGATES to the one NodeServer:
-    # what matters is that no base gets a server of its own, not that the
-    # three are the same object
-    for served in (_instance().server, IGlobalBase().server, IEndpointBase().server):
-        assert served._global_server is node_server
-
-
-def test_a_node_cannot_replace_it():
-    with pytest.raises(AttributeError):
-        _instance().server = object()
-
 
 # ==== The gateway is the engine's (R389) =======================================
 

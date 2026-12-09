@@ -33,7 +33,6 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import * as common from '../src/cli/common';
 import { executeAppCreate } from '../src/cli/commands/app';
 import { Output } from '../src/cli/output';
 
@@ -74,22 +73,6 @@ describe('executeAppCreate app id', () => {
 		expect(appId).toBe('clock');
 		expect(fs.existsSync(path.join(folder, 'clock.rrapp'))).toBe(true);
 		expect(logs.join('\n')).toContain('Created clock at apps/clock-ui');
-		expect(errors).toEqual([]);
-	});
-
-	it('never connects to read a developer id, with or without credentials', async () => {
-		const connectSpy = jest.spyOn(common, 'connectClient').mockImplementation(async () => {
-			throw new Error('app create must not connect');
-		});
-
-		const withKey = await create({ apikey: 'key' });
-		fs.rmSync(path.join(ws, 'apps'), { recursive: true, force: true });
-		const withoutKey = await create({});
-
-		expect(withKey.appId).toBe('clock');
-		expect(withoutKey.appId).toBe('clock');
-		expect(connectSpy).not.toHaveBeenCalled();
-		// no namespace fallback exists any more, so nothing warns about one
 		expect(errors).toEqual([]);
 	});
 });

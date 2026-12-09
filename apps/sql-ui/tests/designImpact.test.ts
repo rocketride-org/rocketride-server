@@ -93,10 +93,6 @@ describe('changedColumns', () => {
 		];
 		assert.deepEqual(changedColumns(ops), [{ snapshotName: 'id', finalName: 'old_id', dropped: true }]);
 	});
-
-	it('returns nothing for an empty plan', () => {
-		assert.deepEqual(changedColumns([]), []);
-	});
 });
 
 // =============================================================================

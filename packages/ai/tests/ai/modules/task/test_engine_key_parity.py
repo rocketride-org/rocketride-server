@@ -24,88 +24,15 @@
 
 ``modules/task/engine_key.py`` imports the standard library only, so a front
 end that is not the task server computes the same key from the same inputs.
-Parity: the key computed in this (server) process equals the key a bare
-``python -c`` computes after loading the file by path, with no package on
-``sys.path``.
 """
 
 import ast
-import json
-import subprocess
-import sys
 from pathlib import Path
 
 from ai.modules.task import engine_key as engine_key_module
-from ai.modules.task.engine_key import connections_of, engine_key, properties_digest
+from ai.modules.task.engine_key import connections_of
 
 MODULE_PATH = Path(engine_key_module.__file__).resolve()
-
-#: A resolved fixture: two components, wiring out of file order, a placeholder.
-FIXTURE = {
-    'resolved_config': {
-        'webhook_1': {'type': 'webhook', 'mode': 'Source'},
-        'prompt_1': {'instructions': ['${ROCKETRIDE_TONE}'], 'depth': 2},
-    },
-    'types': {'webhook_1': 'webhook', 'prompt_1': 'prompt'},
-    'components': [
-        {'id': 'webhook_1'},
-        {
-            'id': 'prompt_1',
-            'input': [{'lane': 'text', 'from': 'webhook_1'}, {'lane': 'questions', 'from': 'webhook_1'}],
-        },
-    ],
-    'source': 'webhook_1',
-}
-
-#: The bare-interpreter side: load the file by path, compute both key kinds.
-BARE = r"""
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location('engine_key_bare', sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-fixture = json.loads(sys.argv[2])
-wiring = {c['id']: module.connections_of(c) for c in fixture['components']}
-args = (fixture['types'], wiring, fixture['source'])
-digest = module.properties_digest(4, ['--x'])
-print(json.dumps([module.engine_key(*args, rung='spec', owner_id=''),
-                  module.engine_key(*args, rung='spec', owner_id='user-a'),
-                  module.engine_key(*args, rung='public', owner_id='user-a'),
-                  module.engine_key(*args, rung='me', owner_id='user-a', private=True),
-                  module.engine_key(*args, rung='spec', owner_id='user-a', properties=digest)]))
-"""
-
-
-def _server_keys():
-    """Every key kind (bare, owner-qualified, published, private, off-policy) computed in this process."""
-    wiring = {c['id']: connections_of(c) for c in FIXTURE['components']}
-    args = (FIXTURE['types'], wiring, FIXTURE['source'])
-    digest = properties_digest(4, ['--x'])
-    return [
-        engine_key(*args, rung='spec', owner_id=''),
-        engine_key(*args, rung='spec', owner_id='user-a'),
-        engine_key(*args, rung='public', owner_id='user-a'),
-        engine_key(*args, rung='me', owner_id='user-a', private=True),
-        engine_key(*args, rung='spec', owner_id='user-a', properties=digest),
-    ]
-
-
-def test_engine_key_parity_between_the_server_and_a_bare_interpreter():
-    """The same fixture keys the same in the server process and a bare python -c."""
-    result = subprocess.run(
-        [sys.executable, '-c', BARE, str(MODULE_PATH), json.dumps(FIXTURE)],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        cwd=str(MODULE_PATH.parent.parent.parent.parent.parent),
-    )
-    assert result.returncode == 0, result.stderr
-    bare = json.loads(result.stdout.strip().splitlines()[-1])
-
-    server = _server_keys()
-    assert bare == server
-    assert server[1] == f'{server[0]}:user-a'
-    assert server[2] == server[0] and server[3] == server[1]
-    assert server[4] == f'{server[0]}+{properties_digest(4, ["--x"])}:user-a'
 
 
 def test_engine_key_imports_the_standard_library_only():

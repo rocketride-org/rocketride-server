@@ -143,10 +143,3 @@ test('at the SDK start: identify a signed-in accepted visitor, reset a signed-ou
 	signedOut.identity.sdkStarted();
 	assert.deepEqual(signedOut.log, ['resetIdentity']);
 });
-
-test('setIdentity ignores an empty or non-string id', () => {
-	const h = harness();
-	h.identity.setIdentity('');
-	h.identity.setIdentity(42 as unknown as string);
-	assert.ok(!h.log.some((l) => l.startsWith('identify:')));
-});

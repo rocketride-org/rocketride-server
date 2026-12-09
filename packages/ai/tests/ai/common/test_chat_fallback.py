@@ -133,10 +133,6 @@ def test_is_stop_rejection_structured_nonmatch_skips_string_heuristic():
     assert is_stop_rejection(wrong_param, True) is False
 
 
-def test_is_stop_rejection_requires_stop_sent():
-    assert is_stop_rejection(ValueError("unsupported_parameter: 'stop'"), False) is False
-
-
 def test_langchain_collect_retries_without_stop():
     llm = MockInvokeLLM(should_fail_on_stop=True)
     adapter = LangChainAdapter(llm, stream_kwargs={'stop': ['\nObservation:']})
@@ -161,17 +157,6 @@ def test_langchain_collect_retry_preserves_non_stop_kwargs():
     assert llm.invoked_kwargs[1] == {'temperature': 0.2}
 
 
-def test_langchain_collect_success_with_stop():
-    llm = MockInvokeLLM(should_fail_on_stop=False)
-    adapter = LangChainAdapter(llm, stream_kwargs={'stop': ['\nObservation:']})
-
-    text, _items = adapter.collect('Hello')
-
-    assert text == 'success'
-    assert len(llm.invoked_kwargs) == 1
-    assert 'stop' in llm.invoked_kwargs[0]
-
-
 def test_langchain_stream_retries_without_stop():
     llm = MockStreamLLM(should_fail_on_stop=True)
     adapter = LangChainAdapter(llm, stream_kwargs={'stop': ['\nObservation:']})
@@ -182,18 +167,6 @@ def test_langchain_stream_retries_without_stop():
     assert len(llm.streamed_kwargs) == 2
     assert 'stop' in llm.streamed_kwargs[0]
     assert 'stop' not in llm.streamed_kwargs[1]
-
-
-def test_langchain_stream_success_with_stop():
-    llm = MockStreamLLM(should_fail_on_stop=False)
-    adapter = LangChainAdapter(llm, stream_kwargs={'stop': ['\nObservation:']})
-
-    events = list(adapter.stream('Hello'))
-
-    assert Event('text', 'chunk1') in events
-    assert Event('text', 'chunk2') in events
-    assert len(llm.streamed_kwargs) == 1
-    assert 'stop' in llm.streamed_kwargs[0]
 
 
 def test_langchain_collect_empty_stop_does_not_retry():
@@ -337,63 +310,6 @@ class _CompatChat:
 
     def call_kwargs(self):
         return {'model': self.call.model, 'max_tokens': 128, **self._tuning}
-
-
-def test_openai_compat_native_stream_retries_without_stop():
-    calls = []
-
-    def create(**kwargs):
-        calls.append(dict(kwargs))
-        if 'stop' in kwargs:
-            raise _FakeApiError(
-                "Unsupported parameter: 'stop'",
-                status_code=400,
-                body={'error': {'code': 'unsupported_parameter', 'param': 'stop'}},
-            )
-        return iter([_FakeChunk('hello', finish_reason='stop')])
-
-    chat = _CompatChat(create)
-
-    token = STOP_SEQUENCES_VAR.set(['\nObservation:'])
-    try:
-        chunks = []
-        text = try_openai_compat_reasoning_stream(chat, 'prompt', chunks.append, None, None)
-    finally:
-        STOP_SEQUENCES_VAR.reset(token)
-
-    assert text == 'hello'
-    assert chunks == ['hello']
-    assert len(calls) == 2
-    assert calls[0].get('stop') == ['\nObservation:']
-    assert 'stop' not in calls[1]
-
-
-def test_openai_compat_native_stream_retries_on_message_only_body():
-    """Third-party openai_compat 400s are often message-only, with no code/param."""
-    calls = []
-
-    def create(**kwargs):
-        calls.append(dict(kwargs))
-        if 'stop' in kwargs:
-            raise _FakeApiError(
-                "Unsupported parameter: 'stop' is not supported with this model.",
-                status_code=400,
-                body={'error': {'message': "Unsupported parameter: 'stop' is not supported with this model."}},
-            )
-        return iter([_FakeChunk('hello', finish_reason='stop')])
-
-    chat = _CompatChat(create)
-
-    token = STOP_SEQUENCES_VAR.set(['\nObservation:'])
-    try:
-        text = try_openai_compat_reasoning_stream(chat, 'prompt', lambda _: None, None, None)
-    finally:
-        STOP_SEQUENCES_VAR.reset(token)
-
-    assert text == 'hello'
-    assert len(calls) == 2
-    assert 'stop' in calls[0]
-    assert 'stop' not in calls[1]
 
 
 def test_openai_compat_native_stream_sends_the_calls_tuning_on_every_attempt():

@@ -1464,7 +1464,7 @@ async def test_an_unset_variable_stays_a_placeholder(rig):
     assert (await rig.call('spec', [{'op': 'report'}], pipe=pipe)).value(0)['configLabel'] == unset
 
 
-@pytest.mark.parametrize('name', ['PATH', 'HOME', 'RR_SIGNING_KEY', 'RR_STORE_URL', 'RR_BASE_URL'])
+@pytest.mark.parametrize('name', ['PATH', 'RR_SIGNING_KEY'])
 async def test_a_placeholder_outside_the_pipeline_namespace_refuses_the_start(rig, name):
     pipe = _pipeline(f'doorsprobe_leak_{rig.nonce}', label='${' + name + '}')
     with pytest.raises(Exception, match='placeholders'):

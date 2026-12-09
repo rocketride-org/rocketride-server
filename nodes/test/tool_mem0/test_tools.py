@@ -14,7 +14,6 @@ event-poll loop runs instantly.
 
 Covers:
 * ``_coerce_messages`` — messages array, ``content`` fallback, role default.
-* ``_event_id_of`` — top-level vs results-wrapped event id.
 * ``_shape_add`` — terminal SUCCEEDED/FAILED, queued (PENDING / receipt), sync.
 * ``_shape_results`` — row shaping incl. memory/text fallback and bare list.
 * ``remember`` — POST body, scope, async wait/poll to a terminal event.
@@ -84,9 +83,9 @@ def _stand_in_session():
     A stand-in for the helper, NOT a stand-in for what the helper promises: it cannot show what a
     redirect carries, because that is decided inside the real library. What it keeps is this
     module's own arrangement, where ``requests`` is a stand-in whose session records what was sent
-    through it. The redirect itself is read with the real library in
-    ``test_tool_mem0_redirect.py``, and that is the test to change if this one ever looks like
-    proof of the policy.
+    through it. The redirect policy itself is read with the real library in
+    ``packages/ai/tests/ai/common/utils/test_no_env_http.py``, and that is the test to change if
+    this one ever looks like proof of the policy.
 
     The session comes from the module object the NODE holds, not from ``sys.modules``: this module
     restores ``sys.modules`` after importing the node, so the real library is the one installed by
@@ -180,7 +179,6 @@ try:
     from tool_mem0.IInstance import (  # noqa: E402
         IInstance,
         _coerce_messages,
-        _event_id_of,
         _shape_add,
         _shape_results,
     )
@@ -280,14 +278,6 @@ def test_coerce_messages_variants():
     assert _coerce_messages(None, 'noted', 'assistant') == [{'role': 'assistant', 'content': 'noted'}]
     assert _coerce_messages(None, '   ', None) == []
     assert _coerce_messages([{'role': 'user', 'content': ''}], None, None) == []
-
-
-def test_event_id_of_variants():
-    """Event id parsed from top-level or results-wrapped responses."""
-    assert _event_id_of({'event_id': 'e2'}) == 'e2'
-    assert _event_id_of({'results': [{'event_id': 'e1', 'status': 'PENDING'}]}) == 'e1'
-    assert _event_id_of({'results': []}) == ''
-    assert _event_id_of([]) == ''
 
 
 def test_shape_add_variants():

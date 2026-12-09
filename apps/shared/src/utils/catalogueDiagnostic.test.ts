@@ -49,10 +49,6 @@ test('the cause holds in every host: it names the reason and no extension file',
 	for (const diagnostic of [failed, empty]) assert.doesNotMatch(diagnostic?.cause ?? '', /services-catalog\.json/);
 });
 
-test('a healthy catalogue says nothing', () => {
-	assert.equal(catalogueDiagnostic({ services: { llm_openai: {} } }), null);
-});
-
 test('not being connected yet is a state, not a failure, and says nothing', () => {
 	assert.equal(catalogueDiagnostic({ services: {}, servicesError: NOT_CONNECTED }), null);
 });

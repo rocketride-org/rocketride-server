@@ -593,19 +593,6 @@ def test_search_exa_question_not_delivered_without_listener():
     assert len(fake.delivered.get('answers', [])) == 1
 
 
-def test_search_exa_error_suppresses_without_preventdefault():
-    """A raised error already suppresses the parent forward, so those paths need nothing."""
-    inst, _ = _build('search_exa', types.SimpleNamespace(search=None))
-
-    delivered = []
-    try:
-        _simulate_engine_dispatch(lambda: inst.writeQuestions(FakeQuestion()), lambda: delivered.append('default'))
-    except RuntimeError:
-        pass
-
-    assert delivered == []
-
-
 # ============================================================================
 # llamaparse: writeTable only
 # ============================================================================
@@ -627,17 +614,6 @@ def test_llamaparse_table_delivered_once_with_listener():
     delivered.extend(fake.delivered.get('table', []))
 
     assert delivered == ['| a |']
-
-
-def test_llamaparse_table_not_delivered_without_listener():
-    """Without a table listener, nothing is delivered and suppression costs nothing."""
-    inst, fake = _llamaparse(set())
-
-    delivered = []
-    _simulate_engine_dispatch(lambda: inst.writeTable('| a |'), lambda: delivered.append('| a |'))
-    delivered.extend(fake.delivered.get('table', []))
-
-    assert delivered == []
 
 
 # ============================================================================

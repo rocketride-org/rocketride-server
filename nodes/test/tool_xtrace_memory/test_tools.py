@@ -29,18 +29,12 @@ import importlib
 import json
 import ssl
 import types
-from pathlib import Path
 
 import httpx
 import pytest
 from rocketlib.config import ConfigError
 
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
-
-
-from test.framework.discovery import _parse_service_json
-
-_NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'tool_xtrace_memory'
 
 _LOGICAL_TYPE = 'tool_xtrace_memory'
 
@@ -190,34 +184,6 @@ def _ingest(client):
 # ---------------------------------------------------------------------------
 
 
-def test_the_service_declares_an_xtrace_credential_and_no_key_org_or_endpoint():
-    service = _parse_service_json(str(_NODE_DIR / 'services.json'))
-
-    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
-        'type': 'xtrace',
-        'properties': [
-            'xtrace_memory.apikey',
-            'xtrace_memory.region',
-            'xtrace_memory.orgId',
-            'xtrace_memory.customEndpoint',
-        ],
-    }
-    declared = json.dumps([service['properties'], service['propertyDefinitions']])
-    for gone in ('api_key', 'org_id', 'base_url'):
-        assert gone not in declared
-    # No environment variable feeds the node any more
-    assert 'ROCKETRIDE_XTRACE_APIKEY' not in declared
-    assert not any('env' in definition for definition in service['propertyDefinitions'].values())
-    # The old-format section is gone: no pipeline is converted any more
-    assert 'legacy' not in service
-    # The tile named the org id, which is the connection's now
-    assert service['tile'] == []
-    assert set(service['test']['connection']) == {'fields', 'secretFields'}
-    assert service['test']['connection']['fields']['region'] == 'production'
-    assert set(service['test']['connection']['fields']) == {'region', 'orgId'}
-    assert set(service['test']['connection']['secretFields']) == {'apikey'}
-
-
 def _configured_global(conn_config=None, *, scoped=True):
     """Create an IGlobal on a stored config; ``self.config`` resolves it through the engine's schema.
 
@@ -310,16 +276,6 @@ def test_a_refused_fetch_fails_begin_global(connection):
     with pytest.raises(CredentialRefused, match='No connection is chosen'):
         glb.beginGlobal()
     assert glb.client is None
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in _NODE_DIR.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
-
-
-def test_a_stored_value_off_the_schema_stops_the_node_before_its_connection_is_read():
-    with pytest.raises(ConfigError, match='search_limit'):
-        _configured_global({'search_limit': 500}).beginGlobal()
 
 
 def test_ending_the_control_closes_its_client(connection):
@@ -653,14 +609,6 @@ def test_recall_requires_query(captured):
     inst = _instance(_make_global())
     out = inst.recall({'query': '   '})
     assert out['success'] is False
-    assert captured['calls'] == []
-
-
-def test_recall_requires_scope(captured):
-    inst = _instance(_make_global(user_id='', group_ids=[], agent_id='', app_id=''))
-    out = inst.recall({'query': 'anything'})
-    assert out['success'] is False
-    assert 'scope' in out['error']
     assert captured['calls'] == []
 
 

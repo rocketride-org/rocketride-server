@@ -206,40 +206,6 @@ test('untrusted: a multi-line HTML block shows as text, every element in it iner
 	assert.match(html, /&lt;script&gt;/);
 });
 
-test('inheritText: a note keeps its own color: no inline color on the wrapper or its paragraphs', () => {
-	const html = renderToStaticMarkup(
-		<div style={{ color: 'rgb(1, 2, 3)', fontSize: '0.75rem' }}>
-			<MarkdownRenderer untrusted inheritText content={'first\n\nsecond with `code`'} />
-		</div>,
-	);
-	// The renderer's own wrapper (the second div) sets no style, and no paragraph or code sets a color or a size
-	assert.match(html, /^<div style="color:rgb\(1, 2, 3\);font-size:0.75rem"><div>/);
-	// (a whole property name: inline code's background-color is its box, not a text color)
-	assert.doesNotMatch(html, /<(?:p|code) style="(?:[^"]*;)?(?:color|font-size):/);
-});
-
-test('inheritText: a table takes the note color and size too', () => {
-	const html = renderToStaticMarkup(<MarkdownRenderer untrusted inheritText content={'| a | b |\n|---|---|\n| 1 | 2 |'} />);
-	assert.match(html, /<table\b/);
-	assert.doesNotMatch(html, /<(?:table|th|td) style="[^"]*(?:color|font-size)/);
-	// Default mode keeps its own table sizes and header color
-	const own = renderToStaticMarkup(<MarkdownRenderer content={'| a | b |\n|---|---|\n| 1 | 2 |'} />);
-	assert.match(own, /<th style="[^"]*font-size:12px[^"]*color:var\(--rr-text-secondary\)/);
-	assert.match(own, /<td style="[^"]*font-size:12px/);
-});
-
-test('inheritText: a code block keeps its typeface but takes the note size', () => {
-	const html = renderToStaticMarkup(<MarkdownRenderer untrusted inheritText content={'```js\nconst a = 1;\n```'} />);
-	assert.match(html, /font-size:inherit/);
-	assert.doesNotMatch(html, /font-size:12px/);
-});
-
-test('default: the wrapper and paragraphs set their own color and size, as before', () => {
-	const html = renderToStaticMarkup(<MarkdownRenderer content="text" />);
-	assert.match(html, /^<div style="font-size:13px;line-height:1.6;color:var\(--rr-text-primary\)/);
-	assert.match(html, /<p style="margin:4px 0;color:var\(--rr-text-primary\)">/);
-});
-
 test('untrusted: an html block shows as code, not a live frame', () => {
 	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content={'```html\n<img src="http://example.test/x.png">\n```'} />);
 	assert.doesNotMatch(html, /<iframe\b/i);
@@ -344,12 +310,6 @@ test('inline code is styled as a span; a fenced or indented block with no langua
 	// A block with a language draws its own box, with no <pre> around it
 	const highlighted = renderToStaticMarkup(<MarkdownRenderer content={'```js\nconst a = 1;\n```'} />);
 	assert.doesNotMatch(highlighted, /<pre\b/);
-});
-
-test('inheritText: inline code keeps its typeface and box but takes the note color and size', () => {
-	const html = renderToStaticMarkup(<MarkdownRenderer inheritText content="run `npm test` now" />);
-	assert.match(html, /<code style="background-color:var\(--rr-bg-widget\);[^"]*font-family:var\(--rr-font-mono, monospace\)">npm test<\/code>/);
-	assert.doesNotMatch(html, /font-size:12px|color:var\(--rr-text-primary\)/);
 });
 
 test('no renderer leaves the hast node on an element as node="[object Object]"', () => {

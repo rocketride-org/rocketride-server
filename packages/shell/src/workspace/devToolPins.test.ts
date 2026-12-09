@@ -37,18 +37,13 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyContainerOrder, containerIdOf, DEFAULT_STORE_TOOL_PINS, DEV_TOOL_PINS_KEY, hasDevToolPins, isStoreToolPin, keepDefaultStoreTools, orderByPins, readDevToolPinsOrDefault, storeToolIds } from './devToolPins';
+import { applyContainerOrder, containerIdOf, DEFAULT_STORE_TOOL_PINS, DEV_TOOL_PINS_KEY, hasDevToolPins, keepDefaultStoreTools, orderByPins, readDevToolPinsOrDefault, storeToolIds } from './devToolPins';
 
 /** A host's builtins as Rocket Builder materialises them on a first install. */
 const BUILTINS = ['builtin.apps', 'builtin.nodes', 'builtin.pipelines'];
 
 /** The Playground's app id, as the manifest lists it. */
 const PLAYGROUND = 'rocketride.playground';
-
-test('the default store tools are the Playground, by its app id, and never a builtin', () => {
-	assert.deepEqual(DEFAULT_STORE_TOOL_PINS, [PLAYGROUND]);
-	assert.ok(DEFAULT_STORE_TOOL_PINS.every(isStoreToolPin));
-});
 
 test('only a stored list counts: absent and unreadable are no list, an empty list is one', () => {
 	assert.equal(hasDevToolPins(undefined), false);

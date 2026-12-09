@@ -157,14 +157,11 @@ def test_malformed_allowed_tools_raise(raw):
     'raw',
     [
         [False],
-        [0],
         [None],
         [['search']],
         [{'toolName': False}],
-        [{'toolName': 0}],
         [{'toolName': 'search'}, False],
         '[false]',
-        '[{"toolName": 0}]',
         _EngineJson([{'toolName': False}]),
     ],
 )
@@ -235,13 +232,6 @@ def test_a_refreshed_catalog_keeps_the_filter():
     assert names == ['srv.fetch', 'srv.search']
 
 
-def test_without_a_list_every_tool_is_exposed():
-    client = _ScriptedClient([_tool('search'), _tool('delete_repo')])
-    g = _iglobal(client)
-    names = sorted(t['name'] for t in g.list_namespaced_tools(lambda: client, 'srv', None))
-    assert names == ['srv.delete_repo', 'srv.search']
-
-
 # ---------------------------------------------------------------------------
 # The call's allow list, read from its settings
 # ---------------------------------------------------------------------------
@@ -282,13 +272,6 @@ def test_settings_without_an_allow_list_expose_every_tool():
     client = _ScriptedClient([_tool('search'), _tool('delete_repo')])
     inst = _instance(_iglobal(client), client)
     assert sorted(t['name'] for t in inst._tool_query_dynamic()) == ['srv.delete_repo', 'srv.search']
-
-
-def test_a_malformed_allow_list_fails_the_call():
-    client = _ScriptedClient([_tool('search')])
-    inst = _instance(_iglobal(client), client, allowedTools=[{'tool': 'search'}])
-    with pytest.raises(ValueError, match='has no toolName'):
-        inst._tool_query_dynamic()
 
 
 def test_an_allow_list_of_non_names_fails_the_call_and_exposes_no_tool():

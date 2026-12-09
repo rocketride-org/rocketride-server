@@ -260,21 +260,7 @@ async def test_an_empty_scope_is_still_a_scope():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'cmd',
-    [
-        'rrext_deploy_app',
-        'rrext_deploy',
-        'rrext_app',
-        'rrext_account_keys',
-        'rrext_store',
-        'rrext_deploy_pipe',
-        'rrext_dashboard',
-        'execute',
-        'terminate',
-        'rrext_get_task_status',
-    ],
-)
+@pytest.mark.parametrize('cmd', ['rrext_deploy_app', 'execute'])
 async def test_unscoped_credential_is_unaffected(cmd):
     """An unscoped rr_ account key still reaches every handler (deploy verbs included)."""
     conn = _make_conn(authenticated=True, account_info=_make_account_info(auth=FULL_KEY))

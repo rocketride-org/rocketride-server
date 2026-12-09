@@ -177,21 +177,6 @@ def test_app_entry_info_auth_exception_answers_anonymously(monkeypatch):
     assert asyncio.run(shell_mod._app_entry_info('tok', 'app.x')) is None
 
 
-def test_real_deny_is_still_cached(monkeypatch):
-    """Control: an error tuple from authenticate (a real deny) is cached as before."""
-    account = _Account()
-    _setup(monkeypatch, account)
-
-    async def deny(token):
-        account.authentications += 1
-        return (401, 'invalid token')
-
-    account.authenticate = deny
-    assert _dirs() == {}
-    assert _dirs() == {}
-    assert account.authentications == 1
-
-
 def test_an_outage_leaves_nothing_in_the_cache(monkeypatch):
     """The anonymous answer of an outage is not stored at all: the map stays empty."""
     account = _Account(outages=1)

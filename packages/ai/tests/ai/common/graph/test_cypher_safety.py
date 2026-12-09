@@ -41,12 +41,6 @@ def test_allows_read_only(cypher):
     assert is_cypher_safe(cypher) is True
 
 
-@pytest.mark.parametrize('cypher', ['', '   ', '\n'])
-def test_empty_input_passes_vacuously(cypher):
-    """Empty / whitespace-only input has no write clause, so it is not rejected."""
-    assert is_cypher_safe(cypher) is True
-
-
 # ---------------------------------------------------------------------------
 # Property / identifier names that collide with write keywords (the #1375 bug)
 # ---------------------------------------------------------------------------

@@ -35,13 +35,11 @@ def test_each_flag_answers_its_own_question(monkeypatch, flags, hosted, shared_h
         (['engine', 'node.py'], None),
         (['engine', 'node.py', '--modelserver='], None),
         (['engine', 'node.py', '--modelserver=localhost:5590'], 'localhost:5590'),
-        (['engine', 'node.py', '--modelserver=wss://model.rocketride.dev:443'], 'wss://model.rocketride.dev:443'),
         (['engine', 'node.py', '--modelserver=first', '--modelserver=second'], 'first'),
-        (['engine', 'node.py', '--hosted'], None),
     ],
 )
 def test_model_server_address_reads_the_first_non_empty_flag(monkeypatch, argv, address):
-    """The address is returned as given; an empty value is no model server; --hosted alone is none."""
+    """The address is returned as given; an empty value is no model server."""
     monkeypatch.setattr(sys, 'argv', argv)
     assert hosting.model_server_address() == address
     assert hosting.delegates_to_model_server() is (address is not None)

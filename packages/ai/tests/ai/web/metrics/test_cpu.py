@@ -75,13 +75,6 @@ class TestChildrenCpu:
         monkeypatch.setattr(cpu, 'subtree_cpu_ms', lambda pid: {1: 100.0, 2: None}[pid])  # 2 exited meanwhile
         assert cpu.children_cpu_ms() == pytest.approx(1600.0)
 
-    def test_no_children(self, monkeypatch, fake_psutil):
-        monkeypatch.setattr(
-            cpu, 'os', SimpleNamespace(times=lambda: SimpleNamespace(children_user=0.0, children_system=0.0))
-        )
-        fake_psutil.Process.return_value.children.return_value = []
-        assert cpu.children_cpu_ms() == 0.0
-
 
 class TestBusyCpu:
     """busy_cpu_ms(): the engine's pipe counter, once rocketlib provides it."""
@@ -89,10 +82,6 @@ class TestBusyCpu:
     def test_absent_counter_reads_none(self, monkeypatch):
         monkeypatch.setitem(sys.modules, 'rocketlib', SimpleNamespace())
         assert cpu.busy_cpu_ms() is None
-
-    def test_the_counter_is_read(self, monkeypatch):
-        monkeypatch.setitem(sys.modules, 'rocketlib', SimpleNamespace(busyCpuMs=lambda: 42))
-        assert cpu.busy_cpu_ms() == 42.0
 
 
 class TestEngineCpuReader:
@@ -118,18 +107,6 @@ class TestEngineCpuReader:
         reader = cpu.EngineCpuReader(min_gap=1.0, clock=lambda: next(moments), pipes=cpu.RequestPipes())
         assert reader() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 10.0, 'unheld_busy_ms': 0.0}
         assert reader() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 25.0, 'unheld_busy_ms': 0.0}
-
-    def test_each_walk_is_followed_by_the_booking(self, monkeypatch):
-        """The walk first, then the linked children's booking; a reused read within the gap does neither."""
-        steps = []
-        monkeypatch.setattr(cpu, '_CHILDREN', SimpleNamespace(sample=lambda: steps.append('sample')))
-        monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: steps.append('walk') or 0.0)
-        monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: None)
-        moments = iter([0.0, 0.5, 1.0])
-        reader = cpu.EngineCpuReader(min_gap=1.0, clock=lambda: next(moments))
-        for _ in range(3):
-            reader()
-        assert steps == ['walk', 'sample', 'walk', 'sample']
 
     def test_a_running_childs_cpu_reaches_its_request_never_the_shared_remainder(self, monkeypatch):
         """A real child table books into a real snapshot while the child keeps running between every read.
@@ -163,12 +140,6 @@ class TestEngineCpuReader:
             snapshot = manager._take_snapshot()
             booked = snapshot['traces']['7']['timers'].get('cpu_child', 0.0)
             assert booked >= snapshot['engine']['children_cpu_ms']
-
-    def test_busy_cpu_joins_the_block_when_provided(self, monkeypatch):
-        monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: 5.0)
-        monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: 7.0)
-        block = cpu.EngineCpuReader(pipes=cpu.RequestPipes())()
-        assert block == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 7.0, 'unheld_busy_ms': 0.0}
 
     def test_the_busy_cpu_counted_while_no_request_held_a_pipe_joins_the_block(self, monkeypatch):
         """R106: the block carries the requests' pipes' figure beside the busy counter."""

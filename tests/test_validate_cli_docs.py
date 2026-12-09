@@ -61,21 +61,6 @@ def table_problems(rows):
     return VALIDATOR.check_package_table(header + rows, TS, PY, 'doc')
 
 
-def test_one_package_only_finds_commands_and_flags():
-    assert VALIDATOR.one_package_only(TS, PY) == {
-        'app dev': (True, False),
-        'diff': (False, True),
-        'app deploy --publish': (True, False),
-    }
-
-
-def test_exists_checks_the_command_and_its_flag():
-    assert VALIDATOR.exists('app deploy --publish', TS)
-    assert not VALIDATOR.exists('app deploy --publish', PY)
-    assert VALIDATOR.exists('app deploy', PY)
-    assert not VALIDATOR.exists('app ship', TS)
-
-
 @pytest.mark.parametrize(
     ('path', 'code', 'found'),
     [

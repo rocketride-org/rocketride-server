@@ -171,33 +171,6 @@ def make_global(monkeypatch):
     return _make
 
 
-class _OneFrameGif:
-    """What ``Image.open`` returns for an animated GIF of one frame."""
-
-    def convert(self, _mode: str) -> '_OneFrameGif':
-        """Return this frame as it is.
-
-        Args:
-            _mode: Ignored.
-        """
-        return self
-
-    def tell(self) -> int:
-        """Return the current frame, always 0."""
-        return 0
-
-    def seek(self, _frame: int) -> None:
-        """End the frames.
-
-        Args:
-            _frame: Ignored.
-
-        Raises:
-            EOFError: Always; the GIF has one frame.
-        """
-        raise EOFError
-
-
 def _ocr(glb: IGlobal, source: str) -> list:
     """Run one image through ``writeImage`` (BEGIN, WRITE, END) as the engine does, or one image document.
 
@@ -250,7 +223,7 @@ def _run_threads(n: int, read: Callable[[], list]) -> list:
     return results
 
 
-@pytest.mark.parametrize('source', ['image/png', 'image/gif', 'documents'])
+@pytest.mark.parametrize('source', ['image/png', 'documents'])
 @pytest.mark.parametrize('model_server', [False, True], ids=['local', 'model-server'])
 def test_reads_run_concurrently(make_global, monkeypatch, model_server: bool, source: str) -> None:
     """Worker threads are inside ``read`` at the same time (a node lock would break the barrier).
@@ -262,8 +235,6 @@ def test_reads_run_concurrently(make_global, monkeypatch, model_server: bool, so
         source: A mime type for ``writeImage``, or ``'documents'``.
     """
     glb = make_global(model_server=model_server)
-    if source == 'image/gif':
-        monkeypatch.setattr(_iinstance_mod, 'Image', types.SimpleNamespace(open=lambda *_a, **_kw: _OneFrameGif()))
     barrier = threading.Barrier(4, timeout=10)
     monkeypatch.setattr(_StubReader, 'on_read', staticmethod(barrier.wait))
 

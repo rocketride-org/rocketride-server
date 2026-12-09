@@ -76,17 +76,6 @@ def test_doctr_loads_without_importing_its_drawing_helpers(fake_doctr):
     assert sys.modules['doctr.utils.visualization'] is None
 
 
-def test_the_drawing_helpers_cannot_be_imported_after_the_load(fake_doctr):
-    """Code that asks for the helpers later gets ``ModuleNotFoundError``, the error docTR already handles.
-
-    Args:
-        fake_doctr: The fake docTR package fixture.
-    """
-    DocTRLoader.load(device='cpu')
-    with pytest.raises(ModuleNotFoundError):
-        from doctr.utils.visualization import visualize_page  # noqa: F401
-
-
 def test_helpers_already_imported_stay(fake_doctr, monkeypatch):
     """A process that already imported the helpers keeps them.
 

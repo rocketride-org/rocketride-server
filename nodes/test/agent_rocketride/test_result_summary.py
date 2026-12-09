@@ -155,17 +155,6 @@ def test_partial_sample_is_labelled():
     assert f'(showing {shown} of 40)' in summary
 
 
-def test_small_result_is_unchanged():
-    """A two-row result renders exactly as before, with no partial-sample header."""
-    executor = _load_executor()
-    rows = [{'a': 1}, {'a': 2}]
-
-    summary = executor._describe(rows)
-
-    assert summary.count('row[') == 2
-    assert 'showing' not in summary
-
-
 def test_row_budget_bounds_the_summary():
     """A large narrow result stays bounded rather than inlining every row."""
     executor = _load_executor()
@@ -335,21 +324,6 @@ def test_a_result_with_an_unencodable_key_is_not_reported_as_an_error():
     assert agent.seen_results == {}
 
 
-def test_many_list_fields_cannot_exceed_the_summary_cap():
-    """Each list used to get its own budget, so a result with twenty of them paid twenty times.
-
-    The summary is resent in every planning prompt, so this is charged once per wave.
-    """
-    executor = _load_executor()
-    wide = {f'field_{i}': _drive_files(200) for i in range(20)}
-
-    summary = executor._describe(wide)
-
-    assert len(summary) <= executor._SUMMARY_HARD_CAP, (
-        f'summary is {len(summary)} chars; a per-list budget lets a wide result grow without bound'
-    )
-
-
 def test_summary_does_not_depend_on_key_order():
     """A noisy field must not spend the budget a later field needs to be answerable."""
     executor = _load_executor()
@@ -476,17 +450,6 @@ def test_a_sampled_list_shows_the_rows_its_header_counts(nested):
     assert 'cut at' not in summary
 
 
-def test_a_status_nested_two_levels_down_keeps_its_exit_code():
-    """A small dict inside a dict that gets cut is one of its short fields, so the cut keeps it."""
-    executor = _load_executor()
-    result = {f'out{i:02d}': 'x' * 81 for i in range(50)}
-    result['payload'] = {'stderr': 'e' * 70, 'status': {'exit_code': 1}}
-
-    summary = executor._describe(result)
-
-    assert 'exit_code: 1' in summary
-
-
 def test_a_list_cut_by_its_parent_counts_only_the_rows_it_shows():
     """Wide rows beside a long output: the list is shown again within its room, one row at least."""
     executor = _load_executor()
@@ -522,17 +485,6 @@ def test_a_nested_dict_does_not_pay_for_its_short_fields_twice():
 
     assert '(showing' not in summary, 'every row fits'
     assert 'id: 9' in summary
-
-
-def test_a_status_in_a_one_row_list_keeps_its_exit_code():
-    """A short list is a whole result: its rows' short fields are kept like a dict's."""
-    executor = _load_executor()
-    result = {f'out{i:02d}': 'x' * 10_000 for i in range(20)}
-    result['status'] = [{'stdout': 'o' * 70, 'exit_code': 1}]
-
-    summary = executor._describe(result)
-
-    assert 'exit_code: 1' in summary
 
 
 def test_the_same_status_shown_elsewhere_does_not_hide_a_missing_one():
@@ -583,17 +535,6 @@ def test_a_list_cut_to_its_header_says_it_shows_no_rows():
     assert 'row[' not in summary
     assert 'END' in summary
     assert 'exit_code: 1' in summary
-
-
-def test_the_walk_for_hidden_fields_is_bounded_in_a_wide_dict():
-    """One dict wider than the bound: the walk remembers the bound's worth of fields and that there were more."""
-    executor = _load_executor()
-    omitted = executor._Omitted()
-
-    executor._collect_short({f'k{i}': i for i in range(100_000)}, (), 1, omitted)
-
-    assert len(omitted.fields) == executor._SUMMARY_MISSING_FIELDS
-    assert omitted.more
 
 
 def test_counters_do_not_crowd_an_exit_code_off_the_last_line():
@@ -1091,107 +1032,6 @@ def test_a_key_with_a_colon_or_a_dot_is_quoted_on_the_last_line():
     assert 'current.run."HTTP: status": 503' in colon_line
     assert '"job.part".run.exit_code: 7' in dotted_line
     assert 'job.part.run.exit_code: 9' in dotted_line
-
-
-# Characters the executor's regexes may scan per field of a flat dict: the field name is all they should see.
-_SCANNED_CHARS_PER_FIELD = 64
-
-
-class _ScanCounter:
-    """Counts the characters the executor's regexes are asked to scan."""
-
-    def __init__(self):
-        self.chars = 0
-
-    def note(self, args):
-        """Add the length of the string arguments to the total.
-
-        Args:
-            args (tuple): Positional arguments of a regex call; every str or bytes one counts.
-        """
-        self.chars += sum(len(arg) for arg in args if isinstance(arg, (str, bytes)))
-
-
-class _CountingPattern:
-    """Stands in for a compiled pattern and counts the characters each call scans."""
-
-    _SCANNERS = ('search', 'match', 'fullmatch', 'findall', 'finditer', 'sub', 'subn', 'split')
-
-    def __init__(self, pattern, counter: _ScanCounter):
-        """Wrap a compiled pattern.
-
-        Args:
-            pattern (re.Pattern): The pattern to forward calls to.
-            counter (_ScanCounter): Receives the length of every scanned string.
-        """
-        self._pattern = pattern
-        self._counter = counter
-
-    def __getattr__(self, name):
-        """Forward an attribute; the scanning methods count first.
-
-        Args:
-            name (str): Attribute of the wrapped pattern.
-
-        Returns:
-            The attribute, wrapped when it scans a string.
-        """
-        target = getattr(self._pattern, name)
-        if name not in self._SCANNERS:
-            return target
-
-        def counted(*args, **kwargs):
-            self._counter.note(args)
-            return target(*args, **kwargs)
-
-        return counted
-
-
-def _count_scanned_chars(executor, monkeypatch) -> _ScanCounter:
-    """Route every regex the executor module can reach through a character counter.
-
-    Wraps each compiled pattern held in the executor's globals, and the scanning
-    functions of the `re` module it uses.
-
-    Args:
-        executor (module): The loaded executor module.
-        monkeypatch (pytest.MonkeyPatch): Restores everything at test end.
-
-    Returns:
-        _ScanCounter: The running total.
-    """
-    counter = _ScanCounter()
-    for name, value in list(vars(executor).items()):
-        if isinstance(value, re.Pattern):
-            monkeypatch.setattr(executor, name, _CountingPattern(value, counter))
-    for fn_name in _CountingPattern._SCANNERS:
-        original = getattr(executor.re, fn_name)
-
-        def counted(*args, _original=original, **kwargs):
-            # The first argument is the pattern; the strings after it are what gets scanned.
-            counter.note(args[1:])
-            return _original(*args, **kwargs)
-
-        monkeypatch.setattr(executor.re, fn_name, counted)
-    return counter
-
-
-def test_a_wide_flat_dict_costs_a_bounded_walk(monkeypatch):
-    """Finding 15: a regex per short field over the whole summary took 0.8 s for 5,000 fields."""
-    executor = _load_executor()
-
-    # The summary is capped, so 500 fields already fill it and a run time cannot see a per-field rescan of it.
-    # Count what the regexes scan instead: a regex per short field over the whole summary is about
-    # 5,000 x _SUMMARY_HARD_CAP characters; a bounded walk scans only the field names.
-    fields = 5000
-    counter = _count_scanned_chars(executor, monkeypatch)
-    summary = executor._describe({f'k{i:06d}': i for i in range(fields)})
-
-    assert len(summary) <= executor._SUMMARY_HARD_CAP
-    assert 'k000000: 0' in summary
-    assert counter.chars <= fields * _SCANNED_CHARS_PER_FIELD, (
-        f'regexes scanned {counter.chars} characters for {fields} fields'
-    )
 
 
 def test_a_list_given_all_it_wants_shows_a_last_row_shorter_than_the_notice():

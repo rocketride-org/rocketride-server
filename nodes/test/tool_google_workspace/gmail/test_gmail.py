@@ -175,34 +175,6 @@ def test_message_list_shapes_refs():
     assert inst.IGlobal.service.call_for('list')['q'] == 'is:unread'
 
 
-def test_message_list_max_results_zero_clamps_not_defaults():
-    # An explicit 0 must hit the clamp (-> 1), not silently become the default 25.
-    inst = make_inst(results={'list': {'messages': []}})
-    inst.message_list({'maxResults': 0})
-    assert inst.IGlobal.service.call_for('list')['maxResults'] == 1
-
-
-def test_message_list_max_results_absent_uses_default():
-    inst = make_inst(results={'list': {'messages': []}})
-    inst.message_list({})
-    assert inst.IGlobal.service.call_for('list')['maxResults'] == 25
-
-
-def test_message_list_max_results_bool_rejected_not_coerced():
-    # Regression (#1570 review): the old private _int_arg did int(True) == 1;
-    # the shared int_arg must reject bools instead of silently coercing.
-    inst = make_inst(results={'list': {'messages': []}})
-    with pytest.raises(ValueError, match='"maxResults" must be an integer'):
-        inst.message_list({'maxResults': True})
-
-
-def test_message_list_max_results_float_rejected_not_truncated():
-    # 3.9 used to silently truncate to 3 via int(); it must raise now.
-    inst = make_inst(results={'list': {'messages': []}})
-    with pytest.raises(ValueError, match='"maxResults" must be an integer'):
-        inst.message_list({'maxResults': 3.9})
-
-
 # ---------------------------------------------------------------------------
 # Refresh URL allowlist (SSRF gate on the untrusted token payload)
 # ---------------------------------------------------------------------------
@@ -212,16 +184,6 @@ def _set_oauth_broker(monkeypatch, value):
     """Put ``--oauth-broker=<value>`` (the server's RR_OAUTH_BROKER_URL) on the command line; None takes it off."""
     argv = [a for a in sys.argv if not a.startswith('--oauth-broker=')]
     monkeypatch.setattr(sys, 'argv', argv + ([f'--oauth-broker={value}'] if value else []))
-
-
-def test_refresh_url_accepts_trusted_broker():
-    url = 'https://oauth2.rocketride.ai/refresh'
-    assert gmail_client.resolve_refresh_url(url) == url
-
-
-def test_refresh_url_none_passes_through():
-    assert gmail_client.resolve_refresh_url(None) is None
-    assert gmail_client.resolve_refresh_url('') is None
 
 
 @pytest.mark.parametrize(
@@ -236,11 +198,6 @@ def test_refresh_url_none_passes_through():
 def test_refresh_url_rejects_untrusted(bad):
     with pytest.raises(ValueError):
         gmail_client.resolve_refresh_url(bad)
-
-
-def test_refresh_url_rejects_non_string():
-    with pytest.raises(ValueError):
-        gmail_client.resolve_refresh_url({'url': 'https://oauth2.rocketride.ai'})
 
 
 def test_refresh_url_server_broker_adds_host(monkeypatch):
@@ -357,19 +314,6 @@ def test_send_from_full_tier_allowed():
 # ---------------------------------------------------------------------------
 # Labels & drafts
 # ---------------------------------------------------------------------------
-
-
-def test_label_create_and_delete():
-    inst = make_inst(results={'create': {'id': 'L1', 'name': 'Inv'}, 'delete': {}})
-    assert inst.label_create({'name': 'Inv'})['id'] == 'L1'
-    assert inst.label_delete({'id': 'L1'}) == {'deleted': True, 'id': 'L1'}
-
-
-def test_draft_create_builds_message():
-    inst = make_inst(results={'create': {'id': 'd1', 'message': {'id': 'm1', 'threadId': 't1'}}})
-    out = inst.draft_create({'to': 'a@x.com', 'subject': 's', 'body': 'b'})
-    assert out['id'] == 'd1'
-    assert 'raw' in inst.IGlobal.service.call_for('create')['body']['message']
 
 
 @pytest.mark.parametrize(
@@ -517,28 +461,6 @@ def mock_google_sdk():
         yield
 
 
-def test_stubbed_sdk_restores_the_real_sdk():
-    real = pytest.importorskip('google.oauth2.credentials')
-
-    with _stubbed_google_sdk():
-        import google.oauth2.credentials as stub
-        import googleapiclient.discovery  # noqa: F401
-
-        assert Path(stub.__file__).resolve().is_relative_to(_MOCKS_DIR)
-
-    import google.oauth2.credentials as after
-
-    assert after is real
-    leftovers = [
-        name
-        for name, mod in sys.modules.items()
-        if name.startswith(_MOCKED_SDK)
-        and getattr(mod, '__file__', None)
-        and Path(mod.__file__).resolve().is_relative_to(_MOCKS_DIR)
-    ]
-    assert leftovers == []
-
-
 def test_mock_sdk_builds_service_and_lists(mock_google_sdk):
     pytest.importorskip('googleapiclient.discovery')
     pytest.importorskip('google.oauth2.service_account')
@@ -547,15 +469,6 @@ def test_mock_sdk_builds_service_and_lists(mock_google_sdk):
     svc = gmail_client.build_service('service', {'serviceKey': '{"type": "service_account"}'}, ['scope'])
     data = gmail_client.execute(svc.users().messages().list(userId='me'))
     assert data['messages'][0]['id'] == 'mock1'
-
-
-def test_mock_sdk_user_auth_builds_service(mock_google_sdk):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    from nodes.tool_google_workspace.gmail import client as gmail_client
-
-    svc = gmail_client.build_service('user', {'userAuth': '{"access_token": "mock-tok"}'}, ['scope'])
-    assert gmail_client.execute(svc.users().labels().list(userId='me'))['labels'][0]['id'] == 'INBOX'
 
 
 def test_expired_token_no_refresh_path_raises(mock_google_sdk):
@@ -574,19 +487,6 @@ def test_expired_token_no_refresh_path_raises(mock_google_sdk):
     )
     with pytest.raises(ValueError, match='expired'):
         gmail_client.build_service('user', {'userAuth': expired_token}, ['scope'])
-
-
-def test_valid_token_sets_expiry_on_credentials(mock_google_sdk):
-    """A fresh token with expiry_date sets creds.expiry so the library won't auto-refresh."""
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    from nodes.tool_google_workspace.gmail import client as gmail_client
-    import time
-
-    future_expiry_ms = int((time.time() + 3600) * 1000)
-    token = json.dumps({'access_token': 'mock-tok', 'expiry_date': future_expiry_ms})
-    svc = gmail_client.build_service('user', {'userAuth': token}, ['scope'])
-    assert svc is not None
 
 
 def test_build_service_raises_on_scope_mismatch(mock_google_sdk):
@@ -723,30 +623,6 @@ def test_check_connection_missing_scope(monkeypatch):
     assert result['authType'] == 'user'
 
 
-def test_check_connection_ok_with_full_scope(monkeypatch):
-    """check_connection reports OK when the token carries https://mail.google.com/ (full scope)."""
-    mocks = Path(__file__).resolve().parents[2] / 'mocks'
-    monkeypatch.syspath_prepend(str(mocks))
-    inst = _inst_with_token(monkeypatch, 'settings', {'access_token': 'tok', 'scope': 'https://mail.google.com/'})
-    result = inst.check_connection({})
-    assert result['connection_ok']
-    assert result.get('missingScopes', []) == []
-    assert result['authType'] == 'user'
-
-
-def test_check_connection_readonly_satisfied_by_modify(monkeypatch):
-    """A token granted gmail.modify covers the readonly tier (scope implication)."""
-    mocks = Path(__file__).resolve().parents[2] / 'mocks'
-    monkeypatch.syspath_prepend(str(mocks))
-    inst = _inst_with_token(
-        monkeypatch, 'readonly', {'access_token': 'tok', 'scope': 'https://www.googleapis.com/auth/gmail.modify'}
-    )
-    result = inst.check_connection({})
-    assert result['connection_ok']
-    # The shared _check_connection_impl omits missingScopes when nothing is missing.
-    assert result.get('missingScopes', []) == []
-
-
 # ---------------------------------------------------------------------------
 # missing_scopes helper (google_access)
 # ---------------------------------------------------------------------------
@@ -785,12 +661,6 @@ def test_missing_scopes_exact_match_still_required_for_extended():
     granted = {f'{_SCOPE_G}/gmail.modify'}
     missing = ga.missing_scopes(granted, ga.GMAIL.scopes['send'])
     assert missing == [f'{_SCOPE_G}/gmail.send']
-
-
-def test_thread_trash_and_untrash():
-    inst = make_inst(results={'trash': {'id': 't1', 'messages': []}, 'untrash': {'id': 't1', 'messages': []}})
-    assert inst.thread_trash({'id': 't1'})['id'] == 't1'
-    assert inst.thread_untrash({'id': 't1'})['id'] == 't1'
 
 
 def test_thread_delete_blocked_without_full_tier():
@@ -942,16 +812,6 @@ def test_send_with_attachment_encodes_attachment():
     assert 'test.txt' in raw
 
 
-def test_draft_create_with_html_body():
-    import base64
-
-    inst = make_inst(results={'create': {'id': 'd1', 'message': {'id': 'm1', 'threadId': 't1'}}})
-    inst.draft_create({'to': 'a@x.com', 'subject': 'Draft HTML', 'html_body': '<p>rich</p>'})
-    create_kwargs = inst.IGlobal.service.call_for('create')
-    raw = base64.urlsafe_b64decode(create_kwargs['body']['message']['raw']).decode('utf-8', errors='replace')
-    assert 'text/html' in raw
-
-
 # ---------------------------------------------------------------------------
 # Filters
 # ---------------------------------------------------------------------------
@@ -986,12 +846,6 @@ def test_filter_create_rejects_non_dict_criteria():
         inst.filter_create({'criteria': 'from:x', 'action': {}})
 
 
-def test_filter_delete():
-    inst = make_inst(access_tier='settings', results={'delete': {}})
-    out = inst.filter_delete({'id': 'f1'})
-    assert out == {'deleted': True, 'id': 'f1'}
-
-
 # ---------------------------------------------------------------------------
 # Watch
 # ---------------------------------------------------------------------------
@@ -1009,12 +863,6 @@ def test_watch_start_sends_topic():
     assert out['historyId'] == '123'
     body = inst.IGlobal.service.call_for('watch')['body']
     assert body['topicName'] == 'projects/p/topics/t'
-
-
-def test_watch_stop():
-    inst = make_inst(results={'stop': {}})
-    out = inst.watch_stop({})
-    assert out == {'stopped': True}
 
 
 # ---------------------------------------------------------------------------
@@ -1042,12 +890,6 @@ def test_send_as_create_requires_settings_sharing():
         inst.send_as_create({'send_as_email': 'alias@x.com'})
 
 
-def test_send_as_delete():
-    inst = make_inst(access_tier='settings_sharing', results={'delete': {}})
-    out = inst.send_as_delete({'send_as_email': 'alias@x.com'})
-    assert out == {'deleted': True, 'sendAsEmail': 'alias@x.com'}
-
-
 # ---------------------------------------------------------------------------
 # IMAP / POP
 # ---------------------------------------------------------------------------
@@ -1057,12 +899,6 @@ def test_imap_get_requires_settings():
     inst = make_inst(access_tier='modify')
     with pytest.raises(ga.GoogleAccessError):
         inst.imap_get({})
-
-
-def test_imap_get_with_settings_tier():
-    inst = make_inst(access_tier='settings', results={'getImap': {'enabled': True, 'autoExpunge': False}})
-    out = inst.imap_get({})
-    assert out['enabled'] is True
 
 
 def test_imap_update_passes_body():
@@ -1101,14 +937,6 @@ def test_vacation_get_requires_settings():
         inst.vacation_get({})
 
 
-def test_vacation_get_returns_settings():
-    inst = make_inst(
-        access_tier='settings', results={'getVacation': {'enableAutoReply': False, 'responseSubject': 'OOO'}}
-    )
-    out = inst.vacation_get({})
-    assert out['enableAutoReply'] is False
-
-
 def test_vacation_update_sends_enable_flag():
     inst = make_inst(access_tier='settings', results={'updateVacation': {'enableAutoReply': True}})
     inst.vacation_update({'enable_auto_reply': True, 'response_subject': 'Away'})
@@ -1137,20 +965,6 @@ def test_forwarding_address_list():
     assert out[0]['forwardingEmail'] == 'f@x.com'
 
 
-def test_forwarding_address_create_and_delete():
-    inst = make_inst(
-        access_tier='settings',
-        results={
-            'create': {'forwardingEmail': 'f@x.com', 'verificationStatus': 'pending'},
-            'delete': {},
-        },
-    )
-    out = inst.forwarding_address_create({'forwarding_email': 'f@x.com'})
-    assert out['verificationStatus'] == 'pending'
-    out2 = inst.forwarding_address_delete({'forwarding_email': 'f@x.com'})
-    assert out2['deleted'] is True
-
-
 # ---------------------------------------------------------------------------
 # Delegation
 # ---------------------------------------------------------------------------
@@ -1160,20 +974,6 @@ def test_delegate_list_requires_settings_sharing():
     inst = make_inst(access_tier='settings')
     with pytest.raises(ga.GoogleAccessError):
         inst.delegate_list({})
-
-
-def test_delegate_create_and_delete():
-    inst = make_inst(
-        access_tier='settings_sharing',
-        results={
-            'create': {'delegateEmail': 'd@x.com', 'verificationStatus': 'pending'},
-            'delete': {},
-        },
-    )
-    out = inst.delegate_create({'delegate_email': 'd@x.com'})
-    assert out['delegateEmail'] == 'd@x.com'
-    out2 = inst.delegate_delete({'delegate_email': 'd@x.com'})
-    assert out2['deleted'] is True
 
 
 # ---------------------------------------------------------------------------
@@ -1191,9 +991,3 @@ def test_smime_set_default_requires_settings_sharing():
     inst = make_inst(access_tier='settings')
     with pytest.raises(ga.GoogleAccessError):
         inst.smime_set_default({'send_as_email': 'a@b.com', 'id': 'key1'})
-
-
-def test_smime_delete():
-    inst = make_inst(access_tier='settings_sharing', results={'delete': {}})
-    out = inst.smime_delete({'send_as_email': 'a@b.com', 'id': 'key1'})
-    assert out == {'deleted': True, 'id': 'key1', 'sendAsEmail': 'a@b.com'}

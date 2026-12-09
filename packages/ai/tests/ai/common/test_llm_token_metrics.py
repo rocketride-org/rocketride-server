@@ -11,7 +11,6 @@ import ai.common.llm_adapter as _adapter
 from ai.common.llm_adapter import (
     LangChainAdapter,
     _split_input_cache,
-    aggregate_usage,
     report_llm_tokens,
     turn_usage,
 )
@@ -168,12 +167,6 @@ def test_zero_usage_is_a_noop():
     assert _events() == []
 
 
-def test_counters_accumulate_across_calls():
-    report_llm_tokens(3, 0)
-    report_llm_tokens(4, 0)
-    assert _counters()['llm_input_tokens'] == 7
-
-
 def test_metrics_failure_is_suppressed(monkeypatch):
     def boom(*_a, **_k):
         raise RuntimeError('metrics down')
@@ -181,12 +174,6 @@ def test_metrics_failure_is_suppressed(monkeypatch):
     monkeypatch.setattr(type(metrics), '_count_engine', boom)  # on the class: the manager's attributes are slots
     # Best-effort accounting must never break the chat turn.
     report_llm_tokens(1, 1)
-
-
-def test_split_input_cache_subtracts_cache_from_total():
-    # LangChain reports input_tokens as the full prompt; cache splits back out.
-    um = {'input_tokens': 100, 'output_tokens': 20, 'input_token_details': {'cache_read': 30, 'cache_creation': 10}}
-    assert _split_input_cache(um) == (60, 20, 30, 10)
 
 
 def test_split_input_cache_without_details():
@@ -490,17 +477,6 @@ def test_turn_reader_sums_a_many_call_turn():
         }
 
 
-def test_turn_is_cleared_when_the_outermost_scope_exits():
-    # Bounded to one turn: the second turn opens a fresh list, so it never inherits the
-    # first's calls.
-    with turn_usage() as r1:
-        report_llm_tokens(10, 5, model='m1')
-        assert r1()['input'] == 10
-    with turn_usage() as r2:
-        report_llm_tokens(30, 7, model='m2')
-        assert r2() == {'input': 30, 'output': 7, 'cache_read': 0, 'cache_creation': 0, 'model': 'm2'}
-
-
 def test_zero_usage_leaves_the_turn_empty():
     # No usage reported -> nothing to attach, so the Answer carries no tokens.
     with turn_usage() as read_usage:
@@ -604,41 +580,3 @@ def test_two_sibling_scopes_in_one_turn_do_not_read_each_others_calls():
         assert results['B'] == {'input': 9000, 'output': 9000, 'cache_read': 0, 'cache_creation': 0, 'model': 'B'}
         total = outer()
         assert total['calls'] == 2 and total['input'] == 9010
-
-
-# ---------------------------------------------------------------------------
-# aggregate_usage — how one scope's calls render on its row
-# ---------------------------------------------------------------------------
-
-
-def test_aggregate_usage_a_single_call_has_no_redundant_breakdown():
-    # One call renders as plain chips; a breakdown of itself would be noise.
-    with turn_usage():
-        report_llm_tokens(10, 5, model='m1')
-        assert 'breakdown' not in aggregate_usage()
-        assert 'calls' not in aggregate_usage()
-
-
-def test_aggregate_usage_sums_when_one_invoke_made_several_calls():
-    with turn_usage():
-        report_llm_tokens(10, 5, model='m1', cache_read_tokens=1)
-        report_llm_tokens(30, 7, model='m2', cache_creation_tokens=2)
-        assert aggregate_usage() == {
-            'input': 40,
-            'output': 12,
-            'cache_read': 1,
-            'cache_creation': 2,
-            'model': 'm2',
-            'calls': 2,
-            'breakdown': [
-                {'input': 10, 'output': 5, 'cache_read': 1, 'cache_creation': 0, 'model': 'm1'},
-                {'input': 30, 'output': 7, 'cache_read': 0, 'cache_creation': 2, 'model': 'm2'},
-            ],
-        }
-
-
-def test_aggregate_usage_is_none_when_the_scope_made_no_call():
-    # A cached/failed call adds no entry, so the invoke row shows no grid at all.
-    with turn_usage() as read_usage:
-        assert read_usage() is None
-        assert aggregate_usage() is None

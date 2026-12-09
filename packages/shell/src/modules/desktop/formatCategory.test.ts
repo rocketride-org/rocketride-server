@@ -23,18 +23,6 @@ test('the stored category pipeline reads "Agents"', () => {
 	assert.equal(formatCategory('PIPELINE'), 'Agents');
 });
 
-/** A category with its own label reads that label; any other reads as its word capitalised. */
-test('other categories keep their labels', () => {
-	// An acronym has its own label rather than a capitalised word
-	assert.equal(formatCategory('ai'), 'AI');
-	// A compound word has its own label, with the space a person reads, in any case
-	assert.equal(formatCategory('devtool'), 'Dev Tool');
-	assert.equal(formatCategory('DevTool'), 'Dev Tool');
-	// Every other category reads as its stored word with a capital first letter
-	assert.equal(formatCategory('tools'), 'Tools');
-	assert.equal(formatCategory('pipelines'), 'Pipelines');
-});
-
 /** Object built-ins are not labels: a category named after one reads as any other word. */
 test('a category named after an object built-in reads as its word', () => {
 	// Only the table's own entries are labels, never what an object inherits

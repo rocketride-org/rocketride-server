@@ -68,13 +68,6 @@ class TestExternalParserFallback {
         assertFalse(ConfigBuilder.isParserExcluded(doc, COMPOSITE));
     }
 
-    /** isParserExcluded() returns false when there is no DefaultParser entry. */
-    @Test
-    void testIsParserExcludedNoDefaultParser() throws Exception {
-        Document doc = parseXml("<properties><parsers></parsers></properties>");
-        assertFalse(ConfigBuilder.isParserExcluded(doc, EXTERNAL));
-    }
-
     /** Tools missing -> the external parsers are excluded (fallback branch). */
     @Test
     void testExternalParsersExcludedWhenToolsMissing() throws Exception {

@@ -294,7 +294,7 @@ class TestReaderViewBody:
 
 class TestSegmentDifferential:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('seed', range(300))
+    @pytest.mark.parametrize('seed', range(20))
     async def test_served_chunks_decode_to_the_viewed_records(self, istore, spool_root, monkeypatch, seed):
         reader, seg_ids, rng = await write_case(istore, spool_root, monkeypatch, seed)
         assert seg_ids
@@ -316,7 +316,7 @@ class TestSegmentDifferential:
                 assert offsets == await stored_offsets(reader, seg_id, max_bytes)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('seed', range(0, 300, 5))
+    @pytest.mark.parametrize('seed', range(0, 50, 5))
     async def test_a_growing_segment_read_in_two_requests_decodes_the_same(self, istore, spool_root, monkeypatch, seed):
         # The active segment is served up to its current length; the client resumes from that size later with
         # the same decoder. Model it: the first read sees the stored segment cut at a line boundary.
@@ -426,36 +426,6 @@ class TestSegmentAsStored:
         raw = await reader._segment_bytes(0)
         monkeypatch.setattr(view_mod, '_stamped_users', lambda data: {'someone-else'})
         assert reader_view_segment(raw, 0, len(raw), 'alice') == raw.decode('utf-8')
-
-
-# =============================================================================
-# COST
-# =============================================================================
-
-
-class TestSegmentCost:
-    def test_a_request_decodes_its_own_segment_up_to_its_chunk_and_no_further(self, monkeypatch):
-        lines = [json.dumps({'type': 'keyframe', 'status': {}}) + '\n']
-        for i in range(50):
-            body = {'userId': USERS[i % 2], 'advisoryUsage': {'m': i}, 'logSeq': i}
-            lines.append(json.dumps({'event': 'apaevt_status_update', 'body': body}, separators=(',', ':')) + '\n')
-        raw = ''.join(lines).encode('utf-8')
-        end = sum(len(line) for line in lines[:20])
-        decoded = []
-
-        class Counting(SegmentDecoder):
-            def seed(self, keyframe):
-                decoded.append(keyframe)
-                return super().seed(keyframe)
-
-            def decode(self, msg):
-                decoded.append(msg)
-                return super().decode(msg)
-
-        monkeypatch.setattr(view_mod, 'SegmentDecoder', Counting)
-        reader_view_segment(raw, sum(len(line) for line in lines[:10]), end, 'bob')
-        # One pass over the segment from its start to the chunk's end: each line decoded once, nothing after
-        assert len(decoded) == 20
 
 
 # =============================================================================

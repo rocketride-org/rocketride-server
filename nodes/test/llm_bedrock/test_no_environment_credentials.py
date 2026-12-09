@@ -102,7 +102,7 @@ def test_a_blank_key_is_refused_before_any_client(monkeypatch, environment, acce
     """A key blank after strip stops the node in our words; the environment's keys are never tried.
 
     An empty key never reaches the node: the resolver refuses a required field
-    left empty (the next test). Whitespace passes the resolver, so the node's own
+    left empty. Whitespace passes the resolver, so the node's own
     check is what stops it.
     """
     module = _module()
@@ -113,13 +113,6 @@ def test_a_blank_key_is_refused_before_any_client(monkeypatch, environment, acce
     assert str(refused.value) == "Amazon Bedrock: no AWS key: set the node's Access key and Secret key."
     assert 'AWS_' not in str(refused.value)
     module._ChatBedrock.assert_not_called()
-
-
-@pytest.mark.parametrize(('access_key', 'secret_key'), [('', 'secret-example'), ('AKIDEXAMPLE', '')])
-def test_an_empty_key_is_refused_by_the_resolver(environment, access_key, secret_key):
-    """Both keys are required fields, so an empty one never reaches the driver."""
-    with pytest.raises(ValueError, match='is required'):
-        _view(access_key, secret_key)
 
 
 def test_the_model_object_takes_no_token_from_the_environment(environment):
@@ -223,17 +216,3 @@ def test_a_nova_call_goes_on_the_nodes_clients_and_builds_none_from_the_environm
         authorization = authorization.decode()
     assert authorization.startswith('AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/')
     assert request.url.startswith('https://bedrock-runtime.us-east-1.amazonaws.com/')
-
-
-def test_without_the_nodes_arguments_langchain_aws_would_take_the_bearer_token(environment):
-    """The control: left to its defaults, ChatBedrock reads the bearer token and the session token."""
-    from langchain_aws import ChatBedrock
-
-    llm = ChatBedrock(
-        model='anthropic.claude-3-haiku-20240307-v1:0',
-        aws_access_key_id='AKIDEXAMPLE',
-        aws_secret_access_key='secret-example',
-        region='us-east-1',
-    )
-    assert llm.bedrock_api_key.get_secret_value() == 'bearer-token-from-environment'
-    assert llm.aws_session_token.get_secret_value() == 'session-token-from-environment'

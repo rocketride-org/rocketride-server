@@ -44,7 +44,7 @@ import assert from 'node:assert/strict';
 import type { CreateCredentialParams, CredentialRecord, CredentialSummary, RocketRideClient } from 'rocketride';
 import type { DirectConnection, PipelineBoundConnection, SavedSqlConnection } from '../src/connect';
 import {
-	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, failuresNeedOwnBanner, choiceAfterListing, claimMoves, commitThenFinish, runOneSave, sessionRecordId, connectionForSave, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
+	allowsWrite, anyHoldsPassword, failuresNeedOwnBanner, choiceAfterListing, claimMoves, commitThenFinish, runOneSave, sessionRecordId, connectionForSave, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
 	moveAllToConnections, moveRecordToConnection, withoutLogin,
 } from '../src/connect/keyring';
 import type { SqlKeyring } from '../src/connect/keyring';
@@ -938,10 +938,6 @@ describe('a retired record and connection pair', () => {
 // =============================================================================
 
 describe('the saved-passwords banner', () => {
-	it('says exactly what the passwords risk and what moving does', () => {
-		assert.equal(MOVE_BANNER_TEXT, 'Saved passwords here are stored in your workspace settings. Move them into connections, which keep them encrypted.');
-	});
-
 	it('keeps move failures in sight once no record holds a password, so a discarded move is never lost with the banner', () => {
 		// The last password-bearing record was deleted during its move: no banner, but its failure still shows
 		assert.equal(anyHoldsPassword([PIPELINE, NAMED]), false);

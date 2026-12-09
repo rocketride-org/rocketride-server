@@ -139,13 +139,6 @@ class TestConvertFilterIsDeleted:
         result = store._convertFilter(f)
         assert 'meta.isDeleted' not in result
 
-    def test_combined_with_nodeId(self, store):
-        """Combining isDeleted=False with nodeId should produce both keys."""
-        f = DocFilter(nodeId='node-1', isDeleted=False)
-        result = store._convertFilter(f)
-        assert result['meta.nodeId'] == 'node-1'
-        assert result['meta.isDeleted'] is False
-
     def test_combined_with_objectIds(self, store):
         """IsDeleted filter should coexist with objectIds."""
         f = DocFilter(objectIds=['obj-a', 'obj-b'])
@@ -189,14 +182,6 @@ class TestEmptyListGuards:
         store.remove(['id-1', 'id-2'])
         store.collection.delete_many.assert_called_once_with({'meta.objectId': {'$in': ['id-1', 'id-2']}})
 
-    def test_markDeleted_calls_mongodb_with_ids(self, store):
-        """markDeleted() with IDs should call update_many."""
-        store.markDeleted(['id-1'])
-        store.collection.update_many.assert_called_once_with(
-            {'meta.objectId': {'$in': ['id-1']}},
-            {'$set': {'meta.isDeleted': True}},
-        )
-
 
 # ============================================================================
 # A failed semantic search (R349)
@@ -217,23 +202,6 @@ class TestSemanticSearchFailure:
         with patch.object(atlas_mod, 'OperationFailure', _OperationFailure):
             with pytest.raises(_OperationFailure, match='index not ready'):
                 store.searchSemantic(query, DocFilter())
-
-    def test_a_search_that_succeeds_returns_its_documents(self, store):
-        """The raise is on the failure only: a search that answers goes through the conversion."""
-        query = MagicMock(embedding=[0.1, 0.2], embedding_model='model')
-        store.collection.aggregate.return_value = iter([])
-        store._convertToDocs = MagicMock(return_value=['converted'])
-        with patch.object(atlas_mod, 'OperationFailure', _OperationFailure):
-            assert store.searchSemantic(query, DocFilter()) == ['converted']
-        store._convertToDocs.assert_called_once_with([], include_score=True)
-
-    def test_markActive_calls_mongodb_with_ids(self, store):
-        """markActive() with IDs should call update_many."""
-        store.markActive(['id-1'])
-        store.collection.update_many.assert_called_once_with(
-            {'meta.objectId': {'$in': ['id-1']}},
-            {'$set': {'meta.isDeleted': False}},
-        )
 
 
 def test_trash_round_trip_filters_paths_before_paging(store):

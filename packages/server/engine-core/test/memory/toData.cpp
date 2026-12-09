@@ -172,23 +172,4 @@ TEST_CASE("memory::toData") {
         std::unordered_map<int, int> cnt = {{1, 2}, {3, 4}};
         checkPack(cnt);
     }
-
-#if 0
-	// Pack tags have changed and we haven't re-built on linux in a while so disable these for now
-	SECTION("VectorFromFile - Linux") {
-		auto path = testPath("linvector_1000_incrementing_ints.dat");
-		auto cnt = *file::fetchFromData<std::vector<int>>(path);
-		REQUIRE(cnt.size() == 1'000);
-		for (auto i = 0; i < 1'000; i++)
-			REQUIRE(cnt[i] == i);
-	}
-
-	SECTION("VectorFromFile - Windows") {
-		auto path = testPath("winvector_1000_incrementing_ints.dat");
-		auto cnt = *file::fetchFromData<std::vector<int>>(path);
-		REQUIRE(cnt.size() == 1'000);
-		for (auto i = 0; i < 1'000; i++)
-			REQUIRE(cnt[i] == i);
-	}
-#endif
 }

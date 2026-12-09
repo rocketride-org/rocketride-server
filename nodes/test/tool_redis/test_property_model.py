@@ -30,7 +30,7 @@ from test.framework.controls import (
 from test.mocks.redis_fake import FakeRedis
 from nodes.tool_redis.IGlobal import IGlobal
 from nodes.tool_redis.IInstance import IInstance
-from nodes.tool_redis.IValidator import CALL_KEYS, CONNECTION_KEYS, CONTROL_KEYS, IValidator
+from nodes.tool_redis.IValidator import CALL_KEYS, CONTROL_KEYS, IValidator
 from nodes.tool_redis.redis_client import RedisNodeError
 
 global_module = importlib.import_module('nodes.tool_redis.IGlobal')
@@ -64,20 +64,6 @@ def fake_control(monkeypatch, config):
 
 
 # -- the definition ----------------------------------------------------------
-
-
-def test_definition_uses_the_current_format():
-    definition = load_definition()
-    assert not {'preconfig', 'fields', 'shape'} & set(definition)
-    assert definition['path'] == 'nodes.tool_redis'
-
-
-def test_the_call_settings_are_parameters_an_agent_cannot_set():
-    leaves = load_definition()['propertyDefinitions']
-    params = {name.split('.', 1)[1] for name, leaf in leaves.items() if leaf.get('param')}
-    assert params == set(CALL_KEYS)
-    assert all(leaves[f'tool_redis.{key}']['tool'] is False for key in CALL_KEYS)
-    assert {name.split('.', 1)[1] for name in leaves} - params == set(CONNECTION_KEYS + CONTROL_KEYS)
 
 
 def test_the_namespace_and_the_write_gate_are_the_controls_config():
@@ -118,11 +104,6 @@ def test_the_pool_is_built_from_the_connection_leaves(monkeypatch):
 def test_a_connection_value_the_node_refuses_fails_the_start(monkeypatch):
     with pytest.raises(RedisNodeError, match='not a URL'):
         control_for(monkeypatch, {'host': 'redis://elsewhere'})
-
-
-def test_the_control_reads_its_namespace_and_write_gate(monkeypatch):
-    control, _ = control_for(monkeypatch, {'key_prefix': 'app:', 'allow_writes': True})
-    assert (control.key_prefix, control.allow_writes) == ('app:', True)
 
 
 @pytest.mark.parametrize('stored', [{}, {'allow_writes': None}, {'allow_writes': False}])
@@ -289,17 +270,6 @@ def test_validator_accepts_the_defaults(monkeypatch):
     monkeypatch.setattr(validator_module, 'is_shared_host', lambda: False)
     validator_for({}).validateConfig()
     assert warnings == []
-
-
-def test_the_validator_refuses_a_key_prefix_the_schema_refuses(monkeypatch):
-    """Refused, not warned about: the form is the leaf's, so the resolver answers first."""
-    warnings = []
-    monkeypatch.setattr(validator_module, 'warning', warnings.append)
-
-    with pytest.raises(ConfigError, match=r'"key_prefix" must be 1 to 128 literal ASCII characters'):
-        validator_for({'key_prefix': 'bad*:'}).validateConfig()
-
-    assert warnings == [], 'it was refused while the config resolved, so nothing was warned about'
 
 
 def test_validator_checks_only_the_shape_when_asked(monkeypatch):

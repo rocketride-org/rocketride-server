@@ -23,8 +23,6 @@
 
 #include "test.h"
 
-static application::Opt TextInput{"--icu.text"};
-
 TEST_CASE("string::icu::BoundaryIterator") {
     SECTION("StandardRules") {
         using StandardIter = string::TextBoundaryIter<string::icu::BaseRules>;
@@ -38,24 +36,4 @@ TEST_CASE("string::icu::BoundaryIterator") {
             REQUIRE(results[3] == "Set");
         }
     }
-}
-
-TEST_CASE("string::icu::tokenize") {
-    if (!TextInput) {
-        LOG(Test, "--text not provided; skipping string::icu::tokenize test");
-        return;
-    }
-
-    // Enable ICU logging so that the default word and rule status logging in
-    // BoundaryIterator is used
-    auto logScope = enableTestLogging(Lvl::Icu);
-
-    LOG(Test, "Parsing: '{}'", *TextInput);
-    size_t wordCount = 0;
-    string::icu::BoundaryIterator<string::icu::BaseRules, Utf8Chr> it(
-        _cast<TextView>(TextInput));
-    while (it.next()) {
-        ++wordCount;
-    }
-    LOG(Test, "Parsed {} words", wordCount);
 }

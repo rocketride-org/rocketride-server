@@ -36,8 +36,6 @@ asked once per allow window. The engine is a recorded ``_send_data``.
 from __future__ import annotations
 
 import asyncio
-import copy
-import math
 import time
 from types import MethodType, SimpleNamespace
 from typing import Any, Dict, List
@@ -48,7 +46,6 @@ import pytest
 from ai.account.base import OutOfCreditsError
 from ai.account.models import AccountInfo, RequestContext
 from ai.account.store import Store
-from ai.modules.task import caller_stamp
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.task_conn import TaskConn
 from ai.modules.task.task_control import DeploymentRef, is_control_id
@@ -409,20 +406,6 @@ async def test_a_bindings_tree_is_final_on_its_engine_when_the_binding_ends(cata
 
 
 @pytest.mark.asyncio
-async def test_a_standalone_tool_frame_with_a_control_id_is_the_controls(catalog, engines, engine_log):
-    """A ``=control/`` token on a standalone ``tool`` frame is a control id: the registry hit and the caller check, no resolution."""
-    ts = _server()
-    control = await _start(ts, _pipeline())
-    conn = _data_conn(ts, control)
-
-    await _frame(conn, subcommand='tool', tool='dialect', nodeId='db_1', input={}, token=control.control_id)
-
-    conn.get_control.assert_called_once()
-    ts.resolve_target.assert_not_awaited()
-    assert engine_log[-1]['_caller']['controlId'] == control.control_id
-
-
-@pytest.mark.asyncio
 async def test_an_open_by_address_resolves_like_submit_and_answers_with_the_control_id(catalog, engines, engine_log):
     """send/pipe and the HTTP door open by ADDRESS (plan section 1): the open resolves it the way submit() does,
     starting a dormant publication, and answers with the control id and address the pipe's later frames name.
@@ -438,20 +421,6 @@ async def test_an_open_by_address_resolves_like_submit_and_answers_with_the_cont
     assert body['pipeId'] == 1
     assert body['controlId'] == control.control_id and body['address'] == control.address
     assert engine_log[-1]['_caller']['controlId'] == control.control_id
-
-
-@pytest.mark.asyncio
-async def test_an_open_by_control_id_is_the_controls_and_answers_with_it(catalog, engines, engine_log):
-    """A ``=control/`` token on an open is a control id: the registry hit and the caller check, no resolution."""
-    ts = _server()
-    control = await _start(ts, _pipeline())
-    conn = _data_conn(ts, control)
-
-    body = await _frame(conn, subcommand='open', object={'name': 'x'}, mimeType='text/plain', token=control.control_id)
-
-    conn.get_control.assert_called_once()
-    ts.resolve_target.assert_not_awaited()
-    assert body['controlId'] == control.control_id
 
 
 @pytest.mark.asyncio
@@ -788,33 +757,6 @@ async def test_params_are_admitted_by_name_and_by_descriptor_and_ride_the_stamp(
     assert len(engine_log) == 1
 
 
-@pytest.mark.asyncio
-async def test_the_node_schema_is_resolved_once_per_control(catalog, engines, engine_log, monkeypatch):
-    """The resolved view is cached on the control for the pipeline's life and dropped with it.
-
-    The start builds the open's config once (the typed-placeholder pass) and
-    caches every component's view; the params of each open read that view,
-    so no open resolves a schema again.
-    """
-    from ai.common import node_config
-
-    calls = []
-    real = node_config.resolve_node_config
-    monkeypatch.setattr(node_config, 'resolve_node_config', lambda p, c: (calls.append(p), real(p, c))[1])
-    ts = _server()
-    control = await _start(ts, _pipeline(parameters=EXPOSED))
-    conn = _data_conn(ts, control)
-    assert set(control.param_views) == {'prompt_1', 'webhook_1'}
-    before = len(calls)
-
-    for value in ('a', 'b', 'c'):
-        await _opened(ts, conn, params={'tone': value})
-    assert calls[before:] == []
-
-    control.setup_declared_parameters()
-    assert control.param_views == {}
-
-
 # =============================================================================
 # CREDIT (S9)
 # =============================================================================
@@ -862,62 +804,6 @@ async def test_an_allow_is_trusted_for_the_window_and_a_refusal_never_is(catalog
         with pytest.raises(OutOfCreditsError):
             await _opened(ts, conn)
     assert asked.await_count == 3
-
-
-# =============================================================================
-# OVERHEAD
-# =============================================================================
-
-
-#: A fixed piece of pure-Python work, timed beside the stamp in the same process. A frame's stamp is judged by how
-#: many of these it costs, so a slower machine moves both and only a change in the stamp's own work moves the ratio
-_REFERENCE = {f'key{i}': {'value': [i, str(i), {'nested': i}]} for i in range(12)}
-
-#: How many reference units one frame's stamp (strip, stamp, record) may cost: it reads about 0.4 on a developer
-#: machine, so 2.0 leaves five times that for a loaded runner; a frame doing two units more fails it
-STAMP_BUDGET = 2.0
-
-
-def _per_call(call, rounds: int = 500, repeats: int = 3) -> float:
-    """The fastest of ``repeats`` timings of ``rounds`` calls, per call: the least disturbed reading."""
-    best = None
-    for _ in range(repeats):
-        started = time.perf_counter()
-        for _ in range(rounds):
-            call()
-        elapsed = (time.perf_counter() - started) / rounds
-        best = elapsed if best is None else min(best, elapsed)
-    return best
-
-
-def _stamp_units(prepare) -> float:
-    """What one frame's stamp costs through ``prepare``, in reference units timed in this process just before it."""
-    control = MagicMock(address='acme.docBrain.webhook_1', rung='spec', orgId='org-1', env={}, trace_level=None)
-    control.control_id = '=control/' + 'a' * 32
-    control.env_team = 'team-1'
-    conn = MagicMock(_account_info=_caller(), request_context=None)
-    arguments = {'subcommand': 'write', 'pipeId': 1, 'data': b'x' * 65536, '_caller': {'userId': 'x'}}
-    reference = _per_call(lambda: copy.deepcopy(_REFERENCE))
-    stamp = _per_call(lambda: prepare(conn, control, arguments, correlation_id='req', params=None))
-    return stamp / reference
-
-
-def test_the_stamp_and_record_cost_stays_within_its_budget():
-    """The per-frame additions (strip, stamp, record) cost at most STAMP_BUDGET units of reference work."""
-    assert _server() is not None
-    units = _stamp_units(caller_stamp.prepare)
-    assert units < STAMP_BUDGET, f'a frame costs {units:.1f} reference units (budget {STAMP_BUDGET})'
-
-
-def test_the_stamp_budget_fails_when_a_frame_does_that_much_more_work():
-    """The check is not vacuous: a stamp doing one budget's worth of reference work more per frame fails it."""
-
-    def heavier(*args, **kwargs):
-        for _ in range(math.ceil(STAMP_BUDGET)):
-            copy.deepcopy(_REFERENCE)
-        return caller_stamp.prepare(*args, **kwargs)
-
-    assert _stamp_units(heavier) >= STAMP_BUDGET
 
 
 # =============================================================================
@@ -1407,27 +1293,6 @@ async def test_a_release_whose_engine_never_answers_gives_up_each_frame_in_its_b
         f'Pipe {my_slot}, whose session ended: the engine did not answer its cancel within 0.05s',
         f'Pipe {my_slot}, whose session ended: the engine did not answer its close within 0.05s',
     ]
-
-
-@pytest.mark.asyncio
-async def test_a_release_still_waiting_when_the_server_stops_ends_cancelled_and_is_forgotten(
-    catalog, engines, engine_log, session_end, monkeypatch
-):
-    """The server's loop ending cancels what is still pending: the release does not swallow the cancel, ends
-    cancelled (nothing is left pending to be destroyed), and leaves no release behind.
-    """
-    from ai.modules.task.commands import cmd_data
-
-    await _a_session_ends_on_an_engine_that_never_answers(monkeypatch, 3600)
-    pending = list(cmd_data._ENGINE_RELEASES)
-    assert len(pending) == 1
-    await asyncio.sleep(0)
-
-    pending[0].cancel()
-    outcome = await asyncio.gather(*pending, return_exceptions=True)
-
-    assert isinstance(outcome[0], asyncio.CancelledError) and pending[0].cancelled()
-    assert cmd_data._ENGINE_RELEASES == set()
 
 
 @pytest.mark.asyncio

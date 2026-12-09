@@ -18,7 +18,6 @@ client so the fake cannot drift from it.
 
 from __future__ import annotations
 
-import inspect
 import types
 
 import pytest
@@ -101,24 +100,6 @@ def _deleted_flags(collection):
     return {row_id: meta['isDeleted'] for row_id, meta in collection.rows.items()}
 
 
-def test_the_fake_matches_the_installed_client():
-    """Pins the three calls the driver makes to the real client's API."""
-    chromadb = pytest.importorskip('chromadb')
-    from chromadb.api.models.Collection import Collection
-    from chromadb.api.types import GetResult
-
-    get_params = inspect.signature(Collection.get).parameters
-    update_params = inspect.signature(Collection.update).parameters
-    count_params = inspect.signature(Collection.count).parameters
-    assert {'where', 'include'} <= set(get_params)
-    assert {'ids', 'metadatas'} <= set(update_params)
-    assert not {'where', 'new_metadata'} & set(update_params), chromadb.__version__
-    assert {'ids', 'metadatas'} <= set(GetResult.__annotations__)
-    assert set(inspect.signature(_FakeCollection.get).parameters) == set(get_params)
-    assert set(inspect.signature(_FakeCollection.update).parameters) == set(update_params)
-    assert set(inspect.signature(_FakeCollection.count).parameters) == set(count_params)
-
-
 def test_mark_deleted_flips_every_chunk_of_the_named_documents_in_one_update(store):
     collection = store.collectionObj
 
@@ -161,13 +142,6 @@ def test_updates_are_sliced_to_the_servers_batch_limit(store):
     assert _deleted_flags(store.collectionObj) == {'a-0': True, 'a-1': True, 'b-0': True}
 
 
-def test_without_a_client_limit_the_update_is_one_call(store):
-    store.client = None
-
-    assert store.markDeleted(['a', 'b']) == 3
-    assert store.collectionObj.update_calls == [['a-0', 'a-1', 'b-0']]
-
-
 def test_a_missing_collection_matches_nothing(store):
     store.doesCollectionExist = lambda modelName=None: False
 
@@ -186,20 +160,6 @@ def test_the_trash_tools_work_on_this_driver(store):
     assert _deleted_flags(store.collectionObj)['b-0'] is True
     assert tool.restore({'object_ids': ['b']}) == {'success': True, 'object_ids': ['b'], 'matched_chunks': 1}
     assert _deleted_flags(store.collectionObj)['b-0'] is False
-
-
-def test_stats_count_asks_the_server_instead_of_reading_every_id(store):
-    """The stats count is every record, trashed ones included, from Collection.count rather than one ID per row."""
-    collection = store.collectionObj
-    store.markDeleted(['b'])
-    collection.get_calls.clear()
-    store.modelName, store.vectorSize = 'test-model', 2
-    tool = _tool_carrier()
-    tool.IGlobal = types.SimpleNamespace(serverName='chroma', store=store, expose_tools=True)
-
-    assert store.count_documents() == 3
-    assert tool.stats({})['count'] == 3
-    assert collection.get_calls == []
 
 
 def test_paths_list_records_without_a_deleted_flag_and_hide_trashed_ones(store):

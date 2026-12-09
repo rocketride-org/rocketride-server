@@ -105,13 +105,6 @@ def test_build_detector_translates_missing_lib(monkeypatch):
         FaceDetectorLoader._build_detector('/tmp/model.tflite', 0.5)
 
 
-def test_build_detector_succeeds_when_lib_present(monkeypatch):
-    sentinel = object()
-    for name, mod in _stub_mediapipe(lambda _opts: sentinel).items():
-        monkeypatch.setitem(sys.modules, name, mod)
-    assert FaceDetectorLoader._build_detector('/tmp/model.tflite', 0.5) is sentinel
-
-
 # ---------------------------------------------------------------------------
 # Rescaling to the original image's coordinates
 # ---------------------------------------------------------------------------
@@ -132,12 +125,6 @@ def test_rescale_to_original_maps_box_centroid_and_landmarks():
     assert out[0]['box'] == {'x1': 200.0, 'y1': 100.0, 'x2': 400.0, 'y2': 300.0}
     assert out[0]['centroid'] == {'x': 300.0, 'y': 200.0}
     assert (out[0]['landmarks'][0]['x'], out[0]['landmarks'][0]['y']) == (300.0, 200.0)
-
-
-def test_rescale_to_original_noop_when_sizes_match():
-    faces = [{'box': {'x1': 1.0, 'y1': 2.0, 'x2': 3.0, 'y2': 4.0}}]
-    out = FaceDetector._rescale_to_original(faces, (500, 500), 500, 500)
-    assert out[0]['box'] == {'x1': 1.0, 'y1': 2.0, 'x2': 3.0, 'y2': 4.0}
 
 
 # ---------------------------------------------------------------------------

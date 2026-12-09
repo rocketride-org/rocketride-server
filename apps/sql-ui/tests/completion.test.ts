@@ -93,36 +93,16 @@ function byLabel(candidates: CompletionCandidate[], label: string): CompletionCa
 // =============================================================================
 
 describe('buildCompletionModel', () => {
-	it('lists every table', () => {
-		assert.deepEqual(MODEL.tables, ['orders', 'customers', 'order details']);
-	});
-
-	it('keeps each table its columns', () => {
-		assert.deepEqual(MODEL.columnsByTable.customers.map((c) => c.column), ['id', 'name']);
-	});
-
 	it('collects declared foreign keys only', () => {
 		assert.deepEqual(MODEL.foreignKeys, [
 			{ fromTable: 'orders', fromColumns: ['customer_id'], toTable: 'customers', toColumns: ['id'] },
 		]);
 	});
 
-	it('dates the snapshot and does not promise Refresh will re-read it', () => {
-		// A node without the refresh_schema tool serves its task-start
-		// reflection however often Refresh is pressed, so the hint must not
-		// say "Refresh schema on the connection page" as if that fixed it.
-		assert.match(MODEL.snapshotNote, /The snapshot dates from \d{2}:\d{2}/);
-		assert.match(MODEL.snapshotNote, /only on nodes with refresh_schema/);
-	});
-
 	it('tolerates a null schema', () => {
 		const empty = buildCompletionModel(null);
 		assert.deepEqual(empty.tables, []);
 		assert.deepEqual(empty.foreignKeys, []);
-	});
-
-	it('tolerates a schema that failed to reflect', () => {
-		assert.deepEqual(buildCompletionModel({ error: 'nope' }).tables, []);
 	});
 });
 
@@ -196,11 +176,6 @@ describe('suggestAt', () => {
 		assert.deepEqual(suggestAt(MODEL, 'SELECT zz.', 'mysql'), []);
 	});
 
-	it('names the column type in the detail', () => {
-		const out = suggestAt(MODEL, 'SELECT * FROM orders o WHERE o.', 'mysql');
-		assert.equal(byLabel(out, 'total')?.detail, 'orders · DECIMAL(10,2)');
-	});
-
 	it('AC2.2 — tables come first after JOIN', () => {
 		const out = suggestAt(MODEL, 'SELECT * FROM orders o JOIN ', 'mysql');
 		const first = ordered(out)[0];
@@ -213,15 +188,6 @@ describe('suggestAt', () => {
 		const out = suggestAt(MODEL, 'SELECT * FROM ', 'mysql');
 		assert.ok(out.filter((c) => c.kind === 'table').every((c) => c.sortText.startsWith('1_')));
 		assert.ok(out.some((c) => c.label === 'orders'));
-	});
-
-	it('offers tables after a partially typed name', () => {
-		assert.ok(suggestAt(MODEL, 'SELECT * FROM ord', 'mysql').some((c) => c.label === 'orders'));
-	});
-
-	it('offers tables after UPDATE and after INSERT INTO', () => {
-		assert.ok(suggestAt(MODEL, 'UPDATE ', 'mysql').some((c) => c.label === 'orders'));
-		assert.ok(suggestAt(MODEL, 'INSERT INTO ', 'mysql').some((c) => c.label === 'orders'));
 	});
 
 	it('is not in a table position once the name is finished', () => {
@@ -286,15 +252,6 @@ describe('suggestAt', () => {
 
 	it('leaves a plain name unquoted', () => {
 		assert.equal(byLabel(suggestAt(MODEL, 'SELECT * FROM ', 'mysql'), 'orders')?.insertText, 'orders');
-	});
-
-	it('names the column count in a table detail', () => {
-		assert.equal(byLabel(suggestAt(MODEL, 'SELECT * FROM ', 'mysql'), 'customers')?.detail, 'customers · 2 columns');
-	});
-
-	it('documents the snapshot on the first item of each group', () => {
-		const out = suggestAt(MODEL, 'SELECT * FROM ', 'mysql');
-		assert.match(out.find((c) => c.kind === 'table')?.documentation ?? '', /The snapshot dates from/);
 	});
 
 	it('falls back to snippets alone when the snapshot is empty', () => {

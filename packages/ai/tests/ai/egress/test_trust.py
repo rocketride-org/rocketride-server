@@ -47,7 +47,6 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from ai.egress.trust import (
-    LEGACY_BUNDLES,
     OPERATOR_BUNDLE,
     OperatorBundleError,
     OperatorRoots,
@@ -66,12 +65,6 @@ DOCUMENTED_LEGACY = (
     'AWS_CA_BUNDLE',
     'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
 )
-EVERY_NAME = ('RR_EGRESS_CA_BUNDLE', *DOCUMENTED_LEGACY)
-
-
-def test_the_loader_reads_every_documented_name():
-    assert OPERATOR_BUNDLE == 'RR_EGRESS_CA_BUNDLE'
-    assert set(DOCUMENTED_LEGACY) <= set(LEGACY_BUNDLES)
 
 
 def _pki(folder: Path, label: str):
@@ -272,7 +265,7 @@ def test_without_a_bundle_the_verified_context_trusts_no_private_ca(pki):
     assert not _verifies(verified_context(OperatorRoots()), leaf)
 
 
-@pytest.mark.parametrize('name', EVERY_NAME)
+@pytest.mark.parametrize('name', ('RR_EGRESS_CA_BUNDLE', 'SSL_CERT_FILE', 'SSL_CERT_DIR'))
 def test_a_bundle_never_removes_a_root(pki, name):
     # Every root trusted without the variable is trusted with it: the bundle is only added
     # by each certificate's DER, never its subject: two CAs may share one, and a lost one would hide behind

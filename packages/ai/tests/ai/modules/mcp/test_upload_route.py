@@ -439,11 +439,6 @@ async def test_raw_body_upload_is_one_object_named_by_content_disposition(monkey
     ]
 
 
-def test_upload_url_composes_on_the_engine_origin():
-    assert apps.upload_url('http://localhost:5565/', 'n0nce') == 'http://localhost:5565/mcp/upload/n0nce'
-    assert apps.UPLOAD_PATH == '/mcp/upload/{nonce}'
-
-
 # --- the public-path decision on the real WebServer + AuthMiddleware -------
 
 

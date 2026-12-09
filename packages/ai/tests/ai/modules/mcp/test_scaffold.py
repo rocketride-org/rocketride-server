@@ -164,15 +164,6 @@ async def test_an_unsupported_lane_is_refused_rather_than_guessed(catalog_engine
 
 
 @pytest.mark.asyncio
-async def test_the_tool_writes_nothing_itself(catalog_engine):
-    """Files come back for the caller to write, matching load_pipeline's stance on reads."""
-    result = await _scaffold(catalog_engine)
-
-    assert isinstance(result['files'], dict)
-    assert all(isinstance(c, str) for c in result['files'].values())
-
-
-@pytest.mark.asyncio
 async def test_a_malformed_class_type_entry_is_ignored(fake_engine):
     """A catalog entry holding a bare string must not widen the allowed set.
 

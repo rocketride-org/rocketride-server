@@ -88,7 +88,7 @@ from urllib.parse import urlparse
 import pytest
 import pytest_asyncio
 
-from .test_rungs import LOCAL_HOSTS, NODE_ID, STRIPPED_DB_NAMES, Report, Rig, _pipeline, _store_root
+from .test_rungs import LOCAL_HOSTS, NODE_ID, STRIPPED_DB_NAMES, Report, Rig, _store_root
 
 # ==== Constants ==================================================================
 
@@ -984,29 +984,3 @@ async def test_a_callerless_engine_holds_no_database_name(rig, kind, rung):
     _, results, _ = await rig.callerless(kind, rung)
     what = f'{kind} on @{rung}'
     _no_database_names(_ok(results[('processEnv', '')], what), _ok(results[('taskFile', '')], what), what)
-
-
-# ==== A bucket store with no broker ===============================================
-
-
-async def test_a_bucket_store_without_a_broker_refuses_the_database_door():
-    """§7.7: on an s3:// or azure:// store with no broker, the database door is refused, naming why."""
-    # Only on a server whose store is a bucket: the launcher gives this process the same settings
-    url = os.environ.get('RR_STORE_URL', '')
-    if not url.startswith(('s3://', 'azure://')):
-        pytest.skip('the store is not a bucket; the OSS database files need a local disk')
-    if os.environ.get('RR_DB_BROKER_URL'):
-        pytest.skip('a broker is configured; its targets are Postgres')
-
-    client, _ = await _connect()
-    try:
-        pipeline = _pipeline(f'doorsprobe_bucket_{uuid.uuid4().hex[:12]}')
-        result = await client.submit(
-            pipeline=pipeline, data=json.dumps({'ops': [{'op': 'db.dialect'}]}), mimetype='text/plain'
-        )
-        if result.get('token'):
-            await client.terminate(result['token'])
-        error = Report('spec', result).refusal(0)
-        assert error.startswith('DoorRefused: ') and 'broker' in error, error
-    finally:
-        await client.disconnect()

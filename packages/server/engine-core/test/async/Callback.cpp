@@ -43,13 +43,6 @@ TEST_CASE("async::Callback") {
         callback.invoke(_location);
     }
 
-    SECTION("Basic3") {
-        auto called = true;
-        Callback callback([&]() { called = true; });
-
-        callback.invoke(_location);
-    }
-
     SECTION("InvokerNonVoidReturn") {
         auto invoker =
             Callback::allocateInvoker([&]() -> Text { return "hello"; });

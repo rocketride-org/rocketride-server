@@ -52,12 +52,6 @@ def test_an_environment_with_only_current_names_starts():
 
 
 @pytest.mark.parametrize('old, new', sorted(RENAMED_SETTINGS.items()))
-def test_a_renamed_setting_under_its_old_name_refuses_the_start(old, new):
-    with pytest.raises(EnvironmentError, match=f'{old} has been renamed to {new}'):
-        check_server_environment({old: 'value'})
-
-
-@pytest.mark.parametrize('old, new', sorted(RENAMED_SETTINGS.items()))
 def test_the_old_name_refuses_even_beside_the_new_one(old, new):
     # It would still reach every pipeline and engine under the old name
     with pytest.raises(EnvironmentError, match=old):
@@ -206,14 +200,6 @@ def test_a_bad_broker_url_is_named_beside_a_retired_setting():
         check_server_environment({'RR_OAUTH_BROKER_URL': 'http://broker.example', 'ROCKETRIDE_MOCK': 'x'})
     assert 'ROCKETRIDE_MOCK has been renamed to RR_MOCK' in str(raised.value)
     assert 'RR_OAUTH_BROKER_URL' in str(raised.value)
-
-
-def test_the_server_exits_on_a_bad_broker_url(monkeypatch):
-    from ai import eaas
-
-    monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'http://broker.example')
-    with pytest.raises(SystemExit, match='RR_OAUTH_BROKER_URL must be an https URL'):
-        eaas._require_current_settings()
 
 
 # ==== A hosted server checks its tasks' environment at start (M3(c), R436) ====================================

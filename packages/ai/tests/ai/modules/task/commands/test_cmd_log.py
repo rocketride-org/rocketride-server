@@ -135,14 +135,6 @@ def _args(**over):
 
 class TestScopeInference:
     @pytest.mark.asyncio
-    async def test_team_scope_means_deploy(self, reader_stub):
-        # The scope IS the kind: a teamId addresses the team's DEPLOY
-        # continuum — no runKind on the wire.
-        conn = _make_conn(_account_info())
-        await conn._log_chapters({}, _args())
-        assert reader_stub['run_kind'] == 'deploy'
-
-    @pytest.mark.asyncio
     async def test_no_team_means_own_dev_stream(self, reader_stub):
         # Unscoped = the caller's own dev stream, default-team permission
         # check, reader anchored at the caller with NO team scope.

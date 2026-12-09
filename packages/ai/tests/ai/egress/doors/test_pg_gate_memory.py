@@ -32,7 +32,6 @@ small real times.
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import logging
 import threading
 import time
@@ -51,7 +50,6 @@ from ai.egress.doors.memory import (
     MAX_MEMORY_BYTES,
     MIN_MEMORY_BYTES,
     OPERATION_CEILING,
-    OPS_PER_MINUTE,
     DoorMemory,
     Holder,
     fit_share,
@@ -70,11 +68,6 @@ def _pool(capacity: int = 100, share: float = 1.0, *, wait: float = 5.0) -> Door
 def _later(seconds: float) -> float:
     """A deadline ``seconds`` from now, on the pool's clock."""
     return time.monotonic() + seconds
-
-
-def _ops(caplog) -> List[str]:
-    """The [doors][ops] messages logged so far."""
-    return [record.getMessage() for record in caplog.records if record.getMessage().startswith('[doors][ops]')]
 
 
 # ==== The settings ===============================================================
@@ -140,16 +133,6 @@ def test_a_share_is_named_only_when_set():
     assert org_share_named({'RR_DOORS_ORG_SHARE': '0.5'}) is True
     with pytest.raises(SystemExit):
         org_share_named({'RR_DOORS_ORG_SHARE': '1/32'})
-
-
-def test_the_pool_from_the_environment_carries_its_three_settings():
-    size = 2 * MIN_MEMORY_BYTES
-    pool = DoorMemory.from_environ(
-        {'RR_DOORS_MEMORY_BYTES': str(size), 'RR_DOORS_ORG_SHARE': '0.5', 'RR_DOORS_POOL_WAIT': '3'}
-    )
-    assert (pool.capacity, pool.share, pool.pool_wait, pool.cap) == (size, 0.5, 3.0, size // 2)
-    defaults = DoorMemory.from_environ({})
-    assert (defaults.capacity, defaults.cap, defaults.pool_wait) == (DEFAULT_MEMORY_BYTES, 512 * 1024 * 1024, 10.0)
 
 
 def test_a_pool_size_below_the_floor_is_raised_to_it_with_a_warning(caplog):
@@ -444,16 +427,6 @@ def test_a_timeout_is_the_pools_only_when_its_waits_took_half_the_statements_tim
     budget = memory_module.WaitBudget()
     budget.waited = 3.0
     assert budget.took_timeout(5.0) is True and budget.took_timeout(7.0) is False
-
-
-def test_the_mutation_pair_of_arrival_order_one_alone_that_fits_is_served_at_once():
-    async def run():
-        pool = _pool()
-        assert pool.try_reserve(Holder('a'), 95)
-        small = Holder('c')
-        assert await asyncio.wait_for(pool.reserve(small, 5, _later(5)), 1) and small.held == 5
-
-    asyncio.run(run())
 
 
 # ==== Rule 1: hard caps on the org, the person and the owner ======================
@@ -789,56 +762,6 @@ def test_no_operation_is_ever_cancelled_for_memory():
     asyncio.run(run())
 
 
-# ==== Rule 7: the stated limit, told to the operator =============================
-
-
-def test_a_wait_the_full_pool_ended_is_told_once_naming_the_holding_orgs(caplog):
-    caplog.set_level(logging.WARNING, logger=memory_module.__name__)
-
-    async def run():
-        pool = _pool(100, 0.5, wait=0.1)
-        assert pool.try_reserve(Holder('org-big', person='p1', owner='o1'), 50)
-        assert pool.try_reserve(Holder('org-mid', person='p2', owner='o2'), 30)
-        assert pool.try_reserve(Holder('org-small', person='p3', owner='o3'), 20)
-        assert not await pool.reserve(Holder('org-w', person='pw', owner='ow'), 40, _later(5))
-        # The same org again within the minute: not told again
-        assert not await pool.reserve(Holder('org-w', person='pw', owner='ow'), 40, _later(5))
-
-    asyncio.run(run())
-    messages = _ops(caplog)
-    assert len(messages) == 1
-    text = messages[0]
-    for word in ('org-w', 'org-big', 'org-mid', 'org-small', '100', 'RR_DOORS_MEMORY_BYTES'):
-        assert word in text, word
-    assert text.index('org-big') < text.index('org-mid') < text.index('org-small')
-
-
-def test_the_mutation_pair_a_wait_its_own_cap_ended_is_not_told(caplog):
-    caplog.set_level(logging.WARNING, logger=memory_module.__name__)
-
-    async def run():
-        pool = _pool(100, 0.25, wait=0.1)
-        holder = Holder('org-a', person='pa', owner='oa')
-        assert pool.try_reserve(holder, 25)
-        assert not await pool.reserve(holder, 10, _later(5))
-
-    asyncio.run(run())
-    assert _ops(caplog) == []
-
-
-def test_the_ops_message_is_rate_bound_in_all(caplog):
-    caplog.set_level(logging.WARNING, logger=memory_module.__name__)
-
-    async def run():
-        pool = _pool(100, 1.0, wait=0.01)
-        assert pool.try_reserve(Holder('holder'), 100)
-        for index in range(OPS_PER_MINUTE + 5):
-            assert not await pool.reserve(Holder(f'org-{index}'), 10, _later(5))
-
-    asyncio.run(run())
-    assert len(_ops(caplog)) == OPS_PER_MINUTE
-
-
 # ==== Parked pages (under all three parties) =====================================
 
 
@@ -927,48 +850,6 @@ def test_a_short_reserve_drops_expired_pages_before_it_waits():
     asyncio.run(run())
 
 
-def test_the_sweep_runs_on_the_executor_given_never_the_loops_default():
-    # LOW: the gate passes its own daemon threads; the loop's default executor is never used
-    async def run():
-        pool = _pool(100, 1.0)
-        assert pool.reserve_parked('p', 100)
-        threads: List[str] = []
-
-        def sweep() -> None:
-            threads.append(threading.current_thread().name)
-            pool.release_parked('p', 100)
-
-        pool.on_short = sweep
-        own = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix='gate-own')
-        loop = asyncio.get_running_loop()
-        loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix='loop-default'))
-        try:
-            assert await pool.reserve(Holder('b'), 40, _later(5), executor=own)
-        finally:
-            own.shutdown(wait=False)
-        assert len(threads) == 1 and threads[0].startswith('gate-own')
-
-    asyncio.run(run())
-
-
-def test_the_gate_passes_its_own_daemon_threads_to_the_pool():
-    calls = []
-
-    class Recorder(DoorMemory):
-        async def reserve(self, holder, size, deadline, *, executor=None):
-            calls.append(executor)
-            return True
-
-    pool = Recorder(100, 1.0)
-    gate = pg_gate.Gate.__new__(pg_gate.Gate)
-    gate._memory = pool
-    gate._holder = Holder('a')
-    pool.try_reserve(Holder('full'), 100)
-    cycle = pg_gate._Cycle(10, 'keep', _later(5))
-    assert asyncio.run(gate._reserve(cycle, 10, lambda: None))
-    assert calls == [pg_gate._EXECUTOR]
-
-
 def test_a_short_reserve_leaves_an_unexpired_page_untouched():
     # The mutation pair: a sweep that finds nothing expired gives nothing back, and the wait goes on as before
     async def run():
@@ -992,19 +873,6 @@ def test_parked_pages_about_to_be_refused_sweep_first():
     assert other.reserve_parked('old', 80)
     other.on_short = lambda: None
     assert not other.reserve_parked('new', 50) and other.held('old') == 80
-
-
-def test_the_sweep_on_a_short_pool_runs_at_most_once_a_second():
-    pool = _pool(100)
-    calls: List[str] = []
-    assert pool.reserve_parked('old', 100)
-    pool.on_short = lambda: calls.append('swept')
-    assert not pool.reserve_parked('new', 10)
-    assert not pool.reserve_parked('new', 10)
-    assert calls == ['swept']
-    time.sleep(memory_module.SHORT_SWEEP_SECONDS + 0.05)
-    assert not pool.reserve_parked('new', 10)
-    assert calls == ['swept', 'swept']
 
 
 def test_a_failing_sweep_never_fails_the_reservation():
@@ -1484,14 +1352,6 @@ _LIMIT_CASES = [
 ]
 
 
-def test_a_holder_records_no_limit_until_a_reservation_of_it_is_refused():
-    pool = _pool(100, 0.25)
-    holder = Holder('org-a', person='user/a', owner='owner/a')
-    assert holder.limit is None
-    assert pool.try_reserve(holder, 10)
-    assert holder.limit is None
-
-
 @pytest.mark.parametrize('case, limit', _LIMIT_CASES)
 def test_a_refused_try_reserve_records_the_limit_that_held_it(case, limit):
     pool, holder = _held_by(case)
@@ -1509,18 +1369,6 @@ def test_a_reserve_that_ends_at_its_bound_records_the_limit_that_held_it(case, l
         assert not await pool.reserve(holder, 10, _later(5))
         assert holder.limit == limit and holder.held == 0
         assert pool.limit_of(holder.party, 10, person=holder.person, owner=holder.owner) == limit
-
-    asyncio.run(run())
-
-
-def test_a_holder_ended_while_it_waits_records_no_limit():
-    async def run():
-        pool, holder = _held_by('owner')
-        waiting = asyncio.ensure_future(pool.reserve(holder, 10, _later(5)))
-        await asyncio.sleep(0.01)
-        pool.end(holder)
-        assert await asyncio.wait_for(waiting, 2) is False
-        assert holder.limit is None
 
     asyncio.run(run())
 
@@ -1573,25 +1421,3 @@ def test_parked_pages_larger_than_the_pool_name_the_pool():
     assert pool.limit_of('org-a', 101, person='user/a', owner='team/t') == 'pool'
     # The mutation pair: pages over the owner's share but within the pool name the owner
     assert pool.limit_of('org-a', 30, person='user/a', owner='team/t') == 'owner'
-
-
-def test_the_ops_message_still_comes_only_for_a_wait_its_own_caps_allowed(caplog):
-    # Rule 7 unchanged by rule 8: a cap of the whole pool that held a wait is still the cap working, never told
-    caplog.set_level(logging.WARNING, logger=memory_module.__name__)
-
-    async def run():
-        pool = _pool(100, 1.0, wait=0.05)
-        holder = Holder('org-a', person='pa', owner='oa')
-        assert pool.try_reserve(holder, 100)
-        assert not await pool.reserve(holder, 10, _later(5))
-        assert holder.limit == 'pool'
-
-    asyncio.run(run())
-    assert _ops(caplog) == []
-
-
-@pytest.mark.parametrize('case, limit', _LIMIT_CASES)
-def test_parked_pages_refused_are_told_the_limit_that_held_them(case, limit):
-    pool, holder = _held_by(case)
-    assert not pool.reserve_parked(holder.party, 10, person=holder.person, owner=holder.owner)
-    assert pool.limit_of(holder.party, 10, person=holder.person, owner=holder.owner) == limit

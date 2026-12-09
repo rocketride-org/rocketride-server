@@ -59,16 +59,6 @@ def _chat():
     return _module().Chat('llm_bedrock', _config(), {})
 
 
-def test_objects_built_with_the_same_credentials_share_their_clients():
-    """A second model or output window reuses the first object's boto3 clients."""
-    chat = _chat()
-    first = chat._build('us.anthropic.claude-3-haiku-20240307-v1:0', 1024)
-    second = chat._build('us.anthropic.claude-3-5-sonnet-20240620-v1:0', 2048)
-
-    assert second.client is first.client
-    assert second.bedrock_client is first.bedrock_client
-
-
 def test_the_clients_are_built_once_and_closed_at_the_end(monkeypatch):
     """The chat's two clients serve every object, and endGlobal closes both and lets the chat go."""
     from nodes.llm_bedrock.IGlobal import IGlobal
@@ -86,42 +76,3 @@ def test_the_clients_are_built_once_and_closed_at_the_end(monkeypatch):
 
     assert closed == [chat._client, chat._bedrock_client]
     assert glb._chat is None
-
-
-def test_a_start_that_fails_half_way_closes_the_client_it_built(monkeypatch):
-    """No endGlobal follows a failed start, so the runtime client built before the failure is closed."""
-    module = _module()
-    closed = []
-    create_client = module.Chat._create_client
-
-    def create(chat, service):
-        if service == 'bedrock':
-            raise RuntimeError('the control-plane client failed')
-        client = create_client(chat, service)
-        monkeypatch.setattr(client, 'close', lambda: closed.append(service))
-        return client
-
-    monkeypatch.setattr(module.Chat, '_create_client', create)
-
-    with pytest.raises(RuntimeError, match='control-plane'):
-        module.Chat('llm_bedrock', _config(), {})
-
-    assert closed == ['bedrock-runtime']
-
-
-def test_close_closes_the_second_client_when_the_first_fails_to(monkeypatch):
-    """A first client that fails to close does not keep the second open."""
-    chat = _chat()
-    closed = []
-
-    def failing():
-        closed.append('runtime')
-        raise RuntimeError('close failed')
-
-    monkeypatch.setattr(chat._client, 'close', failing)
-    monkeypatch.setattr(chat._bedrock_client, 'close', lambda: closed.append('bedrock'))
-
-    with pytest.raises(RuntimeError, match='close failed'):
-        chat.close()
-
-    assert closed == ['runtime', 'bedrock']

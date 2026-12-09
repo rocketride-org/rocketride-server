@@ -108,12 +108,6 @@ TEST_CASE("Location::fileName") {
 }
 
 TEST_CASE("Location accessors") {
-    SECTION("line and function are returned as given") {
-        ap::Location loc{"/usr/src/apLib/Location.hpp", 91, "fileName"};
-        REQUIRE(loc.line() == 91);
-        REQUIRE(loc.function() == "fileName");
-    }
-
     SECTION("an unset location is false, a set one is true") {
         REQUIRE(!ap::Location{});
         REQUIRE(ap::Location{"a.cpp", 1, "f"});

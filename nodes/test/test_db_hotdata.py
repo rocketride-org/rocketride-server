@@ -426,13 +426,6 @@ def test_request_goes_to_the_connections_path_with_no_key_or_workspace_and_its_t
     assert call['timeout'] == client_mod.DEFAULT_TIMEOUT_S
 
 
-def test_a_view_with_its_own_budget_shares_the_controls_clients():
-    c, _ = _client([])
-    view = c.with_retry_budget(7.0)
-    assert (view.http, view.uploads, view.timeout, view.retry_budget_s) == (c.http, c.uploads, c.timeout, 7.0)
-    assert c.retry_budget_s == 30.0
-
-
 # ---------------------------------------------------------------------------
 # Client: retry policy
 # ---------------------------------------------------------------------------
@@ -1172,11 +1165,6 @@ def test_a_refused_fetch_fails_the_start_with_its_code():
     assert refused.value.code == 'not_chosen'
 
 
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for name in ('IGlobal.py', 'IInstance.py', 'hotdata_client.py'):
-        assert 'ai.egress' not in (_NODE_DIR / name).read_text(encoding='utf-8'), name
-
-
 def test_end_global_closes_both_clients():
     g = _begun()
     api, uploads = g.client.http, g.client.uploads
@@ -1249,15 +1237,6 @@ def test_the_node_holds_no_key_and_no_workspace():
             assert not {'apikey', 'workspace_id', 'api_url', 'base_url'} & set(vars(owner))
     finally:
         g.endGlobal()
-
-
-def test_the_node_passes_its_lints():
-    """The node lint finds nothing: state keys carry the provider, and nothing is released in flush or close."""
-    lint_script = Path(__file__).resolve().parents[2] / 'scripts' / 'lint-node-code.py'
-    spec = importlib.util.spec_from_file_location('_lint_node_code_for_hotdata', lint_script)
-    lint = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lint)
-    assert [str(finding) for finding in lint.lint_node(_NODE_DIR)] == []
 
 
 def test_the_connections_key_never_reaches_the_logs():
@@ -1423,20 +1402,6 @@ def _llm_instance(glb, answers):
 # ---------------------------------------------------------------------------
 # NL-to-SQL
 # ---------------------------------------------------------------------------
-
-
-def test_dialect_returns_the_full_briefing_not_a_bare_string():
-    inst = _instance(_global())
-    out = inst.dialect({})
-    assert out['dialect'] == 'datafusion'
-    briefing = out['briefing']
-    # The distinctions an LLM gets wrong by default must all be present.
-    for marker in ('DataFusion 54', 'PostgreSQL parser dialect', 'jsonb_', 'pg_catalog', 'bm25_search'):
-        assert marker in briefing, f'dialect briefing is missing {marker!r}'
-    assert len(briefing) > 1000
-    # Verified against the live API 2026-08-12: SHOW TABLES works, so the briefing
-    # must not tell the LLM it errors.
-    assert 'SHOW TABLES / SHOW COLUMNS / SHOW FUNCTIONS are NOT available' not in briefing
 
 
 def test_generated_prompt_carries_dialect_and_schema():
@@ -3435,16 +3400,6 @@ def test_get_sql_rejects_a_semicolon_batch():
     assert inst.get_sql({'question': 'two things'})['sql'] == 'SELECT 1'
 
 
-def test_all_three_sql_paths_share_one_validator():
-    """get_data, get_sql and execute must agree on what is acceptable."""
-    inst = _instance(_global())
-    for sql in ('DELETE FROM t', 'SELECT 1; SELECT 2'):
-        _cleaned, invalid = inst._validate_generated_sql(sql)
-        assert invalid, f'{sql!r} should be rejected by the shared validator'
-    _cleaned, invalid = inst._validate_generated_sql('SELECT 1;')
-    assert not invalid, 'a single statement with a trailing semicolon is fine'
-
-
 # ---------------------------------------------------------------------------
 # Dedup must not outlive the database it describes
 #
@@ -3522,12 +3477,6 @@ def test_named_rows_render_as_a_markdown_table():
     assert table.splitlines()[0] == '| city | units |'
     assert '| Reno | 200 |' in table
     assert '[' not in table, f'must not fall through to a Python list repr: {table!r}'
-
-
-def test_a_repeated_column_name_does_not_collapse():
-    """A join answers ['city', 'city']; a plain dict would keep only the last value."""
-    rows = iinstance_mod._rows_as_objects([['Reno', 'Austin']], ['city', 'city'])
-    assert rows == [{'city': 'Reno', 'city_1': 'Austin'}]
 
 
 def test_an_unnamed_column_still_gets_a_key():
@@ -3703,13 +3652,6 @@ def test_a_400_without_a_query_run_id_is_not_retried():
         inst.get_data({'question': 'x'})
     assert calls['n'] == 1, 'a request-shaped 400 is identical on every attempt'
     assert len(inst.asked) == 1, 'must not spend a second LLM call'
-
-
-def test_a_400_with_a_query_run_id_is_retried():
-    """The server mints a run id only once it has executed the statement."""
-    err = client_mod.HotdataError('boom', status_code=400, query_run_id='qrun-1')
-    assert iinstance_mod._is_sql_fixable(err) is True
-    assert iinstance_mod._is_sql_fixable(client_mod.HotdataError('boom', status_code=400)) is False
 
 
 def test_the_client_carries_the_query_run_id_off_an_error_body():

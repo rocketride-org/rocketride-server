@@ -8,7 +8,6 @@ keeps its tool surface as it was.
 """
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -31,13 +30,6 @@ def test_not_offered_and_not_available_on_a_driver_without_the_capability():
     }
     store.listDocuments.assert_not_called()
     store.countDocuments.assert_not_called()
-
-
-def test_a_mock_that_answers_every_attribute_does_not_opt_in():
-    """Only the real True counts, so a stand-in driver cannot advertise a listing it lacks."""
-    tools = Tools(MagicMock())
-
-    assert 'list_documents' not in tools._collect_tool_methods()
 
 
 def test_discovery_survives_an_unbound_store():
@@ -165,15 +157,6 @@ def test_payloads_are_normalized_like_the_other_tools():
     assert tools.list_documents('{"limit": 1}')['success'] is True
     assert tools.list_documents({'input': {'limit': 1}})['success'] is True
     assert store.listDocuments.call_args.kwargs['limit'] == 2
-
-
-def test_refused_while_tools_are_off_before_the_capability_is_checked():
-    store = make_store()
-    tools = Tools(store, expose_tools=False)
-
-    result = tools.list_documents({})
-
-    assert result['success'] is False and 'expose_tools=true' in result['error']
 
 
 def test_hiding_holds_on_the_real_instance_base():

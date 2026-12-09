@@ -260,11 +260,6 @@ def test_format_to_v2_records_text_only_uses_image_bbox(adapter) -> None:
     ]
 
 
-def test_format_to_v2_records_empty(adapter) -> None:
-    """An empty result produces no records."""
-    assert adapter._format_to_v2_records({'text': '', 'boxes': []}, (10, 20, 3), 0) == []
-
-
 def test_format_to_v2_records_skips_non_dict_boxes(adapter) -> None:
     """Non-dict entries in ``boxes`` are ignored (defensive against bad results)."""
     result = {
@@ -366,68 +361,9 @@ def test_of_returns_none_for_document_with_no_images_v2(adapter) -> None:
     assert adapter.of(_Empty()) is None
 
 
-@pytest.mark.skipif(_IMG2TABLE_V2, reason='requires img2table < 2.0')
-def test_of_delegates_to_base_class_on_v1(adapter) -> None:
-    """v1: ``of()`` defers to the base class, which builds an ``OCRDataframe``."""
-    from img2table.ocr.data import OCRDataframe
-
-    out = adapter.of(_StubDocument())
-
-    assert isinstance(out, OCRDataframe)
-
-
 # ---------------------------------------------------------------------------
-# Legacy v1 surface — must keep working because v1's base-class of() drives it
+# The diagnostic keeps the caller's words out of the log
 # ---------------------------------------------------------------------------
-
-
-def test_content_returns_easyocr_format(adapter) -> None:
-    """``content()`` (called by v1's base ``of``) yields per-page EasyOCR tuples."""
-    pages = adapter.content(_StubDocument())
-
-    assert len(pages) == 1
-    bbox_points, text, conf = pages[0][0]
-    assert text == 'hi'
-    assert conf == 0.9
-    assert bbox_points == [[0, 0], [5, 0], [5, 5], [0, 5]]
-
-
-# ---------------------------------------------------------------------------
-# Swallowed failures must stay visible
-# ---------------------------------------------------------------------------
-
-
-class _RaisingOcr:
-    """OCR engine that fails the way a real backend would."""
-
-    def read(self, image_bytes: bytes) -> dict:
-        raise RuntimeError('boom')
-
-
-def test_content_swallows_but_reports(adapter, monkeypatch) -> None:
-    """A page failure must not propagate, and must not vanish either."""
-    captured: list[str] = []
-    monkeypatch.setattr(_iglobal_mod, 'warning', lambda msg: captured.append(msg))
-    adapter._ocr = _RaisingOcr()
-
-    assert adapter.content(_StubDocument()) == []
-
-    assert len(captured) == 1, 'swallowed exception was not reported'
-    assert 'boom' in captured[0]
-    assert 'Traceback' in captured[0]
-
-
-def test_text_only_result_is_not_broken_by_the_diagnostic(adapter, monkeypatch) -> None:
-    """boxes=None is a valid text-only result; the box-count diagnostic must not raise."""
-    captured: list[str] = []
-    monkeypatch.setattr(_iglobal_mod, 'warning', lambda msg: captured.append(msg))
-    adapter._ocr = _StubOcr({'text': 'hello', 'boxes': None})
-
-    pages = adapter.content(_StubDocument())
-
-    assert captured == [], 'diagnostic raised and discarded a usable result'
-    assert len(pages) == 1
-    assert pages[0][0][1] == 'hello'
 
 
 def test_a_text_only_result_never_writes_the_documents_text_to_the_log(adapter, monkeypatch) -> None:

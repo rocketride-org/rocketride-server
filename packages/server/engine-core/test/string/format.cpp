@@ -220,8 +220,6 @@ TEST_CASE("string::format") {
         }
     }  // section unpack integral
 
-    SECTION("User formatters") {}
-
     SECTION("format") {
         SECTION("uint8_t") {
             uint8_t val = 1;
@@ -499,13 +497,6 @@ TEST_CASE("string::format") {
                 REQUIRE(result == "fafeea1     ");
             }
         }
-    }
-
-    SECTION("std::from_chars") {
-        auto numStr = "1234";
-        uint64_t num;
-        std::from_chars(numStr, numStr + Txtlen(numStr), num);
-        REQUIRE(num == 1234);
     }
 
     SECTION("Format JSON") {

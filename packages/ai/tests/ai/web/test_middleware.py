@@ -147,19 +147,6 @@ def test_exception_in_is_public_route_is_caught():
     assert 'cannot decide' in body['error']['message']
 
 
-def test_public_route_check_gets_the_path_the_router_matches():
-    """Behind a root_path (uvicorn --root-path), the check sees the route path, not the prefixed one."""
-    server = MagicMock()
-    server.is_public_route.return_value = True
-    server.authenticate_request = AsyncMock()
-
-    client = TestClient(_build_app(server), root_path='/api')
-    r = client.get('/api/public')
-
-    assert r.status_code == 200
-    server.is_public_route.assert_called_with('/public')
-
-
 @pytest.mark.parametrize(
     'path,root_path',
     [

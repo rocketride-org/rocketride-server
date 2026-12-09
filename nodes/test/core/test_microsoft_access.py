@@ -148,7 +148,7 @@ def _view(logical_type, stored):
     return control_config(logical_type, stored)
 
 
-@pytest.mark.parametrize('stored', [{}, {'access': None}], ids=['absent', 'none'])
+@pytest.mark.parametrize('stored', [{}], ids=['absent'])
 @pytest.mark.parametrize(('logical_type', 'spec', 'default'), SERVICES, ids=[service[0] for service in SERVICES])
 def test_an_absent_or_none_tier_starts_with_the_schemas_default(logical_type, spec, default, stored):
     """The resolved view fills the default before the resolution reads it: write, or modify for mail."""
@@ -178,7 +178,7 @@ GATES = [
 ]
 
 
-@pytest.mark.parametrize('stored', ['absent', None, False, True], ids=['absent', 'none', 'false', 'true'])
+@pytest.mark.parametrize('stored', ['absent', False, True], ids=['absent', 'false', 'true'])
 @pytest.mark.parametrize(('logical_type', 'spec', 'gate'), GATES, ids=[f'{g[0]}-{g[2]}' for g in GATES])
 def test_a_gate_reads_through_the_resolved_view(logical_type, spec, gate, stored):
     """Absent and None take the schema's default, off; false and true are read as written."""

@@ -64,9 +64,3 @@ def test_a_refused_fetch_fails_begin_global(monkeypatch):
     with pytest.raises(CredentialRefused, match='No connection is chosen'):
         glb.beginGlobal()
     assert glb.search is None
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in NODE_DIR.glob('*.py'):
-        source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name

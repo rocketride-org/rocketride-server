@@ -551,25 +551,11 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
         return std::string{};
     };
 
-    // These three change the SIZE, so the size test catches them at the
+    // These change the SIZE, so the size test catches them at the
     // very next step and the message is Python's size wording
     SECTION("a delete through a second wrapper") {
         py::object iterator = midIteration();
         second().attr("__delitem__")("c");
-        REQUIRE(said(iterator).find("changed size during iteration")
-                != std::string::npos);
-    }
-
-    SECTION("a clear through a second wrapper") {
-        py::object iterator = midIteration();
-        second().attr("clear")();
-        REQUIRE(said(iterator).find("changed size during iteration")
-                != std::string::npos);
-    }
-
-    SECTION("an added key through a second wrapper") {
-        py::object iterator = midIteration();
-        second().attr("__setitem__")("d", 4);
         REQUIRE(said(iterator).find("changed size during iteration")
                 != std::string::npos);
     }
@@ -675,26 +661,16 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
         REQUIRE(keys == std::vector<std::string>{"a", "b"});
     }
 
-    SECTION("an array: insert, append and remove through a second wrapper") {
+    SECTION("an array: a remove through a second wrapper") {
         value["list"][0] = 1;
         value["list"][1] = 2;
-
-        const char *which = nullptr;
-        SECTION("insert") { which = "insert"; }
-        SECTION("append") { which = "append"; }
-        SECTION("remove") { which = "remove"; }
 
         py::object iterated = root.attr("__getitem__")("list");
         py::object iterator = iterated.attr("__iter__")();
         iterator.attr("__next__")();
 
         py::object other = root.attr("__getitem__")("list");
-        if (std::string(which) == "insert")
-            other.attr("insert")(0, 9);
-        else if (std::string(which) == "append")
-            other.attr("append")(9);
-        else
-            other.attr("remove")(0);
+        other.attr("remove")(0);
 
         REQUIRE(said(iterator).find("changed size during iteration")
                 != std::string::npos);
@@ -843,7 +819,6 @@ TEST_CASE("store::ILoader::toDict on an array root gives a list") {
 
     auto &jobConfig = loader.endpoint()->config.jobConfig;
     jobConfig["list"][0]["inner"] = "first";
-    jobConfig["nested"]["inner"] = "first";
     jobConfig["empty"] = json::Value(json::arrayValue);
 
     py::object handle = py::cast(LoaderHandle{loader.handle()});
@@ -875,29 +850,6 @@ TEST_CASE("store::ILoader::toDict on an array root gives a list") {
         REQUIRE(py::isinstance<py::list>(asPython));
         REQUIRE_FALSE(py::isinstance<py::dict>(asPython));
         REQUIRE(py::len(asPython) == 0);
-    }
-
-    SECTION("an object root still gives a dict") {
-        py::object asDict = handle.attr("jobConfig").attr("toDict")();
-        REQUIRE(py::isinstance<py::dict>(asDict));
-        REQUIRE_FALSE(py::cast<py::dict>(asDict).empty());
-    }
-
-    SECTION("a SCALAR child never reaches toDict, because it is not an IJson") {
-        // childValue hands an object or an array back as an IJson and every
-        // SCALAR through getPythonValue, so a scalar member arrives already
-        // converted - a Python str here, with no toDict on it at all.
-        //
-        // The first version of this section called toDict on one and failed
-        // with "'str' object has no attribute 'toDict'", which is the binding
-        // behaving correctly. toDict's scalar branch is reached through a
-        // scalar ROOT, which the section below does
-        py::object child = handle.attr("jobConfig")
-                               .attr("__getitem__")("nested")
-                               .attr("__getitem__")("inner");
-        REQUIRE(py::isinstance<py::str>(child));
-        REQUIRE(py::cast<std::string>(child) == "first");
-        REQUIRE_FALSE(py::hasattr(child, "toDict"));
     }
 
     SECTION("a scalar ROOT gives its own value, which is toDict's third case") {

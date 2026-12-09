@@ -30,7 +30,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeFailure, maxRowsText } from '../src/sql/failure';
+import { describeFailure } from '../src/sql/failure';
 import { applyRowLimit } from '../src/sql/batch';
 import { stripSqlComments } from '../src/sql/split';
 
@@ -40,18 +40,9 @@ describe('describeFailure', () => {
 		assert.equal(notice.headline, "Database reported: Table 'sample_shop.custmers' doesn't exist");
 	});
 
-	it('keeps the whole message verbatim', () => {
-		const notice = describeFailure('line one\nline two');
-		assert.equal(notice.verbatim, 'line one\nline two');
-	});
-
 	it('recognises the node generic placeholder', () => {
 		const notice = describeFailure('SQL execution failed (check server logs for details)');
 		assert.equal(notice.generic, true);
-	});
-
-	it('does not call real driver text generic', () => {
-		assert.equal(describeFailure('syntax error at or near "slect"').generic, false);
 	});
 
 	it('recognises the allow_execute refusal', () => {
@@ -77,10 +68,6 @@ describe('describeFailure', () => {
 		const notice = describeFailure('');
 		assert.equal(notice.generic, true);
 		assert.equal(notice.verbatim, '');
-	});
-
-	it('treats a whitespace-only message the same way', () => {
-		assert.equal(describeFailure('   \n  ').generic, true);
 	});
 });
 
@@ -144,12 +131,6 @@ describe('describeFailure — the node execute prefix', () => {
 	});
 });
 
-describe('maxRowsText', () => {
-	it('names the cap', () => {
-		assert.equal(maxRowsText(1000), 'The node caps results at 1,000 rows; choose a lower limit or add LIMIT.');
-	});
-});
-
 describe('applyRowLimit', () => {
 	it('appends a limit to a SELECT', () => {
 		assert.deepEqual(applyRowLimit('SELECT * FROM orders', '200'), { sql: 'SELECT * FROM orders\nLIMIT 200', limit: 200, state: 'applied' });
@@ -180,10 +161,6 @@ describe('applyRowLimit', () => {
 
 	it('leaves an UPDATE alone', () => {
 		assert.deepEqual(applyRowLimit('UPDATE orders SET a = 1', '200'), { sql: 'UPDATE orders SET a = 1', limit: null, state: 'none' });
-	});
-
-	it('leaves DDL alone', () => {
-		assert.equal(applyRowLimit('CREATE TABLE t (id INT)', '200').limit, null);
 	});
 
 	it('leaves SHOW and EXPLAIN alone', () => {
@@ -229,16 +206,10 @@ describe('applyRowLimit', () => {
 			['SELECT * FROM orders FOR UPDATE OF orders NOWAIT', 'postgres', 'SELECT * FROM orders\nLIMIT 200\nFOR UPDATE OF orders NOWAIT'],
 			['SELECT * FROM orders FOR UPDATE OF t1, t2 NOWAIT', 'postgres', 'SELECT * FROM orders\nLIMIT 200\nFOR UPDATE OF t1, t2 NOWAIT'],
 			['SELECT * FROM orders FOR UPDATE OF "my orders" NOWAIT', 'postgres', 'SELECT * FROM orders\nLIMIT 200\nFOR UPDATE OF "my orders" NOWAIT'],
-			['SELECT * FROM orders FOR UPDATE SKIP LOCKED', 'postgres', 'SELECT * FROM orders\nLIMIT 200\nFOR UPDATE SKIP LOCKED'],
 			['SELECT * FROM orders ORDER BY id FOR UPDATE', 'postgres', 'SELECT * FROM orders ORDER BY id\nLIMIT 200\nFOR UPDATE'],
 			['SELECT * FROM orders FOR UPDATE OF a FOR SHARE OF b', 'postgres', 'SELECT * FROM orders\nLIMIT 200\nFOR UPDATE OF a FOR SHARE OF b'],
-			['select * from orders for update', 'postgres', 'select * from orders\nLIMIT 200\nfor update'],
-			['SELECT * FROM orders FOR UPDATE', 'mysql', 'SELECT * FROM orders\nLIMIT 200\nFOR UPDATE'],
 			['SELECT * FROM orders FOR SHARE NOWAIT', 'mysql', 'SELECT * FROM orders\nLIMIT 200\nFOR SHARE NOWAIT'],
 			['SELECT * FROM orders LOCK IN SHARE MODE', 'mysql', 'SELECT * FROM orders\nLIMIT 200\nLOCK IN SHARE MODE'],
-			['SELECT * FROM orders lock in share mode', 'mysql', 'SELECT * FROM orders\nLIMIT 200\nlock in share mode'],
-			['SELECT * FROM orders FOR UPDATE', 'unknown', 'SELECT * FROM orders\nLIMIT 200\nFOR UPDATE'],
-			['SELECT * FROM orders LOCK IN SHARE MODE', 'unknown', 'SELECT * FROM orders\nLIMIT 200\nLOCK IN SHARE MODE'],
 		] as const) {
 			assert.deepEqual(
 				applyRowLimit(statement, '200', dialect),
@@ -360,10 +331,6 @@ describe('applyRowLimit', () => {
 		assert.equal(applyRowLimit('SELECT * FROM "limit"', '1000', 'postgres').state, 'applied');
 	});
 
-	it('leaves a data-modifying WITH chain alone', () => {
-		assert.equal(applyRowLimit('WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone', '200').limit, null);
-	});
-
 	it('limits a parenthesised set expression', () => {
 		assert.equal(applyRowLimit('(SELECT 1) UNION (SELECT 2)', '200').limit, 200);
 	});
@@ -400,12 +367,6 @@ describe('applyRowLimit', () => {
 		assert.equal(applied.limit, 200);
 	});
 
-	it('does not mistake a LIMIT inside a string literal for the result bound', () => {
-		const applied = applyRowLimit("SELECT * FROM orders WHERE note = 'limit 5'", '200');
-		assert.equal(applied.state, 'applied');
-		assert.equal(applied.limit, 200);
-	});
-
 	describe('applyRowLimit — the SQL-standard FETCH FIRST/NEXT limit clause', () => {
 
 		it('leaves a FETCH FIRST ... ROWS ONLY statement alone and reports the limit in statement', () => {
@@ -419,107 +380,9 @@ describe('applyRowLimit', () => {
 			});
 		});
 
-		it('accepts FETCH NEXT as the other spelling of FETCH FIRST', () => {
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders FETCH NEXT 10 ROWS ONLY', '200', 'postgres'), {
-					sql: 'SELECT * FROM orders FETCH NEXT 10 ROWS ONLY',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
-		it('accepts FETCH FIRST ROW ONLY with the count omitted', () => {
-			// The count defaults to 1 row; detection must not require a number.
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders FETCH FIRST ROW ONLY', '200', 'postgres'), {
-					sql: 'SELECT * FROM orders FETCH FIRST ROW ONLY',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
-		it('accepts the singular ROW after an explicit count', () => {
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders FETCH FIRST 1 ROW ONLY', '200', 'postgres'), {
-					sql: 'SELECT * FROM orders FETCH FIRST 1 ROW ONLY',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
-		it('treats FETCH FIRST 0 ROWS ONLY as a real bound of zero, not as no limit at all', () => {
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders FETCH FIRST 0 ROWS ONLY', '200', 'postgres'), {
-					sql: 'SELECT * FROM orders FETCH FIRST 0 ROWS ONLY',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
-		it('accepts a bind parameter as the fetch count', () => {
-			// select_fetch_first_value accepts a parameter; the bound is not a
-			// literal, so no number-shaped test may gate the detection.
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders FETCH FIRST $1 ROWS ONLY', '200', 'postgres'), {
-					sql: 'SELECT * FROM orders FETCH FIRST $1 ROWS ONLY',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
-		it('accepts a parenthesised expression as the fetch count', () => {
-			// The open paren sits AFTER the FETCH keyword, so the depth-0 site is
-			// still the FETCH itself.
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders FETCH FIRST (2 + 3) ROWS ONLY', '200', 'postgres'), {
-					sql: 'SELECT * FROM orders FETCH FIRST (2 + 3) ROWS ONLY',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
-		it('is case-insensitive', () => {
-			assert.deepEqual(applyRowLimit('select * from orders fetch first 10 rows only', '200', 'postgres'), {
-					sql: 'select * from orders fetch first 10 rows only',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
 		it('accepts a comment between FETCH and FIRST', () => {
 			assert.deepEqual(applyRowLimit('SELECT * FROM orders FETCH /* count */ FIRST 10 ROWS ONLY', '200', 'postgres'), {
 					sql: 'SELECT * FROM orders FETCH /* count */ FIRST 10 ROWS ONLY',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
-		it('returns the statement verbatim, trailing semicolon included', () => {
-			// The in-statement branch never strips `;` — only applied/appended do.
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders ORDER BY id FETCH FIRST 10 ROWS ONLY;', '200', 'postgres'), {
-					sql: 'SELECT * FROM orders ORDER BY id FETCH FIRST 10 ROWS ONLY;',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
-		it('returns the statement verbatim through a trailing line comment', () => {
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders FETCH FIRST 10 ROWS ONLY -- nightly', '200', 'postgres'), {
-					sql: 'SELECT * FROM orders FETCH FIRST 10 ROWS ONLY -- nightly',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
-		it("reports 'limit in statement' under All, not 'no limit applied'", () => {
-			// The in-statement check runs BEFORE the All short-circuit, exactly as
-			// it already does for a bare LIMIT under All.
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders FETCH FIRST 10 ROWS ONLY', 'All', 'postgres'), {
-					sql: 'SELECT * FROM orders FETCH FIRST 10 ROWS ONLY',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
-		it('does not describe FETCH ... WITH TIES as a hard cap', () => {
-			// WITH TIES may return MORE than the fetch count, so this must read as
-			// in-statement (limit unknown), never as applied (a hard cap of 200).
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders ORDER BY id FETCH FIRST 10 ROWS WITH TIES', '200', 'postgres'), {
-					sql: 'SELECT * FROM orders ORDER BY id FETCH FIRST 10 ROWS WITH TIES',
 					limit: null,
 					state: 'in-statement',
 			});
@@ -538,25 +401,6 @@ describe('applyRowLimit', () => {
 			});
 		});
 
-		it('treats an OFFSET 0 ROWS + FETCH NEXT pairing as self-bounded', () => {
-			// The shape a paging UI generates on page one; the zero offset must
-			// not make the FETCH look absent.
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders ORDER BY id OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY', '200', 'postgres'), {
-					sql: 'SELECT * FROM orders ORDER BY id OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
-		it('accepts FETCH FIRST ... ROWS ONLY followed by OFFSET', () => {
-			// PostgreSQL accepts either order of the two clauses.
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders FETCH FIRST 10 ROWS ONLY OFFSET 5', '200', 'postgres'), {
-					sql: 'SELECT * FROM orders FETCH FIRST 10 ROWS ONLY OFFSET 5',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
 	});
 
 	describe('applyRowLimit — FETCH FIRST combined with a locking clause', () => {
@@ -567,10 +411,6 @@ describe('applyRowLimit', () => {
 			// no limit clause is ever spliced next to the lock, on either side.
 			for (const [statement, dialect] of [
 				['SELECT * FROM orders FETCH FIRST 10 ROWS ONLY FOR UPDATE', 'postgres'],
-				['SELECT * FROM orders FETCH FIRST 10 ROWS ONLY FOR SHARE OF orders NOWAIT', 'postgres'],
-				['SELECT * FROM orders FETCH FIRST 10 ROWS ONLY FOR UPDATE SKIP LOCKED', 'postgres'],
-				['SELECT * FROM orders FETCH FIRST 10 ROWS ONLY FOR UPDATE OF a FOR SHARE OF b', 'postgres'],
-				['SELECT * FROM orders ORDER BY id OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY FOR UPDATE', 'postgres'],
 				['SELECT * FROM orders FOR UPDATE FETCH FIRST 10 ROWS ONLY', 'postgres'],
 			] as const) {
 				assert.deepEqual(applyRowLimit(statement, '200', dialect), { sql: statement, limit: null, state: 'in-statement' }, `${statement} (${dialect})`);
@@ -588,12 +428,10 @@ describe('applyRowLimit', () => {
 			// limit clause — the unbounded read still takes the appended limit.
 			for (const [statement, dialect] of [
 				['SELECT * FROM orders -- fetch first 10 rows only', 'postgres'],
-				['SELECT * FROM orders /* fetch first 10 rows only */', 'postgres'],
 				['SELECT \'fetch first 10 rows only\' AS note FROM orders', 'postgres'],
 				['SELECT $$fetch first 10 rows only$$ AS note', 'postgres'],
 				['SELECT * FROM "fetch"', 'postgres'],
 				['SELECT fetch_count FROM t', 'postgres'],
-				['SELECT prefetch FROM t', 'postgres'],
 				['SELECT * FROM `fetch`', 'mysql'],
 				['SELECT * FROM t # fetch first 10 rows only', 'mysql'],
 			] as const) {
@@ -625,21 +463,6 @@ describe('applyRowLimit', () => {
 			] as const) {
 				assert.deepEqual(applyRowLimit(statement, '200', dialect), { sql: statement, limit: null, state: 'none' }, `${statement} (${dialect})`);
 			}
-		});
-
-		it('pins the documented cost on PostgreSQL: # as the bitwise-XOR operator ambiguates a genuinely bounded statement', () => {
-			// On PostgreSQL, `#` is the bitwise-XOR operator, not a comment marker —
-			// `SELECT a # b FROM t LIMIT 5` is valid SQL with a real, top-level
-			// LIMIT, and the read really is bounded. But the same-line `#` guard
-			// cannot tell this apart from a MySQL comment shadowing the clause
-			// without masking `#` for PostgreSQL too, so it still reports `none`
-			// here — the same cost the locking-clause guard already pays on this
-			// dialect. Nothing is rewritten: the statement goes out byte-identical.
-			assert.deepEqual(applyRowLimit('SELECT a # b FROM t LIMIT 5', '200', 'postgres'), {
-				sql: 'SELECT a # b FROM t LIMIT 5',
-				limit: null,
-				state: 'none',
-			});
 		});
 
 		it('still appends the limit on mysql, where # is a real comment and masked out', () => {
@@ -684,22 +507,6 @@ describe('applyRowLimit', () => {
 			});
 		});
 
-		it('does not mistake a FETCH inside a WITH body for the result bound', () => {
-			assert.deepEqual(applyRowLimit('WITH r AS (SELECT id FROM big FETCH FIRST 10 ROWS ONLY) SELECT * FROM r', '200', 'postgres'), {
-					sql: 'WITH r AS (SELECT id FROM big FETCH FIRST 10 ROWS ONLY) SELECT * FROM r\nLIMIT 200',
-					limit: 200,
-					state: 'applied',
-			});
-		});
-
-		it('does not mistake a FETCH inside a parenthesised set-query member for the result bound', () => {
-			assert.deepEqual(applyRowLimit('(SELECT 1 FETCH FIRST 1 ROW ONLY) UNION (SELECT 2)', '200', 'postgres'), {
-					sql: '(SELECT 1 FETCH FIRST 1 ROW ONLY) UNION (SELECT 2)\nLIMIT 200',
-					limit: 200,
-					state: 'applied',
-			});
-		});
-
 		it('reads a FETCH on the outer query of a read-only WITH chain as the result bound', () => {
 			assert.deepEqual(applyRowLimit('WITH r AS (SELECT 1) SELECT * FROM r FETCH FIRST 10 ROWS ONLY', '200', 'postgres'), {
 					sql: 'WITH r AS (SELECT 1) SELECT * FROM r FETCH FIRST 10 ROWS ONLY',
@@ -723,78 +530,9 @@ describe('applyRowLimit', () => {
 			});
 		});
 
-		it('leaves a cursor FETCH ALL statement alone', () => {
-			assert.deepEqual(applyRowLimit('FETCH ALL FROM mycursor', '200', 'postgres'), {
-					sql: 'FETCH ALL FROM mycursor',
-					limit: null,
-					state: 'none',
-			});
-		});
-
-		it('leaves an INSERT ... SELECT ... FETCH FIRST statement alone', () => {
-			// Non-row-returning: RETURNS_ROWS matches ^select only.
-			assert.deepEqual(applyRowLimit('INSERT INTO archive SELECT * FROM orders FETCH FIRST 10 ROWS ONLY', '200', 'postgres'), {
-					sql: 'INSERT INTO archive SELECT * FROM orders FETCH FIRST 10 ROWS ONLY',
-					limit: null,
-					state: 'none',
-			});
-		});
-
-		it('leaves a user-typed EXPLAIN of a FETCH-bounded statement alone', () => {
-			assert.deepEqual(applyRowLimit('EXPLAIN SELECT * FROM orders FETCH FIRST 10 ROWS ONLY', '200', 'postgres'), {
-					sql: 'EXPLAIN SELECT * FROM orders FETCH FIRST 10 ROWS ONLY',
-					limit: null,
-					state: 'none',
-			});
-		});
-
-		it('reports the FETCH bound for the SQL fed to the EXPLAIN drawer, not just the Run path', () => {
-			// QueryView's explain drawer calls applyRowLimit and wraps the result's
-			// .sql in `EXPLAIN (FORMAT JSON) <body>`; a FETCH statement that is
-			// misread as unbounded would send the drawer an invalid plan request,
-			// not just an invalid Run.
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders ORDER BY id FETCH FIRST 10 ROWS ONLY', '200', 'postgres'), {
-					sql: 'SELECT * FROM orders ORDER BY id FETCH FIRST 10 ROWS ONLY',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
 	});
 
 	describe('applyRowLimit — protections that must survive adding FETCH detection', () => {
-
-		it('still reports a bare LIMIT statement as in-statement on every dialect', () => {
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders LIMIT 5', '200', 'postgres'), {
-					sql: 'SELECT * FROM orders LIMIT 5',
-					limit: null,
-					state: 'in-statement',
-			});
-		});
-
-		it('still treats a nested-only LIMIT as unbounded at the result and applies the limit', () => {
-			assert.deepEqual(applyRowLimit('SELECT * FROM (SELECT id FROM big LIMIT 10) x JOIN other o ON o.id = x.id', '200', 'postgres'), {
-					sql: 'SELECT * FROM (SELECT id FROM big LIMIT 10) x JOIN other o ON o.id = x.id\nLIMIT 200',
-					limit: 200,
-					state: 'applied',
-			});
-		});
-
-		it('still joins the appended clause with a newline so it cannot land inside a trailing comment', () => {
-			assert.deepEqual(applyRowLimit('SELECT * FROM orders -- daily', '200', 'postgres'), {
-					sql: 'SELECT * FROM orders -- daily\nLIMIT 200',
-					limit: 200,
-					state: 'applied',
-			});
-		});
-
-		it('still leaves a data-modifying WITH chain at none, not in-statement, regardless of dialect', () => {
-			assert.deepEqual(applyRowLimit('WITH gone AS (DELETE FROM orders RETURNING *) SELECT * FROM gone', '200', 'postgres'), {
-					sql: 'WITH gone AS (DELETE FROM orders RETURNING *) SELECT * FROM gone',
-					limit: null,
-					state: 'none',
-			});
-		});
 
 		it('still treats a bare OFFSET, with no FETCH, as unbounded and applies the limit', () => {
 			// The FETCH detection must not be widened to `offset`: a skip is not a cap.

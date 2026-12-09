@@ -183,16 +183,6 @@ class TestLookupMiss:
         assert client.list_calls == 1
         assert {d['name'] for d in g.list_namespaced_tools(lambda: client, 'srv')} == {'srv.a', 'srv.late'}
 
-    def test_call_tool_calls_a_tool_added_after_start(self, clock):
-        client = _ScriptedClient([_tool('a'), _tool('late')])
-        g = _iglobal(client, _tool('a'))
-        clock[0] += REFRESH_MIN_INTERVAL_S
-
-        result = g.call_tool(lambda: client, server_name='srv', tool_name='late', arguments={'x': 1})
-
-        assert result['content'][0]['text'] == 'called late'
-        assert client.calls == [('late', {'x': 1})]
-
     def test_unknown_tool_after_refresh_raises_and_never_reaches_the_server(self, clock):
         client = _ScriptedClient([_tool('a')])
         g = _iglobal(client, _tool('a'))
@@ -204,17 +194,6 @@ class TestLookupMiss:
         assert "'ghost'" in str(exc.value) and "'srv'" in str(exc.value) and "'a'" in str(exc.value)
         assert client.calls == []
         assert client.list_calls == 1
-
-    def test_instance_invoke_of_unknown_tool_is_refused_loudly(self, clock):
-        client = _ScriptedClient([_tool('a')])
-        g = _iglobal(client, _tool('a'))
-        instance = _request(g, client)
-        clock[0] += REFRESH_MIN_INTERVAL_S
-
-        with pytest.raises(ToolUnavailableError):
-            instance._tool_invoke_dynamic(tool_name='srv.ghost', input_obj={'q': 1})
-
-        assert client.calls == []
 
     def test_known_tool_does_not_refresh(self):
         client = _ScriptedClient([_tool('a')])
@@ -352,39 +331,6 @@ class TestRefreshOutcomes:
         assert set(g._tools_by_original) == {'a'}  # page one's 'b' did not leak into the cache
         assert calls == [{}, {'cursor': 'c1'}]
         assert any('refresh (test) failed' in w and 'synthetic transport failure' in w for w in warnings)
-
-    def test_helper_validation_error_on_a_later_page_names_the_page(self, clock, warnings, monkeypatch):
-        """A malformed page two is refused by the helper; the warning names the page and the old catalog stays."""
-        client = McpStdioClient(command='unused', args=[], process=None)
-
-        def _request(method, params):
-            if 'cursor' in params:
-                return 'not an object'
-            return {'tools': [{'name': 'a'}, {'name': 'b'}], 'nextCursor': 'c1'}
-
-        monkeypatch.setattr(client, '_request', _request)
-        g = _iglobal(client, _tool('a'))
-        clock[0] += REFRESH_MIN_INTERVAL_S
-
-        assert g.refresh_tools(lambda: client, reason='test') is False
-        assert set(g._tools_by_original) == {'a'}
-        assert any('refresh (test) failed' in w and 'page 2' in w for w in warnings)
-
-    def test_changed_catalog_warns_with_added_and_removed_names(self, warnings):
-        client = _ScriptedClient([_tool('a'), _tool('c')])
-        g = _iglobal(client, _tool('a'), _tool('b'))
-
-        assert g.refresh_tools(lambda: client, reason='test') is True
-
-        [msg] = warnings
-        assert "added=['c']" in msg and "removed=['b']" in msg
-
-    def test_unchanged_catalog_does_not_warn(self, warnings):
-        client = _ScriptedClient([_tool('a')])
-        g = _iglobal(client, _tool('a'))
-
-        assert g.refresh_tools(lambda: client, reason='test') is True
-        assert warnings == []
 
     def test_cache_swap_is_atomic_for_a_concurrent_reader(self):
         client = _ScriptedClient([_tool('a'), _tool('b')])

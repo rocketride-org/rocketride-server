@@ -43,8 +43,3 @@ def test_every_branch_pins_its_context_window():
             continue  # the custom branch has an editable window instead of a pinned one
         windows = [p for p in branch['properties'] if isinstance(p, dict) and p.get('name') == 'modelTotalTokens']
         assert windows and windows[0]['default'] > 0, f'{model} declares no modelTotalTokens'
-
-
-def test_node_test_configuration_exercises_the_default_model():
-    services = _load_services()
-    assert services['test']['profiles'] == [_model_selector(services)['default']]

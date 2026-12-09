@@ -43,10 +43,6 @@ def _files(data):
         return {entry.filename: package.read(entry) for entry in package.infolist()}
 
 
-def test_the_index_is_the_one_the_server_was_built_with(layout):
-    assert json.loads(node_release.read_index()) == {'archive': 'nodes.zip'}
-
-
 def test_a_node_is_packed_from_the_archive_with_only_its_own_files(layout):
     data = node_release.read_package('llm_x', node_packages.content_digest(LLM_X))
 

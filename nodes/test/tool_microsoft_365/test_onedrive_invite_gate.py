@@ -194,10 +194,6 @@ class TestInviteDirectoryLookupGate:
         assert '/users/alex%40contoso.com' in url
         assert '%24select=id' in url and 'userType' not in url
 
-    def test_no_org_wide_alias_helper_left_behind(self):
-        assert not hasattr(odc, 'is_org_wide_alias')
-        assert not hasattr(odc, 'ORG_WIDE_ALIAS_LOCALPARTS')
-
 
 class TestRestorePersonalOnly:
     def test_service_auth_refused_without_graph_call(self):

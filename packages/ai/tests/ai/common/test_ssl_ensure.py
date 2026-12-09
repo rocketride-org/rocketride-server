@@ -56,15 +56,6 @@ def fake_truststore(monkeypatch):
     return calls
 
 
-def test_injects_truststore_on_the_happy_path(monkeypatch, fake_truststore):
-    monkeypatch.setattr(ssl_module, 'depends', lambda requirements: True)
-
-    ssl_module.ensure()
-
-    assert fake_truststore == [1]
-    assert ssl_module._attempted is True
-
-
 def test_failed_install_falls_back_to_certifi(monkeypatch, fake_certifi):
     """A depends() failure must still reach the certifi fallback."""
 

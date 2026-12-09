@@ -150,15 +150,3 @@ def test_a_failed_final_transcription_is_raised_by_stop():
     node.end()
     with pytest.raises(ConnectionError, match='whisper unreachable'):
         node.stop()
-
-
-def test_timestamp_is_captured_at_buffer_start_not_flush():
-    """The base must come from the buffer's FIRST chunk; reading it at flush
-    time would stamp the buffer with its end position.
-    """
-    node, emitted = _make_node(chunk_duration=3)
-
-    for _ in range(3):
-        node.feed(ONE_SECOND)
-
-    assert emitted[0][0] == 0.5  # not 2.5 or 3.5

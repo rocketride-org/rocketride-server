@@ -33,8 +33,7 @@ the obvious way it reaches far further than the loop:
     monkeypatch.setattr(ts_mod.asyncio, 'sleep', fake)  # DO NOT
 
 ``ts_mod.asyncio`` is not a copy of asyncio, it IS the module, so that line replaces
-``asyncio.sleep`` for every coroutine in the process. Two things follow, both shown in
-``test_loop_sleep.py`` against the process-wide alternative rather than asserted:
+``asyncio.sleep`` for every coroutine in the process. Two things follow:
 
 * a fake written as ``async def f(_delay): ...`` never awaits anything, so it is not a suspension
   point: a loop polling through it spins where it used to wait, and nothing else on the event loop

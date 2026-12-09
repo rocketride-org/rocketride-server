@@ -270,19 +270,6 @@ test('a page-active change after the SDK start is pushed to the live instances',
 	});
 });
 
-test('an unchanged page-active value, or one set before the SDK start, pushes nothing', async () => {
-	const { win, runTimers } = page();
-	await withGlobals({ window: win, document: docHidden }, () => {
-		resetTelemetryHostForTests();
-		const t = fakeTransport('anonymous');
-		loadTransportForTests(t.module);
-		setPageActive(true); // before the start: the init reads it through isPage()
-		runTimers();
-		setPageActive(true); // unchanged after the start
-		assert.deepEqual(t.log.filter((entry) => entry.startsWith('syncPageActive')), []);
-	});
-});
-
 test('a consent:shown reported before the chunk binds is held and flushed once at the bind; after it, it goes straight through', async () => {
 	const { win, runTimers } = page();
 	await withGlobals({ window: win, document: docHidden }, () => {

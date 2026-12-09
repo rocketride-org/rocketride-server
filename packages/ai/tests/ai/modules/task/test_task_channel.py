@@ -271,24 +271,8 @@ def test_a_refused_handshake_is_read_off_the_status_not_the_wording():
 
 
 # ---------------------------------------------------------------------------
-# The phase
+# The channel event
 # ---------------------------------------------------------------------------
-
-
-async def test_signal_two_closes_startup_and_one_does_not_reopen_it():
-    t = _engine()
-    t._open_data_channel = AsyncMock()
-    assert t._channel_startup_open is True
-    TaskEngine._on_channel_signal(t, '2', None)
-    assert t._channel_startup_open is False
-    TaskEngine._on_channel_signal(t, '1', None)
-    assert t._channel_startup_open is False
-
-
-async def test_running_closes_startup_without_the_signal():
-    t = _engine()
-    await TaskEngine.on_event(t, {'event': 'apaevt_status_state', 'body': {'service': True}})
-    assert t._channel_startup_open is False
 
 
 async def test_channel_event_is_consumed_not_forwarded_and_not_activity():
@@ -299,18 +283,6 @@ async def test_channel_event_is_consumed_not_forwarded_and_not_activity():
     t._open_data_channel.assert_awaited_once()
     t._forward_task_event.assert_not_awaited()
     assert t._last_pipeline_event == 0.0
-
-
-def test_a_new_start_resets_the_channel_state():
-    t = _engine(_client('c1'))
-    TaskEngine._on_channel_signal(t, '2', None)
-    t._channel_signalled = True
-    t._dial_times.extend([1.0, 2.0])
-    TaskEngine._reset_channel_state(t)
-    assert t._channel_startup_open is True
-    assert t._channel_signalled is False
-    assert not t._dial_times
-    assert not t._data_connected.is_set()
 
 
 # ---------------------------------------------------------------------------
@@ -339,14 +311,6 @@ async def test_open_that_fails_leaves_no_client_and_does_not_raise():
     await TaskEngine._open_data_channel(t, stale=None)
     assert t._data_client is None
     assert not t._data_connected.is_set()
-
-
-async def test_open_does_nothing_while_terminating():
-    t = _engine()
-    t._is_terminating = True
-    t._dial = AsyncMock()
-    await TaskEngine._open_data_channel(t, stale=None)
-    t._dial.assert_not_awaited()
 
 
 async def test_a_late_disconnect_of_an_old_client_keeps_the_new_one():

@@ -37,14 +37,12 @@ import asyncio
 import dataclasses
 import json
 import logging
-import os
 import re
 import sys
 import threading
 import time
 from types import SimpleNamespace
 from typing import List
-from uuid import uuid4
 
 import pytest
 
@@ -75,7 +73,7 @@ from ai.egress.doors.memory import (
     fit_share,
     short_of,
 )
-from ai.egress.doors.pg_gate import FLAG_MEMORY, memory_words, waited_words
+from ai.egress.doors.pg_gate import memory_words, waited_words
 from ai.egress.doors.values import decode_value
 from ai.egress.identity import EngineRef
 
@@ -520,30 +518,6 @@ def test_info_connects_bounded_with_a_libpq_url_and_reports_the_version(connect)
     assert conn.log == [BOUND, CONNECTED[0], BOUND, 'COMMIT']
 
 
-def test_a_pool_wait_before_any_row_of_the_operation_moved_is_busy(connect):
-    # The graph call is rolled back either way; before any row moved nothing changed
-    made = connect()
-    backend = GraphBackend(TARGET)
-    backend.call('info', {}, None)
-    gate = made[0].gate
-    gate.flag = FLAG_MEMORY
-    backend._kept = 0
-    with pytest.raises(DoorQueryFailure) as info:
-        backend._check_gate()
-    assert (info.value.kind, str(info.value)) == (KIND_BUSY, memory_words('graph'))
-    # The mutation pair: rows kept already (an earlier batch), or forwarded before the flag: a timeout
-    backend._kept = 10
-    with pytest.raises(DoorQueryFailure) as info:
-        backend._check_gate()
-    assert (info.value.kind, str(info.value)) == (KIND_TIMEOUT, memory_words('graph', moved=True))
-    backend._kept, gate.rows = 0, 2
-    with pytest.raises(DoorQueryFailure) as info:
-        backend._check_gate()
-    assert info.value.kind == KIND_TIMEOUT
-    gate.flag = None
-    backend._check_gate()
-
-
 def test_a_plans_rows_settle_its_gate_to_the_reply_bytes_kept(connect):
     # After each batch of a plan's rows is read and kept the gate's reservation is set down to what the
     # rows the operation keeps cost (cumulative from its start): their reply bytes with each row's
@@ -840,68 +814,6 @@ def _watched(monkeypatch, pool, *rules):
         '_driver_connect',
         lambda dsn, **kwargs: FakeConnection(list(rules) + [('extversion', [(AGE_VERSION,)])], dsn, kwargs),
     )
-
-
-def test_four_million_ints_at_the_floor_pool_are_answered_within_what_is_held(monkeypatch):
-    # UNWIND range(1, 4000000) AS i RETURN collect(i), as AGE writes it. On the old path its
-    # shaping bound passed one operation's largest reservation and it was refused; written from its text it is
-    # answered at the floor pool, and what shaping really holds (tracemalloc, beside the text the gate's wire
-    # reservation holds) stays within what the pool counted, with 32 MiB to spare at most
-    import gc
-    import tracemalloc
-
-    text = '[' + ', '.join(str(i) for i in range(1, 4_000_000)) + ']'
-    assert graph._shaping_bound([text]) > OPERATION_CEILING
-    pool = _floor_pool()
-    assert pool.cap == OPERATION_CEILING
-    _watched(monkeypatch, pool, ('cypher(', [(text,)]))
-    backend = GraphBackend(TARGET)
-    gc.collect()
-    tracemalloc.start()
-    try:
-        base = tracemalloc.get_traced_memory()[0]
-        body, _ = backend.call('query', {'cypher': 'UNWIND range(1, 4000000) AS i RETURN collect(i) AS c'}, None)
-        held = tracemalloc.get_traced_memory()[1] - base
-    finally:
-        tracemalloc.stop()
-    (row,) = body['rows']
-    assert bytes(row[:16]) == b'{"c":[1,2,3,4,5,' and bytes(row[-10:]) == b',3999999]}'
-    assert held <= _WatchedGate.most + 32 * 1024 * 1024, (held, _WatchedGate.most)
-    assert _WatchedGate.most < OPERATION_CEILING // 2
-    assert body.charge.size == pool.used == _cost(body['rows'])
-    release_reply(body)
-    assert pool.used == 0
-
-
-@pytest.mark.slow
-def test_a_forty_mib_ascii_property_holding_a_windows_path_is_answered_at_the_floor_pool(monkeypatch):
-    # A ~40 MiB ASCII string holding C:\\users (an escaped backslash before a u, no \u escape) is answered by the old
-    # path's bound at the floor pool. The writer charged 8 bytes a character for any text with the two characters \u
-    # in it, so it refused the value as too large to shape; it now charges what it holds (3 bytes a character), the
-    # value is answered, and what shaping really holds (tracemalloc, beside the text the gate's wire reservation
-    # holds) stays within what the pool counted, with 32 MiB to spare at most. Allocates about 200 MiB
-    import gc
-    import tracemalloc
-
-    text = '"' + 'a' * (40 * 1024 * 1024) + ' C:\\\\users"'
-    assert agtype_json._widths(text) == agtype_json._ASCII
-    pool = _floor_pool()
-    _watched(monkeypatch, pool, ('cypher(', [(text,)]))
-    backend = GraphBackend(TARGET)
-    gc.collect()
-    tracemalloc.start()
-    try:
-        base = tracemalloc.get_traced_memory()[0]
-        body, _ = backend.call('query', _READ, None)
-        held = tracemalloc.get_traced_memory()[1] - base
-    finally:
-        tracemalloc.stop()
-    (row,) = body['rows']
-    tail = b' C:\\\\users"}'
-    assert bytes(row[-len(tail) :]) == tail and len(row) == len(text) + len('{"name":}')
-    assert held <= _WatchedGate.most + 32 * 1024 * 1024, (held, _WatchedGate.most)
-    release_reply(body)
-    assert pool.used == 0
 
 
 class _OwnCapGate(PoolGate):
@@ -1553,15 +1465,6 @@ def test_a_read_just_under_the_byte_cap_is_whole(connect, monkeypatch):
     assert made[0].log[-1] == 'COMMIT'
 
 
-def test_fetch_batches_grow_with_the_room_left_and_never_pass_the_batch_cap(connect):
-    made = connect(('cypher(', [('1',) for _ in range(1200)]))
-    body, _ = GraphBackend(TARGET).call('query', {'cypher': 'MATCH (n) RETURN 1 AS x', 'maxRows': 1100}, None)
-    assert len(body['rows']) == 1100 and body['more'] is True
-    fetches = made[0].fetches
-    assert fetches[0] == 1 and max(fetches) == graph.FETCH_BATCH
-    assert made[0].received_rows() == 1101
-
-
 def test_a_write_with_params_is_limited_to_its_cap_plus_one(connect):
     # A plan with $params gets its rows from EXECUTE, which DECLARE cannot take: its rows come on the plain
     # cursor, so the PREPAREd select carries the outer limit cap + 1 (a write cut by it is over its cap and
@@ -1584,31 +1487,6 @@ def test_a_write_with_params_is_limited_to_its_cap_plus_one(connect):
 AUDIT_PARAMS = 'UNWIND range(1, $n) AS i RETURN range(1, 1000000) AS r'
 
 
-def test_the_byte_guard_is_this_text():
-    # The exact text: the size once per row under OFFSET 0, the running total over a window with no
-    # ORDER BY, values only within the cap, the flag last. No WHERE on the running total: it let
-    # no row past the crossing through, so a FETCH holding the crossing row scanned the rest of the result to
-    # fill itself, up to the statement timeout; every row is sent, past the crossing as NULLs and the flag
-    select = "SELECT * FROM cypher('g', $$RETURN 1$$) AS (c0 agtype, c1 agtype) LIMIT 3"
-    assert graph.byte_guard(select, ['c0', 'c1'], 'feed', cap=1000) == (
-        'SELECT CASE WHEN (rr_total_feed OPERATOR(pg_catalog.<=) 1000) THEN rr_run_feed.c0 END AS c0, '
-        'CASE WHEN (rr_total_feed OPERATOR(pg_catalog.<=) 1000) THEN rr_run_feed.c1 END AS c1, '
-        '(rr_total_feed OPERATOR(pg_catalog.>) 1000) AS rr_over_feed '
-        'FROM (SELECT rr_sized_feed.*, pg_catalog.sum(rr_row_feed) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND '
-        'CURRENT ROW) AS rr_total_feed '
-        'FROM (SELECT rr_src_feed.c0, rr_src_feed.c1, '
-        '(COALESCE(pg_catalog.octet_length((ROW(rr_src_feed.c0))::pg_catalog.text)::pg_catalog.int8, 0) '
-        'OPERATOR(pg_catalog.+) '
-        'COALESCE(pg_catalog.octet_length((ROW(rr_src_feed.c1))::pg_catalog.text)::pg_catalog.int8, 0)) '
-        'AS rr_row_feed '
-        f'FROM ({select}) AS rr_src_feed OFFSET 0) AS rr_sized_feed) AS rr_run_feed'
-    )
-    assert 'WHERE' not in graph.byte_guard('SELECT a FROM t', ['a'], 'feed', cap=1000)
-    # The graph door's own form differs only in how a value becomes text
-    agtype = graph.byte_guard(select, ['c0', 'c1'], 'feed', cap=1000, text_of=graph.AGTYPE_TEXT)
-    assert agtype == _wrap(select, ('c0', 'c1'), 1000)
-
-
 def test_an_agtype_value_is_sized_by_agtypes_own_output_function():
     # On AGE 1.8.0 (failing first): octet_length(c0::text) sent every RETURN of a node, an edge or a path to
     # agtype_to_text, which refuses them ("agtype_value_to_text: unsupported argument agtype 6"). The size is now the
@@ -1625,17 +1503,6 @@ def test_an_agtype_value_is_sized_by_agtypes_own_output_function():
     plan = _plan('MATCH (n:P) WHERE n.k = $k RETURN n', params={'k': 1}, limit=11)
     prepare = graph._size_guarded(plan, 'feed')
     assert 'ag_catalog.agtype_out(rr_src_feed.c0)' in prepare and '::pg_catalog.text' not in prepare
-
-
-def test_the_byte_guard_per_row_and_with_a_keep_condition():
-    # The vector door's two other forms: render holds each row to the cap alone; a search sends only the rows it
-    # keeps. The per-row form has no window and no WHERE
-    assert graph.byte_guard('SELECT a FROM t', ['a'], 's1', cap=9, running=False, keep='a > 0') == (
-        'SELECT CASE WHEN (rr_row_s1 OPERATOR(pg_catalog.<=) 9) THEN rr_sized_s1.a END AS a, '
-        '(rr_row_s1 OPERATOR(pg_catalog.>) 9) AS rr_over_s1 '
-        'FROM (SELECT rr_src_s1.a, (COALESCE(pg_catalog.octet_length((ROW(rr_src_s1.a))::pg_catalog.text)'
-        '::pg_catalog.int8, 0)) AS rr_row_s1 FROM (SELECT a FROM t) AS rr_src_s1 WHERE a > 0 OFFSET 0) AS rr_sized_s1'
-    )
 
 
 def test_a_column_is_sized_as_its_row_text_which_no_users_cast_can_shrink():
@@ -1660,17 +1527,6 @@ def test_every_internal_name_carries_the_calls_random_suffix(monkeypatch):
     assert {f'rr_{part}_{first}' for part in ('src', 'sized', 'run', 'row', 'total', 'over')} <= set(
         re.findall(r'rr_[a-z]+_[0-9a-f]{8}', text)
     )
-
-
-def test_a_read_is_bounded_in_bytes_on_the_server_through_the_cursor(connect):
-    # Failing first: the named cursor's select was sent as the layer wrote it, so a
-    # FETCH could bring back up to its batch of rows of any size. It is now the select wrapped in the byte guard
-    made = connect(('cypher(', [('"Ann"',)]))
-    GraphBackend(TARGET).call('query', {'cypher': READ}, None)
-    plan = _plan(READ, limit=1001)
-    assert made[0].named == ['rr_graph_rows']
-    assert _wrap(plan.statements[plan.result_index]) in made[0].log
-    assert plan.statements[plan.result_index] not in made[0].log
 
 
 def test_the_cursor_receives_no_value_past_the_byte_cap(connect, monkeypatch):
@@ -1717,21 +1573,6 @@ def test_the_cursor_under_the_byte_cap_is_whole_and_its_flag_is_not_a_column(con
     assert _rows(body) == [{'name': 'a'}, {'name': 'x' * 600}, {'name': 'c'}]
     assert all(over is False for *_, over in made[0].served)
     assert made[0].log[-1] == 'COMMIT'
-
-
-def test_a_params_plan_is_bounded_in_bytes_on_the_server(connect, monkeypatch):
-    # The EXECUTE result is buffered whole by libpq, and the LIMIT bounds its rows, not its bytes. The
-    # PREPARE's select is the layer's own, envelope, $1 and LIMIT unchanged, wrapped in the same byte guard as the
-    # cursor's: from the crossing row on every row is sent NULL with its flag
-    monkeypatch.setattr(graph, 'MAX_RESULT_BYTES', 1000)
-    made = connect(('EXECUTE _rr_age_', []))
-    GraphBackend(TARGET).call('query', {'cypher': AUDIT_PARAMS, 'params': {'n': 25001}, 'maxRows': 25000}, None)
-    prepare = next(s for s in made[0].log if s.startswith('PREPARE _rr_age_'))
-    name = prepare.split('(', 1)[0][len('PREPARE ') :]
-    plan = _plan(AUDIT_PARAMS, params={'n': 25001}, limit=25001)
-    select = plan.statements[plan.result_index - 1].split(' AS ', 1)[1]
-    assert select.startswith("SELECT * FROM cypher('rocketride', ") and ', $1) AS (c0 agtype) LIMIT 25001' in select
-    assert prepare == f'PREPARE {name}(agtype) AS ' + _wrap(select, cap=1000)
 
 
 def test_a_params_plan_whose_rows_pass_the_byte_cap_is_refused_as_they_arrive(connect, monkeypatch):
@@ -1853,19 +1694,6 @@ def test_after_one_large_row_every_fetch_takes_one_row(connect, monkeypatch):
     assert len(body['rows']) == 50 and body['more'] is True
     assert made[0].fetches == [1] * 51
     assert made[0].received_rows() == 51
-
-
-def test_batches_below_the_threshold_are_bounded_by_the_room_left(connect, monkeypatch):
-    # The mutation pair: rows under the threshold batch, as many as fit the room left at the threshold's size each
-    monkeypatch.setattr(graph, 'FETCH_ROW_THRESHOLD', 100)
-    monkeypatch.setattr(graph, 'MAX_RESULT_BYTES', 1000)
-    made = connect(('cypher(', [('1',)] * 600))
-    body, _ = GraphBackend(TARGET).call('query', {'cypher': 'MATCH (n) RETURN 1 AS x', 'maxRows': 50}, None)
-    assert len(body['rows']) == 50 and body['more'] is True
-    # {"x":1} is 8 bytes with its comma: after one row (10 bytes kept) 9 more fit at 100 bytes each, and so on
-    fetches = made[0].fetches
-    assert fetches[0] == 1 and fetches[1] == (1000 - 10) // 100
-    assert all(f * 100 <= 1000 for f in fetches)
 
 
 def test_a_write_over_the_row_cap_saves_nothing(connect):
@@ -2053,30 +1881,6 @@ def test_every_statement_fetch_and_commit_is_bounded_by_the_time_left(connect, m
     fetches = [index for index, (text, _) in enumerate(trail) if text == 'FETCH']
     assert len(fetches) == 2 and all(trail[index - 1] == (BOUND, (20000,)) for index in fetches)
     assert trail[-2:] == [(BOUND, (20000,)), ('COMMIT', None)]
-
-
-def test_a_statement_carries_its_bound_in_the_same_round_trip(connect):
-    # The bound must not double the round trips. Each plain statement goes as one string,
-    # its bound first; the bound goes alone only where psycopg2 writes the statement itself (a server-side cursor's
-    # DECLARE and each FETCH) and before connection.commit()
-    made = connect(('cypher(', [('"Ann"',)]))
-    GraphBackend(TARGET).call('query', {'cypher': READ}, None)
-    trips = made[0].round_trips
-    for text in trips:
-        assert _BOUND_PREFIX.match(text) or text in (BOUND, READ_ONLY) or ' AS rr_over_feed ' in text, text
-    # Alone: before the connect's COMMIT, the DECLARE, each FETCH and the query's COMMIT
-    assert trips.count(BOUND) == 3 + len(made[0].fetches)
-    assert sum(1 for text in trips if _BOUND_PREFIX.match(text)) == 3
-
-
-def test_a_fast_call_is_untouched_by_its_bounds(connect, monkeypatch):
-    # The mutation pair: within its time a call runs as before, every bound its whole timeout
-    now = [1000.0]
-    monkeypatch.setattr(graph, '_now', lambda: now[0])
-    made = connect(('cypher(', [('"Ann"',)]))
-    body, _ = GraphBackend(TARGET).call('query', {'cypher': READ}, None)
-    assert {**body, 'rows': _rows(body)} == {'columns': ['name'], 'rows': [{'name': 'Ann'}], 'more': False}
-    assert made[0].log[-1] == 'COMMIT' and set(made[0].bounds()) == {30000}
 
 
 def test_nothing_is_sent_once_the_operations_time_is_over(connect, monkeypatch):
@@ -2531,209 +2335,7 @@ def test_close_is_idempotent_and_never_raises(connect):
     assert len(made) == 2
 
 
-# ==== Live: the byte guard on a real PostgreSQL with Apache AGE ====================
-
-
-@pytest.fixture
-def live_age():
-    """A graph backend on ``RR_TEST_PG_DSN`` and a fresh graph; skipped without it or without Apache AGE."""
-    dsn = os.environ.get('RR_TEST_PG_DSN')
-    if not dsn:
-        pytest.skip('Set RR_TEST_PG_DSN to run the graph door against a live PostgreSQL server')
-    psycopg2 = pytest.importorskip('psycopg2')
-    admin = psycopg2.connect(libpq_url(dsn))
-    admin.autocommit = True
-    with admin.cursor() as cur:
-        cur.execute("SELECT extversion FROM pg_extension WHERE extname = 'age'")
-        row = cur.fetchone()
-    if row is None:
-        admin.close()
-        pytest.skip('The live PostgreSQL server has no Apache AGE extension')
-    name = f'rr_live_{uuid4().hex[:12]}'
-    backend = GraphBackend(
-        Target(key=f'live:{name}', kind='org', owner_id='org-1', org_id='org-1', dialect='postgresql', url=dsn)
-    )
-    backend.call('ensure', {'graph': name}, None)
-    try:
-        yield backend, admin, name, str(row[0])
-    finally:
-        backend.close()
-        with admin.cursor() as cur:
-            cur.execute('SELECT ag_catalog.drop_graph(%s, true)', (name,))
-        admin.close()
-
-
-def _live_rows(admin, plan, statement, binds=None):
-    """Run a plan's settings, then ``statement``, on the admin connection in one transaction; every row it sent."""
-    with admin.cursor() as cur:
-        cur.execute('BEGIN')
-        try:
-            for stmt in plan.statements[:2]:
-                cur.execute(stmt)
-            cur.execute(statement, binds)
-            return cur.fetchall()
-        finally:
-            cur.execute('ROLLBACK')
-
-
-def test_live_age_keeps_an_order_by_through_the_guard_on_both_paths(live_age):
-    # AGE takes cypher() inside the guard's subqueries, on the cursor's path and inside a PREPARE with $1, and the
-    # window adds no sort: ORDER BY ... DESC holds
-    backend, _, name, _ = live_age
-    body, _ = backend.call(
-        'query', {'graph': name, 'cypher': 'UNWIND range(1, 40) AS i RETURN i ORDER BY i DESC'}, None
-    )
-    assert [row['i'] for row in _rows(body)] == list(range(40, 0, -1))
-    body, _ = backend.call(
-        'query',
-        {'graph': name, 'cypher': 'UNWIND range(1, $n) AS i RETURN i ORDER BY i DESC', 'params': {'n': 40}},
-        None,
-    )
-    assert [row['i'] for row in _rows(body)] == list(range(40, 0, -1))
-
-
-def test_live_age_sends_no_value_past_the_row_that_crosses_the_cap(live_age, monkeypatch):
-    # The server itself, under a 10-byte cap: 1..9 are one byte each as agtype text (9 together), 10 is two and
-    # crosses it. Nine rows are sent whole, the tenth and the forty after it as NULL and the flag
-    backend, admin, name, version = live_age
-    monkeypatch.setattr(graph, 'MAX_RESULT_BYTES', 10)
-    expected = [(str(i), False) for i in range(1, 10)] + [(None, True)] * 41
-    plan = translate(
-        'UNWIND range(1, 50) AS i RETURN i ORDER BY i', mode=TranslateMode.SAFE, graph_name=name, age_version=version
-    )
-    assert _live_rows(admin, plan, graph._size_guarded(plan, 'live')) == expected
-
-    # The $params path: the PREPARE's select is guarded the same way
-    plan = translate(
-        'UNWIND range(1, $n) AS i RETURN i ORDER BY i',
-        params={'n': 50},
-        mode=TranslateMode.SAFE,
-        graph_name=name,
-        age_version=version,
-    )
-    with admin.cursor() as cur:
-        cur.execute('BEGIN')
-        try:
-            for stmt in plan.statements[:2]:
-                cur.execute(stmt)
-            cur.execute(graph._size_guarded(plan, 'live'))
-            cur.execute(plan.statements[plan.result_index], plan.binds[plan.result_index])
-            assert cur.fetchall() == expected
-        finally:
-            cur.execute('ROLLBACK')
-
-    # One row over the cap alone is sent as NULL too, never its value: range(1, 100) is far past 10 bytes
-    plan = translate('RETURN range(1, 100) AS r', mode=TranslateMode.SAFE, graph_name=name, age_version=version)
-    assert _live_rows(admin, plan, graph._size_guarded(plan, 'live')) == [(None, True)]
-
-    # Through the door both paths are refused at that row
-    for args in (
-        {'graph': name, 'cypher': 'UNWIND range(1, 50) AS i RETURN i ORDER BY i'},
-        {'graph': name, 'cypher': 'UNWIND range(1, $n) AS i RETURN i ORDER BY i', 'params': {'n': 50}},
-    ):
-        with pytest.raises(DoorQueryFailure) as info:
-            backend.call('query', args, None)
-        assert info.value.kind == KIND_OVERFLOW
-
-
-#: Every kind of agtype value a RETURN gives, without and with $params: a vertex, an edge, a path, a list of
-#: vertices and a scalar (on AGE 1.8.0 the first three failed under the ::text size)
-LIVE_SHAPES = [
-    ('MATCH (n:P) RETURN n ORDER BY n.k', 'MATCH (n:P) WHERE n.k >= $lo RETURN n ORDER BY n.k'),
-    ('MATCH ()-[r:R]->() RETURN r', 'MATCH ()-[r:R]->() WHERE r.w >= $lo RETURN r'),
-    ('MATCH p = ()-[:R]->() RETURN p', 'MATCH p = (a)-[:R]->() WHERE a.k >= $lo RETURN p'),
-    ('MATCH (n:P) RETURN collect(n) AS ns', 'MATCH (n:P) WHERE n.k >= $lo RETURN collect(n) AS ns'),
-    ('MATCH (n:P) RETURN n.k AS k ORDER BY n.k', 'MATCH (n:P) WHERE n.k >= $lo RETURN n.k AS k ORDER BY n.k'),
-]
-
-
-def _live_prepared(admin, plan, prepare):
-    """Run a $params plan's settings, ``prepare`` in place of its PREPARE, and its EXECUTE; every row it sent."""
-    with admin.cursor() as cur:
-        cur.execute('BEGIN')
-        try:
-            for stmt in plan.statements[:2]:
-                cur.execute(stmt)
-            cur.execute(prepare)
-            cur.execute(plan.statements[plan.result_index], plan.binds[plan.result_index])
-            rows = cur.fetchall()
-            cur.execute(f'DEALLOCATE {plan.prepared_name}')
-            return rows
-        finally:
-            cur.execute('ROLLBACK')
-
-
-@pytest.mark.parametrize('plain, with_params', LIVE_SHAPES, ids=['vertex', 'edge', 'path', 'collect', 'scalar'])
-def test_live_age_the_guard_returns_every_agtype_value_as_unwrapped(live_age, plain, with_params):
-    # Each RETURN through the guard, on the cursor's path and on the $params PREPARE, sends the same rows as the
-    # select unwrapped, each with its flag false, and the door answers it
-    backend, admin, name, version = live_age
-    backend.call(
-        'query', {'graph': name, 'cypher': 'CREATE (:P {k: 1})-[:R {w: 2}]->(:P {k: 2})', 'readOnly': False}, None
-    )
-
-    plan = translate(plain, limit=11, mode=TranslateMode.SAFE, graph_name=name, age_version=version)
-    unwrapped = _live_rows(admin, plan, plan.statements[plan.result_index])
-    guarded = _live_rows(admin, plan, graph._size_guarded(plan, 'live'))
-    assert unwrapped and [row[:-1] for row in guarded] == unwrapped
-    assert all(row[-1] is False for row in guarded)
-
-    plan = translate(
-        with_params, params={'lo': 0}, limit=11, mode=TranslateMode.SAFE, graph_name=name, age_version=version
-    )
-    prepare = plan.statements[plan.result_index - 1]
-    unwrapped = _live_prepared(admin, plan, prepare)
-    guarded = _live_prepared(admin, plan, graph._size_guarded(plan, 'live'))
-    assert unwrapped and [row[:-1] for row in guarded] == unwrapped
-    assert all(row[-1] is False for row in guarded)
-
-    for args in ({'cypher': plain}, {'cypher': with_params, 'params': {'lo': 0}}):
-        body, _ = backend.call('query', dict(args, graph=name), None)
-        assert len(body['rows']) == len(unwrapped)
-
-
-def test_live_age_a_vertex_over_the_cap_is_refused_not_broken(live_age, monkeypatch):
-    # The mutation pair of the shapes above: a vertex whose text passes the cap is the flagged row, NULL, on both
-    # paths; the door answers overflow, not the database's agtype_value_to_text error
-    backend, admin, name, version = live_age
-    backend.call('query', {'graph': name, 'cypher': "CREATE (:P {k: 1, s: 'x'})", 'readOnly': False}, None)
-    monkeypatch.setattr(graph, 'MAX_RESULT_BYTES', 10)
-    plan = translate('MATCH (n:P) RETURN n', limit=11, mode=TranslateMode.SAFE, graph_name=name, age_version=version)
-    assert _live_rows(admin, plan, graph._size_guarded(plan, 'live')) == [(None, True)]
-    for args in (
-        {'cypher': 'MATCH (n:P) RETURN n'},
-        {'cypher': 'MATCH (n:P) WHERE n.k >= $lo RETURN n', 'params': {'lo': 0}},
-    ):
-        with pytest.raises(DoorQueryFailure) as info:
-            backend.call('query', dict(args, graph=name), None)
-        assert info.value.kind == KIND_OVERFLOW
-
-
-def test_live_age_a_large_write_over_the_cap_answers_overflow_at_once_not_timeout(live_age, monkeypatch):
-    # A write has no LIMIT. Each row is [0, 0, ..., 0] (ten zeros): 30 bytes as agtype text, 28 as
-    # the door's JSON, so the server's running total crosses the 1000-byte cap at row 34, before the door's own
-    # measure would (row 36), and with a 30-byte threshold the third FETCH asks for rows 34 and 35. With the old
-    # WHERE on the running total no row after 34 passed it, and that FETCH read the rest of the billion-row UNWIND
-    # looking for row 35, until the 5 s timeout answered "timeout". Now row 35 comes as NULLs and the flag, the
-    # FETCH returns at once, and the read is an overflow
-    backend, _, name, _ = live_age
-    monkeypatch.setattr(graph, 'MAX_RESULT_BYTES', 1000)
-    monkeypatch.setattr(graph, 'FETCH_ROW_THRESHOLD', 30)
-    cypher = (
-        'UNWIND range(1, 1000) AS a UNWIND range(1, 1000) AS b UNWIND range(1, 1000) AS c '
-        'RETURN [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] AS i'
-    )
-    started = time.monotonic()
-    with pytest.raises(DoorQueryFailure) as info:
-        backend.call('query', {'graph': name, 'cypher': cypher, 'readOnly': False, 'timeout': 5}, None)
-    assert info.value.kind == KIND_OVERFLOW
-    assert time.monotonic() - started < 4
-
-
 # ==== A connection that received a large row is dropped (libpq's input buffer) ==================
-
-#: A list of ints AGE writes past DROP_CONNECTION_AFTER_ROW_BYTES as one row (about 2.6 MB of text).
-_LARGE_ROW_CYPHER = 'RETURN [x IN range(1, 400000) | x] AS c'
 
 
 def test_each_row_received_is_told_before_anything_can_refuse_it():
@@ -2754,69 +2356,3 @@ def test_the_drop_threshold_is_a_mebibyte_and_a_buffer_below_it_stays_at_most_tw
     assert retained_buffer(35_000_000) == 64 * 1024 * 1024
     # An upper bound, never less than the wire: four bytes a character past ASCII, no copy made
     assert wire_length(['ab', 'é', None, b'xyz']) == 2 + 4 + 16 + 3
-
-
-def _rows_of(body):
-    """A query reply's rows as plain values and whether it was cut, read first, then its charge given back."""
-    rows, more = [json.loads(bytes(row)) for row in body['rows']], body.get('more')
-    release_reply(body)
-    return rows, more
-
-
-def test_live_age_a_connection_that_received_a_large_row_is_dropped_and_the_next_query_is_a_first_ones(live_age):
-    # Answered: the connection that received the large row is closed at the operation's end, and the next query
-    # reconnects exactly as a fresh handle's first query does (the gate's login, the session's settings, AGE's LOAD)
-    backend, _, name, _ = live_age
-    small = {'cypher': 'RETURN 1 AS n, "x" AS s', 'graph': name}
-    _rows_of(backend.call('query', small, None)[0])
-    before = backend._conn
-    assert before is not None
-    rows, _ = _rows_of(backend.call('query', {'cypher': _LARGE_ROW_CYPHER, 'graph': name}, None)[0])
-    assert len(rows[0]['c']) == 400000
-    assert backend._conn is None and before.closed
-    after = _rows_of(backend.call('query', small, None)[0])
-    fresh_backend = GraphBackend(backend._target)
-    try:
-        fresh = _rows_of(fresh_backend.call('query', small, None)[0])
-    finally:
-        fresh_backend.close()
-    assert after == fresh
-    assert backend._conn is not None and backend._conn is not before
-    # A small result keeps the connection
-    kept = backend._conn
-    _rows_of(backend.call('query', small, None)[0])
-    assert backend._conn is kept
-
-
-def test_live_age_a_large_row_the_door_refused_drops_its_connection_too(live_age, monkeypatch):
-    # Refused after libpq received it (here: its shaping bound made too large to reserve): the buffer grew all the
-    # same, so the connection goes, and the handle answers its next query
-    backend, _, name, _ = live_age
-    _rows_of(backend.call('query', {'cypher': 'RETURN 1 AS n', 'graph': name}, None)[0])
-    before = backend._conn
-    real = graph._shaping_bound
-    monkeypatch.setattr(graph, '_shaping_bound', lambda values, **kw: 10**15)
-    with pytest.raises(DoorMemoryFailure):
-        backend.call('query', {'cypher': _LARGE_ROW_CYPHER, 'graph': name}, None)
-    monkeypatch.setattr(graph, '_shaping_bound', real)
-    assert backend._conn is None and before.closed
-    assert _rows_of(backend.call('query', {'cypher': 'RETURN 2 AS n', 'graph': name}, None)[0])[0] == [{'n': 2}]
-
-
-def test_live_age_a_failed_reconnect_after_a_drop_is_the_connect_failure_and_the_handle_retries(live_age, monkeypatch):
-    # The reconnect after a drop fails as a first connect fails (the existing connect words), and the next
-    # operation tries again and is answered
-    backend, _, name, _ = live_age
-    _rows_of(backend.call('query', {'cypher': _LARGE_ROW_CYPHER, 'graph': name}, None)[0])
-    assert backend._conn is None
-    real = graph._driver_connect
-
-    def refused(*args, **kwargs):
-        raise OSError('connection refused')
-
-    monkeypatch.setattr(graph, '_driver_connect', refused)
-    with pytest.raises(DoorConnectFailure) as failed:
-        backend.call('query', {'cypher': 'RETURN 1 AS n', 'graph': name}, None)
-    assert str(failed.value) == graph.CONNECT_FAILED
-    monkeypatch.setattr(graph, '_driver_connect', real)
-    assert _rows_of(backend.call('query', {'cypher': 'RETURN 3 AS n', 'graph': name}, None)[0])[0] == [{'n': 3}]

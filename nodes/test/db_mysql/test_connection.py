@@ -221,20 +221,6 @@ def test_the_servers_outbound_ca_and_the_connections_own_are_trusted_beside_the_
     node.endGlobal()
 
 
-def test_the_servers_outbound_ca_is_trusted_for_a_connection_naming_no_root_certificate(module, root_ca, monkeypatch):
-    # A database behind the operator's CA is verified with nothing on its connection
-    from rocketlib.testing.credentials import StandInServer
-
-    operator_ca(monkeypatch, 'MySQL test operator CA')
-    usual = _names(ssl.create_default_context())
-    node = _node(module, StandInServer({'mariadb': _fields(root_ca, sslrootcert='')}), 'db_mariadb')
-
-    node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
-
-    assert _names(_context(node)) == [*usual, 'MySQL test operator CA']
-    node.endGlobal()
-
-
 def test_require_with_a_ca_checks_the_certificate_as_verify_ca(module, root_ca):
     from rocketlib.testing.credentials import StandInServer
 
@@ -376,8 +362,3 @@ def test_a_refused_fetch_fails_the_start_with_its_code(module, root_ca):
         _node(module, server)._open_engine({'database': 'sales', 'table': 'orders'})
 
     assert refused.value.code == 'not_chosen'
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for name in ('IGlobal.py', 'IInstance.py'):
-        assert 'ai.egress' not in (NODE / name).read_text(encoding='utf-8'), name

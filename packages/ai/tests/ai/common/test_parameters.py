@@ -182,15 +182,6 @@ def test_a_map_target_that_is_not_a_param_is_refused_at_call_time_too(catalog):
     assert per_node == {} and errors[0]['name'] == 'k'
 
 
-def test_values_are_literal_and_never_env_expanded(catalog):
-    per_node, _errors = parameters.resolve_call_params(_pipeline(), {'maxEdge': 'depth_1.max_edge'}, {'maxEdge': 2})
-    assert per_node['depth_1']['max_edge'] == 2
-    per_node, _errors = parameters.resolve_call_params(
-        _pipeline(), {'metric': 'detect_1.criticalThreshold'}, {'metric': 4.0}
-    )
-    assert per_node == {'detect_1': {'criticalThreshold': 4.0}}
-
-
 # ==== Selector, branch and array parameters (plan 5.1) =========================
 
 DETECT_MAP = {

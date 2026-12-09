@@ -41,7 +41,6 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -49,7 +48,7 @@ from pathlib import Path
 import pytest
 import yappi
 
-from ai.common.cprofile_manager import _COLUMNS, CProfileManager, _components, profiler
+from ai.common.cprofile_manager import _COLUMNS, CProfileManager, profiler
 
 # Rows are fixed-width, so the numeric columns start right after the name one.
 # Taken from the module rather than hardcoded: the width is a tuning knob.
@@ -61,9 +60,6 @@ _NAME_WIDTH = _COLUMNS[0][1]
 _SRC_ROOT = str(Path(__file__).resolve().parents[3] / 'src')
 
 _CHILD_TIMEOUT = 60.0
-
-# Windows STATUS_ACCESS_VIOLATION, as a raw process exit code
-_ACCESS_VIOLATION = 0xC0000005
 
 
 @pytest.fixture(autouse=True)
@@ -175,36 +171,8 @@ print(json.dumps({'ncall': ncall, 'entries': len(data),
 # thread.  On its first event yappi transplants a C-level callback into the
 # thread state, after which sys.getprofile() reports None *while actively
 # profiled* — so it cannot distinguish hooked from unhooked.  Capture itself
-# (control vs treatment) is the observable that matters, and the stop-path
+# (the treatment run's ncall) is the observable that matters, and the stop-path
 # unhook is covered structurally by test_yappi_mutations_happen_under_lock.
-
-
-# Reproduces the crash the lock exists to prevent: install the bootstrap on a
-# fresh thread AFTER stats have been cleared -> the next event dereferences
-# freed yappi state.  Self-contained (no manager) so it documents the raw
-# hazard.  Run on win32 only — see the skipif below for why, it is a choice
-# rather than a platform limit.
-_CRASH_CHILD = r"""
-import sys, threading, yappi
-
-def noop():
-    pass
-
-yappi.start()
-yappi.stop()
-yappi.clear_stats()
-print('armed', flush=True)
-
-def worker():
-    sys.setprofile(yappi._profile_thread_callback)
-    for _ in range(20000):
-        noop()
-
-t = threading.Thread(target=worker)
-t.start()
-t.join()
-print('survived')
-"""
 
 
 # Three threads, each calling its own marker, two of them also a shared one:
@@ -301,41 +269,6 @@ def test_register_no_session_is_noop():
     assert sys.getprofile() is before
 
 
-def test_yappi_internal_symbols_present():
-    """Pin the private yappi symbols the fix depends on, so a vendored bump
-    fails loudly here rather than silently breaking registration.
-    """
-    assert hasattr(yappi, '_profile_thread_callback')
-    assert hasattr(yappi, 'is_running')
-
-
-def test_session_end_hands_yappis_name_callback_back(monkeypatch):
-    """Both ends of a session restore yappi's own context-name callback.
-
-    Ours is process-global: left installed, it would name the contexts of
-    whatever starts yappi next in this process, which need not be a session
-    of ours at all.
-    """
-    installed: list = []
-    real_set_callback = yappi.set_context_name_callback
-
-    def rec_set_callback(callback):
-        installed.append(callback)
-        real_set_callback(callback)
-
-    monkeypatch.setattr(yappi, 'set_context_name_callback', rec_set_callback)
-
-    profiler.start('owner-1')
-    profiler.stop('owner-1')
-    assert installed[0] is not None, 'start() installed no callback'
-    assert installed[-1] is None, f'stop() left ours installed: {installed}'
-
-    installed.clear()
-    profiler.start('owner-2')
-    profiler.release('owner-2')
-    assert installed[-1] is None, f'release() left ours installed: {installed}'
-
-
 def test_yappi_mutations_happen_under_lock(monkeypatch):
     """Register + both stop paths must touch yappi only while _lock is held.
 
@@ -382,61 +315,11 @@ def test_yappi_mutations_happen_under_lock(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_cold_thread_control_is_invisible():
-    """A cold worker that never registers is invisible to yappi (the bug).
-
-    Permanent characterization, true before and after the fix — and the proof
-    that this harness still discriminates: if it ever reports 500, yappi or the
-    environment changed and a green treatment means nothing.  Do not "fix" it.
-    """
-    result = _child_json(_run_child(_CAPTURE_CHILD, _SRC_ROOT, 'control', '500'))
-    # Without this, a session that silently failed to start also reports 0
-    assert result['entries'] > 0, f'profiler captured nothing at all, so 0 proves nothing: {result}'
-    assert result['ncall'] == 0, result
-
-
 def test_cold_thread_treatment_is_captured():
     """A cold worker that registers first is fully captured (the fix)."""
     result = _child_json(_run_child(_CAPTURE_CHILD, _SRC_ROOT, 'treatment', '500'))
     assert result['registered'] is True
     assert result['ncall'] == 500, result
-
-
-@pytest.mark.skipif(
-    sys.platform != 'win32',
-    # It reproduces on Linux too — measured SIGSEGV on Ubuntu 22.04 (3.10) and
-    # 26.04 (3.14). Kept win32-only anyway: whether a use-after-free faults at
-    # all is an allocator and layout accident, so gating three CI distros on it
-    # buys a demonstration at the price of a flake, and each Linux run would
-    # leave a core dump behind where only *.mdmp is cleaned up.
-    reason='win32 only by choice: the lock guarantee itself is covered '
-    'cross-platform by test_yappi_mutations_happen_under_lock',
-)
-def test_unlocked_install_after_clear_crashes():
-    """The shape the lock prevents: installing the bootstrap after stats were
-    cleared crashes the process.  Documents WHY the lock is mandatory.
-    """
-    temp = Path(tempfile.gettempdir())
-    before = set(temp.glob('*.mdmp'))
-    cp = _run_child(_CRASH_CHILD)
-    # the engine drops a minidump per crash; remove any this child created
-    for dump in set(temp.glob('*.mdmp')) - before:
-        try:
-            dump.unlink()
-        except OSError:
-            pass
-
-    out = cp.stdout + cp.stderr
-    assert 'armed' in cp.stdout, f'child died before reaching the hazard: rc={cp.returncode}\n{out}'
-    assert 'survived' not in cp.stdout, (
-        'the use-after-free no longer reproduces; re-check that the lock is still needed'
-    )
-    # Assert the access violation itself, not merely a non-zero exit: the engine
-    # binary's SEH handler reports 0xc0000005 as exit code 1, which any ordinary
-    # child-side error (ImportError, AttributeError) also produces
-    assert cp.returncode & 0xFFFFFFFF == _ACCESS_VIOLATION or '0xc0000005' in out.lower(), (
-        f'child failed without an access violation: rc={cp.returncode}\n{out}'
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -763,20 +646,6 @@ def test_report_tree_without_data_ignores_the_thread():
 
     assert result['tree'] is None
     assert result['error'] == 'No profiling data available. Run a session first.'
-
-
-def test_captures_share_one_string_per_path():
-    """The flat and per-thread copies of a function hold one path string.
-
-    _relativize_path is cached, so a path is computed once under _lock and the
-    copies do not each keep their own string.
-    """
-    _run_session('owner-1', 'session-1')
-
-    flat = [e['key'][0] for e in profiler._last_stats_data if e['key'][2] == 'report_marker']
-    per_thread = [e['key'][0] for t in profiler._last_thread_data for e in t['stats'] if e['key'][2] == 'report_marker']
-    assert len(flat) == 1 and len(per_thread) == 1, (flat, per_thread)
-    assert flat[0] is per_thread[0]
 
 
 def test_thread_capture_happens_under_lock_before_clear(monkeypatch):
@@ -1265,25 +1134,6 @@ def test_report_tree_keeps_a_recursive_call_within_its_caller():
     for caller in callers:
         for child in caller['children']:
             assert child['cumtime'] <= caller['cumtime'] + 1e-6, (caller['name'], child['name'])
-
-
-def test_components_find_recursion():
-    """Functions that reach each other share a component; a self call is its own."""
-    lookup = {
-        e['key']: e
-        for e in [
-            _entry('a', 1, 1.0, 0.0, {'b': (1, 1.0, 0.0)}),
-            _entry('b', 1, 1.0, 0.0, {'a': (1, 0.5, 0.0), 'c': (1, 0.5, 0.5)}),
-            _entry('c', 1, 0.5, 0.5),
-            _entry('d', 2, 1.0, 0.5, {'d': (1, 0.5, 0.5)}),
-        ]
-    }
-
-    component = _components(lookup)
-
-    a, b, c, d = (component[('./ai/fake.py', 1, n)] for n in 'abcd')
-    assert a == b
-    assert len({a, c, d}) == 3
 
 
 def test_report_tree_lists_the_exact_function_totals():

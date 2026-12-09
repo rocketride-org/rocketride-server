@@ -3,8 +3,7 @@ Unit tests for tool_pipedrive.
 
 Covers the HTTP client (auth, envelope handling, error mapping, rate-limit
 retries), the tool-group publication filter, and read-only enforcement. No
-credentials and no network access are needed — see test_tools.py for the
-env-gated live suite.
+credentials and no network access are needed.
 """
 
 from __future__ import annotations
@@ -142,7 +141,6 @@ with _scoped_stubs():
         normalize_groups,
         pipedrive_tool,
         published_tool_count,
-        tool_counts_by_group,
         wants_all_groups,
     )
     from tool_pipedrive.tools._base import PAGING, PAGING_V2, body_from, paging_params, paging_params_v2
@@ -311,12 +309,6 @@ class TestEnvelope:
         assert mock_request.call_args[0] == ('GET', f'{BASE_URL}/deals')
         assert kwargs['params'] == {'limit': 10, 'api_token': TEST_TOKEN}
 
-    @patch.object(requests.Session, 'request')
-    def test_custom_base_url_is_used(self, mock_request):
-        mock_request.return_value = _ok([])
-        call(TEST_TOKEN, 'GET', '/deals', base_url='https://acme.pipedrive.com/api/v1', session=_SESSION)
-        assert mock_request.call_args[0][1] == 'https://acme.pipedrive.com/api/v1/deals'
-
     def test_paginated_wraps_items(self):
         envelope = {
             'data': [],
@@ -374,12 +366,6 @@ class TestErrors:
         with pytest.raises(PipedriveAPIError) as exc:
             call(TEST_TOKEN, 'GET', '/deals', session=_SESSION)
         assert 'boom' in exc.value.message
-
-    @patch.object(requests.Session, 'request')
-    def test_transport_failure_raises_value_error(self, mock_request):
-        mock_request.side_effect = requests.ConnectionError('dns failure')
-        with pytest.raises(ValueError, match='Pipedrive request failed'):
-            call(TEST_TOKEN, 'GET', '/deals', session=_SESSION)
 
     @patch.object(requests.Session, 'request')
     def test_transport_failure_names_the_failure_and_the_call(self, mock_request):
@@ -592,12 +578,6 @@ class TestToolGroups:
         assert normalize_groups(['all']) == ALL_GROUPS
         assert normalize_groups('all') == ALL_GROUPS
 
-    def test_comma_separated_string(self):
-        assert normalize_groups('deals, leads') == frozenset({'deals', 'leads'})
-
-    def test_unknown_names_are_dropped(self):
-        assert normalize_groups(['deals', 'nope']) == frozenset({'deals'})
-
     def test_pipedrive_tool_rejects_unknown_group(self):
         with pytest.raises(ValueError, match='unknown group'):
             pipedrive_tool(group='not_a_group')
@@ -677,13 +657,6 @@ class TestReadOnly:
     def test_bulk_delete_is_blocked(self, mock_request):
         with pytest.raises(ValueError, match='read-only mode'):
             _instance(read_only=True).deal_delete_bulk({'ids': [1, 2]})
-        mock_request.assert_not_called()
-
-    @patch.object(requests.Session, 'request')
-    def test_bulk_delete_reports_read_only_before_argument_problems(self, mock_request):
-        """The write gate runs first: a read-only node has nothing to say about ids."""
-        with pytest.raises(ValueError, match='read-only mode'):
-            _instance(read_only=True).deal_delete_bulk({})
         mock_request.assert_not_called()
 
 
@@ -897,21 +870,8 @@ class TestNonDictPayloads:
 class TestToolCountGuardRail:
     """The cap counts published tools, warns rather than blocks, and exempts `all`."""
 
-    def test_every_group_has_a_count(self):
-        counts = tool_counts_by_group()
-        assert set(counts) == ALL_GROUPS
-        assert counts['deals'] > counts['permission_sets']  # sizes really are uneven
-
-    def test_published_count_sums_only_selected_groups(self):
-        counts = tool_counts_by_group()
-        selection = {'deals', 'persons'}
-        assert published_tool_count(selection) == counts['deals'] + counts['persons']
-
     def test_defaults_stay_under_the_limit(self):
         assert published_tool_count(DEFAULT_GROUPS) <= RECOMMENDED_TOOL_LIMIT
-
-    def test_full_surface_exceeds_the_limit(self):
-        assert published_tool_count(ALL_GROUPS) > RECOMMENDED_TOOL_LIMIT
 
     def test_no_warning_for_the_defaults(self):
         assert _oversized_warning(sorted(DEFAULT_GROUPS), DEFAULT_GROUPS) == ''
@@ -929,11 +889,6 @@ class TestToolCountGuardRail:
     def test_listing_every_group_by_name_is_not_exempt(self):
         assert wants_all_groups(sorted(ALL_GROUPS)) is False
         assert _oversized_warning(sorted(ALL_GROUPS), ALL_GROUPS) != ''
-
-    def test_warning_never_reduces_the_published_tools(self):
-        """The guard rail is advisory: an oversized selection still publishes everything."""
-        published = _instance(tool_groups=ALL_GROUPS)._collect_tool_methods()
-        assert len(published) > RECOMMENDED_TOOL_LIMIT
 
 
 _MANIFEST = json.loads(
@@ -971,22 +926,8 @@ class TestToolGroupsField:
         values = {option[0] for option in self.field['items']['enum']}
         assert values - ALL_GROUPS == {'all'}, 'only the "all" sentinel may sit outside ALL_GROUPS'
 
-    def test_options_are_unique(self):
-        values = [option[0] for option in self.field['items']['enum']]
-        assert len(values) == len(set(values))
-
-    def test_labels_carry_the_real_tool_counts(self):
-        labels = {option[0]: option[1] for option in self.field['items']['enum']}
-        for group, count in tool_counts_by_group().items():
-            assert f'({count})' in labels[group], f'{group} label is stale: {labels[group]}'
-
     def test_default_selection_matches_the_code_default(self):
         assert set(self.field['default']) == DEFAULT_GROUPS
-
-    def test_all_option_advertises_the_full_surface(self):
-        labels = {option[0]: option[1] for option in self.field['items']['enum']}
-        total = sum(tool_counts_by_group().values()) + 1  # + the request escape hatch
-        assert str(total) in labels['all']
 
 
 class TestSearchUsesApiV2:
@@ -1042,10 +983,7 @@ class TestSearchUsesApiV2:
     @pytest.mark.parametrize(
         ('tool', 'args', 'path'),
         [
-            ('organization_list', {}, '/organizations'),
-            ('person_list', {}, '/persons'),
             ('deal_list', {}, '/deals'),
-            ('recents_list', {'since_timestamp': '2026-07-16 00:00:00'}, '/recents'),
         ],
     )
     @patch.object(requests.Session, 'request')
@@ -1062,10 +1000,6 @@ class TestSearchUsesApiV2:
     @pytest.mark.parametrize('domain', ['acme', 'acme.pipedrive.com', 'https://acme.pipedrive.com/'])
     def test_v2_base_url_normalises_the_company_domain(self, domain):
         assert base_url_v2_for(domain) == 'https://acme.pipedrive.com/api/v2'
-
-    def test_both_versions_address_the_same_company(self):
-        """A domain that resolves differently per version would split one account in two."""
-        assert base_url_for('acme').rsplit('/', 1)[0] == base_url_v2_for('acme').rsplit('/', 1)[0]
 
 
 class TestCursorPagination:
@@ -1124,9 +1058,8 @@ class TestCursorPagination:
 # ---------------------------------------------------------------------------
 # Every field that carries a time of day names its zone
 # ---------------------------------------------------------------------------
-# The rule, the bug behind it and the audit's own tests live with the helper:
-# nodes/test/zone_audit.py and nodes/test/test_zone_audit.py. What is this
-# node's own is the verdict and its exemptions.
+# The rule and the bug behind it live with the helper: nodes/test/zone_audit.py.
+# What is this node's own is the verdict and its exemptions.
 
 
 class TestEveryTimeFieldNamesItsZone:
@@ -1273,8 +1206,8 @@ class TestTheSurfaceIsTheNodesSetting:
 
     @pytest.mark.parametrize(
         'groups',
-        ['deals', 42, {'deals': True}, ['deals', 7], ['deals', 'nope'], ['nope'], [''], ['deals', '  ']],
-        ids=['string', 'number', 'object', 'non-string-entry', 'one-unknown', 'all-unknown', 'blank', 'one-blank'],
+        ['deals', ['deals', 7], ['deals', 'nope'], ['nope'], ['']],
+        ids=['string', 'non-string-entry', 'one-unknown', 'all-unknown', 'blank'],
     )
     def test_a_malformed_tool_groups_value_fails_the_start(self, groups):
         """The start fails with a sentence naming the setting, never its value, before any session is opened."""

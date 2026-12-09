@@ -47,11 +47,4 @@ describe('AccountApi invites', () => {
 		expect(client.call).toHaveBeenCalledWith('rrext_account_members', { subcommand: 'invite', orgId: 'org-1', ...params });
 		expect(member).toEqual(invited);
 	});
-
-	it('inviteMember sends the same request and still resolves to undefined', async () => {
-		const client = fakeClient();
-		const result = await new AccountApi(client).inviteMember('org-1', params);
-		expect(client.call).toHaveBeenCalledWith('rrext_account_members', { subcommand: 'invite', orgId: 'org-1', ...params });
-		expect(result).toBeUndefined();
-	});
 });

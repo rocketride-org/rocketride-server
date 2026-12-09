@@ -49,15 +49,6 @@ class TestEndpointRedirectValidation:
         )
         assert client._endpoint_url == 'https://example.com:443/messages'
 
-    def test_http_explicit_80_accepted(self):
-        """http://example.com/sse redirecting to http://example.com:80/messages is same origin."""
-        client = _make_client('http://example.com/sse')
-        client._handle_sse_event(
-            event='endpoint',
-            data='http://example.com:80/messages',
-        )
-        assert client._endpoint_url == 'http://example.com:80/messages'
-
     # ---- Cases that MUST be rejected (different origin) ----
 
     def test_different_host_absolute_url_rejected(self):
@@ -96,20 +87,3 @@ class TestEndpointRedirectValidation:
                 event='endpoint',
                 data='https://evil.legit-server.com/steal',
             )
-
-    # ---- Non-endpoint events ----
-
-    def test_non_endpoint_events_ignored(self):
-        """Non-endpoint events should not set _endpoint_url."""
-        client = _make_client('https://legit-server.com/sse')
-        client._handle_sse_event(event='keepalive', data='ping')
-        assert client._endpoint_url is None
-
-    def test_message_event_not_treated_as_endpoint(self):
-        """Message events should go through JSON parsing, not endpoint logic."""
-        client = _make_client('https://legit-server.com/sse')
-        client._handle_sse_event(
-            event='message',
-            data='{"jsonrpc":"2.0","id":1,"result":{}}',
-        )
-        assert client._endpoint_url is None

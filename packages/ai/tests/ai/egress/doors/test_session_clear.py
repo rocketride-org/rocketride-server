@@ -35,9 +35,8 @@ nothing is cleared, so what the node makes there lives for that transaction.
 The stand-in tests pin the messages. The live tests (``RR_TEST_PG_DSN``, a
 direct tenant DSN; skipped without it) prove on a real server that each
 statement of the clear runs inside a transaction block, a READ ONLY one
-included, that DISCARD ALL does not, and the behaviour the nodes' READMEs
-state: such an object lives for one unit or transaction. The cross-client
-proof behind the pooler is the audit's (``audit/test_time_and_state.py``).
+included, and the behaviour the nodes' READMEs
+state: such an object lives for one unit or transaction.
 """
 
 from __future__ import annotations
@@ -535,19 +534,6 @@ def test_live_each_statement_of_the_clear_runs_inside_a_transaction_block(read_o
                 cur.execute('SELECT pg_catalog.current_setting(%s)', ('transaction_read_only',))
                 assert cur.fetchone()[0] == ('on' if read_only else 'off')
                 conn.commit()
-    finally:
-        conn.close()
-
-
-@pytest.mark.live_pg
-def test_live_discard_all_is_refused_inside_a_transaction_block():
-    """The reason the clear is not DISCARD ALL: 25001 active_sql_transaction."""
-    psycopg2 = pytest.importorskip('psycopg2')
-    conn = _connect(_dsn())
-    try:
-        with conn.cursor() as cur, pytest.raises(psycopg2.Error) as refused:
-            cur.execute('DISCARD ALL')
-        assert refused.value.pgcode == '25001'
     finally:
         conn.close()
 

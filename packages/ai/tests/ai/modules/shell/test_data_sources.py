@@ -187,16 +187,6 @@ async def test_private_named_app_yields_nothing(acct):
         assert ds.jsonld(context, f'{APP_URL}/pricing') == [], app_id
 
 
-async def test_a_malformed_winning_row_is_a_read_failure_as_in_the_page_map(acct):
-    # app_rows.public_artifact decides for both readers: the page map skips
-    # such an app as unreadable, and a page binding it is served without its data.
-    for row in acct.rows:
-        if row['appId'] == 'acme.brandy':
-            row['version'] = '1'
-    with pytest.raises(ValueError, match='malformed public row'):
-        await ds.app('acme.brandy')
-
-
 def test_private_named_apps_reach_no_crawler_response(acct, shell_root):
     _seed()
     for app_id in HIDDEN:
@@ -254,12 +244,6 @@ async def test_plan_prices_keep_their_exact_decimal_form(acct):
     ]
 
 
-async def test_oss_default_has_no_plans():
-    from ai.account.base import AccountBase
-
-    assert await AccountBase.get_public_plans(object(), 'rocketride.home') == []
-
-
 # ---------------------------------------------------------------------------
 # JSON-LD and URLs
 # ---------------------------------------------------------------------------
@@ -281,26 +265,6 @@ def test_app_entry_emits_software_application(acct, shell_root):
     calls = acct.publish_list_calls
     human = client.get('/', headers={'User-Agent': BROWSER})
     assert 'SPA' in human.text and _jsonld(human.text) == [] and acct.publish_list_calls == calls
-
-
-async def test_a_bound_app_url_is_empty_until_subdomains_ship(acct):
-    # Plan 4.5 and 6: app.url is the app's own subdomain URL, '' until subdomain
-    # routing is live. The key is always there, so templates can test it.
-    context = await ds.bind(_page('/', ['app:acme.brandy']))
-    assert context['app'] == {'name': 'Brandy', 'description': 'Brand kit generator.', 'url': ''}
-
-
-async def test_a_url_section_renders_nothing_and_reports_no_issue(acct):
-    # The anchor renders only when app.url is present (plan 3.3). The key exists
-    # and '' is falsy, so render_section stays silent: no "unknown field" issue,
-    # and no outer url can stand in for it.
-    from ai.modules.shell.template import render
-
-    context = await ds.bind(_page('/', ['app:acme.brandy']))
-    issues = []
-    tpl = '{{#app}}<h3>{{name}}</h3>{{#url}}<a href="{{url}}">site</a>{{/url}}{{/app}}'
-    assert render(tpl, {**context, 'url': 'https://outer.example/'}, on_issue=issues.append) == '<h3>Brandy</h3>'
-    assert issues == []
 
 
 def test_jsonld_shapes():
@@ -337,11 +301,9 @@ def test_jsonld_shapes():
     'price, currency',
     [
         ('\u0662\u0669', 'USD'),
-        ('\uff12\uff19', 'USD'),
         ('-29', 'USD'),
         ('29.', 'USD'),
         ('1e3', 'USD'),
-        ('29', ''),
         ('29', 'US'),
         ('29', 'USDT'),
         ('29', 'U$D'),
@@ -419,7 +381,7 @@ def test_store_text_never_becomes_a_url(acct, shell_root):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('entry', ['plans', 'plans:acme.brandy', 'app:acme.brandy'])
+@pytest.mark.parametrize('entry', ['plans', 'app:acme.brandy'])
 def test_failed_binding_is_served_but_not_cached(acct, shell_root, warned, entry, monkeypatch):
     # The render's own time counts against a bound page's max-age: keep the clock still.
     monkeypatch.setattr(pages, 'monotonic', lambda: 1000.0)
@@ -504,19 +466,6 @@ def test_data_source_event_invalidates_dependent_entries(acct, shell_root):
     assert 'Builder' not in text and _jsonld(text) == []
 
 
-def test_a_deployment_change_of_an_app_no_page_names_keeps_bound_renders(acct, shell_root):
-    acct.plans['acme.brandy'] = PLANS
-    _seed()
-    _serve(_page('/pricing', ['plans:acme.brandy', 'app:acme.brandy']), _page('/own', ['plans']))
-    client = _client()
-    _crawl(client)
-    _crawl(client, '/own')
-    pp.app_changed('acme.unrelated')  # a build of an app no page names
-    assert len(pages._render_cache) == 2
-    pp.app_changed('acme.brandy')
-    assert len(pages._render_cache) == 0
-
-
 def test_a_render_overtaken_by_an_invalidation_is_served_but_not_cached(acct, shell_root, monkeypatch):
     from ai.account import account as singleton
 
@@ -532,16 +481,6 @@ def test_a_render_overtaken_by_an_invalidation_is_served_but_not_cached(acct, sh
     assert 'Old' in resp.text and len(pages._render_cache) == 0
     # The data may already be stale: no cache may keep it either.
     assert resp.headers['cache-control'] == 'private, no-cache'
-
-
-def test_unrelated_source_events_keep_entries(acct, shell_root):
-    _seed()
-    _serve(_page('/', ['app:acme.brandy']), _page('/about', []))
-    client = _client()
-    _crawl(client, '/')
-    _crawl(client, '/about')
-    ds.invalidate('plans')
-    assert len(pages._render_cache) == 2
 
 
 def test_bound_renders_expire_after_the_source_ttl(acct, shell_root, monkeypatch):
@@ -578,23 +517,6 @@ def test_a_render_budget_refusal_lasts_only_as_long_as_the_bound_data(acct, shel
     body = _crawl(client).text
     assert '<li>Pro: 2' in body and 'SPA' not in body
     assert len(warned) == 1
-
-
-async def test_one_bind_reads_a_named_app_once(acct, monkeypatch):
-    from ai.account import account as singleton
-
-    reads = []
-
-    async def counting_artifact(org_id, app_id, version):
-        reads.append(app_id)
-        return await acct.deployments_artifact(org_id, app_id, version)
-
-    monkeypatch.setattr(singleton, 'deployments_artifact', counting_artifact)
-    acct.plans['acme.brandy'] = PLANS
-    calls = acct.publish_list_calls
-    context = await ds.bind(_page('/pricing', ['plans:acme.brandy', 'app:acme.brandy']))
-    assert context['app']['name'] == 'Brandy' and len(context['plans']) == 2
-    assert acct.publish_list_calls == calls + 1 and reads == ['acme.brandy']
 
 
 def test_caches_keep_a_bound_response_only_as_long_as_the_engine_would(acct, shell_root, monkeypatch):

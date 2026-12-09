@@ -50,7 +50,7 @@ from ai.egress.doors.backend import (
     DoorQueryFailure,
     Target,
 )
-from ai.egress.doors.graph import GraphBackend, Operation, PoolWaitFailure, gate_check, sever
+from ai.egress.doors.graph import GraphBackend, Operation, PoolWaitFailure, gate_check
 from ai.egress.doors.memory import DoorMemory, Holder
 from ai.egress.doors.pg_gate import FLAG_MEMORY, FLAG_OVER_CAP, memory_words
 
@@ -226,16 +226,6 @@ def test_the_mutation_pair_a_pool_wait_after_rows_moved_aborts_the_vector_transa
     # Never the statement timeout's words
     assert vector._timeout_message() not in str(info.value)
     assert cur.sent == []
-
-
-def test_the_sever_shuts_the_socket_then_closes_the_gate(monkeypatch):
-    shut: List[Any] = []
-    monkeypatch.setattr(graph, 'shut_socket', shut.append)
-    gate = StubGate()
-    sever('conn', gate)
-    assert shut == ['conn'] and gate.closed
-    sever('conn', None)
-    assert shut == ['conn', 'conn']
 
 
 def test_a_vector_store_with_a_gate_cancels_through_it_and_severs_both_sides(monkeypatch):

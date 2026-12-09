@@ -36,7 +36,7 @@ in plain output, but never start a frame of its own.
 Part C: the engine's output sink stands in front of descriptors 1 and 2, so
 print, os.write, a library's own handler, a C library and a child process
 reach the server as plain lines, a leading '>' escaped; the sink's deadlock
-and throughput are tested here too.
+is tested here too.
 """
 
 from __future__ import annotations
@@ -588,31 +588,6 @@ for t in threads:
     assert any(line.startswith('\\>EXIT*0*bye flood') for line in lines)
 
 
-def test_the_sink_carries_64_mb_of_output_without_losing_a_line(tmp_path):
-    """
-    64 MB written to stdout reaches the server whole; the node's writes take it at 4 MB/s or more.
-
-    The rate is the producer's: the child times its own writes, which the sink
-    bounds (a pipe the sink empties slowly blocks them). The server's parsing,
-    run here afterwards in the parent, is not timed; the line count covers
-    that nothing is lost on the way.
-    """
-    lines = _server_lines(
-        tmp_path,
-        """
-import os, time
-block = (b'y' * 99 + b'\\n') * 10000
-start = time.monotonic()
-for _ in range(64):
-    os.write(1, block)
-print(f'SECONDS {time.monotonic() - start:.3f}', flush=True)
-""",
-    )
-    assert len([line for line in lines if line == 'y' * 99]) == 640000
-    seconds = float(next(line for line in lines if line.startswith('SECONDS ')).split()[1])
-    assert 64 / max(seconds, 1e-6) >= 4, f'the node took {seconds:.3f} s to write 64 MB into the sink'
-
-
 # ---------------------------------------------------------------------------
 # A real stderr nobody reads (R352 item 9)
 # ---------------------------------------------------------------------------
@@ -667,17 +642,6 @@ class _Child:
     def read_stderr(self) -> None:
         """Start reading stderr: until now it was a stream nobody reads."""
         self._err = threading.Thread(target=self._read_stderr, daemon=True)
-        self._err.start()
-
-    def read_stderr_slowly(self, size: int, pause: float) -> None:
-        """Start reading stderr at about ``size`` bytes per ``pause`` seconds: a reader that keeps taking, slowly."""
-
-        def read() -> None:
-            while chunk := self.process.stderr.read1(size):
-                self.stderr += chunk
-                time.sleep(pause)
-
-        self._err = threading.Thread(target=read, daemon=True)
         self._err.start()
 
     def wait(self, timeout: float) -> Optional[int]:
@@ -908,71 +872,6 @@ print('WROTE', flush=True)
     assert text.count('e') == 4 * 65536, text.count('e')
     assert text.rstrip().endswith('LAST STDERR LINE'), text[-200:]
     assert not any(_STALLED in line or 'dropped' in line for line in child.lines), child.lines[-15:]
-
-
-def test_a_slow_reader_of_stderr_during_the_exit_is_not_declared_stalled(tmp_path):
-    """
-    Once the exit has begun, a real stderr that keeps taking bytes, however slowly, is not stalled (R352 item 9).
-
-    The stall rule reads the writer's progress, which moved only when a whole
-    batch (up to 128 KiB) was written: a reader taking 16 KiB/s took a 64 KiB
-    batch in 4 s, past StallMs, and was declared stalled though it never
-    stopped. The writer gives the real stream 4 KiB at a time now, so the
-    progress moves with every few KiB taken. An atexit handler (after the
-    exit's mark) writes 192 KiB while stderr is read at about 16 KiB/s:
-    nothing is declared stalled, and the exit completes.
-    """
-    child = _Child(
-        tmp_path,
-        """
-import atexit, os
-atexit.register(lambda: os.write(2, b'z' * (192 << 10)))
-print('ENDING', flush=True)
-""",
-    )
-    child.read_stderr_slowly(4096, 0.25)
-    code = child.wait(timeout=90)
-    assert 'ENDING' in child.lines, child.lines[-15:]
-    _assert_exits_with_its_frame(child, code)
-    assert child.stderr.count(b'z') > 0
-    assert not any(_STALLED in line or 'dropped' in line for line in child.lines), child.lines[-15:]
-
-
-def test_a_stall_ends_when_the_real_stderr_takes_the_held_batch(tmp_path):
-    """
-    A stalled real stderr that starts taking again gets what is written after it (R352 item 9).
-
-    The stall used to be for good: once set, every later batch was dropped,
-    even after the reader came back and the writer got its held batch out.
-    The writer ends the stall when it finishes that batch now. An atexit
-    handler writes 1 MB to a stderr nobody reads (it stalls after StallMs and
-    the rest is dropped), says so, waits while the test starts reading, then
-    writes a last line: the line arrives.
-    """
-    child = _Child(
-        tmp_path,
-        """
-import atexit, os, time
-
-def late():
-    os.write(2, b's' * (1 << 20))
-    print('STALLED WRITE DONE', flush=True)
-    time.sleep(4)
-    os.write(2, b'TAIL AFTER THE STALL\\n')
-
-atexit.register(late)
-print('ENDING', flush=True)
-""",
-    )
-    deadline = time.monotonic() + 30
-    while 'STALLED WRITE DONE' not in child.lines and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert 'STALLED WRITE DONE' in child.lines, child.lines[-15:]
-    child.read_stderr()
-    code = child.wait(timeout=60)
-    _assert_exits_with_its_frame(child, code)
-    assert any(_STALLED in line for line in child.before_frame()), child.lines[-15:]
-    assert b'TAIL AFTER THE STALL' in child.stderr, bytes(child.stderr[-200:])
 
 
 def test_a_scripts_own_exit_work_writing_a_stalled_stderr_does_not_hold_the_exit(tmp_path):

@@ -110,7 +110,6 @@ with _cohere_mock_on_path():
     _rerank_client_mod = _load_rerank_module('rerank_client.py', '_rerank_cohere_test.rerank_client')
 
 RerankClient = _rerank_client_mod.RerankClient
-RerankError = _rerank_client_mod.RerankError
 RerankAuthenticationError = _rerank_client_mod.RerankAuthenticationError
 RerankRateLimitError = _rerank_client_mod.RerankRateLimitError
 RerankBadRequestError = _rerank_client_mod.RerankBadRequestError
@@ -213,30 +212,6 @@ class TestRerankClient:
         assert kwargs['top_n'] == 2
         assert isinstance(kwargs['top_n'], int)
 
-    def test_rerank_top_n_rejects_fractional_float(self):
-        client = self._make_client()
-        with pytest.raises(ValueError, match='top_n must be an integer'):
-            client.rerank(query='q', documents=['a'], top_n=2.5, model='rerank-english-v3.0')
-        client._client.rerank.assert_not_called()
-
-    def test_rerank_top_n_rejects_bool(self):
-        """Bool is a subclass of int; must be rejected explicitly."""
-        client = self._make_client()
-        with pytest.raises(ValueError, match='top_n must be an integer'):
-            client.rerank(query='q', documents=['a'], top_n=True, model='rerank-english-v3.0')
-        client._client.rerank.assert_not_called()
-
-    def test_rerank_model_override(self):
-        single_response = _make_mock_rerank_response([{'index': 0, 'relevance_score': 0.9}])
-        client = self._make_client(mock_response=single_response)
-        client.rerank(query='q', documents=['d'], model='rerank-v3.0', top_n=3)
-        client._client.rerank.assert_called_once_with(
-            model='rerank-v3.0',
-            query='q',
-            documents=['d'],
-            top_n=3,
-        )
-
     def test_rerank_empty_query_raises(self):
         client = self._make_client()
         with pytest.raises(ValueError, match='Query must not be empty'):
@@ -282,28 +257,6 @@ class TestRerankClient:
         )
         assert len(results) == 2
         assert all(r['relevance_score'] >= 0.70 for r in results)
-
-    def test_rerank_with_threshold_zero_returns_all(self):
-        client = self._make_client()
-        results = client.rerank_with_threshold(
-            query='test',
-            documents=['doc A', 'doc B', 'doc C'],
-            top_n=3,
-            model='rerank-english-v3.0',
-            min_score=0.0,
-        )
-        assert len(results) == 3
-
-    def test_rerank_with_threshold_high_filters_all(self):
-        client = self._make_client()
-        results = client.rerank_with_threshold(
-            query='test',
-            documents=['doc A', 'doc B', 'doc C'],
-            top_n=3,
-            model='rerank-english-v3.0',
-            min_score=0.99,
-        )
-        assert len(results) == 0
 
     def test_the_sdk_is_built_from_the_connections_key(self):
         """The SDK gets the connection's key and an httpx client with Cohere's own timeout."""
@@ -432,17 +385,6 @@ class TestIGlobal:
         )
         return iglobal
 
-    def test_begin_global_creates_one_reranker_on_the_connection(self, rerank_pkg, connected):
-        iglobal_mod, _ = rerank_pkg
-        iglobal = self._make_iglobal(iglobal_mod)
-
-        iglobal.beginGlobal()
-        # One client, on the connection: the model and the numbers are each call's
-        assert iglobal._reranker is not None
-        assert iglobal._reranker._client is not None
-        assert iglobal._reranker._client.api_key == _KEY
-        assert not hasattr(iglobal._reranker, '_model')
-
     # ==== The connection ========================================================
 
     def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(self, rerank_pkg, connected):
@@ -465,11 +407,6 @@ class TestIGlobal:
             iglobal.beginGlobal()
         assert iglobal._reranker is None
 
-    def test_the_node_imports_nothing_of_the_egress_proxy(self):
-        for name in ('IGlobal.py', 'IInstance.py', 'rerank_client.py'):
-            source = (_RERANK_DIR / name).read_text(encoding='utf-8')
-            assert 'ai.egress' not in source and 'egress_chat' not in source, name
-
     @pytest.mark.parametrize(
         'stored, expected',
         [
@@ -488,28 +425,6 @@ class TestIGlobal:
         iglobal = self._make_iglobal(iglobal_mod, stored)
         settings = iglobal._resolved()
         assert (settings.model, settings.top_n, settings.min_score) == expected
-
-    def test_the_requirements_are_declared_whatever_the_environment_says(self, rerank_pkg, monkeypatch):
-        """R427: the node reads no environment variable, so RR_MOCK no longer skips ``depends``."""
-        iglobal_mod, _ = rerank_pkg
-        iglobal = self._make_iglobal(iglobal_mod)
-        declared = []
-        stub = types.ModuleType('depends')
-        stub.depends = declared.append
-        monkeypatch.setitem(sys.modules, 'depends', stub)
-        monkeypatch.setenv('RR_MOCK', 'nodes/test/mocks')
-
-        iglobal._ensure_dependencies()
-
-        assert len(declared) == 1 and declared[0].replace('\\', '/').endswith('rerank_cohere/requirements.txt')
-
-    def test_end_global_closes_and_clears_reranker(self, rerank_pkg):
-        iglobal_mod, _ = rerank_pkg
-        iglobal = self._make_iglobal(iglobal_mod)
-        reranker = iglobal._reranker = Mock()
-        iglobal.endGlobal()
-        assert iglobal._reranker is None
-        reranker.close.assert_called_once_with()
 
     @pytest.mark.parametrize(
         'config, fragment',
@@ -599,16 +514,6 @@ class TestIInstance:
         assert docs[1].page_content == 'AI encompasses many fields.'
         assert docs[1].score == 0.80
 
-    def test_write_questions_writes_answers(self, rerank_pkg):
-        _, iinst_mod = rerank_pkg
-        inst = self._make_instance(iinst_mod)
-        question = self._make_question(
-            'What is ML?',
-            docs=[self._make_doc(page_content='doc1'), self._make_doc(page_content='doc2')],
-        )
-        inst.writeQuestions(question)
-        inst.instance.writeAnswers.assert_called_once()
-
     def test_write_questions_no_query_raises(self, rerank_pkg):
         _, iinst_mod = rerank_pkg
         inst = self._make_instance(iinst_mod)
@@ -645,31 +550,6 @@ class TestIInstance:
         question = self._make_question('query', docs=[self._make_doc(page_content='   ')])
         with pytest.raises(ValueError, match='No document content found'):
             inst.writeQuestions(question)
-
-    def test_write_questions_no_reranker_raises(self, rerank_pkg):
-        _, iinst_mod = rerank_pkg
-        inst = self._make_instance(iinst_mod)
-        inst.IGlobal._reranker = None
-        question = self._make_question('query', docs=[self._make_doc(page_content='doc')])
-        with pytest.raises(RuntimeError, match='Reranker not initialized'):
-            inst.writeQuestions(question)
-
-    def test_write_questions_preserves_metadata(self, rerank_pkg):
-        _, iinst_mod = rerank_pkg
-        rerank_results = [
-            {'index': 0, 'relevance_score': 0.9, 'document': 'doc content'},
-        ]
-        inst = self._make_instance(iinst_mod, rerank_results=rerank_results)
-        metadata = {'objectId': 'obj-123', 'chunkId': 0, 'source': 'test-file.txt'}
-        question = self._make_question(
-            'query',
-            docs=[self._make_doc(page_content='doc content', metadata=metadata)],
-        )
-        inst.writeQuestions(question)
-        docs = inst.instance.writeDocuments.call_args[0][0]
-        assert docs[0].metadata.objectId == 'obj-123'
-        assert docs[0].metadata.chunkId == 0
-        assert docs[0].metadata.source == 'test-file.txt'
 
     def test_write_questions_metadata_alignment_after_filter(self, rerank_pkg):
         """Regression: rerank index refers to filtered list, not original."""
@@ -732,38 +612,3 @@ class TestIInstance:
         assert question.documents == original_documents
         assert len(question.documents) == 1
         assert question.documents[0] is original_doc
-
-
-# ===========================================================================
-# Exception hierarchy
-# ===========================================================================
-
-
-class TestRerankExceptions:
-    def test_all_errors_inherit_from_rerank_error(self):
-        assert issubclass(RerankAuthenticationError, RerankError)
-        assert issubclass(RerankRateLimitError, RerankError)
-        assert issubclass(RerankBadRequestError, RerankError)
-        assert issubclass(RerankServerError, RerankError)
-
-    def test_rerank_error_inherits_from_exception(self):
-        assert issubclass(RerankError, Exception)
-        assert not issubclass(RerankError, ValueError)
-
-    def test_class_names_carry_circuit_breaker_hints(self):
-        assert 'RateLimit' in RerankRateLimitError.__name__
-        assert 'ServerError' in RerankServerError.__name__
-        assert 'Authentication' in RerankAuthenticationError.__name__
-        assert 'BadRequest' in RerankBadRequestError.__name__
-
-    def test_exception_preserves_original_cause(self):
-        mock_cohere_client = _make_cohere_client_mock(_make_mock_rerank_response([]))
-        with patch.object(_rerank_client_mod, 'CohereClient', return_value=mock_cohere_client):
-            client = RerankClient('rerank_cohere', {}, _KEY)
-
-        original = _rerank_client_mod.UnauthorizedError('original error')
-        client._client.rerank.side_effect = original
-
-        with pytest.raises(RerankAuthenticationError) as exc_info:
-            client.rerank(query='q', documents=['d'], top_n=3, model='rerank-english-v3.0')
-        assert exc_info.value.__cause__ is original

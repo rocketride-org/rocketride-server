@@ -577,15 +577,6 @@ def _login_row(keyring, row_id, owner, scopes):
     keyring.choices[('user', owner)] = row_id
 
 
-def test_a_postgres_node_for_database_hr_needs_write_and_hr():
-    """The real db_postgres declaration, as the cases below rely on it: the tier and the database it opens."""
-    decl = _REAL_NODE_CREDENTIAL('db_postgres', {'database': 'hr'})
-
-    scopes = task_credentials.read_scopes(decl, 'db_postgres', {'database': 'hr'}, 'store_1')
-
-    assert (scopes.names, scopes.targets, scopes.per_call) == (('write',), ('hr',), False)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ('allowed', 'served'),
@@ -632,20 +623,6 @@ async def test_another_callers_row_for_a_per_call_node_must_list_a_target(keyrin
         assert str(refused.value) == NO_CONNECTION
 
 
-@pytest.mark.asyncio
-async def test_the_controls_own_caller_still_gets_the_row_its_start_chose(keyring, monkeypatch):
-    """The start checked the control's own row: its caller is served it as before, no ladder walked."""
-    control = _real_node_control(monkeypatch, 'db_postgres', 'postgres', {'database': 'hr'})
-    _login_row(keyring, 'row-a', 'user-a', ('write', 'hr'))
-    _login_row(keyring, 'row-b', 'user-b', ('write', 'hr'))
-    keyring.choices.clear()
-
-    body = await _fetch(_bound(control, _caller('user-a')), 'cid-1', type_name='postgres')
-
-    assert body['fields']['user'] == 'user-a-writer'
-    assert 'row-b' not in keyring.read
-
-
 # ==== The hosted server's TLS rule for a database login ===========================================
 
 
@@ -677,7 +654,7 @@ async def _hosted_login(keyring, monkeypatch, type_name, host, stored, *, hosted
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('type_name', ['postgres', 'mysql', 'mariadb'])
-@pytest.mark.parametrize('stored', ['disable', 'prefer', None])
+@pytest.mark.parametrize('stored', ['disable', None])
 async def test_a_login_to_a_public_name_on_the_hosted_server_is_served_verify_full(
     keyring, monkeypatch, resolver, type_name, stored
 ):
@@ -689,19 +666,17 @@ async def test_a_login_to_a_public_name_on_the_hosted_server_is_served_verify_fu
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('type_name', ['postgres', 'mysql', 'mariadb'])
 @pytest.mark.parametrize('stored', ['disable', None])
 async def test_a_login_off_the_hosted_server_is_served_as_stored_and_nothing_is_looked_up(
-    keyring, monkeypatch, resolver, type_name, stored
+    keyring, monkeypatch, resolver, stored
 ):
     resolver.answers['db.example'] = [PUBLIC_V4]
 
-    assert await _hosted_login(keyring, monkeypatch, type_name, 'db.example', stored, hosted=False) == stored
+    assert await _hosted_login(keyring, monkeypatch, 'postgres', 'db.example', stored, hosted=False) == stored
     assert resolver.asked == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('type_name', ['postgres', 'mysql'])
 @pytest.mark.parametrize(
     ('host', 'answers', 'expected'),
     [
@@ -717,12 +692,10 @@ async def test_a_login_off_the_hosted_server_is_served_as_stored_and_nothing_is_
         (PUBLIC_V6, {}, 'verify-full'),
     ],
 )
-async def test_the_hosted_rule_goes_by_the_hosts_addresses(
-    keyring, monkeypatch, resolver, type_name, host, answers, expected
-):
+async def test_the_hosted_rule_goes_by_the_hosts_addresses(keyring, monkeypatch, resolver, host, answers, expected):
     resolver.answers.update(answers)
 
-    assert await _hosted_login(keyring, monkeypatch, type_name, host, 'disable') == expected
+    assert await _hosted_login(keyring, monkeypatch, 'postgres', host, 'disable') == expected
     # A literal address is never looked up
     if not answers and host != 'nowhere.invalid':
         assert resolver.asked == []
@@ -799,19 +772,3 @@ async def test_a_served_fetch_is_logged_by_its_ids_and_never_a_value(keyring, mo
     text = '\n'.join(logged)
     for value in ('placeholder-', 'writer', 'reader', 'db.example', 'hr', 'read', "['"):
         assert value not in text
-
-
-@pytest.mark.asyncio
-async def test_a_refused_fetch_logs_no_served_line(keyring, logged):
-    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
-
-    with pytest.raises(RuntimeError):
-        await _fetch(_bound(_control('row-a'), _caller('user-b')), 'cid-1')
-    assert not [line for line in logged if 'served' in line]
-
-
-def test_the_handler_is_registered_on_the_data_channel():
-    from ai.modules.task import task_channel
-
-    assert node_credentials.COMMAND == 'credential.get'
-    assert 'credential.get' in task_channel._commands

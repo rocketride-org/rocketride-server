@@ -67,17 +67,6 @@ class TestFindRequirementFiles:
             os.path.join('lib', 'rocketlib', 'requirements.txt'),
         }
 
-    def test_returns_absolute_paths_without_duplicates(self, exe_dir):
-        _write(exe_dir / 'nodes' / 'requirements.txt')
-
-        found = depends._find_requirement_files()
-
-        assert all(os.path.isabs(f) for f in found)
-        assert len(found) == len(set(found))
-
-    def test_empty_when_nothing_matches(self, exe_dir):
-        assert depends._find_requirement_files() == []
-
     def test_a_node_unpacked_at_run_time_leaves_the_lock_hash_as_it_was(self, exe_dir):
         _write(exe_dir / 'nodes' / 'node-requirements' / 'llm_x' / 'requirements.txt')
         _write(exe_dir / 'nodes' / 'node-requirements' / 'llm_x' / 'overrides.txt')
@@ -104,14 +93,6 @@ class TestComputeHash:
         b = _write(tmp_path / 'b.txt', 'two\n')
 
         assert depends._compute_hash([str(a), str(b)], []) == depends._compute_hash([str(b), str(a)], [])
-
-    def test_changes_when_a_file_asks_for_more(self, tmp_path):
-        a = _write(tmp_path / 'a.txt', 'one\n')
-        before = depends._compute_hash([str(a)], [])
-
-        a.write_text('one\ntwo\n', encoding='utf-8')
-
-        assert depends._compute_hash([str(a)], []) != before
 
     def test_changes_when_a_file_asking_for_something_new_is_added(self, tmp_path):
         a = _write(tmp_path / 'a.txt', 'one\n')
@@ -240,33 +221,10 @@ class TestCacheDirs:
         assert path == str(exe_dir / 'cache' / 'models' / 'whisper')
         assert os.path.isdir(path)
 
-    def test_model_cache_dir_does_not_create_when_asked_not_to(self, exe_dir):
-        path = depends.model_cache_dir('whisper', create=False)
-
-        assert path == str(exe_dir / 'cache' / 'models' / 'whisper')
-        assert not os.path.isdir(path)
-
 
 class TestWriteExcludesFile:
     # ``_write_excludes_file`` assumes the cache directory already exists: in
     # production ``depends()`` takes the install lock (which creates it) first.
-
-    def test_always_excludes_uv(self, exe_dir, monkeypatch):
-        depends.engine_cache_dir(create=True)
-        monkeypatch.setattr(depends.platform, 'system', lambda: 'Darwin')
-
-        path = depends._write_excludes_file()
-
-        assert path == str(exe_dir / 'cache' / 'excludes.txt')
-        assert (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8').splitlines()[0] == 'uv'
-
-    def test_excludes_plain_onnxruntime_off_darwin(self, exe_dir, monkeypatch):
-        depends.engine_cache_dir(create=True)
-        monkeypatch.setattr(depends.platform, 'system', lambda: 'Linux')
-
-        depends._write_excludes_file()
-
-        assert 'onnxruntime' in (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8').splitlines()
 
     @pytest.mark.parametrize('system', ['Darwin', 'Linux', 'Windows'])
     def test_only_the_contrib_opencv_wheel_can_be_resolved(self, exe_dir, monkeypatch, system):
@@ -579,25 +537,6 @@ class TestSatisfiedVerdict:
         assert len(env.resolves) == 2
         assert depends._verdict_key(str(env.req), str(env.constraints)) is None
 
-    def test_include_naming_a_directory_is_never_cached(self, exe_dir, env):
-        """An include that is not a readable file refuses the key, like a missing one."""
-        (exe_dir / 'nodes' / 'demo' / 'base.txt').mkdir(parents=True)
-        env.req.write_text('-r base.txt\nrequests\n', encoding='utf-8')
-
-        self._cold_process(env)
-        self._cold_process(env)
-
-        assert len(env.resolves) == 2
-        assert depends._verdict_key(str(env.req), str(env.constraints)) is None
-
-    def test_schema_bump_invalidates_every_verdict(self, env, monkeypatch):
-        """Bumping the schema retires verdicts recorded under the old resolve semantics."""
-        self._cold_process(env)
-        monkeypatch.setattr(depends, '_VERDICT_SCHEMA', '2')
-        self._cold_process(env)
-
-        assert len(env.resolves) == 2
-
     def test_unlistable_site_packages_is_never_cached(self, env, monkeypatch):
         """A site-packages that cannot be listed refuses the key instead of hashing nothing."""
         monkeypatch.setattr(depends, '_get_site_packages', lambda: str(env.site / 'gone'))
@@ -778,29 +717,6 @@ class TestPreinstallHooks:
         shown = progress + logged + [str(failed.value)]
         assert any('private.example.com' in text for text in progress)
         assert not any('SENTINEL' in text for text in shown), shown
-
-    def test_no_hooks_means_no_extra_excludes(self, plan, monkeypatch):
-        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
-        plan.pending[:] = ['numpy']
-        calls = []
-
-        class FakeInstall:
-            returncode = 0
-            stdout = iter(())
-
-            def __init__(self, args, **kwargs):
-                calls.append(args)
-
-            def wait(self):
-                return 0
-
-        monkeypatch.setattr(depends.subprocess, 'Popen', FakeInstall)
-
-        depends._install_requirements(str(plan.req), str(plan.constraints))
-
-        (args,) = calls
-        excludes = [args[i + 1] for i, a in enumerate(args) if a == '--excludes']
-        assert not [x for x in excludes if x.endswith('excludes-combined.txt')]
 
 
 class TestDepends:

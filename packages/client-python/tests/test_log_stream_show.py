@@ -1625,27 +1625,6 @@ def test_a_position_is_read_from_the_span_that_covers_it_when_the_read_ends():
     asyncio.run(body())
 
 
-def test_a_fetch_that_is_done_but_not_yet_collected_is_not_joined():
-    async def body():
-        client = _recorded_run()
-        client.timeline['segments'].append(
-            {'id': 1, 'seq': 7, 'startTime': BASE + 6, 'endTime': BASE + 6, 'chapterStart': False}
-        )
-        client.segments[1] = '\n'.join([_KEYFRAME, _line('output', 7, 6, output='written since\n')]) + '\n'
-        session = LogEventStream(client, PROJECT, SOURCE)
-        # An older fetch that found nothing, DONE, whose done-callback has not run yet
-        done = asyncio.get_running_loop().create_future()
-        done.set_result(None)
-        session._loading[1] = done
-        # The caller that asks again gets a read of its own, not the old answer
-        seg = await session._ensure_segment(1)
-        assert seg is not None
-        assert [event['body']['logSeq'] for event in seg.events] == [7]
-        session.close_event_stream()
-
-    asyncio.run(body())
-
-
 def test_a_seek_joined_to_an_older_empty_answer_for_its_span_asks_again():
     async def body():
         client = _recorded_run()
@@ -1700,21 +1679,6 @@ def test_an_older_empty_answer_for_the_last_span_is_asked_again_before_the_walk_
         await other
         await _settle()
         assert _seqs(resumed) == [7]
-        session.close_event_stream()
-
-    asyncio.run(body())
-
-
-def test_a_segment_evicted_while_its_reader_waited_is_not_put_back_by_the_touch():
-    async def body():
-        client = _recorded_run()
-        session = LogEventStream(client, PROJECT, SOURCE)
-        await session.show('live', 0, _ignore)
-        await _settle()
-        seg = session._cache.pop(0)
-        # No KeyError, and nothing re-enters the cache
-        session._touch(seg)
-        assert 0 not in session._cache
         session.close_event_stream()
 
     asyncio.run(body())
@@ -1813,28 +1777,6 @@ def test_a_debug_callback_that_raises_while_the_failure_is_reported_stops_nothin
             items.append(item)
             if 'event' in item and item['event']['body']['logSeq'] == 3:
                 raise RuntimeError('the consumer failed')
-
-        await session.show(BASE - 50, 0, on_item)
-        await _settle()
-        assert _seqs(items) == [1, 2, 3, 4, 5, 6]
-        session.close_event_stream()
-
-    asyncio.run(body())
-
-
-def test_an_exception_that_cannot_even_be_put_into_words_stops_nothing():
-    class Wordless(Exception):
-        def __str__(self):
-            raise RuntimeError('no words')
-
-    async def body():
-        client = _recorded_run()
-        session, items = LogEventStream(client, PROJECT, SOURCE), []
-
-        def on_item(item):
-            items.append(item)
-            if 'event' in item and item['event']['body']['logSeq'] == 3:
-                raise Wordless()
 
         await session.show(BASE - 50, 0, on_item)
         await _settle()

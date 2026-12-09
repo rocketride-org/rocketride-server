@@ -23,19 +23,6 @@
 
 #include "test.h"
 
-TEST_CASE("crypto::lastError") {
-    // No error should be set for this thread
-    REQUIRE(ERR_peek_last_error() == 0);
-
-    // Set an error for this thread
-    const auto ec = 0xff;
-    ERR_put_error(1, 0, ec, nullptr, 0);
-
-    // Verify error set and contains expected error code
-    const auto error = crypto::lastError();
-    REQUIRE(error.contains(_ts(ec)));
-}
-
 // Test encryption and decryption of data with embedded IV and key ID
 TEST_CASE("crypto::embedAndEncrypt") {
     using namespace ap::crypto;

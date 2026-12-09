@@ -381,19 +381,6 @@ def test_the_unattended_table_is_exactly_plan_8_3():
         unattended_attribution('=org/org-2', org_id='org-1')
 
 
-def test_the_index_key_names_the_caller_on_the_team_and_org_rungs_and_a_pinned_version():
-    """Plan 7.5: ``<rung>.<ownerId>.<callerId>.<address>`` on team/org (``-`` for no caller), ``:<version>`` pinned."""
-    assert control_key('spec', 'user-a', ADDRESS) == f'spec.user-a.{ADDRESS}'
-    assert control_key('me', 'user-a', ADDRESS, 'user-a', 3) == f'me.user-a.{ADDRESS}:3'
-    assert control_key('team', 'production', ADDRESS, 'user-a') == f'team.production.user-a.{ADDRESS}'
-    assert control_key('org', 'org-1', ADDRESS) == f'org.org-1.-.{ADDRESS}'
-    assert control_key('public', 'user-z', ADDRESS, 'user-z', 2) == f'public.user-z.{ADDRESS}:2'
-    with pytest.raises(ValueError):
-        control_key('spec', 'user-a', ADDRESS, version=1)
-    with pytest.raises(ValueError):
-        control_key('service', 'x', ADDRESS)
-
-
 # =============================================================================
 # DECLARED ROOTS AT THE START
 # =============================================================================

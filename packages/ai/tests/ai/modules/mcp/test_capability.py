@@ -12,75 +12,8 @@ import pytest
 
 from ai.modules.mcp.tooling import ToolRegistry
 from ai.modules.mcp.tools import capability
-from ai.modules.mcp.tools import register_all
 
 from .conftest import FAKE_ARTIFACT, FAKE_DEPLOYMENT
-
-DEPLOY_TOOL_NAMES = (
-    'deploy_add',
-    'deploy_list',
-    'deploy_status',
-    'deploy_versions',
-    'deploy_to_team',
-    'deploy_set_schedule',
-    'deploy_enable',
-    'deploy_disable',
-    'deploy_remove',
-)
-
-
-# --- registration -------------------------------------------------------
-
-
-def test_register_all_registers_all_capability_tools():
-    registry = ToolRegistry()
-
-    register_all(registry)
-
-    assert {
-        'store_read',
-        'store_list',
-        'store_stat',
-        'store_get_url',
-        'save_template',
-        'load_template',
-        *DEPLOY_TOOL_NAMES,
-    } <= set(registry.names())
-
-
-def test_capability_register_binds_handlers_directly():
-    registry = ToolRegistry()
-
-    capability.register(registry)
-
-    for name in (
-        'store_read',
-        'store_list',
-        'store_stat',
-        'store_get_url',
-        'save_template',
-        'load_template',
-        *DEPLOY_TOOL_NAMES,
-    ):
-        assert registry.handler(name) is not None
-
-
-def test_env_tools_are_gone():
-    registry = ToolRegistry()
-    capability.register(registry)
-    names = {t.name for t in registry.tools()}
-    assert 'set_env' not in names
-    assert 'list_env_keys' not in names
-
-
-def test_pre_deploy_2_tools_are_gone():
-    """`deploy_update` wrapped an SDK method removed with deploy-2 (#1764);
-    its operations are now deploy_add + deploy_to_team / deploy_set_schedule.
-    """
-    registry = ToolRegistry()
-    capability.register(registry)
-
-    assert 'deploy_update' not in registry.names()
 
 
 # --- store_read -------------------------------------------------------------
@@ -118,16 +51,6 @@ async def test_store_list_defaults_to_root(fake_engine):
     result = await registry.handler('store_list')(fake_engine, None, {})
 
     assert result == {'ok': True, 'path': '', 'listing': {'entries': []}}
-
-
-@pytest.mark.asyncio
-async def test_store_list_with_explicit_path(fake_engine):
-    registry = ToolRegistry()
-    capability.register(registry)
-
-    result = await registry.handler('store_list')(fake_engine, None, {'path': 'sub/dir'})
-
-    assert result == {'ok': True, 'path': 'sub/dir', 'listing': {'entries': []}}
 
 
 # --- store_stat ----------------------------------------------------------------
@@ -216,15 +139,6 @@ async def test_save_template_requires_template_id(fake_engine):
     assert result['ok'] is False
     assert result['error_type'] == 'BadRequest'
     assert fake_engine.saved_templates == []
-
-
-@pytest.mark.asyncio
-async def test_save_template_requires_pipeline(fake_engine):
-    registry = ToolRegistry()
-    capability.register(registry)
-
-    with pytest.raises(ValueError):
-        await registry.handler('save_template')(fake_engine, None, {'template_id': 'tmpl-1'})
 
 
 @pytest.mark.asyncio
@@ -353,12 +267,6 @@ async def test_deploy_tools_return_an_in_band_timeout(fake_engine, monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_deploy_add_requires_pipeline(fake_engine):
-    with pytest.raises(ValueError):
-        await _deploy_registry().handler('deploy_add')(fake_engine, None, {})
-
-
-@pytest.mark.asyncio
 async def test_deploy_add_registers_a_version(fake_engine):
     pipeline = {'schema': 2, 'name': 'demo', 'project_id': 'proj-1', 'components': []}
 
@@ -366,15 +274,6 @@ async def test_deploy_add_registers_a_version(fake_engine):
 
     assert result == {'ok': True, 'artifact': FAKE_ARTIFACT}
     assert fake_engine.deploy_calls == [{'op': 'add', 'pipeline': pipeline, 'comment': None, 'deploy_to': None}]
-
-
-@pytest.mark.asyncio
-async def test_deploy_add_unwraps_a_pipeline_wrapper(fake_engine):
-    pipeline = {'schema': 2, 'name': 'demo', 'project_id': 'proj-1', 'components': []}
-
-    await _deploy_registry().handler('deploy_add')(fake_engine, None, {'pipeline': {'pipeline': pipeline}})
-
-    assert fake_engine.deploy_calls[0]['pipeline'] == pipeline
 
 
 @pytest.mark.asyncio

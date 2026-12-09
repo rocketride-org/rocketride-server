@@ -14,12 +14,6 @@ def _registry():
     return registry
 
 
-def test_register_adds_four_log_tools():
-    # Equality, not subset: _registry() registers only the logs group, so an
-    # accidental extra registration must fail here.
-    assert set(_registry().names()) == {'log_chapters', 'log_read', 'log_traces', 'log_trace'}
-
-
 def test_register_binds_each_name_to_its_handler():
     """The behavior tests below call the private handlers directly, so this
     pins the name-to-handler wiring a mis-wired register() would break.

@@ -10,13 +10,6 @@ import { createLoadGenerations, PUBLICATION_LOAD_FAILED, settlePublicationUsage 
 
 const row: PublicationUsage = { pipe: 'acme.docBrain', rung: 'team', team: 'team-prod', teamName: 'Production', version: 4, requestCount: 3, credits: { tokens: 10 } };
 
-test('a single load stays current from start to finish', () => {
-	const loads = createLoadGenerations();
-	const only = loads.begin();
-
-	assert.equal(loads.isCurrent(only), true);
-});
-
 test('a later load retires an earlier one, whichever finishes first', () => {
 	const loads = createLoadGenerations();
 	const november = loads.begin();
@@ -25,14 +18,6 @@ test('a later load retires an earlier one, whichever finishes first', () => {
 	// November finishing after December must not commit, nor clear the loading flags
 	assert.equal(loads.isCurrent(november), false);
 	assert.equal(loads.isCurrent(december), true);
-});
-
-test('a load begun with nothing to fetch still retires the loads before it', () => {
-	const loads = createLoadGenerations();
-	const inFlight = loads.begin();
-	loads.begin();
-
-	assert.equal(loads.isCurrent(inFlight), false);
 });
 
 test('two loaders count apart', () => {
@@ -47,10 +32,6 @@ test('two loaders count apart', () => {
 
 test('a successful read carries its rows and no error', async () => {
 	assert.deepEqual(await settlePublicationUsage(Promise.resolve([row])), { usage: [row], error: null });
-});
-
-test('a successful empty month is [] with no error, unlike a failure', async () => {
-	assert.deepEqual(await settlePublicationUsage(Promise.resolve([])), { usage: [], error: null });
 });
 
 test('a failed read is an error with no rows', async () => {

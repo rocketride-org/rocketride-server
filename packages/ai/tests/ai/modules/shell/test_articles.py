@@ -348,9 +348,3 @@ def test_without_rr_app_url_the_publisher_has_no_url(monkeypatch):
 def test_the_headline_drops_the_site_suffix(title, site_title, headline):
     post = Page('/blog/x', 'rocketride.home', title, published='2026-11-09')
     assert blogposting(post, {'title': site_title}, canonical='', image='')['headline'] == headline
-
-
-def test_the_head_keeps_the_full_title(blog):
-    text = blog.get('/blog/launch', headers={'User-Agent': GOOGLEBOT}).text
-    assert '<title>Launch | RocketRide</title>' in text and _meta(text)['og:title'] == ['Launch | RocketRide']
-    assert _jsonld(text)[0]['headline'] == 'Launch'

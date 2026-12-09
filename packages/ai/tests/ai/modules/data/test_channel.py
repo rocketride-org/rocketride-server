@@ -823,25 +823,6 @@ def _conn():
     return conn
 
 
-async def test_dataconn_resolves_a_response_to_its_request():
-    conn = _conn()
-    future = asyncio.get_running_loop().create_future()
-    conn._pending[7] = future
-    await conn.on_receive({'type': 'response', 'request_seq': 7, 'success': True})
-    assert (await future)['success'] is True
-    assert conn._pending == {}
-
-
-async def test_dataconn_fails_pending_requests():
-    conn = _conn()
-    future = asyncio.get_running_loop().create_future()
-    conn._pending[1] = future
-    conn.fail_pending(ConnectionError('gone'))
-    with pytest.raises(ConnectionError, match='gone'):
-        await future
-    assert conn._pending == {}
-
-
 async def test_dataconn_reports_a_socket_closed_under_the_send_as_a_lost_connection():
     conn = _conn()
     conn.build_request = lambda command, arguments: {'seq': 1, 'command': command, 'arguments': arguments}

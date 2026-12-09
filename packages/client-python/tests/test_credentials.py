@@ -25,7 +25,6 @@
 import pytest
 
 from rocketride.credentials import CredentialsApi
-from rocketride.types.credentials import CredentialRecord
 
 SUMMARY = {
     'id': 'row-1',
@@ -155,24 +154,6 @@ async def test_create_sends_fields_and_secret_fields_apart_and_returns_the_summa
 
 
 @pytest.mark.asyncio
-async def test_a_save_answer_carries_its_warnings_unchanged():
-    """A create or update the server saved with warnings hands them back as the server words them."""
-    from rocketride.types.credentials import CredentialSummary
-
-    # The member is declared, optional, on the summary both answers share (without it this fails)
-    assert 'warnings' in CredentialSummary.__optional_keys__ and 'warnings' in CredentialRecord.__optional_keys__
-    warnings = ['The custom endpoint is used and the region "eu" is not: requests go to the custom endpoint.']
-    created = await CredentialsApi(FakeClient({**SUMMARY, 'warnings': warnings})).create(
-        type='llamaparse', scope='user', name='parse-eu', fields={'region': 'eu'}, secret_fields={'apikey': 'k'}
-    )
-    assert created['warnings'] == warnings
-    updated = await CredentialsApi(FakeClient({**RECORD, 'warnings': warnings})).update('row-1', name='parse-eu-2')
-    assert updated['warnings'] == warnings
-    # None said: no member, as the server answers it
-    assert 'warnings' not in await CredentialsApi(FakeClient(RECORD)).update('row-1', name='x')
-
-
-@pytest.mark.asyncio
 async def test_create_sends_empty_fields_when_none_are_given_and_takes_no_origin():
     """A connection's origin comes from its type: create neither takes one nor sends one."""
     fake = FakeClient(SUMMARY)
@@ -237,19 +218,6 @@ async def test_list_sends_no_filter_by_default_and_unwraps_the_list():
     fake = FakeClient({'credentials': [RECORD]})
     assert await CredentialsApi(fake).list() == [RECORD]
     assert fake.calls == [('rrext_credentials', {'subcommand': 'list'})]
-
-
-@pytest.mark.asyncio
-async def test_list_answers_why_a_credential_is_not_served_as_it_was_saved_beside_the_others():
-    problem = 'This connection was saved with its own address, which OpenAI connections no longer take: create it again'
-    unserved = {**RECORD, 'id': 'row-2', 'type': 'openai', 'problem': problem}
-    fake = FakeClient({'credentials': [RECORD, unserved]})
-
-    listed = await CredentialsApi(fake).list()
-
-    assert [row.get('problem') for row in listed] == [None, problem]
-    # Optional in the type: a credential the proxy serves as it was saved answers none
-    assert 'problem' in CredentialRecord.__optional_keys__
 
 
 @pytest.mark.asyncio

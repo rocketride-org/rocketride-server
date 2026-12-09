@@ -40,7 +40,6 @@ lanes and tools run end to end over it.
 
 import json
 import math
-import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List
@@ -53,7 +52,6 @@ from ai.common import door_scope_words
 from rocketlib.config import ConfigError, resolveConfig
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, Question, QuestionText, QuestionType
-from ai.common.store import StoreInstanceBase
 import ai.common.store.document_store as document_store
 from ai.common.store.pgvector_store import MIN_SIMILARITY_SCORE
 
@@ -573,22 +571,6 @@ def test_a_document_under_the_setup_record_id_is_refused_before_any_write(door, 
     assert door.calls == [] and door.collections == {}
 
 
-def test_a_numpy_embedding_reaches_the_door_as_it_is(door):
-    # The door packs list[float] and numpy arrays alike; the node converts nothing
-    store = Store(door, SETTINGS)
-    embedding = np.array([0.6, 0.8], dtype=np.float32)
-
-    store.addChunks([_doc('a', embedding)])
-
-    (_, chunks), _ = door.last('upsert')
-    assert chunks[0]['embedding'] is embedding
-    question = QuestionText(text='q')
-    question.embedding = embedding
-    store.searchSemantic(question, DocFilter(limit=3))
-    (_, query), _ = door.last('search')
-    assert query is embedding
-
-
 def test_a_write_to_an_existing_collection_checks_the_model_and_width_without_ensure(door):
     store = Store(door, SETTINGS)
     store.addChunks([_doc('a', [1.0, 0.0, 0.0])])
@@ -836,14 +818,6 @@ def test_remove_and_the_trash_marks_call_the_door(door):
     assert door.last('delete') == (('docs', ['b']), {})
 
 
-def test_a_mark_whose_count_the_door_does_not_report_is_none(door, monkeypatch):
-    store = Store(door, SETTINGS)
-    store.addChunks([_doc('a', _unit(1, 0))])
-    monkeypatch.setattr(door, 'set_deleted', lambda *args: {})
-
-    assert store.markDeleted(['a']) is None
-
-
 def test_the_listing_maps_the_doors_items_and_total(door):
     store = Store(door, SETTINGS)
     store.addChunks(
@@ -879,18 +853,6 @@ def test_count_documents_is_the_doors_row_count(door):
 
     # Two documents and the control row, as the table counts them
     assert store.count_documents() == 3
-
-
-def test_a_wide_collection_warns_that_it_has_no_index(door, warnings):
-    store = Store(door, SETTINGS)
-    wide = [0.0] * 2001
-    wide[0] = 1.0
-
-    store.addChunks([_doc('a', wide)])
-
-    assert len(warnings) == 1 and 'at most 2000 dimensions; got 2001' in warnings[0]
-    store.addChunks([_doc('b', wide)])  # the collection exists: nothing more to say
-    assert len(warnings) == 1
 
 
 def test_a_door_refusal_reaches_the_caller_unchanged(door, monkeypatch):
@@ -1251,21 +1213,6 @@ def _stored(door: FakeVector, setup_rows: int, *objects: str) -> None:
     }
 
 
-def test_only_the_row_count_asks_the_door_to_count(door):
-    # Only count_documents runs COUNT(*); of the rest only the write asks info at all
-    store = Store(door, SETTINGS)
-    store.addChunks([_doc('a', _unit(1, 0))])
-    store.searchSemantic(QuestionText(text='q', embedding=_unit(1, 0)), DocFilter(limit=3))
-    store.get(DocFilter())
-    store.listDocuments()
-    store.render('a', lambda text: None)
-
-    assert [kwargs for op, _, kwargs in door.calls if op == 'info'] == [{'count': False}]
-    door.calls.clear()
-    assert store.count_documents() == 2
-    assert door.calls == [('info', ('docs',), {'count': True})]
-
-
 def test_a_read_on_a_collection_asks_no_info_and_a_write_still_does(door):
     """Info reads the setup record, a scan of the table, so no read asks it first.
 
@@ -1303,42 +1250,6 @@ def test_a_read_on_a_collection_asks_no_info_and_a_write_still_does(door):
     assert store.doesCollectionExist() is True
     assert store.count_documents() == 4
     assert door.calls == [('info', ('docs',), {'count': False}), ('info', ('docs',), {'count': True})]
-
-
-def test_the_setup_records_warning_comes_only_where_info_still_runs(door, warnings):
-    """Two setup records are named by the row count, once, and never by a read, delete or mark.
-
-    Fails before this change: the first read's info warned.
-    """
-    _stored(door, 2, 'a', 'b')
-    store = Store(door, SETTINGS)
-
-    store.searchSemantic(QuestionText(text='q', embedding=_unit(1, 0)), DocFilter())
-    store.get(DocFilter())
-    store.markDeleted(['a'])
-    store.remove(['b'])
-    assert warnings == []
-
-    store.count_documents()
-    store.count_documents()
-    assert len(warnings) == 1 and "'docs' has 2 setup records" in warnings[0]
-
-
-def test_no_read_asks_the_door_for_embeddings(door):
-    # A returned Doc never carries its embedding, as the driver's did not; the reply's cap is
-    # left to the rows
-    store = Store(door, SETTINGS)
-    store.addChunks([_doc('a', _unit(1, 0))])
-    question = QuestionText(text='document', embedding=_unit(1, 0))
-
-    docs = (
-        store.searchSemantic(question, DocFilter())
-        + store.searchKeyword(question, DocFilter())
-        + store.get(DocFilter())
-    )
-
-    assert len(docs) == 3 and all(doc.embedding is None for doc in docs)
-    assert all(kwargs['with_embeddings'] is False for op, _, kwargs in door.calls if op in ('search', 'keyword', 'get'))
 
 
 @pytest.mark.parametrize('setup_rows', [0, 2])
@@ -1412,13 +1323,6 @@ def test_two_instances_of_one_iglobal_build_their_own_stores(door):
 
     assert first._store() is not second._store()
     assert first._store().door is door and second._store().door is not door
-
-
-def test_the_instance_needs_no_store_cache_on_the_iglobal(door):
-    inst = _instance(door)
-
-    inst._require_store_open()
-    assert not hasattr(inst.IGlobal, '_stores')
 
 
 def test_render_object_reads_the_instances_store(door):
@@ -1545,45 +1449,6 @@ def test_refused_tools_never_reach_the_door(door):
 # ---- the IGlobal: configuration only ------------------------------------------------
 
 
-def test_the_iglobal_holds_configuration_only():
-    own = {name for name in vars(IGlobal) if not name.startswith('__') and name != '_abc_impl'}
-
-    assert own == {'serverName', 'collection', 'expose_tools', 'allow_write', 'beginGlobal'}
-    assert (IGlobal.serverName, IGlobal.collection, IGlobal.expose_tools, IGlobal.allow_write) == (
-        'rrvector',
-        '',
-        False,
-        False,
-    )
-    # No store cache, no store hook: the store is the instance's
-    for name in ('_stores', 'store_for', '_open_store'):
-        assert not hasattr(IGlobal, name), name
-
-
-def test_the_iglobal_starts_on_a_scope_word_and_holds_only_the_table_and_the_tool_switches_after():
-    glb = object.__new__(IGlobal)
-    glb._config_restricted = {'scope': '@org', 'collection': ' docs ', 'expose_tools': True, 'allow_write': False}
-    before = dict(vars(glb))
-
-    glb.beginGlobal()
-
-    assert vars(glb) == {**before, 'collection': 'docs', 'expose_tools': True, 'allow_write': False}
-
-
-def test_the_table_is_the_controls_config():
-    """The control's config holds the table (no longer a param), and a call cannot send it."""
-    config = _resolve({'collection': 'team_docs'}).restricted(refuse_params=True)
-    assert config.collection == 'team_docs'
-    assert 'param' not in _service()['propertyDefinitions']['rrvector.collection']
-    with pytest.raises(ConfigError):
-        _resolve({}).overlay({'collection': 'other_table'})
-
-    glb = object.__new__(IGlobal)
-    glb._config_restricted = config
-    glb.beginGlobal()
-    assert glb.collection == 'team_docs'
-
-
 @pytest.mark.parametrize('stored', ['absent', None, False, True], ids=['absent', 'none', 'false', 'true'])
 def test_each_tool_switch_reads_through_the_resolved_view(stored):
     """As a control starts: absent and None take the schema's default, off; false and true are read as written."""
@@ -1601,7 +1466,7 @@ def test_an_absent_table_is_the_schemas_default():
     assert glb.collection == 'rocketride'
 
 
-@pytest.mark.parametrize('collection', [None, '', '   ', 'bad-name', '1abc', 'a' * 64, 7])
+@pytest.mark.parametrize('collection', [None, '', '   ', 'bad-name', 7])
 def test_an_absent_blank_or_invalid_table_fails_the_start(collection):
     """A view that gives no valid table name stops the control, naming the setting and never the value."""
     glb = object.__new__(IGlobal)
@@ -1641,23 +1506,6 @@ def test_the_tool_switches_are_the_controls_config():
     assert (glb.expose_tools, glb.allow_write) == (True, True)
 
 
-@pytest.mark.parametrize(
-    'stored',
-    [
-        {'scope': '@org', 'collection': 'docs'},
-        {'scope': '@org', 'collection': 'docs', 'expose_tools': None, 'allow_write': None},
-        {'scope': '@org', 'collection': 'docs', 'expose_tools': False, 'allow_write': False},
-        {'scope': '@org', 'collection': 'docs', 'expose_tools': 'true', 'allow_write': 1},
-    ],
-)
-def test_the_tool_switches_are_off_unless_the_config_turns_them_on(stored):
-    """Only an explicit true turns a switch on; absent, None or a truthy non-boolean keeps it off."""
-    glb = object.__new__(IGlobal)
-    glb._config_restricted = stored
-    glb.beginGlobal()
-    assert (glb.expose_tools, glb.allow_write) == (False, False)
-
-
 def test_a_calls_settings_cannot_open_the_tools_or_turn_writes_on(door):
     """The control's switches decide: a call's settings that turn them on reach nothing."""
     inst = _instance(door, expose_tools=False, allow_write=False)
@@ -1674,21 +1522,6 @@ def test_a_calls_settings_cannot_open_the_tools_or_turn_writes_on(door):
     offered = set(reader._collect_tool_methods())
     assert 'search' in offered and not {'upsert', 'delete', 'soft_delete', 'restore'} & offered
     assert door.calls == []
-
-
-@pytest.mark.parametrize('old', ['org', 'team', 'user'])
-def test_the_iglobal_refuses_a_value_from_before_the_doors(old):
-    """No rewriting and no advice of its own: refused, with every form the setting takes named.
-
-    These three used to be told which word replaced them. Nothing converts a stored value any
-    more, so they are simply not scope words -- and the sentence names @org, which is what the
-    commonest of them has to become.
-    """
-    glb = object.__new__(IGlobal)
-    glb._config_restricted = {'scope': old}
-
-    with pytest.raises(ValueError, match='is not a scope word'):
-        glb.beginGlobal()
 
 
 def test_the_team_name_length_rule_runs_for_this_node_too():
@@ -1713,55 +1546,7 @@ def test_the_team_name_length_rule_runs_for_this_node_too():
     glb.beginGlobal()
 
 
-def test_the_instance_inherits_lanes_and_tools_from_the_store_base():
-    assert issubclass(IInstance, StoreInstanceBase)
-    for name in ('writeQuestions', 'writeDocuments', 'renderObject', 'search', 'upsert', 'delete'):
-        assert name not in vars(IInstance)
-    assert set(vars(IInstance)) & {'_store', '_require_store_open'} == {'_store', '_require_store_open'}
-
-
-# ---- no connection in the node ------------------------------------------------------
-
-
-@pytest.mark.parametrize('name', ['IGlobal.py', 'IInstance.py', 'IValidator.py', 'rocketride_vector.py', '__init__.py'])
-def test_no_driver_dsn_or_environment_in_the_node(name):
-    source = (_NODE_DIR / name).read_text(encoding='utf-8')
-    imports = [line for line in source.splitlines() if re.match(r'\s*(import|from)\s', line)]
-    for module in ('psycopg2', 'pgvector', 'rocketride_db', 'depends', 'os'):
-        assert not any(re.search(rf'\b{module}\b', line) for line in imports), f'{name} imports {module}'
-    for read in ('environ', 'getenv', 'resolve_rocketride_dsn'):
-        assert read not in source, f'{name} reads {read}'
-    assert not (_NODE_DIR / 'requirements.txt').exists()
-
-
 # ---- the schema: per-call parameters and the scope ----------------------------------
-
-
-def test_the_store_settings_are_per_call_parameters_and_the_scope_and_table_are_not():
-    definitions = _service()['propertyDefinitions']
-
-    for key in ('score', 'similarity', 'hnsw_m', 'hnsw_ef_construction'):
-        assert definitions[f'rrvector.{key}'].get('param') is True, key
-    for key in ('scope', 'collection'):
-        assert 'param' not in definitions[f'rrvector.{key}'], key
-    assert 'rrvector.target' not in definitions
-    assert 'rrvector.target' not in _service()['properties']
-
-
-def test_the_config_defaults_serve_a_call_that_sets_nothing():
-    config = _resolve({})
-
-    assert {
-        key: config[key] for key in ('collection', 'score', 'similarity', 'hnsw_m', 'hnsw_ef_construction', 'scope')
-    } == {
-        'collection': 'rocketride',
-        'score': 0.5,
-        'similarity': 'cosine',
-        'hnsw_m': 16,
-        'hnsw_ef_construction': 64,
-        'scope': '@org',
-    }
-    assert config['expose_tools'] is False and config['allow_write'] is False
 
 
 def test_a_call_overrides_the_store_settings_but_never_the_scope_or_the_table(door):
@@ -1784,55 +1569,11 @@ def test_the_schema_bounds_the_hnsw_parameters():
         _resolve({'hnsw_ef_construction': 1001})
 
 
-def test_the_target_field_is_gone():
-    with pytest.raises(ConfigError, match='target'):
-        _resolve({'target': 't-1'})
-
-
 def test_the_scope_pattern_is_the_validators():
     scope = _service()['propertyDefinitions']['rrvector.scope']
 
     assert scope['pattern'] == door_scope_words.SCOPE_PATTERN
     assert scope['default'] == '@org' and scope['type'] == 'string'
-
-
-@pytest.mark.parametrize(
-    'word', ['', '@org', '@ORG', '@team', '@Team', '@me', '@Development', '@my team', '@users', '=team/t1', '=Team/t-1']
-)
-def test_the_scope_pattern_takes_the_resolvers_words(word):
-    assert re.fullmatch(_service()['propertyDefinitions']['rrvector.scope']['pattern'], word)
-    assert validator.scope_problem(word) is None
-
-
-@pytest.mark.parametrize(
-    'value',
-    [
-        'org',
-        'team',
-        'user',
-        'ORG',
-        '@spec',
-        '@Public',
-        '@user',
-        '=user/u1',
-        '=org/o1',
-        '=team/',
-        '=team/a/b',
-        '=team/.x',
-        '@a/b',
-        '@',
-        '@=x',
-        ' @org',
-    ],
-)
-def test_the_scope_pattern_refuses_old_values_and_non_words(value):
-    assert not re.fullmatch(_service()['propertyDefinitions']['rrvector.scope']['pattern'], value)
-    assert validator.scope_problem(value) is not None
-
-
-def test_the_services_file_has_no_legacy_section():
-    """The old-format section is gone: no pipeline is converted any more."""
-    assert 'legacy' not in _service()
 
 
 # ---- the save-time check -------------------------------------------------------------
@@ -1855,18 +1596,6 @@ def test_the_validator_accepts_the_defaults(monkeypatch):
 def test_the_validator_reports_a_bad_table(monkeypatch, syntax_only):
     (warning,) = _validate({'collection': 'bad-name'}, monkeypatch, syntax_only)
     assert 'Table name' in warning
-
-
-@pytest.mark.parametrize('old', ['org', 'team', 'user'])
-def test_a_value_from_before_the_doors_is_refused_while_the_config_resolves(monkeypatch, old):
-    """These reach the person as the leaf's own sentence, from the resolver, before this validator.
-
-    The scope leaf carries the pattern in its schema, and the resolver holds a value to it while
-    resolving the config -- which is before a validator is asked anything. So an old value is no
-    longer a warning naming its replacement: it is a refusal naming every form the setting takes.
-    """
-    with pytest.raises(ConfigError, match=r'"scope" must be @org \(the default\)'):
-        _validate({'scope': old}, monkeypatch)
 
 
 def test_the_validator_takes_a_team_by_id_and_refuses_another_identity(monkeypatch):

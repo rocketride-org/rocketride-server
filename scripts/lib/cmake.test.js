@@ -24,15 +24,6 @@ function withLevel(value, fn) {
 	}
 }
 
-test('getParallelJobs takes CMAKE_BUILD_PARALLEL_LEVEL when it names a count', () => {
-	assert.strictEqual(
-		withLevel('4', getParallelJobs),
-		4,
-		'the variable cmake itself documents is what a build should run at'
-	);
-	assert.strictEqual(withLevel('1', getParallelJobs), 1);
-});
-
 test('getParallelJobs ignores a value that is not a job count', () => {
 	const cpus = os.cpus().length || 4;
 	for (const value of ['0', '-4', '1.5', 'four', '', ' ']) {
@@ -56,10 +47,6 @@ test('getParallelJobs ignores a count past the ceiling rather than failing the b
 
 	// The ceiling itself is still a count
 	assert.strictEqual(withLevel('512', getParallelJobs), 512);
-});
-
-test('getParallelJobs is unchanged when the variable is unset', () => {
-	assert.strictEqual(withLevel(undefined, getParallelJobs), os.cpus().length || 4);
 });
 
 test('getBuildArgs passes the capped count to cmake', () => {

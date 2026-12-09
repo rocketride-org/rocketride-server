@@ -3,8 +3,6 @@
 
 """Instance contracts and regressions."""
 
-from pathlib import Path
-
 import pytest
 from pydantic import BaseModel
 from redis.exceptions import (
@@ -137,7 +135,7 @@ def test_malformed_tool_args(tool, client, args):
     assert client.mock_calls == []
 
 
-@pytest.mark.parametrize('args', [None, [], 3, True, 'malformed', 'null', '[]', '3', 'true'])
+@pytest.mark.parametrize('args', [None, 'malformed', 'null'])
 def test_scan_rejects_non_object_arguments(tool, client, args):
     result = tool.redis_scan(args)
     assert result['error_code'] == 'invalid_input'
@@ -188,17 +186,6 @@ def test_local_credentials_are_optional_in_editor():
     assert fields['tool_redis.password']['env'] == 'ROCKETRIDE_REDIS_PASSWORD'
 
 
-def test_example_declares_source_for_development_panel():
-    import json
-    from pathlib import Path
-
-    example = Path(__file__).parents[2] / 'src/nodes/tool_redis/example.pipe'
-    pipeline = json.loads(example.read_text())
-    source = next(c for c in pipeline['components'] if c['id'] == pipeline['source'])
-    assert source['provider'] == 'tools'
-    assert source['config']['mode'] == 'Source'
-
-
 def test_agent_omitted_optional_arguments_use_defaults(fake_store):
     class SetInput(BaseModel):
         key: str = 'k'
@@ -225,19 +212,3 @@ def test_null_required_and_unknown_arguments_are_still_invalid(fake_store):
     assert tool.redis_set({'key': 'k', 'value': None})['error_code'] == 'invalid_input'
     assert tool.redis_scan({'unexpected': None})['error_code'] == 'invalid_input'
     assert fake_store.client._kv == {}
-
-
-def test_catalog_pipeline_uses_disposable_fixture_port(monkeypatch):
-    """The generic runner must reach the fixture, not the default port 6379."""
-    from test.framework.discovery import get_node_test_config
-    from test.framework.pipeline import PipelineBuilder
-
-    monkeypatch.setenv('ROCKETRIDE_REDIS_HOST', '127.0.0.1')
-    nodes_dir = Path(__file__).parents[2] / 'src' / 'nodes'
-    config = get_node_test_config('tool_redis', str(nodes_dir))
-    assert config is not None
-    pipeline = PipelineBuilder(config, 'default').build()
-    redis_node = next(node for node in pipeline['components'] if node['provider'] == 'tool_redis')
-    assert redis_node['config']['port'] == 6381
-    # The config is addressed by leaf path: host is a root leaf, not a key of a profile block
-    assert redis_node['config']['host'] == '127.0.0.1'

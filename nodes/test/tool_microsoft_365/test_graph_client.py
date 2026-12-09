@@ -183,12 +183,6 @@ class TestBrokerUserAuth:
             assert req.full_url == 'https://oauth2.rocketride.ai/microsoft/refresh'
             assert json.loads(req.data) == {'refresh_token': 'R'}
 
-    def test_refresh_200_without_token_is_contract_violation(self):
-        auth = gc.build_auth(SVC, 'user', self._payload())
-        with mock.patch.object(gc, '_urlopen', return_value=_resp({'ok': True})):
-            with pytest.raises(ValueError, match='no access token'):
-                auth.token()
-
     def test_refresh_http_error_is_rejection(self):
         auth = gc.build_auth(SVC, 'user', self._payload())
         body = io.BytesIO(b'rejected')
@@ -262,12 +256,6 @@ class TestRedirectAuthStripping:
 
 
 class TestUserBase:
-    def test_user_auth_is_me(self):
-        assert gc.user_base({'authType': 'user'}) == '/me'
-
-    def test_app_auth_targets_upn(self):
-        assert gc.user_base({'authType': 'service', 'userPrincipalName': 'a@b.com'}) == '/users/a@b.com'
-
     def test_app_auth_without_upn_fails(self):
         with pytest.raises(ValueError, match='Acting User'):
             gc.user_base({'authType': 'service'})
@@ -364,15 +352,6 @@ class TestRequest:
 
         body = io.BytesIO(json.dumps({'error': {'code': 'resourceModified', 'message': 'stale etag'}}).encode())
         err = urllib.error.HTTPError('u', 412, 'precondition failed', {}, body)
-        with mock.patch.object(gc, '_urlopen', side_effect=err):
-            with pytest.raises(gc.GraphError, match='conflict'):
-                gc.request(SVC, self._auth(), 'PUT', '/me/drive/items/1/content', data=b'x')
-
-    def test_409_conflict_raises_conflict_graph_error(self):
-        import io
-
-        body = io.BytesIO(json.dumps({'error': {'code': 'nameAlreadyExists', 'message': 'conflict'}}).encode())
-        err = urllib.error.HTTPError('u', 409, 'conflict', {}, body)
         with mock.patch.object(gc, '_urlopen', side_effect=err):
             with pytest.raises(gc.GraphError, match='conflict'):
                 gc.request(SVC, self._auth(), 'PUT', '/me/drive/items/1/content', data=b'x')

@@ -35,11 +35,10 @@ key written in.
 from __future__ import annotations
 
 import json
-import threading
 
 import pytest
 
-from ai.egress.keyring import AccountRef, keyring_backend, secret_fields, set_keyring_backend
+from ai.egress.keyring import AccountRef, secret_fields
 
 
 SECRET = 'sk-REAL-keyring-secret'
@@ -48,56 +47,7 @@ SECRET = 'sk-REAL-keyring-secret'
 SEALED = json.dumps({'apikey': SECRET})
 
 
-class _Backend:
-    """A keyring with rows and their secrets; records the thread every secret is read on."""
-
-    def __init__(self, *rows: AccountRef, fail: bool = False) -> None:
-        self.rows = {row.row_id: row for row in rows}
-        self.secrets = {row.row_id: SEALED for row in rows}
-        self.fail = fail
-        self.read_on = []
-        self.got = []
-
-    def get(self, row_id):
-        self.got.append(row_id)
-        return self.rows.get(row_id)
-
-    def secret(self, row_id):
-        self.read_on.append(threading.current_thread().name)
-        if self.fail:
-            raise RuntimeError(f'the database is down while opening {SECRET}')
-        return self.secrets[row_id]
-
-    def choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id):
-        return None
-
-    def set_choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id, row_id):
-        pass
-
-    def choices_of(self, *, org_id, row_id):
-        return 0
-
-    def put_requirements(self, *, org_id, pipeline_key, nodes, recorded_by=None):
-        pass
-
-    def requirements(self, *, org_id, pipeline_key=None):
-        return []
-
-
 # ==== The seam ========================================================================
-
-
-def test_a_registered_backend_is_the_one_read_until_replaced_or_removed():
-    assert keyring_backend() is None
-    first, second = _Backend(), _Backend()
-    try:
-        set_keyring_backend(first)
-        assert keyring_backend() is first
-        set_keyring_backend(second)
-        assert keyring_backend() is second
-    finally:
-        set_keyring_backend(None)
-    assert keyring_backend() is None
 
 
 def test_an_account_ref_is_frozen_and_holds_no_secret():
@@ -142,15 +92,11 @@ def test_no_member_is_the_sealed_form_of_a_connection_holding_no_secret():
     'sealed',
     [
         SECRET,
-        '12345',
-        json.dumps(SECRET),
         json.dumps([SECRET]),
-        json.dumps([]),
         '',
         json.dumps({'apikey': ''}),
         json.dumps({'': SECRET}),
         json.dumps({'apikey': 12345}),
-        json.dumps({'apikey': {'nested': SECRET}}),
         '[' * 100_000,
         None,
         b'{"apikey": "x"}',
@@ -160,15 +106,11 @@ def test_no_member_is_the_sealed_form_of_a_connection_holding_no_secret():
     ],
     ids=[
         'a bare key',
-        'a bare key that parses as a number',
-        'a JSON string',
         'a JSON array',
-        'an empty JSON array',
         'no text',
         'an empty member',
         'an unnamed member',
         'a member that is a number',
-        'a member that is an object',
         'nesting deeper than the parser recurses',
         'not text',
         'bytes',

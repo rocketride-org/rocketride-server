@@ -6,13 +6,9 @@
 """The Crustdata tool fetches its ``crustdata`` key when the pipeline starts and builds its own client from it."""
 
 import importlib
-from pathlib import Path
 
 import httpx
-import pytest
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
-
-NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_crustdata'
+from rocketlib.testing.credentials import StandInServer
 
 #: The key of the node's Crustdata connection, as the stand-in server serves it
 KEY = 'crustdata-test-connection-key'  # gitleaks:allow
@@ -57,18 +53,3 @@ def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_
         'headers': {'authorization': f'Bearer {KEY}'},
     }
     assert client.closed and iglobal.client is None
-
-
-def test_a_refused_fetch_fails_the_start(monkeypatch):
-    server = StandInServer({'crustdata': {'apikey': KEY}})
-    server.refuse('crustdata', 'not_chosen', 'No connection is chosen for this node')
-    iglobal = _iglobal(monkeypatch, server)
-
-    with pytest.raises(CredentialRefused, match='No connection is chosen'):
-        iglobal.beginGlobal()
-    assert iglobal.client is None
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in NODE.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name

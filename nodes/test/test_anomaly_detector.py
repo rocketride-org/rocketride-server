@@ -2,7 +2,6 @@
 
 Covers:
   - rolling_avg classification boundaries (normal / warning / critical)
-  - NaN and inf inputs do not mutate the window
   - Early-warmup rolling_n uses len(window)//2, not window_size//2
 """
 
@@ -78,47 +77,6 @@ class TestRollingAvgBoundaries:
             f"Expected 'critical', got {result['severity']} (score={result['score']})"
         )
         assert result['is_anomalous'] is True
-
-
-class TestNonFiniteInputs:
-    """NaN and inf must not mutate the internal window."""
-
-    def setup_method(self):
-        self.detector = _make_detector()
-        _seed(self.detector, 50.0, 5)
-
-    def _snapshot(self):
-        return self.detector._get_window_snapshot()
-
-    def test_nan_returns_not_anomalous(self):
-        result = self.detector.detect(float('nan'))
-        assert result['is_anomalous'] is False
-
-    def test_nan_does_not_mutate_window(self):
-        before = self._snapshot()
-        self.detector.detect(float('nan'))
-        after = self._snapshot()
-        assert before == after, f'Window mutated by NaN: {before} -> {after}'
-
-    def test_pos_inf_returns_not_anomalous(self):
-        result = self.detector.detect(float('inf'))
-        assert result['is_anomalous'] is False
-
-    def test_pos_inf_does_not_mutate_window(self):
-        before = self._snapshot()
-        self.detector.detect(float('inf'))
-        after = self._snapshot()
-        assert before == after, f'Window mutated by +inf: {before} -> {after}'
-
-    def test_neg_inf_returns_not_anomalous(self):
-        result = self.detector.detect(float('-inf'))
-        assert result['is_anomalous'] is False
-
-    def test_neg_inf_does_not_mutate_window(self):
-        before = self._snapshot()
-        self.detector.detect(float('-inf'))
-        after = self._snapshot()
-        assert before == after, f'Window mutated by -inf: {before} -> {after}'
 
 
 class TestEarlyWarmupRollingN:

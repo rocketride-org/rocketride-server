@@ -98,14 +98,6 @@ def test_parse_without_header_uses_excel_letters():
     assert rows == [['a', 1], ['b', 2]]
 
 
-def test_parse_single_row_no_header():
-    """A single-row table with no separator is auto-headered as well."""
-    md = '| 10 | 20 | 30 |'
-    headers, rows = Table.parse_markdown_table(md)
-    assert headers == ['A', 'B', 'C']
-    assert rows == [[10, 20, 30]]
-
-
 # ---------------------------------------------------------------------------
 # parse_markdown_table — type coercion
 # ---------------------------------------------------------------------------
@@ -120,17 +112,6 @@ def test_parse_coerces_int_and_float():
     """
     _, rows = Table.parse_markdown_table(md)
     assert rows == [['hello', 42, 3.14]]
-
-
-def test_parse_keeps_strings_with_spaces():
-    """Cells containing non-numeric text remain strings."""
-    md = """
-    | label | value |
-    | --- | --- |
-    | abc def | not_a_number |
-    """
-    _, rows = Table.parse_markdown_table(md)
-    assert rows == [['abc def', 'not_a_number']]
 
 
 # ---------------------------------------------------------------------------

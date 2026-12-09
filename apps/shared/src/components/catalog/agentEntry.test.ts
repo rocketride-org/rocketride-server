@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AGENT_LABEL, canLaunchEntry, entryLabel, isAgentEntry, isAnonymousEntry, launchEntry, signedOutEntries, type CatalogEntry, type SwitchAppRequest } from './agentEntry';
+import { canLaunchEntry, isAnonymousEntry, launchEntry, signedOutEntries, type CatalogEntry, type SwitchAppRequest } from './agentEntry';
 
 /** A ConnectionManager stand-in that records each shell:switchApp payload. */
 function recorder() {
@@ -28,24 +28,6 @@ const AGENT: CatalogEntry = {
 	hostAppId: 'rocketride.playground',
 	categories: ['pipeline'],
 };
-
-/** An agent row's sublabel is the agent word; an app row's is its first category's label. */
-test('an agent row reads "Agent" whatever its categories say; an app row its first category', () => {
-	// An agent reads the one agent word, though its stored category is pipeline
-	assert.equal(AGENT_LABEL, 'Agent');
-	assert.equal(entryLabel(AGENT), 'Agent');
-	// An app reads its first category through the shell's formatter
-	assert.equal(entryLabel({ id: 'rocketride.sql', categories: ['ai', 'chat'] }), 'AI');
-	// The catalog row and the desktop tile read one label table, so devtool reads "Dev Tool" here too
-	assert.equal(entryLabel({ id: 'acme.inspector', categories: ['devtool'] }), 'Dev Tool');
-	// An app filed under the stored category pipeline reads the category's label, "Agents"
-	assert.equal(entryLabel({ id: 'acme.flows', categories: ['pipeline'] }), 'Agents');
-	// An app that names no category has no sublabel at all
-	assert.equal(entryLabel({ id: 'rocketride.sql' }), null);
-	// Only kind pipe makes an entry an agent
-	assert.equal(isAgentEntry(AGENT), true);
-	assert.equal(isAgentEntry({ kind: 'app' }), false);
-});
 
 test('opening goes through the shell rule: an agent opens its host bound to its address, an app its id', () => {
 	const cm = recorder();

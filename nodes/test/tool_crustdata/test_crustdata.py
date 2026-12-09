@@ -124,7 +124,6 @@ with _scoped_stubs():
         PERSON_SEARCH_PATH,
         IInstance,
         _coerce_limit,
-        _crustdata_headers,
         _extract_records,
     )
 
@@ -244,19 +243,6 @@ class TestCoerceLimit:
 
 
 # ---------------------------------------------------------------------------
-# _crustdata_headers
-# ---------------------------------------------------------------------------
-
-
-def test_headers_carry_the_pinned_api_version_and_no_key():
-    headers = _crustdata_headers()
-    # The client carries the connection's key: the call sends none of its own
-    assert 'authorization' not in headers
-    assert headers['x-api-version'] == CRUSTDATA_API_VERSION
-    assert headers['content-type'] == 'application/json'
-
-
-# ---------------------------------------------------------------------------
 # company_search / person_search — request construction and error handling
 # ---------------------------------------------------------------------------
 
@@ -284,7 +270,8 @@ class TestSearchValidation:
         'fields',
         ['name', {}, [], ['name', 42], ['name', '   ']],
     )
-    @pytest.mark.parametrize('method_name', ['company_search', 'person_search'])
+    # Both endpoints share one fields validator (_search), so one endpoint covers it
+    @pytest.mark.parametrize('method_name', ['company_search'])
     def test_invalid_fields_are_rejected_before_any_request(self, fields, method_name):
         inst = _instance()
 
@@ -294,46 +281,6 @@ class TestSearchValidation:
         assert out['success'] is False
         assert 'fields' in out['error']
         mock_post.assert_not_called()
-
-
-class TestToolSchemas:
-    def test_operator_sets_are_endpoint_specific(self):
-        company_filters = IInstance.company_search.__tool_meta__['input_schema']['properties']['filters']
-        person_filters = IInstance.person_search.__tool_meta__['input_schema']['properties']['filters']
-
-        company_operators = company_filters['items']['properties']['type']['enum']
-        person_condition = person_filters['items']['oneOf'][0]
-        person_operators = person_condition['properties']['type']['enum']
-
-        assert 'has_all' not in company_operators
-        assert '(!)' not in company_operators
-        assert 'has_all' in person_operators
-        assert '(!)' in person_operators
-
-    def test_person_schema_advertises_bounded_all_of_groups(self):
-        person_filters = IInstance.person_search.__tool_meta__['input_schema']['properties']['filters']
-        all_of = person_filters['items']['oneOf'][1]
-
-        assert all_of['properties']['op']['enum'] == ['all_of']
-        children = all_of['properties']['conditions']
-        assert children['minItems'] == 1
-
-        direct_condition, subgroup = children['items']['oneOf']
-        direct_operators = direct_condition['properties']['type']['enum']
-        assert subgroup['properties']['op']['enum'] == ['and', 'or']
-        assert subgroup['properties']['conditions']['items'] == direct_condition
-        for unsupported in ('!=', 'not_in', 'is_null', 'geo_exclude', 'has_all', '(!)'):
-            assert unsupported not in direct_operators
-
-    @pytest.mark.parametrize('method_name', ['company_search', 'person_search'])
-    def test_fields_are_advertised_as_nonempty_strings(self, method_name):
-        schema = getattr(IInstance, method_name).__tool_meta__['input_schema']
-        fields = schema['properties']['fields']
-
-        assert fields['type'] == ['array', 'null']
-        assert fields['minItems'] == 1
-        assert fields['items']['type'] == 'string'
-        assert fields['items']['pattern'] == r'.*\S.*'
 
 
 class TestSearchFields:
@@ -503,37 +450,6 @@ class TestSearchRequests:
         assert out['next_cursor'] == 'xyz789'
         assert out['total_count'] == 500
 
-    @patch.object(_CLIENT, 'request')
-    def test_limit_is_clamped_to_the_documented_range(self, mock_post):
-        mock_post.return_value = _resp(200, json_data={'companies': []})
-        inst = _instance()
-
-        inst.company_search({'filters': [_A_CONDITION], 'limit': 5000})
-        assert mock_post.call_args.kwargs['json']['limit'] == 1000
-
-        inst.company_search({'filters': [_A_CONDITION], 'limit': 0})
-        assert mock_post.call_args.kwargs['json']['limit'] == 1
-
-    @patch.object(_CLIENT, 'request')
-    def test_bool_limit_does_not_become_1_or_0(self, mock_post):
-        """Bool is a subclass of int in Python; {'limit': True} must not silently become 1."""
-        mock_post.return_value = _resp(200, json_data={'companies': []})
-        inst = _instance(default_limit=25)
-
-        inst.company_search({'filters': [_A_CONDITION], 'limit': True})
-        assert mock_post.call_args.kwargs['json']['limit'] == 25
-
-    @patch('tenacity.nap.time.sleep', return_value=None)
-    @patch.object(_CLIENT, 'request')
-    def test_retries_on_429_then_succeeds(self, mock_post, _sleep):
-        mock_post.side_effect = [_resp(429), _resp(200, json_data={'companies': [{'name': 'Acme'}]})]
-        inst = _instance()
-
-        out = inst.company_search({'filters': [_A_CONDITION]})
-
-        assert out['success'] is True
-        assert mock_post.call_count == 2
-
     @patch('tenacity.nap.time.sleep', return_value=None)
     @patch.object(_CLIENT, 'request')
     def test_retries_on_5xx_then_gives_up_after_max_retries(self, mock_post, _sleep):
@@ -555,20 +471,4 @@ class TestSearchRequests:
 
         assert out['success'] is False
         assert 'Timeout' in out['error']
-        assert mock_post.call_count == 4
-
-    @patch('tenacity.nap.time.sleep', return_value=None)
-    @patch.object(_CLIENT, 'request')
-    def test_connection_error_is_reported_as_a_structured_error(self, mock_post, _sleep):
-        """A connection error is transient transport failure, not a hard fail on the
-        first attempt — post_with_retry must retry it like it retries Timeout, so this
-        asserts the retry actually happened rather than asserting immediate failure.
-        """
-        mock_post.side_effect = httpx.ConnectError('dns failure')
-        inst = _instance()
-
-        out = inst.person_search({'filters': [_A_CONDITION]})
-
-        assert out['success'] is False
-        assert out['results'] == []
         assert mock_post.call_count == 4

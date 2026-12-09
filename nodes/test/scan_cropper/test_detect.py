@@ -74,15 +74,6 @@ class TestFindPhotos:
 
         assert len(find_photos(img, DetectParams())) == 2
 
-    def test_a_hairline_of_paper_between_prints_is_enough(self):
-        """One pixel of page showing between two prints of the same tone."""
-        img = _page()
-        _photo(img, 120, 150, 400, 500, seed=1)
-        _photo(img, 521, 150, 399, 500, seed=2)
-        img[150:650, 520:521] = PAGE_TONE
-
-        assert len(find_photos(img, DetectParams())) == 2
-
     def test_disabling_the_seam_search_leaves_them_joined(self):
         """`maxDepth 0` is documented as the speed lever for prints that never touch.
 

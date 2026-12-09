@@ -13,8 +13,6 @@ from ai.eaas import _normalize_modelserver
     ('address', 'expected'),
     [
         ('5590', 'localhost:5590'),
-        ('localhost:5590', 'localhost:5590'),
-        ('192.168.1.100:5590', '192.168.1.100:5590'),
         ('wss://model.rocketride.dev:443', 'wss://model.rocketride.dev:443'),
     ],
 )

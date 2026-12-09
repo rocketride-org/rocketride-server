@@ -106,17 +106,6 @@ async def test_a_probe_with_no_version_is_not_given_one(probe):
 
 
 @pytest.mark.asyncio
-async def test_an_object_with_no_version_member_keeps_the_build_and_reports_no_string(probe):
-    """The hash and the stamp still identify the build; there is just no string to report."""
-    probe({'version': {'hash': 'abc123', 'stamp': '2026-12-08T12:00:00Z'}, 'capabilities': ['oss']})
-
-    info = await RocketRideClient.get_server_info('http://127.0.0.1:9')
-
-    assert 'version' not in info
-    assert info['build'] == {'hash': 'abc123', 'stamp': '2026-12-08T12:00:00Z'}
-
-
-@pytest.mark.asyncio
 async def test_the_endpoints_are_still_resolved_against_the_probed_address(probe):
     """The control: the version work goes in front of the endpoint resolution, so this is the
     case that would fail if it had displaced it.

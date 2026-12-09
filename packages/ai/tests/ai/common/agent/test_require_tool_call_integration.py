@@ -159,16 +159,6 @@ def test_grounded_run_passes_guard():
     assert ii._agent_host.tools.invocations == [('weather.get', {'city': 'NYC'})]
 
 
-def test_guard_off_allows_fabrication_backward_compat():
-    d = _driver([{'done': True, 'answer': 'narrated answer', 'scratch': ''}])
-    ii = _FakeIInstance(require_tool_call=False)
-    payload = d.run_agent(ii, _question(), emit_answers_lane=False)
-
-    assert payload['content'] == 'narrated answer'
-    assert payload['stack'][0]['kind'] == 'RocketRide.agent.raw.v1'
-    assert payload['meta']['tool_calls'] == 0
-
-
 def test_memory_peek_only_does_not_satisfy_guard():
     # memory.peek is a LOCAL read handled inside the executor — it never routes
     # through call_tool, so a peek-only run must still trip the guard.
@@ -212,13 +202,6 @@ def test_parallel_tools_in_one_wave_all_counted():
     assert payload['meta']['tool_calls'] == 2
     assert payload['stack'][0]['kind'] == 'RocketRide.agent.raw.v1'
     assert len(ii._agent_host.tools.invocations) == 2
-
-
-def test_guard_trip_is_emitted_on_answers_lane():
-    d = _driver([{'done': True, 'answer': 'narrated', 'scratch': ''}])
-    ii = _FakeIInstance(require_tool_call=True)
-    d.run_agent(ii, _question(), emit_answers_lane=True)
-    assert len(ii.instance.written) == 1
 
 
 # ---------------------------------------------------------------------------

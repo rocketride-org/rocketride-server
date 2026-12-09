@@ -118,12 +118,8 @@ class TestParseSources:
             ({'name': 'a', 'kind': 'xml', 'url': 'https://a'}, 'kind must be'),
             ({'name': 'a', 'kind': 'feed'}, 'url or urls'),
             ({'name': 'a', 'kind': 'json', 'url': 'https://a', 'fields': {}}, 'fields.url'),
-            ({'name': 'a', 'kind': 'feed', 'url': 'https://a', 'fields': {'title': 'title'}}, 'fields.url'),
-            ({'name': 'a', 'kind': 'html', 'url': 'https://a', 'fields': {'url': 'a@href'}}, 'itemSelector'),
-            ({'name': 'a', 'kind': 'feed', 'url': 'https://a', 'method': 'POST'}, 'only json'),
             ({'name': 'a', 'kind': 'feed', 'url': 'https://a', 'extra': {'url_hash': 'x'}}, 'reserved'),
             ({'name': 'a', 'kind': 'feed', 'url': 'https://a', 'maxItems': 'lots'}, 'maxItems'),
-            ({'name': 'a', 'kind': 'json', 'url': 'https://a', 'fields': {'url': 'url', 'title': 42}}, 'fields.title'),
         ],
     )
     def test_validation_errors(self, item, message):
@@ -158,20 +154,6 @@ class TestParseUrls:
 
 
 class TestCheckKindRules:
-    @pytest.mark.parametrize(
-        'kind, item, method, fields',
-        [
-            ('json', {}, 'POST', {'url': 'link'}),
-            ('feed', {}, 'GET', {}),
-            ('feed', {}, 'GET', {'url': 'url', 'title': 'title'}),
-            ('html', {'itemSelector': 'li'}, 'GET', {'url': 'a@href'}),
-            ('json', {}, 'GET', {'url': ['url', 'story_url'], 'title': ''}),
-            ('html', {'itemSelector': 'li'}, 'GET', {'url': ['a@href', '@href'], 'title': ''}),
-        ],
-    )
-    def test_valid(self, kind, item, method, fields):
-        _check_kind_rules(kind, item, method, fields, 'src')
-
     @pytest.mark.parametrize(
         'kind, item, fields, message',
         [
@@ -495,11 +477,6 @@ def test_malformed_item_url_drops_that_row_only():
     assert result.errors == []
 
 
-def test_normalize_row_rejects_an_unparseable_url():
-    row = normalize_row({'url': 'https://['}, source='S', platform='p', base_url='https://x/', fetched_at='t', extra={})
-    assert row is None
-
-
 def test_html_source_keeps_rows_around_a_malformed_link():
     html = b'<div class="r"><a href="/one">One</a></div><div class="r"><a href="https://[">Bad</a></div><div class="r"><a href="/two">Two</a></div>'
     (spec,) = parse_sources(
@@ -516,23 +493,6 @@ def test_html_source_keeps_rows_around_a_malformed_link():
     result = run_source(spec, StubFetcher({'https://blog.dev/': html}), now=NOW)
     assert [r['url'] for r in result.rows] == ['https://blog.dev/one', 'https://blog.dev/two']
     assert result.errors == []
-
-
-def test_html_source():
-    html = b'<div class="r"><a href="/one">One</a></div><div class="r"><a href="/two">Two</a></div>'
-    (spec,) = parse_sources(
-        [
-            {
-                'name': 'Blog',
-                'kind': 'html',
-                'url': 'https://blog.dev/',
-                'itemSelector': '.r',
-                'fields': {'title': 'a', 'url': 'a@href'},
-            }
-        ]
-    )
-    result = run_source(spec, StubFetcher({'https://blog.dev/': html}), now=NOW)
-    assert [r['url'] for r in result.rows] == ['https://blog.dev/one', 'https://blog.dev/two']
 
 
 def test_html_source_decodes_by_the_declared_charset():

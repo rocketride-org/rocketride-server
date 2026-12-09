@@ -23,14 +23,13 @@
 # SOFTWARE.
 # =============================================================================
 
-"""What tool_mem0's session carries through a redirect, read with the real library on 127.0.0.1.
+"""What tool_mem0's session trusts, read with the real library.
 
 ``test_tools.py`` builds the node against a stand-in ``requests``, which is right for what it
 reads -- that every request goes through the one session the start opened -- but a stand-in cannot
-answer this: what a redirect carries is decided inside the real library, which prepares every
-request with a cookie store of its own under the DEFAULT policy. So this file imports the node
-with the real library and nothing stubbed but the engine's own base class, and talks to a loopback
-server, nothing further.
+answer what the real connection pools verify against. So this file imports the node with the real
+library and nothing stubbed but the engine's own base class. (The session's redirect-cookie policy
+is read with the real library in ``packages/ai/tests/ai/common/utils/test_no_env_http.py``.)
 """
 
 from __future__ import annotations
@@ -42,7 +41,7 @@ from pathlib import Path
 
 import requests  # noqa: F401  (real; imported first so nothing replaces it)
 
-from .._redirect import real_no_cookie_session, redirect_server
+from .._redirect import real_no_cookie_session
 
 _NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_mem0'
 
@@ -51,8 +50,8 @@ def _real_iglobal():
     """Import ``tool_mem0.IGlobal`` against the real library, restoring ``sys.modules`` after.
 
     Only two things stand in: ``rocketlib``, which is the engine, and the one function the node
-    reads out of ``ai.common.utils``, which is bound to the REAL helper from its own file -- a
-    stand-in for it would carry a cookie through a redirect, which is the defect this reads for.
+    reads out of ``ai.common.utils``, which is bound to the REAL helper from its own file, so the
+    session is built as it is in the engine.
     """
     names = ('rocketlib', 'ai', 'ai.common', 'ai.common.utils', 'tool_mem0', 'tool_mem0.IGlobal')
     saved = {name: sys.modules.get(name) for name in names}
@@ -79,29 +78,6 @@ def _real_iglobal():
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = module
-
-
-def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
-    """A 302's cookie reaches neither the host the redirect names nor a later call.
-
-    The session's own policy never covered the hop: a 302's ``Set-Cookie`` was extracted into the
-    store the library prepares for that request, under its default policy, and sent on to the
-    redirect's target, while the session's own store stayed empty -- so the store being empty,
-    which ``test_tools.py`` reads, never said anything about the hop. This session holds every
-    store it makes to the refusing policy.
-    """
-    module = _real_iglobal()
-    glb = module.IGlobal()
-    glb.config = types.SimpleNamespace(api_key='m0_test', base_url='https://api.mem0.ai/')
-    glb.beginGlobal()
-    session = glb.session
-    try:
-        with redirect_server() as (base, seen):
-            assert session.get(base + '/login', timeout=5).status_code == 200
-        assert seen == [('/login', None), ('/home', None)]
-        assert len(session.cookies) == 0
-    finally:
-        glb.endGlobal()
 
 
 def test_the_pools_context_trusts_the_operators_ca_beside_the_system_store(monkeypatch):

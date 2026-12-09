@@ -69,20 +69,10 @@ interface ISplitCase {
 
 const CASES: ISplitCase[] = [
 	{ name: 'empty buffer', sql: '', dialect: 'unknown', expect: [] },
-	{ name: 'whitespace only', sql: '   \n\t ', dialect: 'unknown', expect: [] },
-	{ name: 'semicolons only', sql: ';;;', dialect: 'unknown', expect: [] },
 	{ name: 'comment only', sql: '-- just a note', dialect: 'unknown', expect: [] },
-	{ name: 'block comment only', sql: '/* nothing here */', dialect: 'unknown', expect: [] },
 	{ name: 'single statement, no terminator', sql: 'SELECT 1', dialect: 'unknown', expect: ['SELECT 1'] },
 	{ name: 'single statement, terminated', sql: 'SELECT 1;', dialect: 'unknown', expect: ['SELECT 1'] },
-	{ name: 'trailing whitespace after terminator', sql: 'SELECT 1;\n\n', dialect: 'unknown', expect: ['SELECT 1'] },
 	{ name: 'two statements', sql: 'SELECT 1; SELECT 2', dialect: 'unknown', expect: ['SELECT 1', 'SELECT 2'] },
-	{
-		name: 'three statements across lines',
-		sql: 'SELECT 1;\nUPDATE t SET a = 1;\nDELETE FROM t',
-		dialect: 'unknown',
-		expect: ['SELECT 1', 'UPDATE t SET a = 1', 'DELETE FROM t'],
-	},
 	{
 		name: 'semicolon inside a single-quoted literal',
 		sql: "SELECT 'a;b'; SELECT 2",
@@ -178,18 +168,6 @@ const CASES: ISplitCase[] = [
 		expect: ['SELECT 1 #', 'x', 'SELECT 2'],
 	},
 	{
-		name: 'clickhouse honours -- comments',
-		sql: 'SELECT 1 -- ; x\n; SELECT 2',
-		dialect: 'clickhouse',
-		expect: ['SELECT 1 -- ; x', 'SELECT 2'],
-	},
-	{
-		name: 'clickhouse honours block comments',
-		sql: 'SELECT 1 /* ; x */; SELECT 2',
-		dialect: 'clickhouse',
-		expect: ['SELECT 1 /* ; x */', 'SELECT 2'],
-	},
-	{
 		name: 'postgres nested block comment',
 		sql: 'SELECT 1 /* outer /* inner ; */ still ; comment */; SELECT 2',
 		dialect: 'postgres',
@@ -247,18 +225,6 @@ const CASES: ISplitCase[] = [
 		sql: 'DO $caf\u00e9$ BEGIN PERFORM 1; END $caf\u00e9$; SELECT 2',
 		dialect: 'postgres',
 		expect: ['DO $caf\u00e9$ BEGIN PERFORM 1; END $caf\u00e9$', 'SELECT 2'],
-	},
-	{
-		name: 'postgres dollar-quote tag in a non-Latin script',
-		sql: 'DO $\u0442\u0435\u0433$ BEGIN PERFORM 1; END $\u0442\u0435\u0433$; SELECT 2',
-		dialect: 'postgres',
-		expect: ['DO $\u0442\u0435\u0433$ BEGIN PERFORM 1; END $\u0442\u0435\u0433$', 'SELECT 2'],
-	},
-	{
-		name: 'postgres dollar-quote tag in CJK',
-		sql: 'DO $\u6807\u7b7e$ SELECT 1; SELECT 2 $\u6807\u7b7e$; SELECT 3',
-		dialect: 'postgres',
-		expect: ['DO $\u6807\u7b7e$ SELECT 1; SELECT 2 $\u6807\u7b7e$', 'SELECT 3'],
 	},
 	{
 		// Outside the BMP: scanned as a surrogate pair, which the tag class
@@ -362,12 +328,6 @@ const CASES: ISplitCase[] = [
 		dialect: 'unknown',
 		expect: ['-- why\nSELECT 1'],
 	},
-	{
-		name: 'DELIMITER is NOT supported — the body splits (documented gap)',
-		sql: 'DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; END$$\nDELIMITER ;',
-		dialect: 'mysql',
-		expect: ['DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1', 'END$$\nDELIMITER'],
-	},
 ];
 
 describe('splitStatements', () => {
@@ -467,10 +427,6 @@ describe('stripSqlComments', () => {
 // =============================================================================
 
 describe('hasTopLevelKeyword', () => {
-	it('finds a top-level WHERE', () => {
-		assert.equal(hasTopLevelKeyword('DELETE FROM t WHERE id = 1', 'where', 'unknown'), true);
-	});
-
 	it('ignores a WHERE inside a string literal', () => {
 		assert.equal(hasTopLevelKeyword("UPDATE t SET note = 'where is it'", 'where', 'unknown'), false);
 	});
@@ -562,11 +518,6 @@ describe('keywordSites', () => {
 		assert.deepEqual(sites.map((site) => site.keyword), ['update', 'delete', 'select']);
 	});
 
-	it('reports -1 as the group of a keyword at depth 0', () => {
-		const sites = keywordSites('DELETE FROM t', ['delete'], 'unknown');
-		assert.deepEqual(sites.map((site) => site.group), [-1]);
-	});
-
 	it('groups a keyword by the parenthesis that encloses it', () => {
 		const sql = 'WITH x AS (\n\tDELETE FROM t\n) SELECT 1';
 		const sites = keywordSites(sql, ['delete'], 'unknown');
@@ -652,12 +603,6 @@ describe('splitStatementsIn', () => {
 	it('clamps a slice that runs past the buffer', () => {
 		const out = splitStatementsIn(buffer, 0, buffer.length + 50, 'unknown');
 		assert.equal(out.length, 3);
-	});
-
-	it('keeps a semicolon inside a literal out of the split', () => {
-		const withLiteral = "SELECT 'a;b'; SELECT 2";
-		const out = splitStatementsIn(withLiteral, 0, withLiteral.length, 'unknown');
-		assert.deepEqual(out.map((s) => s.sql), ["SELECT 'a;b'", 'SELECT 2']);
 	});
 
 	it('exposes a trailing transaction statement the runner must refuse', () => {

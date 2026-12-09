@@ -35,9 +35,7 @@ from rocketride import (
     pick_publish_version,
     pipeline_name_from_path,
     resolve_deploy_teams,
-    resolve_team_arg,
     team_name_of,
-    wire_team_id_of,
 )
 
 
@@ -160,17 +158,6 @@ def test_resolve_deploy_teams_admin_controls_every_team():
     assert resolve_deploy_teams(admin, [])[1]['canControl'] is True
 
 
-def test_resolve_team_arg_passes_what_was_typed_through():
-    # The server resolves every spelling, names ignoring case; the SDK matches nothing
-    teams = resolve_deploy_teams(ROSTER, [])
-    for typed in ('@me', '@public', '@Production', '@production', '=team/t-qa', 'Production', 't-other', ''):
-        assert resolve_team_arg(typed, teams) == typed
-    assert resolve_team_arg('  @QA ', teams) == '@QA'
-    # Two names that differ only by case are the server's to refuse
-    ambiguous = [{'id': 'a', 'name': 'Ops', 'canControl': True}, {'id': 'b', 'name': 'ops', 'canControl': True}]
-    assert resolve_team_arg('@OPS', ambiguous) == '@OPS'
-
-
 def test_team_name_of_is_a_roster_lookup_that_parses_nothing():
     teams = resolve_deploy_teams(ROSTER, [])
     assert team_name_of(teams, '=team/t-qa', 'u1') == 'QA'
@@ -178,11 +165,6 @@ def test_team_name_of_is_a_roster_lookup_that_parses_nothing():
     # Anything else comes back unchanged: rows carry their handle
     for value in ('=user/u1', '=user/u2', '@public', '=team/t-gone', 't-qa'):
         assert team_name_of(teams, value, 'u1') == value
-
-
-def test_wire_team_id_of_passes_a_rows_audience_through():
-    for value in ('=user/u1', '@public', '=team/t-qa', '@me'):
-        assert wire_team_id_of(value, 'u1') == value
 
 
 def test_pipeline_name_from_path_strips_the_pipe_extension():

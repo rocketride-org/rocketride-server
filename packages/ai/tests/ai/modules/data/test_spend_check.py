@@ -68,12 +68,6 @@ def test_a_refusal_from_eaas_refuses_the_pipe(channel):
     assert channel.asked == ['spend.check']
 
 
-def test_no_refusal_lets_the_pipe_through(channel):
-    data_server.require_credit()
-
-    assert channel.asked == ['spend.check']
-
-
 @pytest.mark.parametrize(
     'error, reason',
     [

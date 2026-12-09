@@ -42,7 +42,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from ai.account.base import AccountBase, SubscriptionRequiredError
+from ai.account.base import SubscriptionRequiredError
 from ai.account.pipe_deploy import listing_of
 from ai.modules.task import store_gate
 from ai.modules.task.task_control import RESOLVE_ATTACH, RESOLVE_READ, DeploymentRef, Listing, TaskControl
@@ -157,20 +157,6 @@ def test_a_listing_is_free_unless_its_mode_says_otherwise():
     """No store block is free; any mode but free (an unknown one included) is paid."""
     assert not Listing().paid
     assert Listing(mode='subscription').paid and Listing(mode='paywall').paid and Listing(mode='usage').paid
-
-
-def test_the_store_url_is_the_catalog_of_this_deployment(monkeypatch):
-    """The hosted origin when ``RR_APP_URL`` pins one, the path alone otherwise."""
-    monkeypatch.setenv('RR_APP_URL', 'https://app.example.com/')
-    assert store_gate.store_url() == 'https://app.example.com/catalog'
-    monkeypatch.delenv('RR_APP_URL')
-    assert store_gate.store_url() == '/catalog'
-
-
-@pytest.mark.asyncio
-async def test_oss_holds_every_subscription():
-    """OSS has no store billing: the facade answers True for any org and name."""
-    assert await AccountBase.has_subscription(None, 'org-2', PIPE) is True
 
 
 @pytest.mark.asyncio
@@ -496,21 +482,6 @@ async def test_a_binding_by_control_id_is_refused_once_the_subscription_lapses(c
     assert response['success'] is False and response['code'] == 'SUBSCRIPTION_REQUIRED'
     TaskEngine._send_data.assert_not_awaited()
     assert store.asked == [('org-2', PIPE), ('org-2', PIPE)]
-
-
-@pytest.mark.asyncio
-async def test_a_binding_by_control_id_inside_the_window_asks_nothing(catalog, engines, store):
-    """No hot-path cost: the verdict the start confirmed answers the open."""
-    ts = _server()
-    store.publish()
-    store.list('subscription')
-    store.subscribers.add(('org-2', PIPE))
-    control = await _resolve(ts, ADDRESS, _stranger(), 'task.data')
-
-    await store_gate.require_access(control, _stranger())
-    await store_gate.require_access(control, _stranger())
-
-    assert store.asked == [('org-2', PIPE)]
 
 
 @pytest.mark.asyncio

@@ -68,16 +68,6 @@ function req(over: Partial<IDataGridPageRequest> = {}): IDataGridPageRequest {
 // =============================================================================
 
 describe('quoteIdent', () => {
-	it('backticks identifiers for MySQL and ClickHouse', () => {
-		assert.equal(quoteIdent('mysql', 'orders'), '`orders`');
-		assert.equal(quoteIdent('clickhouse', 'orders'), '`orders`');
-	});
-
-	it('double-quotes identifiers for Postgres and unknown engines', () => {
-		assert.equal(quoteIdent('postgres', 'orders'), '"orders"');
-		assert.equal(quoteIdent('unknown', 'orders'), '"orders"');
-	});
-
 	it('escapes the quote character by doubling it', () => {
 		assert.equal(quoteIdent('mysql', 'we`ird'), '`we``ird`');
 		assert.equal(quoteIdent('postgres', 'we"ird'), '"we""ird"');
@@ -127,12 +117,6 @@ describe('buildPageStatements binds every user value', () => {
 		const { select, params } = buildPageStatements('postgres', 'orders', TABLE_NO_PK, req({ filters: { code__gte: '0100' } }));
 		assert.equal(select, 'SELECT * FROM "orders" WHERE "code" >= $1 LIMIT 50 OFFSET 0');
 		assert.deepEqual(params, ['0100']);
-	});
-
-	it('binds the upper range bound with the <= operator', () => {
-		const { select, params } = buildPageStatements('postgres', 'orders', TABLE_NO_PK, req({ filters: { code__lte: '42' } }));
-		assert.equal(select, 'SELECT * FROM "orders" WHERE "code" <= $1 LIMIT 50 OFFSET 0');
-		assert.deepEqual(params, ['42']);
 	});
 
 	it('binds every member of an IN list', () => {

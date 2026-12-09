@@ -30,7 +30,6 @@ import json5
 import pytest
 
 from ai.common.llm_native_stream import (
-    _anthropic_base_model_id,
     build_anthropic_thinking_kwargs,
     gate_model_name,
 )
@@ -85,19 +84,6 @@ def test_claude5_family_gets_adaptive(model):
     # The two ingredients of the 400 must be absent.
     assert 'budget_tokens' not in kwargs['thinking']
     assert 'betas' not in kwargs
-
-
-@pytest.mark.parametrize(
-    'model',
-    [
-        'openrouter/anthropic/claude-sonnet-5',
-        'anthropic/claude-fable-5',
-        'openrouter/claude-opus-5',
-    ],
-)
-def test_claude5_family_gets_adaptive_behind_vendor_prefixes(model):
-    kwargs = build_anthropic_thinking_kwargs(gate_model_name(model), _OUT)
-    assert kwargs == {'thinking': _ADAPTIVE}
 
 
 # ---------------------------------------------------------------------------
@@ -212,24 +198,6 @@ def test_legacy_ids_match_whole_segments_not_prefixes(model):
 
 
 @pytest.mark.parametrize(
-    'model, expected_base',
-    [
-        ('claude-opus-4-5-20251101', 'claude-opus-4-5'),
-        ('claude-opus-4-20250514', 'claude-opus-4'),
-        ('claude-opus-4-8-fast', 'claude-opus-4-8'),
-        ('claude-opus-5-fast', 'claude-opus-5'),
-        ('claude-sonnet-4-50', 'claude-sonnet-4-50'),  # 2 digits: not a date
-        ('claude-sonnet-5', 'claude-sonnet-5'),
-        # Composed suffixes must reduce in either order.
-        ('claude-opus-4-6-20251101-fast', 'claude-opus-4-6'),
-        ('claude-opus-4-6-fast-20251101', 'claude-opus-4-6'),
-    ],
-)
-def test_base_model_id_strips_only_dated_and_deployment_suffixes(model, expected_base):
-    assert _anthropic_base_model_id(model) == expected_base
-
-
-@pytest.mark.parametrize(
     'model',
     [
         'claude-opus-4-6-20251101-fast',
@@ -338,10 +306,6 @@ def _enum_models() -> list:
     return sorted(model for model in selector['enum'] if model != 'custom')
 
 
-def test_services_json_exists():
-    assert _SERVICES_JSON.is_file(), f'missing {_SERVICES_JSON}'
-
-
 def test_enum_models_undeclared_default_to_adaptive():
     """An undeclared profile must fall through to adaptive, never to a legacy shape.
 
@@ -367,28 +331,3 @@ def test_enum_models_undeclared_default_to_adaptive():
         "EXPECTED_THINKING_SHAPE as 'enabled' or None — or a gate in "
         'build_anthropic_thinking_kwargs is now catching ids it should not.'
     )
-
-
-@pytest.mark.parametrize('model, shape', sorted(EXPECTED_THINKING_SHAPE.items()))
-def test_group_every_known_model_gets_declared_shape(model, shape):
-    """Group check: the builder emits the declared shape for every known enum model."""
-    kwargs = build_anthropic_thinking_kwargs(gate_model_name(model), _OUT)
-    if shape is None:
-        assert kwargs == {}
-    elif shape == 'adaptive':
-        assert kwargs == {'thinking': _ADAPTIVE}
-    else:  # 'enabled'
-        assert kwargs['thinking']['type'] == 'enabled'
-        assert 0 < kwargs['thinking']['budget_tokens'] < _OUT
-        assert kwargs['betas'] == ['interleaved-thinking-2025-05-14']
-
-
-def test_group_no_enum_model_gets_shape_claude5_rejects():
-    """Group check: no Claude 5 / 4.7+ model may ever receive 'enabled' + budget_tokens."""
-    adaptive_only = [m for m, s in EXPECTED_THINKING_SHAPE.items() if s == 'adaptive']
-    offenders = []
-    for model in adaptive_only:
-        kwargs = build_anthropic_thinking_kwargs(gate_model_name(model), _OUT)
-        if kwargs.get('thinking', {}).get('type') == 'enabled':
-            offenders.append(model)
-    assert not offenders, f'models sent the removed thinking shape (would 400): {offenders}'

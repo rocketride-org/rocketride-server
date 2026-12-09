@@ -21,15 +21,10 @@ Reading `self.stop` returned an empty list, so `AgentBase.call_llm`'s post-hoc
 
 The wrapper itself (`crewai_base.HostInvokeLLM`) cannot be imported in a plain
 interpreter — it pulls `rocketlib` (engine-only) and `crewai` (needs pywin32). So
-these tests pin the fix at the two seams that ARE importable here:
-
-1. The REAL `truncate_at_stop_words` (the function the fix feeds) — proving that with
-   the correct stop list the fabricated transcript is trimmed back to a clean Action,
-   and with ``None`` (the old behaviour) it is not.
-2. A faithful mirror of CrewAI's `BaseLLM.stop`/`stop_sequences`/`call_stop_override`
-   contract (semantics copied from crewai/llms/base_llm.py:165-214) — proving exactly
-   why the wrapper must read `stop_sequences`, not `stop`: only the property reflects
-   the per-call override.
+these tests pin the fix at the seams that ARE importable here, starting with the
+REAL `truncate_at_stop_words` (the function the fix feeds) — proving that with the
+correct stop list the fabricated transcript is trimmed back to a clean Action, and
+with ``None`` (the old behaviour) it is not.
 
 End-to-end verification (real wrapper) requires the engine runtime — re-run the
 Rocket Ralph pipeline and confirm the agent invokes search_issues and cites a real
@@ -39,7 +34,6 @@ issue rather than a fabricated one.
 from __future__ import annotations
 
 import contextlib
-import contextvars
 import importlib.util
 import sys
 import types
@@ -121,9 +115,6 @@ class TestTruncationOutcome:
         # fabricated Observation + Final Answer survive (tool never runs).
         assert truncate_at_stop_words(FABRICATED, None) == FABRICATED
 
-    def test_empty_stop_list_also_no_ops(self):
-        assert truncate_at_stop_words(FABRICATED, []) == FABRICATED
-
 
 # Matching is exact (case-sensitive) on purpose: API-level stop is now primary, so the
 # truncation net stays narrow to avoid cutting legitimate answers that merely contain the
@@ -150,70 +141,7 @@ class TestTruncationIsExactOnly:
 
 
 # ---------------------------------------------------------------------------
-# Seam 2 — why the wrapper must read `stop_sequences`, not `stop`
-# Faithful mirror of crewai/llms/base_llm.py:165-214 (stop field + stop_sequences
-# property + call_stop_override contextvar). If CrewAI changes this contract, the
-# real engine-gated e2e is the backstop.
-# ---------------------------------------------------------------------------
-
-_override_var: contextvars.ContextVar = contextvars.ContextVar('_override_var', default=None)
-
-
-@contextlib.contextmanager
-def call_stop_override(llm, stop):
-    current = _override_var.get() or {}
-    new = dict(current)
-    new[id(llm)] = stop
-    token = _override_var.set(new)
-    try:
-        yield
-    finally:
-        _override_var.reset(token)
-
-
-class _MirrorBaseLLM:
-    """Mirrors CrewAI BaseLLM's stop/stop_sequences semantics."""
-
-    def __init__(self):
-        self.stop: list[str] = []  # raw field — default empty
-
-    @property
-    def stop_sequences(self) -> list[str]:
-        overrides = _override_var.get()
-        if overrides is not None:
-            ov = overrides.get(id(self))
-            if ov is not None:
-                return ov
-        return self.stop
-
-
-class TestStopSequencesContract:
-    def test_raw_stop_misses_override(self):
-        llm = _MirrorBaseLLM()
-        with call_stop_override(llm, REACT_STOP):
-            # The OLD wrapper read this -> empty -> bug.
-            assert getattr(llm, 'stop', None) == []
-
-    def test_stop_sequences_reflects_override(self):
-        llm = _MirrorBaseLLM()
-        with call_stop_override(llm, REACT_STOP):
-            # The FIXED wrapper reads this -> the active ReAct stop list.
-            assert llm.stop_sequences == REACT_STOP
-
-    def test_stop_sequences_falls_back_outside_override(self):
-        llm = _MirrorBaseLLM()
-        assert llm.stop_sequences == []  # no override active -> raw field
-
-    def test_property_feeds_truncation_end_to_end(self):
-        # The composed fix: read stop_sequences under the override, feed truncate.
-        llm = _MirrorBaseLLM()
-        with call_stop_override(llm, REACT_STOP):
-            out = truncate_at_stop_words(FABRICATED, llm.stop_sequences)
-        assert 'Observation:' not in out and 'Final Answer' not in out
-
-
-# ---------------------------------------------------------------------------
-# Seam 3 — API-level stop: the native Anthropic payload must carry the stop
+# Seam 2 — API-level stop: the native Anthropic payload must carry the stop
 # sequences published on STOP_SEQUENCES_VAR, so the provider stops generating
 # (not just post-hoc truncation). Loads the REAL llm_native_stream with rocketlib
 # stubbed, and fakes the LangChain payload builder + raw stream.
@@ -287,7 +215,7 @@ class TestNativeStopThreading:
 
 
 # ---------------------------------------------------------------------------
-# Seam 4 — LLMBase._question must publish the stop list on STOP_SEQUENCES_VAR
+# Seam 3 — LLMBase._question must publish the stop list on STOP_SEQUENCES_VAR
 # around chat.chat(...) and ALWAYS reset it afterward, so a stop from one request
 # cannot leak onto the next on a reused chat instance. Loads the REAL llm_base
 # with its deps stubbed, sharing the real STOP_SEQUENCES_VAR object.

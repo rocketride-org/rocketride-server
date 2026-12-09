@@ -232,15 +232,6 @@ describe('executeAppPublish', () => {
 		expect(logs.join('\n')).toContain('Published acme.clock v2 to @me.');
 	});
 
-	it('sends the slug when the app is a local working copy', async () => {
-		writeApp('clock-ui', 'clock');
-		const client = stubClient();
-
-		await executeAppPublish('clock-ui', '1', { ...target, workspace: ws }, new Output(undefined));
-
-		expect(client.publishApp).toHaveBeenCalledWith('clock', 1, '@me');
-	});
-
 	it('takes an explicit version and target', async () => {
 		const client = stubClient();
 

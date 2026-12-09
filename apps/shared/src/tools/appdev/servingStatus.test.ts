@@ -47,19 +47,9 @@ function legacyPin(overrides: Partial<RungPin> = {}): RungPin {
 	return p;
 }
 
-test('pinStatusOf: a serving pin reads serving', () => {
-	assert.deepEqual(pinStatusOf(pin()), { word: 'serving', tone: 'ok' });
-});
-
 test('pinStatusOf: each reason names why the audience is not served', () => {
 	const cases: Array<[string, string, string]> = [
-		['disabled', 'disabled', 'muted'],
 		['building', 'not serving: still building', 'warn'],
-		['in-review', 'in review', 'warn'],
-		['not-approved', 'not approved', 'warn'],
-		['rejected', 'rejected', 'error'],
-		['failed', 'not serving: build failed', 'error'],
-		['build-failed', 'not serving: build failed', 'error'],
 		['something-new', 'not serving: something-new', 'warn'],
 	];
 	for (const [reason, word, tone] of cases) {

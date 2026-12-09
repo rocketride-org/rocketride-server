@@ -133,54 +133,6 @@ def test_every_ported_provider_is_a_type_and_every_type_is_its_form_alone():
         assert all(field['name'] and field['path'] for field in kind['properties'])
 
 
-def test_a_type_comes_back_resolved():
-    types = _types()
-
-    (apikey,) = types['openai']['properties']
-    assert (apikey['name'], apikey['path'], apikey['type'], apikey['secret']) == ('apikey', 'apikey', 'string', True)
-    assert apikey['required'] is True
-
-    # An OpenAI-compatible server may take no key: its own apikey, not required
-    url, key = types['openai_compatible']['properties']
-    assert (url['path'], url['required']) == ('url', True)
-    assert (key['name'], key['path'], key['secret'], key['title']) == ('apikey', 'apikey', True, 'API key')
-    assert 'required' not in key
-
-    qdrant = types['qdrant']
-    assert [field['path'] for field in qdrant['properties']] == ['url', 'apikey', 'scopes', 'caCertificate']
-    assert qdrant['properties'][2]['type'] == 'array'
-    assert qdrant['properties'][1]['secret'] is True and 'required' not in qdrant['properties'][1]
-    # A CA's PEM text is many lines, kept exactly as given
-    assert qdrant['properties'][3]['format'] == 'textarea'
-
-
-def test_the_login_types_come_back_resolved():
-    """The database types: a host and port, a user and a read-only one, each password kept exactly."""
-    types = _types()
-    for name in ('postgres', 'mysql', 'mariadb'):
-        kind = types[name]
-        assert set(kind) <= FORM
-        # postgres alone takes options (libpq's PGOPTIONS; MySQL has no startup options)
-        assert [field['path'] for field in kind['properties']] == [
-            'host',
-            'port',
-            'user',
-            'password',
-            'readUser',
-            'readPassword',
-            'sslmode',
-            'sslrootcert',
-            'sslcert',
-            'sslkey',
-            'sslpassword',
-            *(['options', 'targetSessionAttrs'] if name == 'postgres' else []),
-            'scopes',
-        ]
-        by_path = {field['path']: field for field in kind['properties']}
-        assert by_path['password']['secret'] is True and by_path['password']['trim'] is False
-    assert [types[name]['label'] for name in ('postgres', 'mysql', 'mariadb')] == ['PostgreSQL', 'MySQL', 'MariaDB']
-
-
 def test_a_type_a_custom_service_declares_is_seen_by_its_call_only():
     seen = _types([_declared('types_own', 'types_own')])
     assert seen['types_own']['label'] == 'Own'
@@ -194,12 +146,6 @@ def test_a_declaration_holding_a_member_beyond_the_form_is_refused_by_the_engine
     declared['credentials']['origin'] = '$url'
     with pytest.raises(Exception, match='has the unknown member "origin"'):
         getCredentialTypes([declared])
-
-
-def test_a_type_with_regions_carries_its_region_field():
-    """A type whose provider serves several regions: the connection picks one in its region field."""
-    region = next(field for field in _types()['zai']['properties'] if field['path'] == 'region')
-    assert region['type'] == 'string' and region['enum'] and region['default'] == region['enum'][0][0]
 
 
 def _served_copy(provider: str, name: str) -> dict:

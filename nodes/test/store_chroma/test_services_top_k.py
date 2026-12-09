@@ -85,20 +85,6 @@ def _top_k_leaf() -> dict:
     return leaves['top_k']
 
 
-def test_top_k_is_unset_by_default():
-    """Unset means the caller's own retrieval limit applies, whatever the tenant and database."""
-    assert _resolve({})['top_k'] is None
-    assert _resolve({'tenant': 't1', 'database': 'db1'})['top_k'] is None
-
-
-def test_top_k_is_an_integer_at_the_root():
-    """One stored key at the root, and it is an integer: a fraction is refused by the resolver."""
-    assert _resolve({'top_k': 7})['top_k'] == 7
-    assert _resolve({'tenant': 't1', 'database': 'db1', 'top_k': 7})['top_k'] == 7
-    with pytest.raises(ConfigError, match='top_k'):
-        _resolve({'top_k': 7.5})
-
-
 def test_top_k_bounds_match_the_runtime_bounds():
     """The schema maximum is Store.MAX_TOP_K; otherwise the editor accepts a value the store refuses at startup."""
     leaf = _top_k_leaf()
@@ -108,8 +94,3 @@ def test_top_k_bounds_match_the_runtime_bounds():
         _resolve({'top_k': 0})
     with pytest.raises(ConfigError, match='top_k'):
         _resolve({'top_k': _runtime_max_top_k() + 1})
-
-
-def test_an_env_placeholder_passes_the_schema_check():
-    """A ${ROCKETRIDE_*} reference is typed only once expanded, so it resolves as written."""
-    assert _resolve({'top_k': '${ROCKETRIDE_TOP_K}'})['top_k'] == '${ROCKETRIDE_TOP_K}'

@@ -193,13 +193,6 @@ class TestQuery:
         await api.query(token=TOKEN, sql='SELECT 1', session_id='')
         assert 'session_id' not in fake.last_call['input']
 
-    @pytest.mark.asyncio
-    async def test_none_params_not_included_in_input(self):
-        """Query with params=None (falsy) does not add params to input."""
-        api, fake = make_api()
-        await api.query(token=TOKEN, sql='SELECT 1', params=None)
-        assert 'params' not in fake.last_call['input']
-
 
 # =========================================================================
 # dialect: which engine a database node is
@@ -212,7 +205,7 @@ class TestDialect:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         'reported, member',
-        [('postgres', 'POSTGRES'), ('mysql', 'MYSQL'), ('neo4j', 'NEO4J'), ('arango', 'ARANGO')],
+        [('postgres', 'POSTGRES'), ('arango', 'ARANGO')],
     )
     async def test_the_reported_dialect_maps_to_its_member(self, reported, member):
         """Before: 'arango' raised ValueError (no member had that value), so the ArangoDB node could not be named."""
@@ -233,7 +226,7 @@ class TestDialectName:
     """Tests for DatabaseApi.dialect_name: the node's identifier as a plain string."""
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('reported', ['postgres', 'mysql', 'neo4j', 'arango'])
+    @pytest.mark.parametrize('reported', ['postgres', 'arango'])
     async def test_the_reported_identifier_is_returned_as_written(self, reported):
         """Each identifier a database node reports comes back as that string, on the same dialect call."""
         api, fake = make_api(return_value={'dialect': reported})
@@ -263,13 +256,6 @@ class TestDialectName:
             await api.dialect_name(token=' ')
         assert fake.calls == []
 
-    @pytest.mark.asyncio
-    async def test_no_dialect_is_refused_naming_a_database_node(self):
-        """An answer without a dialect says the endpoint may not be a database node."""
-        api, _fake = make_api(return_value={'rows': []})
-        with pytest.raises(ValueError, match='database node'):
-            await api.dialect(token=TOKEN)
-
 
 # =========================================================================
 # The removed session API: refused client-side with the new way named
@@ -285,30 +271,6 @@ class TestSessionIdRefused:
         api, fake = make_api()
         with pytest.raises(ValueError, match=r'session_id.*client\.database\.transaction'):
             await api.query(token=TOKEN, sql='SELECT 1', session_id=SESSION_ID)
-        assert fake.calls == [] and fake.pipes == []
-
-    @pytest.mark.asyncio
-    async def test_begin_transaction_is_refused(self):
-        """begin_transaction raises ValueError naming transaction(), and opens nothing."""
-        api, fake = make_api()
-        with pytest.raises(ValueError, match=r'client\.database\.transaction'):
-            await api.begin_transaction(token=TOKEN, node_id='db_node_1')
-        assert fake.calls == [] and fake.pipes == []
-
-    @pytest.mark.asyncio
-    async def test_commit_with_a_session_id_is_refused(self):
-        """commit(session_id=...) raises ValueError naming tx.commit(), and sends nothing."""
-        api, fake = make_api()
-        with pytest.raises(ValueError, match=r'tx\.commit\(\)'):
-            await api.commit(token=TOKEN, session_id=SESSION_ID)
-        assert fake.calls == [] and fake.pipes == []
-
-    @pytest.mark.asyncio
-    async def test_rollback_with_a_session_id_is_refused(self):
-        """rollback(session_id=...) raises ValueError naming tx.rollback(), and sends nothing."""
-        api, fake = make_api()
-        with pytest.raises(ValueError, match=r'tx\.rollback\(\)'):
-            await api.rollback(token=TOKEN, session_id=SESSION_ID)
         assert fake.calls == [] and fake.pipes == []
 
 

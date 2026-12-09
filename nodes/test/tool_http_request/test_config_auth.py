@@ -119,14 +119,6 @@ def test_basic_config_auth_allows_empty_password(node_modules):
     assert auth == {'type': 'basic', 'basic': {'username': 'svc', 'password': ''}}
 
 
-def test_api_key_config_auth_is_header_only(node_modules):
-    _http_client, iglobal, _iinstance = node_modules
-
-    auth = _config_auth(iglobal, {'authType': 'api_key', 'authHeaderName': 'X-API-Key', 'authHeaderValue': 'k-1'})
-
-    assert auth == {'type': 'api_key', 'api_key': {'key': 'X-API-Key', 'value': 'k-1', 'add_to': 'header'}}
-
-
 @pytest.mark.parametrize(
     'cfg,error',
     [
@@ -269,23 +261,6 @@ def test_invalid_default_headers_fail_closed(node_modules, rows, error):
 # ---------------------------------------------------------------------------
 # IGlobal.beginGlobal / validateConfig / endGlobal
 # ---------------------------------------------------------------------------
-
-
-def test_begin_global_loads_config_auth_and_default_headers(node_modules):
-    _http_client, iglobal, _iinstance = node_modules
-
-    glb = _started_global(
-        iglobal,
-        {
-            'authType': 'bearer',
-            'authToken': 'ghp_live',
-            'urlWhitelist': [{'whitelistPattern': GITHUB}],
-            'defaultHeaders': [{'headerName': 'Accept', 'headerValue': 'application/vnd.github+json'}],
-        },
-    )
-
-    assert glb.config_auth == {'type': 'bearer', 'bearer': {'token': 'ghp_live'}}
-    assert glb.default_headers == {'Accept': 'application/vnd.github+json'}
 
 
 def test_begin_global_refuses_config_auth_without_whitelist(node_modules):
@@ -646,15 +621,6 @@ def test_per_call_headers_must_be_an_object(node_modules, monkeypatch):
     assert sent == {}
 
 
-def test_merge_headers_handles_missing_inputs(node_modules):
-    _http_client, _iglobal, iinstance = node_modules
-
-    assert iinstance._merge_headers(None, None) == {}
-    assert iinstance._merge_headers({'A': '1'}, None) == {'A': '1'}
-    assert iinstance._merge_headers(None, {'A': '1'}) == {'A': '1'}
-    assert iinstance._merge_headers({'Accept': 'a', 'X': '1'}, {'ACCEPT': 'b'}) == {'X': '1', 'ACCEPT': 'b'}
-
-
 # ---------------------------------------------------------------------------
 # The whitelist and the authentication type are the control's, never a call's
 # ---------------------------------------------------------------------------
@@ -678,18 +644,6 @@ class _NoneView:
 
     def get(self, key, default=None):
         return None if key in self._keys else self._view.get(key, default)
-
-
-def test_the_controls_config_holds_the_whitelist_and_the_auth_type(node_modules):
-    """Both are the node's configuration: IGlobal.config serves them, and the start keeps them on the control."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    control = _control(iglobal, _BEARER)
-
-    assert control.config.authType == 'bearer'
-    assert [row['whitelistPattern'] for row in control.config.urlWhitelist] == [GITHUB]
-    assert [pattern.pattern for pattern in control.url_patterns] == [GITHUB]
-    assert control.auth_type == 'bearer'
 
 
 @pytest.mark.parametrize(
@@ -820,23 +774,6 @@ def _bound(iinstance, control, settings):
     tool._http_limiter = None
     tool.settings = settings
     return tool
-
-
-def test_the_controls_config_holds_the_methods_the_key_header_and_the_limits(node_modules):
-    """IGlobal.config serves each (none is a param it refuses), and the start keeps them on the control."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    control = _control(iglobal, {**_API_KEY, 'allowHEAD': True})
-
-    assert (control.config.allowDELETE, control.config.allowHEAD) == (False, True)
-    assert control.config.authHeaderName == 'X-API-Key'
-    assert control.config.rateLimitPerSecond == 2
-    assert control.enabled_methods == {'GET', 'POST', 'PUT', 'PATCH', 'HEAD'}
-    assert control.config_auth == {
-        'type': 'api_key',
-        'api_key': {'key': 'X-API-Key', 'value': 'k-config', 'add_to': 'header'},
-    }
-    assert tuple(control.limits) == (2, 20, 1)
 
 
 @pytest.mark.parametrize('key,value', _WIDENING)

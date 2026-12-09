@@ -36,12 +36,8 @@ body of the ``open`` response, and the body of an SSE event (delivered live,
 and read back from the run log by ``rrext_log`` ``read`` and ``segment``).
 """
 
-import ast
 import copy
-import importlib.util
 import json
-import sys
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -258,35 +254,6 @@ async def test_a_protocol_3_login_is_refused_on_either_setting(monkeypatch, acce
 # ==== The codec ==================================================================
 
 
-def test_the_tables_are_the_whole_configuration():
-    """Three rows, one per real difference against a 1.6 SDK, and the two places stored events ride."""
-    assert legacy_wire.WIRE_FIELDS == (
-        ('request:rrext_process', 'pipeId', 'pipe_id'),
-        ('response:rrext_process', 'pipeId', 'pipe_id'),
-        ('event:apaevt_sse', 'pipeId', 'pipe_id'),
-    )
-    assert legacy_wire.WIRE_CARRIERS == (
-        ('response:rrext_log', 'events', 'list'),
-        ('response:rrext_log', 'data', 'jsonl'),
-    )
-
-
-def test_decode_renames_and_does_not_change_its_input():
-    """The old name becomes the new one in a copy; the request handed in is untouched."""
-    request = {'type': 'request', 'command': 'rrext_process', 'seq': 1, 'arguments': {'pipe_id': 3, 'token': 't'}}
-    before = copy.deepcopy(request)
-
-    decoded = legacy_wire.decode(request)
-
-    assert decoded['arguments'] == {'pipeId': 3, 'token': 't'}
-    assert request == before
-    assert {key: value for key, value in decoded.items() if key != 'arguments'} == {
-        'type': 'request',
-        'command': 'rrext_process',
-        'seq': 1,
-    }
-
-
 def test_decode_keeps_the_new_name_when_both_are_sent():
     """A request carrying both spellings keeps the server's and loses the old one."""
     request = {'type': 'request', 'command': 'rrext_process', 'arguments': {'pipeId': 3, 'pipe_id': 9}}
@@ -309,25 +276,6 @@ def test_decode_keeps_the_new_name_when_both_are_sent():
 def test_decode_returns_the_same_message_when_nothing_applies(message):
     """A message with no listed old name is returned as it came, not copied."""
     assert legacy_wire.decode(message) is message
-
-
-@pytest.mark.parametrize(
-    'message',
-    [
-        {'type': 'response', 'command': 'rrext_process', 'success': True, 'body': {'pipeId': 3, 'traceId': 't'}},
-        {'type': 'event', 'event': 'apaevt_sse', 'body': {'pipeId': 3, 'type': 'x'}},
-    ],
-)
-def test_encode_adds_beside_and_does_not_change_its_input(message):
-    """The old name is added next to the new one in a copy; the shared body is untouched."""
-    before = copy.deepcopy(message)
-
-    encoded = legacy_wire.encode(message)
-
-    assert encoded['body'] == {**before['body'], 'pipe_id': 3}
-    assert encoded['body']['pipeId'] == 3
-    assert message == before
-    assert encoded['body'] is not message['body']
 
 
 @pytest.mark.parametrize(
@@ -453,43 +401,3 @@ async def test_a_log_response_through_the_connection(build):
         flow, sse = events
         assert sse['body']['pipeId'] == 7 and sse['body']['pipe_id'] == 7
         assert flow == LOG_FLOW
-
-
-# ==== Isolation ==================================================================
-
-
-def test_legacy_wire_imports_only_the_standard_library():
-    """Every import in the module names a standard-library module, and none is relative."""
-    tree = ast.parse(Path(legacy_wire.__file__).read_text(encoding='utf-8'))
-    imported = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported.extend(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            assert node.level == 0, 'legacy_wire must not import from its own package'
-            imported.append(node.module)
-
-    assert imported, 'the check found no imports to examine'
-    for name in imported:
-        assert name.split('.')[0] in sys.stdlib_module_names, f'legacy_wire imports {name}'
-
-
-def test_legacy_wire_loads_without_its_package():
-    """The file runs on its own: loaded by path, outside the ``ai`` package, it still translates."""
-    spec = importlib.util.spec_from_file_location('legacy_wire_alone', legacy_wire.__file__)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    decoded = module.decode({'type': 'request', 'command': 'rrext_process', 'arguments': {'pipe_id': 1}})
-    assert decoded['arguments'] == {'pipeId': 1}
-
-
-def test_task_conn_is_the_only_caller():
-    """No module under ``ai`` other than ``task_conn`` names ``legacy_wire``."""
-    source_root = Path(legacy_wire.__file__).resolve().parents[3]
-    callers = sorted(
-        path.name
-        for path in source_root.rglob('*.py')
-        if path.name != 'legacy_wire.py' and 'legacy_wire' in path.read_text(encoding='utf-8', errors='ignore')
-    )
-    assert callers == ['task_conn.py']

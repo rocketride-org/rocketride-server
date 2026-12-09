@@ -22,11 +22,9 @@
 # =============================================================================
 
 """
-The two-replica harness tests itself (plan 4.3) on two fixture nodes.
+Whose data a node's doors reach, on the two-replica harness (plan 4.3) with fixture nodes.
 
-A counter kept on the IGlobal is the bug the harness exists for: per replica
-and swept, it answers differently as the balancer alternates. The same counter
-in ``self.state`` answers the same on any replica, and one caller's count never
+A counter kept in ``self.state`` is the server's: one caller's count never
 moves another's. The harness resolves whose data a door reaches with the
 server's own resolver: the caller's own for a call with a caller, the rung's
 for a callerless run.
@@ -35,7 +33,6 @@ for a callerless run.
 import textwrap
 
 import pytest
-import rocketlib.doors
 
 from .framework.replicas import Call, Caller, Owner, Replica, ReplicaServer, run, run_alternating_and_alone
 
@@ -48,18 +45,6 @@ from rocketlib import IGlobalBase
 class IGlobal(IGlobalBase):
     def beginGlobal(self):
         self.count = 0
-"""
-
-#: Keeps the count on the IGlobal: per replica, so wrong under a balancer.
-_ON_THE_GLOBAL = """
-from rocketlib import IInstanceBase
-
-
-class IInstance(IInstanceBase):
-    def writeText(self, text):
-        self.IGlobal.count += 1
-        self.instance.writeText(str(self.IGlobal.count))
-        return self.preventDefault()
 """
 
 #: Keeps the count in self.state: the server's, the same on every replica.
@@ -85,22 +70,6 @@ class IInstance(IInstanceBase):
 """
 
 
-#: Keeps the count in a file through self.files: the server's too.
-_IN_A_FILE = """
-from rocketlib import DoorError, IInstanceBase
-
-
-class IInstance(IInstanceBase):
-    def writeText(self, text):
-        try:
-            count = self.files.get_json('counter/count.json') + 1
-        except DoorError:
-            count = 1
-        self.files.put_json('counter/count.json', count)
-        self.instance.writeText(str(count))
-        return self.preventDefault()
-"""
-
 #: Forwards the team its binding's caller context names.
 _TEAM_OF_CALL = """
 from rocketlib import IInstanceBase
@@ -110,21 +79,6 @@ class IInstance(IInstanceBase):
     def writeText(self, text):
         self.instance.writeText(self.caller.teamId)
         return self.preventDefault()
-"""
-
-#: Records every endGlobal in a module-level list the test reads.
-_ENDS = """
-from rocketlib import IGlobalBase
-
-ENDED = []
-
-
-class IGlobal(IGlobalBase):
-    def beginGlobal(self):
-        self.count = 0
-
-    def endGlobal(self):
-        ENDED.append(self.glb.controlId)
 """
 
 
@@ -150,77 +104,6 @@ def _count(owner):
 
 ALICE = Owner(orgId='org-a', userId='alice')
 BOB = Owner(orgId='org-b', userId='bob')
-
-# ==== The balancer test ==========================================================
-
-
-def test_state_on_the_global_fails_the_two_replica_test(tmp_path):
-    node = _node(tmp_path, 'counter_global', _ON_THE_GLOBAL)
-    alternating, reference = run_alternating_and_alone(node, 'counter', 'counter_1', [_count(ALICE)] * 4)
-    assert _texts(reference) == [['1'], ['2'], ['3'], ['4']]
-    assert _texts(alternating) == [['1'], ['1'], ['2'], ['2']]
-    assert alternating != reference
-
-
-def test_state_in_self_state_passes_the_two_replica_test(tmp_path):
-    node = _node(tmp_path, 'counter_state', _IN_STATE)
-    alternating, reference = run_alternating_and_alone(node, 'counter', 'counter_1', [_count(ALICE)] * 4)
-    assert _texts(reference) == [['1'], ['2'], ['3'], ['4']]
-    assert alternating == reference
-
-
-def test_the_idle_sweep_loses_nothing_in_self_state(tmp_path):
-    node = _node(tmp_path, 'counter_swept', _IN_STATE)
-    with ReplicaServer() as server:
-        replica = Replica(server, node, 'counter', 'counter_1')
-        first = run([_count(ALICE)] * 2, [replica])
-        replica.end()
-        second = run([_count(ALICE)] * 2, [replica])
-    assert _texts(first + second) == [['1'], ['2'], ['3'], ['4']]
-
-
-def test_each_server_has_its_own_file_root(tmp_path):
-    # A count kept in a file starts from nothing on the reference server too
-    node = _node(tmp_path, 'counter_file', _IN_A_FILE)
-    alternating, reference = run_alternating_and_alone(node, 'counter', 'counter_1', [_count(ALICE)] * 3)
-    assert _texts(reference) == [['1'], ['2'], ['3']]
-    assert alternating == reference
-
-
-def test_a_failed_setup_leaves_no_binding_behind(tmp_path):
-    """A call whose IGlobal fails to begin leaves neither its control nor its caller recorded."""
-    broken = 'from rocketlib import IGlobalBase\n\n\nclass IGlobal(IGlobalBase):\n    def beginGlobal(self):\n        raise RuntimeError("no global")\n'
-    node = _node(tmp_path, 'counter_broken', _IN_STATE, broken)
-    with ReplicaServer() as server:
-        # A call whose IGlobal fails to begin: the binding it admitted, control and caller, is gone
-        replica = Replica(server, node, 'counter', 'counter_1')
-        with pytest.raises(RuntimeError, match='no global'):
-            replica.call(_count(ALICE))
-        assert server._owners == {} and server._callers == {}
-
-
-def test_every_replica_ends_before_its_server_goes(tmp_path, monkeypatch):
-    node = _node(tmp_path, 'counter_ends', _IN_STATE, _ENDS)
-    ends = []
-    real_end = Replica.end
-
-    def end(self):
-        # The server's channel is still installed when the replica ends
-        ends.append(rocketlib.doors._channel is not None)
-        real_end(self)
-
-    monkeypatch.setattr(Replica, 'end', end)
-    run_alternating_and_alone(node, 'counter', 'counter_1', [_count(ALICE)] * 2)
-    assert ends == [True, True, True]
-
-    def failing(instance):
-        raise RuntimeError('the call failed')
-
-    ends.clear()
-    with pytest.raises(RuntimeError, match='the call failed'):
-        run_alternating_and_alone(node, 'counter', 'counter_1', [Call(owner=ALICE, invoke=failing)])
-    assert ends == [True, True]
-
 
 # ==== The leak test ==============================================================
 

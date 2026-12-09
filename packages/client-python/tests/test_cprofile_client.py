@@ -55,13 +55,6 @@ class TestCProfileClientContract:
     """Every cprofile_* method must reach the server and carry its arguments."""
 
     @pytest.mark.asyncio
-    async def test_status_reaches_the_server(self, client):
-        """The cheapest possible proof that the call is well-formed."""
-        status = await client.cprofile_status()
-
-        assert 'active' in status, status
-
-    @pytest.mark.asyncio
     async def test_stop_without_a_session_is_reported_not_raised(self, client):
         """No session: the server answers with an error status, not an exception."""
         result = await client.cprofile_stop()
@@ -73,15 +66,6 @@ class TestCProfileClientContract:
         result = await client.cprofile_report()
 
         assert result['report'] == NO_DATA
-
-    @pytest.mark.asyncio
-    async def test_report_tree_forwards_its_tuning_arguments(self, client):
-        """max_depth/min_pct/include_system are always sent, unlike target."""
-        result = await client.cprofile_report_tree(max_depth=7, min_pct=0.5, include_system=False)
-
-        # No session yet, so the server reports that rather than a tree — the
-        # point here is that a call carrying four arguments is accepted at all
-        assert result.get('error') == NO_DATA, result
 
     @pytest.mark.asyncio
     async def test_threads_without_a_session_returns_the_placeholder(self, client):

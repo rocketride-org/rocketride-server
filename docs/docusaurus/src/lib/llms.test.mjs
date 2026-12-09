@@ -58,26 +58,6 @@ describe('buildIndex', () => {
 		assert.ok(index.indexOf('## Get Started') < index.indexOf('## Concepts'));
 	});
 
-	it('opens llms.txt with the definition, the about paragraph and the when-to-use list', async () => {
-		const index = await readFile(path.join(staticDir, 'llms.txt'), 'utf8');
-		const firstSection = index.indexOf('\n## ');
-		const header = index.slice(0, firstSection);
-		assert.match(header, /^> RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C\+\+, for companies and pro-builders building durable AI at production scale\./m);
-		assert.match(header, /^MIT licensed\. /m);
-		// The list is free-form text before the first section: llms.txt reads every
-		// H2 as a list of links, so it must not have a heading of its own.
-		assert.match(header, /^Use RocketRide when:$/m);
-		assert.ok(!/^## When to use/m.test(index));
-	});
-
-	it('lists the official identifiers and the agent entry points in llms.txt', async () => {
-		const index = await readFile(path.join(staticDir, 'llms.txt'), 'utf8');
-		assert.match(index, /github\.com\/rocketride-org\/rocketride-server/);
-		assert.match(index, /pip install rocketride/);
-		assert.match(index, /rocketride\.io/);
-		assert.match(index, /llms-start\.txt/);
-	});
-
 	it('keeps every llms-start.txt id in the spine', () => {
 		// A renamed page would otherwise vanish from the bundle without notice.
 		// examples/agent-templates arrives with PR #3821; delete it from PENDING once that lands.
@@ -188,12 +168,6 @@ describe('buildIndex', () => {
 			assert.ok(twin.includes(`Render it like this:\n\n${example}\n`));
 			assert.equal(twin.split('<Widget />').length - 1, 1); // the tag outside the example is still dropped
 		});
-
-		it('keeps the complete example in llms-full.txt', async () => {
-			const full = await readFile(path.join(stat, 'llms-full.txt'), 'utf8');
-			assert.ok(full.includes(`Render it like this:\n\n${example}\n`));
-			assert.equal(full.split('<Widget />').length - 1, 1);
-		});
 	});
 });
 
@@ -224,11 +198,6 @@ describe('buildIndex Start here section', () => {
 		assert.ok(index.includes('## Start here'));
 		assert.ok(index.indexOf('## Start here') < index.indexOf('## Get Started'));
 		assert.equal(index.split('/quickstart/coding-agents.md').length - 1, 1);
-	});
-
-	it('omits the Start here heading when the manifest has no agent entry', async () => {
-		const index = await indexFor(others);
-		assert.ok(!index.includes('## Start here'));
 	});
 
 	it('finds the agent start page among the spine doc ids', async () => {

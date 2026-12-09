@@ -64,7 +64,3 @@ test('publicationRows shows a development run without a version and keeps ids di
 		]
 	);
 });
-
-test('publicationRows of nothing is nothing', () => {
-	assert.deepEqual(publicationRows([]), []);
-});

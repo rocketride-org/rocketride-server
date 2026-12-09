@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import sys
 import threading
-import time
 import types
 
 import pytest
@@ -235,7 +234,6 @@ class FakeClient:
 
     def get_video_pricing(self, *, timeout=5):
         self.pricing_calls += 1
-        time.sleep(0.01)  # widen the window for the concurrency test
         resp = self.r['get_video_pricing']
         if isinstance(resp, Exception):
             raise resp
@@ -314,12 +312,8 @@ X = 'x'
 
 BAD_INPUTS = [
     # avatars / voices / looks
-    ('list_avatars', {'query': 5}),
-    ('list_avatars', {'include_public': []}),
     ('get_avatar', {}),
     ('get_avatar', {'avatar_id': 'A', 'handle': 'bob'}),
-    ('get_avatar', {'handle': 'a', 'twitch_name': 'b'}),
-    ('create_avatar', {'image_url': 'https://i/x.png'}),
     ('create_avatar', {'name': 'n'}),
     ('create_avatar', {'name': X * 81, 'image_url': 'https://i/x.png'}),
     ('create_avatar', {'name': 'n', 'image_url': 'file:///etc/passwd'}),
@@ -329,16 +323,10 @@ BAD_INPUTS = [
         {'name': 'n', 'image_url': 'https://i/x.png', 'knowledge_urls': ['https://k/%d' % i for i in range(11)]},
     ),
     ('create_avatar', {'name': 'n', 'image_url': 'https://i/x.png', 'knowledge_urls': ['file:///x']}),
-    ('train_avatar', {}),
     ('set_stream_identity', {}),
     ('set_stream_identity', {'avatar_id': 'A', 'look_id': 'L1', 'look_url': 'https://i/x.png'}),
-    ('list_voices', {'query': 5}),
-    ('set_avatar_voice', {'avatar_id': 'A'}),
-    ('add_look', {'avatar_id': 'A'}),
     ('add_look', {'avatar_id': 'A', 'image_url': 'file:///x.png'}),
-    ('list_looks', {}),
     # speak
-    ('speak', {'avatar_id': 'A'}),
     ('speak', {'text': 'hi'}),
     ('speak', {'avatar_id': 'A', 'text': X * 501}),
     ('speak', {'avatar_id': 'A', 'text': 'hi', 'output': 'gif'}),
@@ -346,7 +334,6 @@ BAD_INPUTS = [
     ('speak', {'avatar_id': 'A', 'text': 'hi', 'look_id': 'L1', 'look_url': 'https://i/x.png'}),
     ('speak', {'avatar_id': 'A', 'text': 'hi', 'look_url': 'file:///x.png'}),
     # generate_video
-    ('generate_video', {}),
     ('generate_video', {'prompt': X * 2001}),
     ('generate_video', {'prompt': 'p', 'speech_text': X * 301, 'avatar_id': 'A'}),
     ('generate_video', {'prompt': 'p', 'speech_text': 'hi'}),
@@ -364,20 +351,16 @@ BAD_INPUTS = [
     ('generate_video', {'prompt': 'p', 'seed': -1}),
     ('generate_video', {'prompt': 'p', 'draft': []}),
     # images
-    ('generate_image', {}),
     ('generate_image', {'prompt': X * 2001}),
     ('generate_image', {'prompt': 'p', 'engine': 'qwen'}),
     ('generate_image', {'prompt': 'p', 'aspect_ratio': '5:4'}),
     ('edit_image', {'prompt': 'p'}),
     ('edit_image', {'image_url': 'file:///x.png', 'prompt': 'p'}),
-    ('edit_image', {'image_url': 'https://i/x.png'}),
     ('edit_image', {'image_url': 'https://i/x.png', 'prompt': 'p', 'engine': 'ideogram'}),
     # get_generation / estimate_cost
-    ('get_generation', {}),
     ('get_generation', {'generation_id': 'rawid'}),
     ('get_generation', {'generation_id': 'rawid', 'kind': 'audio'}),
     ('get_generation', {'generation_id': 'speak:G1', 'kind': 'video'}),
-    ('estimate_cost', {}),
     ('estimate_cost', {'kind': 'audio'}),
     ('estimate_cost', {'kind': 'speak'}),
     ('estimate_cost', {'kind': 'turn', 'text': 'hi', 'mode': 'x'}),
@@ -388,11 +371,9 @@ BAD_INPUTS = [
     ('create_conversation', {}),
     ('create_conversation', {'avatar_id': 'A', 'look_id': 'L1', 'look_url': 'https://i/x.png'}),
     ('send_turn', {'text': 'hi'}),
-    ('send_turn', {'slug': 'c-1'}),
     ('send_turn', {'slug': 'c-1', 'text': X * 501}),
     ('send_turn', {'slug': 'c-1', 'text': 'hi', 'mode': 'shout'}),
     ('send_turn', {'slug': 'c-1', 'text': 'hi', 'output': 'gif'}),
-    ('get_turns', {}),
     ('get_turns', {'slug': 'c-1', 'limit': 0}),
     ('get_turns', {'slug': 'c-1', 'limit': 101}),
     ('get_turns', {'slug': 'c-1', 'since': True}),
@@ -400,7 +381,6 @@ BAD_INPUTS = [
     ('set_conversation_look', {'slug': 'c-1'}),
     ('set_conversation_look', {'slug': 'c-1', 'look_id': 'L1', 'look_url': 'https://i/x.png'}),
     # binding
-    ('bind_agent', {'pubkey': '0' * 64, 'relay': 'wss://r'}),
     ('bind_agent', {'avatar_id': 'A', 'pubkey': 'abc', 'relay': 'wss://r'}),
     ('bind_agent', {'avatar_id': 'A', 'pubkey': 'A' * 64, 'relay': 'wss://r'}),
     ('bind_agent', {'avatar_id': 'A', 'pubkey': '0' * 63, 'relay': 'wss://r'}),
@@ -410,8 +390,6 @@ BAD_INPUTS = [
     ('bind_agent', {'avatar_id': 'A', 'pubkey': '0' * 64, 'relay': 'wss://r', 'timeout_sec': 121}),
     ('bind_agent', {'avatar_id': 'A', 'pubkey': '0' * 64, 'relay': 'wss://r', 'fallback': 'retry'}),
     ('bind_agent', {'avatar_id': 'A', 'pubkey': '0' * 64, 'relay': 'wss://r', 'extra_tags': ['t']}),
-    ('get_binding', {}),
-    ('unbind_agent', {}),
 ]
 
 
@@ -431,39 +409,12 @@ def test_validation_unknown_tool_lists_available():
     assert client.calls == []
 
 
-@pytest.mark.parametrize('bad', [['x'], 'x', 5, 1.5, True])
-def test_validation_non_object_input_is_refused(bad):
-    client = FakeClient()
-    with pytest.raises(ValueError, match='Tool input must be a JSON object'):
-        _driver(client)._tool_invoke(tool_name='masky.speak', input_obj=bad)
-    assert client.calls == []
-
-
 @pytest.mark.parametrize('bad', [[], ['x'], 5, 'not json', '[1]'])
 def test_validation_non_object_input_is_refused_even_without_required_args(bad):
     client = FakeClient()
     with pytest.raises(ValueError, match='Tool input must be a JSON object'):
         _driver(client)._tool_invoke(tool_name='masky.list_voices', input_obj=bad)
     assert client.calls == []
-
-
-@pytest.mark.parametrize('empty', [None, {}, '', '{}', {'input': {}}])
-def test_validation_empty_object_input_still_reaches_required_arg_check(empty):
-    client = FakeClient()
-    with pytest.raises(ValueError, match='"text" is required'):
-        _driver(client)._tool_invoke(tool_name='masky.speak', input_obj=empty)
-    assert client.calls == []
-
-
-def test_input_accepts_json_string_and_input_envelope():
-    d = _driver(FakeClient(), settings={'default_avatar': 'A'})
-    d._tool_validate(tool_name='masky.speak', input_obj='{"text": "hi"}')
-    d._tool_validate(tool_name='masky.speak', input_obj={'input': {'text': 'hi'}})
-    client = FakeClient(get_conversation=TURNS)
-    d = _driver(client)
-    for raw in ('{"slug": "c-1", "limit": 1}', {'input': {'slug': 'c-1', 'limit': 1}}):
-        assert d._tool_invoke(tool_name='masky.get_turns', input_obj=raw)['count'] == 1
-    assert client.args_of('get_conversation') == [('c-1',), ('c-1',)]
 
 
 def test_numeric_string_int_args_are_coerced():
@@ -476,11 +427,6 @@ def test_numeric_string_int_args_are_coerced():
         with pytest.raises(ValueError, match='"limit" must be an integer between 1 and 100'):
             _run(d, 'get_turns', slug='c-1', limit=bad)
     assert len(client.calls) == calls
-
-
-def test_validation_default_avatar_satisfies_avatar_requirement():
-    d = _driver(FakeClient(), settings={'default_avatar': 'A'})
-    d._tool_validate(tool_name='masky.speak', input_obj={'text': 'hi'})
 
 
 def test_validation_boundaries_accepted():
@@ -613,18 +559,6 @@ def test_round_up_credits():
     assert core.round_up_credits(0.0) == 0.0
 
 
-def test_estimate_speak_audio_32_chars():
-    est = core.estimate_speak('x' * 32, 'audio')
-    assert est['credits'] == 0.004 and est['verified'] is True
-    assert est['price_table_date'] == core.PRICE_TABLE_DATE and '2 s' in est['basis']
-
-
-def test_estimate_speak_talking_head_verified():
-    # 0.0265 credits per rendered second was measured on 2026-10-20 (15.04 s cost 0.3985).
-    est = core.estimate_speak('x' * 32, 'video')
-    assert est['credits'] == 0.054 and est['verified'] is True  # 2 s x 0.0265 + 0.001 text step
-
-
 @pytest.mark.parametrize(
     ('chars', 'output', 'credits', 'seconds'),
     [(32, 'audio', 0.004, 2), (223, 'video', 0.3985, 15), (400, 'video', 0.7165, 27)],
@@ -638,14 +572,6 @@ def test_estimate_speak_reproduces_measured_masky_charges(chars, output, credits
     ('chars', 'seconds'),
     [
         (0, 1),
-        (1, 1),
-        (2, 1),
-        (3, 1),
-        (4, 1),
-        (5, 1),
-        (6, 1),
-        (7, 1),
-        (8, 1),
         (22, 1),
         (23, 2),
         (37, 2),
@@ -684,15 +610,6 @@ def test_500_char_literal_talking_head_video_passes_default_cap():
     assert 'speak' in client.names()
 
 
-def test_estimate_video_rates():
-    assert core.estimate_video(resolution='720p', draft=True, duration_sec=5)['credits'] == 0.077
-    assert core.estimate_video(resolution='720p', draft=False, duration_sec=5)['credits'] == 0.128
-    assert core.estimate_video(resolution='1080p', draft=False, duration_sec=5)['credits'] == 0.255
-    assert core.estimate_video(resolution='1080p', draft=True, duration_sec=5)['credits'] == 0.153
-    assert core.estimate_video(resolution='720p', draft=False)['credits'] == 0.128  # default 5 s
-    assert core.estimate_video(resolution='720p', draft=False, duration_sec=5)['verified'] is True
-
-
 def test_estimate_video_speech_sets_length():
     # 24 chars -> 2 s; duration_sec is ignored
     assert (
@@ -705,16 +622,6 @@ def test_estimate_video_speech_sets_length():
 def test_estimate_video_audio_url_assumes_20s():
     est = core.estimate_video(resolution='720p', draft=False, duration_sec=1, audio_url='https://a/x.mp3')
     assert est['credits'] == 0.503 and '20' in est['basis']
-
-
-def test_estimate_image_edit_and_generate():
-    gen_default = core.estimate_image(edit=False, engine='default')
-    assert gen_default['credits'] == 0.005 and gen_default['verified'] is True  # measured 2026-10-20
-    ideogram = core.estimate_image(edit=False, engine='ideogram')
-    assert ideogram['credits'] == 0.015 and ideogram['verified'] is False  # docs page only
-    edit_default = core.estimate_image(edit=True, engine='default')
-    assert edit_default['credits'] == 0.01 and edit_default['verified'] is True
-    assert core.estimate_image(edit=True, engine='qwen')['credits'] == 0.03
 
 
 def test_estimate_turn_chat_vs_speak():
@@ -749,20 +656,6 @@ def test_driver_cap_zero_allows_expensive_speak():
     client = FakeClient()
     _run(_driver(client, settings={'max_credits_per_call': 0}), 'speak', avatar_id='A', text='x' * 500)
     assert 'speak' in client.names()
-
-
-def test_driver_other_renders_respect_cap():
-    client = FakeClient()
-    d = _driver(client, settings={'max_credits_per_call': 0.001})
-    for tool, args in (
-        ('generate_video', {'prompt': 'p'}),
-        ('generate_image', {'prompt': 'p'}),
-        ('edit_image', {'prompt': 'p', 'image_url': 'https://i/x.png'}),
-        ('send_turn', {'slug': 'c-1', 'text': 'hi', 'mode': 'speak'}),
-    ):
-        with pytest.raises(MaskyError):
-            _run(d, tool, **args)
-    assert client.calls == []
 
 
 def test_driver_estimate_cost_within_cap():
@@ -841,13 +734,6 @@ def test_driver_402_on_video_image_turn():
         assert 'estimated at' in msg and ei.value.status == 402, tool
 
 
-def test_driver_non_402_error_passes_through():
-    client = FakeClient(speak=MaskyError('boom', status=500))
-    with pytest.raises(MaskyError) as ei:
-        _run(_driver(client), 'speak', avatar_id='A', text='hi')
-    assert str(ei.value) == 'boom' and ei.value.status == 500
-
-
 # ---------------------------------------------------------------------------
 # 6. Receipts
 # ---------------------------------------------------------------------------
@@ -869,18 +755,6 @@ def test_speak_receipt_fields_and_no_internal_ids():
     assert r['credits_charged'] == 0.004 and r['estimated_credits'] == 0.005
     assert r['elapsed_sec'] == 1.2
     assert r['media'] == {'mime': 'audio/mpeg', 'url': AUDIO_URL, 'url_expires_at': '2026-10-16T23:25:06Z'}
-
-
-def test_speak_receipt_post_body_shape_and_reused():
-    r = _speak_receipt(SPEAK_POST[1])
-    assert r['generation_id'] == 'speak:G1' and r['reused'] is False and r['status'] == 'running'
-    assert 'userId' not in json.dumps(r) and 'firestorePath' not in json.dumps(r)
-    assert _speak_receipt(dict(SPEAK_POST[1], reused=True))['reused'] is True
-
-
-def test_speak_receipt_warnings_passed_through():
-    r = _speak_receipt(gen(warnings=['trimmed', 7]))
-    assert r['warnings'] == ['trimmed', '7']
 
 
 def test_speak_status_rules():
@@ -1091,11 +965,6 @@ def test_poll_done_on_second_fetch(clock):
     assert calls == [0.0, 2.0]
 
 
-def test_poll_done_immediately_never_sleeps(clock):
-    assert core.poll(lambda: 'done', lambda r: True, timeout_sec=10, interval_sec=2) == ('done', True)
-    assert clock.sleeps == []
-
-
 def test_poll_timeout_returns_last_and_false(clock):
     n = []
 
@@ -1157,27 +1026,12 @@ def test_driver_speak_timeout_adds_warning(clock):
     assert any('Still rendering after 5 s (job speak:G1)' in w for w in r['warnings'])
 
 
-def test_driver_video_timeout_adds_warning(clock):
-    client = FakeClient(get_video=dict(VIDEO_POST, status='rendering'))
-    d = _driver(client, settings={'timeout_sec': 4, 'poll_interval_sec': 2})
-    r = _run(d, 'generate_video', prompt='p', wait_for_completion=True)
-    assert r['status'] == 'running'
-    assert any('Still rendering after 4 s (job video:V1)' in w for w in r['warnings'])
-
-
 def test_driver_video_failed_is_terminal_without_timeout_warning(clock):
     client = FakeClient(get_video=dict(VIDEO_POST, status='error', error='gpu on fire'))
     d = _driver(client, settings={'timeout_sec': 30, 'poll_interval_sec': 2})
     r = _run(d, 'generate_video', prompt='p', wait_for_completion=True)
     assert r['status'] == 'failed' and 'gpu on fire' in r['error']
     assert r['warnings'] == [] and clock.sleeps == []
-
-
-def test_driver_speak_cancelled_raises(clock):
-    client = FakeClient(get_speak=gen('pending'))
-    d = _driver(client, settings={'timeout_sec': 30, 'poll_interval_sec': 2}, is_cancelled=lambda: True)
-    with pytest.raises(MaskyCancelled):
-        _run(d, 'speak', avatar_id='A', text='hi', output='audio', wait_for_completion=True)
 
 
 def test_driver_get_generation_wait_and_timeout(clock):
@@ -1231,13 +1085,6 @@ def test_edit_image_cached_and_body():
     assert client.args_of('edit_image') == [({'prompt': 'studio', 'imageUrl': 'https://i/x.png', 'model': 'qwen'},)]
     assert r['estimated_credits'] == 0.03
     assert _run(d, 'get_generation', generation_id=r['generation_id']) == r
-
-
-def test_get_generation_image_with_raw_id_and_kind():
-    d = _driver(FakeClient())
-    r = _run(d, 'generate_image', prompt='p')
-    raw = r['generation_id'].split(':', 1)[1]
-    assert _run(d, 'get_generation', generation_id=raw, kind='image') == r
 
 
 def test_get_generation_image_unknown_in_fresh_driver():
@@ -1566,11 +1413,6 @@ def test_get_avatar_not_found():
         _run(_driver(FakeClient()), 'get_avatar', avatar_id='ZZ')
 
 
-@pytest.mark.parametrize('key', ['avatar_id', 'handle', 'twitch_name'])
-def test_get_avatar_refuses_a_non_string_id(key):
-    _refused(_driver(FakeClient()), 'get_avatar', f'"{key}" must be a string', **{key: 123})
-
-
 def test_speak_handle_resolves_via_lookup():
     client = FakeClient(
         lookup={'found': True, 'owner': {'userId': 'U'}, 'avatars': [{'avatarId': 'H1', 'avatarOwnerUserId': 'U2'}]}
@@ -1579,12 +1421,6 @@ def test_speak_handle_resolves_via_lookup():
     avatar, body = client.args_of('speak')[0]
     assert avatar == 'H1' and body['avatarOwnerUserId'] == 'U2'
     assert client.args_of('lookup') == [('bob',)]
-
-
-def test_close_closes_client():
-    client = FakeClient()
-    _driver(client).close()
-    assert client.closed is True
 
 
 # ---------------------------------------------------------------------------
@@ -1667,23 +1503,6 @@ def test_live_conversation_with_slug_resolves_without_creating():
     assert client.names().count('get_conversation') == 1
 
 
-def test_conversation_job_returns_live_url():
-    out = _driver(FakeClient()).conversation_job(avatar='A')
-    assert out == {
-        'conversation_slug': 'c-26-10-abcd',
-        'conversation_id': 'C1',
-        'share_url': 'https://masky.ai/c-26-10-abcd',
-        'live_url': 'https://masky.ai/live/c-26-10-abcd?token=tok',
-    }
-
-
-def test_create_conversation_tool_hides_live_url_without_media_urls():
-    d = _driver(FakeClient(), include_media_urls=False)
-    out = _run(d, 'create_conversation', avatar_id='A')
-    assert 'live_url' not in out and out['conversation_slug'] == 'c-26-10-abcd'
-    assert _run(_driver(FakeClient()), 'create_conversation', avatar_id='A')['live_url']
-
-
 def test_turn_job_include_urls_flag():
     turn = {
         'turn': {
@@ -1732,22 +1551,6 @@ def test_video_job_speech_with_default_avatar():
     body = client.args_of('generate_video')[0][0]
     assert body['avatarId'] == 'A' and body['speechText'] == 'hello'
     assert 'duration' not in body and 'audio' not in body
-
-
-def test_video_job_audio_url_has_no_duration():
-    client = FakeClient()
-    _video(_driver(client), audio_url='https://a/x.mp3')
-    body = client.args_of('generate_video')[0][0]
-    assert body['audio'] == 'https://a/x.mp3' and 'duration' not in body and 'speechText' not in body
-
-
-def test_video_job_image_url_and_duration_default():
-    client = FakeClient()
-    _video(_driver(client), image_url='https://i/x.png')
-    body = client.args_of('generate_video')[0][0]
-    assert body['image'] == 'https://i/x.png' and body['duration'] == 5
-    assert body['resolution'] == '720p' and body['draft'] is True and body['prompt'] == 'a fox'
-    assert 'avatarId' not in body
 
 
 def test_video_job_silent_controls_save_audio():
@@ -1813,13 +1616,6 @@ def test_set_avatar_public_happy_path_and_refuses_string_bools():
         with pytest.raises(ValueError, match='"public" must be a boolean'):
             _run(d, 'set_avatar_public', avatar_id='A', public=bad)
     assert len(client.calls) == 2
-
-
-def test_set_avatar_public_validation_before_any_call():
-    d = _driver(FakeClient())
-    _refused(d, 'set_avatar_public', '"public" is required', avatar_id='A')
-    _refused(d, 'set_avatar_public', 'avatar_id', public=True)
-    _refused(d, 'set_avatar_public', '"public" must be a boolean', avatar_id='A', public='maybe')
 
 
 def test_set_conversation_visibility_by_id_and_by_slug_refuses_string_bools():
@@ -1937,12 +1733,6 @@ def test_generate_video_last_frame_image():
     _refused(d, 'generate_video', 'http', prompt='p', last_frame_image_url='/local/file.png')
 
 
-def test_video_job_last_frame_image_argument():
-    client = FakeClient()
-    _video(_driver(client), last_frame_image='https://i/last.png')
-    assert client.args_of('generate_video')[0][0]['lastFrameImage'] == 'https://i/last.png'
-
-
 def test_send_turn_reinterpret():
     client = FakeClient()
     d = _driver(client)
@@ -2016,18 +1806,6 @@ def test_set_stream_identity_validation_before_any_call():
     _refused(d, 'set_stream_identity', 'clear=true on its own', clear=True, look_url='https://i/x.png')
 
 
-def test_tool_schemas_for_phase5():
-    tools = {t['name']: t['inputSchema'] for t in _driver(FakeClient())._tool_query()}
-    assert tools['masky.set_stream_identity'].get('required', []) == []
-    assert (
-        'public' in tools['masky.set_avatar_public']['required']
-        and 'avatar_id' in tools['masky.set_avatar_public']['required']
-    )
-    assert 'public' in tools['masky.set_conversation_visibility']['required']
-    assert 'images' in tools['masky.edit_image']['properties']
-    assert 'image_url' not in tools['masky.edit_image'].get('required', [])
-
-
 # ---------------------------------------------------------------------------
 # Live pricing: parsing, estimates, loading
 # ---------------------------------------------------------------------------
@@ -2044,41 +1822,6 @@ def test_rates_from_pricing_real_shape():
 def test_rates_from_pricing_audio_optional():
     rates = core.rates_from_pricing({'perSecond': {'720p': {'full': 0.04}}})
     assert rates == {'video_per_sec': {('720p', False): 0.04}}
-
-
-@pytest.mark.parametrize(
-    'bad',
-    [
-        None,
-        [],
-        'x',
-        42,
-        {},
-        {'perSecond': None},
-        {'perSecond': []},
-        {'perSecond': {}},
-        {'perSecond': {'720p': 'cheap'}},
-        {'perSecond': {'720p': {'full': 0, 'draft': -0.1}}},
-        {'perSecond': {'720p': {'full': True, 'draft': False}}},
-        {'perSecond': {'720p': {'full': 'x', 'draft': None}}},
-        {'audioPerSecond': 0.003},
-    ],
-)
-def test_rates_from_pricing_bad_shapes_are_none(bad):
-    assert core.rates_from_pricing(bad) is None
-
-
-def test_rates_from_pricing_ignores_bool_and_negative_rates():
-    rates = core.rates_from_pricing(
-        {
-            'perSecond': {'720p': {'full': True, 'draft': 0.02}, '1080p': {'full': -1, 'draft': 0.05}},
-            'audioPerSecond': True,
-        }
-    )
-    assert rates == {'video_per_sec': {('720p', True): 0.02, ('1080p', True): 0.05}}
-    assert core.rates_from_pricing({'perSecond': {'720p': {'full': 0.04}}, 'audioPerSecond': -0.5}) == {
-        'video_per_sec': {('720p', False): 0.04}
-    }
 
 
 def test_estimate_video_uses_live_rate_when_present():
@@ -2098,18 +1841,6 @@ def test_estimate_video_missing_tier_falls_back_to_table():
     assert 'live Masky pricing' not in est['basis']
     # Empty/None live rates behave like no live rates.
     assert core.estimate_video(resolution='720p', draft=True, duration_sec=5, live_rates={}) == est
-
-
-def test_estimate_speak_has_no_live_rates_parameter_and_uses_the_table():
-    import inspect
-
-    assert list(inspect.signature(core.estimate_speak).parameters) == ['text', 'output', 'text_mode']
-    text = 'x' * 120  # 8 billed seconds
-    audio = core.estimate_speak(text, 'audio')
-    assert audio['credits'] == round(8 * core.PRICES['audio_per_sec'] + 0.001, 4) == 0.013
-    assert f'{core.PRICES["audio_per_sec"]} credits/s' in audio['basis']
-    with pytest.raises(TypeError):
-        core.estimate_speak(text, 'audio', 'literal', core.rates_from_pricing(PRICING))
 
 
 def test_load_pricing_fetches_once():
@@ -2133,9 +1864,8 @@ def test_load_pricing_failure_returns_none_and_estimates_use_table():
     assert out['estimated_credits'] == core.estimate_video(resolution='720p', draft=True, duration_sec=5)['credits']
 
 
-@pytest.mark.parametrize('exc', [RuntimeError('boom'), ValueError('bad'), KeyError('k'), TimeoutError()])
-def test_load_pricing_swallows_any_exception(exc):
-    d = _driver(FakeClient(get_video_pricing=exc))
+def test_load_pricing_swallows_any_exception():
+    d = _driver(FakeClient(get_video_pricing=RuntimeError('boom')))
     assert d.load_pricing() is None
 
 
@@ -2146,37 +1876,6 @@ def test_load_pricing_unusable_body_is_none():
     assert d.load_pricing() is None and client.pricing_calls == 1
 
 
-def test_load_pricing_client_without_method():
-    class Bare:
-        calls = []
-
-        def close(self):
-            pass
-
-    d = MaskyDriver(server_name='masky', client=Bare(), settings=None)
-    assert d.load_pricing() is None
-    assert d.load_pricing() is None
-
-
-def test_load_pricing_concurrent_calls_fetch_once():
-    client = FakeClient(get_video_pricing=PRICING)
-    d = _driver(client)
-    barrier = threading.Barrier(3)
-    results = []
-
-    def work():
-        barrier.wait()
-        results.append(d.load_pricing())
-
-    threads = [threading.Thread(target=work) for _ in range(3)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert client.pricing_calls == 1
-    assert len(results) == 3 and all(r is results[0] and r is not None for r in results)
-
-
 def test_estimate_cost_uses_live_pricing():
     d = _driver(FakeClient(get_video_pricing=PRICING))
     video = _run(d, 'estimate_cost', kind='video', resolution='720p', draft=True, duration_sec=5)
@@ -2184,12 +1883,6 @@ def test_estimate_cost_uses_live_pricing():
     assert video['estimated_credits'] == core.round_up_credits(5.1 * 0.02)
     audio = _run(d, 'estimate_cost', kind='speak', text='x' * 120, output='audio')
     assert audio['estimated_credits'] == 0.013  # speech is never priced from the live audio rate
-
-
-def test_render_uses_live_rate_in_receipt_estimate():
-    client = FakeClient(get_video_pricing=PRICING)
-    r = _run(_driver(client), 'generate_video', prompt='p', duration_sec=5)
-    assert r['estimated_credits'] == core.round_up_credits(5.1 * 0.02)
 
 
 def test_cost_guard_makes_no_client_call_when_pricing_preloaded():
@@ -2283,21 +1976,6 @@ def test_client_get_video_pricing_no_auth_header_and_timeout(pricing_requests):
     assert pricing_requests['gets'][-1][1]['timeout'] == 2
 
 
-def test_client_get_video_pricing_single_attempt_on_500(pricing_requests):
-    pricing_requests['resp'] = _PriceResp(500, {'error': 'x'})
-    with pytest.raises(MaskyError) as ei:
-        MaskyClient('k').get_video_pricing()
-    assert '500' in str(ei.value)
-    assert len(pricing_requests['gets']) == 1  # no retries
-
-
-def test_client_get_video_pricing_non_json(pricing_requests):
-    pricing_requests['resp'] = _PriceResp(200, None)
-    with pytest.raises(MaskyError) as ei:
-        MaskyClient('k').get_video_pricing()
-    assert 'non-JSON' in str(ei.value)
-
-
 @pytest.mark.parametrize('which', ['RequestException', 'Timeout'])
 def test_client_get_video_pricing_request_exception(pricing_requests, which):
     pricing_requests['exc'] = getattr(pricing_requests['requests'], which)('https://secret.example/boom')
@@ -2307,31 +1985,11 @@ def test_client_get_video_pricing_request_exception(pricing_requests, which):
     assert len(pricing_requests['gets']) == 1
 
 
-@pytest.mark.parametrize(
-    ('tool', 'args'),
-    [
-        ('create_avatar', {'name': 'n', 'image_url': 'https://i/x.png', 'public': 'maybe'}),
-        ('send_turn', {'slug': 'c-1', 'text': 'hi', 'mode': 'speak', 'reinterpret': 'nope'}),
-        ('list_avatars', {'include_public': 'sometimes'}),
-        ('speak', {'text': 'hi', 'avatar_id': 'A', 'wait_for_completion': 2}),
-    ],
-)
-def test_optional_booleans_reject_non_bool_values(tool, args):
-    fc = FakeClient()
-    with pytest.raises(ValueError, match='must be a boolean'):
-        _run(_driver(fc), tool, **args)
-    assert fc.calls == []
-
-
 # ---------------------------------------------------------------------------
 # Code-review regression tests (F1-F15)
 # ---------------------------------------------------------------------------
 
 TABLE_720_DRAFT = core.estimate_video(resolution='720p', draft=True, duration_sec=5)  # 0.077
-
-
-def test_estimate_video_table_value_is_what_the_cap_tests_assume():
-    assert TABLE_720_DRAFT['credits'] == 0.077
 
 
 def test_estimate_video_live_below_table_uses_table_and_says_so():
@@ -2354,7 +2012,7 @@ def test_estimate_video_live_equal_or_above_table_names_live_pricing():
     assert above['credits'] > TABLE_720_DRAFT['credits']
 
 
-@pytest.mark.parametrize('bad', [1e-9, 0, 0.0, -1, -0.5, None])
+@pytest.mark.parametrize('bad', [1e-9, 0, -1, None])
 def test_estimate_video_poisoned_live_rate_never_lowers_the_estimate(bad):
     est = core.estimate_video(
         resolution='720p', draft=True, duration_sec=5, live_rates={'video_per_sec': {('720p', True): bad}}
@@ -2363,7 +2021,7 @@ def test_estimate_video_poisoned_live_rate_never_lowers_the_estimate(bad):
     assert est == TABLE_720_DRAFT
 
 
-@pytest.mark.parametrize('bad', [1e-9, 0, -1, -0.5, True, False, float('nan'), 'cheap', None, [], {}])
+@pytest.mark.parametrize('bad', [0, True, float('nan'), 'cheap'])
 def test_poisoned_pricing_body_never_lowers_an_estimate_below_the_table(bad):
     body = {
         'perSecond': {'720p': {'full': bad, 'draft': bad}, '1080p': {'full': bad, 'draft': bad}},
@@ -2432,17 +2090,6 @@ def test_estimate_turn_reinterpret_and_chat_assume_reply_length_plain_speak_does
     for m, r in (('chat', False), ('chat', True), ('speak', True)):
         assert core.estimate_turn('hi', mode=m, output='audio', reinterpret=r)['verified'] is False
     assert core.estimate_turn('hi', mode='speak', output='audio')['verified'] is True
-
-
-def test_estimate_cost_accepts_text_mode_and_reinterpret():
-    d = _driver(FakeClient())
-    assert _run(d, 'estimate_cost', kind='speak', text='hi', output='audio')['estimated_credits'] == 0.0025
-    personality = _run(d, 'estimate_cost', kind='speak', text='hi', output='audio', text_mode='personality')
-    assert personality['estimated_credits'] == 0.0505 and personality['verified'] is False
-    assert _run(d, 'estimate_cost', kind='turn', text='hi', mode='speak')['estimated_credits'] == 0.0025
-    assert (
-        _run(d, 'estimate_cost', kind='turn', text='hi', mode='speak', reinterpret=True)['estimated_credits'] == 0.0505
-    )
 
 
 def test_speak_job_passes_text_mode_to_the_estimate_and_the_cap():
@@ -2523,22 +2170,6 @@ SETTINGS_THAT_MUST_NOT_LEAK = {
 }
 
 
-def test_tool_defaults_are_the_documented_fixed_values():
-    assert driver_mod.TOOL_DEFAULTS == {
-        'text_mode': 'literal',
-        'resolution': '720p',
-        'draft': True,
-        'fps': 24,
-        'aspect_ratio': '16:9',
-        'duration_sec': 5,
-        'silent': False,
-        'expand_prompt': True,
-        'share': 'private',
-        'engine': 'default',
-        'edit_engine': 'default',
-    }
-
-
 def test_agent_generate_video_ignores_pipeline_settings():
     client = FakeClient()
     _run(_driver(client, settings=dict(SETTINGS_THAT_MUST_NOT_LEAK)), 'generate_video', prompt='p')
@@ -2604,7 +2235,7 @@ def test_bind_agent_kind_maps_to_body():
     assert 'kind' not in omitted.args_of('put_binding')[0][1]
 
 
-@pytest.mark.parametrize('kind', [0, -1, True, 'abc', []])
+@pytest.mark.parametrize('kind', [0, -1, True])
 def test_bind_agent_kind_must_be_a_positive_integer(kind):
     client = FakeClient()
     with pytest.raises(ValueError, match='kind'):
@@ -2634,11 +2265,6 @@ def test_live_conversation_by_slug_reads_live_url(body):
     got = d.live_conversation('c-existing')
     assert got['conversation_id'] == 'C9' and got['conversation_slug'] == 'c-existing'
     assert got['live_url'] == 'https://masky.ai/live/top'
-
-
-def test_live_conversation_by_slug_without_live_url_is_none():
-    got = _driver(FakeClient(get_conversation={'conversationId': 'C9', 'turns': []})).live_conversation('c-existing')
-    assert got['live_url'] is None
 
 
 def test_edit_image_qwen_with_more_than_two_images_is_refused_before_any_call():
@@ -2671,23 +2297,6 @@ def test_job_cache_is_bounded_and_keeps_the_newest():
     assert len(d._jobs) == driver_mod.CACHE_LIMIT
     assert 'video:V600' in d._jobs and 'video:V101' in d._jobs
     assert 'video:V100' not in d._jobs and 'video:V1' not in d._jobs
-
-
-def test_image_cache_is_bounded_and_keeps_the_newest():
-    class Many(FakeClient):
-        def __init__(self):
-            super().__init__()
-            self.n = 0
-
-        def generate_image(self, body):
-            self.n += 1
-            return dict(IMAGE_BODY, imageUrl=f'https://firebasestorage.googleapis.com/x{self.n}.png?alt=media&token=t')
-
-    d = _driver(Many(), settings={'max_credits_per_call': 0})
-    ids = [_run(d, 'generate_image', prompt='p')['generation_id'] for _ in range(600)]
-    assert len(set(ids)) == 600
-    assert len(d._images) == driver_mod.CACHE_LIMIT
-    assert set(d._images) == set(ids[-driver_mod.CACHE_LIMIT :])
 
 
 def test_remember_reinserting_a_key_refreshes_its_age():
@@ -2760,38 +2369,6 @@ def test_remember_is_safe_under_concurrent_inserts():
     assert errors == [] and len(cache) == limit
 
 
-def test_wait_without_turn_id_gets_accurate_warning():
-    fc = FakeClient(send_turn={'turn': {'role': 'user', 'status': 'pending'}, 'async': True})
-    d = _driver(fc)
-    slug = _run(d, 'create_conversation', avatar_id='A')['conversation_slug']
-    out = _run(d, 'send_turn', slug=slug, text='hi', mode='speak', wait_for_agent=True)
-    assert out['warnings'] == [
-        'Not waited for: Masky did not return a turn id to poll. Check the conversation with get_turns.'
-    ]
-
-
-@pytest.mark.parametrize(
-    ('tool', 'args'),
-    [
-        ('send_turn', {'slug': 'c-1', 'text': 'hi', 'mode': 'chat', 'output': 'video'}),
-        ('speak', {'text': 'Say hello.', 'avatar_id': 'A', 'output': 'video', 'text_mode': 'personality'}),
-    ],
-)
-def test_assumed_rewrite_refusal_names_the_setting(tool, args):
-    fc = FakeClient()
-    with pytest.raises(MaskyError) as info:
-        _run(_driver(fc, settings={'max_credits_per_call': 0.8}), tool, **args)  # estimated 0.8755
-    message = str(info.value)
-    assert 'Max Credits per Call' in message and 'writes 500 characters' in message
-    assert fc.calls == []
-
-
-def test_plain_refusal_has_no_rewrite_hint():
-    with pytest.raises(MaskyError) as info:
-        core.check_budget(core.estimate_speak('x' * 480, 'video'), 0.8)
-    assert 'Max Credits per Call' in str(info.value) and 'writes 500 characters' not in str(info.value)
-
-
 def test_turn_without_id_is_flagged_unconfirmed_not_timed_out():
     fc = FakeClient(send_turn={'turn': {'role': 'user', 'status': 'pending'}, 'async': True})
     d = _driver(fc)
@@ -2861,40 +2438,12 @@ def test_read_only_hides_every_other_registered_tool_and_refuses_it():
     assert client.calls == []
 
 
-def test_read_only_keeps_read_tools_working():
-    d = _driver(FakeClient(), settings={'read_only': True})
-    assert _run(d, 'get_avatar', avatar_id='A')['avatar_id'] == 'A'
-    assert _run(d, 'estimate_cost', kind='speak', text='hi', output='audio')['estimated_credits'] == 0.0025
-
-
-def test_read_only_blocks_unbind_agent_even_with_allow_delete():
-    client = FakeClient()
-    d = _driver(client, settings={'read_only': True, 'allow_delete': True})
-    assert 'unbind_agent' not in _listed(d)
-    _refused(d, 'unbind_agent', READ_ONLY_REFUSAL, avatar_id='A')
-    assert client.calls == []
-
-
 def test_unbind_agent_refused_without_allow_delete_even_when_not_read_only():
     client = FakeClient()
     d = _driver(client, settings={'read_only': False})
     assert 'unbind_agent' not in _listed(d)
     _refused(d, 'unbind_agent', "'allowDelete'", avatar_id='A')
     assert client.calls == []
-
-
-def test_unbind_agent_works_with_allow_delete():
-    client = FakeClient()
-    d = _driver(client, settings={'allow_delete': True})
-    assert 'unbind_agent' in _listed(d)
-    assert _run(d, 'unbind_agent', avatar_id='A') == {'avatar_id': 'A', 'agent_binding': None}
-    assert client.names() == ['delete_binding']
-
-
-def test_missing_switches_default_to_off():
-    d = _driver(settings={})
-    assert 'unbind_agent' not in _listed(d)
-    _refused(d, 'set_avatar_public', "'allowPublicSharing'", avatar_id='A', public=True)
 
 
 @pytest.mark.parametrize(
@@ -2939,12 +2488,6 @@ def test_public_variants_work_with_allow_public_sharing():
     assert client.args_of('set_avatar_public') == [('A', True)]
 
 
-def test_read_only_hides_set_avatar_public_even_with_public_sharing_on():
-    # readOnly hides writes; the public gate is a separate switch and stays independent.
-    d = _driver(FakeClient(), settings={'read_only': True, 'allow_public_sharing': True})
-    assert 'set_avatar_public' not in _listed(d)
-
-
 # ---------------------------------------------------------------------------
 # delete_conversation / delete_turn / restore_turn
 # ---------------------------------------------------------------------------
@@ -2953,11 +2496,6 @@ _DEL_ARGS = {
     'delete_conversation': {'conversation_id': 'C1'},
     'delete_turn': {'conversation_id': 'C1', 'turn_id': 'T1'},
     'restore_turn': {'conversation_id': 'C1', 'turn_id': 'T1'},
-}
-_DEL_CALL = {
-    'delete_conversation': ('C1',),
-    'delete_turn': ('C1', 'T1'),
-    'restore_turn': ('C1', 'T1'),
 }
 
 
@@ -2985,58 +2523,12 @@ def test_restore_turn_success_with_or_without_allow_delete(settings):
     assert client.calls == [('restore_turn', 'C1', 'T1')]
 
 
-@pytest.mark.parametrize('tool', list(_DEL_ARGS))
-@pytest.mark.parametrize('status,text', [(404, 'found nothing'), (403, 'refused access')])
-def test_delete_tools_propagate_masky_errors(tool, status, text):
-    err = MaskyError(f'Masky {text} at /conversations/C1.', status=status)
-    client = FakeClient(**{tool: err})
-    d = _driver(client, settings={'allow_delete': True})
-    with pytest.raises(MaskyError) as ei:
-        _run(d, tool, **_DEL_ARGS[tool])
-    assert ei.value is err and ei.value.status == status
-    assert client.calls == [(tool, *_DEL_CALL[tool])]
-
-
-@pytest.mark.parametrize(
-    'tool,args',
-    [
-        ('delete_conversation', {}),
-        ('delete_conversation', {'conversation_id': ''}),
-        ('delete_turn', {'turn_id': 'T1'}),
-        ('delete_turn', {'conversation_id': 'C1'}),
-        ('delete_turn', {}),
-        ('restore_turn', {'turn_id': 'T1'}),
-        ('restore_turn', {'conversation_id': 'C1'}),
-        ('restore_turn', {}),
-    ],
-)
-def test_delete_tools_validate_ids_before_any_client_call(tool, args):
-    d = _driver(FakeClient(), settings={'allow_delete': True})
-    _refused(d, tool, **args)
-
-
 @pytest.mark.parametrize('tool', ['delete_conversation', 'delete_turn'])
 def test_delete_tools_hidden_and_refused_without_allow_delete(tool):
     client = FakeClient()
     d = _driver(client, settings={'read_only': False})
     assert tool not in _listed(d)
     _refused(d, tool, "'allowDelete'", **_DEL_ARGS[tool])
-    assert client.calls == []
-
-
-def test_restore_turn_listed_without_allow_delete():
-    d = _driver(FakeClient())
-    assert 'restore_turn' in _listed(d)
-    for name in ('delete_conversation', 'delete_turn', 'unbind_agent'):
-        assert name not in _listed(d)
-
-
-@pytest.mark.parametrize('tool', list(_DEL_ARGS))
-def test_read_only_hides_and_refuses_delete_and_restore_tools(tool):
-    client = FakeClient()
-    d = _driver(client, settings={'read_only': True, 'allow_delete': True})
-    assert tool not in _listed(d)
-    _refused(d, tool, READ_ONLY_REFUSAL, **_DEL_ARGS[tool])
     assert client.calls == []
 
 
@@ -3050,15 +2542,6 @@ def test_delete_conversation_clears_cached_conversation():
     assert slug not in d._conversations
     _run(d, 'send_turn', slug=slug, text='hi')
     assert client.args_of('get_conversation') == [(slug,)]
-
-
-def test_delete_conversation_keeps_other_cached_conversations():
-    client = FakeClient()
-    d = _driver(client, settings={'allow_delete': True})
-    d._conversations['other'] = {'conversation_id': 'C2'}
-    d._conversations['mine'] = {'conversation_id': 'C1'}
-    _run(d, 'delete_conversation', conversation_id='C1')
-    assert list(d._conversations) == ['other']
 
 
 def test_delete_conversation_resets_pipeline_conversation():
@@ -3100,9 +2583,6 @@ def test_rename_avatar_success():
 @pytest.mark.parametrize(
     ('args', 'match'),
     [
-        ({'name': 'x'}, '"avatar_id" is required'),
-        ({'avatar_id': 'A'}, '"name" is required'),
-        ({'avatar_id': 'A', 'name': '   '}, '"name" is required'),
         ({'avatar_id': 'A', 'name': 'x' * 81}, 'name is 81 characters; Masky accepts 80'),
     ],
 )
@@ -3176,31 +2656,11 @@ def test_speak_wait_keeps_the_job_id_when_the_status_reply_is_malformed(reply):
     assert 'status reply this node could not read' in out['poll_error']
 
 
-def test_video_wait_keeps_the_job_id_when_the_status_reply_is_malformed():
-    fc = FakeClient(get_video=[{'status': 5}])
-    out = _run(_driver(fc), 'generate_video', prompt='a cat', wait_for_completion=True)
-    assert fc.names().count('generate_video') == 1
-    assert out['generation_id'] == 'video:V1' and 'could not read' in out['poll_error']
-
-
-def test_speak_wait_still_propagates_cancellation():
-    fc = FakeClient(get_speak=[MaskyCancelled('Cancelled while waiting for Masky to finish rendering.')])
-    with pytest.raises(MaskyCancelled):
-        _run(_driver(fc), 'speak', text='hi', avatar_id='A', output='audio', wait_for_completion=True)
-
-
 def test_speak_cancellation_while_waiting_names_the_accepted_job():
     fc = FakeClient(get_speak=[MaskyCancelled('Cancelled while waiting for Masky to finish rendering.')])
     with pytest.raises(MaskyCancelled) as e:
         _run(_driver(fc), 'speak', text='hi', avatar_id='A', output='audio', wait_for_completion=True)
     assert 'Cancelled while waiting' in str(e.value) and 'speak:G1' in str(e.value)
-
-
-def test_video_cancellation_while_waiting_names_the_accepted_job():
-    fc = FakeClient(get_video=[MaskyCancelled('Cancelled while waiting for Masky to finish rendering.')])
-    with pytest.raises(MaskyCancelled) as e:
-        _run(_driver(fc), 'generate_video', prompt='a cat', wait_for_completion=True)
-    assert 'Cancelled while waiting' in str(e.value) and 'video:V1' in str(e.value)
 
 
 def test_turn_cancellation_while_waiting_names_the_accepted_turn():

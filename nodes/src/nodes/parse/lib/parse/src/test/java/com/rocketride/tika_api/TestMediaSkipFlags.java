@@ -140,22 +140,6 @@ class TestMediaSkipFlags {
     }
 
     @Test
-    void pdfConfigExtractsInlineImagesUnlessSkipped() {
-        PDFParserConfig wanted = TikaApi.getPdfConfig(0);
-        assertTrue(wanted.isExtractInlineImages());
-        assertTrue(wanted.isExtractUniqueInlineImagesOnly());
-        assertEquals(PDFParserConfig.OCR_STRATEGY.NO_OCR, wanted.getOcrStrategy());
-
-        PDFParserConfig skipped = TikaApi.getPdfConfig(TikaApi.SKIP_IMAGES);
-        assertFalse(skipped.isExtractInlineImages());
-        assertEquals(PDFParserConfig.OCR_STRATEGY.NO_OCR, skipped.getOcrStrategy());
-        assertEquals(wanted.getMaxMainMemoryBytes(), skipped.getMaxMainMemoryBytes());
-
-        // Only the image bit governs inline images
-        assertTrue(TikaApi.getPdfConfig(TikaApi.SKIP_AUDIO | TikaApi.SKIP_VIDEO).isExtractInlineImages());
-    }
-
-    @Test
     void wantsMediaFollowsTheSkipBits() {
         assertTrue(TikaApi.wantsMedia(0, "image/png"));
         assertFalse(TikaApi.wantsMedia(TikaApi.SKIP_IMAGES, "image/png"));

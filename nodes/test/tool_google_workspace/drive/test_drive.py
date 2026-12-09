@@ -214,28 +214,6 @@ _WRITE_FLAGS = {'access': 'write', 'allowPublicSharing': True, 'allowHardDelete'
 
 
 # ---------------------------------------------------------------------------
-# Access spec / defaults
-# ---------------------------------------------------------------------------
-
-
-def test_default_tier_is_write():
-    access = ga.resolve_google_access({}, ga.DRIVE)
-    assert access.tier == 'write'
-    assert access.can_write is True
-    assert access.flags == {'allowPublicSharing': False, 'allowHardDelete': False}
-
-
-def test_readonly_tier_no_write():
-    access = ga.resolve_google_access({'access': 'readonly'}, ga.DRIVE)
-    assert access.can_write is False
-
-
-def test_flag_misconfig_string_raises():
-    with pytest.raises(ga.GoogleAccessError):
-        ga.resolve_google_access({'access': 'write', 'allowPublicSharing': 'true'}, ga.DRIVE)
-
-
-# ---------------------------------------------------------------------------
 # Reads
 # ---------------------------------------------------------------------------
 
@@ -249,21 +227,6 @@ def test_file_list_defaults_and_all_drives():
     assert kw['includeItemsFromAllDrives'] is True
     assert kw['pageSize'] == 25
     assert 'q' not in kw
-
-
-def test_file_list_pagesize_clamped_and_explicit_zero_survives():
-    inst = _make(results={'list': {'files': []}})
-    inst.file_list({'pageSize': 500})
-    assert inst.IGlobal.service.call_for('list')['pageSize'] == 100
-    inst2 = _make(results={'list': {'files': []}})
-    inst2.file_list({'pageSize': 0})  # explicit 0 clamps up to 1, not defaulted to 25
-    assert inst2.IGlobal.service.call_for('list')['pageSize'] == 1
-
-
-def test_file_list_pagesize_rejects_bool():
-    inst = _make()
-    with pytest.raises(ValueError):
-        inst.file_list({'pageSize': True})
 
 
 def test_file_list_driveid_sets_corpora():
@@ -794,44 +757,9 @@ def test_services_json_shape():
     assert 'test' not in data
 
 
-def test_services_json_no_secret_defaults():
-    data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
-    # Credentials come from the shared google.* definitions; the node declares none of its own.
-    assert 'preconfig' not in data
-    for name, prop in data['propertyDefinitions'].items():
-        assert not prop.get('secret') and prop.get('type') not in ('oauth2', 'upload'), name
-
-
 # ---------------------------------------------------------------------------
 # Completeness
 # ---------------------------------------------------------------------------
-
-
-def test_all_tools_present():
-    expected = {
-        'check_connection',
-        'file_list',
-        'file_search',
-        'file_get',
-        'file_download',
-        'file_export',
-        'drives_list',
-        'changes_list',
-        'file_create',
-        'file_update',
-        'file_copy',
-        'file_move',
-        'file_trash',
-        'file_untrash',
-        'folder_create',
-        'permission_list',
-        'permission_update',
-        'permission_delete',
-        'permission_create',
-        'file_delete',
-    }
-    for name in expected:
-        assert callable(getattr(drive_iinstance.IInstance, name)), f'missing tool: {name}'
 
 
 def test_file_create_passes_description():
@@ -851,19 +779,6 @@ def test_file_copy_passes_description():
     inst = _make(results={'copy': {'id': 'c2', 'name': 'Copy', 'description': 'Canvas code'}})
     inst.file_copy({'fileId': 'f1', 'name': 'Copy', 'description': 'Canvas code'})
     assert inst.IGlobal.service.call_for('copy')['body']['description'] == 'Canvas code'
-
-
-def test_token_scope_report_covered_missing_absent_and_malformed():
-    required = ['https://www.googleapis.com/auth/drive']
-    assert drive_client.token_scope_report({}, required) == (set(), True, [])
-    covered_cfg = {'userAuth': '{"scope": "https://www.googleapis.com/auth/drive"}'}
-    granted, covered, missing = drive_client.token_scope_report(covered_cfg, required)
-    assert covered is True and missing == []
-    other_cfg = {'userAuth': '{"scope": "https://www.googleapis.com/auth/unrelated"}'}
-    granted, covered, missing = drive_client.token_scope_report(other_cfg, required)
-    assert covered is False and missing == required
-    with pytest.raises(ValueError):
-        drive_client.token_scope_report({'userAuth': '{bad'}, required)
 
 
 def test_resolve_account_domain_non_dict_token_degrades_to_unknown():

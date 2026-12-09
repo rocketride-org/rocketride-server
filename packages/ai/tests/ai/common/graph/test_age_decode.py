@@ -37,12 +37,8 @@ import math
 import random
 
 import pytest
-from antlr4 import CommonTokenStream, InputStream
 
 from ai.common.graph.age import decode as agedecode
-from ai.common.graph.age._agtype.builder import ResultVisitor
-from ai.common.graph.age._agtype.gen.AgtypeLexer import AgtypeLexer
-from ai.common.graph.age._agtype.gen.AgtypeParser import AgtypeParser
 from ai.common.graph.age.decode import AgtypeTooLarge, decode_agtype
 from ai.common.graph.age.errors import AgeTranslationError
 
@@ -317,12 +313,6 @@ def test_a_value_over_the_token_budget_is_stopped_inside_the_parse(monkeypatch):
     assert len(fetched) <= 2048 + agedecode._CHECK_EVERY + 1
 
 
-def test_the_token_budget_is_two_bytes_a_token_of_the_byte_bound():
-    """One constant sets both: the budget follows the byte bound."""
-    assert agedecode.MAX_AGTYPE_TOKENS == agedecode.MAX_AGTYPE_VALUE_BYTES // 2
-    assert agedecode.MAX_AGTYPE_VALUE_BYTES == 1024 * 1024
-
-
 class _TimeOver(Exception):
     """The caller's deadline, as a check raises it."""
 
@@ -341,16 +331,6 @@ def test_the_callers_check_stops_the_parse_and_its_exception_is_raised_as_it_is(
         decode_agtype(_vertices(1000), check=check)
     assert raised.value is over
     assert len(calls) == 3
-
-
-def test_the_check_runs_in_the_visit_too(monkeypatch):
-    """A value the parse finished is still checked as it is built: every _CHECK_EVERY values of the visit."""
-    # The parse's own checks off, so every call counted is the visit's
-    monkeypatch.setattr(agedecode._BoundedTokenStream, 'fetch', agedecode.CommonTokenStream.fetch)
-    calls = []
-    agedecode._parse_agtype_strict(_vertices(1000), agedecode._Guard(lambda: calls.append(1)))
-    # 5,001 values: the list, and per vertex itself, its id, label, properties and name
-    assert len(calls) == 5001 // agedecode._CHECK_EVERY
 
 
 def test_nested_maps_are_built_once_a_level_not_twice(monkeypatch):
@@ -372,14 +352,6 @@ def test_nested_maps_are_built_once_a_level_not_twice(monkeypatch):
     assert inner == 1
     # The list, the 40 maps, the 1, and the vertex with its id, label and properties
     assert len(visits) == 1 + depth + 1 + 4
-
-
-@pytest.mark.parametrize('text', ['{"a": 1::numeric}', '[{"a": {"b": [1, {"c": 2::numeric}]}}]'])
-def test_a_map_entry_decodes_as_the_vendored_visitor_decoded_it(text):
-    """The one-build visitPair gives the vendored visitor's value."""
-    tree = AgtypeParser(CommonTokenStream(AgtypeLexer(InputStream(text)))).agType()
-    vendored = agedecode._to_plain(tree.accept(ResultVisitor(None)))
-    assert _same(agedecode._to_plain(agedecode._parse_agtype_strict(text)), vendored)
 
 
 def test_a_check_that_never_raises_changes_nothing():

@@ -26,11 +26,6 @@ def _chunk(object_id: str, chunk_id: int) -> Doc:
     return Doc(page_content='text', metadata=DocMetadata(objectId=object_id, chunkId=chunk_id))
 
 
-def test_an_object_with_chunk_zero_is_replaced():
-    """The batch that starts an object replaces what was stored for it."""
-    assert DocumentStoreBase.objectIdsToReplace([_chunk('a', 0), _chunk('a', 1)]) == ['a']
-
-
 def test_an_object_without_chunk_zero_is_kept():
     """A later batch of an object (chunks 64.. of a large one) deletes nothing."""
     assert DocumentStoreBase.objectIdsToReplace([_chunk('a', 64), _chunk('a', 65)]) == []

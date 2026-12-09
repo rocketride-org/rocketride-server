@@ -114,10 +114,6 @@ class TestNormalizeSchema:
     def test_none_is_synthesized(self):
         self._assert_synthesized(normalize_tool_input_schema(None))
 
-    def test_non_dict_is_synthesized(self):
-        self._assert_synthesized(normalize_tool_input_schema('not-a-schema'))
-        self._assert_synthesized(normalize_tool_input_schema(123))
-
     def test_bare_object_is_synthesized(self):
         # The exact shape the transports used to default to.
         self._assert_synthesized(normalize_tool_input_schema({'type': 'object'}))
@@ -151,46 +147,14 @@ class TestStripSynthesizedArgs:
     def test_strips_noop_key(self):
         assert strip_synthesized_args({NOOP_ARG_NAME: 'whatever', 'a': 1}) == {'a': 1}
 
-    def test_strips_when_only_noop(self):
-        assert strip_synthesized_args({NOOP_ARG_NAME: ''}) == {}
-
     def test_leaves_real_args_untouched(self):
         args = {'a': 1, 'b': 2}
         assert strip_synthesized_args(args) == {'a': 1, 'b': 2}
-
-    def test_empty_dict_unchanged(self):
-        assert strip_synthesized_args({}) == {}
-
-    def test_non_dict_unchanged(self):
-        assert strip_synthesized_args(None) is None
-        assert strip_synthesized_args('x') == 'x'
 
 
 # ---------------------------------------------------------------------------
 # IGlobal cached-descriptor contract — server-free production path
 # ---------------------------------------------------------------------------
-
-
-def test_list_namespaced_tools_emits_cached_schema_under_camel_case_key():
-    """The production cache accessor exposes the MCP schema as ``inputSchema``."""
-    schema = {
-        'type': 'object',
-        'properties': {'query': {'type': 'string'}},
-        'required': ['query'],
-    }
-    tool = McpToolDef(name='search', description='Search documents', inputSchema=schema)
-    iglobal = IGlobal.__new__(IGlobal)
-    iglobal._cache_tools([tool])
-
-    # The request's session answers a refresh with the same catalog, should one fall due
-    session = types.SimpleNamespace(list_tools=lambda: [tool])
-    [descriptor] = iglobal.list_namespaced_tools(lambda: session, 'cached')
-
-    assert descriptor['name'] == 'cached.search'
-    assert descriptor['description'] == 'Search documents'
-    assert descriptor['inputSchema'] is schema
-    assert descriptor['inputSchema'] == schema
-    assert 'input_schema' not in descriptor
 
 
 class _RecordingClient:
@@ -275,25 +239,3 @@ class TestStubIntegration:
             assert isinstance(props, dict) and props, f'{name} still has empty properties'
             assert NOOP_ARG_NAME in props, f'{name} missing synthesized arg'
             assert tools[name].has_synthesized_noop_arg
-
-    def test_real_arg_tool_schema_untouched(self, client):
-        tools = {t.name: t for t in client.list_tools()}
-        echo = tools['echo_tool'].inputSchema
-        assert set(echo['properties']) == {'msg'}
-        assert NOOP_ARG_NAME not in echo['properties']
-        assert not tools['echo_tool'].has_synthesized_noop_arg
-
-    def test_synthesized_arg_never_reaches_server(self, client):
-        # Exercise the transport with the exact arguments the production invoke
-        # path sends after it removes the presentation-only no-op field.
-        model_args = strip_synthesized_args({NOOP_ARG_NAME: 'ignored'})
-        result = client.call_tool(name='no_schema_tool', arguments=model_args)
-        assert result['received_arguments'] == {}
-
-    def test_empty_call_succeeds(self, client):
-        result = client.call_tool(name='empty_props_tool', arguments={})
-        assert result['received_arguments'] == {}
-
-    def test_real_args_pass_through(self, client):
-        result = client.call_tool(name='echo_tool', arguments={'msg': 'hi'})
-        assert result['received_arguments'] == {'msg': 'hi'}

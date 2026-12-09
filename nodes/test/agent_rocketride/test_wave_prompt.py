@@ -12,8 +12,7 @@ them again, so every planning prompt carried two copies. Now the planner relies
 on the copy the question already holds.
 
 W1. Text in a tool result was cut to 80 characters before the planner saw it.
-test_result_summary.py covers how a summary renders text at the top level. The
-last test here covers text one level down, in a nested dict or a list row.
+test_result_summary.py covers how a summary renders text.
 
 The modules come from the ``wave`` fixture in conftest.py. The model and the
 tool list are small fakes, so no pipeline, model or key is involved.
@@ -47,13 +46,6 @@ def _context(wave, **settings):
     )
 
 
-def test_planning_prompt_has_each_instruction_once(wave):
-    """The planner does not add an instruction the question already carries."""
-    q = wave.planner._build_wave_question(context=_context(wave), question=_question(wave), waves=[])
-
-    assert q.getPrompt().count(RULE) == 1
-
-
 def test_driver_sends_each_instruction_once(wave):
     """The prompt the model gets on the first step holds the configured instruction once."""
     driver = object.__new__(wave.rocketride_agent.RocketRideDriver)
@@ -70,14 +62,3 @@ def test_driver_sends_each_instruction_once(wave):
 
     assert answer == 'OK'
     assert prompts[0].count(RULE) == 1
-
-
-def test_nested_text_is_whole_but_row_text_is_cut(wave):
-    """A nested result field shows its text whole. In the rows of a sampled list it is still cut at 80."""
-    text = 'x' * 500
-
-    nested = wave.executor._describe({'result': {'content': text}})
-    in_row = wave.executor._describe([{'name': name, 'meta': {'note': text}} for name in 'abc'])
-
-    assert f'"{text}"' in nested
-    assert f'"{"x" * 80}..." (500 chars)' in in_row

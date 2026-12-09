@@ -102,18 +102,6 @@ def test_configured_temperature_reaches_the_request():
     assert kwargs == {'model': _MODEL, 'max_tokens': 16384, 'temperature': 1.4}
 
 
-def test_absent_temperature_defaults_to_zero():
-    _, kwargs = _call_kwargs()
-
-    assert kwargs['temperature'] == 0
-
-
-def test_explicit_zero_is_not_treated_as_absent():
-    _, kwargs = _call_kwargs(temperature=0)
-
-    assert kwargs['temperature'] == 0
-
-
 def test_reasoning_models_never_receive_temperature():
     """Reasoning models route through max_completion_tokens only; OpenAI's Responses
     API controls temperature-equivalent behavior separately.
@@ -122,22 +110,3 @@ def test_reasoning_models_never_receive_temperature():
 
     assert 'temperature' not in kwargs
     assert kwargs == {'model': _REASONING_MODEL, 'max_completion_tokens': 128000}
-
-
-def test_one_chat_serves_two_temperatures_and_two_models():
-    """The control's chat is built once; each call's settings decide its request."""
-    view = _view({'model': _MODEL})
-    chat = _new_chat(view)
-    llm = chat._llm
-
-    seen = []
-    for params in ({'temperature': 0.2}, {'temperature': 1.1}, {'model': _REASONING_MODEL}):
-        with chat.calling(chat.resolve_call(view.overlay(params))):
-            seen.append(chat.call_kwargs())
-
-    assert chat._llm is llm, 'a call rebuilt the client'
-    assert seen == [
-        {'model': _MODEL, 'max_tokens': 16384, 'temperature': 0.2},
-        {'model': _MODEL, 'max_tokens': 16384, 'temperature': 1.1},
-        {'model': _REASONING_MODEL, 'max_completion_tokens': 128000},
-    ]

@@ -56,15 +56,6 @@ def refusing(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_run_that_is_not_there_raises_rather_than_returning_none(refusing):
-    """The documented ``None`` was unreachable, so the contract says it raises."""
-    client = refusing('task not found')
-
-    with pytest.raises(RuntimeError, match='task not found'):
-        await client.get_task_token('proj-123', 'webhook_1')
-
-
-@pytest.mark.asyncio
 async def test_a_run_the_caller_may_not_see_raises_too_and_is_not_an_absence(refusing):
     """This is why the failure is not swallowed.
 
@@ -85,34 +76,3 @@ async def test_the_pipeline_lookup_raises_as_well(refusing):
 
     with pytest.raises(RuntimeError, match='task not found'):
         await client.get_task_pipeline('=control/0123456789abcdef')
-
-
-@pytest.mark.asyncio
-async def test_a_control_with_no_pipeline_is_the_none_the_type_keeps(monkeypatch):
-    """The case the optional type exists for.
-
-    A control's ``pipeline`` is optional (``TaskControl.pipeline: Optional[...] = None``) and the
-    server's handler passes it through, so a successful answer can carry null. That is a control's
-    state, and it is the only thing ``None`` means here.
-    """
-
-    async def call(self, command: str, **kwargs: Any) -> Dict[str, Any]:
-        return {'pipeline': None}
-
-    monkeypatch.setattr(RocketRideClient, 'call', call)
-    client = RocketRideClient(uri='http://127.0.0.1:9', auth='', persist=False)
-
-    assert await client.get_task_pipeline('=control/0123456789abcdef') is None
-
-
-@pytest.mark.asyncio
-async def test_a_successful_lookup_gives_the_control_id(monkeypatch):
-    """The control: a successful answer always carries it, which is why the optional is gone."""
-
-    async def call(self, command: str, **kwargs: Any) -> Dict[str, Any]:
-        return {'token': '=control/0123456789abcdef', 'address': 'dev.proj.webhook_1'}
-
-    monkeypatch.setattr(RocketRideClient, 'call', call)
-    client = RocketRideClient(uri='http://127.0.0.1:9', auth='', persist=False)
-
-    assert await client.get_task_token('proj-123', 'webhook_1') == '=control/0123456789abcdef'

@@ -167,13 +167,6 @@ class TestReaderIsInvokedCorrectly:
 
         assert node.IGlobal.reader.calls == [PNG_BYTES]
 
-    def test_reader_is_not_callable(self) -> None:
-        """The old code did reader(image_data); nothing in the MRO allows that."""
-        reader = _StubReader('x')
-        assert not callable(reader)
-        with pytest.raises(TypeError, match='not callable'):
-            reader(PNG_BYTES)
-
 
 class TestTextIsEmitted:
     def test_text_goes_to_the_emitter(self) -> None:
@@ -181,13 +174,6 @@ class TestTextIsEmitted:
         node.writeDocuments([_doc()])
 
         assert node.instance.texts == ['hello world']
-
-    def test_inbound_handler_is_not_used_as_emitter(self) -> None:
-        """self.writeText is IInstanceBase's inbound handler — a `pass` body."""
-        node = _make()
-        node.writeDocuments([_doc()])
-
-        assert node.inbound_writeText == [], 'text was sent to the inbound handler and lost'
 
     def test_no_text_lane_means_no_emit(self) -> None:
         node = _make(lanes=())

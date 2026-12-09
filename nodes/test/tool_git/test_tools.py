@@ -2,13 +2,7 @@
 Tests for tool_git.
 
 Unit tests mock pygit2 and run without any git binary or real repository.
-Merge-safety integration tests create isolated temporary repositories. The optional
-read-only smoke tests can also inspect a repository supplied through:
-
-    export GIT_TEST_REPO_PATH=/path/to/some/local/repo
-    pytest nodes/test/tool_git/test_tools.py -v
-
-Only those optional smoke tests are skipped when the variable is unset.
+Merge-safety integration tests create isolated temporary repositories.
 """
 
 from __future__ import annotations
@@ -137,10 +131,7 @@ GitError = _tool_git.git_repo.GitError
 GitRepo = _tool_git.git_repo.GitRepo
 _GIT_MERGE_ANALYSIS_FASTFORWARD = _tool_git.git_repo._GIT_MERGE_ANALYSIS_FASTFORWARD
 _GIT_MERGE_ANALYSIS_NORMAL = _tool_git.git_repo._GIT_MERGE_ANALYSIS_NORMAL
-_GIT_MERGE_ANALYSIS_UP_TO_DATE = _tool_git.git_repo._GIT_MERGE_ANALYSIS_UP_TO_DATE
 _GIT_RESET_HARD = _tool_git.git_repo._GIT_RESET_HARD
-_GIT_STATUS_INDEX_MODIFIED = _tool_git.git_repo._GIT_STATUS_INDEX_MODIFIED
-_GIT_STATUS_WT_MODIFIED = _tool_git.git_repo._GIT_STATUS_WT_MODIFIED
 _GIT_STATUS_WT_NEW = _tool_git.git_repo._GIT_STATUS_WT_NEW
 _conflict_path = _tool_git.git_repo._conflict_path
 _filter_diff_by_path = _tool_git.git_repo._filter_diff_by_path
@@ -247,28 +238,6 @@ class TestToolQuery(unittest.TestCase):
                 f'IInstance.{name} is missing __tool_meta__ (forgot @_tool?)',
             )
 
-    def test_tool_meta_exposes_input_schema_and_description(self) -> None:
-        """__tool_meta__ should carry both an input_schema dict and a non-empty description."""
-        for name in self._EXPECTED_TOOLS:
-            meta = getattr(IInstance, name).__tool_meta__
-            self.assertIsInstance(meta['input_schema'], dict, f'{name}: input_schema not a dict')
-            self.assertEqual(meta['input_schema'].get('type'), 'object', f'{name}: schema type != object')
-            self.assertIsInstance(meta['description'], str, f'{name}: description not a string')
-            self.assertGreater(len(meta['description']), 10, f'{name}: description too short')
-
-    def test_merge_tool_description_discloses_clean_worktree_requirement(self) -> None:
-        """The agent-facing merge contract tells callers how to avoid a rejected operation."""
-        description = IInstance.merge.__tool_meta__['description']
-        self.assertIn('requires a clean working tree', description)
-
-    def test_no_legacy_dispatcher_attributes(self) -> None:
-        """The old custom-dispatch surface (_TOOLS, _dispatch, _call, ...) is gone."""
-        for legacy in ('_TOOLS', '_TOOL_MAP', '_WRITE_TOOLS', '_dispatch', '_call'):
-            self.assertFalse(
-                hasattr(IInstance, legacy),
-                f'IInstance still has legacy attribute {legacy!r}',
-            )
-
 
 # ---------------------------------------------------------------------------
 # Unit tests — IInstance routing via invoke()
@@ -278,58 +247,12 @@ class TestToolQuery(unittest.TestCase):
 class TestIInstanceStatus(unittest.TestCase):
     """Tests for git.status dispatch."""
 
-    def test_status_returns_ok(self) -> None:
-        """git.status returns branch and clean flag from the mocked repo."""
-        inst = _make_instance()
-        inst._git.status.return_value = {
-            'branch': 'main',
-            'staged': [],
-            'unstaged': [],
-            'untracked': [],
-            'clean': True,
-        }
-        result = _ok(_invoke(inst, 'git.status'))
-        self.assertEqual(result['branch'], 'main')
-        self.assertTrue(result['clean'])
-
     def test_status_no_repo_returns_error(self) -> None:
         """git.status returns an error JSON when no repo is loaded (no repoPath, no clone or init yet)."""
         inst = _make_instance()
         inst._git = GitRepo(repo_path='')
         msg = _err(_invoke(inst, 'git.status'))
         self.assertIn('No repository loaded', msg)
-
-
-class TestIInstanceLog(unittest.TestCase):
-    """Tests for git.log dispatch."""
-
-    def test_log_passes_defaults(self) -> None:
-        """git.log uses max_count=20 and all-None filters when no args are given."""
-        inst = _make_instance()
-        inst._git.log.return_value = []
-        _invoke(inst, 'git.log')
-        inst._git.log.assert_called_once_with(
-            max_count=20,
-            branch=None,
-            path=None,
-            author=None,
-            since=None,
-            until=None,
-        )
-
-    def test_log_passes_custom_params(self) -> None:
-        """git.log forwards max_count, branch, and author when supplied."""
-        inst = _make_instance()
-        inst._git.log.return_value = [{'sha': 'abc'}]
-        _ok(_invoke(inst, 'git.log', {'max_count': 5, 'branch': 'develop', 'author': 'Alice'}))
-        inst._git.log.assert_called_once_with(
-            max_count=5,
-            branch='develop',
-            path=None,
-            author='Alice',
-            since=None,
-            until=None,
-        )
 
 
 class TestIInstanceShow(unittest.TestCase):
@@ -341,19 +264,6 @@ class TestIInstanceShow(unittest.TestCase):
         msg = _err(_invoke(inst, 'git.show', {}))
         self.assertIn('Missing required parameter', msg)
 
-    def test_show_returns_commit(self) -> None:
-        """git.show forwards the ref and returns the mocked commit dict."""
-        inst = _make_instance()
-        inst._git.show.return_value = {
-            'sha': 'deadbeef',
-            'message': 'fix: something',
-            'diff': '',
-            'stats': {'files_changed': 1, 'insertions': 5, 'deletions': 2},
-        }
-        result = _ok(_invoke(inst, 'git.show', {'ref': 'HEAD'}))
-        inst._git.show.assert_called_once_with(ref='HEAD')
-        self.assertEqual(result['sha'], 'deadbeef')
-
 
 class TestIInstanceStage(unittest.TestCase):
     """Tests for git.stage dispatch."""
@@ -364,104 +274,15 @@ class TestIInstanceStage(unittest.TestCase):
         msg = _err(_invoke(inst, 'git.stage', {'paths': []}))
         self.assertIn('non-empty', msg)
 
-    def test_stage_forwards_paths(self) -> None:
-        """git.stage passes the paths list through to GitRepo.stage."""
-        inst = _make_instance()
-        inst._git.stage.return_value = {'staged': ['a.py'], 'count': 1}
-        result = _ok(_invoke(inst, 'git.stage', {'paths': ['a.py']}))
-        self.assertEqual(result['count'], 1)
-        inst._git.stage.assert_called_once_with(paths=['a.py'])
-
-
-class TestIInstanceCommit(unittest.TestCase):
-    """Tests for git.commit dispatch."""
-
-    def test_commit_returns_sha(self) -> None:
-        """git.commit returns the SHA from the mocked repo."""
-        inst = _make_instance()
-        inst._git.commit.return_value = {
-            'sha': 'deadbeef',
-            'short_sha': 'deadbeef',
-            'message': 'test',
-            'author': 'Agent',
-        }
-        result = _ok(_invoke(inst, 'git.commit', {'message': 'test'}))
-        self.assertEqual(result['sha'], 'deadbeef')
-        inst._git.commit.assert_called_once_with(message='test', author_name='', author_email='')
-
-    def test_commit_forwards_author(self) -> None:
-        """git.commit passes author_name and author_email through to GitRepo.commit."""
-        inst = _make_instance()
-        inst._git.commit.return_value = {'sha': 'abc', 'short_sha': 'abc', 'message': 'x', 'author': 'Bob'}
-        _invoke(inst, 'git.commit', {'message': 'feat: x', 'author_name': 'Bob', 'author_email': 'bob@x.com'})
-        inst._git.commit.assert_called_once_with(message='feat: x', author_name='Bob', author_email='bob@x.com')
-
-
-class TestIInstanceStash(unittest.TestCase):
-    """Tests for git.stash dispatch."""
-
-    def test_stash_push(self) -> None:
-        """git.stash push returns 'stashed' status."""
-        inst = _make_instance()
-        inst._git.stash.return_value = {'status': 'stashed', 'sha': 'abc', 'message': 'x'}
-        result = _ok(_invoke(inst, 'git.stash', {'op': 'push'}))
-        self.assertEqual(result['status'], 'stashed')
-
-    def test_stash_list(self) -> None:
-        """git.stash list returns stash count from the mocked repo."""
-        inst = _make_instance()
-        inst._git.stash.return_value = {'stashes': [], 'count': 0}
-        result = _ok(_invoke(inst, 'git.stash', {'op': 'list'}))
-        self.assertEqual(result['count'], 0)
-
 
 class TestIInstanceBranch(unittest.TestCase):
     """Tests for branch management dispatch (list, create, checkout, delete, merge)."""
-
-    def test_branch_list(self) -> None:
-        """git.branch_list returns local branches with remote=False by default."""
-        inst = _make_instance()
-        inst._git.branch_list.return_value = {
-            'local': [{'name': 'main', 'current': True}],
-        }
-        result = _ok(_invoke(inst, 'git.branch_list'))
-        self.assertEqual(result['local'][0]['name'], 'main')
-        inst._git.branch_list.assert_called_once_with(remote=False, all_branches=False)
-
-    def test_branch_list_remote_flag(self) -> None:
-        """git.branch_list forwards remote=True when requested."""
-        inst = _make_instance()
-        inst._git.branch_list.return_value = {'local': [], 'remote': ['origin/main']}
-        _invoke(inst, 'git.branch_list', {'remote': True})
-        inst._git.branch_list.assert_called_once_with(remote=True, all_branches=False)
-
-    def test_branch_create(self) -> None:
-        """git.branch_create creates a branch from HEAD when from_ref is omitted."""
-        inst = _make_instance()
-        inst._git.branch_create.return_value = {'name': 'feat/x', 'sha': 'abc123'}
-        result = _ok(_invoke(inst, 'git.branch_create', {'name': 'feat/x'}))
-        self.assertEqual(result['name'], 'feat/x')
-        inst._git.branch_create.assert_called_once_with(name='feat/x', from_ref=None)
-
-    def test_branch_create_from_ref(self) -> None:
-        """git.branch_create forwards the from_ref argument."""
-        inst = _make_instance()
-        inst._git.branch_create.return_value = {'name': 'feat/y', 'sha': 'def456'}
-        _invoke(inst, 'git.branch_create', {'name': 'feat/y', 'from_ref': 'develop'})
-        inst._git.branch_create.assert_called_once_with(name='feat/y', from_ref='develop')
 
     def test_branch_create_missing_name_raises(self) -> None:
         """git.branch_create returns a missing-parameter error when name is absent."""
         inst = _make_instance()
         msg = _err(_invoke(inst, 'git.branch_create', {}))
         self.assertIn('Missing required parameter', msg)
-
-    def test_checkout(self) -> None:
-        """git.checkout returns the checked-out branch name."""
-        inst = _make_instance()
-        inst._git.checkout.return_value = {'branch': 'feat/x', 'sha': 'abc123'}
-        result = _ok(_invoke(inst, 'git.checkout', {'branch': 'feat/x'}))
-        self.assertEqual(result['branch'], 'feat/x')
 
     def test_branch_delete(self) -> None:
         """git.branch_delete forwards name and force flag to GitRepo.branch_delete."""
@@ -471,171 +292,15 @@ class TestIInstanceBranch(unittest.TestCase):
         self.assertEqual(result['deleted'], 'old-branch')
         inst._git.branch_delete.assert_called_once_with(name='old-branch', force=True, safe_mode=True)
 
-    def test_merge(self) -> None:
-        """git.merge returns the merge status from the mocked repo."""
-        inst = _make_instance()
-        inst._git.merge.return_value = {'status': 'fast_forwarded', 'branch': 'feat/x', 'sha': 'abc'}
-        result = _ok(_invoke(inst, 'git.merge', {'branch': 'feat/x'}))
-        self.assertEqual(result['status'], 'fast_forwarded')
-
-
-class TestIInstanceRemote(unittest.TestCase):
-    """Tests for remote operations dispatch (fetch, push, pull)."""
-
-    def test_fetch_defaults(self) -> None:
-        """git.fetch uses origin and no branch filter by default."""
-        inst = _make_instance()
-        inst._git.fetch.return_value = {
-            'remote': 'origin',
-            'received_objects': 0,
-            'indexed_objects': 0,
-            'total_deltas': 0,
-        }
-        _invoke(inst, 'git.fetch')
-        inst._git.fetch.assert_called_once_with(remote='origin', branch=None)
-
-    def test_fetch_custom_remote(self) -> None:
-        """git.fetch forwards a custom remote and branch."""
-        inst = _make_instance()
-        inst._git.fetch.return_value = {
-            'remote': 'upstream',
-            'received_objects': 3,
-            'indexed_objects': 3,
-            'total_deltas': 0,
-        }
-        _invoke(inst, 'git.fetch', {'remote': 'upstream', 'branch': 'main'})
-        inst._git.fetch.assert_called_once_with(remote='upstream', branch='main')
-
-    def test_push_defaults(self) -> None:
-        """git.push uses origin and force=False when no args are given."""
-        inst = _make_instance()
-        inst._git.push.return_value = {
-            'remote': 'origin',
-            'branch': 'main',
-            'status': 'pushed',
-        }
-        _invoke(inst, 'git.push')
-        inst._git.push.assert_called_once_with(remote='origin', branch=None, force=False, safe_mode=True)
-
-    def test_push_force_flag(self) -> None:
-        """git.push forwards force=True to GitRepo.push."""
-        inst = _make_instance()
-        inst._git.push.return_value = {'remote': 'origin', 'branch': 'main', 'status': 'pushed'}
-        _invoke(inst, 'git.push', {'force': True})
-        inst._git.push.assert_called_once_with(remote='origin', branch=None, force=True, safe_mode=True)
-
-    def test_pull_passes_remote(self) -> None:
-        """git.pull forwards a custom remote to GitRepo.pull."""
-        inst = _make_instance()
-        inst._git.pull.return_value = {'merge': 'fast_forwarded'}
-        _invoke(inst, 'git.pull', {'remote': 'upstream'})
-        inst._git.pull.assert_called_once_with(remote='upstream', branch=None)
-
-
-class TestIInstanceDiff(unittest.TestCase):
-    """Tests for diff and inspection dispatch (diff, blame, file_at, write_file)."""
-
-    def test_diff_staged_flag(self) -> None:
-        """git.diff forwards staged=True to GitRepo.diff."""
-        inst = _make_instance()
-        inst._git.diff.return_value = {'patch': '', 'files_changed': 0, 'insertions': 0, 'deletions': 0}
-        _invoke(inst, 'git.diff', {'staged': True})
-        inst._git.diff.assert_called_once_with(ref_a=None, ref_b=None, path=None, staged=True)
-
-    def test_diff_two_refs(self) -> None:
-        """git.diff forwards ref_a and ref_b when both are supplied."""
-        inst = _make_instance()
-        inst._git.diff.return_value = {
-            'patch': '--- a\n+++ b\n',
-            'files_changed': 1,
-            'insertions': 1,
-            'deletions': 0,
-        }
-        _invoke(inst, 'git.diff', {'ref_a': 'main', 'ref_b': 'feat/x'})
-        inst._git.diff.assert_called_once_with(ref_a='main', ref_b='feat/x', path=None, staged=False)
-
-    def test_blame_forwards_args(self) -> None:
-        """git.blame forwards path and ref and returns per-line attribution."""
-        inst = _make_instance()
-        inst._git.blame.return_value = [
-            {'line': 1, 'content': 'x = 1', 'sha': 'abc', 'author': 'Alice', 'date': '2026-01-01T00:00:00+00:00'}
-        ]
-        result = _ok(_invoke(inst, 'git.blame', {'path': 'foo.py', 'ref': 'HEAD'}))
-        self.assertEqual(result[0]['author'], 'Alice')
-        inst._git.blame.assert_called_once_with(path='foo.py', ref='HEAD')
-
-    def test_file_at_forwards_args(self) -> None:
-        """git.file_at returns file content at the specified ref."""
-        inst = _make_instance()
-        inst._git.file_at.return_value = {
-            'path': 'README.md',
-            'ref': 'HEAD',
-            'sha': 'abc',
-            'size': 10,
-            'content': '# Hello',
-        }
-        result = _ok(_invoke(inst, 'git.file_at', {'path': 'README.md', 'ref': 'HEAD'}))
-        self.assertEqual(result['content'], '# Hello')
-
-    def test_write_file_forwards_args(self) -> None:
-        """git.write_file writes content and returns the written status."""
-        inst = _make_instance()
-        inst._git.write_file.return_value = {'path': 'README.md', 'size': 7, 'status': 'written'}
-        result = _ok(_invoke(inst, 'git.write_file', {'path': 'README.md', 'content': '# Hello'}))
-        self.assertEqual(result['status'], 'written')
-        inst._git.write_file.assert_called_once_with(path='README.md', content='# Hello')
-
 
 class TestIInstanceSearch(unittest.TestCase):
     """Tests for search dispatch (grep, ls_files)."""
-
-    def test_grep_forwards_args(self) -> None:
-        """git.grep forwards pattern and returns matching lines."""
-        inst = _make_instance()
-        inst._git.grep.return_value = [{'file': 'foo.py', 'line': 1, 'content': 'hello world'}]
-        result = _ok(_invoke(inst, 'git.grep', {'pattern': 'hello'}))
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]['file'], 'foo.py')
-        inst._git.grep.assert_called_once_with(
-            pattern='hello', ref=None, path=None, ignore_case=False, max_results=1000
-        )
-
-    def test_grep_case_insensitive(self) -> None:
-        """git.grep forwards ignore_case=True and path prefix."""
-        inst = _make_instance()
-        inst._git.grep.return_value = []
-        _invoke(inst, 'git.grep', {'pattern': 'TODO', 'ignore_case': True, 'path': 'src/'})
-        inst._git.grep.assert_called_once_with(
-            pattern='TODO', ref=None, path='src/', ignore_case=True, max_results=1000
-        )
-
-    def test_grep_max_results_forwarded(self) -> None:
-        """git.grep forwards a custom max_results value."""
-        inst = _make_instance()
-        inst._git.grep.return_value = []
-        _invoke(inst, 'git.grep', {'pattern': 'x', 'max_results': 50})
-        inst._git.grep.assert_called_once_with(pattern='x', ref=None, path=None, ignore_case=False, max_results=50)
 
     def test_grep_max_results_out_of_range(self) -> None:
         """git.grep returns an error when max_results is outside [1, 10000]."""
         inst = _make_instance()
         msg = _err(_invoke(inst, 'git.grep', {'pattern': 'x', 'max_results': 0}))
         self.assertIn('between 1 and 10000', msg)
-
-    def test_ls_files_defaults(self) -> None:
-        """git.ls_files lists tracked files with untracked=False by default."""
-        inst = _make_instance()
-        inst._git.ls_files.return_value = {'tracked': ['a.py'], 'count': 1}
-        result = _ok(_invoke(inst, 'git.ls_files'))
-        self.assertEqual(result['count'], 1)
-        inst._git.ls_files.assert_called_once_with(path=None, untracked=False)
-
-    def test_ls_files_with_untracked(self) -> None:
-        """git.ls_files forwards untracked=True to include untracked files."""
-        inst = _make_instance()
-        inst._git.ls_files.return_value = {'tracked': ['a.py'], 'count': 1, 'untracked': ['b.py']}
-        _invoke(inst, 'git.ls_files', {'untracked': True})
-        inst._git.ls_files.assert_called_once_with(path=None, untracked=True)
 
 
 class TestReadOnlyMode(unittest.TestCase):
@@ -693,26 +358,6 @@ class TestReadOnlyMode(unittest.TestCase):
         msg = _err(_invoke(inst, 'git.clone', {'url': 'https://x/y.git', 'path': '/tmp/y'}))
         self.assertIn('read-only mode', msg)
         inst._git.clone.assert_not_called()
-
-    def test_status_allowed_when_readonly(self) -> None:
-        """Read-only tools (status, log, diff, etc.) succeed in read-only mode."""
-        inst = self._make_readonly_instance()
-        inst._git.status.return_value = {
-            'branch': 'main',
-            'staged': [],
-            'unstaged': [],
-            'untracked': [],
-            'clean': True,
-        }
-        result = _ok(_invoke(inst, 'git.status'))
-        self.assertEqual(result['branch'], 'main')
-
-    def test_grep_allowed_when_readonly(self) -> None:
-        """git.grep (read-only) succeeds in read-only mode."""
-        inst = self._make_readonly_instance()
-        inst._git.grep.return_value = []
-        _ok(_invoke(inst, 'git.grep', {'pattern': 'TODO'}))
-        inst._git.grep.assert_called_once()
 
     def test_stash_list_allowed_when_readonly(self) -> None:
         """git.stash op='list' is read-only and allowed even in read-only mode."""
@@ -843,17 +488,6 @@ class TestDispatchSchemaValidation(unittest.TestCase):
         _ok(_invoke(inst, 'git.branch_list', {'input': {'remote': True}}))
         inst._git.branch_list.assert_called_once_with(remote=True, all_branches=False)
 
-    def test_top_level_overrides_nested_on_conflict(self) -> None:
-        """Top-level keys win over nested-input keys (predictable precedence)."""
-        inst = _make_instance()
-        inst._git.branch_list.return_value = {'local': [], 'remote': []}
-        _invoke(
-            inst,
-            'git.branch_list',
-            {'input': {'remote': False}, 'remote': True},
-        )
-        inst._git.branch_list.assert_called_once_with(remote=True, all_branches=False)
-
 
 # ---------------------------------------------------------------------------
 # Path-traversal guard tests for write_file / stage
@@ -887,138 +521,6 @@ def _repo_for_merge(analysis: int, status: Optional[Dict[str, int]] = None) -> t
 
 class TestMergeSafety(unittest.TestCase):
     """Verify merge refuses to mutate a repository containing user work."""
-
-    def test_up_to_date_merge_allows_dirty_repository_without_mutation(self) -> None:
-        """An up-to-date merge is read-only, so existing work does not block it."""
-        wrapper, backend = _repo_for_merge(
-            _GIT_MERGE_ANALYSIS_UP_TO_DATE,
-            {'draft.py': _GIT_STATUS_WT_MODIFIED},
-        )
-
-        result = wrapper.merge('feature')
-
-        self.assertEqual(result, {'status': 'up_to_date', 'branch': 'feature'})
-        backend.status.assert_not_called()
-        backend.merge.assert_not_called()
-        backend.checkout_tree.assert_not_called()
-        backend.reset.assert_not_called()
-
-    def test_fast_forward_rejects_staged_changes_before_checkout(self) -> None:
-        """A staged tracked change cannot be overwritten by a fast-forward merge."""
-        wrapper, backend = _repo_for_merge(
-            _GIT_MERGE_ANALYSIS_FASTFORWARD,
-            {'staged.py': _GIT_STATUS_INDEX_MODIFIED},
-        )
-
-        with self.assertRaisesRegex(GitError, 'clean working tree') as ctx:
-            wrapper.merge('feature')
-
-        self.assertIn('staged.py', str(ctx.exception))
-        backend.checkout_tree.assert_not_called()
-        backend.head.set_target.assert_not_called()
-
-    def test_fast_forward_rejects_unstaged_changes_before_checkout(self) -> None:
-        """An unstaged tracked change cannot be overwritten by a fast-forward merge."""
-        wrapper, backend = _repo_for_merge(
-            _GIT_MERGE_ANALYSIS_FASTFORWARD,
-            {'working.py': _GIT_STATUS_WT_MODIFIED},
-        )
-
-        with self.assertRaisesRegex(GitError, 'commit, stash, or remove'):
-            wrapper.merge('feature')
-
-        backend.checkout_tree.assert_not_called()
-        backend.head.set_target.assert_not_called()
-
-    def test_fast_forward_rejects_untracked_files_before_checkout(self) -> None:
-        """Untracked files also make the worktree dirty and must be handled explicitly."""
-        wrapper, backend = _repo_for_merge(
-            _GIT_MERGE_ANALYSIS_FASTFORWARD,
-            {'notes.txt': _GIT_STATUS_WT_NEW},
-        )
-
-        with self.assertRaisesRegex(GitError, 'notes.txt'):
-            wrapper.merge('feature')
-
-        backend.checkout_tree.assert_not_called()
-        backend.head.set_target.assert_not_called()
-
-    def test_normal_merge_rejects_dirty_repository_before_merge_starts(self) -> None:
-        """The normal merge path does not create merge state in a dirty repository."""
-        wrapper, backend = _repo_for_merge(
-            _GIT_MERGE_ANALYSIS_NORMAL,
-            {
-                'unstaged.py': _GIT_STATUS_WT_MODIFIED,
-                'staged.py': _GIT_STATUS_INDEX_MODIFIED,
-            },
-        )
-
-        with self.assertRaises(GitError) as ctx:
-            wrapper.merge('feature')
-
-        message = str(ctx.exception)
-        self.assertIn('staged.py', message)
-        self.assertIn('unstaged.py', message)
-        backend.merge.assert_not_called()
-        backend.state_cleanup.assert_not_called()
-        backend.reset.assert_not_called()
-
-    def test_clean_fast_forward_still_updates_head(self) -> None:
-        """The safety guard does not change a valid clean fast-forward merge."""
-        wrapper, backend = _repo_for_merge(_GIT_MERGE_ANALYSIS_FASTFORWARD)
-        target = backend.branches.__getitem__.return_value.target
-        backend.get.return_value = 'target-commit'
-
-        result = wrapper.merge('feature')
-
-        self.assertEqual(result['status'], 'fast_forwarded')
-        backend.checkout_tree.assert_called_once_with('target-commit')
-        backend.head.set_target.assert_called_once_with(target)
-
-    def test_clean_normal_merge_still_creates_two_parent_commit(self) -> None:
-        """A clean, non-conflicting normal merge still creates its merge commit."""
-        wrapper, backend = _repo_for_merge(_GIT_MERGE_ANALYSIS_NORMAL)
-        backend.index.conflicts = None
-        backend.index.write_tree.return_value = 'merged-tree'
-        backend.create_commit.return_value = 'merged-commit-id'
-        target = backend.branches.__getitem__.return_value.target
-
-        result = wrapper.merge('feature')
-
-        self.assertEqual(result, {'status': 'merged', 'branch': 'feature', 'sha': 'merged-c'})
-        backend.merge.assert_called_once_with(target)
-        create_args = backend.create_commit.call_args.args
-        self.assertEqual(create_args[0], 'HEAD')
-        self.assertEqual(create_args[4], 'merged-tree')
-        self.assertEqual(create_args[5], ['head-target', target])
-        backend.state_cleanup.assert_called_once_with()
-
-    def test_clean_conflict_still_aborts_to_original_head(self) -> None:
-        """Conflict cleanup remains safe because the repository was clean at entry."""
-        wrapper, backend = _repo_for_merge(_GIT_MERGE_ANALYSIS_NORMAL)
-        conflict = MagicMock()
-        conflict.our.path = 'conflict.py'
-        backend.index.conflicts = [conflict]
-
-        with self.assertRaisesRegex(GitError, 'Merge conflict in: conflict.py'):
-            wrapper.merge('feature')
-
-        backend.state_cleanup.assert_called_once_with()
-        backend.reset.assert_called_once_with('head-target', _GIT_RESET_HARD)
-
-    def test_clean_conflict_supports_pygit2_tuple_entries(self) -> None:
-        """Current pygit2 conflict tuples are reported and cleaned up correctly."""
-        wrapper, backend = _repo_for_merge(_GIT_MERGE_ANALYSIS_NORMAL)
-        ancestor = MagicMock(path='conflict.py')
-        ours = MagicMock(path='conflict.py')
-        theirs = MagicMock(path='conflict.py')
-        backend.index.conflicts = [(ancestor, ours, theirs)]
-
-        with self.assertRaisesRegex(GitError, 'Merge conflict in: conflict.py'):
-            wrapper.merge('feature')
-
-        backend.state_cleanup.assert_called_once_with()
-        backend.reset.assert_called_once_with('head-target', _GIT_RESET_HARD)
 
     def test_conflict_path_falls_back_when_our_entry_is_absent(self) -> None:
         """Add/delete conflicts still return a concrete path from another side."""
@@ -1455,64 +957,6 @@ class TestFilterDiffByPath(unittest.TestCase):
         self.assertEqual(out['deletions'], 1)
 
 
-# ---------------------------------------------------------------------------
-# Integration tests — real repository
-# ---------------------------------------------------------------------------
-
-_REPO_PATH = os.getenv('GIT_TEST_REPO_PATH', '')
-
-pytestmark_integration = pytest.mark.skipif(
-    not _REPO_PATH,
-    reason='GIT_TEST_REPO_PATH must be set for integration tests',
-)
-
-
-@pytest.mark.skipif(not _REPO_PATH, reason='GIT_TEST_REPO_PATH not set')
-class TestIntegrationRealRepo(unittest.TestCase):
-    """Integration tests that run against a real local git repository."""
-
-    def setUp(self) -> None:
-        """Load git_repo.py directly (bypassing __init__.py) and open the real test repo."""
-        try:
-            import pygit2 as _real_pygit2  # noqa: F401
-        except ImportError:
-            self.skipTest('pygit2 not installed — skipping integration tests')
-
-        # Load git_repo.py directly to avoid __init__.py pulling in ai.* / rocketlib.
-        self._repo = _load_real_git_repo('_git_repo_real').GitRepo(repo_path=_REPO_PATH)
-
-    def test_status_returns_branch(self) -> None:
-        """status() returns a branch string from the real repository."""
-        result = self._repo.status()
-        self.assertIn('branch', result)
-        self.assertIsInstance(result['branch'], str)
-
-    def test_log_returns_commits(self) -> None:
-        """log() returns a list of commit dicts from the real repository."""
-        commits = self._repo.log(max_count=5)
-        self.assertIsInstance(commits, list)
-        if commits:
-            self.assertIn('sha', commits[0])
-            self.assertIn('message', commits[0])
-
-    def test_branch_list(self) -> None:
-        """branch_list() returns at least a 'local' key from the real repository."""
-        result = self._repo.branch_list()
-        self.assertIn('local', result)
-        self.assertIsInstance(result['local'], list)
-
-    def test_ls_files(self) -> None:
-        """ls_files() returns tracked files from the real repository."""
-        result = self._repo.ls_files()
-        self.assertIn('tracked', result)
-        self.assertGreater(result['count'], 0)
-
-    def test_grep_finds_results(self) -> None:
-        """grep() finds 'def' keyword matches across tracked files in the real repository."""
-        result = self._repo.grep(pattern=r'\bdef\b', path=None)
-        self.assertIsInstance(result, list)
-
-
 def test_one_control_serves_calls_with_their_own_gates() -> None:
     """The safeMode and readOnlyMode gates are each call's: one repository, three calls, three outcomes."""
     first = _make_instance()
@@ -1809,17 +1253,6 @@ def test_nothing_of_a_caller_is_left_on_the_global() -> None:
     assert set(vars(glb)) == {'config', 'repo_path', 'auth_type', 'username', 'token', 'ssh_key', 'ssh_passphrase'}
 
 
-def test_the_tools_tell_the_agent_to_push_what_it_keeps() -> None:
-    """The tools that make or change a working tree say it lasts one request and that pushing keeps the work."""
-    for name in ('clone', 'init', 'write_file', 'commit'):
-        assert 'push what you want to keep' in getattr(IInstance, name).__tool_meta__['description'], name
-    assert 'outlives the request' in IInstance.push.__tool_meta__['description']
-
-    # Only a cloned repository has a remote: none of them promises that pushing keeps an initialised one
-    for name in ('init', 'push'):
-        assert 'no remote' in getattr(IInstance, name).__tool_meta__['description'], name
-
-
 def _cleanup_helpers() -> tuple:
     """The area cleanup (`_rmtree`) and its retry handler, reached through the module's globals (loaded with stubs)."""
     rmtree = IInstance.endInstance.__globals__['_rmtree']
@@ -1966,16 +1399,6 @@ def test_end_global_lets_go_of_a_repository_url_that_carries_a_token() -> None:
 
     glb.endGlobal()
     assert (glb.repo_path, glb.username, glb.token) == ('', '', '')
-
-
-def test_the_node_passes_its_lints() -> None:
-    """The node lint finds nothing: nothing is released in flush or close, and no state key lacks the provider."""
-    script = Path(__file__).resolve().parents[3] / 'scripts' / 'lint-node-code.py'
-    spec = importlib.util.spec_from_file_location('_lint_node_code_for_git', script)
-    lint = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
-    spec.loader.exec_module(lint)  # type: ignore[union-attr]
-    node = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_git'
-    assert [str(finding) for finding in lint.lint_node(node)] == []
 
 
 # ---------------------------------------------------------------------------

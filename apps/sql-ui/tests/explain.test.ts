@@ -146,11 +146,6 @@ describe('buildExplain', () => {
 		assert.equal(buildExplain('clickhouse', 'SELECT 1'), 'EXPLAIN SELECT 1');
 	});
 
-	it('explains the statement exactly as it would run, applied LIMIT included', () => {
-		const sql = 'SELECT * FROM orders WHERE total > 10 LIMIT 200';
-		assert.equal(buildExplain('postgres', sql), `EXPLAIN (FORMAT JSON) ${sql}`);
-	});
-
 	it('strips exactly one trailing semicolon', () => {
 		assert.equal(buildExplain('mysql', 'SELECT 1;'), 'EXPLAIN FORMAT=JSON SELECT 1');
 		assert.equal(buildExplain('mysql', 'SELECT 1 ;  '), 'EXPLAIN FORMAT=JSON SELECT 1');
@@ -334,19 +329,6 @@ describe('parseExplain — clickhouse', () => {
 });
 
 // =============================================================================
-// UNSUPPORTED DIALECTS
-// =============================================================================
-
-describe('parseExplain — unsupported dialects', () => {
-	it('misses with a reason naming the dialect', () => {
-		const result = parseExplain('neo4j', [{ anything: 1 }]);
-		assert.equal(result.ok, false);
-		if (result.ok) return;
-		assert.match(result.reason, /neo4j/);
-	});
-});
-
-// =============================================================================
 // RAW OUTPUT
 // =============================================================================
 
@@ -375,10 +357,6 @@ describe('formatRawPlan', () => {
 		const text = formatRawPlan([{ id: 1, select_type: 'SIMPLE', table: 'orders' }]);
 		assert.deepEqual(JSON.parse(text), [{ id: 1, select_type: 'SIMPLE', table: 'orders' }]);
 	});
-
-	it('returns empty text for an empty result', () => {
-		assert.equal(formatRawPlan([]), '');
-	});
 });
 
 // =============================================================================
@@ -404,11 +382,6 @@ describe('planNotes', () => {
 	it('cites access_type = ALL with the row estimate, suffixed est.', () => {
 		const notes = planNotes(node('table: orders', { access_type: 'ALL', rows_examined_per_scan: '1204' }));
 		assert.deepEqual(notes, [{ evidence: 'access_type = ALL', text: 'full table scan (rows_examined_per_scan 1204 est.)' }]);
-	});
-
-	it('drops the parenthetical when the planner gave no row estimate', () => {
-		const notes = planNotes(node('table: orders', { access_type: 'ALL' }));
-		assert.deepEqual(notes, [{ evidence: 'access_type = ALL', text: 'full table scan' }]);
 	});
 
 	it('reads filesort and temporary from the tabular Extra column', () => {

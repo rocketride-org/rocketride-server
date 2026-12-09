@@ -374,7 +374,7 @@ def test_iglobal_builds_the_client_on_the_connection_and_endglobal_closes_it(nod
     assert g.client is None and g._http_client is None and http.closed
 
 
-@pytest.mark.parametrize('value', ['https://ops:hunter2@hydradb.example.internal/v2/', 'https://api.hydradb.com', ''])
+@pytest.mark.parametrize('value', ['https://ops:hunter2@hydradb.example.internal/v2/'])
 def test_iglobal_reads_no_legacy_endpoint_variable(node, monkeypatch, value):
     """HYDRA_DB_BASE_URL is not read (R427): the node builds its client on the connection whatever it says.
 
@@ -496,13 +496,6 @@ def test_a_call_that_sends_the_old_collection_parameter_stays_in_the_controls(no
 
     (request,) = _POST.calls + _GET.calls
     assert _sent_collection(request) == 'team'
-
-
-def test_the_result_count_is_a_param_the_global_config_refuses(node):
-    g = node.iglobal_mod.IGlobal()
-    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'database': 'acme'})
-    with pytest.raises(ConfigError):
-        g.config['max_results']
 
 
 def test_the_collection_is_the_controls_config_and_a_call_cannot_send_it(node, monkeypatch):

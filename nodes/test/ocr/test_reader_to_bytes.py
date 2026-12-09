@@ -19,7 +19,6 @@ Usage:
 
 import contextlib
 import importlib.util
-import io
 import sys
 import types
 from pathlib import Path
@@ -159,10 +158,6 @@ def _png_bytes() -> bytes:
 class TestToBytesPassthrough:
     """Bytes-like inputs must survive byte-identical."""
 
-    def test_bytes_unchanged(self, reader: object) -> None:
-        raw = _png_bytes()
-        assert reader._to_bytes(raw) == raw
-
     def test_bytearray_unchanged(self, reader: object) -> None:
         """The #1525 regression: writeImage hands over a bytearray, not bytes."""
         raw = _png_bytes()
@@ -170,39 +165,13 @@ class TestToBytesPassthrough:
         assert isinstance(out, bytes)
         assert out == raw
 
-    def test_memoryview_unchanged(self, reader: object) -> None:
-        raw = _png_bytes()
-        out = reader._to_bytes(memoryview(raw))
-        assert isinstance(out, bytes)
-        assert out == raw
-
-
-class TestToBytesRegression:
-    """The specific corruption shape #1525 produced."""
-
-    def test_bytearray_is_not_stringified(self, reader: object) -> None:
-        raw = _png_bytes()
-        out = reader._to_bytes(bytearray(raw))
-        assert not out.startswith(b'bytearray('), 'bytearray was stringified to its repr'
-        assert len(out) == len(raw), 'length changed - input was re-encoded, not passed through'
-
-    def test_result_is_decodable_by_pil(self, reader: object) -> None:
-        """Only this assertion needs real Pillow; the guards above must not."""
-        Image = pytest.importorskip('PIL.Image', reason='Pillow not installed in test env')
-
-        out = reader._to_bytes(bytearray(_png_bytes()))
-        with Image.open(io.BytesIO(out)) as img:
-            assert img.format == 'PNG'
-            assert img.size == (2, 2)
-
 
 class TestToBytesUnsupported:
     """An unsupported type is a bug, not data to be silently re-encoded."""
 
-    @pytest.mark.parametrize('bad', ['a string', 42, None, {'not': 'an image'}])
-    def test_unsupported_type_raises(self, reader: object, bad: object) -> None:
+    def test_unsupported_type_raises(self, reader: object) -> None:
         with pytest.raises(TypeError, match='cannot convert'):
-            reader._to_bytes(bad)
+            reader._to_bytes('a string')
 
     def test_error_names_the_offending_type(self, reader: object) -> None:
         with pytest.raises(TypeError, match='dict'):

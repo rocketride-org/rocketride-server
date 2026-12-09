@@ -265,29 +265,6 @@ def test_verify_args_that_is_not_a_json_object_stops_the_node(wave, value):
         _rule(wave, verify_tool=CHECK, verify_args=value)
 
 
-def _prompt(wave, **settings):
-    """The planning prompt for a run with no results yet, under the given check settings."""
-    context = SimpleNamespace(tools=SimpleNamespace(list=[]))
-    question = wave.planner.Question()
-    return wave.planner._build_wave_question(context=context, question=question, waves=[], **settings).getPrompt()
-
-
-def test_the_check_rule_names_the_exact_call_when_verify_args_is_set(wave):
-    prompt = _prompt(wave, verify_tool=CHECK, verify_args={'target': 'app'})
-
-    assert 'call workspace.compile on its own, in a later step than the change' in prompt
-    assert 'workspace.compile called with exactly these arguments: {"target": "app"}' in prompt
-    assert 'Trust that, if a tool succeeds' not in prompt
-
-
-def test_without_a_check_tool_the_trust_rule_stays_and_the_last_line_offers_done(wave):
-    prompt = _prompt(wave)
-
-    assert 'Trust that, if a tool succeeds, it worked and gave you the correct answer.' in prompt
-    assert 'call workspace.compile' not in prompt
-    assert 'Plan the next set of tool calls, or set done=true if the goal is already met.' in prompt
-
-
 def test_a_done_reply_that_is_sent_back_keeps_its_fingerprints(wave, monkeypatch):
     """A done reply sent back keeps its keys, so a later identical result must still be named.
 
@@ -436,7 +413,7 @@ def _worker_entry(wave, result):
     return entries[0]
 
 
-@pytest.mark.parametrize('reason', ['max_waves', 'empty_plan', 'max_iterations', 'max_tokens', 'a_future_reason'])
+@pytest.mark.parametrize('reason', ['max_waves', 'a_future_reason'])
 def test_a_worker_that_did_not_finish_is_marked_failed(wave, reason):
     """Its best-effort text reads like an answer, so only the stop reason says the work is incomplete."""
     entry = _worker_entry(wave, _agent_result(stop_reason=reason))

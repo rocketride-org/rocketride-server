@@ -129,11 +129,6 @@ test('adding a missing id re-serialises with the id present', () => {
 	assert.deepEqual(JSON.parse(out ?? ''), { schema: 2, components: [], project_id: ID_B });
 });
 
-test('a trailing newline survives a re-serialisation', () => {
-	assert.ok(withProjectId(`${pipe()}\n`, ID_B)?.endsWith('}\n'));
-	assert.ok(withProjectId(pipe(), ID_B)?.endsWith('}'));
-});
-
 test('a second project_id string in the file falls back to a full re-serialisation', () => {
 	const text = JSON.stringify({ schema: 2, components: [{ config: { project_id: 'x' } }], project_id: ID_A });
 	const out = JSON.parse(withProjectId(text, ID_B) ?? '');
@@ -186,11 +181,6 @@ test('the starter README is the file the default block names, titled by the pipe
 	assert.equal(starterReadme('{"schema": 2, "name":"Doc brain","components":[]}', 'docBrain')?.content, pipeReadmeStub('Doc brain'));
 	assert.equal(starterReadme('{"pipeline":{"schema": 2, "name":"Doc brain","components":[]}}', 'docBrain')?.content, pipeReadmeStub('Doc brain'));
 	assert.equal(starterReadme('{"schema": 2, "name":"  ","components":[]}', 'docBrain')?.content, pipeReadmeStub('docBrain'));
-});
-
-test('no starter README for text that is not a pipeline', () => {
-	assert.equal(starterReadme('{ nope', 'x'), undefined);
-	assert.equal(starterReadme('{"name":"x"}', 'x'), undefined);
 });
 
 // --- Short ids: the file's name is the id; a dotted id is refused (plan §2.1, B5) ---

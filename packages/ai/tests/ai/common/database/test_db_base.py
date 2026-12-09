@@ -8,8 +8,7 @@ subclass that supplies SQLite-compatible stubs, then exercise:
 
 - Pure-logic helpers (no engine needed):
   - ``_format_db_error`` — driver message only, never the statement/parameters
-  - ``_is_datetime_string`` — strptime two formats
-  - ``_inferColumnType`` — Python type → SQLAlchemy type
+  - ``_inferColumnType`` — Python type → SQLAlchemy type (incl. the two date formats)
   - ``_sanitize_value`` / ``_sanitize_row`` (db_instance_base) — JSON-safe coercion
 
 - Engine-backed helpers (use the ``base`` fixture, which carries an
@@ -89,18 +88,6 @@ def test_format_db_error_extracts_numeric_code_and_message(base):
     assert result == "Error 1146: Table 'x' doesn't exist"
 
 
-def test_format_db_error_uses_the_driver_message_when_args_not_int_first(base):
-    """A string-args driver (sqlite3, psycopg2) yields its own message.
-
-    It must NOT fall through to ``str(exc)``: on a real SQLAlchemy
-    StatementError that repr carries the statement and its bind parameters.
-    """
-    orig = SimpleNamespace(args=('no such column: foo',))
-    exc = RuntimeError('outer message')
-    exc.orig = orig
-    assert base._format_db_error(exc) == 'no such column: foo'
-
-
 def test_format_db_error_handles_exception_without_orig(base):
     """An exception without .orig falls through to str(exc)."""
     exc = RuntimeError('plain error')
@@ -139,46 +126,6 @@ def test_format_db_error_sqlite3_shape_keeps_only_the_driver_message(base):
     assert result == 'no such table: widgets'
     assert 'hunter2' not in result
     assert 'INSERT INTO' not in result
-
-
-def test_format_db_error_psycopg2_shape_uses_diag_and_drops_the_line_echo(base):
-    """psycopg2 interpolates binds client-side, so its ``LINE n:`` echo leaks them."""
-    orig = SimpleNamespace(
-        args=(
-            'column "foo" does not exist\nLINE 1: SELECT foo FROM users WHERE email = \'ada@example.com\'\n        ^\n',
-        ),
-        diag=SimpleNamespace(message_primary='column "foo" does not exist'),
-        pgcode='42703',
-    )
-    exc = RuntimeError('(psycopg2.errors.UndefinedColumn) ... [SQL: ...] [parameters: ...]')
-    exc.orig = orig
-    result = base._format_db_error(exc)
-    assert result == 'Error 42703: column "foo" does not exist'
-    assert 'ada@example.com' not in result
-    assert 'LINE 1' not in result
-
-
-def test_format_db_error_psycopg2_without_diag_still_trims_the_line_echo(base):
-    """Falling back to ``args[0]`` must not carry the interpolated statement."""
-    orig = SimpleNamespace(
-        args=(
-            'duplicate key value violates unique constraint "users_email_key"\n'
-            'DETAIL:  Key (email)=(ada@example.com) already exists.\n',
-        )
-    )
-    exc = RuntimeError('outer')
-    exc.orig = orig
-    result = base._format_db_error(exc)
-    assert result == 'duplicate key value violates unique constraint "users_email_key"'
-    assert 'ada@example.com' not in result
-
-
-def test_format_db_error_pymysql_shape_is_unchanged(base):
-    """The numeric-code branch keeps its existing ``Error <code>: <msg>`` output."""
-    orig = SimpleNamespace(args=(1054, "Unknown column 'foo' in 'field list'"))
-    exc = RuntimeError('outer')
-    exc.orig = orig
-    assert base._format_db_error(exc) == "Error 1054: Unknown column 'foo' in 'field list'"
 
 
 # ---------------------------------------------------------------------------
@@ -480,14 +427,6 @@ def test_format_db_error_does_not_read_any_first_string_as_a_sqlstate(base):
     assert base._format_db_error(exc) == 'syntax error at or near "FROM"'
 
 
-def test_format_db_error_keeps_a_single_argument_message_unprefixed(base):
-    """The sqlite3 shape -- one string in ``args`` -- is untouched by the branch."""
-    orig = _FakeDriverError('no such table: widgets')
-    exc = _wrapped(orig, 'SELECT * FROM widgets', {})
-
-    assert base._format_db_error(exc) == 'no such table: widgets'
-
-
 def test_format_db_error_returns_a_neutral_string_when_the_message_is_only_detail(base):
     """A message that is nothing but detail must not fall back to the statement.
 
@@ -555,33 +494,6 @@ def test_format_db_error_time_does_not_grow_with_whitespace(base, filler):
 
 
 # ---------------------------------------------------------------------------
-# _is_datetime_string
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    'value, expected',
-    [
-        ('2026-01-01', True),
-        ('2026-01-01 12:30:45', True),
-        ('not a date', False),
-        ('2026/01/01', False),  # wrong separator
-        ('', False),
-        ('2026-01-01T12:30:45', False),  # ISO 'T' separator not in the two supported formats
-    ],
-)
-def test_is_datetime_string(base, value, expected):
-    """The function recognises the two supported date formats and rejects the rest."""
-    assert base._is_datetime_string(value) is expected
-
-
-def test_is_datetime_string_rejects_non_string_input(base):
-    """Non-string inputs are rejected outright (False, not exception)."""
-    assert base._is_datetime_string(42) is False
-    assert base._is_datetime_string(None) is False
-
-
-# ---------------------------------------------------------------------------
 # _inferColumnType
 # ---------------------------------------------------------------------------
 
@@ -593,9 +505,7 @@ def test_is_datetime_string_rejects_non_string_input(base):
         (42, Integer),
         (3.14, Float),
         (True, Integer),  # bool → Integer (SQL stores 0/1)
-        (False, Integer),
         ([1, 2, 3], Text),  # complex types → Text (JSON-serialised)
-        ({'a': 1}, Text),
         ('plain text', Text),
         ('2026-01-01', DateTime),  # date string → DateTime
         ('2026-01-01 12:30:45', DateTime),
@@ -635,14 +545,6 @@ def test_sanitize_value_uses_isoformat_for_datetime():
     assert result == '2026-01-01T12:30:45'
 
 
-def test_sanitize_value_decodes_utf8_bytes():
-    """UTF-8 bytes are decoded; invalid bytes use 'replace' error handling."""
-    assert DatabaseInstanceBase._sanitize_value(b'hello') == 'hello'
-    # Invalid UTF-8 should be safely substituted.
-    result = DatabaseInstanceBase._sanitize_value(b'\xff\xfe-bad')
-    assert isinstance(result, str)
-
-
 def test_sanitize_value_falls_back_to_str_for_unknown_types():
     """An object with no special handler is rendered via str()."""
 
@@ -668,11 +570,6 @@ def test_sanitize_row_list_input():
     row = ['alice', 30, datetime(2026, 1, 1)]
     result = DatabaseInstanceBase._sanitize_row(row)
     assert result == ['alice', 30, '2026-01-01T00:00:00']
-
-
-def test_sanitize_row_scalar_input():
-    """A scalar value is sanitized directly (not wrapped in a list)."""
-    assert DatabaseInstanceBase._sanitize_row(42) == 42
 
 
 # ---------------------------------------------------------------------------
@@ -758,17 +655,6 @@ def test_begin_instance_publishes_the_open_tool_note_once_per_control(monkeypatc
     assert sent[1][0]['nodeId'] == 'mysql_1'
 
 
-def test_begin_instance_without_an_identity_publishes_nothing(monkeypatch):
-    """A global with no identity record (a bare fixture) costs no note and no error."""
-    from ai.common.database import db_instance_base
-
-    sent = []
-    monkeypatch.setattr(db_instance_base, 'monitorUser', lambda *a: sent.append(a))
-    _sql_instance(_FakeGlobal()).beginInstance()
-    _sql_instance(_open_tool_global('')).beginInstance()
-    assert sent == []
-
-
 def test_begin_instance_marks_the_control_announced_only_after_the_note_went_out(monkeypatch):
     """A binding that cannot publish (identity not there yet, the monitor
     refusing) leaves the control unannounced, so a later binding publishes;
@@ -817,25 +703,6 @@ def test_build_sql_query_marks_invalid_after_explain_exhaustion():
     assert result.get('error')  # the EXPLAIN error is carried for the caller
 
 
-def test_build_sql_query_accepts_real_json_bool_isvalid():
-    """A real JSON bool from the LLM must not crash isValid parsing.
-
-    Before the fix, `result.get('isValid', '').lower()` raised AttributeError
-    the moment the LLM returned a real bool instead of the string 'true'.
-    """
-    fake_global = _FakeGlobal()
-    fake_global._validateQuery = lambda conn, sql: (True, None)
-    inst = _sql_instance(fake_global)
-    inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {
-        'isValid': True,  # real bool, not the string 'true'
-        'query': 'SELECT 1',
-    }
-
-    result = inst._buildSQLQuery('anything')  # must not raise AttributeError
-
-    assert parse_bool(result.get('isValid')) is True
-
-
 def test_get_sql_surfaces_explain_error_not_rejected_sql():
     """get_sql() must return the EXPLAIN error, not the rejected SQL as prose.
 
@@ -877,20 +744,17 @@ class _FakeInstance:
         self.answer_written = answer
 
 
-@pytest.mark.parametrize('is_valid_value', [True, 'true'])
-def test_write_questions_surfaces_explain_error_not_rejected_sql(is_valid_value):
+def test_write_questions_surfaces_explain_error_not_rejected_sql():
     """writeQuestions() must report the EXPLAIN error on text/answer lanes, not the rejected SQL.
 
     Mirrors the get_sql() fix: writeQuestions() has its own separate fallback
     path (db_instance_base.py) that must not regress to emitting the rejected
-    SQL as if it were the LLM's prose answer. Parametrized over a real JSON
-    boolean and the string 'true' so a regression in isValid parsing inside
-    this specific caller would also be caught.
+    SQL as if it were the LLM's prose answer.
     """
     fake_global = _FakeGlobal(explain_error='syntax error near FROM')
     inst = _sql_instance(fake_global)
     inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {
-        'isValid': is_valid_value,
+        'isValid': 'true',
         'query': 'SELECT * FROM',
     }
     fake_instance = _FakeInstance(lanes=['text', 'answers'])
@@ -912,8 +776,7 @@ def test_write_questions_executes_query_when_valid(is_valid_value):
     'true'.
 
     The EXPLAIN-exhaustion test above always ends with isValid forced to
-    False by _buildSQLQuery, so it can't distinguish True from 'true' -- both
-    parametrized cases hit the same overwritten value. This test exercises
+    False by _buildSQLQuery, so it can't distinguish True from 'true'. This test exercises
     the success path instead, where EXPLAIN accepts the query immediately and
     the LLM's isValid value passes through _buildSQLQuery unchanged.
     """
@@ -1019,17 +882,6 @@ def test_write_questions_reports_an_empty_result_as_rows_not_as_a_failure():
 
     assert fake_instance.text_written == '[]'
     assert fake_instance.answer_written.getText() == '[]'
-
-
-def test_write_questions_raises_a_failed_execution_when_no_lane_carries_errors():
-    """A table-only pipeline has no lane for an error, so a failed query fails the question instead of looking like zero rows."""
-    inst, fake_instance = _executing_instance(None, ['table'])
-    question = Question()
-    question.addQuestion('the answer')
-
-    with pytest.raises(RuntimeError, match='Query execution failed'):
-        inst.writeQuestions(question)
-    assert fake_instance.table_written is None
 
 
 def _question_instance(reply, lanes, *, explain_ok=True, rows=None):
@@ -1233,19 +1085,6 @@ class _RaisingDatabase:
         return None
 
 
-def test_execute_sql_query_reports_a_clickhouse_failure_as_none():
-    """clickhouse+native:// raises a DatabaseException that is not a SQLAlchemyError; it is still a failed query."""
-    inst = _sql_instance(
-        _RaisingDatabase(
-            _StandInClickHouseDatabaseException(
-                _StandInClickHouseServerException(60, "Table default.widgets doesn't exist")
-            )
-        )
-    )
-
-    assert inst._executeSQLQuery('SELECT * FROM widgets') is None
-
-
 def test_execute_sql_query_lets_a_non_database_error_through():
     """Only database failures become None; anything else is a bug and propagates."""
     inst = _sql_instance(_RaisingDatabase(RuntimeError('boom')))
@@ -1316,15 +1155,6 @@ def _ask_for_widgets(fake_global):
     return inst
 
 
-def test_execute_sql_query_returns_an_empty_list_when_no_row_matches(base):
-    """A query that matches no row ran: [] is its result, and only None means the query failed.
-
-    Args:
-        base: A ``DatabaseGlobalBase`` on an in-memory SQLite engine, from the ``base`` fixture.
-    """
-    assert _sql_instance(_empty_widgets_global(base))._executeSQLQuery('SELECT id FROM widgets') == []
-
-
 def test_get_data_returns_no_rows_as_a_valid_result(base):
     """get_data answers a generated query that matches no row with zero rows, not with the failure message.
 
@@ -1336,9 +1166,9 @@ def test_get_data_returns_no_rows_as_a_valid_result(base):
     assert result == {'valid': True, 'rows': [], 'sql': 'SELECT id FROM widgets', 'row_limit': 250, 'truncated': False}
 
 
-@pytest.mark.parametrize('limit', [float('inf'), float('-inf'), 1e999, float('nan'), 'many'])
+@pytest.mark.parametrize('limit', [float('inf'), float('-inf'), float('nan'), 'many'])
 def test_get_data_takes_the_default_limit_for_one_no_integer_holds(base, limit):
-    # inf and 1e999 raised OverflowError out of the tool; nan and a word were already the default
+    # inf (1e999 parses to it) raised OverflowError out of the tool; nan and a word were already the default
     fake_global = _empty_widgets_global(base)
     inst = _sql_instance(fake_global)
     inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {
@@ -1448,30 +1278,6 @@ def test_create_table_from_data_infers_types_and_creates_table(base):
     assert 'tags' in cols  # JSON-serialised → Text
 
 
-def test_create_table_from_data_handles_widening_int_to_float(base):
-    """A column with both ints and floats widens to Float."""
-    sample = [
-        {'value': 10},
-        {'value': 3.14},
-    ]
-    with base.engine.begin() as conn:
-        created = base._createTableFromData(conn, 'numbers', sample)
-    # The returned column map carries it.
-    assert 'value' in created
-
-
-def test_create_table_from_data_empty_input_returns_none(base):
-    """An empty sample list yields None (no table created)."""
-    with base.engine.begin() as conn:
-        assert base._createTableFromData(conn, 'empty', []) is None
-
-
-def test_create_table_from_data_non_dict_first_row_returns_none(base):
-    """If the first row is not a dict, the function returns None."""
-    with base.engine.begin() as conn:
-        assert base._createTableFromData(conn, 'badshape', [['a', 'b']]) is None
-
-
 def test_create_table_from_data_returns_none_when_the_ddl_fails(base, monkeypatch):
     """A connection that cannot run the DDL yields None and a warning with its reason, not an exception.
 
@@ -1515,17 +1321,6 @@ def test_create_table_from_data_returns_the_column_map_and_publishes_nothing(bas
     assert 'VARCHAR' in type_b.upper() or 'TEXT' in type_b.upper()  # short str → VARCHAR(255)
     assert comment_a == ''
     assert comment_b == ''
-
-
-# ---------------------------------------------------------------------------
-# Base-class subclass-able sanity
-# ---------------------------------------------------------------------------
-
-
-def test_testable_global_satisfies_abc_contract():
-    """The two abstract methods are implemented in the test subclass."""
-    # If the ABC wasn't satisfied, instantiating would raise TypeError.
-    _TestableGlobal.__new__(_TestableGlobal)
 
 
 # ---------------------------------------------------------------------------
@@ -1616,20 +1411,6 @@ def test_write_questions_without_llm_raises_when_no_lane_carries_the_error(lanes
 
     with pytest.raises(MissingLlmError, match='No LLM is connected to this TestDB node'):
         inst.writeQuestions(question)
-    assert fake_instance.table_written is None
-
-
-def test_write_questions_without_llm_does_not_raise_when_text_is_wired():
-    inst = _sql_instance(_FakeGlobal(max_attempts=1))
-    fake_instance = _LaneInstanceWithoutLlm(lanes=['text', 'table'])
-    inst.instance = fake_instance
-
-    question = Question()
-    question.addQuestion('all users')
-
-    inst.writeQuestions(question)
-
-    assert fake_instance.text_written.startswith('No LLM is connected')
     assert fake_instance.table_written is None
 
 

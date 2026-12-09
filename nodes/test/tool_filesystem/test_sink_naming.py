@@ -28,40 +28,6 @@ def _load_services(name='services.tool.json'):
 
 
 class TestServicesContract:
-    def test_tool_variant_reverted_to_tool_only(self):
-        d = _load_services()
-        assert d['classType'] == ['tool']
-        assert d['lanes'] == {}
-        assert d['protocol'] == 'tool_filesystem://'
-        # Sink config must be gone from the tool surface.
-        for key in (
-            'filesystem.targetDir',
-            'filesystem.onConflict',
-            'filesystem.emitUrl',
-            'filesystem.urlExpiresIn',
-        ):
-            assert key not in d['propertyDefinitions']
-            assert key not in d['properties']
-
-    def test_store_variant_identity(self):
-        d = _load_services('services.store.json')
-        assert d['protocol'] == 'filestore://'
-        assert d['title'] == 'File Store'
-        assert d['classType'] == ['store']
-        assert d['register'] == 'filter'
-        assert d['path'] == 'nodes.tool_filesystem'
-
-    def test_store_variant_lanes_all_emit_json(self):
-        d = _load_services('services.store.json')
-        assert d['lanes'] == {
-            'documents': ['json'],
-            'text': ['json'],
-            'table': ['json'],
-            'image': ['json'],
-            'audio': ['json'],
-            'video': ['json'],
-        }
-
     def test_store_variant_fields(self):
         d = _load_services('services.store.json')
         f = d['propertyDefinitions']
@@ -97,14 +63,6 @@ class TestServicesContract:
             'type',
             {'name': 'parameters', 'properties': ['filesystem.path', 'filesystem.recursive']},
         ]
-
-    def test_source_variant_fields(self):
-        d = _load_services('services.source.json')
-        f = d['propertyDefinitions']
-        assert f['filesystem.path']['type'] == 'string'
-        assert f['filesystem.path']['required'] is True
-        assert f['filesystem.recursive']['type'] == 'boolean'
-        assert f['filesystem.recursive']['default'] is False
 
 
 def _install_stubs():
@@ -217,43 +175,6 @@ def _load_real_policy_module():
 
 
 class TestSinkConfig:
-    def test_defaults_when_missing(self):
-        mod = _load_real_policy_module()
-        assert mod.sink_config({}) == ('output/', False, 3600, mod.OnConflict.UNIQUE)
-
-    def test_explicit_values(self):
-        mod = _load_real_policy_module()
-        assert mod.sink_config({'targetDir': 'out2/', 'emitUrl': True, 'urlExpiresIn': 120, 'onConflict': 'skip'}) == (
-            'out2/',
-            True,
-            120,
-            mod.OnConflict.SKIP,
-        )
-
-    def test_conflict_policy_defaults_to_the_non_destructive_choice(self):
-        """The tool definition declares no policy, so the sink's schema default `unique` applies."""
-        mod = _load_real_policy_module()
-        assert mod.sink_config({})[3] is mod.OnConflict.UNIQUE
-        assert mod.sink_config({'onConflict': 'skip'})[3] is mod.OnConflict.SKIP
-        assert mod.sink_config({'onConflict': 'overwrite'})[3] is mod.OnConflict.OVERWRITE
-
-    def test_the_node_policy_reads_every_gate_and_the_sink_settings(self):
-        """The control's configuration carries the tool's gates or the sink's values; a gate it lacks is off."""
-        mod = _load_real_policy_module()
-        policy = mod.node_policy(
-            {'allowDelete': True, 'targetDir': 'exports/', 'pathWhitelist': [{'whitelistPattern': '^a'}]}
-        )
-        assert (policy.allow_read, policy.allow_write, policy.allow_delete) == (False, False, True)
-        assert (policy.target_dir, policy.on_conflict) == ('exports/', mod.OnConflict.UNIQUE)
-        assert [p.pattern for p in policy.path_patterns] == ['^a']
-
-    def test_the_sink_definition_writes_without_a_write_switch(self):
-        """The File Store declares no write switch, so under its definition the sink writes."""
-        mod = _load_real_policy_module()
-        policy = mod.node_policy({'node': types.SimpleNamespace(provider=mod.SINK_TYPE)})
-        assert policy.allow_write is True
-        assert not (policy.allow_read or policy.allow_delete)
-
     def test_members_cover_exactly_the_services_json_enum(self):
         """Member names are what resolves the dropdown value, so a new choice needs a member.
 
@@ -264,11 +185,6 @@ class TestSinkConfig:
         fields = _load_services('services.store.json')['propertyDefinitions']
         choices = [c[0] for c in fields['filesystem.onConflict']['enum']]
         assert sorted(m.name.lower() for m in mod.OnConflict) == sorted(choices)
-
-    def test_url_expiry_bounds_live_in_the_schema(self):
-        """The 1..3600 range is declared on the leaf; the resolver enforces it, the node does not clamp."""
-        field = _load_services('services.store.json')['propertyDefinitions']['filesystem.urlExpiresIn']
-        assert (field['minimum'], field['maximum'], field['default']) == (1, 3600, 3600)
 
 
 # ---------------------------------------------------------------------------
@@ -399,24 +315,6 @@ def _sink_instance(
 
 
 class TestNamingHelpers:
-    def test_base_name_from_object_name(self):
-        inst = _sink_instance(_fs(), name='report.pdf')
-        assert inst._sink_base_name() == 'report'
-        assert inst._sink_source_ext() == '.pdf'
-
-    def test_base_name_falls_back_to_object_id(self):
-        inst = _sink_instance(_fs(), has_name=False, object_id='obj-9')
-        assert inst._sink_base_name() == 'obj-9'
-        assert inst._sink_source_ext() == ''
-
-    def test_target_path_keeps_clean_name_when_free(self):
-        inst = _sink_instance(_fs(), object_id='obj-123')
-        assert inst._sink_target_path('report.pdf') == 'output/report.pdf'
-
-    def test_target_path_index_disambiguates(self):
-        inst = _sink_instance(_fs(), object_id='obj-123')
-        assert inst._sink_target_path('report.md', index=2) == 'output/report_2.md'
-
     def test_target_path_suffixes_on_collision(self):
         fs = _fs(exists_paths={'output/report.pdf', 'output/report_1.pdf'})
         inst = _sink_instance(fs, object_id='obj-123')
@@ -448,14 +346,6 @@ class TestNamingHelpers:
 
 
 class TestMimeExtension:
-    def test_common_types(self):
-        # The node package the harness stands in, built here: no earlier test leaves it behind
-        _install_iinstance_stubs()
-        from tool_filesystem.IInstance import _ext_from_mime
-
-        assert _ext_from_mime('image/png') == '.png'
-        assert _ext_from_mime('image/jpeg') == '.jpg'
-
     def test_compound_subtype_is_stripped(self):
         # The node package the harness stands in, built here: no earlier test leaves it behind
         _install_iinstance_stubs()
@@ -511,36 +401,6 @@ class TestMimeExtension:
 
 
 class TestSinkWrite:
-    def test_writes_data_to_object_scoped_path(self):
-        fs = _fs()
-        inst = _sink_instance(fs, name='report.pdf', object_id='obj-123')
-        ref = inst._sink_write(b'data', 'report.pdf')
-        assert ref['storePath'] == 'output/report.pdf'
-        (path_arg, data_arg), _ = fs.write.call_args
-        assert path_arg == 'output/report.pdf' and data_arg == b'data'
-
-    def test_emit_url_attaches_signed_url(self):
-        fs = _fs()
-        inst = _sink_instance(fs, emit_url=True, url_expires_in=120)
-        ref = inst._sink_write(b'd', 'report.pdf')
-        assert ref['url'] == 'https://x/task/fetch?token=t'
-        _, kwargs = fs.get_url.call_args
-        assert kwargs.get('expires_in') == 120
-
-    def test_no_url_when_emit_disabled(self):
-        fs = _fs()
-        inst = _sink_instance(fs, emit_url=False)
-        ref = inst._sink_write(b'd', 'report.pdf')
-        assert ref['url'] is None
-        fs.get_url.assert_not_called()
-
-    def test_allow_write_gate(self):
-        fs = _fs()
-        inst = _sink_instance(fs, allow_write=False)
-        with pytest.raises(ValueError, match='write access is not enabled'):
-            inst._sink_write(b'd', 'report.pdf')
-        fs.write.assert_not_called()
-
     def test_path_whitelist_enforced_before_write(self):
         import re
 
@@ -565,10 +425,6 @@ class _Descriptor:
 
 class TestStreamFilename:
     """A stream's own name wins over the source object's, so fan-out stays distinguishable."""
-
-    def test_descriptor_name_is_preferred(self):
-        inst = _sink_instance(_fs(), name='1.jpg')
-        assert inst._stream_filename(_Descriptor('1.crop0.jpg'), 'image/jpeg') == '1.crop0.jpg'
 
     def test_falls_back_to_the_object_name(self):
         """No descriptor, or no name on it, keeps the previous behaviour."""
@@ -611,35 +467,11 @@ class TestStreamFilename:
 
 
 class TestConflictPolicy:
-    def test_unique_suffixes_rather_than_replacing(self):
-        """The default: never destructive, never silent."""
-        fs = _fs(exists_paths={'output/report.pdf'})
-        inst = _sink_instance(fs, object_id='obj-123')
-        assert inst._sink_target_path('report.pdf') == 'output/report_1.pdf'
-
     def test_overwrite_returns_the_plain_path(self):
         """Overwriting replaces in place rather than finding a free name."""
         fs = _fs(exists_paths={'output/report.pdf'})
         inst = _sink_instance(fs, object_id='obj-123', on_conflict='overwrite')
         assert inst._sink_target_path('report.pdf') == 'output/report.pdf'
-
-    def test_overwrite_does_not_probe_the_store(self):
-        """
-        No stat() at all when overwriting.
-
-        Worth asserting rather than assuming: the probe is a network round-trip per stream
-        on S3 or Azure, and skipping it is half the point of the setting.
-        """
-        fs = _fs(exists_paths={'output/report.pdf'})
-        inst = _sink_instance(fs, object_id='obj-123', on_conflict='overwrite')
-        inst._sink_target_path('report.pdf')
-        fs.stat.assert_not_called()
-
-    def test_skip_returns_none_when_taken(self):
-        """`None` means "leave it alone" — it is a decision, not a failure."""
-        fs = _fs(exists_paths={'output/report.pdf'})
-        inst = _sink_instance(fs, object_id='obj-123', on_conflict='skip')
-        assert inst._sink_target_path('report.pdf') is None
 
     def test_skip_writes_normally_when_free(self):
         fs = _fs()

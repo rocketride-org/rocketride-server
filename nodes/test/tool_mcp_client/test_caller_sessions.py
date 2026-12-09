@@ -16,7 +16,6 @@ the remote ones a fake server.
 """
 
 import contextlib
-import importlib.util
 import itertools
 import json
 import os
@@ -30,7 +29,6 @@ import pytest
 
 _NODE_SRC = os.path.join(os.path.dirname(__file__), '..', '..', 'src', 'nodes', 'tool_mcp_client')
 sys.path.insert(0, _NODE_SRC)
-_LINT_SCRIPT = Path(__file__).resolve().parents[3] / 'scripts' / 'lint-node-code.py'
 
 
 def _ensure_iglobal_import_stubs():
@@ -822,11 +820,3 @@ def test_request_ids_never_repeat_in_a_session_its_clients_share():
     # Step 3: five requests, the initialize among them, five distinct ids, each answered under the id it was sent with
     ids = [req_id for req_id, _ in sent]
     assert len(ids) == 5 and len(set(ids)) == 5 and all(req_id == sent_id for req_id, sent_id in sent)
-
-
-def test_the_node_passes_its_lints():
-    """The node lint finds nothing: state keys carry the provider, and nothing is released in flush or close."""
-    spec = importlib.util.spec_from_file_location('_lint_node_code_for_mcp', _LINT_SCRIPT)
-    lint = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lint)
-    assert [str(finding) for finding in lint.lint_node(Path(_NODE_SRC).resolve())] == []

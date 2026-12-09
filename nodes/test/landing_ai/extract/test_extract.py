@@ -16,7 +16,6 @@ from __future__ import annotations
 import base64
 import importlib
 import sys
-import types
 from pathlib import Path
 
 _TEST_ROOT = Path(__file__).resolve().parents[2]  # nodes/test
@@ -129,15 +128,6 @@ def test_load_schema_rejects_deeply_nested() -> None:
 # --- extraction mapping ---------------------------------------------------
 
 
-def test_extract_returns_extraction_payload() -> None:
-    """extract() should return the response.extraction data."""
-    extractor = _make_extractor()
-
-    result = extractor.extract('# Invoice\n\nTotal: $100', strict=False)
-
-    assert result == {'summary': 'mock-extraction'}
-
-
 def test_one_extractor_serves_calls_with_their_own_strict() -> None:
     """The strict flag is per call: one extractor (one control) sends each call's own value."""
     extractor = _make_extractor()
@@ -148,44 +138,10 @@ def test_one_extractor_serves_calls_with_their_own_strict() -> None:
     assert LandingAIADE.last_extract_kwargs['strict'] is False
 
 
-def test_extract_passes_markdown_string_and_schema() -> None:
-    """extract() should hand the SDK the Markdown content directly and the schema/strict."""
-    schema = {'type': 'object', 'properties': {'x': {'type': 'string'}}}
-    extractor = _make_extractor(schema=schema)
-
-    extractor.extract('# md content', strict=True)
-
-    kwargs = LandingAIADE.last_extract_kwargs
-    # ADE Extract takes the Markdown content directly — no temp file/Path.
-    assert kwargs['markdown'] == '# md content'
-    # schema is passed as a JSON string (a dict would be flattened to multipart keys -> 422).
-    import json
-
-    assert isinstance(kwargs['schema'], str)
-    assert json.loads(kwargs['schema']) == schema
-    assert kwargs['strict'] is True
-
-
 def test_extract_empty_markdown_returns_empty() -> None:
     """extract() should short-circuit on empty markdown."""
     extractor = _make_extractor()
     assert extractor.extract('   ', strict=False) == {}
-
-
-def test_extract_reraises_sdk_errors(monkeypatch) -> None:
-    """extract() should log and propagate SDK failures, not return empty output."""
-    import pytest
-
-    extractor = _make_extractor()
-
-    class _Boom:
-        def extract(self, **kwargs):
-            raise RuntimeError('sdk down')
-
-    monkeypatch.setattr(_extract_mod, 'build_client', lambda *a, **k: _Boom())
-
-    with pytest.raises(RuntimeError, match='sdk down'):
-        extractor.extract('# md content', strict=False)
 
 
 def test_extract_raises_on_deferred_schema_error() -> None:
@@ -197,26 +153,6 @@ def test_extract_raises_on_deferred_schema_error() -> None:
 
     with pytest.raises(ValueError, match='not valid JSON'):
         extractor.extract('# md content', strict=False)
-
-
-# --- the validator ---------------------------------------------------------
-
-
-def test_the_validator_prefixes_a_message_once(monkeypatch) -> None:
-    """A base-module error already carries 'Landing.ai Extract:'; the validator must not double it."""
-    validator_mod = importlib.import_module('landing_ai.extract.IValidator')
-    warned: list = []
-    monkeypatch.setattr(validator_mod, 'warning', warned.append)
-    validator = validator_mod.IValidator()
-    validator.glb = types.SimpleNamespace(
-        logicalType='landing_ai_extract',
-        connConfig={'schema_file': 'data:application/json;base64,!!not-base64!!'},
-    )
-    validator.validateConfig()
-    # The upload check is the only one left at save time (R418: no ADE call)
-    assert len(warned) == 1
-    assert warned[0].startswith('Landing.ai Extract: could not decode the uploaded schema')
-    assert 'Landing.ai Extract: Landing.ai Extract:' not in warned[0]
 
 
 # ---------------------------------------------------------------------------

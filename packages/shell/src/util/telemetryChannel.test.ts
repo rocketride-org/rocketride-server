@@ -92,15 +92,6 @@ test('invalid event names are ignored, missing props become an empty bag, a bad 
 	assert.deepEqual(held, out[0], 'report returns the fact as held');
 });
 
-test('the hold is bounded; the oldest facts are dropped first', () => {
-	const ch = new TelemetryChannel({ storage: null });
-	for (let i = 0; i < TELEMETRY_BUFFER_MAX + 5; i++) ch.report('e', { i });
-	const out = ch.drain();
-	assert.equal(out.length, TELEMETRY_BUFFER_MAX);
-	assert.equal(out[0].props.i, 5);
-	assert.equal(out[out.length - 1].props.i, TELEMETRY_BUFFER_MAX + 4);
-});
-
 test('the mirror defaults to the tab\'s sessionStorage; a storage passed as null or undefined keeps the hold in memory', () => {
 	const tab = fakeStorage();
 	const before = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');

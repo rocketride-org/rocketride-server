@@ -69,10 +69,6 @@ def _guard(stored=None, **extra):
 HELD = {'url': 'https://a.example', 'region': 'us', 'ca': ''}
 
 
-def test_the_guards_sending_fields_are_the_non_secret_ones_but_scopes():
-    assert _guard().sending == ('url', 'region', 'ca')
-
-
 @pytest.mark.parametrize('name, value', [('url', 'https://b.example'), ('region', 'ap'), ('ca', 'PEM')])
 def test_a_change_of_any_non_secret_field_but_scopes_without_the_key_is_refused(name, value):
     guard = _guard({**HELD, name: value})

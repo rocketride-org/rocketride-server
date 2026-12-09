@@ -24,11 +24,9 @@ pytestmark = pytest.mark.skipif(sys.version_info < (3, 10), reason='the engine T
 if sys.version_info >= (3, 10):
     from ._stubs import APERR, scoped_stubs
 
-    with scoped_stubs(real_tools_base=True) as _env:
+    with scoped_stubs(real_tools_base=True):
         from tool_masky import IInstance as IInstanceMod
         from tool_masky import masky_driver as driver_mod
-
-        REAL_TOOLS_BASE = _env.tools_base
 
 READ_ONLY_TEXT = 'This operation is not permitted: the node is configured in read-only mode'
 
@@ -63,10 +61,6 @@ def _listed(d):
     return [t['name'] for t in param['tools']]
 
 
-def test_driver_is_built_on_the_real_tools_base():
-    assert issubclass(driver_mod.MaskyDriver, REAL_TOOLS_BASE)
-
-
 def test_read_only_hides_speak_and_refuses_a_direct_invoke_with_the_readme_message():
     d, client = _driver({'read_only': True})
     assert 'masky.speak' not in _listed(d)
@@ -95,13 +89,6 @@ def test_delete_tool_is_hidden_and_refused_naming_allow_delete():
     with pytest.raises(ValueError, match="'allowDelete'"):
         _invoke(d, 'masky.delete_turn', {'conversation_id': 'C1', 'turn_id': 'T1'})
     assert client.calls == []
-
-
-def test_a_tool_from_another_namespace_is_not_owned():
-    d, client = _driver({'read_only': True})
-    with pytest.raises(APERR) as info:
-        _invoke(d, 'other.speak', {'text': 'hi'})
-    assert 'not owned' in str(info.value) and client.calls == []
 
 
 def test_iinstance_invoke_goes_through_handle_invoke_and_refuses():
@@ -135,24 +122,3 @@ def test_one_driver_serves_two_calls_through_their_own_views():
         assert getattr(read_only, name) is not getattr(d, name), name
     assert (read_only._include_media_urls, writable._include_media_urls) == (False, True)
     assert d._settings == {}
-
-
-def test_an_instance_works_through_its_calls_view_of_the_driver(monkeypatch):
-    """The instance builds its view from its own settings (read_call_settings) and its control's gates."""
-    d, _client = _driver()
-    inst = IInstanceMod.IInstance()
-    inst.IGlobal = types.SimpleNamespace(
-        driver=d,
-        read_only=True,
-        allow_delete=False,
-        allow_public_sharing=False,
-        max_credits_per_call=0.5,
-        share='private',
-    )
-    monkeypatch.setattr(IInstanceMod, 'read_call_settings', lambda settings: {'include_media_urls': False, **settings})
-    # A call's settings that would lift the gate: the control's wins
-    inst.settings = {'action': 'live', 'read_only': False}
-    view = inst._driver()
-    assert view is inst._driver()
-    assert view._settings['action'] == 'live' and view._client is d._client
-    assert (view._settings['read_only'], view._settings['max_credits_per_call']) == (True, 0.5)

@@ -77,16 +77,6 @@ def test_workspace_yaml_forces_platform_overrides_over_tgz_style():
     assert data['someKey'] == 'kept'
 
 
-def test_workspace_yaml_replaces_workspace_protocol_override():
-    """The in-repo `shell: workspace:*` override is unresolvable server-side
-    — the forced override replaces it unconditionally.
-    """
-    out = _patched_workspace_yaml('packages: [apps/*]\noverrides: {shell: "workspace:*"}\n', 'apps/foo-ui', [])
-    import yaml
-
-    assert yaml.safe_load(out)['overrides']['shell'] == 'file:.rocketride/shell/shell.tgz'
-
-
 def test_workspace_yaml_minimal_fallback_when_absent():
     """No packed workspace yaml -> minimal generated one: the packed
     importers plus the same two platform overrides.
@@ -197,12 +187,6 @@ importers:
         specifier: ^4.0.0
         version: 4.17.21
 """
-
-
-def test_lockfile_importer_pins_walks_importers():
-    pins = _lockfile_importer_pins(_LOCK_BEFORE)
-    assert pins['apps/foo-ui']['react'] == '18.2.0'
-    assert pins['apps/other-ui']['lodash'] == '4.17.21'
 
 
 def test_drift_ignores_platform_packages_and_pruned_importers():

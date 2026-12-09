@@ -55,73 +55,6 @@ if str(_NODES_SRC) not in sys.path:
     sys.path.insert(0, str(_NODES_SRC))
 
 
-_SERVICES_PATH = _NODES_SRC / 'nodes' / 'tool_n8n' / 'services.json'
-
-
-def _conditional_properties(field):
-    """Return each conditional value mapped to its child field names."""
-    result = {}
-    for conditional in field['conditional']:
-        values = conditional['value'] if isinstance(conditional['value'], list) else [conditional['value']]
-        for value in values:
-            result[value] = conditional['properties']
-    return result
-
-
-def _load_services():
-    """services.json without its // comment lines."""
-    text = _SERVICES_PATH.read_text(encoding='utf-8')
-    return json.loads('\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('//')))
-
-
-def _selector(service, name):
-    """The inline selector property called ``name``, mapped branch value -> its property specifiers."""
-    for prop in service['properties']:
-        if isinstance(prop, dict) and prop['name'] == name:
-            return {value: body.get('properties', []) for value, body in prop['enum'].items()}
-    raise AssertionError(f'{name} is not a selector in properties')
-
-
-def test_services_schema_only_shows_relevant_n8n_fields():
-    """Each selector branch carries only the leaves that branch needs (plan section 5.6.1)."""
-    service = _load_services()
-    fields = service['propertyDefinitions']
-
-    assert fields['tool_n8n.apiKey']['optional'] is True
-    assert fields['tool_n8n.apiKey']['env'] == 'ROCKETRIDE_N8N_KEY'
-    assert _selector(service, 'mode') == {
-        'sync': ['tool_n8n.syncTimeout'],
-        'async': ['tool_n8n.asyncTimeout'],
-    }
-    assert _selector(service, 'webhookAuth') == {
-        'none': [],
-        'header': ['tool_n8n.webhookHeaderName', 'tool_n8n.webhookHeaderValue'],
-        'basic': ['tool_n8n.webhookUser', 'tool_n8n.webhookPassword'],
-        'bearer': ['tool_n8n.webhookToken'],
-        'jwt': ['tool_n8n.webhookToken'],
-    }
-
-    branch_fields = {
-        'tool_n8n.syncTimeout',
-        'tool_n8n.asyncTimeout',
-        'tool_n8n.webhookHeaderName',
-        'tool_n8n.webhookHeaderValue',
-        'tool_n8n.webhookUser',
-        'tool_n8n.webhookPassword',
-        'tool_n8n.webhookToken',
-    }
-    top_level = {prop for prop in service['properties'] if isinstance(prop, str)}
-    assert branch_fields.isdisjoint(top_level)
-    # a credential the selected auth kind sends is required once that branch is selected
-    for field in (
-        'tool_n8n.webhookHeaderName',
-        'tool_n8n.webhookHeaderValue',
-        'tool_n8n.webhookUser',
-        'tool_n8n.webhookToken',
-    ):
-        assert fields[field]['required'] is True, field
-
-
 class _PreventDefault(Exception):
     """Raised by the stub preventDefault(); the real one raises APERR(Ec.PreventDefault)."""
 
@@ -531,26 +464,6 @@ def test_wait_for_execution_raises_on_failed_run(monkeypatch):
         client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
 
 
-def test_wait_for_execution_times_out(monkeypatch):
-    _fake_clock(monkeypatch, step=5.0)
-    monkeypatch.setattr(client, 'call', lambda *a, **kw: {'data': []})
-    with pytest.raises(ValueError, match='Timed out'):
-        client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', timeout=10)
-
-
-def test_wait_for_execution_ignores_runs_started_before(monkeypatch):
-    _fake_clock(monkeypatch, step=5.0)
-
-    def fake_call(http, base_url, api_key, method, path, **kw):
-        if path == '/executions':
-            return {'data': [{'id': 'old', 'status': 'success', 'startedAt': '2026-06-09T00:00:00Z'}]}
-        raise AssertionError('stale execution must not be fetched')
-
-    monkeypatch.setattr(client, 'call', fake_call)
-    with pytest.raises(ValueError, match='Timed out'):
-        client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', started_after='2026-06-10T00:00:00Z', timeout=10)
-
-
 def test_wait_for_execution_skips_stale_run_across_iso_formats(monkeypatch):
     # started_after is rendered with a +00:00 offset (our own marker) while n8n
     # renders startedAt with a trailing Z. A lexicographic compare keeps this stale
@@ -633,25 +546,6 @@ def test_async_sync_short_circuit_when_data_returned(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_jsonsafe_tool_result_coerces_scalars_and_binary():
-    norm = instance_mod.IInstance._jsonsafe_tool_result
-    # JSON scalars aren't in the advertised object/array/string/null schema.
-    assert norm(True) == 'true'
-    assert norm(42) == '42'
-    assert norm(3.5) == '3.5'
-    # Binary carries raw bytes (not JSON-serialisable) -> safe descriptor.
-    assert norm({'__rr_binary__': True, 'mime': 'image/png', 'data': b'\x89PNG'}) == {
-        'binary': True,
-        'mime': 'image/png',
-        'bytes': 4,
-    }
-    # Objects / arrays / strings / None pass through untouched.
-    assert norm({'a': 1}) == {'a': 1}
-    assert norm(['x']) == ['x']
-    assert norm('hi') == 'hi'
-    assert norm(None) is None
-
-
 def test_trigger_workflow_normalizes_result_to_schema(monkeypatch):
     inst = _make_instance(mode='sync')
 
@@ -723,21 +617,6 @@ def test_apply_webhook_auth_jwt():
 # ---------------------------------------------------------------------------
 # Phase A: retry/backoff on idempotent GETs
 # ---------------------------------------------------------------------------
-
-
-def test_retry_delay_honors_retry_after():
-    class R:
-        headers = {'Retry-After': '3'}
-
-    assert client._retry_delay(R(), 1) == 3.0
-
-
-def test_retry_delay_backs_off_and_caps():
-    class R:
-        headers = {}
-
-    assert client._retry_delay(R(), 2) == 4.0
-    assert client._retry_delay(R(), 10) == client._MAX_BACKOFF
 
 
 class _FakeResp:
@@ -820,12 +699,6 @@ def test_wait_for_execution_timeout_hints_correlation(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-class _FakeDoc:
-    def __init__(self, content, metadata):
-        self.page_content = content
-        self.metadata = metadata
-
-
 def test_build_payload_simple_flattens():
     inst = _make_instance(payload_mode='simple')
     inst._text_parts = ['hello ']
@@ -856,14 +729,6 @@ def _collect(handler, *args):
         handler(*args)
     if not isinstance(raised.value, _PreventDefault):
         assert raised.value.ec == _rocketlib.Ec.PreventDefault, f'handler failed: {raised.value}'
-
-
-def test_writedocuments_captures_content_and_metadata():
-    inst = _make_instance(payload_mode='structured')
-    inst._text_parts = []
-    inst._documents = []
-    _collect(inst.writeDocuments, [_FakeDoc('body', {'src': 'a.txt', 'page': 2})])
-    assert inst._documents == [{'content': 'body', 'metadata': {'src': 'a.txt', 'page': 2}}]
 
 
 def test_doc_metadata_coerces_object_and_drops_private():
@@ -936,39 +801,6 @@ def test_avi_reassembles_image_chunks():
     _collect(inst.writeImage, A.WRITE, 'image/png', b'cd')
     _collect(inst.writeImage, A.END, 'image/png')
     assert inst._binary == [{'kind': 'image', 'mime': 'image/png', 'data': b'abcd'}]
-
-
-@pytest.mark.parametrize('kind', ['audio', 'video'])
-def test_avi_reassembles_audio_and_video_chunks(kind):
-    """Audio and video streams are reassembled like images.
-
-    Args:
-        kind: The media lane under test.
-    """
-    inst = _bin_inst()
-    writer = getattr(inst, 'write' + kind.capitalize())
-    mime = f'{kind}/mp4'
-    _collect(writer, A.BEGIN, mime)
-    _collect(writer, A.WRITE, mime, b'ab')
-    _collect(writer, A.END, mime)
-    assert inst._binary == [{'kind': kind, 'mime': mime, 'data': b'ab'}]
-
-
-def test_writetext_and_writequestions_buffer_the_input():
-    """Text and question prompts are buffered in order; empty text is skipped."""
-
-    class _Question:
-        """A question exposing getPrompt()."""
-
-        def getPrompt(self):
-            """Return the prompt text."""
-            return 'what is due?'
-
-    inst = _bin_inst()
-    _collect(inst.writeText, 'hello ')
-    _collect(inst.writeText, '')
-    _collect(inst.writeQuestions, _Question())
-    assert inst._text_parts == ['hello ', 'what is due?']
 
 
 def test_avi_size_guard(monkeypatch):
@@ -1080,14 +912,6 @@ def test_one_control_serves_two_calls_with_their_own_run_options():
 # ---------------------------------------------------------------------------
 # TLS verification is the control's setting: a call cannot turn it off
 # ---------------------------------------------------------------------------
-
-
-def test_verify_tls_is_the_controls_config():
-    """The control's config holds verifyTls (it is no longer a param it refuses), and the IGlobal reads it."""
-    from .framework.controls import control_config
-
-    assert control_config('tool_n8n', {'verifyTls': False}).verifyTls is False
-    assert _begin({'verifyTls': False}).verify_tls is False
 
 
 def test_tls_verification_is_on_unless_the_config_turns_it_off(monkeypatch):

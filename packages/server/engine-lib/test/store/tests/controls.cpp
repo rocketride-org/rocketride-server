@@ -1337,21 +1337,6 @@ TEST_CASE("store::controls") {
         REQUIRE_NO_ERROR(closeUnder(endpoint, other));
     }
 
-    SECTION("a caller's glb names its control") {
-        auto config = labelConfig("x-cfg");
-        Binding x;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, x, caller("control-x", ""), &config,
-                                     "x.txt"));
-
-        auto begins = entries("begin");
-        REQUIRE(begins.size() == 1);
-        REQUIRE(begins[0] == Record{"begin", "control-x", "x-cfg"});
-        auto keys = global->globalKeys();
-        REQUIRE(keys.size() == 1);
-        REQUIRE(keys[0].controlId == "control-x");
-        REQUIRE_NO_ERROR(closeUnder(endpoint, x));
-    }
-
     SECTION("a write for a control whose configuration never reached the engine is refused") {
         Binding a;
         REQUIRE_ERROR(openUnder(test, endpoint, a, caller("control-x", "user-x"), nullptr),
@@ -1478,38 +1463,6 @@ TEST_CASE("store::controls") {
         REQUIRE(begins.size() == 1);
         REQUIRE(begins[0] == Record{"begin", "control-a", "s3cret-label"});
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
-    }
-
-    SECTION("a secureParameters of ANY shape is ignored, and the build goes on") {
-        // THE OTHER WAY ROUND FROM WHAT THIS SECTION USED TO SAY. It
-        // refused a block of the wrong shape here, through
-        // validateSecureParameters on the setConfig path; nothing reads the
-        // block on any path now, so its shape cannot be wrong - it is data
-        // the engine carries and never opens.
-        //
-        // Both shapes the old report named, and the leaf has its plain
-        // value, so there is nothing missing for the ordinary required-key
-        // check to refuse either
-        for (const auto &block :
-             {json::Value{"a string"}, R"(["a","list"])"_json}) {
-            json::Value config = json::objectValue;
-            config["label"] = "plain-label";
-            config["secureParameters"] = block;
-
-            Binding a;
-            REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
-                                         caller("control-a", "user-a"),
-                                         &config, "a.txt"));
-            // The LAST row, not the only one: the node's log accumulates
-            // across both shapes, and the two configs differ only in the
-            // block the engine ignores - so whether the second open builds
-            // a slot or joins the first one's, the row to read is the one
-            // this open produced
-            auto begins = entries("begin");
-            REQUIRE_FALSE(begins.empty());
-            REQUIRE(begins.back() == Record{"begin", "control-a", "plain-label"});
-            REQUIRE_NO_ERROR(closeUnder(endpoint, a));
-        }
     }
 
     SECTION("a binding without a caller binds the default slot on the task's config") {

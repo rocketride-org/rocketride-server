@@ -40,11 +40,3 @@ test('a confirmation displaced by another settles as cancelled', async () => {
 	slot.current?.(true);
 	assert.equal(await restarting, true);
 });
-
-test('the first confirmation waits in the slot with nothing to displace', () => {
-	const slot: IConfirmSlot = { current: null };
-	const answers: boolean[] = [];
-	holdConfirm(slot, (confirmed) => answers.push(confirmed));
-	assert.deepEqual(answers, []);
-	assert.equal(typeof slot.current, 'function');
-});

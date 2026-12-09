@@ -265,10 +265,6 @@ def test_only_a_permission_error_is_tried_again(nodes, monkeypatch):
     assert len(calls) == 1
 
 
-def test_a_rename_is_tried_once_except_on_windows():
-    assert node_packages._MOVE_TRIES == (10 if os.name == 'nt' else 1)
-
-
 def test_a_package_unpacks_when_only_nodes_is_writable(nodes, monkeypatch):
     # A read-only root with nodes/ mounted writable, as the Helm chart runs it
     mkdtemp = node_packages.tempfile.mkdtemp

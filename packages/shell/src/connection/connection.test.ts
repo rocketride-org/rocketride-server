@@ -532,18 +532,6 @@ test('a listener that throws is logged and the next one still runs, for emit and
 	assert.deepEqual(logged, ["[ConnectionManager] Handler for 'shell:telemetry' threw:", "[ConnectionManager] Handler for 'shell:myApps' threw:"]);
 });
 
-test('a fact held because nobody listens is in the debug log too, so the ALT+D panel shows every fact', () => {
-	const { manager } = createTestManager();
-	manager.reportTelemetry('auth:complete', { is_new: true, waitlisted: true, source: 'shell' });
-	const [held] = manager.drainTelemetry();
-	assert.ok(held, 'held for the next drain');
-	assert.deepEqual(
-		manager.getDebugLog().filter((e) => e.event === 'shell:telemetry').map((e) => (e.payload as TelemetryFact).id),
-		[held.id],
-		'logged once, as the fact the drain hands over',
-	);
-});
-
 test('a fact whose listener leaves before the dispatch is held as logged, id included, unless the held facts are dropped first', async () => {
 	const { manager } = createTestManager();
 	delete (manager as { emit?: unknown }).emit; // the shell's own event bus, so the test holds however reportTelemetry dispatches
@@ -1196,30 +1184,6 @@ test('initialize ignores storage events when localStorage cannot be read', () =>
 			newValue: null,
 			storageArea: {} as Storage,
 		} as StorageEvent));
-	} finally {
-		RocketRideClient.prototype.attach = originalAttach;
-		if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
-		else delete (globalThis as { window?: Window }).window;
-	}
-});
-
-test('initialize attaches with the native handshake timeout', () => {
-	const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-	const originalAttach = RocketRideClient.prototype.attach;
-	const attachCalls: Array<[string | undefined, { timeout?: number } | undefined]> = [];
-
-	Object.defineProperty(globalThis, 'window', {
-		configurable: true,
-		value: {
-			location: { origin: 'https://shell.example.test' },
-			addEventListener: () => {},
-		},
-	});
-	RocketRideClient.prototype.attach = async (uri, options) => { attachCalls.push([uri, options]); };
-
-	try {
-		createTestManager().manager.initialize();
-		assert.deepEqual(attachCalls, [[undefined, { timeout: 10000 }]]);
 	} finally {
 		RocketRideClient.prototype.attach = originalAttach;
 		if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);

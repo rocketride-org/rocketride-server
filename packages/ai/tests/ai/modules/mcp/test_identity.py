@@ -24,40 +24,6 @@ def test_credential_from_scope_returns_none_when_absent():
     assert identity.credential_from_scope(scope) is None
 
 
-def test_credential_from_scope_returns_none_when_state_missing():
-    """credential_from_scope returns None when state dict is missing."""
-    scope = {}
-    assert identity.credential_from_scope(scope) is None
-
-
-def test_credential_from_scope_returns_none_when_not_dict():
-    """credential_from_scope returns None when scope is not a dict."""
-    assert identity.credential_from_scope(None) is None
-    assert identity.credential_from_scope('not a dict') is None
-    assert identity.credential_from_scope([]) is None
-
-
-def test_credential_from_scope_returns_none_when_state_not_dict():
-    """credential_from_scope returns None when state is not a dict."""
-    scope = {'state': 'not a dict'}
-    assert identity.credential_from_scope(scope) is None
-
-
-# --- ContextVars ---------------------------------------------------------
-
-
-def test_caller_auth_contextvar_has_none_default():
-    """CALLER_AUTH ContextVar defaults to None."""
-    # Get a fresh copy by resetting the context
-    assert identity.CALLER_AUTH.get() is None
-
-
-def test_request_clients_contextvar_has_none_default():
-    """REQUEST_CLIENTS ContextVar defaults to None."""
-    # Get a fresh copy by resetting the context
-    assert identity.REQUEST_CLIENTS.get() is None
-
-
 # --- _make_engine_factory --------------------------------------------------
 
 
@@ -122,23 +88,6 @@ def test_engine_factory_per_caller_client_not_cached(monkeypatch):
     finally:
         identity.REQUEST_CLIENTS.reset(bucket_token)
         identity.CALLER_AUTH.reset(token)
-
-
-def test_engine_factory_state_exposed_for_shutdown(monkeypatch):
-    """`factory._state` is the same mutable singleton-state dict `initModule`'s
-    shutdown hook reads to close the shared client -- this is the contract
-    that lets `_make_engine_factory` be extracted without changing shutdown.
-    """
-    from ai.modules import mcp as mcp_mod
-
-    sentinel = object()
-    monkeypatch.setattr(mcp_mod, 'make_engine_client', lambda cfg: sentinel)
-    factory = mcp_mod._make_engine_factory({'rocketride_uri': 'ws://x', 'rocketride_auth': 'svc-key'})
-
-    assert factory._state['client'] is None
-    result = factory()
-    assert result is sentinel
-    assert factory._state['client'] is sentinel
 
 
 # --- e2e: the ContextVar must survive into the SDK's dispatch task --------

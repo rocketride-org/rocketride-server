@@ -128,14 +128,6 @@ def test_convert_filter_default_excludes_deleted() -> None:
 # --- Regression tests for isDeleted behaviour ---
 
 
-def test_convert_filter_is_deleted_none_excludes_deleted() -> None:
-    """isDeleted=None -> {'isDeleted': {'$ne': True}} (bug was: previously returned None)."""
-    Store = _load_store_class()
-    store = Store.__new__(Store)
-    converted = store._convertFilter(_doc_filter(isDeleted=None))
-    assert converted == {'isDeleted': {'$ne': True}}
-
-
 def test_convert_filter_is_deleted_false_excludes_deleted() -> None:
     """isDeleted=False -> {'isDeleted': {'$ne': True}}."""
     Store = _load_store_class()

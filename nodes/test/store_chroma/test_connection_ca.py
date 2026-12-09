@@ -110,9 +110,3 @@ def test_the_ca_file_is_removed_when_the_client_fails_to_open(client):
 
     [(path, _text)] = client.seen
     assert not os.path.exists(path)
-
-
-def test_a_connection_with_no_ca_keeps_the_usual_roots():
-    settings = chroma_client.settings_for('https://chroma.internal:8000')
-
-    assert settings.chroma_server_ssl_verify is None

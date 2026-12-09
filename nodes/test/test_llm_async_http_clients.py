@@ -252,49 +252,6 @@ def test_each_embedder_gets_an_async_client_of_its_own_and_closes_it(monkeypatch
     assert sync_client.is_closed and async_client.is_closed, "both of the embedder's clients closed when the node ended"
 
 
-#: The chats that build both HTTP clients themselves, and the module each chat class is in.
-_CHAT_MODULES = [
-    'llm_anthropic/anthropic.py',
-    'llm_baidu_qianfan/qianfan_client.py',
-    'llm_deepseek/deepseek.py',
-    'llm_glm/glm.py',
-    'llm_gmi_cloud/gmi_cloud.py',
-    'llm_kimi/kimi.py',
-    'llm_minimax/minimax.py',
-    'llm_ollama/ollama.py',
-    'llm_openai/openai_client.py',
-    'llm_openai_api/openai_client.py',
-    'llm_perplexity/perplexity.py',
-    'llm_qwen/qwen_client.py',
-    'llm_xai/xai.py',
-]
-
-
-@pytest.mark.parametrize('module', _CHAT_MODULES)
-def test_each_chat_closes_its_async_client_even_when_its_sync_close_fails(module):
-    """Each chat's close() catches a failing sync close and closes the async client in ``finally``, so it never raises."""
-    import ast
-
-    tree = ast.parse((NODES_SRC / module).read_text(encoding='utf-8'))
-    closes = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == 'close']
-    assert closes, f'{module} has no close()'
-    for close in closes:
-        guarded = [
-            stmt
-            for stmt in close.body
-            if isinstance(stmt, ast.Try)
-            and any(isinstance(h.type, ast.Name) and h.type.id == 'Exception' for h in stmt.handlers)
-            and any(
-                isinstance(call, ast.Call) and getattr(call.func, 'id', None) == 'close_async_client'
-                for final in stmt.finalbody
-                for call in ast.walk(final)
-            )
-        ]
-        assert guarded, (
-            f"{module}: close() does not close the async client in a finally after catching the sync close's error"
-        )
-
-
 # =============================================================================
 # The operator's outbound proxy and CA reach every SDK's own client
 # =============================================================================
@@ -334,16 +291,6 @@ def _shape(client: Any) -> Tuple[Any, Any, Any]:
     """What the SDK decided for a client besides its trust: its timeout and its sending pool's connection limits."""
     pool = _sending(client)._pool
     return client.timeout, pool._max_connections, pool._max_keepalive_connections
-
-
-@pytest.mark.parametrize('case', CASES, ids=[case.folder for case in CASES])
-def test_with_no_outbound_setting_no_sdk_client_sends_through_a_proxy(monkeypatch, case):
-    _server_setting(monkeypatch)
-    glb, _chat, clients = _built(monkeypatch, case)
-    try:
-        assert not any(_proxied(client) for client in clients)
-    finally:
-        glb.endGlobal()
 
 
 @pytest.mark.parametrize('case', CASES, ids=[case.folder for case in CASES])

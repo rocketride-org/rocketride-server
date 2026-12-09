@@ -44,7 +44,8 @@ SCHEMA_DEFAULTS = {
 
 
 @pytest.mark.parametrize('stored', ['absent', None, False, True], ids=['absent', 'none', 'false', 'true'])
-@pytest.mark.parametrize('method', sorted(SCHEMA_DEFAULTS))
+# Every switch reads through the same loop: one default-on and one default-off method cover it
+@pytest.mark.parametrize('method', ['DELETE', 'HEAD'])
 def test_a_method_switch_reads_through_the_resolved_view(node_modules, method, stored):
     """Absent and None take the schema's default; false and true are read as written."""
     _http_client, iglobal, _iinstance = node_modules

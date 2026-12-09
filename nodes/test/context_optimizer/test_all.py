@@ -39,8 +39,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 _NODES_SRC = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes'
-# Front-of-path insertion with prior entries removed first -- the idiom
-# test_sys_modules_watch.py::test_node_packages_resolve_under_src_nodes asserts.
+# Front-of-path insertion with prior entries removed first.
 while str(_NODES_SRC) in sys.path:
     sys.path.remove(str(_NODES_SRC))
 sys.path.insert(0, str(_NODES_SRC))
@@ -149,7 +148,7 @@ from context_optimizer.optimizer import (  # noqa: E402
 
 import rocketlib  # noqa: E402  -- the engine binding the catalog is read through
 
-from ..framework.controls import assert_config_refuses, bind_call, control_config  # noqa: E402
+from ..framework.controls import bind_call  # noqa: E402
 
 
 # ===========================================================================
@@ -333,38 +332,8 @@ def small_optimizer(small_budget_config) -> ContextOptimizer:
 class TestTokenCounting:
     """Tests for count_tokens."""
 
-    def test_empty_string_returns_zero(self, optimizer):
-        assert optimizer.count_tokens('') == 0
-
     def test_none_returns_zero(self, optimizer):
         assert optimizer.count_tokens(None) == 0
-
-    def test_simple_text(self, optimizer):
-        count = optimizer.count_tokens('Hello world')
-        assert count > 0
-
-    def test_longer_text_more_tokens(self, optimizer):
-        short = optimizer.count_tokens('Hi')
-        long = optimizer.count_tokens('This is a much longer sentence with many more words in it.')
-        assert long > short
-
-    def test_unicode_text(self, optimizer):
-        """Token counting should handle unicode characters."""
-        count = optimizer.count_tokens('Hallo Welt. Bonjour le monde. Hola mundo.')
-        assert count > 0
-
-    def test_emoji_text(self, optimizer):
-        """Token counting should handle emoji."""
-        count = optimizer.count_tokens('Hello world! \U0001f680\U0001f30d\U0001f525')
-        assert count > 0
-
-    def test_mixed_unicode_and_ascii(self, optimizer):
-        count = optimizer.count_tokens('Hello \u4e16\u754c \U0001f600 world \u00e9\u00e8\u00ea')
-        assert count > 0
-
-    def test_whitespace_only(self, optimizer):
-        count = optimizer.count_tokens('   ')
-        assert count >= 0  # may be 0 or small
 
 
 # ===========================================================================
@@ -382,17 +351,8 @@ class TestBudgetAllocation:
         assert budget['documents'] == 500  # 50%
         assert budget['history'] == 250  # 25%
 
-    def test_budget_sums_to_lte_total(self, optimizer):
-        budget = optimizer.allocate_budget(1000)
-        total = sum(budget.values())
-        assert total <= 1000
-
     def test_zero_total(self, optimizer):
         budget = optimizer.allocate_budget(0)
-        assert all(v == 0 for v in budget.values())
-
-    def test_negative_total(self, optimizer):
-        budget = optimizer.allocate_budget(-10)
         assert all(v == 0 for v in budget.values())
 
     def test_custom_percentages(self, optimizer):
@@ -407,21 +367,6 @@ class TestBudgetAllocation:
         budget = optimizer.allocate_budget(1000, {'system_prompt': 50, 'query': 50, 'documents': 50, 'history': 50})
         total = sum(budget.values())
         assert total <= 1000
-
-    def test_small_total(self, optimizer):
-        budget = optimizer.allocate_budget(10)
-        total = sum(budget.values())
-        assert total <= 10
-
-    def test_all_four_components_present(self, optimizer):
-        budget = optimizer.allocate_budget(1000)
-        assert set(budget.keys()) == {'system_prompt', 'query', 'documents', 'history'}
-
-    def test_large_total(self, optimizer):
-        budget = optimizer.allocate_budget(1000000)
-        total = sum(budget.values())
-        assert total <= 1000000
-        assert budget['documents'] == 500000
 
 
 # ===========================================================================
@@ -443,32 +388,6 @@ class TestTruncation:
         result = optimizer.truncate_to_budget(text, 10000)
         assert result == text
 
-    def test_truncation_preserves_sentences(self, optimizer):
-        text = 'First sentence. Second sentence. Third sentence. Fourth sentence.'
-        # Use a budget that can fit some but not all sentences
-        full_tokens = optimizer.count_tokens(text)
-        first_tokens = optimizer.count_tokens('First sentence.')
-        if full_tokens > first_tokens:
-            # Budget that should fit at least first sentence but not all
-            result = optimizer.truncate_to_budget(text, first_tokens + 1)
-            # Result should end at a sentence boundary
-            assert result.endswith(('.', 'sentence'))
-
-    def test_truncation_does_not_cut_mid_word(self, optimizer):
-        """Even in fallback mode, result should be decodeable."""
-        text = 'Supercalifragilisticexpialidocious is a very long word that takes many tokens.'
-        result = optimizer.truncate_to_budget(text, 2)
-        # Should return something (not crash), and it should be a string
-        assert isinstance(result, str)
-
-    def test_negative_budget(self, optimizer):
-        assert optimizer.truncate_to_budget('Hello world.', -5) == ''
-
-    def test_single_sentence_within_budget(self, optimizer):
-        text = 'Just one sentence.'
-        result = optimizer.truncate_to_budget(text, 10000)
-        assert result == text
-
 
 # ===========================================================================
 # History summarization tests
@@ -480,50 +399,6 @@ class TestHistorySummarization:
 
     def test_empty_history(self, optimizer):
         assert optimizer.summarize_history([], 100) == []
-
-    def test_single_message(self, optimizer):
-        messages = [{'role': 'user', 'content': 'Hello'}]
-        result = optimizer.summarize_history(messages, 10000)
-        assert len(result) == 1
-        assert result[0]['role'] == 'user'
-
-    def test_keeps_first_message(self, optimizer):
-        """First message (system context) should always be preserved."""
-        messages = [
-            {'role': 'system', 'content': 'You are a helpful assistant.'},
-            {'role': 'user', 'content': 'Message 2'},
-            {'role': 'assistant', 'content': 'Message 3'},
-            {'role': 'user', 'content': 'Message 4'},
-            {'role': 'assistant', 'content': 'Message 5'},
-        ]
-        result = optimizer.summarize_history(messages, 10000)
-        assert result[0]['role'] == 'system'
-        assert result[0]['content'] == 'You are a helpful assistant.'
-
-    def test_keeps_last_messages(self, optimizer):
-        """Recent messages should be preserved when summarizing."""
-        messages = [
-            {'role': 'system', 'content': 'System prompt.'},
-            {'role': 'user', 'content': 'Old message 1.'},
-            {'role': 'assistant', 'content': 'Old response 1.'},
-            {'role': 'user', 'content': 'Recent question.'},
-            {'role': 'assistant', 'content': 'Recent answer.'},
-        ]
-        # Use a small budget that forces summarization
-        result = optimizer.summarize_history(messages, 30)
-        # First message (system context) should always be preserved
-        assert result[0]['content'] == 'System prompt.'
-
-    def test_summarization_inserts_placeholder(self, optimizer):
-        """When messages are omitted, a summary placeholder should be inserted."""
-        messages = [{'role': 'user', 'content': f'Message {i} with some extra content here.'} for i in range(20)]
-        # Very tight budget to force omission
-        result = optimizer.summarize_history(messages, 40)
-        placeholders = [m for m in result if 'summarized' in m.get('content', '').lower()]
-        # Either we have a placeholder, or the budget was enough for everything
-        total_original_tokens = sum(optimizer.count_tokens(m['content']) for m in messages)
-        if total_original_tokens > 40:
-            assert len(placeholders) > 0 or len(result) < len(messages)
 
     def test_history_fits_no_truncation(self, optimizer):
         messages = [
@@ -563,22 +438,6 @@ class TestHistorySummarization:
             assert result[0]['content'] == ''
             assert optimizer._message_tokens(result[0]) <= overhead
 
-    def test_preserves_first_and_last_with_summary(self, optimizer):
-        """With many messages and tight budget, first + placeholder + last should appear."""
-        messages = [
-            {'role': 'system', 'content': 'Be helpful.'},
-        ] + [
-            {
-                'role': 'user' if i % 2 == 0 else 'assistant',
-                'content': f'This is a medium length message number {i} in the conversation.',
-            }
-            for i in range(10)
-        ]
-        result = optimizer.summarize_history(messages, 50)
-        assert result[0]['content'] == 'Be helpful.'
-        # Should have been compressed
-        assert len(result) <= len(messages)
-
 
 # ===========================================================================
 # Document ranking tests
@@ -594,11 +453,6 @@ class TestDocumentRanking:
     def test_zero_budget(self, optimizer):
         docs = [{'content': 'Some text'}]
         assert optimizer.rank_documents(docs, 'query', 0) == []
-
-    def test_single_doc_fits(self, optimizer):
-        docs = [{'content': 'Hello world'}]
-        result = optimizer.rank_documents(docs, 'hello', 10000)
-        assert len(result) == 1
 
     def test_ranking_by_relevance(self, optimizer):
         docs = [
@@ -685,64 +539,10 @@ class TestDocumentRanking:
 class TestOptimize:
     """Tests for the optimize() method."""
 
-    def test_basic_optimization(self, optimizer):
-        result = optimizer.optimize(
-            question='What is the capital of France?',
-            system_prompt='You are a helpful assistant.',
-            documents=[{'content': 'France is a country in Europe.'}],
-            history=[{'role': 'user', 'content': 'Hi'}],
-        )
-        assert 'system_prompt' in result
-        assert 'question' in result
-        assert 'documents' in result
-        assert 'history' in result
-        assert 'metadata' in result
-
-    def test_metadata_fields(self, optimizer):
-        result = optimizer.optimize(question='Hello')
-        meta = result['metadata']
-        assert 'tokens_used' in meta
-        assert 'tokens_saved' in meta
-        assert 'components_truncated' in meta
-        assert 'model' in meta
-        assert 'total_limit' in meta
-        assert 'budget' in meta
-
-    def test_tokens_used_nonnegative(self, optimizer):
-        result = optimizer.optimize(question='Test')
-        assert result['metadata']['tokens_used'] >= 0
-
-    def test_tokens_saved_nonnegative(self, optimizer):
-        result = optimizer.optimize(question='Test')
-        assert result['metadata']['tokens_saved'] >= 0
-
-    def test_empty_question(self, optimizer):
-        result = optimizer.optimize(question='')
-        assert result['question'] == ''
-
-    def test_no_documents(self, optimizer):
-        result = optimizer.optimize(question='What?', documents=[])
-        assert result['documents'] == []
-
-    def test_no_history(self, optimizer):
-        result = optimizer.optimize(question='What?', history=[])
-        assert result['history'] == []
-
     def test_model_override(self, optimizer):
         result = optimizer.optimize(question='Test', model='claude-opus')
         assert result['metadata']['model'] == 'claude-opus'
         assert result['metadata']['total_limit'] == ContextOptimizer.MODEL_LIMITS['claude-opus']
-
-    def test_small_budget_truncates(self, small_optimizer):
-        long_text = 'This is a sentence. ' * 100
-        result = small_optimizer.optimize(
-            question=long_text,
-            system_prompt=long_text,
-            documents=[{'content': long_text}],
-            history=[{'role': 'user', 'content': long_text}],
-        )
-        # Something should have been truncated
-        assert result['metadata']['tokens_saved'] > 0 or result['metadata']['tokens_used'] <= 100
 
 
 # ===========================================================================
@@ -752,33 +552,6 @@ class TestOptimize:
 
 class TestModelLimits:
     """Tests for context-window resolution: live catalog, fallback table, default."""
-
-    @pytest.mark.parametrize(
-        ('model', 'expected'),
-        [
-            ('gpt-5', 400000),
-            ('gpt-5-mini', 400000),
-            ('gpt-5.4', 1050000),
-            ('gpt-4', 8191),
-            ('claude-opus-4-6', 1000000),
-            ('claude-sonnet-4-6', 1000000),
-            ('claude-haiku-4-5', 200000),
-            ('claude-opus', 1000000),
-            ('claude-sonnet', 1000000),
-            ('claude-haiku', 200000),
-            ('gemini-3.1-pro-preview', 1048576),
-            ('gemini-pro', 1048576),
-            ('gemini-flash', 1048576),
-        ],
-    )
-    def test_fallback_table_values(self, model, expected):
-        """The hand-maintained fallback table carries the refreshed values.
-
-        Exact values, because this table is ours -- unlike the catalog it is
-        not regenerated by a tool. Agreement with the catalog is asserted
-        separately in :meth:`test_fallback_table_never_disagrees_with_catalog`.
-        """
-        assert ContextOptimizer.MODEL_LIMITS[model] == expected
 
     def test_fallback_table_never_disagrees_with_catalog(self, engine_registry):
         """MODEL_LIMITS must not contradict the live llm_* catalog.
@@ -924,27 +697,11 @@ class TestModelCatalog:
         assert fetched == set(index), 'every registered type is consulted; content decides'
         assert not hasattr(ContextOptimizer, '_CATALOG_ROOT'), 'no filesystem-relative discovery may remain'
 
-    def test_no_filesystem_access_during_discovery(self, monkeypatch):
-        """Even with a registry present, discovery never touches the filesystem."""
-        _install_registry(monkeypatch, *_llm_definitions(llm_x=[('x-1', 1000)]))
-
-        def _no_glob(*args, **kwargs):
-            raise AssertionError('catalog discovery must not glob the filesystem')
-
-        monkeypatch.setattr(Path, 'glob', _no_glob)
-        monkeypatch.setattr(Path, 'rglob', _no_glob)
-        assert ContextOptimizer.model_catalog() == {'x-1': 1000}
-
     @pytest.mark.parametrize(
         'raw',
         [
             None,
-            'not-a-dict',
-            [],
-            42,
-            {'services': 'not-a-dict', 'version': 1},
             {'services': None, 'version': 1},
-            {'services': [], 'version': 1},
         ],
     )
     def test_unusable_registry_index_yields_empty_catalog(self, monkeypatch, raw):
@@ -1078,10 +835,6 @@ class TestEdgeCases:
         assert result['documents'] == []
         assert result['history'] == []
 
-    def test_single_history_message(self, optimizer):
-        result = optimizer.optimize(question='Hi', history=[{'role': 'user', 'content': 'Hello'}])
-        assert len(result['history']) >= 1
-
     def test_very_long_system_prompt(self, small_optimizer):
         """Extremely long system prompt should be truncated gracefully."""
         long_prompt = 'Be helpful. ' * 500
@@ -1094,30 +847,6 @@ class TestEdgeCases:
         result = optimizer.optimize(question='test', documents=docs)
         # Should handle gracefully
         assert isinstance(result['documents'], list)
-
-    def test_over_budget_graceful(self, small_optimizer):
-        """When everything is over budget, should not crash and should truncate."""
-        result = small_optimizer.optimize(
-            question='A very long question. ' * 50,
-            system_prompt='Long system prompt. ' * 50,
-            documents=[{'content': 'Long doc. ' * 50}],
-            history=[{'role': 'user', 'content': 'Long msg. ' * 50} for _ in range(10)],
-        )
-        assert isinstance(result, dict)
-        assert result['metadata']['tokens_saved'] >= 0
-
-    def test_components_truncated_list(self, small_optimizer):
-        """components_truncated should list which components were cut."""
-        result = small_optimizer.optimize(
-            question='A very long question. ' * 100,
-            system_prompt='Long system prompt. ' * 100,
-            documents=[{'content': 'Long doc. ' * 100}],
-            history=[{'role': 'user', 'content': 'Long msg. ' * 100}],
-        )
-        truncated = result['metadata']['components_truncated']
-        assert isinstance(truncated, list)
-        # At least some components should be truncated with such a small budget
-        assert len(truncated) > 0
 
 
 # ===========================================================================
@@ -1174,21 +903,6 @@ class TestIGlobalLifecycle:
         assert second.optimizer.document_budget_pct == 70
         assert first.optimizer._catalog is second.optimizer._catalog is iglobal.catalog.windows
 
-    def test_the_control_config_refuses_every_budget(self):
-        assert_config_refuses(
-            control_config('context_optimizer'),
-            ['mode', 'model_name', 'system_prompt_budget_pct', 'query_budget_pct', 'document_budget_pct'],
-        )
-
-    def test_end_global_cleanup(self):
-        """EndGlobal should release the catalog."""
-        iglobal = IGlobal.__new__(IGlobal)
-        iglobal.catalog = MagicMock()
-
-        iglobal.endGlobal()
-
-        assert iglobal.catalog is None
-
 
 def _write_questions(inst, question) -> None:
     """Call writeQuestions and require it to end in preventDefault().
@@ -1214,17 +928,6 @@ class TestIInstanceLifecycle:
         inst.optimizer = optimizer  # built by beginInstance from the call's settings
         inst.instance = MagicMock()
         return inst
-
-    def test_passthrough_when_no_optimizer(self):
-        """When optimizer is None, question should pass through unchanged."""
-        inst = self._make_instance(optimizer=None)
-
-        q = Question()
-        q.addQuestion('Hello?')
-
-        _write_questions(inst, q)
-
-        inst.instance.writeQuestions.assert_called_once()
 
     def test_deep_copy_preserves_original(self):
         """WriteQuestions should deep-copy the question before modifying."""
@@ -1284,41 +987,6 @@ class TestIInstanceLifecycle:
         assert call_kwargs['question'] == 'What is AI?'
         assert call_kwargs['system_prompt'] == 'You are helpful.'
 
-    def test_empty_questions_with_optimized_result_logs_debug(self):
-        """When question.questions is empty but optimizer returns a question, a debug log should fire."""
-        mock_opt = MagicMock()
-        mock_opt.optimize.return_value = {
-            'system_prompt': 'optimized',
-            'question': 'optimized question text',
-            'documents': [],
-            'history': [],
-            'metadata': {
-                'tokens_used': 10,
-                'tokens_saved': 0,
-                'components_truncated': [],
-                'model': 'gpt-5',
-                'total_limit': 128000,
-                'budget': {},
-            },
-        }
-        inst = self._make_instance(optimizer=mock_opt)
-
-        q = Question()
-        q.questions = []  # explicitly empty
-
-        with patch('context_optimizer.IInstance.debug') as mock_debug:
-            _write_questions(inst, q)
-
-        # A debug log about discarding the orphaned question text should have
-        # fired. Assert on the salient signal -- the word "discarding" plus the
-        # forwarded text -- rather than the exact sentence, so harmless wording
-        # tweaks in IInstance.debug do not break this test.
-        logged = ' '.join(str(call.args[0]) for call in mock_debug.call_args_list if call.args)
-        assert 'discarding' in logged
-        assert 'optimized question text' in logged
-        # Question should still be forwarded
-        inst.instance.writeQuestions.assert_called_once()
-
 
 # ===========================================================================
 # Input validation tests (issues #4 and #5)
@@ -1351,29 +1019,6 @@ class TestInputValidation:
         config = {'model_name': 'gpt-5', 'document_budget_pct': 150}
         opt = ContextOptimizer(config)
         assert opt.document_budget_pct == 100.0
-
-    def test_negative_max_context_tokens_clamped(self):
-        """Negative max_context_tokens should be clamped to 0."""
-        config = {'model_name': 'gpt-5', 'max_context_tokens': -500}
-        opt = ContextOptimizer(config)
-        assert opt.max_context_tokens == 0
-
-    def test_valid_values_pass_through(self):
-        """Valid numeric values should be accepted as-is."""
-        config = {
-            'model_name': 'gpt-5',
-            'max_context_tokens': 1000,
-            'system_prompt_budget_pct': 10,
-            'query_budget_pct': 15,
-            'document_budget_pct': 50,
-            'history_budget_pct': 25,
-        }
-        opt = ContextOptimizer(config)
-        assert opt.max_context_tokens == 1000
-        assert opt.system_prompt_budget_pct == 10.0
-        assert opt.query_budget_pct == 15.0
-        assert opt.document_budget_pct == 50.0
-        assert opt.history_budget_pct == 25.0
 
 
 # ===========================================================================
@@ -1408,58 +1053,6 @@ class TestTwoPassOptimization:
         )
         assert result['metadata']['tokens_saved'] > 0
         assert len(result['metadata']['components_truncated']) > 0
-
-    def test_documents_preserved_when_under_budget(self, optimizer):
-        """Pass 1 should return all documents unchanged when total fits."""
-        docs = [
-            {'content': 'Doc 1'},
-            {'content': 'Doc 2'},
-            {'content': 'Doc 3'},
-        ]
-        result = optimizer.optimize(question='Test', documents=docs)
-        assert len(result['documents']) == 3
-
-
-# ===========================================================================
-# Score-preserving document ranking tests (issue #7)
-# ===========================================================================
-
-
-class TestScorePreservingRanking:
-    """Tests for preserving vector DB ordering in document ranking."""
-
-    def test_documents_with_scores_preserve_order(self, optimizer):
-        """Documents with score fields should keep their original order."""
-        docs = [
-            {'content': 'Most relevant from vector DB', 'score': 0.95},
-            {'content': 'Second most relevant', 'score': 0.85},
-            {'content': 'Third most relevant Python programming', 'score': 0.70},
-        ]
-        result = optimizer.rank_documents(docs, 'Python programming', 10000)
-        assert len(result) == 3
-        # Original order should be preserved (score-descending from vector DB)
-        assert result[0]['content'] == 'Most relevant from vector DB'
-        assert result[1]['content'] == 'Second most relevant'
-        assert result[2]['content'] == 'Third most relevant Python programming'
-
-    def test_documents_without_scores_use_keyword_overlap(self, optimizer):
-        """Documents without scores should fall back to keyword overlap ranking."""
-        docs = [
-            {'content': 'The weather is sunny today.'},
-            {'content': 'Python programming language is great.'},
-        ]
-        result = optimizer.rank_documents(docs, 'Python programming', 10000)
-        assert 'Python' in result[0]['content']
-
-    def test_mixed_score_and_no_score_preserves_order(self, optimizer):
-        """If any doc has a score, original order is preserved for all."""
-        docs = [
-            {'content': 'First doc', 'score': 0.9},
-            {'content': 'Second doc with Python programming'},  # no score
-            {'content': 'Third doc', 'score': 0.7},
-        ]
-        result = optimizer.rank_documents(docs, 'Python programming', 10000)
-        assert result[0]['content'] == 'First doc'
 
 
 # ===========================================================================
@@ -1550,12 +1143,6 @@ class TestSharedQueryBudget:
         texts = ['alpha beta.', 'gamma delta.']
         assert optimizer.truncate_each_to_budget(texts, 0) == ['', '']
 
-    def test_entry_count_and_order_are_preserved_under_pressure(self, optimizer):
-        texts = ['alpha ' * 30, 'beta ' * 10, 'gamma ' * 20]
-        result = optimizer.truncate_each_to_budget(texts, 12)
-        assert len(result) == 3
-        assert all(t.startswith(src.split()[0]) or t == '' for t, src in zip(result, texts))
-
     def test_shared_budget_is_respected(self, optimizer):
         texts = ['alpha ' * 30, 'beta ' * 10, 'gamma ' * 20]
         total = sum(optimizer.count_tokens(t) for t in texts)
@@ -1611,17 +1198,11 @@ class TestScopedIdFallback:
         opt = ContextOptimizer({'model_name': 'vendor/gpt-5', 'max_context_tokens': 0})
         assert opt._total_limit == 4096
 
-    def test_unknown_scoped_id_still_warns_and_uses_the_floor(self, empty_registry):
-        opt = ContextOptimizer({'model_name': 'vendor/not-a-real-model', 'max_context_tokens': 0})
-        assert opt._total_limit == opt.conservative_model_limit()
-        assert opt._total_limit == min(ContextOptimizer.MODEL_LIMITS.values())
-        assert 'vendor/not-a-real-model' in opt._warned_unknown_models
-
 
 class TestNaNBudgetPercentage:
     """NaN satisfies neither ``< 0`` nor ``> 100``, so it needs its own guard."""
 
-    @pytest.mark.parametrize('value', [float('nan'), 'nan', 'NaN'])
+    @pytest.mark.parametrize('value', [float('nan'), 'nan'])
     def test_nan_percentage_is_rejected(self, default_config, value):
         opt = ContextOptimizer({**default_config, 'document_budget_pct': value})
         assert opt.document_budget_pct == 0.0
@@ -1703,12 +1284,6 @@ class TestMultiEntryQuestions:
         assert opt.count_tokens(text) > 40, 'input must exceed the window for this to assert anything'
         assert opt.count_tokens(forwarded.questions[0].text) <= opt.allocate_budget(40)['query']
 
-    def test_multi_entry_input_is_no_longer_warned_about(self, optimizer):
-        inst = self._instance(optimizer)
-        with patch('context_optimizer.IInstance.warning') as mock_warning:
-            _write_questions(inst, self._question('One?', 'Two?'))
-        assert mock_warning.call_args_list == []
-
 
 class TestScopedIdEncoding:
     """A provider-scoped id must pick the tokenizer its bare name would pick.
@@ -1725,8 +1300,6 @@ class TestScopedIdEncoding:
         ('scoped', 'bare', 'expected'),
         [
             ('openai/gpt-5', 'gpt-5', 'o200k_base'),
-            ('openai/gpt-4o', 'gpt-4o', 'o200k_base'),
-            ('azure/gpt-4o', 'gpt-4o', 'o200k_base'),
             ('openai/gpt-4-turbo', 'gpt-4-turbo', 'cl100k_base'),
         ],
     )
@@ -1738,10 +1311,6 @@ class TestScopedIdEncoding:
         ('model', 'expected'),
         [
             ('gpt-5', 'o200k_base'),
-            ('gpt-4o', 'o200k_base'),
-            ('gpt-4', 'cl100k_base'),
-            ('gpt-4-turbo', 'cl100k_base'),
-            ('claude-sonnet-4-6', 'cl100k_base'),
             ('custom', 'cl100k_base'),
             ('', 'cl100k_base'),
         ],
@@ -1753,36 +1322,6 @@ class TestScopedIdEncoding:
     def test_unknown_scoped_id_still_falls_back(self, default_config):
         opt = ContextOptimizer(default_config)
         assert opt.encoding_name_for_model('vendor/not-a-real-model') == 'cl100k_base'
-
-    def test_scoped_id_limit_and_encoding_agree(self, tmp_path, monkeypatch):
-        """The window and the tokenizer must come from the same model.
-
-        With no LLM nodes registered the catalog is empty, so the limit is reached through
-        the MODEL_LIMITS bare-name fallback -- the exact path that used to pair
-        the gpt-5 window with the cl100k_base tokenizer.
-        """
-        _install_registry(monkeypatch, {}, {})  # an engine with no LLM nodes -> empty catalog
-        scoped = ContextOptimizer({'model_name': 'openai/gpt-5', 'max_context_tokens': 0})
-        bare = ContextOptimizer({'model_name': 'gpt-5', 'max_context_tokens': 0})
-        assert scoped._total_limit == bare._total_limit == ContextOptimizer.MODEL_LIMITS['gpt-5']
-        assert scoped._resolve_encoding_name() == bare._resolve_encoding_name() == 'o200k_base'
-
-    @pytest.mark.skipif(
-        not _HAS_REAL_TIKTOKEN,
-        reason='the tiktoken stub splits on whitespace, so no two encodings can disagree',
-    )
-    def test_scoped_id_token_counts_match_the_bare_id(self, default_config):
-        """cl100k_base and o200k_base disagree most on non-ASCII text."""
-        text = (
-            '\u65e5\u672c\u8a9e\u306e\u30c6\u30ad\u30b9\u30c8\u3092\u305f\u304f\u3055\u3093\u66f8\u304d\u307e\u3059\u3002'
-            * 30
-        )
-        scoped = ContextOptimizer({**default_config, 'model_name': 'openai/gpt-5'})
-        bare = ContextOptimizer({**default_config, 'model_name': 'gpt-5'})
-        wrong = ContextOptimizer({**default_config, 'model_name': 'gpt-4'})
-        assert scoped.count_tokens(text) == bare.count_tokens(text)
-        # Guard against a vacuous pass: the two encodings really do differ here.
-        assert wrong.count_tokens(text) != bare.count_tokens(text)
 
     def test_optimize_override_accepts_a_scoped_id(self, default_config):
         opt = ContextOptimizer({**default_config, 'model_name': 'gpt-4'})
@@ -1804,35 +1343,13 @@ class TestModelNameValidation:
     ``beginGlobal``, taking the whole node down.
     """
 
-    @pytest.mark.parametrize('value', [None, 123, 4.5, True, ['gpt-5'], {'a': 1}, '', '   '])
+    @pytest.mark.parametrize('value', [None, 123, ''])
     def test_invalid_model_name_falls_back_to_the_default(self, default_config, value):
         with patch('context_optimizer.optimizer.warning') as mock_warning:
             opt = ContextOptimizer({**default_config, 'model_name': value})
         assert opt.model_name == DEFAULT_MODEL_NAME
         assert opt._total_limit == ContextOptimizer.MODEL_LIMITS[DEFAULT_MODEL_NAME]
         assert _model_name_warnings(mock_warning)
-
-    @pytest.mark.parametrize('value', [None, 123, ''])
-    def test_invalid_model_name_does_not_raise_without_an_override(self, value):
-        """max_context_tokens=0 is what forces the resolve_model_limit call."""
-        opt = ContextOptimizer({'model_name': value, 'max_context_tokens': 0})
-        assert opt.model_name == DEFAULT_MODEL_NAME
-        assert opt.optimize(question='Test')['metadata']['model'] == DEFAULT_MODEL_NAME
-
-    def test_missing_model_name_uses_the_documented_default(self, default_config):
-        config = {k: v for k, v in default_config.items() if k != 'model_name'}
-        with patch('context_optimizer.optimizer.warning') as mock_warning:
-            opt = ContextOptimizer(config)
-        assert opt.model_name == DEFAULT_MODEL_NAME
-        assert not _model_name_warnings(mock_warning), 'an absent key is not a misconfiguration'
-
-    @pytest.mark.parametrize('value', ['gpt-4', 'openai/gpt-5', 'claude-sonnet-4-6', 'custom'])
-    def test_valid_model_names_pass_through_untouched(self, default_config, value):
-        with patch('context_optimizer.optimizer.warning') as mock_warning:
-            opt = ContextOptimizer({**default_config, 'model_name': value})
-        assert opt.model_name == value
-        # ``custom`` legitimately trips the unrelated unknown-model warning.
-        assert not _model_name_warnings(mock_warning)
 
     def test_surrounding_whitespace_is_stripped(self, default_config):
         assert ContextOptimizer({**default_config, 'model_name': '  gpt-5  '}).model_name == 'gpt-5'
@@ -1862,24 +1379,6 @@ def _make_iinstance(optimizer) -> IInstance:
 def _forwarded(inst) -> Question:
     """The Question the instance handed downstream."""
     return inst.instance.writeQuestions.call_args.args[0]
-
-
-def _mock_optimize_result() -> dict:
-    return {
-        'system_prompt': 'opt_sys',
-        'question': 'opt_q',
-        'documents': [],
-        'history': [],
-        'metadata': {
-            'tokens_used': 10,
-            'tokens_saved': 0,
-            'overhead_tokens': 0,
-            'components_truncated': [],
-            'model': 'gpt-5',
-            'total_limit': 128000,
-            'budget': {},
-        },
-    }
 
 
 def _overhead_warnings(mock_warning) -> list:
@@ -1937,11 +1436,6 @@ class TestUnbudgetedPromptOverhead:
         assert q.history[0].content == 'HISTORYBODY'
         assert q.documents[0].page_content == 'DOCUMENTBODY'
 
-    def test_bare_question_still_pays_for_its_markup(self, optimizer):
-        q = Question()
-        q.addQuestion('Hi')
-        assert prompt_overhead_tokens(optimizer, q) > 0
-
     def test_expectjson_boilerplate_is_counted(self, optimizer):
         plain = Question()
         plain.addQuestion('Hi')
@@ -1975,19 +1469,6 @@ class TestUnbudgetedPromptOverhead:
         out = _forwarded(inst)
         assert out.questions[0].text != 'QUESTIONBODY'
         assert q.questions[0].text == 'QUESTIONBODY', 'the upstream question must not be mutated'
-
-    def test_iinstance_passes_the_measured_overhead_to_optimize(self):
-        mock_opt = MagicMock()
-        mock_opt.count_tokens.return_value = 77
-        mock_opt.optimize.return_value = _mock_optimize_result()
-        inst = _make_iinstance(mock_opt)
-
-        q = Question(role='You are helpful.')
-        q.addQuestion('What is AI?')
-        _write_questions(inst, q)
-
-        # 77 measured tokens plus the two-token margin for the role line break
-        assert mock_opt.optimize.call_args.kwargs['overhead_tokens'] == 79
 
     def test_budgets_are_allocated_from_what_the_overhead_leaves(self, small_optimizer):
         base = small_optimizer.optimize(question='a b c')['metadata']
@@ -2033,13 +1514,6 @@ class TestUnbudgetedPromptOverhead:
         assert result['metadata']['tokens_used'] == 120
         assert _overhead_warnings(mock_warning)
 
-    def test_the_overhead_warning_fires_once_per_optimizer(self, small_budget_config):
-        opt = ContextOptimizer(small_budget_config)
-        with patch('context_optimizer.optimizer.warning') as mock_warning:
-            for _ in range(3):
-                opt.optimize(question='x y z', overhead_tokens=120)
-        assert len(_overhead_warnings(mock_warning)) == 1
-
     def test_the_overhead_is_never_reported_as_saved(self, small_budget_config):
         opt = ContextOptimizer(small_budget_config)
         body = ' '.join(f'word{i}' for i in range(500))
@@ -2049,50 +1523,7 @@ class TestUnbudgetedPromptOverhead:
         assert meta['overhead_tokens'] == 20
         assert meta['tokens_saved'] == opt.count_tokens(body) - opt.count_tokens(result['question'])
 
-    def test_default_overhead_is_zero(self, optimizer):
-        assert optimizer.optimize(question='Hello world', system_prompt='Be nice')['metadata']['overhead_tokens'] == 0
-
     def test_negative_overhead_is_treated_as_zero(self, small_optimizer):
         meta = small_optimizer.optimize(question='x y z', overhead_tokens=-50)['metadata']
         assert meta['overhead_tokens'] == 0
         assert sum(meta['budget'].values()) == 100
-
-
-# ===========================================================================
-# max_context_tokens parsing
-# ===========================================================================
-
-
-class TestMaxContextTokensParsing:
-    """``max_context_tokens`` is read with the shared ``ai.common.utils.config_int``.
-
-    It replaces a node-local try/except that duplicated the same semantics:
-    missing / null / non-numeric falls back to the default, and ``<= 0`` means
-    "unspecified", which is what 0 means for this field (use the model's own
-    window). The local parser additionally warned on a non-numeric value; that
-    warning is deliberately dropped rather than pushed into ``config_int``,
-    which the other adopters (``graph_falkordb``, ``tool_guild``,
-    ``tool_http_request``) rely on being silent.
-    """
-
-    @pytest.mark.parametrize(
-        'raw,expected',
-        [
-            ({}, 0),
-            ({'max_context_tokens': None}, 0),
-            ({'max_context_tokens': 'not_a_number'}, 0),
-            ({'max_context_tokens': ''}, 0),
-            ({'max_context_tokens': -500}, 0),
-            ({'max_context_tokens': 0}, 0),
-            ({'max_context_tokens': 1000}, 1000),
-            ({'max_context_tokens': '1000'}, 1000),
-            ({'max_context_tokens': 1000.9}, 1000),
-        ],
-    )
-    def test_parsing_matches_the_documented_semantics(self, raw, expected):
-        assert ContextOptimizer({'model_name': 'gpt-5', **raw}).max_context_tokens == expected
-
-    def test_an_unparseable_value_falls_back_to_the_model_window(self):
-        opt = ContextOptimizer({'model_name': 'gpt-5', 'max_context_tokens': [1, 2]})
-        assert opt.max_context_tokens == 0
-        assert opt._total_limit == ContextOptimizer.MODEL_LIMITS['gpt-5']

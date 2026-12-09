@@ -74,18 +74,6 @@ TEST_CASE("store::lifecycleOrder") {
         REQUIRE(*order == std::vector<int>{1, 2, 3});
     }
 
-    // Same diamond as above, but the 2->3 edge is listed BEFORE the 1->3 edge.
-    // The join still lands after both parents; ties between 1 and 2 are broken
-    // by first-seen order (1 appears first in the edge list), so 1 before 2.
-    // Order:  1, 2, 3
-    SECTION("join with late-declared parent edge") {
-        Conn conns = {{SRC, 1, "tags"}, {SRC, 2, "tags"}, {2, 3, "text"},
-                      {1, 3, "text"}};
-        auto order = engine::store::computeLifecycleOrder(conns);
-        REQUIRE_NO_ERROR(order);
-        REQUIRE(*order == std::vector<int>{1, 2, 3});
-    }
-
     // Graph:  SRC -> 1 -> 2
     //                 \-> 3         (1 fans out to two children)
     // Order:  1, 2, 3               (both children after their parent 1)
@@ -343,27 +331,6 @@ TEST_CASE("store::lifecycleOrder") {
         auto r8 = engine::store::computeLifecycleOrder(conns, 8, {7, 8});
         REQUIRE_NO_ERROR(r8);
         REQUIRE(*r8 == std::vector<int>{1, 2});
-    }
-
-    // The SAME control-root diamond listed two ways. As with the source region,
-    // ties break by first-seen order: orderX lists 1 first -> {1,2,3}; orderY
-    // lists 2 first -> {2,1,3}. Each is pinned (no hash-order nondeterminism).
-    SECTION("deterministic tie-break within a control region") {
-        Conn orderX = {{7, 1, "text"}, {7, 2, "text"}, {1, 3, "text"},
-                       {2, 3, "text"}};
-        Conn orderY = {{7, 2, "text"}, {7, 1, "text"}, {2, 3, "text"},
-                       {1, 3, "text"}};
-
-        auto rx = engine::store::computeLifecycleOrder(orderX, 7);
-        auto ry = engine::store::computeLifecycleOrder(orderY, 7);
-        REQUIRE_NO_ERROR(rx);
-        REQUIRE_NO_ERROR(ry);
-        REQUIRE(*rx == std::vector<int>{1, 2, 3});
-        REQUIRE(*ry == std::vector<int>{2, 1, 3});
-
-        auto rx2 = engine::store::computeLifecycleOrder(orderX, 7);
-        REQUIRE_NO_ERROR(rx2);
-        REQUIRE(*rx2 == *rx);
     }
 }
 

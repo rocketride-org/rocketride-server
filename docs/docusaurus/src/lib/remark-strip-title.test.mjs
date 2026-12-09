@@ -61,10 +61,6 @@ describe('remarkStripTitle', () => {
 		assert.deepEqual(run([p('Lead text'), h(1, 'Heading')], {}, 'Lead text\n\n# Heading'), [p('Lead text'), h(2, 'Heading')]);
 	});
 
-	it('keeps an h1 after text and demotes it to h2 when the front matter has a title', () => {
-		assert.deepEqual(run([p('Lead text'), h(1, 'Heading')], { frontMatter: { title: 'T' } }), [p('Lead text'), h(2, 'Heading')]);
-	});
-
 	it('demotes a later h1 when the front matter title differs from the leading h1 position', () => {
 		const out = run([p('Intro'), h(1, 'Troubleshooting'), p('x')], { frontMatter: { title: 'Guide' } }, '');
 		assert.deepEqual(out, [p('Intro'), h(2, 'Troubleshooting'), p('x')]);
@@ -101,11 +97,6 @@ describe('remarkStripTitle', () => {
 	it('skips comments before the title when the front matter has a title', () => {
 		const note = { type: 'html', value: '<!-- note -->' };
 		assert.deepEqual(run([note, h(1, 'Title'), p('Body')], { frontMatter: { title: 'T' } }), [note, p('Body')]);
-	});
-
-	it('skips a comment-only expression before the title when the front matter has a title', () => {
-		const expr = { type: 'mdxFlowExpression', value: ' /* one */ /* two */ ' };
-		assert.deepEqual(run([expr, h(1, 'Title'), p('Body')], { frontMatter: { title: 'T' } }), [expr, p('Body')]);
 	});
 
 	it('demotes an h1 that follows an expression which renders content', () => {

@@ -17,7 +17,6 @@ opens (``postgres.Store.__init__``).
 import socket
 import sys
 import types
-from pathlib import Path
 
 import pytest
 from rocketlib.config import ConfigError
@@ -73,11 +72,3 @@ def test_a_bad_table_name_still_warns_with_its_words(no_network, warnings):
     _validator(collection='bad name').validateConfig()
 
     assert len(warnings) == 1 and warnings[0].startswith('Table name must be <=63 chars; start with letter/underscore')
-
-
-def test_the_validator_imports_no_driver_or_probe_helper():
-    """The probe's imports and helpers are gone with it; the store still shares the table rule."""
-    source = Path(postgres_validator.__file__).read_text(encoding='utf-8')
-    for gone in ('psycopg2', 'depends', 'db_connect', 'probe_connection', '_format_error', 'SELECT'):
-        assert gone not in source, gone
-    assert postgres_validator.VALID_TABLE.fullmatch('docs')

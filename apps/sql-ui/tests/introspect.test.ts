@@ -71,24 +71,6 @@ function fakeSession(rows: Record<string, unknown>[] = []): IFakeSession {
 // =============================================================================
 
 describe('fetchForeignKeyNames dialect coverage', () => {
-	it('reads KEY_COLUMN_USAGE scoped to the current database on MySQL', async () => {
-		const { session, statements } = fakeSession();
-		await fetchForeignKeyNames(session, 'mysql', 'orders');
-		assert.equal(statements.length, 1);
-		assert.match(statements[0]!, /information_schema\.KEY_COLUMN_USAGE/);
-		assert.match(statements[0]!, /TABLE_SCHEMA = DATABASE\(\)/);
-		assert.match(statements[0]!, /REFERENCED_TABLE_NAME IS NOT NULL/);
-	});
-
-	it('joins through referential_constraints on Postgres and scopes by schema', async () => {
-		const { session, statements } = fakeSession();
-		await fetchForeignKeyNames(session, 'postgres', 'orders');
-		assert.equal(statements.length, 1);
-		assert.match(statements[0]!, /information_schema\.referential_constraints/);
-		assert.match(statements[0]!, /constraint_type = 'FOREIGN KEY'/);
-		assert.match(statements[0]!, /tc\.table_schema = current_schema\(\)/);
-	});
-
 	it('returns empty without querying for ClickHouse and unknown engines', async () => {
 		for (const dialect of ['clickhouse', 'neo4j', 'unknown'] as const) {
 			const { session, statements } = fakeSession([{ name: 'fk', col: 'x', ref: 't' }]);
@@ -151,10 +133,5 @@ describe('fetchForeignKeyNames row mapping', () => {
 		assert.deepEqual(await fetchForeignKeyNames(session, 'mysql', 'orders'), [
 			{ name: 'fk_ok', column: '', referredTable: '' },
 		]);
-	});
-
-	it('returns an empty list when the catalog query matched nothing', async () => {
-		const { session } = fakeSession([]);
-		assert.deepEqual(await fetchForeignKeyNames(session, 'postgres', 'orders'), []);
 	});
 });

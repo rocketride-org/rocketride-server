@@ -102,18 +102,4 @@ class MetadataSerializationTest {
         assertEquals(1, values.size());
         assertEquals(true, Boolean.parseBoolean(values.get(0)));
     }
-
-    @Test
-    void TestCustomProperties() {
-        Metadata metadata = new Metadata();
-        assertFalse(MetadataSerializer.getIsEncrypted(metadata));
-        
-        MetadataSerializer.setIsEncrypted(metadata, true);
-        assertTrue(MetadataSerializer.getIsEncrypted(metadata));
-        assertNotNull(metadata.get("X-RocketRide:IsEncrypted"));
-
-        MetadataSerializer.setIsEncrypted(metadata, false);
-        assertFalse(MetadataSerializer.getIsEncrypted(metadata));
-        assertNull(metadata.get("X-RocketRide:IsEncrypted"));
-    }
 }

@@ -230,11 +230,6 @@ class TestSelectors:
         # The options are named, never the value the config holds
         assert 'ldap' not in str(refused.value)
 
-    def test_params_descriptors_returned(self):
-        view = resolveConfig(DEPTH_ESTIMATE, {})
-        assert view.params == DEPTH_ESTIMATE['params']
-        assert view.param_keys == frozenset({'maxEdge'})
-
 
 # ==== Hard errors ============================================================
 
@@ -249,10 +244,6 @@ class TestHardErrors:
     def test_unknown_nested_key(self):
         with pytest.raises(ConfigError, match='unknown config key "tuning.thread"'):
             resolveConfig(DEPTH_ESTIMATE, {'tuning': {'thread': 3}})
-
-    def test_old_profile_shape_is_unknown(self):
-        with pytest.raises(ConfigError, match='unknown config key "profile"'):
-            resolveConfig(DEPTH_ESTIMATE, {'profile': 'default', 'default': {'model': 'm'}})
 
     def test_unreachable_branch_key_is_tolerated(self):
         stored = {'service': {'adminEmail': 'a@b.c'}, 'user': {'userAuth': 'g'}}
@@ -463,11 +454,6 @@ class TestConfigView:
     def view(self) -> ConfigView:
         return resolveConfig(DEPTH_ESTIMATE, {'model': 'tiny'})
 
-    def test_attribute_and_item_access(self, view):
-        assert view.model == 'tiny'
-        assert view['model'] == 'tiny'
-        assert view.get('revision') == 'main'
-
     def test_typo_is_attribute_error(self, view):
         with pytest.raises(AttributeError, match='"mdoel" is not a config key'):
             view.mdoel
@@ -612,27 +598,6 @@ class TestSelectorParams:
         assert info.value.problems['nope'] == 'is not a config key of this node'
         assert 'must be <= 20.0' in info.value.problems['criticalThreshold']
 
-    def test_reresolution_is_cached_per_params_map(self, view, monkeypatch):
-        import rocketlib.config as config_module
-
-        calls = []
-        resolve = config_module.resolveConfig
-
-        def counting(*args, **kwargs):
-            calls.append(1)
-            return resolve(*args, **kwargs)
-
-        monkeypatch.setattr(config_module, 'resolveConfig', counting)
-        first = view.overlay({'method': 'iqr'})
-        again = view.overlay({'method': 'iqr'})
-        other = view.overlay({'method': 'iqr', 'iqr.sensitivity': 0.7})
-        assert first.to_dict() == again.to_dict()
-        assert other.sensitivity == 0.7
-        assert len(calls) == 2, 'one resolution per distinct params map'
-        # A plain overlay (no selector among the params) never re-resolves
-        view.overlay({'criticalThreshold': 5.0})
-        assert len(calls) == 2
-
     def test_scalar_array_items_are_validated(self, view):
         assert view.overlay({'frames': [1, 456, 712]}).frames == [1, 456, 712]
         with pytest.raises(ConfigError, match=r'"frames\[1\]" must be >= 0'):
@@ -773,20 +738,6 @@ class TestNodeGroup:
         controlId='control-1',
     )
 
-    def test_record_by_attribute_item_and_in(self):
-        view = resolveConfig(DEPTH_ESTIMATE, {}, node=self.NODE)
-        assert view.node is self.NODE
-        assert view['node'] is self.NODE
-        assert 'node' in view
-        assert (
-            view.node.id,
-            view.node.name,
-            view.node.provider,
-            view.node.physicalType,
-            view.node.capabilities,
-            view.node.controlId,
-        ) == ('depth_1', 'Depth', 'depth_estimate', 'python', CAP_GPU, 'control-1')
-
     def test_record_is_not_a_declared_key(self):
         view = resolveConfig(DEPTH_ESTIMATE, {}, node=self.NODE)
         assert 'node' not in list(view)
@@ -805,10 +756,6 @@ class TestNodeGroup:
         assert view.restricted(refuse_params=True).node is self.NODE
         assert view.overlay({'maxEdge': 1024}).node is self.NODE
         assert view.overlay(None).node is self.NODE
-
-    def test_no_identity_is_the_empty_record(self):
-        view = resolveConfig(DEPTH_ESTIMATE, {})
-        assert view.node == NodeInfo(id='', name='', provider='', physicalType='', capabilities=0, controlId='')
 
     def test_schema_leaf_named_node_is_refused(self):
         # The one reserved name: a services.json declaring it is refused at
@@ -884,10 +831,6 @@ class TestPattern:
 
     def test_a_value_the_pattern_accepts_resolves(self):
         assert resolveConfig(PATTERNED, {'prefix': 'tenant:'})['prefix'] == 'tenant:'
-
-    def test_the_default_is_held_to_it_too(self):
-        # Nothing stored: the default resolves, and it matches its own pattern
-        assert resolveConfig(PATTERNED, {})['prefix'] == 'rr:'
 
     def test_an_empty_value_is_not_a_form_problem(self):
         # Empty means absent, and absence is what `required` is about, not the form

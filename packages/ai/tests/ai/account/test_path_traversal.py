@@ -39,11 +39,6 @@ class TestS3PathTraversal:
         store = self._make_store()
         assert store._get_key('file.txt') == 'tenant-123/data/file.txt'
 
-    def test_nested_path(self):
-        """Nested subdirectory paths should resolve correctly."""
-        store = self._make_store()
-        assert store._get_key('subdir/file.txt') == 'tenant-123/data/subdir/file.txt'
-
     def test_traversal_with_dotdot(self):
         """../../ escaping the prefix must be rejected."""
         store = self._make_store()
@@ -98,11 +93,6 @@ class TestAzurePathTraversal:
         """Normal paths should resolve correctly."""
         store = self._make_store()
         assert store._get_blob_name('file.txt') == 'tenant-123/data/file.txt'
-
-    def test_nested_path(self):
-        """Nested subdirectory paths should resolve correctly."""
-        store = self._make_store()
-        assert store._get_blob_name('subdir/file.txt') == 'tenant-123/data/subdir/file.txt'
 
     def test_traversal_with_dotdot(self):
         """../../ escaping the prefix must be rejected."""

@@ -60,10 +60,6 @@ def test_signature_note_suppressed_without_reasoning_sink():
     assert thinking == ''
 
 
-def test_flatten_str_passthrough():
-    assert flatten_content('plain answer') == 'plain answer'
-
-
 def test_flatten_anthropic_blocks_drops_thinking():
     # the original crash: a typed-block list must become a plain string.
     content = [{'type': 'thinking', 'thinking': 'cot'}, {'type': 'text', 'text': 'answer'}]

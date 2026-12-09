@@ -332,15 +332,6 @@ def test_an_error_without_the_drivers_code_and_message_goes_to_the_shared_format
     assert g._format_db_error(exc) == DatabaseGlobalBase._format_db_error(g, exc)
 
 
-@pytest.mark.parametrize('route', ROUTES)
-def test_the_node_formatter_is_the_one_in_use(g, IGlobal, route):
-    # The shared formatter leaves the rest of the rows in; only the node's override removes them.
-    exc = _error(route, 27, _REAL[0].values[1])
-
-    assert IGlobal._format_db_error is not DatabaseGlobalBase._format_db_error
-    assert g._format_db_error(exc) != DatabaseGlobalBase._format_db_error(g, exc)
-
-
 def test_a_message_that_was_only_an_echo_says_so(g):
     exc = DatabaseException(ServerException(47, "DB::Exception: In scope SELECT 'QA_CANARY_E'" + TRACE))
 

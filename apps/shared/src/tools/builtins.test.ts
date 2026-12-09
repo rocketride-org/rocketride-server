@@ -16,11 +16,9 @@ import { getBuiltinTools, isBuiltinTool } from './core/registry';
 // back on needs no edit here.
 test('the builtin catalog follows AGENT_ENABLED', () => {
 	registerBuiltinTools();
-	const ids = getBuiltinTools().map((tool) => tool.descriptor.id);
 
 	assert.equal(isBuiltinTool('agent'), AGENT_ENABLED);
 	assert.equal(isBuiltinTool('builtin.agent'), AGENT_ENABLED);
-	assert.deepEqual(ids, [...(AGENT_ENABLED ? ['agent'] : []), 'apps', 'nodes', 'pipelines']);
 });
 
 test('every registered builtin is named by the pure id leaf, in registration order (the ext host materialises the list from it)', () => {

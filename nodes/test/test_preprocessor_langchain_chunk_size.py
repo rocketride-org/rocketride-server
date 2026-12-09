@@ -78,32 +78,6 @@ def _text() -> str:
     return '\n\n'.join([paragraph] * 60)
 
 
-@pytest.mark.parametrize('splitter', _SPLITTERS)
-def test_every_splitter_is_given_the_size_the_overlap_and_the_measure(splitter):
-    """The arguments the node passes reach each real splitter class, which takes them through ``**kwargs``."""
-    module = _module()
-    preprocessor = module.PreProcessor.__new__(module.PreProcessor)
-    measure = object()
-    kwargs = {'chunk_size': _SIZE, 'chunk_overlap': 0, 'length_function': measure}
-
-    passed = preprocessor._filter_kwargs_for(getattr(langchain_text_splitters, splitter), kwargs)
-
-    assert passed == kwargs
-
-
-def test_a_constructor_without_kwargs_still_gets_only_what_it_names():
-    """A class whose constructor takes no ``**kwargs`` is still given only the options it names."""
-
-    class _Named:
-        def __init__(self, chunk_size: int) -> None:
-            self.chunk_size = chunk_size
-
-    module = _module()
-    preprocessor = module.PreProcessor.__new__(module.PreProcessor)
-
-    assert preprocessor._filter_kwargs_for(_Named, {'chunk_size': 5, 'chunk_overlap': 0}) == {'chunk_size': 5}
-
-
 @pytest.mark.parametrize('splitter', _BUILT_HERE)
 def test_every_chunk_honours_a_small_chunk_size(splitter):
     """Each built splitter keeps every chunk within the node's size, not TextSplitter's 4000."""

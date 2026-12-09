@@ -343,12 +343,3 @@ class TestListenerGating:
 
         assert inst.instance.calls == []
         assert json.loads(inst.instance.texts[0])['count'] == 1
-
-    def test_image_only_listener_emits_no_report(self):
-        """With no text listener the record is not built."""
-        inst = _make(([_crop(0)], [_region(300, 400)]), listeners=('image',))
-
-        _send_stream(inst, _descriptor_payload())
-
-        assert inst.instance.texts == []
-        assert len(_triplets(inst.instance)) == 1

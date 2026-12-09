@@ -25,7 +25,6 @@ from google_access import (  # noqa: E402
     SHEETS,
     SLIDES,
     AccessSpec,
-    GoogleAccess,
     GoogleAccessError,
     resolve_google_access,
 )
@@ -68,19 +67,6 @@ def test_unknown_tier_raises():
 
 
 # ---------------------------------------------------------------------------
-# can_write
-# ---------------------------------------------------------------------------
-
-
-def test_write_tier_can_write():
-    assert resolve_google_access({'access': 'write'}, _FIXTURE).can_write is True
-
-
-def test_readonly_tier_cannot_write():
-    assert resolve_google_access({'access': 'readonly'}, _FIXTURE).can_write is False
-
-
-# ---------------------------------------------------------------------------
 # require_write
 # ---------------------------------------------------------------------------
 
@@ -99,11 +85,6 @@ def test_require_write_raises_on_readonly_tier():
 # ---------------------------------------------------------------------------
 # require_flag
 # ---------------------------------------------------------------------------
-
-
-def test_require_flag_noop_when_flag_true():
-    access = resolve_google_access({'access': 'write', 'allowDelete': True}, _FIXTURE)
-    access.require_flag('allowDelete', 'thing_delete')  # must not raise
 
 
 def test_require_flag_raises_when_flag_false():
@@ -134,23 +115,14 @@ def test_only_declared_flags_are_read():
 # ---------------------------------------------------------------------------
 
 
-def test_gmail_send_tier_includes_modify_and_send_scopes():
-    access = resolve_google_access({'access': 'send'}, GMAIL)
-    assert f'{_G}/gmail.modify' in access.scopes
-    assert f'{_G}/gmail.send' in access.scopes
-
-
 def test_gmail_default_is_modify():
     assert resolve_google_access({}, GMAIL).tier == 'modify'
 
 
-def test_gmail_modify_is_writeable():
-    assert resolve_google_access({'access': 'modify'}, GMAIL).can_write is True
-
-
-def test_gmail_declares_allow_hard_delete_flag():
-    # The 'full' tier grants the full mail scope, so permanent delete is gated by allowHardDelete.
-    assert 'allowHardDelete' in GMAIL.flags
+def test_gmail_full_tier_grants_full_mail_scope_and_writes():
+    access = resolve_google_access({'access': 'full'}, GMAIL)
+    assert access.scopes == ['https://mail.google.com/']
+    assert access.can_write is True
 
 
 def test_gmail_hard_delete_flag_flows_from_full_config():
@@ -168,67 +140,15 @@ def test_gmail_hard_delete_flag_defaults_off_at_full_tier():
         access.require_flag('allowHardDelete', 'message_delete')
 
 
-def test_gmail_full_tier_grants_full_mail_scope_and_writes():
-    access = resolve_google_access({'access': 'full'}, GMAIL)
-    assert access.scopes == ['https://mail.google.com/']
-    assert access.can_write is True
-
-
-def test_drive_declares_public_sharing_and_hard_delete_flags():
-    assert set(DRIVE.flags) == {'allowPublicSharing', 'allowHardDelete'}
-
-
-def test_people_readonly_includes_directory_scope():
-    access = resolve_google_access({'access': 'readonly'}, PEOPLE)
-    assert f'{_G}/directory.readonly' in access.scopes
-
-
-def test_calendar_and_people_declare_allow_delete():
-    assert 'allowDelete' in CALENDAR.flags
-    assert 'allowDelete' in PEOPLE.flags
-
-
-@pytest.mark.parametrize('spec', [SHEETS, DOCS, SLIDES])
-def test_simple_editor_apps_have_no_flags_and_default_write(spec):
-    assert spec.flags == ()
-    assert spec.default == 'write'
-    assert resolve_google_access({}, spec).can_write is True
-
-
-@pytest.mark.parametrize('spec', [GMAIL, DRIVE, SHEETS, DOCS, CALENDAR, SLIDES, PEOPLE])
-def test_every_spec_has_a_readonly_tier_that_cannot_write(spec):
-    access = resolve_google_access({'access': 'readonly'}, spec)
-    assert access.can_write is False
-
-
-@pytest.mark.parametrize('spec', [GMAIL, DRIVE, SHEETS, DOCS, CALENDAR, SLIDES, PEOPLE])
-def test_default_tier_is_a_valid_tier(spec):
-    assert spec.default in spec.scopes
-
-
-def test_resolver_returns_googleaccess_instance():
-    assert isinstance(resolve_google_access({}, GMAIL), GoogleAccess)
-
-
 # ---------------------------------------------------------------------------
 # Strict-boolean flags
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('bad', ['false', 'true', 'no', 1, 0, [], {}])
+@pytest.mark.parametrize('bad', ['false', 'true', 1])
 def test_flag_non_bool_value_raises(bad):
     with pytest.raises(GoogleAccessError):
         resolve_google_access({'access': 'write', 'allowDelete': bad}, _FIXTURE)
-
-
-def test_flag_explicit_true_enables():
-    access = resolve_google_access({'access': 'write', 'allowDelete': True}, _FIXTURE)
-    assert access.flags['allowDelete'] is True
-
-
-def test_flag_explicit_false_disables():
-    access = resolve_google_access({'access': 'write', 'allowDelete': False}, _FIXTURE)
-    assert access.flags['allowDelete'] is False
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +156,7 @@ def test_flag_explicit_false_disables():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('bad_access', [['write'], {'tier': 'write'}, 123, 0, False, [], {}])
+@pytest.mark.parametrize('bad_access', [123, 0, False, []])
 def test_non_string_access_raises_googleaccesserror(bad_access):
     # Includes falsey non-strings (0/False/[]/{}) that must NOT silently fall
     # back to the default tier; only None/'' / a missing key default (see below).

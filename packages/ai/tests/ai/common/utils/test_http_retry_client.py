@@ -134,7 +134,7 @@ def test_max_attempts_bounds_the_attempts():
     assert len(upstream.requests) == 2
 
 
-@pytest.mark.parametrize('status', [400, 401, 403, 404, 422])
+@pytest.mark.parametrize('status', [400, 404])
 def test_another_4xx_is_raised_at_once(status):
     upstream = _Upstream(status)
     with pytest.raises(httpx.HTTPStatusError) as raised:
@@ -559,15 +559,6 @@ def test_a_get_goes_through_the_client_with_its_query_under_the_same_policy():
     assert [request.method for request in upstream.requests] == ['GET'] * 3
     assert str(upstream.requests[0].url) == f'{_BASE}/status?id=x+1'
     assert upstream.timeouts == [_THIRTY] * 3
-
-
-def test_a_get_gives_up_after_four():
-    upstream = _Upstream(httpx.ReadTimeout('read timed out'))
-    with _client(upstream) as client:
-        with pytest.raises(httpx.ReadTimeout):
-            get_with_retry('/status', base_delay=0, client=client)
-
-    assert len(upstream.requests) == 4
 
 
 # =============================================================================

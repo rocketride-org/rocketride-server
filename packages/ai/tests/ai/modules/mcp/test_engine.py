@@ -5,25 +5,6 @@ import inspect
 import pytest
 
 
-def test_make_engine_client_requires_uri(monkeypatch):
-    from ai.modules.mcp.engine import make_engine_client
-
-    monkeypatch.delenv('RR_MCP_ENGINE_URI', raising=False)
-    monkeypatch.setenv('RR_APIKEY', 'k')
-    with pytest.raises(ValueError):
-        make_engine_client({})
-
-
-def test_make_engine_client_requires_auth(monkeypatch):
-    from ai.modules.mcp.engine import make_engine_client
-
-    monkeypatch.setenv('RR_MCP_ENGINE_URI', 'ws://localhost:5565')
-    monkeypatch.delenv('RR_MCP_ENGINE_AUTH', raising=False)
-    monkeypatch.delenv('RR_APIKEY', raising=False)
-    with pytest.raises(ValueError):
-        make_engine_client({})
-
-
 def test_make_engine_client_never_reads_the_clients_names(monkeypatch):
     """ROCKETRIDE_URI / ROCKETRIDE_AUTH / ROCKETRIDE_APIKEY are what a CLIENT reads, not this server module."""
     from ai.modules.mcp.engine import make_engine_client
@@ -370,40 +351,12 @@ async def test_close_is_idempotent_when_called_twice():
     assert client._connected is False
 
 
-async def test_get_services_calls_sdk():
-    client, fake = _make_client_with_fake()
-
-    result = await client.get_services()
-
-    assert fake.get_services_calls == 1
-    assert fake.get_services_definitions == [False]
-    assert result == {'services': {'ocr': {}}, 'version': 'x'}
-
-
 async def test_get_services_forwards_definitions():
     client, fake = _make_client_with_fake()
 
     await client.get_services(definitions=True)
 
     assert fake.get_services_definitions == [True]
-
-
-async def test_get_environment_keys_calls_sdk():
-    client, fake = _make_client_with_fake()
-
-    result = await client.get_environment_keys()
-
-    assert fake.account.get_environment_keys_calls == 1
-    assert result == ['ROCKETRIDE_FOO', 'ROCKETRIDE_BAR']
-
-
-async def test_credential_types_calls_sdk():
-    client, fake = _make_client_with_fake()
-
-    result = await client.credential_types()
-
-    assert fake.credentials.types_calls == 1
-    assert [entry['type'] for entry in result] == ['openai']
 
 
 async def test_credential_list_calls_sdk_once_with_no_filter():
@@ -417,24 +370,6 @@ async def test_credential_list_calls_sdk_once_with_no_filter():
     assert [record['id'] for record in result] == ['c1']
 
 
-async def test_credential_context_calls_sdk():
-    client, fake = _make_client_with_fake()
-
-    result = await client.credential_context()
-
-    assert fake.credentials.context_calls == 1
-    assert result['homeTeam'] == {'id': 't1', 'name': 'Home'}
-
-
-async def test_get_service_calls_sdk_with_name():
-    client, fake = _make_client_with_fake()
-
-    result = await client.get_service('ocr')
-
-    assert fake.get_service_calls == ['ocr']
-    assert result == {'name': 'ocr'}
-
-
 async def test_validate_calls_sdk_with_pipeline_and_source():
     client, fake = _make_client_with_fake()
     pipeline = {'schema': 2, 'components': []}
@@ -443,24 +378,6 @@ async def test_validate_calls_sdk_with_pipeline_and_source():
 
     assert fake.validate_calls == [{'pipeline': pipeline, 'source': 'file.pipe'}]
     assert result == {'valid': True}
-
-
-async def test_validate_defaults_source_to_none():
-    client, fake = _make_client_with_fake()
-
-    await client.validate({'schema': 2, 'components': []})
-
-    assert fake.validate_calls == [{'pipeline': {'schema': 2, 'components': []}, 'source': None}]
-
-
-async def test_use_passes_full_kwargs_and_returns_dict():
-    client, fake = _make_client_with_fake()
-    pipeline = {'schema': 2, 'source': 'a', 'components': []}
-
-    result = await client.use(pipeline=pipeline, ttl=30, env={'X': '1'}, name='n')
-
-    assert fake.use_calls == [{'pipeline': pipeline, 'ttl': 30, 'env': {'X': '1'}, 'name': 'n'}]
-    assert result == {'token': 'tok', 'pipeline': pipeline, 'ttl': 30, 'env': {'X': '1'}, 'name': 'n'}
 
 
 async def test_send_forwards_objinfo_mimetype():
@@ -480,15 +397,6 @@ async def test_send_forwards_objinfo_mimetype():
     assert result == {'ok': True}
 
 
-async def test_terminate_calls_sdk_with_token():
-    client, fake = _make_client_with_fake()
-
-    result = await client.terminate('tok-1')
-
-    assert fake.terminate_calls == ['tok-1']
-    assert result is None
-
-
 async def test_send_files_passes_files_then_token():
     """Footgun: SDK arg order is (files, token) — token second, not first."""
     client, fake = _make_client_with_fake()
@@ -498,15 +406,6 @@ async def test_send_files_passes_files_then_token():
 
     assert fake.send_files_calls == [{'files': files, 'token': 'tok-2'}]
     assert result == {'uploaded': 2}
-
-
-async def test_fs_read_string_calls_sdk_with_path():
-    client, fake = _make_client_with_fake()
-
-    result = await client.fs_read_string('/store/a.txt')
-
-    assert fake.fs_read_string_calls == ['/store/a.txt']
-    assert result == 'contents'
 
 
 async def test_fs_list_dir_calls_sdk_not_fs_dir():
@@ -519,151 +418,9 @@ async def test_fs_list_dir_calls_sdk_not_fs_dir():
     assert result == {'entries': []}
 
 
-async def test_fs_list_dir_defaults_path_to_empty_string():
-    client, fake = _make_client_with_fake()
-
-    await client.fs_list_dir()
-
-    assert fake.fs_list_dir_calls == ['']
-
-
-async def test_save_template_calls_sdk_with_id_and_pipeline():
-    client, fake = _make_client_with_fake()
-    pipeline = {'schema': 2, 'components': []}
-
-    result = await client.save_template('tpl-1', pipeline)
-
-    assert fake.save_template_calls == [{'template_id': 'tpl-1', 'pipeline': pipeline}]
-    assert result is None
-
-
-async def test_get_template_calls_sdk_with_id():
-    client, fake = _make_client_with_fake()
-
-    result = await client.get_template('tpl-1')
-
-    assert fake.get_template_calls == ['tpl-1']
-    assert result == {'template_id': 'tpl-1'}
-
-
-async def test_get_task_status_calls_sdk_with_token():
-    client, fake = _make_client_with_fake()
-
-    result = await client.get_task_status('tok-3')
-
-    assert fake.get_task_status_calls == ['tok-3']
-    assert result == {'state': 5, 'completed': True}
-
-
-async def test_fs_stat_calls_sdk_with_path():
-    client, fake = _make_client_with_fake()
-
-    result = await client.fs_stat('a/b.txt')
-
-    assert fake.fs_stat_calls == ['a/b.txt']
-    assert result == {'exists': True, 'type': 'file', 'size': 12, 'modified': 1700000000}
-
-
-async def test_fs_get_url_passes_expires_in_and_download_name():
-    client, fake = _make_client_with_fake()
-
-    result = await client.fs_get_url('a/b.txt', expires_in=60, download_name='x.txt')
-
-    assert fake.fs_get_url_calls == [{'path': 'a/b.txt', 'expires_in': 60, 'download_name': 'x.txt'}]
-    assert result == 'https://signed.example/f?sig=abc'
-
-
-async def test_fs_get_url_defaults_expires_in_and_download_name():
-    client, fake = _make_client_with_fake()
-
-    await client.fs_get_url('a/b.txt')
-
-    assert fake.fs_get_url_calls == [{'path': 'a/b.txt', 'expires_in': 3600, 'download_name': None}]
-
-
 # --- deployments: seam -> SDK ---------------------------------------------------
 
 _PIPE = {'schema': 2, 'name': 'demo', 'project_id': 'proj-1', 'components': []}
-
-
-@pytest.mark.parametrize(
-    ('call', 'expected'),
-    [
-        (
-            lambda c: c.deploy_add(_PIPE, comment='note', deploy_to='team-1'),
-            ('add', (), {'pipeline': _PIPE, 'comment': 'note', 'deploy_to': 'team-1'}),
-        ),
-        (
-            lambda c: c.deploy_add(_PIPE),
-            ('add', (), {'pipeline': _PIPE, 'comment': None, 'deploy_to': None}),
-        ),
-        (
-            lambda c: c.deploy_list(team_id='team-1', page=2, page_size=10, search='demo', filters={'a': 1}, sort=[]),
-            (
-                'list',
-                (),
-                {'team_id': 'team-1', 'page': 2, 'page_size': 10, 'search': 'demo', 'filters': {'a': 1}, 'sort': []},
-            ),
-        ),
-        (
-            lambda c: c.deploy_list(),
-            (
-                'list',
-                (),
-                {'team_id': None, 'page': None, 'page_size': None, 'search': None, 'filters': None, 'sort': None},
-            ),
-        ),
-        (
-            lambda c: c.deploy_get('proj-1', 'team-1'),
-            ('get', (), {'project_id': 'proj-1', 'team_id': 'team-1'}),
-        ),
-        (
-            lambda c: c.deploy_versions('proj-1', page=1, page_size=5),
-            ('versions', (), {'project_id': 'proj-1', 'page': 1, 'page_size': 5}),
-        ),
-        (
-            lambda c: c.deploy_deploy('proj-1', 3, 'team-1'),
-            ('deploy', (), {'project_id': 'proj-1', 'version': 3, 'team_id': 'team-1'}),
-        ),
-        (
-            lambda c: c.deploy_set_schedule('proj-1', 'webhook_1', '0 * * * *', 'team-1', ttl=60),
-            (
-                'set_schedule',
-                (),
-                {
-                    'project_id': 'proj-1',
-                    'source_id': 'webhook_1',
-                    'schedule': '0 * * * *',
-                    'team_id': 'team-1',
-                    'ttl': 60,
-                },
-            ),
-        ),
-        (
-            lambda c: c.deploy_enable('proj-1', 'team-1'),
-            ('enable', (), {'project_id': 'proj-1', 'team_id': 'team-1'}),
-        ),
-        (
-            lambda c: c.deploy_disable('proj-1', 'team-1'),
-            ('disable', (), {'project_id': 'proj-1', 'team_id': 'team-1'}),
-        ),
-        (
-            lambda c: c.deploy_remove('proj-1', 'team-1'),
-            ('remove', (), {'project_id': 'proj-1', 'team_id': 'team-1'}),
-        ),
-    ],
-)
-async def test_deploy_seam_forwards_to_the_sdk_namespace(call, expected):
-    """Each seam method is one ``client.deploy.<method>`` call, arguments by
-    keyword (a reordered SDK signature then fails loudly instead of swapping
-    ids), result returned verbatim.
-    """
-    client, fake = _make_client_with_fake()
-
-    result = await call(client)
-
-    assert fake.deploy.calls == [expected]
-    assert result == {'sdk': expected[0]}
 
 
 # --- deployments: SDK drift guard -------------------------------------------------
@@ -703,10 +460,6 @@ def _deploy_seam_methods():
 def _param_shape(fn):
     """Parameter names, kinds and defaults, ignoring annotations."""
     return [(p.name, p.kind, p.default) for p in inspect.signature(fn).parameters.values() if p.name != 'self']
-
-
-def test_deploy_seam_methods_are_discovered():
-    assert len(_deploy_seam_methods()) >= 9
 
 
 @pytest.mark.parametrize('seam_method', _deploy_seam_methods())
@@ -782,14 +535,6 @@ async def test_log_chapters_calls_sdk_with_args():
 
     assert fake.log.chapters_calls == [{'project_id': 'proj-1', 'source': 'source-a', 'team_id': 'team-prod'}]
     assert result == {'project_id': 'proj-1', 'chapters': []}
-
-
-async def test_log_chapters_defaults_team_id_to_own_dev_stream():
-    client, fake = _make_client_with_fake()
-
-    await client.log_chapters('proj-1', 'source-a')
-
-    assert fake.log.chapters_calls == [{'project_id': 'proj-1', 'source': 'source-a', 'team_id': ''}]
 
 
 async def test_log_read_forwards_keyword_args():

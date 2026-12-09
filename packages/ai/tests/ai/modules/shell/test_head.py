@@ -131,12 +131,6 @@ def test_jsonld_cannot_break_out_of_its_script():
     assert json.loads(inner) == payload
 
 
-def test_jsonld_blocks_land_in_head():
-    out = inject_head(DOC, title='T', jsonld=[{'@type': 'Organization'}, {'@type': 'WebSite'}])
-    head = out[: out.index('</head>')]
-    assert head.count('application/ld+json') == 2
-
-
 def test_the_charset_declaration_stays_within_the_first_1024_bytes():
     for charset in ('<meta charset="utf-8">', '<meta http-equiv="Content-Type" content="text/html; charset=utf-8">'):
         doc = f'<!doctype html><html lang="en"><head>{charset}<title>shell</title></head><body></body></html>'

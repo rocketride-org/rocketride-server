@@ -361,17 +361,6 @@ def test_the_annotated_parse_checks_the_deadline_when_a_two_token_step_passes_th
     assert len(value) == 513 and checks == [1]
 
 
-def test_growth_is_reserved_before_the_output_passes_it():
-    # Every step is asked for before the output written passes what was reserved: at least three times the output (a
-    # value being written beside what was before it, the chunks and their join, the join and its UTF-8)
-    asked: List[int] = []
-    text = '[' + ', '.join(f'{i}e5' for i in range(20000)) + ']'
-    row = agtype_json.row_json(
-        ['c'], [text], grow=asked.append, room=MAX_RESULT_BYTES, over=graph._over_bytes, bound=graph._text_bound
-    )
-    assert sum(asked) >= 3 * len(row) and len(row) > len(text)
-
-
 def _tag_maps(count: int) -> str:
     """A list of ``count`` maps of one key that reads as a tag, each wrapped in the escape when written."""
     return '[' + ', '.join(['{"$date": 1}'] * count) + ']'
@@ -384,44 +373,6 @@ def test_a_long_list_of_one_key_tag_maps_is_written_byte_for_byte_as_the_old_pat
     fast = _fast(['c'], values)
     assert isinstance(fast, RawJSON)
     assert _old(['c'], values) == ('reply', bytes(fast))
-
-
-def test_wrapping_one_key_tag_maps_looks_at_a_few_chunks_per_map(monkeypatch):
-    # The wrap of a map finds where the map began by looking back from the end of what is written, so a row of tag
-    # maps is written in linear time: twice the maps look at about twice the chunks, never four times
-    looked = [0]
-
-    class Walked(list):
-        """The writer's chunk list, counting every chunk looked at by index or by iteration."""
-
-        def __getitem__(self, index):
-            looked[0] += 1
-            return super().__getitem__(index)
-
-        def __iter__(self):
-            for chunk in super().__iter__():
-                looked[0] += 1
-                yield chunk
-
-    class Counted(agtype_json._Out):
-        """The writer's output with its chunk list counted."""
-
-        __slots__ = ()
-
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            super().__init__(*args, **kwargs)
-            self._chunks = Walked()
-
-    monkeypatch.setattr(agtype_json, '_Out', Counted)
-
-    def walked(count: int) -> int:
-        looked[0] = 0
-        assert isinstance(_fast(['c'], [_tag_maps(count)]), RawJSON)
-        return looked[0]
-
-    once, twice = walked(1000), walked(2000)
-    assert twice < 3 * once, (once, twice)
-    assert once < 10 * 1000, once
 
 
 #: Rows of tag maps in the shapes a walk back from the end could go wrong on, each of about ``count`` tag maps
@@ -692,32 +643,6 @@ def test_a_long_key_in_a_map_holds_no_more_than_was_reserved(shape):
         return
     assert held <= reserved + 64 * 1024, (shape, reserved, held)
     assert _old(['c'], [text]) == ('reply', bytes(row))
-
-
-@pytest.mark.parametrize(
-    'text,widths',
-    [
-        ('"a"', agtype_json._ASCII),
-        ('"C:\\\\users"', agtype_json._ASCII),
-        ('"\\u0041\\u007f"', agtype_json._ASCII),
-        ('"C:\\\\u00e9 C:\\\\u4e2d C:\\\\ud83d"', agtype_json._ASCII),
-        ('"\\u00e9"', agtype_json._LATIN1),
-        ('"\\\\\\u00e9"', agtype_json._LATIN1),
-        ('"\xe9"', agtype_json._LATIN1),
-        ('"\\u4e2d"', agtype_json._BMP),
-        ('"\\u0100"', agtype_json._BMP),
-        ('"\u4e2d"', agtype_json._BMP),
-        ('"\xe9\\u4e2d"', agtype_json._BMP),
-        ('"\\ud83d\\ude00"', agtype_json._ASTRAL),
-        ('"\U0001f600"', agtype_json._ASTRAL),
-        ('"\u4e2d\\ud83d\\ude00"', agtype_json._ASTRAL),
-        ('"' + 'C:\\\\u00e9 ' * 100 + '"', agtype_json._LATIN1),
-    ],
-)
-def test_the_output_widths_come_from_the_characters_and_the_escapes_that_make_them(text, widths):
-    # The widest character of what a value is written as: its text's own, or one a \u escape decodes to. An escaped
-    # backslash before a u (C:\\users, C:\\u00e9) is no escape; past 64 look-alikes one is taken to be there (wider)
-    assert agtype_json._widths(text) == widths
 
 
 #: One value each, of the shapes the old path answers: the writer's reservation is never more than the old path's

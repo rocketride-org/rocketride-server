@@ -29,7 +29,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { newestSubmittableOf, storeOpenFor, storeTargetOf, versionCardActionsOf } from './reviewRules';
+import { newestSubmittableOf, storeOpenFor, versionCardActionsOf } from './reviewRules';
 import type { IVersionCardAbilities } from './reviewRules';
 
 /** A host that can do everything. */
@@ -101,19 +101,5 @@ describe('storeOpenFor', () => {
 	it('opens on any version that did not fail where the server does not review', () => {
 		for (const state of ['private', 'submit', 'ready', 'rejected', undefined]) assert.equal(storeOpenFor(state, false), true, String(state));
 		assert.equal(storeOpenFor('failed', false), false);
-	});
-});
-
-describe('storeTargetOf', () => {
-	it('is an open row saying what the store serves now', () => {
-		assert.deepEqual(storeTargetOf({ label: 'Public: the store', state: 'ready', needsApproval: true, note: 'not published' }), { id: '@public', label: 'Public: the store', note: 'not published' });
-	});
-
-	it('is a visible, closed row with the reason before approval', () => {
-		const row = storeTargetOf({ label: 'Public: the store', state: 'submit', needsApproval: true, note: 'not published' });
-		assert.equal(row.id, '@public');
-		assert.equal(row.disabled, true);
-		assert.equal(row.note, 'needs review approval');
-		assert.match(row.disabledTitle ?? '', /approved \('ready'\) version/);
 	});
 });

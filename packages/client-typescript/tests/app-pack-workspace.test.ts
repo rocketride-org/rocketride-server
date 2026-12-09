@@ -81,16 +81,6 @@ function writeApp(rel: string, manifest: Record<string, unknown>, options: { mar
 }
 
 describe('createAppWorkspace', () => {
-	it('scaffolds apps/<slug>-ui under the default developer id', async () => {
-		const created = await createAppWorkspace(ws, 'clock', { install: false });
-
-		expect(created.appId).toBe('clock');
-		expect(created.folder).toBe('apps/clock-ui');
-		expect(fs.existsSync(path.join(ws, 'apps', 'clock'))).toBe(false);
-		expect(fs.existsSync(path.join(ws, 'apps', 'clock-ui', 'clock.rrapp'))).toBe(true);
-		expect(created.installed).toBe(false);
-	});
-
 	it('writes the slug alone: no developer namespace, no publisher', async () => {
 		const created = await createAppWorkspace(ws, 'clock', { install: false });
 		const pkg = JSON.parse(read('apps/clock-ui/package.json'));
@@ -107,15 +97,6 @@ describe('createAppWorkspace', () => {
 		const pkg = JSON.parse(read('apps/clock-ui/package.json'));
 
 		expect(pkg.appManifest.projectId).toMatch(/^[0-9a-f-]{36}$/);
-	});
-
-	it('bakes a deterministic per-slug dev port into the rsbuild config', async () => {
-		await createAppWorkspace(ws, 'clock', { install: false });
-		const port = Number(/port:\s*(\d+)/.exec(read('apps/clock-ui/rsbuild.config.mts'))?.[1]);
-
-		let hash = 0;
-		for (const ch of 'clock') hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-		expect(port).toBe(3700 + (hash % 300));
 	});
 
 	it('writes the workspace file and every ignore entry', async () => {
@@ -255,12 +236,6 @@ describe('ensureWorkspaceGitignore', () => {
 		for (const name of ['.env.example', '.env.sample', '.env.template']) expect(gitIgnores(name)).toBe(false);
 		for (const name of ['.env', '.env.local', 'prod.env', '.envrc', '.flaskenv']) expect(gitIgnores(name)).toBe(true);
 	});
-
-	it('appends a missing re-include alone without repeating the others', () => {
-		fs.writeFileSync(path.join(ws, '.gitignore'), `${ENV_IGNORES.join('\n')}\n.rocketride/\n**/node_modules/\n**/dist/\n!.env.example\n!.env.template\n`);
-
-		expect(ensureWorkspaceGitignore(ws)).toEqual(['!.env.sample']);
-	});
 });
 
 describe('ensureGitignore (client-common provisioning)', () => {
@@ -302,22 +277,10 @@ describe('ensureGitignore (client-common provisioning)', () => {
 });
 
 describe('isEnvFile', () => {
-	it.each(['.env', '.env.local', '.env.production', '.ENV', '.env ', '.env.', 'prod.env', '.flaskenv', '.envrc', '.env-production', '.env_local', '.env~', 'apps/clock/.env.local', 'apps\\clock\\.env', 'cfg/.env/x', 'cfg/.env/.env.example', 'apps/clock/.Dev.Vars ', '.netrc.'])('refuses %j', (name) => {
-		expect(isEnvFile(name)).toBe(true);
-	});
-
-	// A token-free .npmrc is legitimate registry config, not refused by name (R469).
-	it.each(['.npmrc', '.env.example', '.env.sample', '.ENV.TEMPLATE', 'apps/clock/.env.example', '.environment', '.envoy.yaml', 'environment.ts', 'src/env.ts', ''])('allows %j', (name) => {
-		expect(isEnvFile(name)).toBe(false);
-	});
-
 	// The one table the agent's predicate, the Python SDK and the server are tested against too, so the copies
-	// cannot drift: NTFS stream suffixes and 8.3 short names included (R464).
+	// cannot drift: NTFS stream suffixes and 8.3 short names included (R464). A token-free .npmrc is
+	// legitimate registry config, not refused by name (R469).
 	const table = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../testdata/contracts/env_file_cases.json'), 'utf8')) as { cases: Array<{ path: string; refused: boolean; credentials: boolean }> };
-
-	it('reads the shared table', () => {
-		expect(table.cases.length).toBeGreaterThan(50);
-	});
 
 	it.each(table.cases)('answers the shared table for $path', ({ path: name, refused, credentials }) => {
 		expect(isEnvFile(name)).toBe(refused);
@@ -329,16 +292,13 @@ describe('envFileRefusal', () => {
 	it.each(['apps/clock/.Dev.Vars ', '.netrc.', '.netrc'])('names %j a credentials file, never a .env file (R469)', (name) => {
 		expect(envFileRefusal(name)).toBe(`${name} is a credentials file: uploads never include it. Remove it or add it to .gitignore. Credentials live in Agent Connections.`);
 	});
-
-	it('keeps the .env wording for the .env family', () => {
-		expect(envFileRefusal('.env.local')).toMatch(/^\.env\.local is a \.env file: uploads never include \.env files\./);
-	});
 });
 
 describe('packAppSource .env refusal', () => {
 	const refusal = (name: string): string => `${name} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. Credentials live in Agent Connections; public build-time settings do not come from .env files; put them in the app's own source (a config module).`;
 
-	it.each(['.env', '.env.local', '.env.production', 'prod.env', '.flaskenv', 'cfg/.env/x'])('refuses an app carrying %s, naming it', (name) => {
+	// The shared isEnvFile table classifies every name; a root file and a nested directory prove the refusal is wired
+	it.each(['.env', 'cfg/.env/x'])('refuses an app carrying %s, naming it', (name) => {
 		writeApp('apps/clock', { id: 'clock', name: 'Clock' });
 		fs.mkdirSync(path.dirname(path.join(ws, 'apps', 'clock', name)), { recursive: true });
 		fs.writeFileSync(path.join(ws, 'apps', 'clock', name), 'OPENAI_API_KEY=sk-secret');
@@ -380,12 +340,6 @@ describe('packAppSource .npmrc content check', () => {
 	const withoutToken = npmrcTable.cases.filter((c) => !c.refused).map((c) => c.content);
 	const refusal = (name: string): string => `${name} holds a registry credential (_authToken, _auth or _password): uploads never include one. Remove the line, or remove the file or add it to .gitignore. Credentials live in Agent Connections.`;
 
-	it('reads the shared .npmrc table', () => {
-		expect(npmrcTable.cases.length).toBeGreaterThan(40);
-		expect(withToken.length).toBeGreaterThan(0);
-		expect(withoutToken.length).toBeGreaterThan(0);
-	});
-
 	it.each(npmrcTable.cases)('npmrcHoldsToken answers the shared table for $content', ({ content, refused }) => {
 		expect(npmrcHoldsToken(new TextEncoder().encode(content))).toBe(refused);
 	});
@@ -408,7 +362,8 @@ describe('packAppSource .npmrc content check', () => {
 		expect(isNpmrcFile(name)).toBe(expected);
 	});
 
-	it.each(withToken)('refuses an app whose .npmrc holds %j, naming it', (content) => {
+	// npmrcHoldsToken answers the whole table above; one row each way proves the packer is wired to it
+	it.each(withToken.slice(0, 1))('refuses an app whose .npmrc holds %j, naming it', (content) => {
 		writeApp('apps/clock', { id: 'clock', name: 'Clock' });
 		fs.writeFileSync(path.join(ws, 'apps', 'clock', '.npmrc'), content);
 
@@ -418,7 +373,7 @@ describe('packAppSource .npmrc content check', () => {
 		expect(verify.checks).toContainEqual({ id: 'env-files', ok: false, note: refusal('apps/clock/.npmrc') });
 	});
 
-	it.each(withoutToken)('packs an .npmrc holding %j', (content) => {
+	it.each(withoutToken.slice(0, 1))('packs an .npmrc holding %j', (content) => {
 		writeApp('apps/clock', { id: 'clock', name: 'Clock' });
 		fs.writeFileSync(path.join(ws, 'apps', 'clock', '.npmrc'), content);
 

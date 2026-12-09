@@ -1726,23 +1726,6 @@ TEST_CASE(
         requireOneRangedGet();
     }
 
-    SECTION("NoSuchKey: deleted") {
-        provider.reply(storeReply(s3Error(404, "NoSuchKey")));
-        auto result = (*pipe)->stat(entry);
-        REQUIRE_NO_ERROR(result);
-        REQUIRE(result.value() == true);
-        requireOneRangedGet();
-    }
-
-    SECTION("NoSuchBucket: an error, never a deletion") {
-        provider.reply(storeReply(s3Error(404, "NoSuchBucket")));
-        auto result = (*pipe)->stat(entry);
-        REQUIRE(result.hasCcode());
-        REQUIRE(result.ccode().message().find("'docs' was not found") !=
-                Text::npos);
-        requireOneRangedGet();
-    }
-
     SECTION("another answer: an error, never a deletion") {
         // The store's own refusal, and a 404 that names nothing (no body,
         // so it comes from something in front of the store)

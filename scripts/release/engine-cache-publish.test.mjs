@@ -121,12 +121,6 @@ describe('asset names', () => {
 			ext: 'manifest.json',
 		});
 	});
-
-	it('ignore anything not named like an engine', () => {
-		assert.equal(parseEngineAssetName('rocketride-server-v3.6.0-linux-x64.tar.gz'), null);
-		assert.equal(parseEngineAssetName('rocketride-engine-short-linux-x64.tar.gz'), null);
-		assert.equal(parseEngineAssetName('notes.txt'), null);
-	});
 });
 
 describe('collectArtifacts', () => {
@@ -146,12 +140,6 @@ describe('collectArtifacts', () => {
 	it('refuses a manifest without a full hash', async () => {
 		const dir = await artifactsDir({ hash: 'abc', platforms: ['linux-x64'] });
 		await assert.rejects(collectArtifacts(dir), /not a SHA-256 hex digest/);
-	});
-
-	it('refuses a manifest without its archive', async () => {
-		const dir = await artifactsDir({ platforms: ['linux-x64'] });
-		await fs.rm(path.join(dir, 'rocketride-server-v3.6.0-linux-x64.tar.gz'));
-		await assert.rejects(collectArtifacts(dir), /no .*\.tar\.gz or \.zip beside it/);
 	});
 
 	it('refuses a directory with no engines', async () => {

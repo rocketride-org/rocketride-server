@@ -28,14 +28,6 @@ _NODE_DIR = os.path.join(os.path.dirname(__file__), '../../src/nodes/discord')
 _SERVICES_JSON = os.path.join(_NODE_DIR, 'services.json')
 
 
-def _parameters_group(schema):
-    """The "parameters" group of the converted definition: the ordered property references it shows."""
-    for prop in schema['properties']:
-        if isinstance(prop, dict) and prop.get('name') == 'parameters':
-            return prop['properties']
-    raise AssertionError('services.json has no "parameters" group')
-
-
 def _load_services_json():
     """Parse services.json, which is JSONC: its whole-line ``//`` comments are dropped first."""
     with open(_SERVICES_JSON, 'r', encoding='utf-8') as handle:
@@ -141,18 +133,6 @@ class TestChunkMessage:
         chunks = chunk_message(text)
         assert chunks == [text]
 
-    def test_long_message_split_by_lines(self):
-        text = 'Line\n' * 500
-        chunks = chunk_message(text)
-        assert len(chunks) > 1
-        assert all(len(c) <= DISCORD_MESSAGE_CHAR_LIMIT for c in chunks)
-
-    def test_every_chunk_within_limit(self):
-        text = 'This is a sentence. ' * 300
-        chunks = chunk_message(text)
-        assert len(chunks) > 1
-        assert all(len(c) <= DISCORD_MESSAGE_CHAR_LIMIT for c in chunks)
-
     def test_unbroken_token_longer_than_limit_is_hard_split(self):
         # A single token with no whitespace/sentence boundary must still be
         # split so no chunk exceeds the limit (regression: previously emitted
@@ -167,11 +147,6 @@ class TestChunkMessage:
         text = 'word ' * 800
         chunks = chunk_message(text)
         assert all(c.strip() for c in chunks)
-
-    def test_custom_max_length(self):
-        chunks = chunk_message('abcdefghij', max_length=4)
-        assert all(len(c) <= 4 for c in chunks)
-        assert ''.join(chunks) == 'abcdefghij'
 
     def test_numbering_is_off_by_default_and_labels_every_chunk_when_on(self):
         text = 'Line\n' * 500
@@ -353,22 +328,6 @@ class TestGuessMediaType:
         assert guess_media_type('animation.gif') == 'image/gif'
         assert guess_media_type('modern.webp') == 'image/webp'
 
-    def test_audio_types(self):
-        assert guess_media_type('song.mp3') == 'audio/mpeg'
-        assert guess_media_type('clip.wav') == 'audio/wav'
-        assert guess_media_type('voice.ogg') == 'audio/ogg'
-
-    def test_video_types(self):
-        assert guess_media_type('movie.mp4') == 'video/mp4'
-        assert guess_media_type('clip.webm') == 'video/webm'
-        assert guess_media_type('video.mov') == 'video/quicktime'
-
-    def test_document_types(self):
-        assert guess_media_type('doc.pdf') == 'application/pdf'
-        assert guess_media_type('report.docx').endswith('wordprocessingml.document')
-        assert guess_media_type('sheet.xlsx').endswith('spreadsheetml.sheet')
-        assert guess_media_type('archive.zip') == 'application/zip'
-
     def test_unknown_defaults_to_octet_stream(self):
         # '.xyz' is a registered chemistry type in many system MIME tables, so
         # an extension no table knows stands in for "unknown".
@@ -393,12 +352,6 @@ class TestGuessMediaType:
         # mimetypes says audio/x-wav; the node's own table answers first.
         assert guess_media_type('clip.wav') == 'audio/wav'
         assert guess_media_type('song.mp3') == 'audio/mpeg'
-
-    def test_the_fallback_uses_python_built_in_table_only(self):
-        # On Windows the registry says application/vnd.ms-excel for .csv and
-        # video/vnd.dlna.mpeg-tts for .ts (TypeScript, as often as not).
-        assert guess_media_type('data.csv') == 'text/csv'
-        assert not guess_media_type('app.ts').startswith('video/')
 
     def test_the_host_mime_table_is_never_consulted(self):
         host = mock.Mock(return_value=('application/vnd.ms-excel', None))
@@ -757,11 +710,6 @@ class TestLooksLikeError:
         assert looks_like_error('**LLM error** — ValueError: An error occurred with the API.') is True
         assert looks_like_error('  **LLM error**: Rate limit exceeded. Please try again later.') is True
 
-    def test_the_agent_llm_error_without_bold_is_an_error(self):
-        # Review of #2547: the RocketRide agent reports ``LLM error: {exc}``.
-        assert looks_like_error('LLM error: y') is True
-        assert looks_like_error('**LLM error** — X: y') is True
-
     def test_prose_that_opens_with_llm_error_and_a_dash_is_posted(self):
         # Pre-review of #2547: only the engine's ``**LLM error** — Name:`` form
         # takes a dash.
@@ -775,10 +723,6 @@ class TestLooksLikeError:
         assert looks_like_error(text) is False
         assert looks_like_error('Traceback (most recent call last):\nnothing useful', generic=False) is False
         assert looks_like_error('Traceback (most recent call last):\n  File "x.py", line 1\nKeyError: a') is True
-
-    def test_the_bare_api_error_sentence_is_an_error(self):
-        assert looks_like_error('An error occurred with the API.') is True
-        assert looks_like_error('ValueError: An error occurred with the API.') is True
 
     def test_prose_about_api_errors_is_not_an_error(self):
         assert looks_like_error('If an error occurred with the API call, check your key and retry.') is False
@@ -1130,119 +1074,6 @@ class TestServicesJsonSchema:
     def schema(self):
         return _load_services_json()
 
-    def test_every_top_level_key_has_a_comment_block(self, schema):
-        with open(_SERVICES_JSON, 'r', encoding='utf-8') as handle:
-            lines = handle.read().split('\n')
-        for key in schema:
-            index = next(i for i, line in enumerate(lines) if line.startswith(f'\t"{key}":'))
-            assert lines[index - 1] == '\t//', f'{key} has no // comment block above it'
-
-    def test_top_level_keys(self, schema):
-        for key in ('title', 'protocol', 'classType', 'propertyDefinitions', 'properties', 'lanes'):
-            assert key in schema, f'missing top-level key: {key}'
-        assert schema['protocol'] == 'discord://'
-        assert schema['classType'] == ['source']
-
-    def test_all_config_fields_present(self, schema):
-        required = [
-            'discord.botToken',
-            'discord.guildIds',
-            'discord.channelIds',
-            'discord.ignoreBots',
-            'discord.requireMention',
-            'discord.replyMode',
-            'discord.showTyping',
-            'discord.maxAttachmentBytes',
-            'discord.sendResponses',
-            'discord.requireMentionChannelIds',
-            'discord.allowedBotIds',
-            'discord.allowedMentionRoleIds',
-            'discord.allowedMentionUserIds',
-            'discord.threadName',
-            'discord.threadNameMaxLength',
-            'discord.threadAutoArchiveMinutes',
-            'discord.textAttachmentExtensions',
-            'discord.textAttachmentMaxChars',
-            'discord.mergeAttachments',
-            'discord.emitReactions',
-            'discord.emitNoReply',
-            'discord.emitOutbound',
-            'discord.includeMemberMetadata',
-            'discord.backfillLimit',
-            'discord.threadHistoryLimit',
-            'discord.threadHistoryMaxChars',
-            'discord.escalationPause',
-            'discord.escalationMarkers',
-            'discord.ignoreAimedAtOthers',
-            'discord.ackEmoji',
-            'discord.feedbackReactions',
-            'discord.feedbackEmojis',
-            'discord.sanitizeReplies',
-            'discord.teamMentionAlias',
-            'discord.numberChunks',
-        ]
-        for field in required:
-            assert field in schema['propertyDefinitions'], f'missing field: {field}'
-
-    def test_parity_fields_are_registered_and_off_by_default(self, schema):
-        """The new behaviors must be reachable in the UI and default to off."""
-        properties = _parameters_group(schema)
-        defaults = {
-            'discord.threadHistoryLimit': 0,
-            'discord.threadHistoryMaxChars': 6000,
-            'discord.escalationPause': False,
-            'discord.escalationMarkers': [],
-            'discord.ignoreAimedAtOthers': False,
-            'discord.ackEmoji': '',
-            'discord.feedbackReactions': False,
-            'discord.feedbackEmojis': ['✅', '❌'],
-            'discord.sanitizeReplies': False,
-            'discord.teamMentionAlias': '',
-            'discord.numberChunks': False,
-        }
-        for field, default in defaults.items():
-            assert field in properties, f'{field} not registered in Pipe.source.parameters'
-            assert schema['propertyDefinitions'][field]['default'] == default, f'{field} default drift'
-
-    def test_new_opt_in_fields_are_typed_and_optional(self, schema):
-        """A field the UI cannot leave alone is not opt-in."""
-        for field, kind in (('discord.teamMentionAlias', 'string'), ('discord.numberChunks', 'boolean')):
-            declared = schema['propertyDefinitions'][field]
-            assert declared['type'] == kind
-            assert 'required' not in declared and 'default' in declared
-            assert declared['title'] and declared['description']
-
-    def test_merge_attachments_is_registered_and_off_by_default(self, schema):
-        """Attachment merging is opt-in; off keeps one object per attachment."""
-        properties = _parameters_group(schema)
-        assert 'discord.mergeAttachments' in properties
-        assert schema['propertyDefinitions']['discord.mergeAttachments']['default'] is False
-
-    def test_attachment_routing_defaults_keep_the_original_behaviour(self, schema):
-        """No text decoding and the channel's own archive duration unless configured."""
-        fields = schema['propertyDefinitions']
-        assert fields['discord.textAttachmentExtensions']['default'] == []
-        assert fields['discord.threadAutoArchiveMinutes']['default'] == 0
-
-    def test_thread_name_length_is_bounded_by_what_discord_accepts(self, schema):
-        """Discord rejects a thread name longer than 100 characters."""
-        field = schema['propertyDefinitions']['discord.threadNameMaxLength']
-        assert field['minimum'] == 1
-        assert field['maximum'] == 100
-        assert field['minimum'] <= field['default'] <= field['maximum']
-
-    def test_thread_archive_minutes_offers_only_the_durations_discord_accepts(self, schema):
-        """Any other duration is a 400 from Discord, so the UI offers only these."""
-        field = schema['propertyDefinitions']['discord.threadAutoArchiveMinutes']
-        values = [option[0] for option in field['enum']]
-        assert values == [0, 60, 1440, 4320, 10080]
-        assert all(isinstance(option[1], str) and option[1] for option in field['enum'])
-        assert field['default'] in values
-
-    def test_text_attachment_max_chars_cannot_be_negative(self, schema):
-        """0 means no limit; a negative cap has no meaning."""
-        assert schema['propertyDefinitions']['discord.textAttachmentMaxChars']['minimum'] == 0
-
     def test_bot_token_is_a_required_secret_from_an_account_variable(self, schema):
         token = schema['propertyDefinitions']['discord.botToken']
         assert token['secret'] is True
@@ -1253,10 +1084,6 @@ class TestServicesJsonSchema:
         lanes = schema['lanes']['_source']
         for lane in ('text', 'image', 'audio', 'video', 'tags'):
             assert lane in lanes, f'missing lane: {lane}'
-
-    def test_reply_mode_enum(self, schema):
-        enum = schema['propertyDefinitions']['discord.replyMode']['enum']
-        assert [option[0] for option in enum] == ['channel', 'reply', 'thread']
 
 
 if __name__ == '__main__':

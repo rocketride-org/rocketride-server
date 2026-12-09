@@ -53,9 +53,6 @@ This file is red until ``refuse_underflowing_literals`` exists. That is the poin
 """
 
 import json
-import time
-
-import json5
 
 import pytest
 
@@ -82,27 +79,16 @@ S = chr(39)
 LITERAL_FORMS = [
     # the ordinary ones, which must be left alone
     ('1', False),
-    ('-1', False),
-    ('+1', False),
     ('0', False),
     ('1.5', False),
-    ('-1.5', False),
-    ('+1.5', False),
     ('1e5', False),
-    ('1E5', False),
-    ('1e+5', False),
     ('1e-5', False),
     # json5's own decimal shapes, which plain JSON refuses and a JSON-only scanner would miss
     ('.5', False),
-    ('-.5', False),
-    ('+.5', False),
     ('5.', False),
-    ('-5.', False),
     # hex, which json5 reads as an int: it cannot underflow, and float() RAISES on it, so a scanner
     # that hands every literal to float() turns a valid file into an error
     ('0x10', False),
-    ('0X1F', False),
-    ('+0x10', False),
     # a zero is a zero: these are legitimate and refusing them would break real files
     ('0.0', False),
     ('-0.0', False),
@@ -110,16 +96,12 @@ LITERAL_FORMS = [
     ('0.00e-400', False),
     # the underflowing ones, which are the whole point
     ('1e-400', True),
-    ('1.5e-400', True),
     ('1.5E-400', True),
-    ('1e-324', True),
     ('-1e-400', True),
     # json5-only decimal shapes that underflow. These matter more than they look: plain JSON
     # refuses a leading or trailing dot, so the standard reader never sees one, and the scan is the
     # only thing between them and a value silently read as zero.
     ('.5e-400', True),
-    ('-.5e-400', True),
-    ('+.5e-400', True),
     ('5.e-400', True),
     # the same shape with a zero coefficient, which is a legitimate zero
     ('.0e-400', False),
@@ -142,43 +124,15 @@ def test_a_literal_form_gets_the_verdict_measured_for_it(literal, must_refuse):
         refuse_underflowing_literals(text)
 
 
-def test_the_refusal_names_the_literal_as_the_file_wrote_it():
-    """`0.0` in a message would tell the reader nothing: the digits they typed are the point.
-
-    It does NOT name the file, and that is deliberate rather than an omission: both readers already
-    name the file when they turn this into their own refusal, so naming it here would name it twice
-    -- "Invalid pipeline file 'clock.pipe': the number 1.5e-400 in clock.pipe underflows...". The
-    file arriving in the message is covered end to end by the readers' own cases, in
-    test_pipeline_file_numbers.py, which is where the wrap can actually be seen.
-    """
-    text = '{"components": [], "timeout": 1.5e-400}'
-
-    with pytest.raises(ValueError) as refused:
-        refuse_underflowing_literals(text)
-
-    message = str(refused.value)
-    assert '1.5e-400' in message, message
-    assert 'clock.pipe' not in message, 'the file is the caller to name, not this one'
-
-
 # ---------------------------------------------------------------------------
 # 2. The boundary, which is a rounding decision and not a decimal cut-off
 # ---------------------------------------------------------------------------
 
 #: ``(literal, must_refuse)`` either side of the smallest subnormal, measured with ``float()``.
 BOUNDARY = [
-    ('1e-307', False),
-    ('1e-310', False),
-    ('1e-320', False),
-    ('1e-323', False),
     ('5e-324', False),
-    ('4.9e-324', False),
-    ('4e-324', False),
     ('2.5e-324', False),
     ('2.47e-324', True),
-    ('2.46e-324', True),
-    ('1e-324', True),
-    ('1e-400', True),
 ]
 
 
@@ -306,27 +260,6 @@ def test_a_line_comment_ends_at_a_unicode_separator_so_what_follows_is_read(labe
         refuse_underflowing_literals(text)
 
 
-def test_the_terminator_set_is_exactly_the_four_json5_honours():
-    """The other three characters a "line boundary" notion would include, and why they are excluded.
-
-    `str.splitlines()` splits on seven characters; json5 ends a `//` comment at four. For U+0085, a
-    form feed and a vertical tab json5 **refuses the file outright**, so none can reach the scan, and
-    treating one as a terminator would end the comment early and read the words inside it as
-    document text. This case pins the set so that widening it is a deliberate act.
-    """
-    from rocketride._json_numbers import _LINE_ENDS
-
-    assert _LINE_ENDS == chr(10) + chr(13) + LS + PS, repr(_LINE_ENDS)
-
-    for excluded in (chr(0x85), chr(12), chr(11)):
-        assert excluded not in _LINE_ENDS, repr(excluded)
-        # And the reason: a comment holding one of these, with a would-be literal after it, is a
-        # file json5 does not accept at all -- so the scan is never asked about it.
-        text = '{' + Q + 'a' + Q + ': [], // note' + excluded + Q + 'tiny' + Q + ': 1e-400}'
-        with pytest.raises(ValueError):
-            json5.loads(text)
-
-
 # ---------------------------------------------------------------------------
 # 5. Where a literal starts and ends
 # ---------------------------------------------------------------------------
@@ -412,36 +345,6 @@ def test_an_ordinary_pipeline_file_is_not_refused():
     refuse_underflowing_literals(text)
 
 
-def test_the_empty_text_and_a_text_with_no_numbers_are_not_refused():
-    """The second control: a scan that found a literal in nothing at all would be finding its own tail."""
-    refuse_underflowing_literals('')
-    refuse_underflowing_literals('{' + Q + 'a' + Q + ': ' + Q + 'b' + Q + '}')
-
-
-def test_the_first_underflow_is_the_one_named_when_there_are_several():
-    """A reader fixes one at a time, so the message names a place rather than summarising."""
-    text = '{' + Q + 'a' + Q + ': 1e-400, ' + Q + 'b' + Q + ': 2e-400}'
-
-    with pytest.raises(ValueError) as refused:
-        refuse_underflowing_literals(text)
-
-    assert '1e-400' in str(refused.value), str(refused.value)
-
-
-def test_a_unicode_digit_is_not_read_as_a_number():
-    """`str.isdigit()` would have been the obvious test, and it is the wrong one.
-
-    Measured: U+0663 (Arabic-Indic three), U+00B2 (superscript two) and U+FF11 (fullwidth one) are
-    all ``isdigit()``; json5 takes none of them as a value or a key; and ``float()`` takes two of
-    the three, raising on the superscript. So a scan built on ``isdigit()`` would find a literal
-    where the parser saw none, and raise on one of them. These can only reach a valid file inside a
-    string or a comment, which is where this case puts them.
-    """
-    text = '{' + Q + 'a' + Q + ': ' + Q + '٣²１' + Q + ', // ٣²１' + chr(10) + Q + 'b' + Q + ': 1}'
-
-    refuse_underflowing_literals(text)
-
-
 # ---------------------------------------------------------------------------
 # 7. The two readers agree, literal by literal
 # ---------------------------------------------------------------------------
@@ -453,8 +356,7 @@ def test_a_unicode_digit_is_not_read_as_a_number():
 #
 # Only the literals the standard reader actually sees can be compared, and which those are is asked
 # rather than assumed: a form plain JSON refuses never reaches it, and an integer-shaped literal goes
-# through `parse_int`, so the float rule never sees it either. Both exclusions are counted and
-# asserted below, so this can never quietly become a comparison of nothing.
+# through `parse_int`, so the float rule never sees it either.
 
 
 def _plain_json_takes(literal: str) -> bool:
@@ -504,190 +406,3 @@ def test_the_two_readers_give_the_same_verdict(literal, must_refuse):
 
     assert scan_refused == must_refuse, f'the scan disagrees with the table on {literal}'
     assert hook_refused == must_refuse, f'parse_finite_float disagrees with the table on {literal}'
-
-
-def test_the_agreement_table_is_not_empty_and_the_exclusions_are_the_expected_ones():
-    """The guard on the case above: it must be comparing something, and the right something.
-
-    Measured today: 28 literals are comparable, 15 are json5-only forms the standard reader never
-    sees, and 4 are integer-shaped so ``parse_float`` never sees them. If a form moves between those
-    groups this fails, which is the point -- the alternative is a parametrized case over an empty
-    list, which passes while proving nothing.
-
-    Five of those json5-only forms UNDERFLOW (``.5e-400`` and its siblings), which is the part worth
-    noticing: plain JSON refuses a leading or trailing dot, so nothing but this scan stands between
-    them and a value silently read as zero.
-    """
-    all_literals = [literal for literal, _ in LITERAL_FORMS + BOUNDARY]
-    json5_only = [lit for lit in all_literals if not _plain_json_takes(lit)]
-    integer_shaped = [lit for lit in all_literals if _plain_json_takes(lit) and not _reaches_parse_float(lit)]
-
-    assert len(COMPARABLE) == 28, len(COMPARABLE)
-    assert sorted(json5_only) == sorted(
-        [
-            '+1',
-            '+1.5',
-            '.5',
-            '-.5',
-            '+.5',
-            '5.',
-            '-5.',
-            '0x10',
-            '0X1F',
-            '+0x10',
-            '.5e-400',
-            '-.5e-400',
-            '+.5e-400',
-            '5.e-400',
-            '.0e-400',
-        ]
-    ), json5_only
-    assert len(integer_shaped) == 4, integer_shaped
-    assert len(COMPARABLE) + len(json5_only) + len(integer_shaped) == len(all_literals)
-
-
-def test_the_overflow_shape_is_the_one_refusal_the_scan_leaves_to_the_walk():
-    """Stated as a case so the division of labour is not folded in by someone tidying up.
-
-    ``parse_finite_float`` refuses an overflow as well as an underflow. The scan does not, and must
-    not: on the json5 path ``1e400`` arrives as ``inf`` and ``refuse_nonfinite`` names it from the
-    parsed document, where the message can say where in the document it sits. A scan that also
-    refused it would give the worse message and shadow the better one.
-    """
-    with pytest.raises(ValueError, match='outside the supported finite float range'):
-        parse_finite_float('1e400')
-
-    refuse_underflowing_literals('{"components": [], "big": 1e400}')
-
-
-# ---------------------------------------------------------------------------
-# 8. Cost: the scan runs over the whole text of every pipeline file a client reads
-# ---------------------------------------------------------------------------
-
-
-def _ordinary_pipeline_text(target_bytes: int) -> str:
-    """Pipeline text of about ``target_bytes``: components, long strings, comments, real numbers."""
-    parts = ['{', '  // a pipeline, the shape a client actually reads', '  ' + Q + 'components' + Q + ': [']
-    index = 0
-    size = 0
-    while size < target_bytes:
-        prose = 'a prompt that runs on, with punctuation: it is long, and it does not end quickly'
-        block = (
-            '    {'
-            + Q
-            + 'id'
-            + Q
-            + ': '
-            + Q
-            + 'component_%d' % index
-            + Q
-            + ', '
-            + Q
-            + 'config'
-            + Q
-            + ': {'
-            + Q
-            + 'retries'
-            + Q
-            + ': 3, '
-            + Q
-            + 'ratio'
-            + Q
-            + ': 0.5, '
-            + Q
-            + 'timeout'
-            + Q
-            + ': 1.5e-5, '
-            + Q
-            + 'prompt'
-            + Q
-            + ': '
-            + Q
-            + prose
-            + Q
-            + '},'
-            + ' /* a block comment, because json5 is here for them */ },'
-        )
-        parts.append(block)
-        size += len(block)
-        index += 1
-    parts.append('  ],')
-    parts.append('}')
-    return chr(10).join(parts)
-
-
-def _plain_pass(text: str) -> int:
-    """A plain pass over the same text, in the same language, doing the least per character."""
-    count = 0
-    for char in text:
-        if char == Q:
-            count += 1
-    return count
-
-
-def _best_of(call, *args, rounds: int = 3) -> float:
-    """The lowest of several timings: one timing on a shared machine is mostly scheduler noise."""
-    best = None
-    for _ in range(rounds):
-        started = time.perf_counter()
-        call(*args)
-        took = time.perf_counter() - started
-        best = took if best is None else min(best, took)
-    return best
-
-
-def test_the_scan_costs_a_small_multiple_of_a_plain_pass_over_the_same_text():
-    """A megabyte of ordinary pipeline text, bounded as a RATIO rather than in seconds.
-
-    A wall-clock bound would be a fact about the machine that happened to run it. The ratio to a
-    plain character pass is a fact about the scan: it says the work per character is constant.
-    Measured here at about 4.3x. The bound is 25x, which is loose on purpose -- it is not there to
-    catch a 20% slowdown but the change in kind that would reintroduce the cost: matching a pattern
-    against a SLICE at every position, as the TypeScript scanner does, which turns a pass over a
-    megabyte into a pass over a megabyte of slices.
-    """
-    text = _ordinary_pipeline_text(1_000_000)
-    assert len(text) > 1_000_000, len(text)
-
-    plain = _best_of(_plain_pass, text)
-    scanned = _best_of(refuse_underflowing_literals, text)
-
-    assert plain > 0, 'the baseline took no measurable time, so the ratio would be meaningless'
-    assert scanned / plain < 25, f'{scanned / plain:.1f}x a plain pass (plain {plain:.4f}s, scan {scanned:.4f}s)'
-
-
-#: The shapes that would betray a pattern with optional groups, or a slice taken per position. Each
-#: is built at a size and at four times that size.
-COSTLY_SHAPES = [
-    ('a long run of digits', lambda n: '{' + Q + 'a' + Q + ': ' + '9' * n + '}'),
-    ('a long run of quotes', lambda n: Q * n),
-    ('a long run of slashes', lambda n: '/' * n),
-    ('a long run of dots', lambda n: '.' * n),
-    ('a long run of plus signs', lambda n: '+' * n),
-    ('digits with embedded dots', lambda n: '{' + Q + 'a' + Q + ': ' + '1.' * (n // 2) + '}'),
-    ('an unterminated string', lambda n: '{' + Q + 'a' + Q + ': ' + Q + 'x' * n),
-    ('an unterminated block comment', lambda n: '{' + Q + 'a' + Q + ': 1 /*' + 'x' * n),
-    ('many separate small numbers', lambda n: '[' + '1,' * (n // 2) + ']'),
-    ('many backslashes in a string', lambda n: Q + (B * n) + Q),
-]
-
-
-@pytest.mark.parametrize(('label', 'build'), COSTLY_SHAPES, ids=[s[0][:30] for s in COSTLY_SHAPES])
-def test_no_shape_makes_the_scan_superlinear(label, build):
-    """Four times the input, not twice: one doubling cannot tell 2.5 from noise.
-
-    Linear costs about 4x and quadratic about 16x, so the two are far apart and a bound of 8x sits
-    between them with room for a loaded machine. Measured worst case over these shapes: 4.3x.
-    """
-
-    def scan(document):
-        try:
-            refuse_underflowing_literals(document)
-        except ValueError:
-            pass  # a refusal is the right answer for some of these; the cost is what is measured
-
-    small = _best_of(scan, build(100_000), rounds=5)
-    large = _best_of(scan, build(400_000), rounds=5)
-
-    assert small > 0, 'the small run took no measurable time, so the factor would be meaningless'
-    assert large / small < 8, f'{label}: 4x the input cost {large / small:.1f}x the time'

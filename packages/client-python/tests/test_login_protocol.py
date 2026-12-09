@@ -28,7 +28,6 @@ import pytest
 
 import rocketride
 from rocketride import RocketRideClient
-from rocketride.core.constants import WIRE_PROTOCOL
 from rocketride.core.exceptions import AuthenticationException
 
 
@@ -63,11 +62,6 @@ def _login(response):
     finally:
         loop.close()
     return sent[0]
-
-
-def test_the_sdk_speaks_protocol_2():
-    """The constant is the protocol major the server of this release speaks."""
-    assert WIRE_PROTOCOL == 2
 
 
 def test_login_arguments_carry_the_protocol():

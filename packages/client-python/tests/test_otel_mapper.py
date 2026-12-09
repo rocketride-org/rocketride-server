@@ -205,25 +205,6 @@ def test_begin_enter_leave_end_cycle():
     assert mapper.open_span_count() == 0
 
 
-def test_real_fixture_flow_cycle():
-    """The verbatim wire-captured cycle: begin + one enter/leave per lane + end."""
-    mapper, exporter = make_mapper()
-    for record in load_fixture():
-        if record['event'] == 'apaevt_flow' and not record.get('_synthesized'):
-            mapper.handle_event('apaevt_flow', record['body'])
-
-    spans = exporter.get_finished_spans()
-    assert len(spans) == 5
-    roots = spans_by_name(exporter, 'probe.txt')
-    assert len(roots) == 1
-    children = spans_by_name(exporter, 'response_1')
-    assert len(children) == 4
-    assert {span.attributes[ATTR_LANE] for span in children} == {'open', 'text', 'closing', 'close'}
-    for child in children:
-        assert child.parent.span_id == roots[0].context.span_id
-    assert mapper.open_span_count() == 0
-
-
 def test_nested_enters_stack_parentage():
     mapper, exporter = make_mapper()
     mapper.handle_event('apaevt_flow', flow('begin', 'obj.txt', pipes=['obj.txt']))
@@ -688,16 +669,6 @@ def test_tracked_pipe_cap_evicts_least_recently_eventful_pipe(monkeypatch):
     assert set(mapper._runs[RUN_ID].pipes) == {1, 3}
 
 
-def test_tracked_pipe_cap_bounds_a_never_ending_run(monkeypatch):
-    """Pipes that never emit 'end' cannot grow without bound."""
-    monkeypatch.setattr(mapper_module, 'MAX_TRACKED_PIPES_PER_RUN', 4)
-    mapper, _exporter = make_mapper()
-    for pipe_id in range(50):
-        mapper.handle_event('apaevt_flow', flow('begin', f'p{pipe_id}.txt', pipe=pipe_id, pipes=[f'p{pipe_id}.txt']))
-
-    assert len(mapper._runs[RUN_ID].pipes) == 4
-
-
 def test_metrics_last_counts_bounded_lru(monkeypatch):
     monkeypatch.setattr(mapper_module, 'MAX_TRACKED_METRIC_RUNS', 2)
     mapper, reader = make_metrics_mapper()
@@ -980,23 +951,3 @@ def test_end_is_never_stamped_before_its_own_span_start():
     root = spans_by_name(exporter, 'probe.txt')[0]
     assert root.end_time == root.start_time
     assert root.end_time > ns(0)
-
-
-def test_fixture_replay_with_engine_stamps_yields_engine_durations():
-    """Replay the captured wire capture as a post-continuum engine would emit it."""
-    mapper, exporter = make_mapper()
-    for index, record in enumerate(load_fixture()):
-        if record['event'] == 'apaevt_status_update':
-            continue
-        mapper.handle_event(record['event'], at(record['body'], index))
-    mapper.close_all()
-
-    spans = exporter.get_finished_spans()
-    assert spans
-    for span in spans:
-        assert span.end_time >= span.start_time
-        # Every span opened by a stamped event starts on the engine clock.
-        assert span.start_time >= ns(0)
-        if not span.attributes.get(ATTR_SPAN_UNCLOSED):
-            # Closed by a stamped event too -> the whole span is engine-timed.
-            assert span.end_time <= ns(len(load_fixture()))

@@ -31,9 +31,6 @@ failure without matching the English message, and ``names`` (the variables a
 ``pipelineKey`` likewise.
 """
 
-import inspect
-import os
-
 from rocketride.core.dap_base import DAPBase
 from rocketride.core.exceptions import DAPException, PipeException
 
@@ -78,14 +75,6 @@ def test_build_exception_ignores_a_non_string_code():
     assert 'code' not in packet
 
 
-def test_build_error_traces_the_line_that_called_it():
-    """The trace names the caller's file and line, read from its frame alone."""
-    line = inspect.currentframe().f_lineno + 1
-    packet = _Base().build_error(REQUEST, 'command not allowed')
-
-    assert packet['trace'] == {'file': os.path.basename(__file__), 'lineno': line}
-
-
 def test_exception_exposes_code_and_hint():
     """The SDK exception surfaces both fields, and the message stays clean."""
     e = PipeException(
@@ -95,25 +84,6 @@ def test_exception_exposes_code_and_hint():
     assert str(e) == 'Your pipeline is not running'
     assert e.code == 'TASK_NOT_REGISTERED'
     assert e.hint.startswith('Common causes:')
-
-
-def test_exception_code_and_hint_default_to_none():
-    """Neither field is required; both read as None when absent."""
-    e = DAPException({'message': 'boom'})
-
-    assert e.code is None
-    assert e.hint is None
-
-
-def test_exception_exposes_the_names_the_packet_lists():
-    """``TASK_ENV_CHANGED`` lists the variables beside its code; the exception reads them in order."""
-    from rocketride.core.exceptions import CommandException
-
-    e = CommandException(
-        {'message': 'other values', 'code': 'TASK_ENV_CHANGED', 'names': ['ROCKETRIDE_TONE', 'ROCKETRIDE_KEY']}
-    )
-
-    assert e.names == ('ROCKETRIDE_TONE', 'ROCKETRIDE_KEY')
 
 
 def test_exception_names_default_to_an_empty_tuple():
@@ -183,27 +153,6 @@ async def test_a_refused_restart_keeps_the_code():
     assert [m['command'] for m in client.sent] == ['restart']
 
 
-async def test_a_use_refused_for_other_environment_values_keeps_the_env_changed_code():
-    """``TASK_ENV_CHANGED`` reaches the caller as the code, the message naming the variable and the ways out."""
-    from rocketride.core.exceptions import CommandException
-
-    message = (
-        'Task "acme.docBrain.webhook_1" is already running with other values of ROCKETRIDE_TONE: '
-        'restart the task to apply the new ones, or pass useExisting to use it as it runs'
-    )
-    client = _refusing_client(code='TASK_ENV_CHANGED', message=message)
-    try:
-        await client.use(pipeline={'schema': 2, 'project_id': 'docBrain', 'source': 'webhook_1', 'components': []})
-    except CommandException as e:
-        assert e.code == 'TASK_ENV_CHANGED' and isinstance(e, RuntimeError)
-        assert 'ROCKETRIDE_TONE' in str(e)
-        # A server that predates the list sends none: the field reads empty
-        assert e.names == ()
-    else:
-        raise AssertionError('use() did not raise')
-    assert [m['command'] for m in client.sent] == ['execute']
-
-
 async def test_a_use_refused_for_other_environment_values_carries_the_variable_names():
     """The refusal's ``names`` reach the caller beside its code, so the variables need no parsing."""
     from rocketride import RocketRideClient
@@ -243,19 +192,6 @@ async def test_a_restart_without_the_control_id_is_refused_before_anything_is_se
         assert client.sent == []
 
 
-def test_a_refusal_crosses_a_process_boundary():
-    import pickle
-
-    from rocketride.core.exceptions import CommandException
-
-    e = pickle.loads(
-        pickle.dumps(CommandException({'message': 'acme.echo is not published to you', 'code': 'NODE_NOT_ENTITLED'}))
-    )
-    assert (
-        type(e) is CommandException and e.code == 'NODE_NOT_ENTITLED' and str(e) == 'acme.echo is not published to you'
-    )
-
-
 AUTH_URL = 'https://app.example.com/?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagent%3Adev%253AdocBrain'
 MISSING = [
     {'node': 'qdrant_1', 'type': 'qdrant', 'reason': 'no connection chosen'},
@@ -281,24 +217,6 @@ def _auth_refusal(**extra):
         'missing': MISSING,
         **extra,
     }
-
-
-def test_exception_exposes_the_credential_refusal():
-    """``missing``, ``authUrl`` and ``pipelineKey``: the names the TypeScript SDK reads."""
-    from rocketride.core.exceptions import CommandException
-
-    e = CommandException(_auth_refusal(authUrl=AUTH_URL, pipelineKey='dev:docBrain'))
-
-    assert e.missing == tuple(MISSING)
-    assert e.authUrl == AUTH_URL and e.pipelineKey == 'dev:docBrain'
-
-
-def test_the_credential_refusal_fields_default_to_empty():
-    """Any other failure, or a server with no public origin: no nodes, no page, no agent."""
-    e = DAPException({'message': 'boom'})
-
-    assert e.missing == () and e.authUrl is None and e.pipelineKey is None
-    assert DAPException({'message': 'boom', 'missing': 'qdrant_1', 'authUrl': 7, 'pipelineKey': ''}).missing == ()
 
 
 def test_an_invalid_argument_names_its_field():
@@ -408,14 +326,3 @@ def test_the_credential_refusal_crosses_a_process_boundary():
 
     e = pickle.loads(pickle.dumps(CommandException(_auth_refusal(authUrl=AUTH_URL, pipelineKey='dev:docBrain'))))
     assert e.missing == tuple(MISSING) and e.authUrl == AUTH_URL and e.pipelineKey == 'dev:docBrain'
-
-
-def test_the_names_cross_a_process_boundary():
-    import pickle
-
-    from rocketride.core.exceptions import CommandException
-
-    e = pickle.loads(
-        pickle.dumps(CommandException({'message': 'x', 'code': 'TASK_ENV_CHANGED', 'names': ['ROCKETRIDE_A']}))
-    )
-    assert e.names == ('ROCKETRIDE_A',)

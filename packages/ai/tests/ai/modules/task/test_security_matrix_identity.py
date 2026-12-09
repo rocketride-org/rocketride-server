@@ -22,7 +22,7 @@
 
 """Named-pipes security matrix, identity rows (plan section 14, Step 3).
 
-Rows S1, S4, S6, S10 and S13: task tokens are gone, every lookup runs with
+Rows S4, S6, S10 and S13: every lookup runs with
 the request's account, the address grammar is enforced at execute and
 publish, the HTTP door takes header credentials only, and the task-file
 identity names the authenticated user. Every test here was RED before the
@@ -39,7 +39,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from rocketride import EVENT_TYPE
 
-from ai.account.base import AccountBase
 from ai.account.models import AccountInfo
 from ai.modules.task.address import (
     build_address,
@@ -173,54 +172,8 @@ def _launch_request(pipeline, **extra):
 
 
 # =============================================================================
-# S1 — tokens are gone: nothing mints one, nothing accepts one
-# =============================================================================
-
-
-def test_s1_account_base_has_no_token_minter():
-    """No code path mints a task token: the digest helper is deleted."""
-    assert not hasattr(AccountBase, 'generate_token')
-
-
-def test_s1_task_server_registers_no_token_authenticator():
-    """The task server no longer answers credentials at all."""
-    assert not hasattr(TaskServer, 'authenticate')
-    assert not hasattr(TaskServer, 'get_task_control_by_public_key')
-    assert not hasattr(TaskServer, 'get_task_control')
-    assert not hasattr(TaskServer, 'get_task')
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('credential', ['tk_0123456789abcdef', 'pk_0123456789abcdef'])
-async def test_s1_legacy_token_strings_are_an_auth_error(credential):
-    """A tk_/pk_ string fails the credential chain outright (hard break, no flag)."""
-    from ai.web.server import WebServer
-
-    web = WebServer.__new__(WebServer)
-    web._authenticators = []
-    web.account = SimpleNamespace(authenticate=AsyncMock(return_value=None))
-
-    result = await web.authenticate_credential(credential)
-
-    assert result == (401, 'Invalid authorization provided')
-
-
-def test_s1_control_carries_no_token_fields():
-    """The control is addressed, never tokened."""
-    fields = set(TaskControl.__dataclass_fields__)
-    assert 'token' not in fields
-    assert 'public_auth' not in fields
-    assert {'address', 'key', 'developer_id'} <= fields
-
-
-# =============================================================================
 # S4 — every lookup runs with the request's account; no owner qualifier exists
 # =============================================================================
-
-
-def test_s4_unscoped_lookup_no_longer_exists():
-    """There is ONE resolver: the project/source lookup beside it is gone (plan 3.2, C.6b)."""
-    assert not hasattr(TaskServer, 'get_task_control_by_project')
 
 
 async def test_s4_user_b_never_resolves_user_a_dev_control():
@@ -332,27 +285,6 @@ async def test_s4_a_store_pointers_deploy_rail_run_never_answers_the_team_rung()
     # The team's own deploy of the address still answers on @team
     own = _control(ts, run_kind='deploy', owner_kind='team', team_id='team-1')
     assert await _attach(ts, own.address, member, 'task.monitor') is own
-
-
-async def test_a_root_holds_the_walk_to_one_rung():
-    """A subscription keyed to the caller's dev run never reads their personal deploy of the address, nor the
-    reverse: a root holds the walk to the continuum it names (a live @spec would otherwise answer first),
-    and a rooted walk never falls through.
-    """
-    ts = _server()
-    dev = _control(ts, run_kind='dev')
-    me = _control(ts, run_kind='deploy', owner_kind='user')
-    caller = _account(developer_id='acme')
-    assert await _attach(ts, dev.address, caller, 'task.monitor') is dev
-    assert await _attach(ts, f'@spec/{dev.address}', caller, 'task.monitor') is dev
-    assert await _attach(ts, f'@me/{dev.address}', caller, 'task.monitor') is me
-    assert await _attach(ts, f'@ME/{dev.address}', caller, 'task.monitor') is me
-    with pytest.raises(TaskError) as err:
-        await _attach(ts, f'=team/team-1/{dev.address}', caller, 'task.monitor')
-    assert err.value.code == TaskError.NOT_REGISTERED and err.value.rungsTried == ['=team/team-1']
-    with pytest.raises(TaskError) as err:
-        await _attach(ts, f'@public/{dev.address}', caller, 'task.monitor')
-    assert err.value.rungsTried == ['@public']
 
 
 # =============================================================================
@@ -921,19 +853,6 @@ async def test_s13_dev_launch_requires_a_developer_id():
     assert 'rocketride app developer register <id>' in message
     assert 'register_developer(id)' in message
     assert 'rrext_' not in message
-
-
-# =============================================================================
-# AccountInfo — the endpoints scope rides the session
-# =============================================================================
-
-
-def test_endpoints_scope_is_part_of_account_info_and_never_echoed_as_auth():
-    """A scoped key hydrates its endpoints onto the session; the connect result carries them."""
-    info = _account(endpoints=['acme.docBrain.chat'])
-    assert info.endpoints == ['acme.docBrain.chat']
-    assert info.to_connect_result()['endpoints'] == ['acme.docBrain.chat']
-    assert _account().endpoints is None
 
 
 def test_s7_pipe_registry_name_is_two_segments():

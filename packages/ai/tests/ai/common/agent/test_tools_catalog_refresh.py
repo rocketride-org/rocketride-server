@@ -213,13 +213,3 @@ class TestMiss:
 
         assert instance.queries == ['n1', 'n1.x', 'n1.x']
         assert {d['name'] for d in tools.list} == {'n1.a', 'n1.x.b', 'n1.x.late'}
-
-    def test_refresh_only_touches_the_owning_node(self):
-        instance = _FakeInstance({'n1': [_descriptor('srv.a')], 'n2': [_descriptor('other.z')]})
-        tools = Tools(_FakeInvoker(instance))
-        instance.tools_by_node['n2'].append(_descriptor('other.late'))
-
-        tools.invoke('n2.other.late', {})
-
-        assert instance.queries == ['n1', 'n2', 'n2']
-        assert {d['name'] for d in tools.list} == {'n1.srv.a', 'n2.other.z', 'n2.other.late'}

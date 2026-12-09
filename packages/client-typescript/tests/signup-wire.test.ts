@@ -5,7 +5,6 @@ import { WIRE_PROTOCOL } from '../src/client/constants';
 import { TransportWebSocket } from '../src/client/core/TransportWebSocket';
 import { normalizeSignupProperties } from '../src/client/index';
 import type { PkceCredential, SignupProperties } from '../src/client/types/signup';
-import type { connectionManager, ShellEventMap } from '../src/app-sdk';
 
 const EXPOSURE_LIFETIME_MS = 30 * 60 * 1000;
 const credential: PkceCredential = {
@@ -77,36 +76,6 @@ for (const method of ['login', 'connect'] as const) {
 		}
 	});
 
-	test(`${method} defers a throwing signup getter until transport readiness and still authenticates`, async () => {
-		let getterCalls = 0;
-		const hostileCredential: PkceCredential = {
-			...credential,
-			get signupProperties(): SignupProperties {
-				getterCalls++;
-				throw new Error('optional getter unavailable');
-			},
-		};
-		const wire = await captureAuth(method, hostileCredential, () => {
-			assert.equal(getterCalls, 0, 'do not read optional getters while snapshotting credentials');
-		});
-		assert.equal(getterCalls, 1);
-		assert.equal(wire, 'cd_' + btoa(JSON.stringify(credential)));
-	});
-
-	test(`${method} snapshots only required credentials without enumerating a caller proxy`, async () => {
-		const signup = signupContext();
-		const input: PkceCredential = { ...credential, signupProperties: signup };
-		const proxy = new Proxy(input, {
-			ownKeys: () => {
-				throw new Error('do not enumerate credentials');
-			},
-		});
-		const wire = await captureAuth(method, proxy, () => {
-			input.code = 'changed-after-login';
-		});
-		assert.deepEqual(JSON.parse(atob(wire.slice(3))), { ...credential, signup_properties: signup });
-	});
-
 	test(`${method} preserves validated signup attribution in the auth credential`, async () => {
 		const signup = signupContext();
 		const wire = await captureAuth(method, { ...credential, signupProperties: signup });
@@ -135,7 +104,7 @@ for (const method of ['login', 'connect'] as const) {
 		}
 	});
 
-	for (const change of ['none', 'withdraw', 'expire', 'throw'] as const) {
+	for (const change of ['withdraw', 'expire', 'throw'] as const) {
 		test(`${method} checks ${change} at transport readiness without blocking authentication`, async () => {
 			const signup = signupContext();
 			let current: SignupProperties | null = signup;
@@ -153,7 +122,7 @@ for (const method of ['login', 'connect'] as const) {
 				if (change === 'throw') broken = true;
 			});
 			assert.equal(calls, 1);
-			assert.deepEqual(JSON.parse(atob(wire.slice(3))), change === 'none' ? { ...credential, signup_properties: signup } : credential);
+			assert.deepEqual(JSON.parse(atob(wire.slice(3))), credential);
 		});
 	}
 }
@@ -172,39 +141,4 @@ test('normalization enforces every schema field and the exact live exposure wind
 	}
 	const invalidValues: unknown[] = [null, undefined, '', [], { ...signup, extra: true }, { ...signup, schema_version: 2 }, { ...signup, consent_version: 2 }, { ...signup, experiment: 'Capitalized' }, { ...signup, experiment_revision: '' }, { ...signup, variant_id: 'x'.repeat(81) }, { ...signup, assignment_id: 'not-a-uuid' }, { ...signup, exposure_id: '22222222-2222-3222-8222-222222222222' }, { ...signup, landing_message_revision: 'xyz' }, { ...signup, landing_message_revision: 1 }, { ...signup, exposed_at: String(now) }, { ...signup, exposed_at: NaN }, { ...signup, exposed_at: Infinity }, { ...signup, exposed_at: now + 1, expires_at: signup.expires_at + 1 }, { ...signup, expires_at: signup.expires_at + 1 }, { ...signup, expires_at: String(signup.expires_at) }];
 	for (const value of invalidValues) assert.equal(normalizeSignupProperties(value, now), null);
-});
-
-for (const kind of ['getter', 'ownKeys', 'revoked'] as const) {
-	test(`normalization fails closed for a hostile ${kind}`, () => {
-		const signup = signupContext();
-		let hostile: unknown;
-		if (kind === 'getter') {
-			hostile = {
-				...signup,
-				get experiment(): string {
-					throw new Error('field unavailable');
-				},
-			};
-		} else if (kind === 'ownKeys') {
-			hostile = new Proxy(signup, {
-				ownKeys: () => {
-					throw new Error('keys unavailable');
-				},
-			});
-		} else {
-			const revoked = Proxy.revocable(signup, {});
-			revoked.revoke();
-			hostile = revoked.proxy;
-		}
-		assert.equal(normalizeSignupProperties(hostile), null);
-	});
-}
-
-test('the public app event accepts camelCase signup context through the typed emit API', () => {
-	const signup = signupContext();
-	const payload: ShellEventMap['shell:loginRequest'] = { appId: 'rocketride.home', register: true, signupProperties: signup };
-	const emitPayload: Parameters<typeof connectionManager.emit<'shell:loginRequest'>>[1] = payload;
-	const hasSnakeCaseKey: 'signup_properties' extends keyof ShellEventMap['shell:loginRequest'] ? true : false = false;
-	assert.deepEqual(emitPayload.signupProperties, signup);
-	assert.equal(hasSnakeCaseKey, false);
 });

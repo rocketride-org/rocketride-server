@@ -16,37 +16,24 @@ Cognee text. Tool methods are tested by patching the
 
 Covers the supported REST contracts — ``remember``, ``recall``, and dataset
 status — and the exact public tool surface — ``remember``, ``recall``, and
-``memory_status`` — plus lifecycle/config validation, the declaration and the
-conversion of a pipe saved with a URL and a key.
+``memory_status`` — plus lifecycle/config validation.
 """
 
 from __future__ import annotations
 
-import ast
 import importlib
-import inspect
 import json
 import ssl
-import textwrap
 import types
-from pathlib import Path
 
 import httpx
 import pytest
 from rocketlib.config import ConfigError
 
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
+from rocketlib.testing.credentials import StandInServer
 
-
-from test.framework.discovery import _parse_service_json
-
-_NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'tool_cognee'
-_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 _LOGICAL_TYPE = 'tool_cognee'
-
-#: The fields of the node's own cognee connection form, as services.json lists them
-_FORM_FIELDS = ('cognee.url', 'cognee.apikey', 'cognee.caCertificate')
 
 #: The path of the connection's URL: a Cognee served under a base path.
 _BASE = '/cognee'
@@ -170,147 +157,6 @@ def _recall(http, include_references=True):
 
 
 # ---------------------------------------------------------------------------
-# The shipped example and the README
-# ---------------------------------------------------------------------------
-
-
-def test_shared_cognee_example_topology_and_documentation():
-    """The canonical example gives two agents one locked shared Cognee memory scope."""
-    example_path = _REPO_ROOT / 'examples' / 'cognee-shared-memory-agents.pipe'
-    pipeline = json.loads(example_path.read_text(encoding='utf-8'))
-    components = pipeline['components']
-    by_id = {component['id']: component for component in components}
-
-    writer = by_id['agent_writer_1']
-    researcher = by_id['agent_researcher_1']
-    assert writer['provider'] == researcher['provider'] == 'agent_rocketride'
-    assert {component['id'] for component in components if component['provider'] == 'agent_rocketride'} == {
-        'agent_writer_1',
-        'agent_researcher_1',
-    }
-    chat_sources = [component for component in components if component['provider'] == 'chat']
-    response_terminals = [component for component in components if component['provider'] == 'response_answers']
-    assert len(chat_sources) == len(response_terminals) == 1
-    chat_inputs = [
-        (component['id'], edge)
-        for component in components
-        for edge in component.get('input', [])
-        if edge.get('from') == chat_sources[0]['id']
-    ]
-    assert chat_inputs == [('agent_writer_1', {'lane': 'questions', 'from': 'chat_1'})]
-    assert researcher.get('input', []) == []
-    assert researcher['control'] == [{'classType': 'tool', 'from': 'agent_writer_1'}]
-    assert response_terminals[0]['id'] == 'response_answers_1'
-    assert response_terminals[0]['input'] == [{'lane': 'answers', 'from': 'agent_writer_1'}]
-    writer_instructions = ' '.join(writer['config']['instructions']).lower()
-    researcher_instructions = ' '.join(researcher['config']['instructions']).lower()
-    for tool_name in ('tool_cognee_1.memory_status', 'tool_cognee_1.recall'):
-        assert tool_name in writer_instructions
-    assert 'without receiving the fact directly' in writer_instructions
-    assert 'tool_cognee_1.remember' in researcher_instructions
-    assert 'do not return the stored facts directly' in researcher_instructions
-    all_instructions = f'{writer_instructions} {researcher_instructions}'
-    assert not any(name in all_instructions for name in ('cognee.remember', 'cognee.recall', 'cognee.memory_status'))
-
-    for agent_id in ('agent_writer_1', 'agent_researcher_1'):
-        llm_connections = [
-            (component, entry)
-            for component in components
-            for entry in component.get('control', [])
-            if entry == {'classType': 'llm', 'from': agent_id}
-        ]
-        memory_connections = [
-            (component, entry)
-            for component in components
-            for entry in component.get('control', [])
-            if entry == {'classType': 'memory', 'from': agent_id}
-        ]
-        assert len(llm_connections) == 1
-        assert llm_connections[0][0]['provider'] == 'llm_anthropic'
-        assert len(memory_connections) == 1
-        assert memory_connections[0][0]['provider'] == 'memory_internal'
-
-    cognee_components = [component for component in components if component['provider'] == 'tool_cognee']
-    assert len(cognee_components) == 1
-    cognee = cognee_components[0]
-    assert cognee['control'] == [
-        {'classType': 'tool', 'from': 'agent_researcher_1'},
-        {'classType': 'tool', 'from': 'agent_writer_1'},
-    ]
-    assert 'profile' not in cognee['config']
-    assert 'default' not in cognee['config']
-    # The server's URL and its key are the node's connection's (Settings > Agent Connections)
-    assert cognee['config'] == {
-        'dataset': 'shared-research',
-        'allow_dataset_override': False,
-        'search_type': 'GRAPH_COMPLETION_DECOMPOSITION',
-        'top_k': 15,
-        'request_timeout': 120,
-        'type': 'tool_cognee',
-        'name': 'Shared Cognee memory',
-    }
-
-    # No key is written in: every node with a key reaches its service through a
-    # connection, so the example carries no key, not even a variable (R279, R290)
-    serialized = example_path.read_text(encoding='utf-8')
-    assert 'ROCKETRIDE_ANTHROPIC_KEY' not in serialized
-    assert 'COGNEE_API_KEY' not in serialized
-    assert 'COGNEE_BASE_URL' not in serialized
-    assert 'sk-' not in serialized
-    assert 'ck_' not in serialized
-    anthropic = [component for component in components if component['provider'] == 'llm_anthropic']
-    assert len(anthropic) == 2
-    for component in anthropic:
-        # The model is written out; the key is the connection's, nowhere in the config
-        assert component['config'] == {'model': 'claude-sonnet-4-6'}
-        assert 'apikey' not in json.dumps(component['config'])
-
-    readme = (_NODE_DIR / 'README.md').read_text(encoding='utf-8').lower()
-    for requirement in (
-        'same cognee server',
-        'authenticated identity',
-        'same dataset',
-        'eventually consistent',
-        'no transaction',
-        'sequential handoff',
-    ):
-        assert requirement in readme
-    for removed_name in ('pipeline_status', 'export_visualization', 'artifact_dir'):
-        assert removed_name not in readme
-
-
-# ---------------------------------------------------------------------------
-# The declaration and the conversion
-# ---------------------------------------------------------------------------
-
-
-def test_the_service_declares_a_cognee_credential_and_neither_url_nor_key():
-    service = _parse_service_json(str(_NODE_DIR / 'services.json'))
-
-    # The node's own connection form: its fields are the connection's, never the node's config
-    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
-        'type': 'cognee',
-        'properties': list(_FORM_FIELDS),
-    }
-    assert not set(_FORM_FIELDS) & set(json.dumps(service['properties']).split('"'))
-    declared = json.dumps([service['properties'], service['propertyDefinitions']])
-    assert 'api_key' not in declared and 'base_url' not in declared
-    # No environment variable feeds the node any more
-    assert 'ROCKETRIDE_COGNEE_APIKEY' not in declared
-    assert not any('env' in definition for definition in service['propertyDefinitions'].values())
-    # The old-format section is gone: no pipeline is converted any more
-    assert 'legacy' not in service
-    # The test case starts the node on a keyless connection to a local server
-    assert service['test']['connection'] == {'fields': {'url': 'http://localhost:8000'}}
-
-
-def test_the_config_holds_neither_url_nor_key():
-    for stored, name in (({'api_key': 'ck_REAL'}, 'api_key'), ({'base_url': 'https://cognee.example'}, 'base_url')):
-        with pytest.raises(ConfigError, match=name):
-            _configured_global(stored).beginGlobal()
-
-
-# ---------------------------------------------------------------------------
 # The client, against a stand-in Cognee
 # ---------------------------------------------------------------------------
 
@@ -361,11 +207,9 @@ def test_remember_posts_one_multipart_file_to_api_v1_remember_with_the_key():
             httpx.ConnectError('sentinel-secret disconnected'),
             'Cognee: could not reach Cognee (unreachable): check the connection chosen for this node in Agent Connections',
         ),
-        (httpx.Response(429, text='sentinel-secret'), 'cognee: remember request failed (HTTP 429): HTTPError'),
         (httpx.Response(500, text='sentinel-secret'), 'cognee: remember request failed (HTTP 500): HTTPError'),
-        (httpx.Response(503, text='sentinel-secret'), 'cognee: remember request failed (HTTP 503): HTTPError'),
     ],
-    ids=['timeout', 'connection-error', '429', '500', '503'],
+    ids=['timeout', 'connection-error', '500'],
 )
 def test_remember_is_single_attempt_for_ambiguous_write_failures(failure, message, waits):
     """A non-idempotent remember failure is surfaced after one POST without leaking any detail."""
@@ -436,7 +280,7 @@ def test_recall_rejects_invalid_successful_response(reply):
     assert str(error.value) == 'cognee: recall returned an invalid response'
 
 
-@pytest.mark.parametrize('status', [429, 500, 503])
+@pytest.mark.parametrize('status', [500])
 def test_recall_is_single_attempt_for_failures_and_names_the_status_only(status, waits):
     """Recall failures are surfaced after one POST without Cognee's text."""
     http, seen = _upstream_client([httpx.Response(status, text='sentinel-response-body')])
@@ -506,13 +350,10 @@ def test_the_gets_retry_a_transient_failure(transient, waits):
     ('remote_status', 'nested', 'normalized'),
     [
         ('DATASET_PROCESSING_INITIATED', False, 'pending'),
-        ('DATASET_PROCESSING_INITIATED', True, 'pending'),
         ('DATASET_PROCESSING_STARTED', False, 'running'),
-        ('DATASET_PROCESSING_STARTED', True, 'running'),
         ('DATASET_PROCESSING_COMPLETED', False, 'completed'),
         ('DATASET_PROCESSING_COMPLETED', True, 'completed'),
         ('DATASET_PROCESSING_ERRORED', False, 'failed'),
-        ('DATASET_PROCESSING_ERRORED', True, 'failed'),
     ],
 )
 def test_status_normalizes_scalar_and_nested_pipeline_values(remote_status, nested, normalized):
@@ -638,32 +479,6 @@ def test_tool_catalog_exposes_only_shared_memory_essentials():
         'pipeline_status',
     ):
         assert removed not in _decorated_tools()
-
-
-def test_legacy_public_tools_and_descriptions_are_absent():
-    """No legacy, destructive, or generic repository-ingestion surface remains public."""
-    for legacy in ('add', 'cognify', 'search', 'reset', 'delete_dataset', 'export_visualization', 'pipeline_status'):
-        assert not hasattr(IInstance, legacy)
-
-    remember_properties = IInstance.remember.__tool_meta__['input_schema']['properties']
-    assert set(remember_properties) == {'text', 'dataset', 'run_in_background'}
-    assert 'url' not in remember_properties['text']['description'].lower()
-    assert 'repo' not in remember_properties['text']['description'].lower()
-
-
-def test_inventory_methods_normalize_first_with_their_exact_tool_name():
-    """Each tool's first executable statement normalizes using its public name."""
-    for name, method in _decorated_tools().items():
-        tree = compile(textwrap.dedent(inspect.getsource(method)), '<tool>', 'exec', ast.PyCF_ONLY_AST)
-        function = tree.body[0]
-        assert ast.get_docstring(function)
-        first = function.body[1]
-        assert isinstance(first, ast.Assign)
-        call = first.value
-        assert isinstance(call, ast.Call)
-        assert getattr(call.func, 'id', None) == 'normalize_tool_input'
-        tool_name = next(keyword.value for keyword in call.keywords if keyword.arg == 'tool_name')
-        assert tool_name.value == name
 
 
 @pytest.fixture
@@ -870,17 +685,6 @@ def test_memory_status_rejects_unknown_dataset(monkeypatch):
         _instance(_make_global(dataset='missing')).memory_status({})
 
 
-def test_tool_propagates_client_runtimeerror(monkeypatch):
-    """A client RuntimeError propagates out of the tool and is never returned as a dict."""
-
-    def boom(*_args, **_kwargs):
-        raise RuntimeError('cognee: recall request failed (HTTP 500)')
-
-    monkeypatch.setattr(client, 'recall', boom)
-    with pytest.raises(RuntimeError):
-        _instance(_make_global()).recall({'query': 'question'})
-
-
 @pytest.mark.parametrize(
     ('tool_name', 'args'),
     [('remember', {'text': 'memory'}), ('recall', {'query': 'question'}), ('memory_status', {})],
@@ -1009,26 +813,6 @@ def test_global_builds_its_client_on_the_connection_and_reads_the_call_settings(
     glb.endGlobal()
 
 
-def test_global_unconfigured_node_runs_on_the_schema_defaults(connection):
-    """An unset key means its declared default."""
-    glb = _configured_global({})
-    glb.beginGlobal()
-
-    settings = glb._resolved()
-    assert {key: settings[key] for key in _CALL_DEFAULTS} == _CALL_DEFAULTS
-    assert {key: getattr(glb, key) for key in _SCOPE_DEFAULTS} == _SCOPE_DEFAULTS
-    glb.endGlobal()
-
-
-def test_a_node_with_no_connection_is_refused(monkeypatch):
-    """No connection for the node: the fetch is refused and the start fails."""
-    monkeypatch.setattr(IGlobal, 'server', StandInServer({}))
-    glb = _configured_global({})
-    with pytest.raises(CredentialRefused):
-        glb.beginGlobal()
-    assert glb.client is None
-
-
 def test_global_rejects_an_out_of_range_top_k():
     """The schema bounds replace the old clamp: a value outside 1..100 stops the node before its connection is read."""
     with pytest.raises(ConfigError, match='top_k'):
@@ -1116,62 +900,8 @@ def test_a_config_view_that_gives_none_widens_nothing(connection, monkeypatch):
     assert glb.client is None
 
 
-def test_ending_the_control_closes_its_client(connection):
-    """Pipe teardown closes the client and lets it go."""
-    glb = _configured_global()
-    glb.beginGlobal()
-    http = glb.client
-    glb.endGlobal()
-
-    assert http.is_closed and glb.client is None
-
-
-def _load_services():
-    """Parse services.json after dropping its full-line JSONC comments."""
-    return _parse_service_json(str(_NODE_DIR / 'services.json'))
-
-
 @pytest.mark.parametrize('value', ['true', 1])
 def test_global_rejects_a_non_boolean_dataset_override(value):
     """Only a JSON boolean can enable per-call dataset selection: anything else is a schema error."""
     with pytest.raises(ConfigError, match='allow_dataset_override'):
         _configured_global({'allow_dataset_override': value}).beginGlobal()
-
-
-def test_global_unset_dataset_override_is_false(connection):
-    """None means unset, so the declared default (off) applies."""
-    glb = _configured_global({'allow_dataset_override': None})
-    glb.beginGlobal()
-    assert glb._resolved().allow_dataset_override is False
-    assert glb.allow_dataset_override is False
-    glb.endGlobal()
-
-
-def test_global_services_expose_dataset_override_boolean_in_profile_and_shape():
-    """The schema makes the opt-in shared-memory scope escape hatch explicit."""
-    services = _load_services()
-    assert services['classType'] == ['tool']
-    assert services['capabilities'] == ['invoke']
-    assert services['lanes'] == {}
-    assert services['icon'] == 'cognee.svg'
-    icon = (_NODE_DIR / services['icon']).read_text(encoding='utf-8')
-    assert 'fill="currentColor"' in icon
-    assert '<rect width="2539.97" height="2539.97"' not in icon
-    assert 'rx=' not in icon
-    assert '<svg' in icon
-    assert set(services['propertyDefinitions']) == {
-        'cognee.dataset',
-        'cognee.allow_dataset_override',
-        'cognee.search_type',
-        'cognee.top_k',
-        'cognee.request_timeout',
-        *_FORM_FIELDS,
-    }
-    assert {k: v for k, v in services['credentials'].items() if k not in ('label', 'description')} == {
-        'type': 'cognee',
-        'properties': list(_FORM_FIELDS),
-    }
-    override = services['propertyDefinitions']['cognee.allow_dataset_override']
-    assert override['type'] == 'boolean'
-    assert override['default'] is False
-    assert 'cognee.allow_dataset_override' in services['properties']

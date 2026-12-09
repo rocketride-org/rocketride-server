@@ -30,7 +30,7 @@ import { test } from 'node:test';
 
 import type { ConnectResult, CreateKeyParams } from 'rocketride';
 
-import { endpointKeyName, endpointKeyTeam, mintEndpointKey, type IEndpointKeyClient } from './endpointKey';
+import { endpointKeyTeam, mintEndpointKey, type IEndpointKeyClient } from './endpointKey';
 
 const ADDRESS = 'acme.docBrain.webhook_1';
 
@@ -48,11 +48,6 @@ function fakeClient(info: Partial<ConnectResult> | undefined): IEndpointKeyClien
 		},
 	};
 }
-
-test('the key is named after the pipe and its source', () => {
-	assert.equal(endpointKeyName(ADDRESS), 'docBrain webhook_1 key');
-	assert.equal(endpointKeyName('acme.docBrain'), 'docBrain key');
-});
 
 test('the team is the home team: devTeam first, else the first of the team order, else none', () => {
 	assert.equal(endpointKeyTeam({ devTeam: 'prod', teamOrder: ['staging', 'prod'] } as ConnectResult), 'prod');

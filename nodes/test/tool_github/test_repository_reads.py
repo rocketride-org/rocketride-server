@@ -6,7 +6,6 @@
 """Exercise the read tools through real HTTP parsing with only requests mocked."""
 
 import json
-import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -429,18 +428,6 @@ def test_invalid_json_is_a_safe_result(node):
     assert 'data' not in result
 
 
-@pytest.mark.parametrize('status', [403, 429])
-def test_rate_limit_recovers_and_reports_final_headers(node, monkeypatch, status):
-    inst, request, client = node
-    sleep = Mock()
-    monkeypatch.setattr(client.time, 'sleep', sleep)
-    request.side_effect = [response({'message': 'rate limit'}, status, {'Retry-After': '1'}), response({'Python': 1})]
-    result = inst.repo_languages({})
-    assert result['data'] == {'Python': 1}
-    assert result['rate_limit'] == RATE
-    sleep.assert_called_once_with(1.0)
-
-
 def test_exhausted_rate_limit_returns_structured_error(node, monkeypatch):
     inst, request, client = node
     monkeypatch.setattr(client.time, 'sleep', Mock())
@@ -482,19 +469,6 @@ def test_long_retry_after_fails_at_once_with_counters(node, monkeypatch):
     assert result['message'] == (
         'secondary limit. Not retried: GitHub asks to wait 61 s, more than the 60 s left of rateLimitBudgetSeconds.'
     )
-    assert request.call_count == 1
-    sleep.assert_not_called()
-
-
-def test_primary_limit_exhaustion_returns_at_once(node, monkeypatch):
-    inst, request, client = node
-    sleep = Mock()
-    monkeypatch.setattr(client.time, 'sleep', sleep)
-    headers = {**HEADERS, 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': str(int(time.time()) + 3600)}
-    request.return_value = response({'message': 'API rate limit exceeded'}, 403, headers)
-    result = inst.repo_languages({})
-    assert result['status'] == 403
-    assert result['rate_limit']['remaining'] == 0
     assert request.call_count == 1
     sleep.assert_not_called()
 

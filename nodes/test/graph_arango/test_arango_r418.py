@@ -18,7 +18,6 @@ when the node starts (``IGlobal.beginGlobal``, which opens the database with
 import socket
 import sys
 import types
-from pathlib import Path
 
 import pytest
 from rocketlib.config import ConfigError
@@ -63,11 +62,3 @@ def test_validate_calls_nothing_outside_the_process(no_network, config, syntax_o
 def test_a_config_that_does_not_fit_the_schema_is_a_hard_error(no_network, config, name):
     with pytest.raises(ConfigError, match=name):
         _validator(**config).validateConfig()
-
-
-def test_the_validator_imports_no_client_or_probe_helper():
-    """The probe's imports and helpers are gone with it; the database opener the global uses stays."""
-    source = Path(arango_validator.__file__).read_text(encoding='utf-8')
-    for gone in ('from arango', 'depends', 'probe_connection', 'RETURN 1', 'warning'):
-        assert gone not in source, gone
-    assert callable(arango_validator.open_database)

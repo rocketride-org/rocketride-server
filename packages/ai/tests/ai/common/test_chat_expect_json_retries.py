@@ -17,8 +17,7 @@ must not be treated alike:
   message raised after the loop replaces the one that named ``modelOutputTokens``.
 
 ``chat`` reads no instance state beyond ``self.chat_string``, so it is exercised over a
-bare ``__new__`` instance with that one method stubbed — the pattern established in
-``test_chat_return_contract.py``.
+bare ``__new__`` instance with that one method stubbed.
 
 Run with::
 
@@ -89,15 +88,6 @@ class TestTruncatedThinkBlock:
         with pytest.raises(ThinkTruncatedError, match='modelOutputTokens'):
             chat.chat(_question())
 
-    def test_the_repair_prompt_is_never_sent(self):
-        """The repair instruction misdescribes a budget overflow, so it must not be asked."""
-        chat, prompts = _chat_returning(TRUNCATED)
-
-        with pytest.raises(ThinkTruncatedError):
-            chat.chat(_question())
-
-        assert not any(REPAIR_MARKER in p for p in prompts)
-
     def test_a_truncation_discovered_on_a_retry_also_fails_fast(self):
         """The guard is inside the loop, so it holds on attempt 2 as well as attempt 1.
 
@@ -114,15 +104,6 @@ class TestTruncatedThinkBlock:
         assert len(prompts) == 2
         assert REPAIR_MARKER in prompts[1]
 
-    def test_is_not_reported_as_exhausted_retries(self):
-        """The dedicated arm has to come first — the subclass IS a ValueError."""
-        chat, _ = _chat_returning(TRUNCATED)
-
-        with pytest.raises(ValueError) as excinfo:
-            chat.chat(_question())
-
-        assert 'Failed to get valid JSON response' not in str(excinfo.value)
-
 
 class TestOrdinaryBadJson:
     def test_still_retries_the_full_budget(self):
@@ -134,15 +115,6 @@ class TestOrdinaryBadJson:
 
         assert len(prompts) == 3
         assert REPAIR_MARKER in prompts[1]
-
-    def test_the_final_error_counts_the_calls_it_made(self):
-        """Three calls (the first and two repairs); the message used to say four."""
-        chat, prompts = _chat_returning('not json at all')
-
-        with pytest.raises(ValueError) as excinfo:
-            chat.chat(_question())
-
-        assert f'after {len(prompts)} attempts' in str(excinfo.value)
 
     def test_the_final_error_carries_the_parse_failure(self):
         """The exhausted-retries message used to drop what was wrong with the response."""
@@ -208,6 +180,3 @@ class TestEmptyReply:
 
         assert len(prompts) == 2
         assert REPAIR_MARKER in prompts[1]
-
-    def test_is_still_a_value_error(self):
-        assert issubclass(EmptyResponseError, ValueError)

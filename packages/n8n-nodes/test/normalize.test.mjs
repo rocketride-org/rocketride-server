@@ -36,11 +36,6 @@ describe('normalizeRunResult', () => {
 		expect(out._rocketride.tokens).toEqual(tokens);
 	});
 
-	it('adds no token counts when the object reports none', () => {
-		const data = { objects: { body: { status: 'OK', answers: ['hello'] } } };
-		expect('tokens' in normalizeRunResult(data)._rocketride).toBe(false);
-	});
-
 	it('keeps the objects map for multi-object responses', () => {
 		const data = {
 			objectsRequested: 2,

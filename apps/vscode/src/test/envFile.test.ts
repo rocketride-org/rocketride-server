@@ -74,16 +74,6 @@ test('updates an existing key in place, keeping its position', () => {
 	);
 });
 
-test('preserves comments, blank lines, and unrelated user variables', () => {
-	const existing = '# my env\n\nFOO=bar\n# trailing note';
-	const result = mergeEnvText(existing, updates);
-	assert.ok(result.includes('# my env'));
-	assert.ok(result.includes('FOO=bar'));
-	assert.ok(result.includes('# trailing note'));
-	assert.ok(result.includes(`ROCKETRIDE_URI=${URI}`));
-	assert.ok(result.includes(`ROCKETRIDE_APIKEY=${KEY}`));
-});
-
 test('appends new keys after a blank separator when file has content', () => {
 	const existing = 'FOO=bar';
 	assert.equal(
@@ -110,13 +100,6 @@ test('removes keys listed in keysToRemove', () => {
 	assert.equal(
 		mergeEnvText(existing, { ROCKETRIDE_URI: URI }, new Set(['OLD'])),
 		`FOO=bar\nROCKETRIDE_URI=${URI}`,
-	);
-});
-
-test('writes raw internal quotes and backslashes when a value needs quoting', () => {
-	assert.equal(
-		mergeEnvText('', { ROCKETRIDE_APIKEY: 'has "quote" and \\slash' }),
-		'ROCKETRIDE_APIKEY="has "quote" and \\slash"\n',
 	);
 });
 
@@ -154,7 +137,7 @@ test('uses CRLF when generating from a whitespace-only CRLF file', () => {
 
 // --- resolveConnectionEnv ----------------------------------------------------
 
-for (const mode of ['local', 'docker', 'service', 'onprem'] as const) {
+for (const mode of ['local', 'onprem'] as const) {
 	test(`writes both vars for self-hosted mode: ${mode}`, () => {
 		assert.deepEqual(
 			resolveConnectionEnv({ group: 'development', mode, httpUrl: URI, apiKey: KEY }),

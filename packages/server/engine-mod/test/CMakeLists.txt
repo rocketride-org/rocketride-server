@@ -2,8 +2,7 @@
 # has to keep node modules switched off, this one hosts the shared engine
 # module exactly as engine does - that is what lets a test drive a filter that
 # has moved out into a node library.
-rocketride_add_executable(nodetest *.cpp *.hpp *.h tests/*.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../engine-lib/test/test/words.cpp)
+rocketride_add_executable(nodetest *.cpp *.hpp *.h tests/*.cpp)
 
 # Group it with the other test binaries in the IDE target tree
 set_property(TARGET nodetest PROPERTY FOLDER "tests")
@@ -61,7 +60,7 @@ endif()
 find_package(Boost COMPONENTS filesystem CONFIG REQUIRED)
 
 # The tests include their headers by bare name; engtest's tree comes along for
-# the support files shared with it (testMain.ipp, the word list, util.hpp)
+# the support files shared with it (testMain.ipp, the egress stand-ins)
 target_include_directories(nodetest PRIVATE
     .
     ${CMAKE_CURRENT_SOURCE_DIR}/../../engine-lib/test)

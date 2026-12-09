@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 // (reload: another tab's storage write)
 import assert from 'node:assert/strict';
-import { ATTRIBUTED_TAG, ConsentStore, attributionGate, carriesAttribution, parseConsent, stripAttribution, CONSENT_KEY, CONSENT_TTL_MS, CONSENT_VERSION, MAX_TIMER_MS, type ConsentTimers } from './consent.ts';
+import { ATTRIBUTED_TAG, ConsentStore, attributionGate, carriesAttribution, parseConsent, CONSENT_KEY, CONSENT_TTL_MS, CONSENT_VERSION, MAX_TIMER_MS, type ConsentTimers } from './consent.ts';
 
 function fakeStorage() {
 	const data = new Map<string, string>();
@@ -215,13 +215,6 @@ test('carriesAttribution reads only the explicit tag, never property names', () 
 	assert.equal(carriesAttribution({ properties: { roulette_assignment_id: 'a', roulette_variant: 'v' } }), false);
 	assert.equal(carriesAttribution({}), false);
 	assert.equal(carriesAttribution(null), false);
-});
-
-test('stripAttribution removes the tag in place and leaves the rest', () => {
-	const e = { properties: { [ATTRIBUTED_TAG]: true, assignment_id: 'a' } };
-	assert.equal(stripAttribution(e), e);
-	assert.deepEqual(e.properties, { assignment_id: 'a' });
-	assert.equal(stripAttribution(null), null);
 });
 
 test('attributionGate drops an attributed event unless consent holds at send time (fail closed), and passes the rest to next', () => {

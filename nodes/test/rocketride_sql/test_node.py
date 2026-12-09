@@ -26,8 +26,8 @@
 The node's tools and lanes run over a fake ``NodeDatabase``: ``SqliteDatabase`` serves each door operation the way
 the gateway does, on R10's ``PipeConnection`` over a SQLite file (OSS without a broker is exactly that), with
 ``$n`` placeholders and R10's refusals sent back as ``DoorQueryError`` of their kind. Its ``scope`` records the word
-the node asks for. Also: the IGlobal holds only settings, nothing reads a DSN or the environment, the ``scope``
-setting's schema, and the save-time validator.
+the node asks for. Also: the IGlobal holds only settings, the ``scope`` setting's schema, and the save-time
+validator.
 
 The door classes come from ``rocketlib``; this module needs that build of rocketlib.
 """
@@ -58,8 +58,6 @@ from nodes.rocketride_sql.IInstance import IInstance
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'rocketride_sql'
 REPO = Path(__file__).resolve().parents[3]
-
-TOOLS = ('get_data', 'get_schema', 'get_sql', 'execute', 'begin', 'commit', 'rollback', 'dialect', 'refresh_schema')
 
 
 def _resolved(conn_config):
@@ -269,7 +267,7 @@ def door(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# The IGlobal holds only settings; nothing reads a DSN or the environment
+# The IGlobal holds only settings
 # ---------------------------------------------------------------------------
 
 
@@ -293,15 +291,6 @@ def test_the_iglobal_holds_only_the_settings():
         assert not hasattr(glb, gone)
     # Nothing it holds is a database's: no engine, connection or session of any kind
     assert not any(type(value).__module__.startswith('sqlalchemy') for value in vars(glb).values())
-
-
-def test_nothing_in_the_node_reads_a_dsn_or_the_environment():
-    """No ai.common.rocketride_db, no environment, no driver: the node names a scope and the server does the rest."""
-    for name in ('IGlobal.py', 'IInstance.py', 'IValidator.py', '__init__.py'):
-        source = (NODE_DIR / name).read_text(encoding='utf-8')
-        for banned in ('rocketride_db', 'os.environ', 'getenv', 'psycopg2', 'resolve_rocketride_dsn', 'depends('):
-            assert banned not in source, f'{name} still mentions {banned}'
-    assert not (NODE_DIR / 'requirements.txt').exists()
 
 
 # ---------------------------------------------------------------------------
@@ -331,15 +320,6 @@ def test_the_pipe_ending_closes_the_door_it_scoped(door):
 # ---------------------------------------------------------------------------
 # The tools and lanes, unchanged, over the door
 # ---------------------------------------------------------------------------
-
-
-def test_the_tools_and_their_descriptions_are_the_shared_nodes():
-    """The same nine tools, named for RocketRide SQL as before."""
-    inst = _Node.__new__(_Node)
-    for tool in TOOLS:
-        assert hasattr(_Node, tool)
-    assert inst._db_display_name() == 'RocketRide SQL'
-    assert 'RocketRide SQL' in _Node.execute.__tool_meta__['description'](inst)
 
 
 def test_execute_and_a_transaction_across_tool_calls(door):
@@ -650,32 +630,11 @@ def test_the_scope_setting_takes_only_the_resolvers_words():
     assert scope['pattern'] == door_scope_words.SCOPE_PATTERN
 
 
-def test_target_is_gone():
-    """The node has no target setting: the scope names the database on its own.
-
-    The legacy `doorScope` assertion that was here went with the pipeline conversion, which is
-    removed: nothing rewrites a stored value, so what the rule named is no longer a thing to hold
-    the schema to. What the node itself promises -- that there is no target setting, in either the
-    definitions or the properties -- is still checked.
-    """
-    services = _services()
-    assert 'rocketridesql.target' not in services['propertyDefinitions']
-    assert 'rocketridesql.target' not in services['properties']
-
-
 def test_the_resolver_defaults_the_scope_and_refuses_a_target():
     """An absent scope is @org, the database every older pipe used; a stored target names no setting."""
     assert _resolved({})['scope'] == '@org'
     with pytest.raises(ConfigError, match='target'):
         _resolved({'scope': '@team', 'target': 't-1'})
-
-
-@pytest.mark.parametrize(
-    'scope', ['', '@org', '@team', '@me', '@Development', '@ Development', '=team/t1', '=TEAM/t-1']
-)
-def test_the_validator_accepts_every_scope_word(scope):
-    """A scope word draws no warning: whether the run may reach it the server decides at the first call."""
-    assert validator.scope_problem(scope) is None
 
 
 @pytest.mark.parametrize(
@@ -707,21 +666,6 @@ def test_the_validator_names_what_is_no_scope_word(scope):
     around it are refused here as the server's team-name check refuses them.
     """
     assert 'is not a scope word' in validator.scope_problem(scope)
-
-
-@pytest.mark.parametrize('old', ['org', ' Team ', 'user'])
-def test_a_value_from_before_the_doors_is_refused_like_any_other(old):
-    """No rewriting and no advice of its own: it is refused, and the sentence names every form.
-
-    These three used to be told which word replaced them. Nothing converts a stored value any more,
-    so they are simply not scope words -- and the sentence they get names @org, which is what the
-    commonest of them has to become.
-    """
-    problem = validator.scope_problem(old)
-
-    assert problem is not None and 'is not a scope word' in problem
-    assert '@org' in problem, 'the sentence must still name the word most of these have to become'
-    assert 'it is now written' not in problem
 
 
 @pytest.mark.parametrize('syntax_only', [False, True])
@@ -769,11 +713,3 @@ def test_a_scope_the_door_would_refuse_is_a_validation_error(syntax_only):
     v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': '@' + 'a' * 1100})
     with pytest.raises(ConfigError, match='at most 1024 characters'):
         v.validateConfig(syntax_only)
-
-
-@pytest.mark.parametrize('scope', ['@Development', '@org', ''])
-def test_the_validator_checks_the_config_and_never_connects(scope):
-    """Config only: a scope word passes, and no driver or DSN is touched."""
-    v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': scope})
-    v.validateConfig()

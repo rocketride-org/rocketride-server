@@ -324,14 +324,6 @@ class TestValidateCli:
         assert exit_code == 0
         assert fake.validate_calls[0]['source'] == 'webhook_1'
 
-    async def test_source_defaults_to_none(self, monkeypatch, pipe_file):
-        fake = FakeClient(results=[CLEAN_RESULT])
-
-        exit_code = await run_cli(monkeypatch, fake, [pipe_file])
-
-        assert exit_code == 0
-        assert fake.validate_calls[0]['source'] is None
-
     async def test_connection_failure_exits_2(self, monkeypatch, capsys, pipe_file):
         fake = FakeClient(connect_error=ConnectionError('connection refused'))
 

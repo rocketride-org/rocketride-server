@@ -88,30 +88,6 @@ class TestSearchSemanticScoreThreshold(unittest.TestCase):
 
         self.assertEqual(len(results), 1)
 
-    def test_all_below_threshold_returns_empty(self):
-        mock_self = self._make_self(threshold=0.9)
-        mock_self._convertToDocs.return_value = [
-            _Doc(0.3, 'a'),
-            _Doc(0.5, 'b'),
-        ]
-        query, doc_filter = self._make_query_and_filter()
-
-        results = Store.searchSemantic(mock_self, query, doc_filter)
-
-        self.assertEqual(results, [])
-
-    def test_all_above_threshold_returned(self):
-        mock_self = self._make_self(threshold=0.1)
-        mock_self._convertToDocs.return_value = [
-            _Doc(0.6, 'a'),
-            _Doc(0.7, 'b'),
-        ]
-        query, doc_filter = self._make_query_and_filter()
-
-        results = Store.searchSemantic(mock_self, query, doc_filter)
-
-        self.assertEqual(len(results), 2)
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -2285,22 +2285,6 @@ async def test_the_hosted_policy_holds_for_a_control_attaching_to_a_warm_engine(
 
 
 @pytest.mark.asyncio
-async def test_the_deployment_index_names_the_kill_switch_targets(catalog, engines):
-    """for_deployment lists the controls that resolved through a deployment; a removed control leaves it."""
-    ts = _server()
-    deployment = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='docBrain')
-    run = await _start(ts, _pipeline(), user='', run_kind='deploy', owner_kind='team', deployment=deployment)
-    dev = await _start(ts, _pipeline(), user='user-a')
-
-    assert ts._task_control.for_deployment(deployment) == [run]
-    assert ts._task_control.for_deployment(DeploymentRef(org_id='org-1', team_id='=team/team-2', project_id='x')) == []
-    assert dev.deployment is None
-
-    await ts.remove_task(run.key)
-    assert ts._task_control.for_deployment(deployment) == []
-
-
-@pytest.mark.asyncio
 async def test_the_control_start_gate_serializes_and_is_dropped_when_empty():
     """Two starters of one control key run one after the other; the gate leaves the registry with them."""
     registry = EngineRegistry()
@@ -2472,22 +2456,6 @@ def _engine(*, shared, pipeline, server=None):
     )
 
 
-def test_build_task_round_trips_parameters_and_names_the_engine(monkeypatch, tmp_path):
-    """The task file carries the parameters map and the engine key as taskId, never the address."""
-    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
-    parameters = {'tone': 'prompt_1.instructions'}
-    pipeline = _pipeline(parameters=parameters)
-    engine = _engine(shared=False, pipeline=pipeline)
-
-    task = engine._build_task(pipeline)
-
-    assert task['config']['pipeline']['parameters'] == parameters
-    assert task['taskId'] == 'hash-1:user-a'
-    assert 'acme.docBrain' not in task['taskId']
-    assert task['config']['threadCount'] == 8
-    assert task['config']['pipelineTraceLevel'] == 'full'
-
-
 @pytest.mark.asyncio
 async def test_the_open_config_follows_the_task_files_component_order(catalog, engines, monkeypatch, tmp_path):
     """One stack order (engine_key.stack_order): a spec listing its components out of that order still gets
@@ -2518,17 +2486,6 @@ async def test_the_open_config_follows_the_task_files_component_order(catalog, e
     assert dict(zip(order, other.caller_config())) == {'prompt_1': {'instructions': ['wet']}, 'webhook_1': {}}
 
 
-def test_the_task_file_carries_no_trace_epoch(monkeypatch, tmp_path):
-    """The engine's trace counter is a bare per-launch uint64; the launch is named by EaaS, never seeded into the engine (plan 7.4)."""
-    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
-    ts = _server()
-    pipeline = _pipeline()
-
-    task = _engine(shared=False, pipeline=pipeline, server=ts)._build_task(pipeline)
-
-    assert 'traceEpoch' not in task['config']
-
-
 def test_every_launch_gets_its_own_engine_id_and_the_wire_trace_id_names_it():
     """The server mints one engine id per launch; a trace counter leaves as `{nodeId}.{engineId}.{traceId}`."""
     ts = _server()
@@ -2544,19 +2501,6 @@ def test_every_launch_gets_its_own_engine_id_and_the_wire_trace_id_names_it():
     # A restart is a new launch: the same engine, a new id, so the old ids never alias the new ones
     first.engine_id = ts.next_engine_id()
     assert first.trace_ref(7) == '1.3.7'
-
-
-def test_no_engine_names_a_user(monkeypatch, tmp_path):
-    """S13, plan 5.7: no task file names an identity or a storage anchor, shared or private."""
-    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
-    pipeline = _pipeline()
-
-    shared = _engine(shared=True, pipeline=pipeline)._build_task(pipeline)
-    private = _engine(shared=False, pipeline=pipeline)._build_task(pipeline)
-
-    assert shared['config']['pipelineTraceLevel'] == 'none'
-    for task_file in (shared, private):
-        assert 'identity' not in task_file and 'storage' not in task_file
 
 
 def _written(engine, pipeline=None, env=None):

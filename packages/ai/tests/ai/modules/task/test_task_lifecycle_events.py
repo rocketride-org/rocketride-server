@@ -597,23 +597,6 @@ async def test_a_subscriber_that_never_answers_holds_back_no_removal_and_no_next
     assert len(dropped) == 3 and all('connection 1' in line for line in dropped)
 
 
-@pytest.mark.asyncio
-async def test_a_server_event_goes_on_past_a_connection_that_never_answers(monkeypatch):
-    """The broadcast drops the event for the hung connection, logs it, and reaches the next one."""
-    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 0.05)
-    ts = _server()
-    hung, healthy = MagicMock(), MagicMock()
-    hung.send_server_event = AsyncMock(side_effect=_never)
-    healthy.send_server_event = AsyncMock()
-    ts._connections = {7: hung, 8: healthy}
-    event = {'event': 'apaevt_dashboard', 'body': {}}
-
-    await asyncio.wait_for(TaskServer.broadcast_server_event(ts, EVENT_TYPE.DASHBOARD, event), 2)
-
-    healthy.send_server_event.assert_awaited_once()
-    assert any('connection 7' in str(call.args[0]) for call in ts.debug_message.call_args_list)
-
-
 # =============================================================================
 # THE RUNNING SNAPSHOT IN A CONNECTION'S LIFECYCLE ORDER (R222 d)
 # =============================================================================

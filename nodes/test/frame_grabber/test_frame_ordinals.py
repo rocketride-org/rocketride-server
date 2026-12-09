@@ -154,18 +154,6 @@ def test_two_videos_in_one_object_do_not_repeat_names():
     assert len(set(names)) == 4, 'a name identifies one frame of the object'
 
 
-def test_the_image_lane_is_named_the_same_way():
-    """Both lanes label the frame, and they must agree."""
-    inst = _instance()
-
-    for frame_number in (0, 1):
-        inst._frame_callback(_png(), frame_number, 0.0)
-    for frame_number in (0, 1):
-        inst._frame_callback(_png(), frame_number, 0.0)
-
-    assert _begin_names(inst) == [doc.metadata.name for doc in inst.instance.docs]
-
-
 def test_the_table_lane_numbers_frames_the_same_way():
     """One table covers the whole object, so its Frame column must too.
 

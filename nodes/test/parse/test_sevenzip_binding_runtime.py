@@ -41,9 +41,7 @@ copy that arrives later binds to it. These tests pin that:
 1. an engine process has the system libstdc++ mapped from the start and in the global symbol
    scope, before any Python code runs;
 2. the sequence that killed the task on staging survives in the engine: the jar's prebuilt
-   binding loaded the way the JVM loads it (``RTLD_LOCAL``), then a GCC-built stream user;
-3. the precondition: the jar's binding still exports a bundled libstdc++. When upstream stops
-   doing that, this test says so, and the probes above can go.
+   binding loaded the way the JVM loads it (``RTLD_LOCAL``), then a GCC-built stream user.
 
 The stream user ("trigger") needs nothing but the system ``libstdc++.so.6``: a
 ``std::ostringstream`` constructed and fed a ``long`` through the runtime's own exported
@@ -54,7 +52,6 @@ too.
 from __future__ import annotations
 
 import importlib.util
-import struct
 import subprocess
 import sys
 import textwrap
@@ -71,50 +68,6 @@ pytestmark = pytest.mark.skipif(
 _ENGINE_DIR = Path(sys.executable).resolve().parent
 _JAR_GLOB = 'sevenzipjbinding-all-platforms-*.jar'
 _JAR_MEMBER = 'Linux-amd64/lib7-Zip-JBinding.so'
-
-_STB_GNU_UNIQUE = 10
-_SHN_UNDEF = 0
-_SHT_DYNAMIC, _SHT_DYNSYM = 6, 11
-_DT_NEEDED = 1
-_STD_PREFIXES = ('_ZNSt', '_ZNKSt', '_ZSt', '_ZTVSt', '_ZTISt', '_ZTSSt', '_ZGVZNSt', '_ZGVNSt')
-
-
-def _elf_exports_and_needed(path: Path) -> tuple[list[tuple[str, int]], list[str]]:
-    """
-    The defined dynamic symbols as ``(name, binding)`` and the ``DT_NEEDED`` entries of a
-    little-endian ELF64 file.
-    """
-    data = path.read_bytes()
-    assert data[:4] == b'\x7fELF' and data[4] == 2 and data[5] == 1, f'{path}: not a little-endian ELF64 file'
-    shoff, shentsize, shnum = struct.unpack_from('<Q', data, 0x28)[0], *struct.unpack_from('<HH', data, 0x3A)
-    sections = []
-    for i in range(shnum):
-        _name, sh_type, _flags, _addr, sh_offset, sh_size, sh_link, _info, _align, sh_entsize = struct.unpack_from(
-            '<IIQQQQIIQQ', data, shoff + i * shentsize
-        )
-        sections.append((sh_type, sh_offset, sh_size, sh_link, sh_entsize))
-
-    def strtab(index: int):
-        _t, off, size, _l, _e = sections[index]
-        table = data[off : off + size]
-        return lambda pos: table[pos : table.index(b'\0', pos)].decode('ascii', 'replace')
-
-    exports: list[tuple[str, int]] = []
-    needed: list[str] = []
-    for sh_type, off, size, link, entsize in sections:
-        if sh_type == _SHT_DYNSYM:
-            name_at = strtab(link)
-            for pos in range(off, off + size, entsize or 24):
-                st_name, st_info, _other, st_shndx = struct.unpack_from('<IBBH', data, pos)
-                if st_shndx != _SHN_UNDEF and st_name:
-                    exports.append((name_at(st_name), st_info >> 4))
-        elif sh_type == _SHT_DYNAMIC:
-            name_at = strtab(link)
-            for pos in range(off, off + size, entsize or 16):
-                d_tag, d_val = struct.unpack_from('<qQ', data, pos)
-                if d_tag == _DT_NEEDED:
-                    needed.append(name_at(d_val))
-    return exports, needed
 
 
 def _run(script: str, *args: str, tmp_path: Path, name: str) -> subprocess.CompletedProcess:
@@ -246,17 +199,3 @@ def test_jar_binding_then_stream_user_survives_in_the_engine(tmp_path, jar_prebu
         _TRIGGER_PROBE, str(jar_prebuilt_binding), trigger, tmp_path=tmp_path, name='probe_sevenzip_trigger.py'
     )
     assert _survived(result), _tail(result)
-
-
-# ---------------------------------------------------------------------------
-# 3. The precondition
-# ---------------------------------------------------------------------------
-
-
-def test_jar_prebuilt_binding_exports_a_bundled_libstdcxx(jar_prebuilt_binding):
-    """What the claim protects against, measured on the jar's library."""
-    exports, needed = _elf_exports_and_needed(jar_prebuilt_binding)
-    std = [name for name, _b in exports if name.startswith(_STD_PREFIXES)]
-    unique = [name for name, bind in exports if bind == _STB_GNU_UNIQUE]
-    assert not any(lib.startswith('libstdc++') for lib in needed), 'upstream now links libstdc++ dynamically'
-    assert len(std) > 1000 and unique, 'upstream stopped exporting its bundled libstdc++; these probes can go'

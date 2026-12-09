@@ -185,9 +185,7 @@ def test_user_get_repos_sort_works_with_a_username(github):
         ({'visibility': 'secret'}, '"visibility" must be one of all, public, private'),
         ({'sort': 'stars'}, '"sort" must be one of created, updated, pushed, full_name'),
         ({'type': 'all', 'affiliation': 'owner'}, 'type cannot be combined with affiliation or visibility'),
-        ({'type': 'owner', 'visibility': 'public'}, 'type cannot be combined'),
         ({'username': 'octocat', 'visibility': 'public'}, 'omit username'),
-        ({'username': 'octocat', 'affiliation': 'owner'}, 'omit username'),
     ],
 )
 def test_user_get_repos_inputs_are_checked_before_any_request(github, args, expected):

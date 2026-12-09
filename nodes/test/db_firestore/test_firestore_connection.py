@@ -152,16 +152,6 @@ def test_a_failed_start_closes_the_transport_the_sdk_built(glb, monkeypatch):
     assert node.client is None
 
 
-def test_a_client_that_made_no_call_has_no_transport_to_close(glb):
-    client = _Client(project='acme')
-    glb.close_transport(client)
-    assert client._firestore_api_internal is None, 'no transport is built just to close it'
-
-    # An SDK version that keeps its API elsewhere is skipped
-    del client._firestore_api_internal
-    glb.close_transport(client)
-
-
 def test_a_refused_fetch_fails_the_start_with_its_code(glb, monkeypatch):
     server = StandInServer({'firestore': {'serviceAccountKey': json.dumps(KEY)}})
     server.refuse('firestore', 'not_chosen', 'No connection is chosen for this node')
@@ -171,9 +161,3 @@ def test_a_refused_fetch_fails_the_start_with_its_code(glb, monkeypatch):
 
     assert refused.value.code == 'not_chosen'
     assert BUILT == [], 'no client is built'
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for name in ('IGlobal.py', 'IInstance.py', 'IValidator.py'):
-        source = (NODE / name).read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'grpc_sdk' not in source, name

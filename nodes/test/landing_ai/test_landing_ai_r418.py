@@ -325,10 +325,9 @@ def test_the_first_call_names_the_problem_and_logs_the_sdk_text(
 _KEYISH = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'
 
 
-@pytest.mark.parametrize(
-    ('module', 'make', 'title'),
-    [(_parse_mod, _parser, 'Landing.ai Parse'), (_extract_mod, _extractor, 'Landing.ai Extract')],
-)
+# Parse and extract word their failures through the one landing_ai_base.first_use_failure;
+# extract's wiring to it is covered by test_the_first_call_names_the_problem_and_logs_the_sdk_text
+@pytest.mark.parametrize(('module', 'make', 'title'), [(_parse_mod, _parser, 'Landing.ai Parse')])
 @pytest.mark.parametrize(
     ('failure', 'tail', 'classification'),
     [

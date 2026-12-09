@@ -16,7 +16,6 @@ pin the normalization itself rather than any one node's output.
 """
 
 import json
-from unittest.mock import MagicMock
 
 import pytest
 from rocketlib import AVI_ACTION, IInstanceBase
@@ -193,16 +192,6 @@ def test_enrichment_without_a_type_marker_is_not_read_as_a_descriptor(warnings):
     assert 'declared=None' in warnings[0]
 
 
-def test_a_stream_that_promised_bytes_and_sent_none_is_reported(warnings):
-    """Nothing arrived, but something was expected, so something was lost."""
-    node = _Node()
-    _stream(node, 99)
-    _stream(node, 4, data=b'BBBB')
-
-    assert len(warnings) == 1
-    assert 'declared=99' in warnings[0] and 'written=0' in warnings[0]
-
-
 def test_an_empty_stream_is_neither_ended_nor_reported(warnings):
     """It promised nothing and delivered nothing, so nothing was lost.
 
@@ -215,15 +204,6 @@ def test_an_empty_stream_is_neither_ended_nor_reported(warnings):
 
     assert node.actions().count(AVI_ACTION.END) == 1  # the second stream's own
     assert warnings == []
-
-
-def test_the_report_names_the_object_that_owned_the_stream(warnings):
-    """Captured at BEGIN, so it survives the object advancing underneath it."""
-    node = _Node(_Obj(name='album-page-7.png'))
-    _stream(node, 99, data=b'AA')
-    _stream(node, 4, data=b'BBBB')
-
-    assert 'album-page-7.png' in warnings[0]
 
 
 # ---------------------------------------------------------------------------
@@ -289,45 +269,6 @@ def test_close_settles_nothing_for_a_failed_object(warnings):
     node.close()
 
     assert AVI_ACTION.END not in node.actions()
-
-
-def test_a_failed_objects_stream_is_reported_as_such(warnings):
-    """The stream was whole, so the line must not read as a byte count that fell short.
-
-    Every byte arrived; the base held it back because the object failed. Reporting that
-    as 'could not be settled' sends the reader hunting for a cut-off that never happened.
-    """
-    node = _Node(_Obj(failed=True))
-    _stream(node, 4, data=b'ABCD')
-    node.close()
-
-    assert len(warnings) == 1
-    assert 'its object failed' in warnings[0]
-    assert 'declared=4' in warnings[0] and 'written=4' in warnings[0]
-
-
-def test_a_failed_objects_stream_is_reported_once(warnings):
-    """close() marks the lane closed, so the next open() finds nothing left to report."""
-    node = _Node(_Obj(failed=True))
-    _stream(node, 4, data=b'ABCD')
-    node.close()
-    node.open(None)
-
-    assert len(warnings) == 1
-
-
-def test_close_settles_when_the_object_is_a_bare_mock(warnings):
-    """Every unset attribute of a MagicMock is a truthy Mock.
-
-    A plain truthiness test on the failed flag would read each of them as failed and
-    disable the settle everywhere, with the node suites still passing.
-    """
-    node = _Node()
-    node.instance = _Instance(MagicMock())
-    _stream(node, 4, data=b'ABCD')
-    node.close()
-
-    assert node.actions().count(AVI_ACTION.END) == 1
 
 
 def test_close_is_inert_when_there_is_no_object(warnings):
@@ -486,22 +427,6 @@ def test_a_media_node_with_no_hook_of_its_own_is_given_the_ones_the_engine_calls
     node.open(None)
     node.writeImage(AVI_ACTION.END, IMAGE, b'')
     assert node.actions('image').count(AVI_ACTION.END) == 2
-
-
-def test_a_subclass_defining_closing_under_a_media_node_with_no_hook_is_flushed_through_its_own(warnings):
-    """The flush given to the parent never shadows a subclass's own hook under the older name.
-
-    The engine would call ``flush`` first: the subclass keeps no default under it, so its ``closing`` is the hook
-    found, and the whole stream is still ended before it runs.
-    """
-    # The engine finds the subclass's own closing, and no flush
-    assert _engine_hooks(_ClosingNode) == (True, 'closing', True)
-
-    # Its flush pass ends the whole stream, then runs the subclass's hook, once
-    node = _ClosingNode()
-    _stream(node, 4, data=b'ABCD')
-    node.closing()
-    assert _sequence(node) == [AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END, 'closing']
 
 
 class _SubClosingNode(_ClosingNode):

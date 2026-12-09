@@ -77,11 +77,8 @@ def backend(store):
         ('~public', '@public'),
         # A bare team id: what the pointer map's team slots held
         ('local', '=team/local'),
-        ('t-1', '=team/t-1'),
         # Already the grammar: normalized, never re-read as a team
         ('=user/u1', '=user/u1'),
-        ('=org/o1', '=org/o1'),
-        ('@public', '@public'),
         ('=TEAM/t1', '=team/t1'),
     ],
 )

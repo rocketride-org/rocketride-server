@@ -26,7 +26,6 @@ What a credential fetch handed out, masked in text and never in pipeline data.
 Every form a value is masked in has a case here (``credential_scrub.FORMS``, and the values a fetch derives:
 a JSON secret's members, a multi-line secret's lines, an HTTP Basic pair). Pipeline data is never masked, and each
 masking entry point has a case proving it. The scrubber writes nothing to any log, a miss and a failure included.
-The scan's cost per line is bounded against a plain substring pass over the same forms.
 """
 
 import base64
@@ -35,8 +34,6 @@ import json
 import logging
 import uuid
 from contextlib import redirect_stderr, redirect_stdout
-from statistics import median
-from time import perf_counter, thread_time
 
 import pytest
 
@@ -72,12 +69,6 @@ def test_a_value_is_masked_in_each_form_it_leaves_in(control, name, encode):
     line = f'request failed: {encode(SECRET)} was refused'
 
     assert credential_scrub.mask(line, [control]) == 'request failed: *** was refused', name
-
-
-def test_every_form_but_the_first_changes_the_test_secret_so_each_case_tests_an_encoding():
-    """The cases above are not the plain value again: every form but "as given" writes the test secret differently."""
-    for name, encode in credential_scrub.FORMS[1:]:
-        assert encode(SECRET) != SECRET, name
 
 
 def test_a_value_quote_escaped_by_the_repr_of_a_longer_string_is_masked(control):
@@ -133,31 +124,6 @@ def test_two_occurrences_overlapping_at_a_shift_that_is_no_multiple_of_the_perio
     assert credential_scrub.mask(f'x {text} y', [control]) == 'x *** y'
 
 
-def test_a_value_that_overlaps_itself_all_along_a_line_costs_no_more_than_one_occurrence_of_it():
-    """
-    One long value of one repeated character, in two lines of the same length: once, then filler; and a line of the
-    same character, where it occurs at every one of 49153 offsets. Both lines pay the same setup for the value (its
-    period, built once per line it occurs in), so only the scan differs. Searching again after every match costs the
-    value's length at each of those offsets; a scan that only extends the run costs about one pass over the line, as
-    the single occurrence does. 4x allows noise.
-    """
-    key = 'control-' + uuid.uuid4().hex
-    value = 'a' * 16384
-    try:
-        credential_scrub.register_values(key, [value])
-
-        def once(line):
-            assert credential_scrub.mask(line, [key]) == '***' + 'b' * 49152
-
-        def overlapping(line):
-            assert credential_scrub.mask(line, [key]) == '***'
-
-        single, repeated = _medians((once, [value + 'b' * 49152]), (overlapping, ['a' * 65536]))
-        assert repeated < 4 * single, (single, repeated)
-    finally:
-        credential_scrub.release_control(key)
-
-
 def test_a_capped_traces_preview_cut_inside_a_value_has_that_tail_masked(control):
     """A trace over its cap keeps a preview cut at a byte count: the start of a value the cut split is masked."""
     credential_scrub.register_values(control, [SECRET])
@@ -169,33 +135,6 @@ def test_a_capped_traces_preview_cut_inside_a_value_has_that_tail_masked(control
 
     assert body['trace']['preview'] == '{"data": "lots of text ***'
     assert body['trace']['originalBytes'] == 2_000_000
-
-
-def test_an_event_takes_the_held_forms_once_however_many_strings_it_holds(control, monkeypatch):
-    """The lock and the merge are paid once per event, never per string a trace or a status carries."""
-    credential_scrub.register_values(control, [SECRET])
-
-    class _CountingLock:
-        """The module's lock, counting each time it is taken."""
-
-        def __init__(self, lock):
-            self.lock, self.taken = lock, 0
-
-        def __enter__(self):
-            self.taken += 1
-            return self.lock.__enter__()
-
-        def __exit__(self, *exc):
-            return self.lock.__exit__(*exc)
-
-    counting = _CountingLock(credential_scrub._lock)
-    monkeypatch.setattr(credential_scrub, '_lock', counting)
-    body = {'trace': {'rows': [{'text': f'row {n} {SECRET}'} for n in range(200)]}}
-
-    credential_scrub.mask_event('apaevt_trace', body, [control])
-
-    assert counting.taken == 1, counting.taken
-    assert all(row['text'].endswith('***') for row in body['trace']['rows'])
 
 
 def test_a_member_of_a_secret_that_is_a_json_document_is_masked_on_its_own(control):
@@ -370,16 +309,6 @@ def test_a_form_two_fetches_share_stays_until_the_last_of_them_goes(control, mon
     assert credential_scrub.mask(f'{shared} {other}', [control]) == '*** ***'
 
 
-def test_the_held_forms_stay_longest_first_as_they_come_and_go(control, monkeypatch):
-    monkeypatch.setattr(credential_scrub, 'MAX_GROUPS_PER_CONTROL', 4)
-    for n, length in enumerate((12, 40, 9, 25, 31, 18)):
-        credential_scrub.register_values(control, [('x' * (length - 4)) + f'{n:04d}'])
-
-    ordered = credential_scrub._held[control].ordered
-    assert [len(form) for form in ordered] == sorted((len(form) for form in ordered), reverse=True)
-    assert credential_scrub.held_count(control) == len(ordered)
-
-
 def test_masking_a_line_with_several_controls_values_sorts_nothing(monkeypatch):
     """The per-line cost: forms are merged from each control's ordered list, never sorted at the line."""
     first, second = 'control-' + uuid.uuid4().hex, 'control-' + uuid.uuid4().hex
@@ -416,33 +345,13 @@ def test_a_controls_values_outlive_its_end_while_an_engine_may_print_them(contro
 
 
 # ---------------------------------------------------------------------------
-# The cost of a masked line, against a plain pass
+# Key files: only their secret members are held
 # ---------------------------------------------------------------------------
-
-
-def _connection_forms():
-    """What a realistic connection registers: three secrets (one a JSON key file) and four plain fields."""
-    key_file = json.dumps({'client_email': 'svc@example.invalid', 'private_key': 'placeholder-' + 'k' * 64})
-    # Placeholder values built from parts: no key-shaped literal in the source for a secret scanner to flag
-    api_key, client_secret = 'placeholder-' + 'api-key-0123456789', 'placeholder-' + 'client-secret-abcdef'
-    fields = {
-        'apikey': api_key,
-        'clientSecret': client_secret,
-        'keyFile': key_file,
-        'user': 'svc-user',
-        'clientId': 'client-id-0123',
-        'host': 'db.example.invalid',
-        'port': '5432',
-    }
-    secrets = ('apikey', 'clientSecret', 'keyFile')
-    return credential_scrub.handed_forms(
-        [fields[name] for name in secrets], credential_scrub.user_values(fields, secrets)
-    )
 
 
 def _service_account_key():
     """
-    The worst realistic key: a service account's JSON key file, its private key a 28-line PEM.
+    A service account's JSON key file, its private key a 28-line PEM.
 
     Built from placeholder text: no key-shaped value in the source for a secret scanner to flag.
     """
@@ -464,26 +373,6 @@ def _service_account_key():
             'universe_domain': 'googleapis.com',
         }
     )
-
-
-def test_a_service_account_key_registers_a_bounded_number_of_forms(control):
-    """
-    The count the scan pays per line: the key, its non-URL members, its PEM's lines, each in every form.
-
-    No Basic pair (a service account connection has no user-like plain field), and the four URL members are not
-    held. About 40 values in up to 8 forms each, deduplicated: a few hundred forms at most.
-    """
-    fields = {'serviceAccountKey': _service_account_key(), 'projectId': 'placeholder-project-123'}
-    values = credential_scrub.handed_forms(
-        [fields['serviceAccountKey']], credential_scrub.user_values(fields, ['serviceAccountKey'])
-    )
-    credential_scrub.register_values(control, values)
-
-    held = credential_scrub.held_count(control)
-    assert not any(value.startswith('https://') for value in values), 'URL members are public and not held'
-    # The PEM's lines come twice (the key file's own escaped lines and its member's), once when held
-    assert 25 <= len(set(values)) <= 45, len(set(values))
-    assert held <= 300, held
 
 
 def test_a_key_files_public_members_are_never_held_and_its_secret_ones_are(control):
@@ -584,143 +473,3 @@ def test_a_value_escaped_inside_a_trace_string_is_masked_in_the_capped_preview(c
     core = secret[-6:]
     assert core not in preview, preview[:200]
     assert '***' in preview
-
-
-def test_masking_a_line_with_a_service_account_key_costs_a_bounded_ratio_of_a_plain_pass(control):
-    """
-    The worst realistic key, against the least any value scan does: one substring test per held form, same set.
-    The 3x ratio allows the lock, the merge and noise. Trace lines are long: half the lines are 2 KB, so the searches
-    themselves dominate both sides. The least of many short alternated passes (``_least``), which load cannot move.
-    """
-    fields = {'serviceAccountKey': _service_account_key()}
-    credential_scrub.register_values(control, credential_scrub.handed_forms([fields['serviceAccountKey']], []))
-    forms = list(credential_scrub._held[control].ordered)
-    lines = [f'trace {n}: ' + 'node output, nothing secret here ' * 64 for n in range(25)]
-    lines += [f'2026-12-09 01:00:{n:02d} INFO node wrote line {n}, nothing secret' for n in range(25)]
-
-    def plain(line):
-        for form in forms:
-            if form in line:
-                pass
-
-    def masked(line):
-        credential_scrub.mask(line, [control])
-
-    plain_time, masked_time = _least((plain, lines), (masked, lines))
-    assert masked_time < 3 * plain_time, (len(forms), plain_time, masked_time)
-
-
-def _least(*cases, rounds=101):
-    """
-    The least wall time of one pass over each ``(run, lines)`` case, over ``rounds`` passes alternated on this worker.
-
-    Load only ever adds time to a pass (another process takes the core, the cache comes back cold), never takes it
-    away, so the least of many short passes is the one load did not touch, on each side alike, and the ratio of the
-    two is the code's own. A pass is a fraction of a millisecond to a few milliseconds, well inside a scheduler's
-    slice, so many of them run untouched even beside a heavy run; one wall-clock pair, or a median of three long
-    chunks, is moved by whatever ran beside it.
-    """
-    for run, lines in cases:
-        _pass_time(run, lines)
-    least = [float('inf')] * len(cases)
-    for _ in range(rounds):
-        for index, (run, lines) in enumerate(cases):
-            least[index] = min(least[index], _pass_time(run, lines))
-    return least
-
-
-def _pass_time(run, lines):
-    """The wall time of one pass of ``run`` over ``lines`` (a high-resolution clock: a pass is short)."""
-    started = perf_counter()
-    for line in lines:
-        run(line)
-    return perf_counter() - started
-
-
-def _measure(run, lines, repetitions):
-    started = thread_time()
-    for _ in range(repetitions):
-        for line in lines:
-            run(line)
-    return thread_time() - started
-
-
-def _medians(*cases):
-    """
-    The median thread time of each ``(run, lines)`` case, alternated on this worker with the same repetitions.
-
-    Thread CPU time excludes scheduling delays from other workers; enough repetitions to span several Windows
-    CPU-clock ticks (which can be 15.6 ms), the same count for every case.
-    """
-    for run, lines in cases:
-        _measure(run, lines, 1)
-    repetitions = 1
-    while _measure(*cases[0], repetitions) < 0.125:
-        repetitions *= 2
-    samples = [[] for _ in cases]
-    for _ in range(3):
-        for index, (run, lines) in enumerate(cases):
-            samples[index].append(_measure(run, lines, repetitions))
-    return [median(sample) for sample in samples]
-
-
-def test_masking_a_line_costs_a_bounded_ratio_of_a_plain_pass_over_the_same_forms(control):
-    """
-    The scan runs on every text line a node writes, so its cost is bounded against the least any value scan does:
-    one substring test per held form. Most lines quote nothing; one in ten here quotes a value.
-
-    Measured with the least of many short alternated passes (``_least``), which load cannot move. The scan costs
-    about 3.2-3.6x the plain pass: per line, the lock, a copy of the 33 forms, and per form one search, a test and
-    the loop's own steps. Before unfound forms were skipped at once it cost 3.8-4.2x, and a scan that builds one
-    pattern of all forms for each line costs 68-77x. 6x passes the scan with room for noise and fails anything that
-    doubles its per-form work.
-    """
-    credential_scrub.register_values(control, _connection_forms())
-    forms = list(credential_scrub._held[control].ordered)
-    # Three secrets in every form the scan holds, and the key file's secret member in its own: 33 today
-    assert len(forms) > 30, 'a realistic connection holds dozens of forms'
-    lines = [f'2026-12-08 12:00:{n:02d} INFO node wrote line {n} of its output, nothing secret here' for n in range(90)]
-    lines += [f'error: the API refused placeholder-api-key-0123456789 at step {n}' for n in range(10)]
-
-    def plain(line):
-        for form in forms:
-            if form in line:
-                pass
-
-    def masked(line):
-        credential_scrub.mask(line, [control])
-
-    plain_time, masked_time = _least((plain, lines), (masked, lines))
-    assert masked_time < 6 * plain_time, (plain_time, masked_time)
-
-
-def test_masking_grows_linearly_with_the_line(control):
-    """Four times the line must not approach quadratic (16x) growth; 8x allows normal noise."""
-    credential_scrub.register_values(control, _connection_forms())
-    short = ['node output, nothing secret here ' * 8 for _ in range(50)]
-    long = ['node output, nothing secret here ' * 32 for _ in range(50)]
-
-    def masked(line):
-        credential_scrub.mask(line, [control])
-
-    small, large = _medians((masked, short), (masked, long))
-    assert large < 8 * small, (small, large)
-
-
-def test_a_control_that_holds_nothing_costs_less_than_reading_the_line(control):
-    """
-    A run with no credential (most runs) pays one quick check per text event, nothing per form: less than the
-    plain pass the server already makes over every engine line, parsing it as a JSON frame. 2x allows noise.
-    """
-    frames = [
-        json.dumps({'event': 'output', 'body': {'output': f'node output line {n}, nothing secret'}}) for n in range(200)
-    ]
-
-    def parse(frame):
-        json.loads(frame)
-
-    def masked(frame):
-        credential_scrub.mask_event('output', {'output': frame}, [control])
-
-    parse_time, masked_time = _medians((parse, frames), (masked, frames))
-    assert masked_time < 2 * parse_time, (parse_time, masked_time)

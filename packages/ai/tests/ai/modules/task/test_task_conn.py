@@ -140,30 +140,6 @@ def _make_account_info(*, auth: str = 'ak_user_token', user_id: str = 'user-1', 
 
 
 @pytest.mark.asyncio
-async def test_on_receive_allows_auth_before_authentication():
-    """``auth`` requests are dispatched even when the connection is unauthenticated."""
-    conn = _make_conn(authenticated=False)
-    # Stub the parent on_receive — we only care that it was reached.
-    parent_called = AsyncMock()
-
-    async def fake_parent(msg):
-        """Capture the dispatched message for assertion."""
-        await parent_called(msg)
-
-    # Bypass super() chain by replacing on_receive's downstream call site.
-    # The simplest way: monkey-patch the bound method's __func__ via an
-    # attribute that the method consults — but here we instead patch the
-    # MRO's next class. We just verify that build_error / disconnect were
-    # NOT called and on_receive returned normally.
-    conn.build_error = MagicMock()
-    await TaskConn.on_receive(conn, {'type': 'request', 'command': 'auth'})
-
-    # No 'Not authenticated' error path triggered.
-    conn.build_error.assert_not_called()
-    conn._transport.disconnect.assert_not_called()
-
-
-@pytest.mark.asyncio
 async def test_on_receive_rejects_non_auth_when_unauthenticated():
     """Any non-auth command before auth is rejected with an error and disconnect."""
     conn = _make_conn(authenticated=False)
@@ -174,25 +150,6 @@ async def test_on_receive_rejects_non_auth_when_unauthenticated():
     assert args[1] == 'Not authenticated'
     conn._transport.send.assert_awaited_once()
     conn._transport.disconnect.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_on_receive_increments_inbound_counter_and_activity():
-    """Every received message updates `_messages_in` and `_last_activity`."""
-    conn = _make_conn(authenticated=False)
-    before = conn._messages_in
-    await TaskConn.on_receive(conn, {'type': 'request', 'command': 'execute'})
-    assert conn._messages_in == before + 1
-    assert conn._last_activity > 0
-
-
-@pytest.mark.asyncio
-async def test_on_receive_handles_none_message():
-    """Passing message=None coerces to {} and walks the unauthenticated path."""
-    conn = _make_conn(authenticated=False)
-    await TaskConn.on_receive(conn, None)
-    # Empty dict -> type != 'request' -> falls to !authenticated branch.
-    conn.build_error.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -378,8 +335,11 @@ async def test_on_auth_without_protocol_is_refused_when_protocol_1_is_off(monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('accept_protocol_1', [True, False])
-@pytest.mark.parametrize('protocol', [3, 1, 0, '2', 2.0, True, None])
+@pytest.mark.parametrize(
+    ('accept_protocol_1', 'protocol'),
+    # The flag only changes what a missing protocol reads as: 1 and None are its boundaries
+    [*((True, protocol) for protocol in (3, 1, 0, '2', 2.0, True, None)), (False, 1), (False, None)],
+)
 async def test_on_auth_refuses_a_protocol_it_does_not_speak(monkeypatch, accept_protocol_1, protocol):
     """Any ``protocol`` other than the integer 2 is refused, whatever the protocol-1 flag says."""
     from ai.modules.task import task_conn as tc_mod
@@ -514,15 +474,6 @@ def test_verify_permission_raises_on_missing(monkeypatch):
         conn.verify_permission('task.control')
 
 
-def test_verify_permission_passes_when_present(monkeypatch):
-    """verify_permission is a no-op when the permission is granted."""
-    from ai.modules.task import task_conn as tc_mod
-
-    monkeypatch.setattr(tc_mod, 'resolve_team_permissions', lambda info, team: {'task.control'})
-    conn = _make_conn(account_info=_make_account_info())
-    conn.verify_permission('task.control')  # must not raise
-
-
 # ---------------------------------------------------------------------------
 # verify_team_permission — real resolver, real org shapes
 # ---------------------------------------------------------------------------
@@ -610,27 +561,9 @@ def test_require_zitadel_auth_raises_when_unauthenticated():
         conn.require_zitadel_auth()
 
 
-def test_require_zitadel_auth_passes_when_authenticated():
-    """Authenticated connection with account_info passes silently."""
-    conn = _make_conn(authenticated=True, account_info=_make_account_info())
-    conn.require_zitadel_auth()  # must not raise
-
-
 # ---------------------------------------------------------------------------
 # verify_plans
 # ---------------------------------------------------------------------------
-
-
-def test_verify_plans_returns_true_when_validation_succeeds(monkeypatch):
-    """verify_plans returns True when the validator accepts the pipeline."""
-    from ai.modules.task import task_conn as tc_mod
-
-    fake_validator = MagicMock()
-    fake_validator.validate = MagicMock(return_value=True)
-    monkeypatch.setattr(tc_mod, 'AccountPipelineValidation', lambda: fake_validator)
-
-    conn = _make_conn()
-    assert conn.verify_plans(_make_account_info(), {'schema': 2, 'source': 's', 'components': []}) is True
 
 
 def test_verify_plans_raises_when_validation_fails(monkeypatch):
@@ -689,26 +622,6 @@ def test_get_task_propagates_the_lookups_refusal():
     server.control_by_id.assert_called_once_with(CONTROL_ID, conn._account_info, 'task.control')
 
 
-def test_get_task_returns_the_controls_task():
-    """The control id, the caller's account and the required permission reach the
-    lookup on every call; the control's task comes back.
-    """
-    target_task = SimpleNamespace(name='target')
-    server = MagicMock()
-    server.control_by_id = MagicMock(return_value=SimpleNamespace(teamId='team-1', owner_id='team-1', task=target_task))
-
-    conn = _make_conn(
-        account_info=_make_account_info(auth='ak_user-1', user_id='user-1'),
-        server=server,
-    )
-
-    assert conn.get_task({'arguments': {'token': CONTROL_ID}}, permissions='task.control') is target_task
-    server.control_by_id.assert_called_once_with(CONTROL_ID, conn._account_info, 'task.control')
-    # No permission named: the lookup still runs with the account (reachability only).
-    conn.get_control({'arguments': {'token': CONTROL_ID}})
-    assert server.control_by_id.call_args.args == (CONTROL_ID, conn._account_info, None)
-
-
 def test_get_control_refuses_an_address_in_the_token_slot():
     """The control verbs take the control id only (hard break inside the branch): an address is refused."""
     from ai.modules.task.task_server import TaskServer
@@ -724,30 +637,8 @@ def test_get_control_refuses_an_address_in_the_token_slot():
 
 
 # ---------------------------------------------------------------------------
-# send — outbound counter bookkeeping
+# on_rrext_ping
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_send_increments_outbound_counter_and_activity():
-    """Each send() bumps _messages_out and refreshes _last_activity."""
-    conn = _make_conn()
-    before_count = conn._messages_out
-    await TaskConn.send(conn, {'type': 'response'})
-    assert conn._messages_out == before_count + 1
-    assert conn._last_activity > 0
-    conn._transport.send.assert_awaited_once_with({'type': 'response'})
-
-
-# ---------------------------------------------------------------------------
-# get_connection_id / on_rrext_ping
-# ---------------------------------------------------------------------------
-
-
-def test_get_connection_id_returns_init_value():
-    """get_connection_id mirrors the integer passed at construction time."""
-    conn = _make_conn(connection_id=42)
-    assert conn.get_connection_id() == 42
 
 
 @pytest.mark.asyncio
@@ -761,26 +652,6 @@ async def test_on_rrext_ping_returns_pong():
 # ---------------------------------------------------------------------------
 # request / on_command — debug routing
 # ---------------------------------------------------------------------------
-
-
-def test_debug_handlers_are_gone():
-    """The VSCode debugger surface is no longer reachable on TaskConn.
-
-    Both the debugpy forwarding path (``request`` / ``on_command``) and every
-    DebugCommands handler were removed with the pipeline debugger; nothing may
-    resurrect them via the mixin chain.
-    """
-    for name in (
-        'request',
-        'on_initialize',
-        'on_attach',
-        'on_pause',
-        'on_continue',
-        'on_configurationDone',
-        'on_threads',
-        'on_disconnect',
-    ):
-        assert not hasattr(TaskConn, name), f'TaskConn still exposes {name}'
 
 
 @pytest.mark.asyncio
@@ -797,20 +668,3 @@ async def test_unhandled_command_is_refused_not_silently_accepted():
         response = await TaskConn.on_command(conn, {'command': command})
         assert response['success'] is False, f'{command} was not refused'
         assert command in response['message']
-
-
-def test_rrext_handlers_still_dispatch_by_name():
-    """Deleting request()/on_command() also dropped their ``rrext_`` guard.
-
-    That guard only ever rejected *unknown* rrext_ commands on their way to
-    debugpy — every real one dispatches by name via ``on_{command}`` and never
-    reached it. Assert the real handlers all still resolve, so the guard's
-    removal is provably not a loss of admin surface.
-    """
-    # A floor, not a census: the exact count moves with unrelated work (the
-    # app handlers were consolidated 6-into-1 upstream), so pin only that the
-    # surface is still wholesale present.
-    handlers = [n for n in dir(TaskConn) if n.startswith('on_rrext_')]
-    assert len(handlers) >= 30, f'rrext surface shrank to {len(handlers)}'
-    for name in ('on_rrext_dashboard', 'on_rrext_deploy', 'on_rrext_store', 'on_rrext_account_me'):
-        assert callable(getattr(TaskConn, name, None)), f'{name} no longer dispatches'

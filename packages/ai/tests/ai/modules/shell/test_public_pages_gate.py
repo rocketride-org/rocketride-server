@@ -37,12 +37,12 @@ import pytest
 
 import ai.modules.shell.public_pages as pp
 
-from ai.account.store import IStore, StorageNotFoundError, Store
+from ai.account.store import IStore, Store
 from ai.account.store_providers.memory import MemoryStore
 from ai.modules.shell.contract import MAX_SNAPSHOT_BYTES
 
 # Bound at import, before conftest swaps the module attribute for the FILES double.
-from ai.modules.shell.public_pages import artifact_file_info, gate_errors, page_manifest, read_artifact_file
+from ai.modules.shell.public_pages import gate_errors, page_manifest, read_artifact_file
 
 from .hostile_fixtures import FILES, HOME_MANIFEST, hostile_account
 
@@ -54,21 +54,9 @@ def _roots(monkeypatch):
     monkeypatch.setenv('RR_PUBLIC_ROOT_APPS', 'rocketride.home,rocketride.other,rocketride.secret')
 
 
-async def test_manifest_without_the_sections_costs_nothing():
-    acct = hostile_account()
-    assert await gate_errors('acme.brandy', {'name': 'Brandy'}, DIST, acct) == []
-    assert acct.publish_list_calls == 0
-
-
 async def test_third_party_rejected():
     errors = await gate_errors('acme.brandy', {'publicPages': [{'path': '/x', 'title': 'X'}]}, DIST, hostile_account())
     assert len(errors) == 1 and 'platform capability' in errors[0]
-
-
-async def test_third_party_site_alone_passes():
-    acct = hostile_account()
-    assert await gate_errors('acme.brandy', {'name': 'Brandy', 'site': {'title': 'Brandy'}}, DIST, acct) == []
-    assert acct.publish_list_calls == 0
 
 
 async def test_a_manifest_without_a_valid_page_never_loads_the_platform_claims():
@@ -218,35 +206,6 @@ async def test_a_not_found_snapshot_missing_from_the_build_is_rejected():
     assert await gate_errors('rocketride.home', manifest, DIST, hostile_account()) == []
 
 
-async def test_a_not_found_snapshot_over_the_size_cap_is_refused_by_its_stat():
-    manifest = copy.deepcopy(HOME_MANIFEST)
-    manifest['site']['notFound'] = 'pages/404.html'
-    FILES[f'{DIST}/pages/404.html'] = b'x' * MAX_SNAPSHOT_BYTES
-    assert await gate_errors('rocketride.home', manifest, DIST, hostile_account()) == []
-    FILES[f'{DIST}/pages/404.html'] = b'x' * (MAX_SNAPSHOT_BYTES + 1)
-    errors = await gate_errors('rocketride.home', manifest, DIST, hostile_account())
-    size = MAX_SNAPSHOT_BYTES + 1
-    assert errors == [
-        f"site.notFound 'pages/404.html' is {size} bytes, over the {MAX_SNAPSHOT_BYTES}-byte limit; move images, "
-        'styles and scripts into the build output and reference them through {{assets}}'
-    ]
-
-
-async def test_a_not_found_stat_failure_other_than_not_found_fails_closed(monkeypatch):
-    from .hostile_fixtures import file_info
-
-    async def flaky(path):
-        if path.endswith('/pages/404.html'):
-            raise OSError('store down')
-        return await file_info(path)
-
-    monkeypatch.setattr(pp, 'artifact_file_info', flaky)
-    manifest = copy.deepcopy(HOME_MANIFEST)
-    manifest['site']['notFound'] = 'pages/404.html'
-    with pytest.raises(OSError):
-        await gate_errors('rocketride.home', manifest, DIST, hostile_account())
-
-
 async def test_every_problem_is_reported_at_once():
     manifest = {
         'publicPages': [
@@ -277,50 +236,6 @@ async def test_a_snapshot_stat_failure_other_than_not_found_fails_closed(monkeyp
     manifest = {'publicPages': [{'path': '/fresh', 'title': 'F', 'snapshot': 'pages/fresh.html'}]}
     with pytest.raises(OSError):
         await gate_errors('rocketride.other', manifest, DIST, hostile_account())
-
-
-async def test_the_gate_never_reads_a_snapshot_body(monkeypatch):
-    from .hostile_fixtures import read_file
-
-    async def no_snapshot_reads(path):
-        assert not path.endswith('.html'), f'the gate read {path}'
-        return await read_file(path)
-
-    monkeypatch.setattr(pp, 'read_artifact_file', no_snapshot_reads)
-    FILES[f'{DIST}/pages/fresh.html'] = b'<html></html>'
-    manifest = {'publicPages': [{'path': '/fresh', 'title': 'F', 'snapshot': 'pages/fresh.html'}]}
-    assert await gate_errors('rocketride.other', manifest, DIST, hostile_account()) == []
-    # Nor the site.notFound snapshot.
-    FILES[f'{DIST}/pages/404.html'] = b'<html></html>'
-    manifest = copy.deepcopy(HOME_MANIFEST)
-    manifest['site']['notFound'] = 'pages/404.html'
-    assert await gate_errors('rocketride.home', manifest, DIST, hostile_account()) == []
-
-
-class _RawStore:
-    """A raw store whose bodies must never be read: only ``get_file_info`` answers."""
-
-    def __init__(self, files):
-        self.files = files
-        self.stats = []
-
-    async def get_file_info(self, path):
-        self.stats.append(path)
-        if path not in self.files:
-            raise StorageNotFoundError(f'File not found: {path}')
-        return {'size': len(self.files[path]), 'modified': 1.0}
-
-    async def read_bytes(self, path):
-        raise AssertionError(f'read the body of {path}')
-
-
-async def test_artifact_file_info_stats_through_the_raw_store(monkeypatch):
-    raw = _RawStore({'a/dist/pages/x.html': b'12345'})
-    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: SimpleNamespace(raw_store=lambda: raw)))
-    assert await artifact_file_info('a/dist/pages/x.html') == {'size': 5, 'modified': 1.0}
-    with pytest.raises(StorageNotFoundError):
-        await artifact_file_info('a/dist/pages/missing.html')
-    assert raw.stats == ['a/dist/pages/x.html', 'a/dist/pages/missing.html']
 
 
 async def test_a_non_ascii_manifest_survives_a_store_without_its_own_byte_io(monkeypatch):

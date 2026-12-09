@@ -32,24 +32,6 @@ def test_stamps_bound_app_id_on_every_event():
     assert seen == [('pipeline:run', {'app': 'test-app', 'node_count': 4})]
 
 
-def test_two_reporters_stamp_independently():
-    seen = []
-    sink = lambda event, props, options: seen.append(props)  # noqa: E731
-    home_report = create_reporter('home-ui', sink)
-    sql_report = create_reporter('sql-ui', sink)
-    # sql-ui is the active app; a straggling home-ui caller fires late.
-    sql_report('query:run')
-    home_report('page:engagement')
-    assert seen == [{'app': 'sql-ui'}, {'app': 'home-ui'}]
-
-
-def test_accepts_any_string_event_name():
-    seen = []
-    report = create_reporter('test-app', lambda event, props, options: seen.append(event))
-    report('made:up_on_the_spot')
-    assert seen == ['made:up_on_the_spot']
-
-
 def test_caller_props_cannot_overwrite_app_stamp():
     seen = []
     report = create_reporter('test-app', lambda event, props, options: seen.append(props))

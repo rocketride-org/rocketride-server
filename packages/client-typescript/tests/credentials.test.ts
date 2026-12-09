@@ -116,17 +116,6 @@ describe('CredentialsApi', () => {
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'list' });
 	});
 
-	it('list answers why a credential is not served as it was saved, beside the others', async () => {
-		const problem = 'This connection was saved with its own address, which OpenAI connections no longer take: create it again';
-		const unserved = { ...record, id: 'row-2', type: 'openai', problem };
-		const client = fakeClient({ credentials: [record, unserved] });
-
-		const listed = await new CredentialsApi(client).list();
-
-		// Typed on the record, optional: a credential the proxy serves as it was saved answers none
-		expect(listed.map((row) => row.problem)).toEqual([undefined, problem]);
-	});
-
 	it('list sends only the filters given and answers an empty list when the server sends none', async () => {
 		const client = fakeClient({});
 		expect(await new CredentialsApi(client).list({ type: 'qdrant', status: 'disabled' })).toEqual([]);

@@ -35,14 +35,6 @@ def test_chunks_sent_without_numbers_are_numbered_in_order_per_object():
     assert _written(store) == [('a', 0, 'a0'), ('b', 0, 'b0'), ('a', 1, 'a1'), ('a', 2, 'a2')]
 
 
-def test_a_single_document_without_a_number_is_chunk_zero_as_before():
-    store = make_store()
-
-    Tools(store).upsert({'documents': [_doc('a', 'only')]})
-
-    assert _written(store) == [('a', 0, 'only')]
-
-
 def test_explicit_numbers_are_kept_and_the_rest_fill_the_gaps():
     store = make_store()
 

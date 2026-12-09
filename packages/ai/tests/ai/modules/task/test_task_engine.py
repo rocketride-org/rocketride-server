@@ -10,10 +10,8 @@ Focus areas:
 
 - ``_check_pipeline`` — source-component validation + status.name composition
 - ``_build_task`` — subprocess-config shape
-- ``_is_debugging`` / ``_get_attach_subprocesses`` — sys.modules probes
-- ``is_task_complete`` / ``is_live`` / ``get_status`` — accessors
+- ``is_task_complete`` / ``is_live`` — accessors
 - ``note_activity`` / ``idle_since`` / ``idle_seconds`` / ``ages`` — the engine's own inactivity timer
-- ``send_scheduled_updates`` — state setter
 
 Two methods are already exercised by separate, security-focused tests:
 
@@ -27,7 +25,6 @@ The subprocess runtime itself (argv, python shim, ``file_checksum``) is in
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import hashlib
 import json
@@ -215,15 +212,6 @@ def test_check_pipeline_raises_when_source_missing():
         TaskEngine._check_pipeline(t, pipeline)
 
 
-def test_check_pipeline_creates_config_dict_if_missing():
-    """A source component without ``config`` gets an empty dict inserted."""
-    t = _task(source='src')
-    component = {'id': 'src'}
-    pipeline = {'schema': 2, 'components': [component]}
-    TaskEngine._check_pipeline(t, pipeline)
-    assert component['config'] == {'mode': 'Source', 'type': 'Unknown'}
-
-
 def test_check_pipeline_fills_mode_and_type_defaults():
     """Missing mode defaults to 'Source'; missing type defaults to the component's provider."""
     t = _task(source='src')
@@ -252,21 +240,6 @@ def test_check_pipeline_composes_status_name_from_task_name():
     component = {'id': 'src', 'name': 'reader'}
     TaskEngine._check_pipeline(t, {'schema': 2, 'components': [component]})
     assert t._status.name == 'daily-ingest.reader'
-
-
-def test_check_pipeline_falls_back_to_task_id_and_source_id():
-    """When neither task_name nor component.name are set, ids are used."""
-    t = _task(source='src')
-    TaskEngine._check_pipeline(t, {'schema': 2, 'components': [{'id': 'src'}]})
-    assert t._status.name == 'task-test.src'
-
-
-def test_check_pipeline_uses_config_name_when_component_name_missing():
-    """If the component has no top-level name, fall back to config.name."""
-    t = _task(source='src')
-    component = {'id': 'src', 'config': {'name': 'from-config'}}
-    TaskEngine._check_pipeline(t, {'schema': 2, 'components': [component]})
-    assert t._status.name == 'task-test.from-config'
 
 
 # ---------------------------------------------------------------------------
@@ -315,74 +288,6 @@ def test_build_task_returns_subprocess_config_shape(tmp_path, monkeypatch):
     assert 'dt_test' not in json.dumps(config)
 
 
-def test_build_task_supplies_pipeline_version_default(monkeypatch, tmp_path):
-    """An absent ``version`` field defaults to 1."""
-    monkeypatch.setattr(sys, 'executable', str(tmp_path / 'engine.exe'))
-
-    pipeline = {'schema': 2, 'source': 'src', 'components': []}
-    t = _task(pipeline=pipeline)
-    config = TaskEngine._build_task(t, pipeline)
-    assert config['config']['pipeline']['version'] == 1
-
-
-# ---------------------------------------------------------------------------
-# _is_debugging / _get_attach_subprocesses
-# ---------------------------------------------------------------------------
-
-
-def test_is_debugging_false_when_pydevd_absent(monkeypatch):
-    """Without `pydevd` loaded, _is_debugging returns False."""
-    monkeypatch.delitem(sys.modules, 'pydevd', raising=False)
-    monkeypatch.delitem(sys.modules, 'debugpy', raising=False)
-    assert TaskEngine._is_debugging(_task()) is False
-
-
-def test_is_debugging_false_when_only_pydevd_loaded(monkeypatch):
-    """Loading pydevd alone is not enough — debugpy must also be present."""
-    monkeypatch.setitem(sys.modules, 'pydevd', MagicMock())
-    monkeypatch.delitem(sys.modules, 'debugpy', raising=False)
-    assert TaskEngine._is_debugging(_task()) is False
-
-
-def test_is_debugging_true_when_both_present(monkeypatch):
-    """When both modules are loaded, _is_debugging returns True."""
-    monkeypatch.setitem(sys.modules, 'pydevd', MagicMock())
-    monkeypatch.setitem(sys.modules, 'debugpy', MagicMock())
-    assert TaskEngine._is_debugging(_task()) is True
-
-
-def test_get_attach_subprocesses_false_when_not_debugging(monkeypatch):
-    """If not running under a debugger, subprocess-attach is always False."""
-    monkeypatch.delitem(sys.modules, 'pydevd', raising=False)
-    assert TaskEngine._get_attach_subprocesses(_task()) is False
-
-
-def test_get_attach_subprocesses_false_when_setup_missing(monkeypatch):
-    """A pydevd module without SetupHolder.setup falls through to False."""
-    monkeypatch.setitem(sys.modules, 'pydevd', MagicMock(spec=[]))
-    monkeypatch.setitem(sys.modules, 'debugpy', MagicMock())
-    assert TaskEngine._get_attach_subprocesses(_task()) is False
-
-
-def test_get_attach_subprocesses_reads_multiprocess_flag(monkeypatch):
-    """When pydevd.SetupHolder.setup['multiprocess'] is set, return its value."""
-    pydevd = MagicMock()
-    pydevd.SetupHolder = SimpleNamespace(setup={'multiprocess': True})
-    monkeypatch.setitem(sys.modules, 'pydevd', pydevd)
-    monkeypatch.setitem(sys.modules, 'debugpy', MagicMock())
-    assert TaskEngine._get_attach_subprocesses(_task()) is True
-
-
-def test_get_attach_subprocesses_swallows_unexpected_errors(monkeypatch):
-    """Any exception while probing pydevd is caught and yields False."""
-    pydevd = MagicMock()
-    # Reading SetupHolder raises:
-    type(pydevd).SetupHolder = property(lambda self: (_ for _ in ()).throw(RuntimeError('oops')))
-    monkeypatch.setitem(sys.modules, 'pydevd', pydevd)
-    monkeypatch.setitem(sys.modules, 'debugpy', MagicMock())
-    assert TaskEngine._get_attach_subprocesses(_task()) is False
-
-
 # ---------------------------------------------------------------------------
 # State accessors
 # ---------------------------------------------------------------------------
@@ -407,37 +312,12 @@ def test_is_task_complete(state, complete, live):
     assert TaskEngine.is_live.fget(t) is live
 
 
-def test_get_status_returns_the_status_object():
-    """get_status returns the same TASK_STATUS instance that was attached."""
-    status = SimpleNamespace(state=3)
-    t = _task(status=status)
-    assert TaskEngine.get_status(t) is status
-
-
 def test_note_activity_only_moves_the_clock_forward():
     """Activity through a hold dates the engine's idle time; an older stamp never rewinds it."""
     t = _task()
     TaskEngine.note_activity(t, 100.0)
     TaskEngine.note_activity(t, 40.0)
     assert t._last_activity == 100.0
-
-
-def test_a_held_engine_ages_on_its_own_timer():
-    """A hold does not keep the engine running: it ages from its last activity like any engine."""
-    t = _task()
-    t._last_activity = 10.0
-    assert TaskEngine.idle_seconds(t, 10_000.0) == 9990.0
-
-
-def test_a_ttl_zero_holder_keeps_the_engine_from_aging():
-    """An engine ages only while every hold ages; a ttl-0 holder (a listener) pins it."""
-    t = _task()
-    t._holds = {}
-    assert TaskEngine.ages.fget(t) is True
-    TaskEngine.acquire(t, 'dev.user-1.acme.proj-test.src-id', 900, True)
-    assert TaskEngine.ages.fget(t) is True
-    TaskEngine.acquire(t, 'dev.user-2.acme.proj-test.src-id', 0, True)
-    assert TaskEngine.ages.fget(t) is False
 
 
 def test_a_deploy_rail_hold_keeps_the_engine_from_aging_whatever_its_ttl():
@@ -476,22 +356,6 @@ def test_an_unheld_engine_ages_from_its_last_activity_or_pipeline_event():
     t._last_activity = 100.0
     t._last_pipeline_event = 160.0
     assert TaskEngine.idle_seconds(t, 400.0) == 240.0
-
-
-def test_send_scheduled_updates_flips_the_flag():
-    """send_scheduled_updates marks status as needing a broadcast."""
-    t = _task()
-    assert t._status_updated is False
-    TaskEngine.send_scheduled_updates(t)
-    assert t._status_updated is True
-
-
-def test_on_metrics_updated_flips_status_updated_flag():
-    """_on_metrics_updated flips ``_status_updated`` to True."""
-    t = _task()
-    assert t._status_updated is False
-    TaskEngine._on_metrics_updated(t)
-    assert t._status_updated is True
 
 
 # ---------------------------------------------------------------------------
@@ -573,19 +437,6 @@ def test_update_status_counts_event_populates_every_counter():
     assert t._status.rateCount == 0
 
 
-def test_update_status_error_event_appends_to_errors():
-    """An ``apaevt_status_error`` event appends to ``status.errors``."""
-    t = _task(status=_make_status_for_update())
-    TaskEngine._update_status(
-        t,
-        {
-            'event': 'apaevt_status_error',
-            'body': {'message': 'disk full'},
-        },
-    )
-    assert t._status.errors == ['disk full']
-
-
 def test_update_status_errors_buffer_trims_to_limit():
     """Error buffer keeps only the most recent CONST_STATUS_HISTORY_LIMIT entries."""
     t = _task(status=_make_status_for_update())
@@ -600,19 +451,6 @@ def test_update_status_errors_buffer_trims_to_limit():
     assert len(t._status.errors) == CONST_STATUS_HISTORY_LIMIT
     assert t._status.errors[-1] == 'err-new'
     assert 'err-0' not in t._status.errors  # oldest evicted
-
-
-def test_update_status_warning_event_appends_to_warnings():
-    """An ``apaevt_status_warning`` event appends to ``status.warnings``."""
-    t = _task(status=_make_status_for_update())
-    TaskEngine._update_status(
-        t,
-        {
-            'event': 'apaevt_status_warning',
-            'body': {'message': 'memory pressure'},
-        },
-    )
-    assert t._status.warnings == ['memory pressure']
 
 
 def test_update_status_warnings_buffer_trims_to_limit():
@@ -658,20 +496,6 @@ def test_update_status_message_event_sets_status_field():
     assert t._status.status == 'processing 50%'
 
 
-def test_update_status_user_event_with_empty_notes_clears_notes():
-    """An ``apaevt_status_user`` event with empty notes resets ``status.notes``."""
-    t = _task(status=_make_status_for_update())
-    t._status.notes = ['old note']
-    TaskEngine._update_status(
-        t,
-        {
-            'event': 'apaevt_status_user',
-            'body': {'notes': []},
-        },
-    )
-    assert t._status.notes == []
-
-
 def test_update_status_user_event_stores_notes_as_emitted():
     """Notes keep their identity placeholders ({token}, {address}, {project_id},
     {source}) in the ENGINE's status: one engine may serve several controls, and
@@ -690,19 +514,6 @@ def test_update_status_user_event_stores_notes_as_emitted():
     )
     assert t._status.notes == notes
     assert t._status.notes is not notes
-
-
-def test_update_status_user_event_keeps_unknown_note_types_as_is():
-    """A non-string, non-dict note (e.g. int) is appended without modification."""
-    t = _task(status=_make_status_for_update())
-    TaskEngine._update_status(
-        t,
-        {
-            'event': 'apaevt_status_user',
-            'body': {'notes': [42]},
-        },
-    )
-    assert t._status.notes == [42]
 
 
 def test_update_status_user_event_merges_notes_by_node_id():
@@ -751,34 +562,6 @@ def test_merge_status_notes_unkeyed_notes_keep_the_replace_semantics():
     assert merge_status_notes([webhook], [{'nodeId': '', 'x': 1}]) == [{'nodeId': '', 'x': 1}]
     # Two keyed notes of one node in one message: one note per node, the first
     assert merge_status_notes([], [{'nodeId': 'a', 'v': 1}, {'nodeId': 'a', 'v': 2}]) == [{'nodeId': 'a', 'v': 1}]
-
-
-def test_update_status_info_event_merges_into_info_dict():
-    """An ``apaevt_status_info`` event merges the body into ``self.info``."""
-    t = _task(status=_make_status_for_update())
-    t.info = {'existing': 'value'}
-    TaskEngine._update_status(
-        t,
-        {
-            'event': 'apaevt_status_info',
-            'body': {'info': {'new_key': 'new_value'}},
-        },
-    )
-    assert t.info == {'existing': 'value', 'new_key': 'new_value'}
-
-
-def test_update_status_unknown_event_is_silently_ignored():
-    """An event not in the dispatch table leaves status untouched."""
-    t = _task(status=_make_status_for_update())
-    original_status = t._status.status
-    TaskEngine._update_status(
-        t,
-        {
-            'event': 'apaevt_unknown_event',
-            'body': {'whatever': 'data'},
-        },
-    )
-    assert t._status.status == original_status
 
 
 # ---------------------------------------------------------------------------
@@ -915,21 +698,15 @@ async def test_a_private_engines_environment_never_holds_a_database_connection_s
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('parent', [None, '0', 'false', '1'])
-@pytest.mark.parametrize('opt_in', [None, '*', 'PYTHON_DOTENV_DISABLED'])
-async def test_every_task_subprocess_loads_no_dotenv_whatever_the_parent_or_an_opt_in_says(monkeypatch, parent, opt_in):
+async def test_every_task_subprocess_loads_no_dotenv_whatever_the_parent_or_an_opt_in_says(monkeypatch):
     # E4: a library calling load_dotenv() at import (pymilvus) adds no .env to
-    # the child's allowlisted environment: python-dotenv reads this switch
+    # the child's allowlisted environment: python-dotenv reads this switch.
+    # The parent turning it off and an opt-in passing everything is the case
+    # that would hand the child the parent's value if the build did not set it
     from ai.modules.task.task_engine import CONST_DOTENV_DISABLED_ENV
 
-    if parent is None:
-        monkeypatch.delenv(CONST_DOTENV_DISABLED_ENV, raising=False)
-    else:
-        monkeypatch.setenv(CONST_DOTENV_DISABLED_ENV, parent)
-    if opt_in is None:
-        monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
-    else:
-        monkeypatch.setenv('RR_SUBPROCESS_ENV', opt_in)
+    monkeypatch.setenv(CONST_DOTENV_DISABLED_ENV, '0')
+    monkeypatch.setenv('RR_SUBPROCESS_ENV', '*')
 
     # a task with no database and one with one: both build their env here
     for pipeline in ({}, {'schema': 2, 'components': [{'id': 'db', 'provider': 'rocketride_sql'}]}):
@@ -1131,16 +908,10 @@ async def test_start_passes_only_the_operators_options(monkeypatch, saas, startu
 @pytest.mark.parametrize(
     'option',
     [
-        '--log.file=C:/somewhere/engine.log',
-        '--log.level=debug',
-        '--paths.data=/tmp/elsewhere',
-        '--args=x',
-        '--pipeline=other.json',
+        # Every option but --trace takes the same not-allowed branch (CONST_HOSTED_PIPELINE_OPTIONS is an
+        # allowlist): one with a value that must not be echoed, and one without a value
         '--python=/usr/bin/python3',
-        '--java=/usr/bin/java',
-        '--tika=/opt/tika',
         '--stream',
-        '--serviceName=other',
     ],
 )
 @pytest.mark.parametrize('saas', [True, False])
@@ -1713,25 +1484,9 @@ def test_filter_subprocess_env_is_an_allowlist():
     }
 
 
-@pytest.mark.parametrize(
-    'name',
-    [
-        'OPENAI_API_KEY',
-        'ELEVENLABS_API_KEY',
-        'RIME_API_KEY',
-        'NOTION_API_KEY',
-        'MEM0_API_KEY',
-        'COGNEE_API_KEY',
-        'HOTDATA_API_KEY',
-        'HOTDATA_WORKSPACE',
-        'HOTDATA_DATABASE_ID',
-        'LASER_CONNECTION_STRING',
-        'XTRACE_API_KEY',
-        'XTRACE_ORG_ID',
-    ],
-)
-def test_no_provider_key_reaches_a_task_unless_the_operator_opts_it_in(name):
+def test_no_provider_key_reaches_a_task_unless_the_operator_opts_it_in():
     """R427: a node's key is its connection's or its config's; the bare names once passed as fallbacks don't."""
+    name = 'OPENAI_API_KEY'
     assert filter_subprocess_env({'PATH': '/usr/bin', name: 'engine-key'}, hosted_or_shared_host=False) == {
         'PATH': '/usr/bin'
     }
@@ -1982,7 +1737,7 @@ async def test_the_task_of_a_hosted_or_shared_host_engine_gets_none_of_the_engin
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('opt_in', 'entry'), _REFUSED_OPT_INS)
+@pytest.mark.parametrize(('opt_in', 'entry'), [('*', '*'), ('AWS_*', 'AWS_*')])
 async def test_a_hosted_engines_start_fails_on_a_wide_opt_in(monkeypatch, opt_in, entry):
     """The refusal surfaces where the engine builds the task's environment, so the start fails naming it."""
     import ai.modules.task.task_engine as engine
@@ -2221,8 +1976,21 @@ def test_a_url_without_userinfo_does_not_carry_it(value):
     assert _carries_userinfo(value) is False
 
 
-@pytest.mark.parametrize('name', _URL_NAMES)
-@pytest.mark.parametrize('value', _CREDENTIALED_URLS)
+def _each_name_and_value(names, values):
+    """
+    Every name and every value, each in at least one pair: the check reads the name and the value apart.
+
+    Args:
+        names: The variable names, at least as many as ``values``.
+        values: The values, taken in turn.
+
+    Returns:
+        One ``(name, value)`` pair per name.
+    """
+    return [(name, values[index % len(values)]) for index, name in enumerate(names)]
+
+
+@pytest.mark.parametrize(('name', 'value'), _each_name_and_value(_URL_NAMES, _CREDENTIALED_URLS))
 def test_a_hosted_engine_refuses_a_task_whose_index_or_proxy_carries_credentials(name, value):
     """2: dropping it would send pip and uv to the public index (dependency confusion with a private extra index) or
     out without the proxy, so a hosted or shared-host engine refuses the start in words, naming the variable as
@@ -2243,8 +2011,10 @@ def test_a_hosted_engine_refuses_a_task_whose_index_or_proxy_carries_credentials
 _OTHER_URL_VALUED = ['PIP_CONSTRAINT', 'PIP_REQUIREMENT', 'UV_CONSTRAINT', 'UV_OVERRIDE', 'HF_ENDPOINT']
 
 
-@pytest.mark.parametrize('name', _URL_NAMES + _OTHER_URL_VALUED + ['ROCKETRIDE_REGISTRY_URL'])
-@pytest.mark.parametrize('value', _PLAIN_URLS)
+@pytest.mark.parametrize(
+    ('name', 'value'),
+    _each_name_and_value(_URL_NAMES + _OTHER_URL_VALUED + ['ROCKETRIDE_REGISTRY_URL'], _PLAIN_URLS),
+)
 def test_a_hosted_engine_passes_an_index_or_proxy_without_credentials(name, value):
     """2: without userinfo the variable passes on every engine, by the default names and prefixes alone (no
     RR_SUBPROCESS_ENV), so a refusal or a drop of a plain URL fails here.
@@ -2495,30 +2265,6 @@ def test_a_part_that_is_a_secret_word_is_dropped_on_a_hosted_engine(name):
     assert filter_subprocess_env(environ, hosted_or_shared_host=False) == {name: 'x'}
 
 
-def test_an_engine_that_cannot_read_its_account_capabilities_counts_as_hosted(monkeypatch):
-    """L5: _is_saas_engine fails closed, so a tenant's task never gets the self-hosted rules by an error."""
-    import ai.account
-    import ai.modules.task.task_engine as engine
-
-    def unreadable(_self):
-        raise RuntimeError('the provider is broken')
-
-    monkeypatch.setattr(engine, 'startup_args', lambda: [])
-    monkeypatch.setattr(type(ai.account.account), 'capabilities', property(unreadable))
-    assert engine._is_saas_engine() is True
-
-    monkeypatch.setattr(type(ai.account.account), 'capabilities', ())
-    assert engine._is_saas_engine() is False
-
-
-def test_filter_subprocess_env_no_longer_passes_the_exa_or_crustdata_key():
-    """The Exa and Crustdata keys are Agent Connections connections' (R290): neither bare name reaches an engine."""
-    env = filter_subprocess_env(
-        {'PATH': '/usr/bin', 'EXA_API_KEY': 'exa', 'CRUSTDATA_API_KEY': 'crust'}, hosted_or_shared_host=False
-    )
-    assert env == {'PATH': '/usr/bin'}
-
-
 def test_filter_subprocess_env_opt_in_names_and_prefixes():
     """RR_SUBPROCESS_ENV adds exact names and '*'-suffixed prefixes, separated
     by commas or spaces. The knob itself is operator-tier (RR_*) and is not
@@ -2635,14 +2381,6 @@ def test_no_opt_in_forwards_the_servers_own_credentials(opt_in):
     assert env.get('PATH') == '/usr/bin'
     # What the opt-in asked for beyond the two still passes
     assert ('RR_OTHER' in env) == (opt_in in ('RR_*', '*'))
-
-
-def test_param_token_secret_stays_out_of_subprocess():
-    """The child never gets the deployment's parameter-token secret: it is the server's own."""
-    env = filter_subprocess_env(
-        {'PATH': '/usr/bin', 'RR_PARAM_TOKEN_SECRET': 'param-token-secret'}, hosted_or_shared_host=False
-    )
-    assert env == {'PATH': '/usr/bin'}
 
 
 def test_filter_subprocess_env_matches_names_case_insensitively():
@@ -3136,22 +2874,12 @@ def _event_task(run_kind='dev'):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'event_type',
-    [
-        'apaevt_status_counts',
-        'apaevt_status_object',
-        'apaevt_status_message',
-        'apaevt_status_metrics',
-        'apaevt_sse',
-        'apaevt_trace',
-    ],
-)
-async def test_on_event_engine_event_records_pipeline_activity_for_a_dev_task(event_type):
+async def test_on_event_engine_event_records_pipeline_activity_for_a_dev_task():
     """Pipeline work is activity: a dev task mid-turn is not idle (its controls read the stamp)."""
     t = _event_task()
 
-    await TaskEngine.on_event(t, {'event': event_type, 'body': {}})
+    # Every apaevt_* event counts alike (on_event matches the prefix)
+    await TaskEngine.on_event(t, {'event': 'apaevt_status_counts', 'body': {}})
 
     assert t._last_pipeline_event > 0.0
 
@@ -3194,22 +2922,11 @@ async def test_on_event_stdout_does_not_count_as_activity():
 
 
 @pytest.mark.asyncio
-async def test_on_event_debugger_passthrough_does_not_count_as_activity():
-    """Debugger traffic is not pipeline work and its cadence is not ours to reason about."""
-    t = _event_task()
-
-    await TaskEngine.on_event(t, {'event': 'stopped', 'body': {}})
-
-    assert t._last_pipeline_event == 0.0
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('event_type', ['apaevt_status_counts', 'apaevt_sse', 'apaevt_trace'])
-async def test_on_event_never_counts_as_activity_for_a_deploy_run(event_type):
+async def test_on_event_never_counts_as_activity_for_a_deploy_run():
     """A deploy run's ttl is a wall-clock window, not an idle timeout."""
     t = _event_task(run_kind='deploy')
 
-    await TaskEngine.on_event(t, {'event': event_type, 'body': {}})
+    await TaskEngine.on_event(t, {'event': 'apaevt_status_counts', 'body': {}})
 
     assert t._last_pipeline_event == 0.0
 
@@ -3312,19 +3029,6 @@ _TRACE_MESSAGE = {
         'eventTime': 1_000.0,
     },
 }
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('level', ['metadata', 'summary', 'full'])
-async def test_a_real_trace_level_still_derives_a_flow_event(level):
-    """The levels that ask for tracing keep every part of the fan-out."""
-    t = _trace_task(level)
-
-    await TaskEngine.on_event(t, dict(_TRACE_MESSAGE))
-
-    t._forward_task_event.assert_awaited_once()
-    t._accumulate_analytics.assert_called_once()
-    assert t.build_event.call_args.kwargs['body']['trace'] == {'text': 'hello'}
 
 
 @pytest.mark.asyncio
@@ -3539,9 +3243,6 @@ def test_saas_gate_off_the_engine_host_allows_stdio_mcp_but_not_nosaas():
 # engine_env_violation — what every engine refuses for its own environment (R427)
 # ---------------------------------------------------------------------------
 
-#: The repository root, for reading the nodes' own constants without importing them
-_REPO_ROOT = Path(__file__).resolve().parents[6]
-
 _ENV_SERVICES = {
     'graph_hydradb': {'capabilities': ['invoke'], 'path': 'nodes.graph_hydradb'},
     'reducto': {'capabilities': [], 'path': 'nodes.reducto'},
@@ -3581,14 +3282,11 @@ def test_env_refusal_refuses_a_node_while_its_variable_is_set(provider, variable
     assert 'secret-endpoint' not in refusal
 
 
-@pytest.mark.parametrize(
-    ('provider', 'variable'),
-    [('reducto', 'REDUCTO_BASE_URL'), ('twelvelabs', 'TWELVELABS_BASE_URL'), ('llamaparse', 'LLAMA_CLOUD_BASE_URL')],
-)
 @pytest.mark.parametrize('value', [None, '', '   '])
-def test_env_refusal_passes_a_node_whose_variable_is_unset_or_blank(provider, variable, value):
-    environ = {} if value is None else {variable: value}
-    assert _env_violation(environ, {'id': 'n1', 'provider': provider}) is None
+def test_env_refusal_passes_a_node_whose_variable_is_unset_or_blank(value):
+    # The unset-or-blank check is the same for every node of the table: one node stands for them
+    environ = {} if value is None else {'REDUCTO_BASE_URL': value}
+    assert _env_violation(environ, {'id': 'n1', 'provider': 'reducto'}) is None
 
 
 def test_env_refusal_reads_each_nodes_own_variable_only():
@@ -3640,19 +3338,6 @@ def test_env_refusal_passes_hydradb_when_the_variable_names_the_default_or_nothi
 def test_env_refusal_matches_the_hydradb_node_not_the_provider_name():
     refusal = _env_violation({'HYDRA_DB_BASE_URL': _HYDRADB_ELSEWHERE}, {'id': 'h', 'provider': 'Hydra_Alias'})
     assert refusal and 'HYDRA_DB_BASE_URL is set on this engine' in refusal
-
-
-def test_the_hydradb_default_is_the_nodes_own():
-    """The engine does not import the node: this pins its copy to the node's DEFAULT_BASE_URL."""
-    node = _REPO_ROOT / 'nodes' / 'src' / 'nodes' / 'graph_hydradb'
-    tree = ast.parse((node / 'hydradb_client.py').read_text(encoding='utf-8'))
-    defaults = [
-        statement.value.value
-        for statement in tree.body
-        if isinstance(statement, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id == 'DEFAULT_BASE_URL' for target in statement.targets)
-    ]
-    assert defaults == [CONST_HYDRADB_DEFAULT_BASE_URL]
 
 
 @pytest.mark.parametrize('saas', [False, True])

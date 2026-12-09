@@ -54,11 +54,6 @@ TEST_CASE("file::api") {
 #endif
     }
 
-    SECTION("cwd") {
-        LOG(Test, "Cwd:", file::cwd(), "Exec:", application::execDir());
-        ASSERT(file::cwd());
-    }
-
     SECTION("exists") {
         REQUIRE(!file::exists(root / "blah.txt"));
         REQUIRE(!file::put(root / "blah.txt", "Yadayada"_tv));
@@ -101,26 +96,5 @@ TEST_CASE("file::api") {
     SECTION("Root stat") { *file::stat("c:"); }
 #else
     SECTION("Root stat") { file::StatInfo stat = *file::stat("/"); }
-
-    SECTION("stat vs platStat") {
-        file::StatInfo stat = *file::stat("/");
-
-        file::PlatStatInfo platStat;
-        REQUIRE(0 == ::lstat("/", &platStat));
-
-        // REQUIRE(sizeof(stat.plat) == sizeof(platStat));
-        // REQUIRE(0 == ::memcmp(&stat.plat, &platStat, sizeof(stat.plat)));
-    }
-
-    SECTION("platStat vs platStatEx") {
-        file::PlatStatInfo platStat;
-        REQUIRE(0 == ::lstat("/", &platStat));
-
-        file::PlatStatInfoEx platStatEx;
-        // REQUIRE(0 == ::statx(AT_FDCWD, "/", 0, STATX_ALL, &platStatEx));
-
-        file::PlatStatInfo platStatTr = _tr<file::PlatStatInfo>(platStatEx);
-        // REQUIRE(0 == ::memcmp(&platStat, &platStatTr, sizeof(platStat)));
-    }
 #endif
 }

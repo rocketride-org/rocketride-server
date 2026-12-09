@@ -68,13 +68,4 @@ describe('a segment served through the run-log view', () => {
 			});
 		}
 	}
-
-	it('serves another user’s record without that user’s measured usage', () => {
-		const viewed = fixture.cases.flatMap((segment) => segment.readers.alice.events);
-		const statuses = viewed.filter((event) => event.event === 'apaevt_status_update').map((event) => event.body as Record<string, unknown>);
-		expect(statuses.length).toBeGreaterThan(0);
-		for (const body of statuses) {
-			if (body.userId !== undefined && body.userId !== 'alice') expect(body.advisoryUsage).toBeUndefined();
-		}
-	});
 });

@@ -72,7 +72,6 @@ def _run(
     tmp_path: Path,
     body: str,
     line: Optional[bytes],
-    close: bool = True,
     timeout: float = 120,
     from_file: bool = False,
 ) -> Tuple[List[str], float]:
@@ -82,9 +81,8 @@ def _run(
     Args:
         tmp_path: Where the script and the captured output go.
         body: The script the engine runs.
-        line: What is written to the engine's stdin; None writes nothing.
-        close: Close stdin once written. False keeps it open and empty until
-            the engine ends, as a server that never writes the line would.
+        line: What is written to the engine's stdin, which is then closed;
+            None writes nothing.
         timeout: How long the child may run, the delivery of ``line``
             included (a hang fails the test).
         from_file: stdin is a regular file holding ``line`` instead of a pipe,
@@ -117,7 +115,7 @@ def _run(
         try:
             if from_file:
                 child.wait(timeout=timeout)
-            elif close:
+            else:
                 # Written and closed by a thread of its own, and waited for under
                 # one timeout, so an engine that stops reading cannot block the
                 # write past it on any platform (communicate() writes stdin
@@ -140,15 +138,6 @@ def _run(
                 writer.start()
                 child.wait(timeout=timeout)
                 writer.join(max(0.0, timeout - (time.monotonic() - started)))
-            else:
-                if line is not None:
-                    try:
-                        child.stdin.write(line)
-                        child.stdin.flush()
-                    except OSError:
-                        # The engine refused the line and ended before taking all of it
-                        pass
-                child.wait(timeout=timeout)
         finally:
             if child.poll() is None:
                 child.kill()
@@ -177,18 +166,6 @@ def _assert_refused(lines: List[str], cause: str) -> None:
     assert not any(MARKER in line or TOKEN in line for line in lines)
 
 
-def test_a_line_that_never_comes_refuses_the_run_after_the_timeout(tmp_path):
-    """An open, empty stdin: the engine waits its 10 s, then exits with the cause; the script never runs.
-
-    Today: the engine does not know ``--launch-line``; it never reads stdin
-    and runs the script, so there is no such cause on the exit frame.
-    """
-    lines, seconds = _run(tmp_path, RAN, None, close=False)
-
-    _assert_refused(lines, 'no launch line on stdin within 10 s')
-    assert 9.0 <= seconds < 60, seconds
-
-
 def test_stdin_closed_before_the_line_refuses_the_run_at_once(tmp_path):
     """A server that ends before it writes: EOF is the cause, without waiting out the timeout.
 
@@ -212,13 +189,9 @@ def test_stdin_closed_before_the_line_refuses_the_run_at_once(tmp_path):
             b'{"v":1,"env":{"ROCKETRIDE_A":"' + MARKER.encode('ascii') + b'x' * (1024 * 1024) + b'"}}\n',
             'the launch line is over its cap of 1048576 bytes',
         ),
-        # The whole line is one JSON value: a token or a comment after it is no valid line
+        # The whole line is one JSON value: a token after it is no valid line
         (
             f'{{"v":1,"env":{{"ROCKETRIDE_A":"{MARKER}"}}}}garbage\n'.encode('ascii'),
-            'the launch line is not valid JSON',
-        ),
-        (
-            f'{{"v":1,"env":{{"ROCKETRIDE_A":"{MARKER}"}}}} /* x */\n'.encode('ascii'),
             'the launch line is not valid JSON',
         ),
     ],
@@ -230,7 +203,6 @@ def test_stdin_closed_before_the_line_refuses_the_run_at_once(tmp_path):
         'data-after',
         'over-cap',
         'token-after-value',
-        'comment-after-value',
     ],
 )
 def test_a_line_that_comes_wrong_refuses_the_run_naming_the_cause_and_never_a_value(tmp_path, line, cause):

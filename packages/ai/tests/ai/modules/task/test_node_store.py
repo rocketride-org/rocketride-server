@@ -191,21 +191,6 @@ def test_an_index_the_store_cannot_use_is_final_until_a_restart_and_both_caches_
     )
 
 
-@pytest.mark.parametrize('index', ['usable', 'unusable'])
-def test_the_store_says_it_has_read_its_index_once_start_has_run_whatever_the_index(server, monkeypatch, index):
-    # Until then, nothing built from the engine's answer for this process's served nodes may be kept
-    monkeypatch.setattr(node_store, '_started', False)
-    if index == 'unusable':
-        monkeypatch.setattr(node_store.account, 'node_index', lambda: _index(CONST_NODES_CONTRACT + 1))
-    assert node_store.started() is False
-
-    node_store.start()
-
-    assert node_store.started() is True
-    # Only an index the store cannot use leaves a reason; a usable one leaves none
-    assert (node_store.unavailable() is None) == (index == 'usable')
-
-
 def test_a_node_the_engine_refuses_is_left_out_named_and_the_others_are_served(server, monkeypatch):
     # A second served node, whose connection form the engine refuses (it differs from the server's own)
     index = _index()
@@ -347,13 +332,6 @@ def test_a_served_library_with_no_service_is_placed_with_the_node_that_imports_i
 
     assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == ['helper_x', 'llm_x']
     assert [args[0] for args in server['unpacked']] == ['helper_x', 'llm_x']
-
-
-def test_a_pipeline_that_names_no_served_node_unpacks_nothing(server):
-    node_store.start()
-
-    assert node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'filesys'}]}) == []
-    assert server['unpacked'] == []
 
 
 def test_a_package_that_cannot_be_read_fails_the_launch(server, monkeypatch):

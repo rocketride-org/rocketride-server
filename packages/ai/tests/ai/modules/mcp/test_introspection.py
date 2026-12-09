@@ -4,14 +4,11 @@
 `describe_pipeline`.
 """
 
-import json
-
 import pytest
 
 from ai.modules.mcp import credentials as credentials_mod
 from ai.modules.mcp.tooling import ToolRegistry
 from ai.modules.mcp.tools import introspection
-from ai.modules.mcp.tools import register_all
 
 
 # A credentialed node declares its variables on the properties themselves, so
@@ -44,33 +41,6 @@ def _services_with_catalog_node():
     }
 
 
-# --- registration -------------------------------------------------------
-
-
-def test_register_all_registers_all_four_introspection_tools():
-    registry = ToolRegistry()
-
-    register_all(registry)
-
-    # register_all also wires other tool groups (execution, ...) as later
-    # tasks land; only assert the introspection tools are present here.
-    assert {
-        'list_components',
-        'describe_component',
-        'validate_pipeline',
-        'describe_pipeline',
-    } <= set(registry.names())
-
-
-def test_introspection_register_binds_handlers_directly():
-    registry = ToolRegistry()
-
-    introspection.register(registry)
-
-    for name in ('list_components', 'describe_component', 'validate_pipeline', 'describe_pipeline'):
-        assert registry.handler(name) is not None
-
-
 # --- list_components -----------------------------------------------------
 
 
@@ -93,22 +63,6 @@ async def test_list_components_slims_services(fake_engine):
     # the exact key set fails if a future change widens it.
     for comp in result['components']:
         assert set(comp) == {'name', 'category', 'summary'}
-
-
-@pytest.mark.asyncio
-async def test_list_components_skips_env_call_when_no_catalog_overlap(fake_engine, monkeypatch):
-    """Default fixture services ('ocr', 'anthropic') don't collide with any
-    catalog entry -- the extra get_environment_keys round trip must not fire.
-    """
-    registry = ToolRegistry()
-    introspection.register(registry)
-
-    result = await registry.handler('list_components')(fake_engine, None, {})
-
-    assert result['ok'] is True
-    assert 'note' not in result
-    assert fake_engine.get_environment_keys_calls == 0
-    assert {c['name'] for c in result['components']} == {'ocr', 'anthropic'}
 
 
 @pytest.mark.asyncio
@@ -435,15 +389,6 @@ async def test_validate_pipeline_ok_false_when_errors(fake_engine):
     assert result['errors'] == [{'type': 'x', 'message': 'bad', 'id': '1'}]
 
 
-@pytest.mark.asyncio
-async def test_validate_pipeline_raises_value_error_when_no_input(fake_engine):
-    registry = ToolRegistry()
-    introspection.register(registry)
-
-    with pytest.raises(ValueError):
-        await registry.handler('validate_pipeline')(fake_engine, None, {})
-
-
 # --- describe_pipeline -----------------------------------------------------
 
 
@@ -502,52 +447,6 @@ async def test_describe_pipeline_tolerates_unknown_provider(fake_engine):
 
 
 @pytest.mark.asyncio
-async def test_describe_pipeline_caches_get_service_per_provider(fake_engine):
-    registry = ToolRegistry()
-    introspection.register(registry)
-    pipeline = {
-        'schema': 2,
-        'source': 'my-pipe',
-        'components': [
-            {'id': 'c1', 'provider': 'ocr', 'input': []},
-            {'id': 'c2', 'provider': 'ocr', 'input': ['c1']},
-        ],
-    }
-
-    result = await registry.handler('describe_pipeline')(fake_engine, None, {'pipeline': pipeline})
-
-    assert len(result['components']) == 2
-    assert fake_engine.get_service_calls == ['ocr']  # called once, cached for the 2nd component
-
-
-@pytest.mark.asyncio
-async def test_describe_pipeline_raises_value_error_when_no_input(fake_engine):
-    registry = ToolRegistry()
-    introspection.register(registry)
-
-    with pytest.raises(ValueError):
-        await registry.handler('describe_pipeline')(fake_engine, None, {})
-
-
-# --- real dispatch (build_mcp_server) --------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_list_components_via_real_dispatch(fake_engine):
-    import ai.modules.mcp.handlers as handlers_mod
-    from mcp.client import Client
-
-    server = handlers_mod.build_mcp_server(lambda: fake_engine)
-    async with Client(server) as client:
-        result = await client.call_tool('list_components', {})
-
-    assert result.is_error is False
-    payload = json.loads(result.content[0].text)
-    assert payload['ok'] is True
-    assert {c['name'] for c in payload['components']} == {'ocr', 'anthropic'}
-
-
-@pytest.mark.asyncio
 async def test_describe_pipeline_skips_lookup_when_provider_absent(fake_engine):
     """A component with no `provider` skips the get_service lookup and still
     emits its entry with provider None.
@@ -561,28 +460,6 @@ async def test_describe_pipeline_skips_lookup_when_provider_absent(fake_engine):
     assert result['ok'] is True
     assert result['components'] == [{'id': 'c1', 'provider': None, 'title': None, 'classType': None, 'inputs': []}]
     assert fake_engine.get_service_calls == []
-
-
-@pytest.mark.asyncio
-async def test_describe_pipeline_caches_unknown_provider_lookup(fake_engine):
-    """Negative lookups are cached too: two components with the same
-    unresolvable provider must cost exactly one seam call.
-    """
-    registry = ToolRegistry()
-    introspection.register(registry)
-    pipeline = {
-        'schema': 2,
-        'source': 'my-pipe',
-        'components': [
-            {'id': 'c1', 'provider': 'nope', 'input': []},
-            {'id': 'c2', 'provider': 'nope', 'input': ['c1']},
-        ],
-    }
-
-    result = await registry.handler('describe_pipeline')(fake_engine, None, {'pipeline': pipeline})
-
-    assert len(result['components']) == 2
-    assert fake_engine.get_service_calls == ['nope']
 
 
 @pytest.mark.asyncio

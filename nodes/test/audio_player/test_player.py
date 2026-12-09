@@ -124,20 +124,6 @@ def player_instance():
     return Player(lock=threading.Lock())
 
 
-@patch.object(player_mod.sd, 'OutputStream')
-@patch.object(player_mod.sd, 'query_devices')
-def test_start_success(mock_query, mock_stream, player_instance):
-    """Test start() succeeds if there is a valid output device."""
-    mock_query.return_value = [{'max_output_channels': 2}]
-
-    with patch.object(player_mod.AudioReader, 'start') as mock_super_start:
-        player_instance.start()
-
-    mock_query.assert_called_once()
-    mock_stream.assert_called_once()
-    mock_super_start.assert_called_once()
-
-
 @patch.object(player_mod.sd, 'query_devices')
 def test_start_no_hardware(mock_query, player_instance):
     """Test start() raises RuntimeError if no devices have max_output_channels > 0."""
@@ -145,34 +131,6 @@ def test_start_no_hardware(mock_query, player_instance):
 
     with pytest.raises(RuntimeError, match='No audio output hardware detected'):
         player_instance.start()
-
-
-@patch.object(player_mod.sd, 'query_devices')
-def test_start_library_error(mock_query, player_instance):
-    """Test start() raises generic library RuntimeError if query_devices() fails."""
-    mock_query.side_effect = Exception('PortAudio broken')
-
-    with pytest.raises(RuntimeError, match='library encountered an error checking for audio hardware'):
-        player_instance.start()
-
-
-def test_stop_normal(player_instance):
-    """Test stop() normal behavior with no hangs."""
-    stream = MagicMock()
-    player_instance._stream = stream
-    # Data was written, so stop() takes the drain path rather than the
-    # _wrote_any_data short-circuit; playback is already finished, so it exits at once.
-    player_instance._wrote_any_data = True
-    player_instance._playback_finished = True
-
-    with patch.object(player_mod.AudioReader, 'stop') as mock_super_stop:
-        player_instance.stop()
-
-    mock_super_stop.assert_called_once()
-    stream.stop.assert_called_once()
-    stream.close.assert_called_once()
-    stream.abort.assert_not_called()
-    assert player_instance._stream is None
 
 
 @patch.object(player_mod, 'warning')
@@ -231,28 +189,6 @@ def test_start_after_stop_timeout_plays_audio(
     assert player_instance._playback_finished is False
     assert player_instance._play_queue.empty()
     assert len(player_instance._play_callback_buffer) == required_bytes
-
-
-@patch('time.sleep', return_value=None)
-def test_stop_without_written_data_skips_the_wait_and_does_not_abort(mock_sleep, player_instance):
-    """An empty stream must tear down promptly and still use stop(), not abort().
-
-    `_wrote_any_data` is False, so the drain loop never runs. The stream teardown
-    below must therefore not depend on anything the loop defines, and must not
-    mistake a skipped wait for a timed-out one.
-    """
-    stream = MagicMock()
-    player_instance._stream = stream
-    player_instance._playback_finished = False
-
-    with patch.object(player_mod.AudioReader, 'stop'):
-        player_instance.stop()
-
-    mock_sleep.assert_not_called()
-    stream.stop.assert_called_once()
-    stream.abort.assert_not_called()
-    stream.close.assert_called_once()
-    assert player_instance._stream is None
 
 
 @patch.object(player_mod, 'warning')

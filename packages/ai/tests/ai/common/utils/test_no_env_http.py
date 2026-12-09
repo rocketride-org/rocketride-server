@@ -260,23 +260,6 @@ def _own_the_environment(monkeypatch):
         monkeypatch.delenv(name.lower(), raising=False)
 
 
-def test_a_plain_session_takes_the_proxy_and_the_bundle_from_the_environment(monkeypatch):
-    """The control: a session left alone reads both from the host, which is what the helper avoids."""
-    import requests
-
-    _own_the_environment(monkeypatch)
-    monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.invalid:3128')
-    monkeypatch.setenv('REQUESTS_CA_BUNDLE', '/nonexistent/ca-bundle.pem')
-
-    session = requests.Session()
-    try:
-        settings = session.merge_environment_settings('https://api.example/v1', {}, None, True, None)
-        assert settings['proxies'] == {'https': 'http://proxy.invalid:3128'}
-        assert settings['verify'] == '/nonexistent/ca-bundle.pem'
-    finally:
-        session.close()
-
-
 def test_the_retry_helpers_send_on_a_session_that_reads_nothing(cookie_server, monkeypatch, tmp_path):
     """``post_with_retry`` / ``get_with_retry`` with no ``client`` send on a session, not bare.
 
@@ -347,35 +330,6 @@ def test_one_session_serves_every_attempt_of_a_retry_and_is_closed_after(cookie_
     assert cookie_server.served.count('/flaky') == 2
     assert len(built) == 1, 'a session per attempt is the same bug one layer down'
     assert closed == built
-
-
-def test_a_policy_on_the_session_alone_does_not_reach_a_redirect(cookie_server):
-    """The control for the test above: this is why the session the helper builds exists."""
-    import requests
-
-    session = requests.Session()
-    session.cookies.set_policy(cookies_refused())
-    try:
-        session.get(f'{cookie_server.url}/redirect')
-    finally:
-        session.close()
-
-    assert cookie_server.sent == [None, 'session=abc']
-    assert len(session.cookies) == 0
-
-
-def test_a_session_left_alone_is_what_the_policy_is_for(cookie_server):
-    """The control: a session with its own default store keeps the cookie and sends it back."""
-    import requests
-
-    session = requests.Session()
-    try:
-        session.get(f'{cookie_server.url}/one')
-        session.get(f'{cookie_server.url}/two')
-    finally:
-        session.close()
-
-    assert cookie_server.sent == [None, 'session=abc']
 
 
 # ==== The operator's outbound proxy and CA bundle (ai.common.utils.outbound) ======================

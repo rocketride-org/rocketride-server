@@ -23,47 +23,8 @@
 
 #include "test.h"
 
-using ResultVector = std::vector<std::string_view>;
-
 TEST_CASE("string::StrView") {
     SECTION("find") {
-        SECTION("(stl reference) find_first_of single character ") {
-            REQUIRE("abcde"sv.find_first_of('a') == 0);
-            REQUIRE("abcde"sv.find_first_of('b') == 1);
-            REQUIRE("abcde"sv.find_first_of('c') == 2);
-            REQUIRE("abcde"sv.find_first_of('d') == 3);
-            REQUIRE("abcde"sv.find_first_of('e') == 4);
-            REQUIRE("abcde"sv.find_first_of('f') == string::npos);
-            REQUIRE(""sv.find_first_of('f') == string::npos);
-            REQUIRE(""sv.find_first_of('\0') == string::npos);
-        }
-
-        SECTION("(stl reference) find_first_not_of single character") {
-            REQUIRE("abcde"sv.find_first_not_of('a') == 1);
-            REQUIRE("abcde"sv.find_first_not_of('b') == 0);
-            REQUIRE("abcde"sv.find_first_not_of('c') == 0);
-            REQUIRE("abcde"sv.find_first_not_of('d') == 0);
-            REQUIRE("abcde"sv.find_first_not_of('e') == 0);
-            REQUIRE("abcde"sv.find_first_not_of('f') == 0);
-            REQUIRE("a"sv.find_first_not_of('a') == string::npos);
-            REQUIRE(""sv.find_first_not_of('a') == string::npos);
-            REQUIRE(""sv.find_first_not_of('\0') == string::npos);
-        }
-
-        SECTION("(stl reference) find_last_not_of single character") {
-            REQUIRE("abcde"sv.find_last_not_of('a') == 4);
-            REQUIRE("abcde"sv.find_last_not_of('b') == 4);
-            REQUIRE("abcde"sv.find_last_not_of('c') == 4);
-            REQUIRE("abcde"sv.find_last_not_of('d') == 4);
-            REQUIRE("abcde"sv.find_last_not_of('e') == 3);
-            REQUIRE("abcde"sv.find_last_not_of('f') == 4);
-            REQUIRE("abcde"sv.find_last_not_of('f') == 4);
-            REQUIRE("abcde"sv.find_last_not_of('f') == 4);
-            REQUIRE("abcde"sv.find_last_not_of('\0') == 4);
-            REQUIRE(""sv.find_last_not_of('\0') == string::npos);
-            REQUIRE(""sv.find_last_not_of('f') == string::npos);
-        }
-
         SECTION("find_first_of single character ") {
             REQUIRE("abcde"_tv.find_first_of('a') == 0);
             REQUIRE("abcde"_tv.find_first_of('b') == 1);
@@ -99,48 +60,6 @@ TEST_CASE("string::StrView") {
             REQUIRE("abcde"_tv.find_last_not_of('\0') == 4);
             REQUIRE(""_tv.find_last_not_of('\0') == string::npos);
             REQUIRE(""_tv.find_last_not_of('f') == string::npos);
-        }
-
-        SECTION("(stl reference) find_first_of multi character ") {
-            REQUIRE("abcde"sv.find_first_of("ab") == 0);
-            REQUIRE("abcde"sv.find_first_of("bc") == 1);
-            REQUIRE("abcde"sv.find_first_of("cd") == 2);
-            REQUIRE("abcde"sv.find_first_of("de") == 3);
-            REQUIRE("abcde"sv.find_first_of("ef") == 4);
-            REQUIRE("abcde"sv.find_first_of("fg") == string::npos);
-            REQUIRE("abcde"sv.find_first_of("gh") == string::npos);
-            REQUIRE(""sv.find_first_of("gh") == string::npos);
-            REQUIRE(""sv.find_first_of("") == string::npos);
-        }
-
-        SECTION("(stl reference) find_first_not_of multi character") {
-            REQUIRE("abcde"sv.find_first_not_of("a") == 1);
-            REQUIRE("abcde"sv.find_first_not_of("ab") == 2);
-            REQUIRE("abcde"sv.find_first_not_of("bc") == 0);
-            REQUIRE("abcde"sv.find_first_not_of("cd") == 0);
-            REQUIRE("abcde"sv.find_first_not_of("de") == 0);
-            REQUIRE("abcde"sv.find_first_not_of("ef") == 0);
-            REQUIRE("abcde"sv.find_first_not_of("fg") == 0);
-            REQUIRE("abcde"sv.find_first_not_of("gh") == 0);
-            REQUIRE("abcde"sv.find_first_not_of("") == 0);
-            REQUIRE("abcde"sv.find_first_not_of("abcde") == string::npos);
-            REQUIRE(""sv.find_first_not_of("abcde") == string::npos);
-            REQUIRE(""sv.find_first_not_of("") == string::npos);
-        }
-
-        SECTION("(stl reference) find_last_not_of multi character") {
-            REQUIRE("abcde"sv.find_last_not_of("a") == 4);
-            REQUIRE("abcde"sv.find_last_not_of("ab") == 4);
-            REQUIRE("abcde"sv.find_last_not_of("bc") == 4);
-            REQUIRE("abcde"sv.find_last_not_of("cd") == 4);
-            REQUIRE("abcde"sv.find_last_not_of("de") == 2);
-            REQUIRE("abcde"sv.find_last_not_of("ef") == 3);
-            REQUIRE("abcde"sv.find_last_not_of("fg") == 4);
-            REQUIRE("abcde"sv.find_last_not_of("gh") == 4);
-            REQUIRE("abcde"sv.find_last_not_of("") == 4);
-            REQUIRE("abcde"sv.find_last_not_of("abcde") == string::npos);
-            REQUIRE(""sv.find_last_not_of("abcde") == string::npos);
-            REQUIRE(""sv.find_last_not_of("") == string::npos);
         }
 
         SECTION("find_first_of multi character ") {
@@ -188,40 +107,6 @@ TEST_CASE("string::StrView") {
 
     SECTION("tokenize") {
         using namespace string::view;
-
-#if 0
-		SECTION("Tokenize trim space delimiter") {
-			auto result = _tr<ResultVector>(tokenizeTrim("A, B, C, D, EFGHIJKLMNOP"_tv, ' ', " "_tv));
-			auto matched = result == ResultVector{ "A,", "B,", "C,", "D,", "EFGHIJKLMNOP" };
-			REQUIRE(matched == true);
-		}
-
-		SECTION("Tokenize array no delimiter") {
-			auto res = tokenizeArray<1>("A, B, C, D, EFGHIJKLMNOP"_tv, '\0');
-			REQUIRE(res[0] == "A, B, C, D, EFGHIJKLMNOP");
-		}
-
-		SECTION("Tokenize it iter no trim") {
-			auto result = _tr<ResultVector>(tokenize("A, B, C, D, EFGHIJKLMNOP"_tv, ','));
-			auto iter = result.begin();
-			REQUIRE(*iter++ == "A");
-			REQUIRE(*iter++ == " B");
-			REQUIRE(*iter++ == " C");
-			REQUIRE(*iter++ == " D");
-			REQUIRE(*iter++ == " EFGHIJKLMNOP");
-		}
-
-		SECTION("Tokenize it iter trim") {
-			auto result = _tr<ResultVector>(tokenizeTrim("A, B, C, D, EFGHIJKLMNOP"_tv, ','));
-			auto iter = result.begin();
-			REQUIRE(*iter++ == "A");
-			REQUIRE(*iter++ == "B");
-			REQUIRE(*iter++ == "C");
-			REQUIRE(*iter++ == "D");
-			REQUIRE(*iter++ == "EFGHIJKLMNOP");
-			REQUIRE(result == decltype(result){"A"sv});
-		}
-#endif
 
         SECTION("Tokenize enum") {
             auto result = tokenizeEnum<0, 5>("A = 4, B = 2, C = 1"_tv);

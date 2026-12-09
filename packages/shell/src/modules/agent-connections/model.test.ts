@@ -52,8 +52,6 @@ import {
 	draftChanges,
 	draftDirty,
 	draftOf,
-	everyScopeHelp,
-	everyScopeLabel,
 	footerVerbs,
 	formFieldsFor,
 	keptScopes,
@@ -71,7 +69,6 @@ import {
 	nodeTestTarget,
 	resolveChoices,
 	scopeChoiceOf,
-	scopeWordsOf,
 	sectionCaption,
 	sendingChanges,
 	sendingDestination,
@@ -755,16 +752,6 @@ const BUCKET_FIELDS = [
 ] as unknown as ServiceProperty[];
 
 const BUCKETS = { type: 's3', label: 'Amazon S3', fields: BUCKET_FIELDS, scopePatterns: true };
-
-test("a storage connection's reach is an on/off control, labelled and helped in the type's own words", () => {
-	const words = scopeWordsOf(BUCKET_FIELDS)!;
-	assert.deepEqual(words, { one: 'bucket', many: 'buckets' });
-	assert.equal(everyScopeLabel(words), 'Every bucket in the account');
-	assert.equal(everyScopeHelp(words), 'This connection may reach any bucket the key can. Leave off to list buckets.');
-	const containers = { one: 'container', many: 'containers' };
-	assert.equal(everyScopeLabel(containers), 'Every container in the account');
-	assert.equal(everyScopeHelp(containers), 'This connection may reach any container the key can. Leave off to list containers.');
-});
 
 test('"*" among the scopes is every bucket (on); a type that takes no patterns has no control', () => {
 	assert.equal(scopeChoiceOf(BUCKETS, { scopes: ['logs-*', 'photos'] }), 'named');

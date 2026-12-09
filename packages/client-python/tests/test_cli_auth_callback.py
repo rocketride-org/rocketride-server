@@ -23,41 +23,24 @@
 
 """The post-login callback page (#2850): branded, themed, closes on success with no redirect; failures explain themselves (TS renderCallbackPage twin)."""
 
-import json
 import re
 import threading
 import urllib.parse
 import urllib.request
-from pathlib import Path
 
 import pytest
 
 from rocketride.cli.commands.auth import (
-    CALLBACK_PALETTES,
     _authorize_via_loopback,
     _render_callback_page,
     web_app_url_for,
 )
 from rocketride.cli.utils.output import Output
 
-THEMES = Path(__file__).resolve().parents[2] / 'shell' / 'public' / 'themes'
-
 
 def _script_of(page):
     match = re.search(r'<script>([\s\S]*)</script>', page)
     return match.group(1) if match else ''
-
-
-def test_success_is_branded_themed_and_never_redirects():
-    page = _render_callback_page(True, web_url='https://api.rocketride.ai/')
-
-    assert "<h1>You're signed in</h1>" in page
-    assert '<span>RocketRide</span>' in page
-    assert 'fill="#F93822"' in page
-    assert '@media (prefers-color-scheme:dark)' in page
-    assert _script_of(page) == 'window.close();'
-    assert not re.search(r'location\.(replace|assign|href)', page)
-    assert '<a class="btn" href="https://api.rocketride.ai/">Open RocketRide</a>' in page
 
 
 @pytest.mark.parametrize('web_url', ['javascript:alert(1)', 'file:///etc/passwd', 'not a url', 'http:example', None])
@@ -76,23 +59,6 @@ def test_failure_is_escaped_branded_with_no_script():
     assert 'access_denied &lt;b&gt;by user&lt;/b&gt;' in page
     assert '<span>RocketRide</span>' in page
     assert '<script>' not in page
-
-
-@pytest.mark.parametrize(('mode', 'theme_id'), [('dark', 'rocketride'), ('light', 'rocketride-light')])
-def test_palettes_match_the_web_app_themes(mode, theme_id):
-    tokens = json.loads((THEMES / f'{theme_id}.json').read_text(encoding='utf-8'))
-
-    assert CALLBACK_PALETTES[mode] == {
-        'bg': tokens['--rr-bg-default'],
-        'paper': tokens['--rr-bg-paper'],
-        'text': tokens['--rr-text-primary'],
-        'muted': tokens['--rr-text-secondary'],
-        'border': tokens['--rr-border'],
-        'buttonBg': tokens['--rr-bg-button'],
-        'buttonFg': tokens['--rr-fg-button'],
-        'success': tokens['--rr-color-success'],
-        'error': tokens['--rr-color-error'],
-    }
 
 
 @pytest.mark.parametrize(

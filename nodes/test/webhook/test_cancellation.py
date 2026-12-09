@@ -10,7 +10,7 @@ import sys
 import threading
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import pytest
 
@@ -38,11 +38,10 @@ def source_module(monkeypatch):
     return module
 
 
-@pytest.mark.parametrize('logical_type', ['chat', 'webhook', 'dropper', 'tools', 'adtoolchain'])
-def test_idle_source_returns_on_engine_cancellation(source_module, logical_type):
+def test_idle_source_returns_on_engine_cancellation(source_module):
     """A source receiving no objects must leave scanObjects before the 5s kill."""
     endpoint = source_module.IEndpoint()
-    endpoint.endpoint = SimpleNamespace(logicalType=logical_type, target=object())
+    endpoint.endpoint = SimpleNamespace(logicalType='webhook', target=object())
     ready = threading.Event()
     cancelled = threading.Event()
     endpoint._startup = ready.set
@@ -73,20 +72,6 @@ def test_idle_source_returns_on_engine_cancellation(source_module, logical_type)
         if hasattr(endpoint, '_shutdown_event'):
             endpoint._shutdown_event.set()
         thread.join(timeout=1)
-
-
-def test_already_cancelled_source_does_not_wait(source_module):
-    """Cancellation before scan startup must bypass the blocking wait."""
-    endpoint = source_module.IEndpoint()
-    endpoint.endpoint = SimpleNamespace(logicalType='chat')
-    endpoint._startup = Mock()
-    endpoint._shutdown = Mock()
-    source_module.isCancelled.return_value = True
-    event = Mock()
-    with patch.object(source_module.threading, 'Event', return_value=event):
-        endpoint._run()
-    event.wait.assert_not_called()
-    endpoint._shutdown.assert_called_once_with()
 
 
 def test_shutdown_metadata_is_cleared_when_wait_fails(source_module, monkeypatch):

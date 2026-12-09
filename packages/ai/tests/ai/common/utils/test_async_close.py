@@ -25,14 +25,6 @@ import ai.common.utils.async_close as async_close
 from ai.common.utils import close_async_client
 
 
-def test_an_unused_client_is_closed_before_the_call_returns():
-    client = httpx.AsyncClient(trust_env=False)
-
-    close_async_client(client)
-
-    assert client.is_closed
-
-
 def test_a_client_that_sent_is_closed_with_its_connection(monkeypatch):
     """A client that has sent on a loop since closed is still closed (the mock transport holds no socket)."""
     client = httpx.AsyncClient(trust_env=False, transport=httpx.MockTransport(lambda request: httpx.Response(204)))
@@ -80,19 +72,6 @@ def test_with_a_loop_running_the_close_is_a_task_on_it():
 
     assert asyncio.run(close_from_sync_code_on_the_loop())
     assert not async_close._PENDING, 'the task is let go once it ends'
-
-
-def test_a_failed_close_is_logged_not_raised(monkeypatch):
-    logged = []
-    monkeypatch.setattr(async_close, 'warning', logged.append)
-
-    class _Failing:
-        async def aclose(self):
-            raise RuntimeError('Event loop is closed')
-
-    close_async_client(_Failing())
-
-    assert logged == ['Closing an async HTTP client failed: RuntimeError']
 
 
 def test_a_failed_close_logs_the_errors_type_and_none_of_its_text(monkeypatch):

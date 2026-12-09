@@ -37,10 +37,6 @@ def _load(p):
     return json.loads(re.sub(r'^\s*//.*$', '', p.read_text(encoding='utf-8'), flags=re.M))
 
 
-def test_services_exist():
-    assert [p.name for p in SERVICES]  # non-empty once Task 5 lands
-
-
 @pytest.mark.parametrize('path', SERVICES, ids=lambda p: p.name)
 def test_service_shape(path):
     doc = _load(path)

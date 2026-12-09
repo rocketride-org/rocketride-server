@@ -132,20 +132,6 @@ async def test_loader_prefers_the_emitted_file_over_metadata():
     assert pub.manifest['site']['title'] == 'RocketRide'
 
 
-async def test_loader_falls_back_to_metadata_manifest_without_the_file():
-    acct = HostileAccount()
-    acct.add(PLATFORM, 'rocketride.home', {'name': 'Home', 'publicPages': [{'path': '/', 'title': 'H'}]})
-    [pub] = await load_published(acct)
-    assert pub.manifest['publicPages'] == [{'path': '/', 'title': 'H'}]
-
-
-async def test_malformed_emitted_file_contributes_nothing():
-    acct = HostileAccount()
-    acct.add(PLATFORM, 'rocketride.home', {'name': 'Home', 'publicPages': [{'path': '/', 'title': 'H'}]})
-    FILES[f'{dist_of(PLATFORM, "rocketride.home")}/app-manifest.json'] = b'not json'
-    assert await load_published(acct) == []
-
-
 async def test_store_errors_other_than_not_found_skip_the_app_or_fail_the_gate(monkeypatch):
     acct = HostileAccount()
     acct.add(PLATFORM, 'rocketride.home', {'name': 'Home', **_emitted()}, emit=True)

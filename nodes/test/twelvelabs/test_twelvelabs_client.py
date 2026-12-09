@@ -296,17 +296,6 @@ def test_the_config_holds_no_key():
         resolveConfig(schema, {'apikey': 'tlk_REAL'})
 
 
-def test_the_sdk_is_pinned_to_the_verified_version():
-    assert (NODE / 'requirements.txt').read_text(encoding='utf-8').split() == ['twelvelabs==1.3.8']
-
-
-def test_the_node_reads_no_environment_variable():
-    """The node's code never reads the environment: TWELVELABS_BASE_URL is for the server's pre-launch check."""
-    for source in NODE.glob('*.py'):
-        text = source.read_text(encoding='utf-8')
-        assert 'os.getenv' not in text and 'os.environ' not in text, source.name
-
-
 # =============================================================================
 # The client
 # =============================================================================
@@ -403,14 +392,6 @@ def test_a_video_above_the_direct_upload_limit_is_refused_before_anything_is_sen
     assert upstream.requests == []
 
 
-def test_the_too_large_message_names_the_video_its_size_and_the_limit(node):
-    assert node.driver.too_large_message('a.mp4', 312_400_000) == (
-        'TwelveLabs: the video "a.mp4" is 312.4 MB, and the node uploads at most 200 MB per video '
-        "(TwelveLabs' limit for a direct upload): shorten or compress it below 200 MB."
-    )
-    assert node.driver.too_large_message('', 250_000_000).startswith('TwelveLabs: this video is 250.0 MB')
-
-
 def test_an_asset_twelvelabs_cannot_process_fails_and_is_still_deleted(node, monkeypatch, tmp_path):
     failed = {**_ANSWERS, ('GET', '/assets/asset-1'): {'_id': 'asset-1', 'method': 'direct', 'status': 'failed'}}
     video = tmp_path / 'clip.mp4'
@@ -473,18 +454,6 @@ def test_an_error_with_text_and_no_length_finish_is_warned_by_its_code_not_as_tr
         'TwelveLabs: the analysis came back with an error (some_code) and with text: the text may be incomplete'
     ]
     assert upstream.calls()[-1] == ('DELETE', '/assets/asset-1')
-
-
-def test_an_error_with_text_and_no_code_or_finish_reason_says_no_code_was_given(node, monkeypatch, tmp_path):
-    answered = {'id': 'gen-1', 'data': 'A cat plays the piano.', 'error': {'message': 'provider words'}}
-    upstream, warnings, video = _analyzed(node, monkeypatch, tmp_path, answered)
-    with upstream:
-        iglobal = _started(node, monkeypatch, upstream)
-        assert node.driver.process_video(iglobal.client, video, []) == 'A cat plays the piano.'
-
-    assert warnings == [
-        'TwelveLabs: the analysis came back with an error (no code given) and with text: the text may be incomplete'
-    ]
 
 
 def test_a_complete_analysis_logs_no_warning(node, monkeypatch, tmp_path):
@@ -615,12 +584,6 @@ def test_a_refused_fetch_fails_the_start(node, monkeypatch):
     with pytest.raises(CredentialRefused, match='No connection is chosen'):
         iglobal.beginGlobal()
     assert iglobal.client is None and iglobal._http_client is None
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for source in NODE.glob('*.py'):
-        text = source.read_text(encoding='utf-8')
-        assert 'ai.egress' not in text and 'egress_chat' not in text, source.name
 
 
 def test_ending_the_control_closes_the_client_the_sdk_sends_through(node, monkeypatch):

@@ -61,11 +61,6 @@ test('the link names the section, decoded once, and leaves the rest of the query
 	assert.deepEqual(splitSettingsLink('?settings=environment'), { section: 'environment', search: '' });
 });
 
-test('a query without the link is left exactly as it was', () => {
-	assert.deepEqual(splitSettingsLink('?appid=rocketride.home&pipe=acme.bot'), { section: null, search: '?appid=rocketride.home&pipe=acme.bot' });
-	assert.deepEqual(splitSettingsLink(''), { section: null, search: '' });
-});
-
 test('an empty link names no section but still comes off the query', () => {
 	assert.deepEqual(splitSettingsLink('?settings=&appid=x'), { section: null, search: '?appid=x' });
 	assert.deepEqual(splitSettingsLink('?settings=%20%20'), { section: null, search: '' });

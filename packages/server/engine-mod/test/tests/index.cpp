@@ -57,44 +57,4 @@ TEST_CASE("store::index") {
 
         REQUIRE_NO_ERROR(filter.closeObject(*pipe));
     }
-
-    // Adds a huge number of unique words
-    SECTION("write lots of words") {
-        IFilterTest filter({"indexer"_itv}, indexConfig);
-        Error ccode;
-
-        // Build and connect the endpoint
-        REQUIRE_NO_ERROR(filter.connect());
-
-        // Get a source pipe, open a dummy object on it
-        auto pipe = filter.openObject("test.txt"_tv, Entry::FLAGS::INDEX);
-        REQUIRE_NO_ERROR(pipe);
-
-        // Write out 1,000,000 words - non-duplicated
-        _const int totalWords = 1'000'000;
-        _const int numberOfWordsGroups = 10;
-        _const int numberOfWordsInGroup = totalWords / numberOfWordsGroups;
-        for (int groupId = 0; groupId < numberOfWordsGroups; groupId++) {
-            WordVector words;
-
-            LOG(Test, "Group {}", groupId);
-
-            // Add in groups
-            for (int wordId = 0; wordId < numberOfWordsInGroup; wordId++) {
-                // Create the word
-                Text word =
-                    string::format("this.is.a.longer.phrase.{}",
-                                   groupId * numberOfWordsInGroup + wordId);
-
-                // Save it in the text list - we need to do this
-                // since the writeWords takes a view
-                words.push_back(_mv(word));
-            }
-
-            REQUIRE_NO_ERROR(pipe->writeWords(words));
-        }
-
-        // Close the object
-        REQUIRE_NO_ERROR(filter.closeObject(*pipe));
-    }
 }

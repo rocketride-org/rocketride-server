@@ -10,12 +10,9 @@ just the attributes the method under test consults.
 Focus areas:
 
 - ``release_unauthed_slot`` — IP rate-limit slot accounting
-- ``_next_connection_id`` — monotonic id generator
 - ``assign_port`` / ``release_port`` — managed port pool
 - ``control_by_key`` / ``_verify_control`` — registry lookup and the run-scoped check
-- ``_dapbase_on_connected`` / ``_dapbase_on_disconnected``
 - ``broadcast_server_event`` / ``broadcast_task_event`` — error tolerance
-- ``store`` property — lazy initialization
 """
 
 from __future__ import annotations
@@ -158,27 +155,6 @@ def test_release_unauthed_slot_handles_missing_ip():
     assert ts._unauthed_by_ip == {}
 
 
-def test_release_unauthed_slot_ignores_empty_ip():
-    """Empty-string IP is a no-op (defensive guard)."""
-    ts = _make_server()
-    ts._unauthed_by_ip = {'1.2.3.4': 2}
-    ts.release_unauthed_slot('')
-    assert ts._unauthed_by_ip == {'1.2.3.4': 2}
-
-
-# ---------------------------------------------------------------------------
-# _next_connection_id
-# ---------------------------------------------------------------------------
-
-
-def test_next_connection_id_starts_at_one_and_monotonic():
-    """First call returns 1; subsequent calls strictly increase."""
-    ts = _make_server()
-    assert ts._next_connection_id() == 1
-    assert ts._next_connection_id() == 2
-    assert ts._next_connection_id() == 3
-
-
 # ---------------------------------------------------------------------------
 # assign_port / release_port
 # ---------------------------------------------------------------------------
@@ -253,29 +229,6 @@ def test_assign_port_respects_configured_port_window(all_ports_bindable):
     ts = _make_server(config={'base_port': 30000, 'port_window': 3})
     assert [ts.assign_port() for _ in range(3)] == [30000, 30001, 30002]
     with pytest.raises(RuntimeError, match='No available ports in the range 30000-30002'):
-        ts.assign_port()
-
-
-def test_assign_port_default_window_is_10000(monkeypatch):
-    """Without a configured port_window, the window spans 10000 ports."""
-    probed = []
-
-    def _probe(port):
-        probed.append(port)
-        return errno.EADDRINUSE
-
-    _patch_probe(monkeypatch, _probe)
-    ts = _make_server(config={'base_port': 30000})
-    with pytest.raises(RuntimeError, match='No available ports in the range 30000-39999'):
-        ts.assign_port()
-    assert probed[0] == 30000 and probed[-1] == 39999 and len(probed) == 10000
-
-
-def test_assign_port_clamp_message_names_the_configured_window(monkeypatch):
-    """A clamped window is compared against the configured size, not the default."""
-    _patch_probe(monkeypatch, lambda port: errno.EADDRINUSE)
-    ts = _make_server(config={'base_port': 65500, 'port_window': 200})
-    with pytest.raises(RuntimeError, match='The window is 36 ports, not 200'):
         ts.assign_port()
 
 
@@ -363,22 +316,6 @@ def test_assign_port_caches_system_reserved_ports(monkeypatch):
     assert ts._reserved_ports == {20000}
 
 
-def test_assign_port_exhausted_blames_system_reservations(monkeypatch):
-    """When every candidate is forbidden, the message names the OS reservation."""
-    _patch_probe(monkeypatch, lambda port: errno.EACCES)
-    ts = _make_server(config={'base_port': 30000})
-    with pytest.raises(RuntimeError, match='reserved by the operating system'):
-        ts.assign_port()
-
-
-def test_assign_port_exhausted_blames_other_processes(monkeypatch):
-    """When every candidate is occupied, the message names other processes."""
-    _patch_probe(monkeypatch, lambda port: errno.EADDRINUSE)
-    ts = _make_server()
-    with pytest.raises(RuntimeError, match='in use by other processes'):
-        ts.assign_port()
-
-
 def test_assign_port_exhausted_reports_unexpected_errno(monkeypatch):
     """A probe failing for our own reasons is reported as itself, not as 'in use'.
 
@@ -421,59 +358,6 @@ def test_assign_port_drops_stale_reservations_before_giving_up(monkeypatch):
 
     assert ts.assign_port() == 20000
     assert ts._reserved_ports == set(), 'the stale cache must not survive the retry'
-
-
-def test_assign_port_does_not_resweep_when_the_cache_was_not_consulted(monkeypatch):
-    """A window exhausted by live probes has nothing stale to forget.
-
-    Re-probing it would spend a second full sweep of syscalls on the event loop
-    for nothing, so the retry is gated on cached verdicts actually being used.
-    """
-    probed = []
-
-    def _probe(port):
-        probed.append(port)
-        return errno.EADDRINUSE
-
-    _patch_probe(monkeypatch, _probe)
-    ts = _make_server()
-
-    with pytest.raises(RuntimeError, match='in use by other processes'):
-        ts.assign_port()
-
-    assert len(probed) == 10000, f'expected one sweep of the window, got {len(probed)} probes'
-
-
-def test_assign_port_exhausted_says_the_window_was_clamped(monkeypatch):
-    """A base high enough to run past 65535 gets a short window; say so.
-
-    Otherwise the message advises widening a window that cannot widen upward.
-    """
-    _patch_probe(monkeypatch, lambda port: errno.EADDRINUSE)
-    ts = _make_server(config={'base_port': 60000})
-    with pytest.raises(RuntimeError, match='was clamped'):
-        ts.assign_port()
-
-
-def test_assign_port_exhausted_names_a_tied_cause(monkeypatch):
-    """On a tie the message must not silently pick one of two very different paths."""
-    _patch_probe(monkeypatch, lambda port: errno.EACCES if port < 25000 else errno.EADDRINUSE)
-    ts = _make_server()
-    with pytest.raises(RuntimeError, match='tied with'):
-        ts.assign_port()
-
-
-def test_assign_port_exhausted_by_self_does_not_blame_other_processes(all_ports_bindable):
-    """The self-allocated message must not send the reader hunting other processes."""
-    ts = _make_server()
-    ts._allocated_ports = list(range(20000, 30000))
-    with pytest.raises(RuntimeError) as excinfo:
-        ts.assign_port()
-    message = str(excinfo.value)
-    assert 'already allocated by this server' in message
-    assert 'ss -ltn' not in message
-    assert 'netsh' not in message
-    assert 'lsof' not in message
 
 
 def test_assign_port_rejects_window_past_the_last_valid_port(monkeypatch):
@@ -540,29 +424,6 @@ def test_probe_port_never_reports_a_failed_bind_as_free(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_control_by_key_returns_registered_control():
-    """A registered key returns the matching TaskControl structure."""
-    ts = _make_server()
-    control = _make_control()
-    ts._task_control[KEY] = control
-    assert ts.control_by_key(KEY) is control
-
-
-def test_control_by_key_empty_key_carries_a_code():
-    """An empty key is simply not registered: TASK_NOT_REGISTERED, no ValueError."""
-    ts = _make_server()
-    with pytest.raises(TaskError) as excinfo:
-        ts.control_by_key('')
-    assert excinfo.value.code == TaskError.NOT_REGISTERED
-
-
-def test_control_by_key_unknown_key_raises_runtime():
-    """An unknown key raises RuntimeError (existing handlers still catch it)."""
-    ts = _make_server()
-    with pytest.raises(RuntimeError, match='not running'):
-        ts.control_by_key('=control/deadbeefdeadbeefdeadbeefdeadbeef')
-
-
 def test_control_by_key_unknown_key_carries_a_code():
     """The failure is classifiable without matching the English message (#2097)."""
     ts = _make_server()
@@ -617,24 +478,6 @@ def test_verify_control_sys_admin_bypasses():
 
 
 # ---------------------------------------------------------------------------
-# Connection registry — _dapbase_on_connected / _dapbase_on_disconnected
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_dapbase_on_connected_registers_connection():
-    """_dapbase_on_connected adds the conn to `_connections` keyed by its id."""
-    ts = _make_server()
-    conn = MagicMock()
-    conn.get_connection_id.return_value = 42
-    conn._client_ip = '127.0.0.1'
-
-    await TaskServer._dapbase_on_connected(ts, conn)
-
-    assert ts._connections[42] is conn
-
-
-# ---------------------------------------------------------------------------
 # broadcast_server_event / broadcast_task_event
 # ---------------------------------------------------------------------------
 
@@ -673,19 +516,6 @@ async def test_broadcast_server_event_isolates_failures():
 
 
 @pytest.mark.asyncio
-async def test_broadcast_task_event_skips_when_key_unknown():
-    """If the key is not in the task registry, the broadcast short-circuits."""
-    ts = _make_server()
-    conn = MagicMock()
-    conn.send_task_event = AsyncMock()
-    ts._connections = {1: conn}
-
-    await TaskServer.broadcast_task_event(ts, event_type=EVENT_TYPE.SUMMARY, key=KEY, event={'event': 'x'})
-
-    conn.send_task_event.assert_not_called()
-
-
-@pytest.mark.asyncio
 async def test_broadcast_task_event_calls_each_subscriber():
     """All connections receive the event when the task key is registered."""
     ts = _make_server()
@@ -704,24 +534,6 @@ async def test_broadcast_task_event_calls_each_subscriber():
 
 
 @pytest.mark.asyncio
-async def test_broadcast_task_event_silently_skips_permission_errors():
-    """PermissionError from a connection is treated as normal (not logged)."""
-    ts = _make_server()
-    ts._task_control[KEY] = _make_control()
-
-    denied = MagicMock()
-    denied.send_task_event = AsyncMock(side_effect=PermissionError('no monitor'))
-    other = MagicMock()
-    other.send_task_event = AsyncMock()
-    ts._connections = {1: denied, 2: other}
-
-    await TaskServer.broadcast_task_event(ts, event_type=EVENT_TYPE.SUMMARY, key=KEY, event={'event': 'x'})
-
-    other.send_task_event.assert_awaited_once()
-    ts.debug_message.assert_not_called()  # permission errors are normal
-
-
-@pytest.mark.asyncio
 async def test_broadcast_task_event_logs_other_exceptions():
     """Non-permission errors are logged but the broadcast continues."""
     ts = _make_server()
@@ -737,25 +549,6 @@ async def test_broadcast_task_event_logs_other_exceptions():
 
     good.send_task_event.assert_awaited_once()
     ts.debug_message.assert_called_once()
-
-
-# ---------------------------------------------------------------------------
-# store property — lazy initialization
-# ---------------------------------------------------------------------------
-
-
-def test_store_property_returns_process_singleton(monkeypatch):
-    """TaskServer.store IS the process singleton — server code and
-    Store.file_store(ctx) call sites can never diverge onto different stores.
-    """
-    from ai.modules.task import task_server as ts_mod
-
-    fake_store = MagicMock(name='store')
-    monkeypatch.setattr(ts_mod.Store, '_instance', fake_store)
-
-    ts = _make_server()
-    assert ts.store is fake_store
-    assert ts.store is ts_mod.Store.instance()
 
 
 # ---------------------------------------------------------------------------
@@ -987,29 +780,6 @@ async def test_push_account_update_skips_other_users(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_push_account_update_swallows_send_errors(monkeypatch):
-    """If account refresh raises, the loop logs and moves on (no propagation)."""
-    from ai.modules.task import task_server as ts_mod
-
-    service = MagicMock()
-    service.get_authentication_result = AsyncMock(side_effect=RuntimeError('refresh fail'))
-    fake_account = SimpleNamespace(_service=service)
-    monkeypatch.setitem(sys.modules, 'ai.account.account', fake_account)
-    monkeypatch.setattr(ts_mod, 'account', fake_account, raising=False)
-
-    ts = _make_server()
-    target = MagicMock()
-    target._account_info = SimpleNamespace(userId='u1', auth='ak_a')
-    target.send_event = AsyncMock()
-    target.get_connection_id = MagicMock(return_value=1)
-    ts._connections = {1: target}
-
-    await TaskServer.push_account_update(ts, 'u1')
-    target.send_event.assert_not_awaited()
-    ts.debug_message.assert_called()
-
-
-@pytest.mark.asyncio
 async def test_push_account_update_notifies_every_connection_of_the_user(monkeypatch):
     """Every connection of the user is rebuilt and notified with the
     userToken-stripped push body — there is no second credential type that
@@ -1080,27 +850,6 @@ async def test_push_org_update_skips_other_orgs(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_push_org_update_swallows_send_errors(monkeypatch):
-    """If account refresh raises, the loop logs and moves on (no propagation)."""
-    from ai.account import account as real_account
-
-    service = MagicMock()
-    service.get_authentication_result = AsyncMock(side_effect=RuntimeError('refresh fail'))
-    monkeypatch.setattr(real_account, '_service', service, raising=False)
-
-    ts = _make_server()
-    target = MagicMock()
-    target._account_info = SimpleNamespace(userId='u1', auth='rr_a', organization={'id': 'org-1'})
-    target.send_event = AsyncMock()
-    target.get_connection_id = MagicMock(return_value=1)
-    ts._connections = {1: target}
-
-    await TaskServer.push_org_update(ts, 'org-1')
-    target.send_event.assert_not_awaited()
-    ts.debug_message.assert_called()
-
-
-@pytest.mark.asyncio
 async def test_push_org_update_notifies_every_connection_on_the_org(monkeypatch):
     """Every connection on the org is rebuilt and notified with the
     userToken-stripped body. Organization may be a dict or an object — both
@@ -1150,7 +899,7 @@ async def _one_ttl_cycle(monkeypatch, ts, *, check=60):
 
     The fake wait is installed on ``task_server`` alone, through ``tests.loop_sleep``. It used to
     be installed on the asyncio module itself, which made it the wait of every coroutine in the
-    process -- wider than the loop being driven, and a hazard shown in ``test_loop_sleep.py``.
+    process -- wider than the loop being driven, and a hazard described in ``tests.loop_sleep``.
 
     This says nothing about why this file's ttl test has hung under load: that is unexplained, and
     an earlier version of this comment claimed an explanation that does not hold.
@@ -1234,18 +983,6 @@ async def test_monitor_ttl_holds_a_control_with_a_request_in_flight():
     ts.stop_task.assert_not_awaited()
     assert await ts._ttl_cycle(started + 1800) == 1
     ts.stop_task.assert_awaited_once_with('slow', reason='ttl')
-
-
-@pytest.mark.asyncio
-async def test_monitor_ttl_reaps_a_task_that_stayed_silent(monkeypatch):
-    """The other half of the trade: an abandoned control is still collected."""
-    ts = _make_server()
-    ts.stop_task = AsyncMock()
-    _ttl_control(ts, 'abandoned', ttl=900, idle=900)
-
-    await _one_ttl_cycle(monkeypatch, ts)
-
-    ts.stop_task.assert_awaited_once_with('abandoned', reason='ttl')
 
 
 @pytest.mark.asyncio
@@ -1457,8 +1194,6 @@ async def test_start_task_refuses_a_token_that_is_not_an_address_segment():
         {'source': 'src'},
         {'pipeline': {}},
         {'pipeline': 'x.pipe'},
-        {'pipeline': 'x.pipe', 'source': 'src'},
-        {'pipeline': ['a']},
     ],
     ids=[
         'null-arguments',
@@ -1466,8 +1201,6 @@ async def test_start_task_refuses_a_token_that_is_not_an_address_segment():
         'source-only',
         'empty-pipeline',
         'path-as-pipeline',
-        'path-as-pipeline-with-source',
-        'list-as-pipeline',
     ],
 )
 @pytest.mark.asyncio

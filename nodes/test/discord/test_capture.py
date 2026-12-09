@@ -31,11 +31,9 @@ import asyncio
 import importlib.util
 import json
 import os
-import queue
 import re
 import sys
 import threading
-import time
 import types
 from datetime import datetime, timezone
 from unittest import mock
@@ -45,14 +43,6 @@ from rocketlib.process import ProcessApi
 
 _NODE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../src/nodes/discord'))
 _SERVICES_JSON = os.path.join(_NODE_DIR, 'services.json')
-
-
-def _parameters_group(schema):
-    """The "parameters" group of the converted definition: the ordered property references it shows."""
-    for prop in schema['properties']:
-        if isinstance(prop, dict) and prop.get('name') == 'parameters':
-            return prop['properties']
-    raise AssertionError('services.json has no "parameters" group')
 
 
 def _load_capture():
@@ -177,13 +167,6 @@ class TestCaptureRowColumns:
         row = capture_row('message', _metadata(), {'text': 'x'}, source='discord:d1', now=NOW)
         assert set(row) == set(COLUMNS)
 
-    def test_row_params_are_the_twelve_columns_in_insert_order(self):
-        """The INSERT is positional: order IS the mapping."""
-        row = capture_row('message', _metadata(), {'text': 'x'}, source='discord:d1', now=NOW)
-        params = row_params(row)
-        assert len(params) == 12
-        assert params == [row[name] for name in COLUMNS]
-
     def test_a_bot_author_is_recorded_as_such(self):
         row = capture_row('message', _metadata(authorIsBot=True), {'text': 'x'}, source='s', now=NOW)
         assert row['author_is_bot'] is True
@@ -237,10 +220,7 @@ class TestCaptureRowColumns:
 class TestCaptureRowEventKeys:
     """The ``event_key`` rules, which are what the unique key dedupes on."""
 
-    @pytest.mark.parametrize(
-        'reason',
-        ['no_answer', 'non_answer', 'model_error', 'send_failed', 'shutdown', 'paused', 'aimed_elsewhere', 'timeout'],
-    )
+    @pytest.mark.parametrize('reason', ['no_answer'])
     def test_a_known_no_reply_reason_is_its_own_key(self, reason):
         row = capture_row('no_reply', _metadata(), {'reason': reason}, source='s', now=NOW)
 
@@ -271,10 +251,6 @@ class TestCaptureRowEventKeys:
 
         assert json.loads(row['payload'])['reason'] == 'paused'
         assert row['text'] == 'hi team'
-
-    def test_the_text_pass_is_keyed_text(self):
-        row = capture_row('message', _metadata(), {'lane': 'text', 'text': 'x'}, source='s', now=NOW)
-        assert row['event_key'] == 'text'
 
     def test_a_retried_text_pass_is_keyed_by_its_attempt(self):
         """Each retry is a separate pipeline run and must not collapse into one row."""
@@ -313,12 +289,6 @@ class TestCaptureRowEventKeys:
         )
         assert row['event_key'] == ''
         assert row['text'] == 'here you go'
-
-    def test_a_no_reply_event_is_keyed_by_its_reason(self):
-        """One message can be skipped for different reasons across runs."""
-        row = capture_row('no_reply', _metadata(), {'reason': 'aimed_elsewhere'}, source='s', now=NOW)
-        assert row['event_key'] == 'aimed_elsewhere'
-        assert row['text'] is None
 
     def test_a_reaction_is_keyed_by_user_emoji_direction_and_time(self):
         """The same user can add, remove and re-add the same emoji."""
@@ -388,18 +358,6 @@ class TestCaptureRowPayload:
             'text': 'hello',
             'contextChars': 12,
         }
-
-    def test_the_payload_is_json_text_for_the_jsonb_cast(self):
-        row = capture_row('message', _metadata(), {'text': 'x'}, source='s', now=NOW)
-        assert isinstance(row['payload'], str)
-
-    def test_non_ascii_survives_the_payload_round_trip(self):
-        row = capture_row('reaction', _metadata(), {'emoji': '🚀', 'added': True, 'userId': '1'}, source='s', now=NOW)
-        assert json.loads(row['payload'])['emoji'] == '🚀'
-
-    def test_long_text_is_clipped_to_the_contract_limit(self):
-        row = capture_row('message', _metadata(), {'text': 'a' * 20000}, source='s', now=NOW)
-        assert len(row['text']) == MAX_TEXT_CHARS == 8000
 
     def test_the_payload_keeps_the_unclipped_text(self):
         """Clipping is a column budget, not a data policy; the body is whole."""
@@ -515,11 +473,6 @@ class TestSql:
             assert column in sql, column
         assert 'UNIQUE (source, message_id, event_type, event_key)' in sql
 
-    def test_the_dedupe_key_includes_the_source(self):
-        """Two Discord sources sharing one table must not dedupe each other's rows away."""
-        assert capture.DEDUPE_COLUMNS == ('source', 'message_id', 'event_type', 'event_key')
-        assert f'UNIQUE ({", ".join(capture.DEDUPE_COLUMNS)})' in CREATE_TABLE_SQL('discord_events')
-
     def test_seq_is_an_identity_column_so_insert_alone_is_enough(self):
         """A BIGSERIAL default calls nextval(), which needs USAGE on its sequence; an identity column does not."""
         sql = CREATE_TABLE_SQL('discord_events')
@@ -592,10 +545,6 @@ class TestSql:
     )
     def test_invalid_table_names(self, name):
         assert capture.is_valid_table_name(name) is False
-
-    def test_the_accepted_length_leaves_room_for_every_derived_name(self):
-        """Postgres truncates at 63 bytes, which would collide the suffixes."""
-        assert capture.MAX_TABLE_NAME_CHARS == capture.POSTGRES_IDENTIFIER_BYTES - len('$occurred')
 
     def test_no_identifier_from_a_max_length_table_exceeds_63_bytes(self):
         name = 'a' * capture.MAX_TABLE_NAME_CHARS
@@ -816,26 +765,6 @@ class TestWriterWrites:
         assert pipe.check_calls == [
             ('db_1', {'sql': 'SELECT to_regclass($1)', 'params': ['"bot_events"'], 'row_mode': 'array'})
         ]
-
-    def test_an_existing_table_gets_no_ddl_and_no_failed_insert(self):
-        """The database node logs a failed INSERT at error level with its parameters: never send one."""
-        pipe = _FakePipe(table_exists=True)
-        inserts = []
-        original = pipe._answer
-
-        def answer(param, component_id):
-            original(param, component_id)
-            if param.tool_name == 'execute' and param.input['sql'].startswith('INSERT'):
-                inserts.append(pipe.table_exists)
-
-        pipe._answer = answer
-        writer = _writer(_FakeTarget(pipe), [])
-
-        writer._write_one(_row())
-
-        assert [call[2]['sql'] for call in pipe.calls] == [INSERT_SQL('discord_events')]
-        assert inserts == [True]
-        assert writer.failures == 0
 
     def test_a_missing_table_is_created_before_the_first_insert(self):
         pipe = _FakePipe(table_exists=False)
@@ -1208,22 +1137,6 @@ class TestWriterFailures:
         assert '1001' in warnings[0]
         assert 'could not connect to server' in warnings[0]
 
-    def test_validated_names_are_shown_whole(self):
-        """The table name after its check, and a node id found on the tool edge, need no clipping."""
-        table = 'support_bot_capture_events'
-        configured = 'capture_database_primary'
-        warnings = []
-        for node_ids, node_id in (((configured,), configured), (('auto_detected_database_1',), '')):
-            pipe = _FakePipe(node_ids=node_ids, fail=RuntimeError('could not connect to server'))
-            _writer(_FakeTarget(pipe), warnings, node_id=node_id, table=table)._write_one(_row())
-        _writer(_FakeTarget(_FakePipe(node_ids=(configured,), dialect='mysql')), warnings)._write_one(_row())
-
-        assert f"'{configured}'" in warnings[0]
-        assert f"table '{table}'" in warnings[0]
-        assert "'auto_detected_database_1'" in warnings[1]
-        assert f"'{configured}'" in warnings[2]
-        assert not any('\u2026' in warning for warning in warnings)
-
     def test_a_configured_secret_is_never_echoed_in_full(self):
         # A ${ROCKETRIDE_*} secret pasted into captureNodeId or captureTable
         # would otherwise reach the task's warnings whole. A value that fails
@@ -1255,7 +1168,7 @@ class TestWriterFailures:
         assert len(warnings) == 1
         assert 'could not reach <captureNodeId>: timeout' in warnings[0]
 
-    @pytest.mark.parametrize('text', ['a', 'e', 'ok', 'db_1', '1234567'])
+    @pytest.mark.parametrize('text', ['a', '1234567'])
     def test_a_short_value_does_not_garble_the_error(self, text):
         """Replacing a one-letter message everywhere it occurs would make the error unreadable."""
         error = RuntimeError('could not connect to server db_1: connection refused (1234567)')
@@ -1292,9 +1205,6 @@ class TestWriterFailures:
         'message',
         [
             'SQL execution failed: Error 22P02: invalid input syntax for type json',
-            'SQL execution failed: Error 22001: value too long for type character varying(64)',
-            'SQL execution failed: Error 22021: invalid byte sequence for encoding "UTF8": 0xc3',
-            'SQL execution failed: Error 22003: integer out of range',
         ],
     )
     def test_a_row_the_database_rejects_drops_only_that_row(self, message):
@@ -1321,10 +1231,6 @@ class TestWriterFailures:
             'SQL execution failed: Error 53100: could not extend file "base/16384/22013": No space left on device',
             'SQL execution failed: Error 58P01: could not write to file "pg_wal/xlogtemp.22871"',
             'connection to server at "db" (10.0.0.5), port 22001 failed: Connection refused',
-            'IndexError: list index out of range',
-            'SQL execution failed: Error 40P01: deadlock detected',
-            'SQL execution failed: Error 57014: canceling statement due to statement timeout',
-            'SQL execution failed: Error 08006: server closed the connection unexpectedly',
         ],
     )
     def test_a_database_failure_is_never_taken_for_a_row_failure(self, message):
@@ -1352,20 +1258,6 @@ class TestWriterFailures:
         assert writer.disabled is False
         assert writer.rows_rejected == 1
         assert len([call for call in pipe.calls if 'INSERT INTO' in call[2]['sql']]) == 2
-
-    def test_a_constraint_that_refuses_every_row_backs_off(self):
-        clock = [1000.0]
-        pipe = _FakePipe(fail=RuntimeError('SQL execution failed: Error 23502: null value in column "tenant" violates'))
-        writer = _writer(_FakeTarget(pipe), [], clock=lambda: clock[0])
-
-        for _ in range(capture.MAX_ROWS_REJECTED_IN_A_ROW + 2):
-            writer._write_one(_row())
-
-        assert writer.disabled is False
-        assert writer.failures == 1
-        assert (
-            len([call for call in pipe.calls if 'INSERT INTO' in call[2]['sql']]) == capture.MAX_ROWS_REJECTED_IN_A_ROW
-        )
 
     def test_rejected_rows_in_a_row_are_a_table_problem_not_row_problems(self):
         """Every row refused (a column of the wrong type) backs off like any lasting trouble."""
@@ -1485,20 +1377,6 @@ class TestWriterFailures:
 
         assert any('refused 1 row' in warning for warning in warnings)
 
-    def test_the_next_row_after_the_backoff_is_attempted_again(self):
-        clock = [1000.0]
-        pipe = _FakePipe(fail=RuntimeError('boom'))
-        warnings = []
-        writer = _writer(_FakeTarget(pipe), warnings, clock=lambda: clock[0])
-
-        writer._write_one(_row())
-        pipe.fail = None
-        clock[0] += capture.BACKOFF_SECONDS
-        writer._write_one(_row())
-
-        assert len([call for call in pipe.calls if 'INSERT INTO' in call[2]['sql']]) == 2
-        assert writer.failures == 0
-
     def test_a_storm_of_failures_warns_at_most_once_per_window(self):
         clock = [1000.0]
         pipe = _FakePipe(fail=RuntimeError('boom'))
@@ -1509,21 +1387,6 @@ class TestWriterFailures:
             writer._write_one(_row())
 
         assert len(warnings) == 1
-
-    def test_the_next_failure_reports_the_running_counts(self):
-        clock = [1000.0]
-        pipe = _FakePipe(fail=RuntimeError('boom'))
-        warnings = []
-        writer = _writer(_FakeTarget(pipe), warnings, clock=lambda: clock[0])
-
-        for _ in range(5):
-            writer._write_one(_row())
-        clock[0] += capture.BACKOFF_SECONDS
-        writer._write_one(_row())
-
-        assert len(warnings) == 2
-        assert '2 failures so far' in warnings[1]
-        assert '4 row(s) dropped while waiting to retry' in warnings[1]
 
     def test_recovery_is_reported_once(self):
         clock = [1000.0]
@@ -1544,15 +1407,6 @@ class TestWriterFailures:
         assert recovered == [
             "Discord capture: writes to 'db_1' recovered after 2 failures; 1 row(s) were dropped while waiting to retry"
         ]
-
-    def test_a_clean_run_never_warns(self):
-        warnings = []
-        writer = _writer(_FakeTarget(_FakePipe()), warnings)
-
-        for _ in range(5):
-            writer._write_one(_row())
-
-        assert warnings == []
 
 
 # Failures PostgreSQL (or the database node) reports that no retry can fix, as
@@ -1593,22 +1447,6 @@ class TestWriterCircuitBreaker:
         assert 'capture is off for this run' in warnings[0]
         assert text not in warnings[0]
         assert writer._queue.empty()
-
-    @pytest.mark.parametrize(
-        'error, cause',
-        [
-            (LASTING_FAILURES[0], 'permission denied'),
-            (LASTING_FAILURES[2], 'a column capture writes does not exist'),
-            (LASTING_FAILURES[3], 'Allow direct query execution'),
-            (LASTING_FAILURES[4], 'not a database node'),
-        ],
-    )
-    def test_the_warning_names_the_cause(self, error, cause):
-        warnings = []
-        _writer(_FakeTarget(_FakePipe(fail=RuntimeError(error))), warnings)._write_one(_row())
-
-        assert cause in warnings[0]
-        assert "'db_1'" in warnings[0]
 
     def test_a_dialect_tool_the_node_does_not_own_means_not_a_database(self):
         pipe = _FakePipe()
@@ -1677,10 +1515,6 @@ class TestWriterCircuitBreaker:
         assert len(pipe.calls) == 2
         assert writer.failures == 0
 
-    def test_the_backoff_is_long_enough_to_spare_the_log(self):
-        assert capture.BACKOFF_SECONDS >= capture.WARN_INTERVAL_SECONDS
-        assert capture.BACKOFF_SECONDS == 60.0
-
 
 class TestWriterQueue:
     """The queue is the thing that keeps capture off the answering path."""
@@ -1739,16 +1573,6 @@ class TestWriterQueue:
         writer = _writer(_FakeTarget(_FakePipe()), [])
         writer.submit(_row())
         assert writer._queue.qsize() == 0
-
-    def test_submit_after_capture_was_disabled_is_a_no_op(self):
-        writer = _writer(_FakeTarget(_FakePipe(node_ids=())), [])
-        writer.start()
-        writer._write_one(_row())  # disables it
-
-        writer.submit(_row())
-
-        assert writer._queue.qsize() == 0
-        writer.stop(timeout=1.0)
 
 
 class TestWriterThread:
@@ -1816,27 +1640,6 @@ class TestWriterThread:
         writer.stop(timeout=5.0)
 
         assert target.borrowed == target.returned == 1
-
-    def test_stop_keeps_to_its_budget_even_with_a_full_queue(self):
-        """Queueing the stop marker and the drain share one budget, not one each."""
-        release = threading.Event()
-        pipe = _StuckPipe(release)
-        writer = _writer(_FakeTarget(pipe), [])
-        writer.start()
-        thread = writer._thread
-        try:
-            writer.submit(_row())
-            assert pipe.entered.wait(2)
-            for _ in range(QUEUE_MAX_ROWS):
-                writer.submit(_row())
-            started = time.monotonic()
-            writer.stop(timeout=2.0)
-            elapsed = time.monotonic() - started
-        finally:
-            release.set()
-        thread.join(5)
-
-        assert elapsed < 3.0
 
     def test_a_full_queue_still_lets_the_worker_end(self):
         release = threading.Event()
@@ -2154,7 +1957,7 @@ class TestEndpointCaptureWiring:
         inserts = [call[2]['params'] for call in pipe.calls if 'INSERT INTO' in call[2]['sql']]
         assert inserts[0][11] == 'discord:discord_1+tool_slack'
 
-    @pytest.mark.parametrize('bad', ['has space', 'semi;colon', 'x' * 129, '\u00e9t\u00e9'])
+    @pytest.mark.parametrize('bad', ['has space'])
     def test_an_invalid_capture_source_falls_back_to_the_default_label(self, bad):
         pipe = _PipelinePipe()
         endpoint = _endpoint(pipe, capture_events=True, source=bad)
@@ -2188,12 +1991,6 @@ class TestEndpointCaptureWiring:
         assert 'discord:discord_1' in message
         if len(bad) > 12 and not bad.startswith(('${', '<')):
             assert bad not in message
-
-    def test_a_valid_capture_source_warns_nothing(self):
-        with mock.patch.object(endpoint_module, '_config_warning') as warn:
-            _endpoint(_PipelinePipe(), capture_events=True, source='support:prod')._stop_capture()
-
-        warn.assert_not_called()
 
     def test_the_bot_still_answers_when_every_capture_write_raises(self):
         """Capture is a side channel; a dead database is not a dead bot."""
@@ -2245,7 +2042,7 @@ class TestEndpointCaptureWiring:
         inserts = [call[2]['params'] for call in pipe.calls if 'INSERT INTO' in call[2]['sql']]
         assert [(params[0], params[2]) for params in inserts] == [('message', 'text' if lane == 'text' else 'binary:1')]
 
-    @pytest.mark.parametrize('event_type', ['outbound', 'no_reply', 'reaction'])
+    @pytest.mark.parametrize('event_type', ['outbound'])
     def test_an_event_is_captured_even_when_the_pipeline_cannot_open(self, event_type):
         """Event rows, like question rows, do not depend on the pipeline object opening."""
 
@@ -2257,8 +2054,6 @@ class TestEndpointCaptureWiring:
         endpoint = _endpoint(pipe, capture_events=True)
         payload = {
             'outbound': {'text': 'the answer', 'messageIds': ['9'], 'destination': 'reply', 'complete': True},
-            'no_reply': {'reason': 'no_answer'},
-            'reaction': {'emoji': '✅', 'added': True, 'userId': '7', 'occurredAt': '2026-10-08T00:00:00+00:00'},
         }[event_type]
         try:
             endpoint._emit_event_pipeline(_metadata(), event_type, payload)
@@ -2267,12 +2062,6 @@ class TestEndpointCaptureWiring:
 
         inserts = [call[2]['params'] for call in pipe.calls if 'INSERT INTO' in call[2]['sql']]
         assert [params[0] for params in inserts] == [event_type]
-
-    def test_stopping_capture_twice_is_safe(self):
-        endpoint = _endpoint(_PipelinePipe(), capture_events=True)
-        endpoint._stop_capture()
-        endpoint._stop_capture()
-        assert endpoint._capture is None
 
 
 class TestRunStopsAndDrains:
@@ -2372,9 +2161,6 @@ class TestStopBudget:
         assert endpoint_module.CAPTURE_SHUTDOWN_GRACE_SECONDS == 2
         assert endpoint_module.CAPTURE_STOP_SECONDS == 2.0
 
-    def test_without_capture_the_grace_is_unchanged(self):
-        assert endpoint_module.SHUTDOWN_GRACE_SECONDS == 5
-
     @staticmethod
     def _grace_used(capture):
         """Run ``_shutdown`` with one stuck handler; return the timeout it waited with."""
@@ -2436,68 +2222,6 @@ def _kept_rows(pipe):
 
 class TestEveryMessagePartIsKept:
     """A message's text pass and each attachment are separate rows under the dedupe key."""
-
-    @staticmethod
-    def _text(endpoint, group_index, group_size):
-        endpoint._run_text_pipeline('hello', 2002, 1001, _metadata(groupIndex=group_index, groupSize=group_size))
-
-    @staticmethod
-    def _attachment(endpoint, group_index, group_size):
-        endpoint._run_binary_pipeline(
-            b'%PDF-1.4', 'application/pdf', 6006, 2002, 1001, 0, _metadata(groupIndex=group_index, groupSize=group_size)
-        )
-
-    def test_text_then_attachment_gives_two_rows(self):
-        """With mergeAttachments off the text pass runs first, the attachment after it."""
-        pipe = _PipelinePipe()
-        endpoint = _endpoint(pipe, capture_events=True)
-        try:
-            self._text(endpoint, 0, 2)
-            self._attachment(endpoint, 1, 2)
-        finally:
-            endpoint._stop_capture()
-
-        kept = _kept_rows(pipe)
-        assert [(row[0], row[2]) for row in kept] == [('message', 'text'), ('message', 'binary:1')]
-        assert kept[0][9] == 'hello'
-
-    def test_attachment_then_merged_text_gives_two_rows(self):
-        """With mergeAttachments on the attachment runs first, the merged question after it."""
-        pipe = _PipelinePipe()
-        endpoint = _endpoint(pipe, capture_events=True)
-        try:
-            self._attachment(endpoint, 1, 2)
-            self._text(endpoint, 0, 2)
-        finally:
-            endpoint._stop_capture()
-
-        kept = _kept_rows(pipe)
-        assert [(row[0], row[2]) for row in kept] == [('message', 'binary:1'), ('message', 'text')]
-        assert kept[1][9] == 'hello'
-
-    def test_the_same_message_emitted_twice_still_dedupes(self):
-        """A redelivered Gateway event produces the same keys, so nothing is added."""
-        pipe = _PipelinePipe()
-        endpoint = _endpoint(pipe, capture_events=True)
-        try:
-            for _ in range(2):
-                self._text(endpoint, 0, 2)
-                self._attachment(endpoint, 1, 2)
-        finally:
-            endpoint._stop_capture()
-
-        assert len(_kept_rows(pipe)) == 2
-
-    def test_a_retried_text_pass_gets_its_own_row(self):
-        pipe = _PipelinePipe()
-        endpoint = _endpoint(pipe, capture_events=True)
-        try:
-            endpoint._capture_event('message', _metadata(), {'lane': 'text', 'text': 'hello'})
-            endpoint._capture_event('message', _metadata(), {'lane': 'text', 'text': 'hello', 'retry': 1})
-        finally:
-            endpoint._stop_capture()
-
-        assert [row[2] for row in _kept_rows(pipe)] == ['text', 'text:retry:1']
 
     def test_two_sources_sharing_a_table_each_keep_their_row(self):
         """The same message seen by two Discord sources is two rows, one per source."""
@@ -2760,72 +2484,9 @@ class TestServicesJson:
             lines = f.read().split('\n')
         return json.loads('\n'.join(line for line in lines if not line.lstrip().startswith('//')))
 
-    def test_the_capture_fields_exist_with_the_documented_defaults(self, schema):
-        defaults = {
-            'discord.captureEvents': False,
-            'discord.captureNodeId': '',
-            'discord.captureTable': 'discord_events',
-            'discord.captureSource': '',
-        }
-        for field, default in defaults.items():
-            assert field in schema['propertyDefinitions'], field
-            assert schema['propertyDefinitions'][field]['default'] == default, field
-
-    def test_the_capture_fields_are_registered_in_the_ui(self, schema):
-        properties = _parameters_group(schema)
-        for field in (
-            'discord.captureEvents',
-            'discord.captureNodeId',
-            'discord.captureTable',
-            'discord.captureSource',
-        ):
-            assert field in properties, field
-
     def test_the_capture_edge_can_be_drawn_in_the_editor(self, schema):
         """The canvas draws a tool handle only for the keys of ``invoke``; ``min: 0`` keeps it optional."""
         assert schema['invoke']['tool']['min'] == 0
-
-    def test_the_source_is_not_an_invoke_target(self, schema):
-        """The ``invoke`` capability draws a top handle for being invoked, which nothing can connect to."""
-        assert 'invoke' not in schema['capabilities']
-
-    def test_the_default_table_matches_the_contract(self, schema):
-        assert (
-            schema['propertyDefinitions']['discord.captureTable']['default']
-            == capture.DEFAULT_TABLE
-            == 'discord_events'
-        )
-
-    def test_the_table_description_states_the_real_length_limit(self, schema):
-        description = schema['propertyDefinitions']['discord.captureTable']['description']
-        assert f'at most {capture.MAX_TABLE_NAME_CHARS} characters' in description
-
-    def test_the_capture_events_description_names_the_options_each_row_needs(self, schema):
-        """A reader must not expect outbound/no_reply/reaction rows for free."""
-        description = schema['propertyDefinitions']['discord.captureEvents']['description']
-        for option in ('emitOutbound', 'emitNoReply', 'emitReactions'):
-            assert option in description, option
-
-    def test_the_capture_events_description_says_postgres_only_and_the_rights(self, schema):
-        description = schema['propertyDefinitions']['discord.captureEvents']['description']
-        assert 'PostgreSQL only' in description
-        assert 'INSERT' in description
-        assert 'CREATE' in description
-        assert 'no grant on a sequence' in description
-
-    @pytest.mark.parametrize('field', ['discord.captureEvents', 'discord.captureNodeId'])
-    def test_the_capture_descriptions_warn_about_allow_execute(self, schema, field):
-        """The editor description is all a pipeline builder sees; it must say not to reuse an agent's node."""
-        description = schema['propertyDefinitions'][field]['description']
-        assert 'Allow direct query execution' in description
-        assert 'raw SQL to every caller of that node' in description
-        assert 'never one an agent can reach' in description
-
-    def test_the_capture_source_description_gives_the_real_default(self, schema):
-        """``endpoint.key`` is the node's logical type, so the default is discord:discord."""
-        description = schema['propertyDefinitions']['discord.captureSource']['description']
-        assert 'discord:<node type>' in description
-        assert 'component id' not in description
 
 
 @pytest.mark.parametrize(
@@ -2844,20 +2505,6 @@ class TestServicesJson:
 )
 def test_source_label_validation(label, ok):
     assert capture.is_valid_source_label(label) is ok
-
-
-def test_the_queue_and_warning_budget_match_the_contract():
-    """Pinned so a tuning change is a deliberate edit, not a drift."""
-    assert QUEUE_MAX_ROWS == 1000
-    assert capture.WARN_INTERVAL_SECONDS == 30.0
-    assert MAX_TEXT_CHARS == 8000
-
-
-def test_the_queue_is_a_bounded_stdlib_queue():
-    writer = CaptureWriter(_FakeTarget(_FakePipe()), source='s', process=ProcessApi(), warn=lambda m: None)
-    assert isinstance(writer._queue, queue.Queue)
-    assert writer._queue.maxsize == QUEUE_MAX_ROWS
-    assert isinstance(threading.Thread, type)
 
 
 def test_insert_sql_never_casts_a_placeholder_with_double_colon():

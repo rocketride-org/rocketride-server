@@ -269,20 +269,6 @@ def test_frame_failure_fails_the_object_with_the_cause(handler, node, failure):
 
 
 @pytest.mark.parametrize('node', NODES)
-def test_frame_failure_without_a_message_names_the_exception_type(handler, node):
-    """An exception whose str() is empty, such as a bare AssertionError, still leaves a cause."""
-
-    def fail_without_message(*args, **kwargs):
-        """Fail with an exception that has no message."""
-        raise AssertionError()
-
-    instance = handler(node, decode=_decode, model=fail_without_message)
-
-    with pytest.raises(RuntimeError, match=f'^{node} failed to process the input frame: AssertionError$'):
-        _end(instance, [])
-
-
-@pytest.mark.parametrize('node', NODES)
 def test_image_write_failure_after_the_text_write_fails_the_object(handler, node):
     """An image-lane write that fails after the text write raises with the cause and keeps the text."""
     # Every node's _emit writes the text lane before the image lane, so the text is

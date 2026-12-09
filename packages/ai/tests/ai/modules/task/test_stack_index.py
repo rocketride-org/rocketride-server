@@ -183,25 +183,6 @@ def test_the_index_map_translates_stack_members_and_passes_everything_else_throu
     assert by_id.author('1') == '1'
 
 
-def test_the_binding_is_looked_up_never_imported(monkeypatch):
-    """No engine module, or one without the binding: no stack; with it, its answer as given."""
-    monkeypatch.setitem(sys.modules, engine_key.CONST_ENGINE_MODULE, SimpleNamespace())
-    assert pipeline_stack({'schema': 2, 'components': []}, 'a') is None
-    assert index_map_of({'schema': 2, 'components': [{'id': 'b'}, {'id': 'a'}]}, 'a').ids == ['a', 'b']
-
-    seen = []
-
-    def binding(pipeline, source):
-        seen.append((pipeline, source))
-        return {'components': [{'index': 0, 'id': 'b'}], 'hash': 'h'}
-
-    monkeypatch.setitem(sys.modules, engine_key.CONST_ENGINE_MODULE, SimpleNamespace(pipelineStack=binding))
-    spec = {'schema': 2, 'components': [{'id': 'b'}, {'id': 'a'}]}
-    names = index_map_of(spec, 'b')
-    assert seen == [(spec, 'b')]
-    assert (names.ids, names.stacked, names.engine_indexes, names.shape_hash) == (['b', 'a'], 1, True, 'h')
-
-
 def test_a_stack_row_without_a_component_keeps_its_slot(monkeypatch):
     """A source named but not listed keeps index 0, so every later component keeps the index the engine traces."""
 

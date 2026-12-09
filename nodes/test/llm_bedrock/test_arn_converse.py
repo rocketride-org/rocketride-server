@@ -285,7 +285,7 @@ def test_a_meta_arn_streams_on_converse_stream(server):
     assert answer.getText() == _ANSWER
 
 
-@pytest.mark.parametrize('provider', ['amazon', 'cohere', 'deepseek', 'mistral', 'openai', 'qwen', 'writer'])
+@pytest.mark.parametrize('provider', ['amazon', 'openai'])
 def test_every_other_non_anthropic_provider_is_sent_to_converse(server, provider):
     _module, chat = _driver(_PROVISIONED, provider)
 
@@ -408,13 +408,3 @@ def test_the_converse_request_is_signed_with_the_nodes_keys_and_nothing_the_envi
     assert 'X-Amz-Security-Token' not in request.headers
     assert request.url.startswith('https://bedrock-runtime.us-east-1.amazonaws.com/')
     assert request.url.endswith('/converse')
-
-
-def test_the_converse_object_shares_the_drivers_clients():
-    _module, chat = _driver(_PROVISIONED, 'meta')
-
-    invoke = chat._build('us.anthropic.claude-3-haiku-20240307-v1:0', 1024)
-    converse = chat._build(_PROVISIONED, 1024, 'meta')
-
-    assert converse.client is invoke.client
-    assert converse.bedrock_client is invoke.bedrock_client

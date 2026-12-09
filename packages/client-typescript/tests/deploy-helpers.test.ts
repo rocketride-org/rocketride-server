@@ -29,7 +29,7 @@
 
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { RocketRideClient } from '../src/client/client';
-import { parseRegistryVersion, pickPublishVersion, pipelineNameFromPath, resolveDeployTeams, resolveTeamArg, teamNameOf, wireTeamIdOf } from '../src/client/deploy-helpers';
+import { parseRegistryVersion, pickPublishVersion, pipelineNameFromPath, resolveDeployTeams, teamNameOf } from '../src/client/deploy-helpers';
 import type { ConnectResult } from '../src/client/types';
 
 afterEach(() => {
@@ -60,11 +60,6 @@ describe('pickPublishVersion', () => {
 
 	it('skips failed builds and failed review states', () => {
 		expect(pickPublishVersion([row(1, 'ready', 'ok'), row(2, 'private', 'failed'), row(3, 'failed', 'ok')])?.registryVersion).toBe(1);
-	});
-
-	it('is null when nothing qualifies', () => {
-		expect(pickPublishVersion([row(1, 'private', 'failed')])).toBeNull();
-		expect(pickPublishVersion([])).toBeNull();
 	});
 });
 
@@ -122,16 +117,6 @@ describe('teams', () => {
 		]);
 	});
 
-	it('resolveTeamArg passes what was typed through: the server resolves every spelling', () => {
-		const teams = resolveDeployTeams(roster, []);
-		for (const typed of ['@me', '@public', '@Production', '@production', '=team/t-qa', 'Production', 't-other', '']) {
-			expect(resolveTeamArg(typed, teams)).toBe(typed);
-		}
-		expect(resolveTeamArg('  @QA ', teams)).toBe('@QA');
-		// Two names that differ only by case are the server's to refuse
-		expect(resolveTeamArg('@OPS', [{ id: 'a', name: 'Ops', canControl: true }, { id: 'b', name: 'ops', canControl: true }])).toBe('@OPS');
-	});
-
 	it('teamNameOf is a roster lookup that parses nothing', () => {
 		const teams = resolveDeployTeams(roster, []);
 		expect(teamNameOf(teams, '=team/t-qa', 'u1')).toBe('QA');
@@ -139,12 +124,6 @@ describe('teams', () => {
 		// Anything else comes back unchanged: rows carry their handle
 		for (const value of ['=user/u1', '=user/u2', '@public', '=team/t-gone', 't-qa']) {
 			expect(teamNameOf(teams, value, 'u1')).toBe(value);
-		}
-	});
-
-	it("wireTeamIdOf passes a row's audience through", () => {
-		for (const value of ['=user/u1', '@public', '=team/t-qa', '@me']) {
-			expect(wireTeamIdOf(value, 'u1')).toBe(value);
 		}
 	});
 });

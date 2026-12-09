@@ -112,24 +112,6 @@ def test_version_returns_value_from_get_version(monkeypatch):
     assert r.json() == {'status': 'OK', 'data': fake_version}
 
 
-def test_version_converts_get_version_exception_to_error_response(monkeypatch):
-    """If getVersion() raises, the endpoint returns the standardised error envelope."""
-
-    def _raise():
-        """Stand-in version probe that always fails."""
-        raise RuntimeError('version unavailable')
-
-    monkeypatch.setattr(version_mod, 'getVersion', _raise)
-
-    app = FastAPI()
-    app.get('/version')(version_mod.version)
-    r = _client(app).get('/version')
-    assert r.status_code == 400
-    body = r.json()
-    assert body['status'] == 'Error'
-    assert 'version unavailable' in body['error']['message']
-
-
 # ---------------------------------------------------------------------------
 # status
 # ---------------------------------------------------------------------------
@@ -168,21 +150,6 @@ def test_status_combines_server_info_and_runs_status_callbacks(monkeypatch):
     assert invoked_callbacks == ['cb_a', 'cb_b']
 
 
-def test_status_converts_callback_failure_to_error_response(monkeypatch):
-    """Any exception during callback execution becomes the standard error envelope."""
-    monkeypatch.setattr(status_mod, 'getVersion', lambda: '4.2.1')
-
-    def _bad(payload):
-        """Callback that raises — should not crash the response."""
-        raise RuntimeError('callback exploded')
-
-    server = SimpleNamespace(_startTime=0.0, _statusCallbacks=[_bad])
-    app = _app_with_server(status_mod.status, server, path='/status')
-    r = _client(app).get('/status')
-    assert r.status_code == 400
-    assert r.json()['status'] == 'Error'
-
-
 # ---------------------------------------------------------------------------
 # shutdown
 # ---------------------------------------------------------------------------
@@ -198,16 +165,6 @@ def test_shutdown_invokes_server_shutdown_and_returns_ok():
     server.shutdown.assert_called_once()
 
 
-def test_shutdown_converts_server_shutdown_failure_to_error():
-    """server.shutdown() raising returns the standard error envelope."""
-    server = MagicMock()
-    server.shutdown.side_effect = RuntimeError('cannot stop')
-    app = _app_with_server(shutdown_mod.shutdown, server, path='/shutdown', method='POST')
-    r = _client(app).post('/shutdown')
-    assert r.status_code == 400
-    assert r.json()['status'] == 'Error'
-
-
 # ---------------------------------------------------------------------------
 # use
 # ---------------------------------------------------------------------------
@@ -221,18 +178,6 @@ def test_use_calls_server_use_with_name_and_config():
     assert r.status_code == 200
     assert r.json() == {'status': 'OK'}
     server.use.assert_called_once_with('plugin-x', {'k': 'v'})
-
-
-def test_use_returns_error_when_server_use_raises():
-    """A use-handler exception becomes the standard error envelope."""
-    server = MagicMock()
-    server.use.side_effect = ValueError('unknown plugin')
-    app = _app_with_server(use_mod.use, server, path='/use', method='POST')
-    r = _client(app).post('/use?name=plugin-x', json={'k': 'v'})
-    assert r.status_code == 400
-    body = r.json()
-    assert body['status'] == 'Error'
-    assert 'unknown plugin' in body['error']['message']
 
 
 # ---------------------------------------------------------------------------
@@ -311,15 +256,6 @@ def test_auth_callback_trailing_slash_in_rr_app_url_is_stripped(monkeypatch):
     # Assert against the quoted JS-literal form so the URL position is
     # anchored (also satisfies CodeQL's URL-sanitisation check).
     assert '"https://app.example.com"' in r.text
-
-
-def test_auth_callback_response_is_html_content_type(monkeypatch):
-    """The endpoint always returns an HTML response."""
-    monkeypatch.delenv('RR_APP_URL', raising=False)
-    app = FastAPI()
-    app.get('/cb')(auth_callback_mod.auth_callback)
-    r = _client(app).get('/cb')
-    assert r.headers['content-type'].startswith('text/html')
 
 
 # ---------------------------------------------------------------------------

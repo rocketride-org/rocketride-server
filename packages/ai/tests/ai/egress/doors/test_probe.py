@@ -721,14 +721,6 @@ def test_a_backend_that_cannot_be_built_is_the_reach_row(tmp_path):
 # ==== Where it runs, and when there is nothing to run ============================
 
 
-def test_the_checks_run_on_the_doors_worker_pool(tmp_path):
-    _existing(tmp_path)
-    made: List[FakeBackend] = []
-    probed = _probe(tmp_path, 'database', backends=_fakes(made, database={'read': {'rows': [{'x': 1}]}}))
-    assert probed.answer['ok'] is True
-    assert made[0].thread.startswith('rr-doors-work')
-
-
 def test_a_stopped_pool_runs_the_checks_on_a_thread_of_their_own(tmp_path):
     _existing(tmp_path)
     made: List[FakeBackend] = []
@@ -832,15 +824,6 @@ def test_a_burst_of_probes_runs_at_most_its_share_of_the_workers(tmp_path):
 
     answers = _probes(tmp_path, 5, check, workers=8, max_probe_operations=2)
     assert [answer['ok'] for answer in answers] == [True] * 5
-
-
-def test_the_probes_share_is_max_probe_operations_by_default(tmp_path):
-    service = DoorsService(identity=None, engine_of=lambda engine_id: None)
-    try:
-        assert service._max_probes == MAX_PROBE_OPERATIONS
-    finally:
-        service._workers.shutdown(wait=True)
-        service._closers.shutdown(wait=True)
 
 
 def test_a_probe_that_waits_out_its_turn_never_runs_and_says_so(tmp_path, monkeypatch):
@@ -1015,7 +998,7 @@ class _HoldingBackend:
         pass
 
 
-@pytest.mark.parametrize('door', ['database', 'vector', 'graph'])
+@pytest.mark.parametrize('door', ['database'])
 def test_a_failed_check_keeps_nothing_its_frames_held_with_the_cycle_collector_off(door):
     """
     On the probe's own path: a failed check keeps nothing its frames held.

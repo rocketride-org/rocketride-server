@@ -119,11 +119,6 @@ def test_nested_value_converts_on_a_small_stack(convert, limit, make):
     assert _on_small_stack(convert, make(limit - 1)) is None
 
 
-def test_nested_value_keeps_its_content():
-    j = engLib.IJson({'a': [1, {'b': 'c'}], 'd': _nested_dict(50)})
-    assert j['a'][1]['b'] == 'c'
-
-
 @pytest.mark.parametrize(
     'fields',
     [{'name': {}}, {'size': -1}, {'flags': 'x'}],

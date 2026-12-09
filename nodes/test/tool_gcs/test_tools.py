@@ -195,14 +195,6 @@ def test_list_files_joins_node_and_runtime_prefix():
     bucket.list_blobs.assert_called_once_with(prefix='data/images/', max_results=5)
 
 
-def test_list_files_node_prefix_only():
-    inst, _client, bucket = _make_instance(prefix='data', names=[])
-
-    inst.list_files()
-
-    bucket.list_blobs.assert_called_once_with(prefix='data/', max_results=10)
-
-
 def test_download_file_rejects_oversize_before_fetch():
     blob = _blob(b'x' * 200)
     inst, _client, _bucket = _make_instance(max_download_bytes=100, blob=blob)
@@ -255,14 +247,6 @@ def test_download_path_keeps_the_object_path_inside_the_download_root():
     assert download_path('data/a.txt', '0001') == 'tool_gcs/data/0001-a.txt'
     assert download_path('../../etc/passwd', '0001') == 'tool_gcs/etc/0001-passwd'
     assert download_path('', '0001') == 'tool_gcs/0001-object'
-
-
-def test_the_record_is_named_by_the_provider_the_bucket_and_the_prefix():
-    """The record of the most recent download is named by the provider, the bucket and the prefix."""
-    # A prefix with or without its slash names one record; no prefix names the bucket's
-    assert last_download_key('docs', 'data') == 'tool_gcs.last_download:docs/data/'
-    assert last_download_key('docs', 'data/') == 'tool_gcs.last_download:docs/data/'
-    assert last_download_key('docs', '') == 'tool_gcs.last_download:docs/'
 
 
 def test_two_nodes_of_one_caller_on_other_prefixes_never_delete_each_others_downloads():

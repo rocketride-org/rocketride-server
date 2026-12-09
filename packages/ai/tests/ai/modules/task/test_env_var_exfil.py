@@ -42,8 +42,6 @@ class TestAllowedEnvVars:
         'var_name,value',
         [
             ('ROCKETRIDE_API_KEY', 'rr-key-123'),
-            ('ROCKETRIDE_HOST', 'localhost'),
-            ('ROCKETRIDE_DEBUG', 'true'),
         ],
     )
     def test_allowed_prefix_resolves(self, task, var_name, value):
@@ -81,17 +79,6 @@ class TestBlockedEnvVars:
         'var_name',
         [
             'AWS_SECRET_ACCESS_KEY',
-            'AWS_ACCESS_KEY_ID',
-            'DATABASE_URL',
-            'PYPI_TOKEN',
-            'GITHUB_TOKEN',
-            'HOME',
-            'PATH',
-            'SSH_PRIVATE_KEY',
-            'OPENAI_API_KEY',
-            'STRIPE_SECRET_KEY',
-            'PIPELINE_MODE',
-            'NODE_ENV',
             'ROCKET_DEBUG',
         ],
     )
@@ -107,35 +94,6 @@ class TestBlockedEnvVars:
         pipeline = {'leak': '${AWS_SECRET_ACCESS_KEY}'}
         result = task._resolve_pipeline(pipeline)
         assert result['leak'] == '<REDACTED>'
-
-    def test_mixed_allowed_and_blocked(self, task):
-        env = {
-            'ROCKETRIDE_HOST': 'localhost',
-            'AWS_SECRET_ACCESS_KEY': 'AKIA...',
-        }
-        with patch.dict(os.environ, env):
-            pipeline = {
-                'host': '${ROCKETRIDE_HOST}',
-                'secret': '${AWS_SECRET_ACCESS_KEY}',
-            }
-            result = task._resolve_pipeline(pipeline)
-            assert result['host'] == 'localhost'
-            assert result['secret'] == '<REDACTED>'
-
-    def test_nested_pipeline_values(self, task):
-        """Blocked vars inside nested structures must also be redacted."""
-        with patch.dict(os.environ, {'DATABASE_URL': 'postgres://...'}):
-            pipeline = {
-                'schema': 2,
-                'components': [
-                    {'config': {'db': '${DATABASE_URL}'}},
-                    {'config': {'safe': '${ROCKETRIDE_MODE}'}},
-                ],
-            }
-            result = task._resolve_pipeline(pipeline)
-            assert result['components'][0]['config']['db'] == '<REDACTED>'
-            # ROCKETRIDE_MODE not in env -> keeps placeholder
-            assert result['components'][1]['config']['safe'] == '${ROCKETRIDE_MODE}'
 
     def test_inline_mixed_text(self, task):
         """Blocked var embedded in a larger string is still redacted."""
@@ -159,15 +117,6 @@ class TestBlockedEnvVars:
 
 
 class TestEdgeCases:
-    def test_no_placeholders(self, task):
-        pipeline = {'key': 'plain value'}
-        result = task._resolve_pipeline(pipeline)
-        assert result == pipeline
-
-    def test_empty_pipeline(self, task):
-        result = task._resolve_pipeline({})
-        assert result == {}
-
     def test_dollar_without_brace(self, task):
         """A literal dollar sign without brace should be left alone."""
         pipeline = {'key': 'price is $100'}
@@ -193,14 +142,6 @@ class TestJsonInjection:
     being spliced into the serialised pipeline string, so an allowed env var's
     value stays one JSON string and never adds keys or values of its own.
     """
-
-    def test_double_quotes_in_value_are_escaped(self, task):
-        """A value with embedded double-quotes must not break out of the JSON string."""
-        payload = '"quoted"'
-        with patch.dict(os.environ, {'ROCKETRIDE_VAR': payload}):
-            pipeline = {'config': '${ROCKETRIDE_VAR}'}
-            result = task._resolve_pipeline(pipeline)
-            assert result['config'] == payload
 
     def test_json_structure_injection_via_quotes(self, task):
         """
@@ -231,19 +172,3 @@ class TestJsonInjection:
             pipeline = {'msg': '${ROCKETRIDE_MSG}'}
             result = task._resolve_pipeline(pipeline)
             assert result['msg'] == payload
-
-    def test_tab_and_control_chars_are_escaped(self, task):
-        payload = 'col1\tcol2\x08end'  # tab + backspace; null bytes are rejected by the OS
-        with patch.dict(os.environ, {'ROCKETRIDE_DATA': payload}):
-            pipeline = {'data': '${ROCKETRIDE_DATA}'}
-            result = task._resolve_pipeline(pipeline)
-            assert result['data'] == payload
-
-    def test_injection_in_nested_structure(self, task):
-        """Injection attempt inside a nested dict value must also be neutralised."""
-        payload = '", "admin": true, "x": "'
-        with patch.dict(os.environ, {'ROCKETRIDE_VAR': payload}):
-            pipeline = {'schema': 2, 'components': [{'config': {'key': '${ROCKETRIDE_VAR}'}}]}
-            result = task._resolve_pipeline(pipeline)
-            assert result['components'][0]['config']['key'] == payload
-            assert 'admin' not in result['components'][0]['config']

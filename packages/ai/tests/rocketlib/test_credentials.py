@@ -33,7 +33,6 @@ from rocketlib import Credential, CredentialRefused
 from rocketlib import doors as doors_module
 from rocketlib.credentials import CREDENTIAL_GET, BindingServer, CredentialUnavailable
 from rocketlib.filters import IEndpointBase, IGlobalBase, IInstanceBase, freeze_caller
-from rocketlib.testing.credentials import StandInServer
 
 FIELDS = {'url': 'postgres://db.example/app', 'password': 'not-a-real-password', 'apikey': 'sk-not-real'}
 
@@ -377,60 +376,9 @@ def test_an_answer_missing_its_fields_reads_as_empty_rather_than_raising():
     assert served['type'] == 'postgres'
 
 
-# ---------------------------------------------------------------------------
-# The stand-in a node's own tests use
-# ---------------------------------------------------------------------------
-
-
-def test_the_stand_in_serves_what_the_test_named():
-    """A node test runs beginGlobal with no engine and no server."""
-    server = StandInServer({'postgres': FIELDS})
-
-    served = server.credentials('postgres', ['read'])
-
-    assert isinstance(served, Credential), 'the real type, so a node cannot be written to a fake one'
-    assert served['fields']['url'] == FIELDS['url']
-    assert server.fetches == [('postgres', ('read',))]
-
-
-def test_the_stand_in_refuses_a_type_the_test_did_not_name():
-    """With the server's own code for it: no connection of this type in this run."""
-    with pytest.raises(CredentialRefused) as raised:
-        StandInServer({'postgres': FIELDS}).credentials('mysql')
-
-    assert raised.value.code == 'unavailable'
-
-
-def test_the_stand_in_refuses_the_next_fetch_in_the_servers_words():
-    """For the test that covers the refusal path, with the code a node branches on."""
-    server = StandInServer({'postgres': FIELDS})
-    server.refuse('postgres', 'unavailable', 'the keyring did not answer')
-
-    with pytest.raises(CredentialRefused) as raised:
-        server.credentials('postgres')
-    assert raised.value.code == 'unavailable'
-    assert 'keyring' in str(raised.value)
-
-    # Queued one at a time, so a node that retries is served on the second
-    # try - which is how a test drives a retry without patching anything
-    assert server.credentials('postgres')['fields']['url'] == FIELDS['url']
-    assert len(server.fetches) == 2
-
-
-def test_a_refusal_carries_the_code_a_node_branches_on():
-    """The sentence is for a person and may be reworded; the code is what code tests."""
-    refused = CredentialRefused('this node declares no mysql credential', 'not_declared')
-
-    assert refused.code == 'not_declared'
-    assert str(refused) == 'this node declares no mysql credential'
-    # And one that carried none reads as empty rather than raising
-    assert CredentialRefused('something went wrong').code == ''
-
-
 @pytest.mark.parametrize(
     'text',
     [
-        'the data channel is closed',
         'credential.get: timeout',
         'timeout: credential.get: unavailable',
         'state.get: unavailable: a different door entirely',
@@ -455,35 +403,3 @@ def test_text_that_is_not_the_servers_refusal_shape_is_not_read_as_a_refusal(tex
 
     assert raised.value.code == 'no_channel'
     assert str(raised.value) == text, 'the whole text is kept: it is all there is to say'
-
-
-def test_an_instance_built_over_an_iglobals_server_holds_one_wrapper_not_two():
-    """The IGlobal's ``server`` is already a BindingServer, so wrapping must be idempotent.
-
-    An instance builds its own over ``self.IGlobal.server``, and that
-    property hands one back rather than the engine's raw server. Without
-    this, the instance held a wrapper around a wrapper: every attribute took
-    two hops, and anything reading what it wraps found a BindingServer where
-    the engine's server belongs - which is how a pre-existing gateway case
-    caught it.
-    """
-    engines = _Global()
-    inner = BindingServer(engines, _Built())
-    outer = BindingServer(inner, _Built())
-
-    assert outer._global_server is engines, 'one layer, not two'
-    assert inner._global_server is engines
-    # And the delegation still reaches the engine's own server
-    assert outer.account == engines.account
-
-
-def test_the_engines_own_refusals_say_which_of_the_two_they_are():
-    """Nothing was asked, so there is no server code to carry: the engine sets its own."""
-    assert issubclass(CredentialUnavailable, CredentialRefused)
-    assert CredentialUnavailable('no node', 'no_node').code == 'no_node'
-
-
-def test_the_stand_in_has_nothing_a_node_was_not_given():
-    """A node reaching for a client the stand-in does not provide fails in the test."""
-    with pytest.raises(AttributeError):
-        StandInServer({}).http

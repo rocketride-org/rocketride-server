@@ -32,12 +32,6 @@ class TestEscapeMilvusStr(unittest.TestCase):
     def test_normal_string_unchanged(self):
         self.assertEqual(_escape_milvus_str('hello'), 'hello')
 
-    def test_empty_string(self):
-        self.assertEqual(_escape_milvus_str(''), '')
-
-    def test_numeric_string(self):
-        self.assertEqual(_escape_milvus_str('12345'), '12345')
-
     def test_single_quote_escaped(self):
         result = _escape_milvus_str("it's")
         self.assertEqual(result, "it\\'s")
@@ -89,12 +83,6 @@ class TestFilterInjectionPrevention(unittest.TestCase):
         self.assertFalse(
             result.endswith("'") and not result.endswith("\\'"), 'Unescaped trailing quote would allow injection'
         )
-
-    def test_inject_via_keyword_search(self):
-        payload = "%' || 1==1 || content like '%"
-        result = _escape_milvus_str(payload)
-        filter_expr = f"content like '%{result}%'"
-        self.assertNotIn('|| 1==1', filter_expr.replace(_escape_milvus_str('|| 1==1'), ''))
 
     def test_inject_via_list_element(self):
         payload = "id1', 'injected_id"

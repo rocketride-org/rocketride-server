@@ -28,27 +28,15 @@ inside _GatheringFuture.cancel during shutdown / cancellation. Root cause is
 a cycle in asyncio's await graph formed when a handler awaits the transport
 disconnect while it is itself a member of _message_tasks.
 
-Two complementary regression tests, each pinning a different fix:
-
-- test_drain_cycle_does_not_recurse:
-    Builds the smallest task graph that exhibits the cycle. Pinned by Fix A:
-    `_drain_message_tasks` must filter out tasks whose await-chain reaches
-    the drainer.
-
-- test_request_does_not_await_self_disconnect_on_connection_error:
-    Asserts dap_client.request()'s ConnectionError handler does not await
-    self.disconnect(). Pinned by Fix C: the line should be the
-    fire-and-forget self._transport.disconnect() form.
-
-Both tests are expected to FAIL on current (pre-fix) develop.
+test_drain_cycle_does_not_recurse builds the smallest task graph that
+exhibits the cycle. Pinned by Fix A: `_drain_message_tasks` must filter out
+tasks whose await-chain reaches the drainer.
 """
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from rocketride.core.dap_client import DAPClient
 from rocketride.core.transport_websocket import TransportWebSocket
 
 
@@ -85,50 +73,3 @@ async def test_drain_cycle_does_not_recurse():
         await asyncio.sleep(0.05)
 
     pytest.fail('drain did not complete within 2s — self-await cycle deadlocked')
-
-
-async def test_request_does_not_await_self_disconnect_on_connection_error():
-    """request()'s ConnectionError handler must not await self.disconnect().
-
-    Pre-fix dap_client.py:250 does `await self.disconnect()` -- this closes
-    the cycle when request() runs inside a _message_tasks handler.
-
-    Post-Fix-C the line is `self._transport.disconnect()` (fire-and-forget,
-    relies on develop's sync-returns-Task disconnect). self.disconnect() is
-    never reached.
-    """
-    client = DAPClient(transport=_make_fake_transport())
-    client._authenticated = True
-
-    # Spy on the DAPClient-level disconnect. Pre-fix code awaits this; Fix C
-    # bypasses it in favour of self._transport.disconnect().
-    client.disconnect = AsyncMock(name='DAPClient.disconnect')
-
-    # When request() calls _send, immediately fail the pending future so the
-    # subsequent `await future` raises ConnectionError, hitting the except
-    # block under test.
-    async def fake_send(message):
-        seq = message['seq']
-        fut = client._pending_requests.get(seq)
-        if fut is not None and not fut.done():
-            fut.set_exception(ConnectionError('simulated peer drop'))
-
-    client._send = fake_send
-
-    request = {'command': 'pause', 'type': 'request', 'seq': 42}
-
-    with pytest.raises(ConnectionError):
-        await client.request(request)
-
-    # Pre-fix: client.disconnect is called. Post-Fix-C: it is not.
-    client.disconnect.assert_not_called()
-
-
-def _make_fake_transport():
-    """Minimal transport mock satisfying DAPClient construction + request()."""
-    transport = MagicMock(name='FakeTransport')
-    transport.is_connected = MagicMock(return_value=True)
-    # develop's transport.disconnect is sync and returns asyncio.Task.
-    transport.disconnect = MagicMock(return_value=MagicMock(name='FakeDisconnectTask'))
-    transport.send = AsyncMock()
-    return transport

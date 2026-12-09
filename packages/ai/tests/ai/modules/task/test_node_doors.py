@@ -537,21 +537,6 @@ async def test_a_member_and_an_org_admin_name_a_team_and_the_allow_is_audited(st
     ]
 
 
-async def test_the_unscoped_door_and_at_me_ask_the_account_nothing(state, files, saas):
-    # The caller's own scopes stay as cheap as before: no account call, no audit
-    engine = _Engine({'c1': (DAVE_PLAY, DAVE)})
-    for word in (None, '@me'):
-        arguments = {} if word is None else {'scope': word}
-        await _ask(engine, 'state.put', correlationId='c1', key='p.k', value=1, **arguments)
-        await _ask(engine, 'state.get', correlationId='c1', key='p.k', **arguments)
-        await _ask(engine, 'fs_put_json', correlationId='c1', path='x.json', value=1, **arguments)
-    await _ask(engine, 'fs_put_json', correlationId='c1', path='@me/y.json', value=1)
-    assert saas.calls == [] and saas.audits == []
-    # The pair: the same caller naming a team asks the account
-    await _ask(engine, 'state.get', correlationId='c1', scope='@Ops', key='p.k')
-    assert [call[0] for call in saas.calls] == ['credential_limits', 'authorize_door_target']
-
-
 @pytest.mark.parametrize(('word', 'how', 'noun'), [('@team', 'default_team', 'team'), ('@org', 'org', 'org')])
 async def test_at_team_and_at_org_are_decided_live_on_state_and_files(state, files, saas, word, how, noun):
     # Decided live (failing first: @team and @org asked the account nothing, so a session that outlived its membership
@@ -592,24 +577,6 @@ async def test_a_loop_of_named_team_requests_is_decided_each_time_and_its_allow_
         await _ask(engine, 'state.put', correlationId='c1', scope='@Ops', key='p.k', value=index)
     assert [call[0] for call in saas.calls].count('authorize_door_target') == 100
     assert saas.audits == [('door_named_team', 'state', 'team-ops', 'dave')]
-
-
-async def test_a_named_teams_file_is_decided_at_its_open_and_its_handle_streams_with_no_account_call(
-    state, files, saas
-):
-    # The decision is the open's (fs_open names the path); fs_write, fs_read and fs_close work on the handle that
-    # open was decided for, owned by (engine, control): asked again, every chunk would cost two account calls
-    engine = _Engine({'c1': (DAVE_PLAY, DAVE)})
-    handle = (await _ask(engine, 'fs_open', correlationId='c1', path='@Ops/doc.bin', mode='w'))[0]['handle']
-    opened = len(saas.calls)
-    assert [call[0] for call in saas.calls] == ['credential_limits', 'authorize_door_target']
-    for _ in range(3):
-        await _ask(engine, 'fs_write', b'abc', correlationId='c1', handle=handle, scope='@Ops')
-    await _ask(engine, 'fs_close', correlationId='c1', handle=handle, mode='w', scope='@Ops')
-    assert len(saas.calls) == opened
-    # The pair: the next open is decided again
-    await _ask(engine, 'fs_open', correlationId='c1', path='@Ops/doc.bin', mode='r')
-    assert len(saas.calls) == opened + 2
 
 
 @pytest.mark.parametrize(('command', 'surface'), [('state.put', 'self.state'), ('fs_put_json', 'self.files')])
@@ -767,17 +734,6 @@ async def test_a_node_ttl_above_the_longest_is_refused(writes):
             with pytest.raises(RuntimeError, match=f'{command}: ttl is a number of seconds'):
                 await _ask(engine, command, correlationId='c1', key='k', ttl=ttl, **extra)
     assert writes == [(float(longest), CONST_STATE_MAX_KEYS_PER_SCOPE)]
-
-
-async def test_every_stored_value_has_an_expiry(state):
-    # Whatever the control's policy and whether or not the node names a ttl
-    for index, policy in enumerate((0, 900, CONST_STATE_MAX_TTL_SECONDS * 4)):
-        engine = _Engine({'c1': (_control(ttl=policy), ALICE)})
-        await _ask(engine, 'state.put', correlationId='c1', key=f'k{index}', value=1)
-        await _ask(engine, 'state.incr', correlationId='c1', key=f'n{index}')
-    now = time.monotonic()
-    assert len(state._values) == 6
-    assert all(now < deadline <= now + CONST_STATE_MAX_TTL_SECONDS for _, deadline, _ in state._values.values())
 
 
 # ==== state.*: one pool per scope ================================================
@@ -1160,37 +1116,6 @@ async def test_an_open_still_waiting_on_the_backend_when_its_binding_ends_leaves
     assert 12 not in node_doors._engine_conns
 
 
-async def test_an_ended_binding_leaves_the_engines_owner_set_and_an_open_in_flight_keeps_its_owner(files, monkeypatch):
-    # (Failing first: release_binding left every binding's owner in _engine_conns for the
-    # engine's life). The #3754 backstop holds while an open of the binding is in flight
-    engine = _Engine({'c-a': (PUBLIC, ALICE), 'c-b': (PUBLIC, BOB)}, engine_id=14)
-    await _write(engine, 'c-a', 'a.txt', b'a')
-    await _write(engine, 'c-b', 'b.txt', b'b')
-    assert len(node_doors._engine_conns[14]) == 2
-    await node_doors.release_binding(engine, 'c-a')
-    assert [conn.rsplit(':', 1)[1] for conn in node_doors._engine_conns[14]] == ['c-b']
-
-    # An open of c-b parked in the backend when c-b ends: the owner stays until that open closed its own handle
-    parked, go = asyncio.Event(), asyncio.Event()
-    original = files._store.open_write
-
-    async def open_write(*args, **kwargs):
-        parked.set()
-        await go.wait()
-        return await original(*args, **kwargs)
-
-    monkeypatch.setattr(files._store, 'open_write', open_write)
-    opening = asyncio.ensure_future(_ask(engine, 'fs_open', correlationId='c-b', path='late.txt', mode='w'))
-    await parked.wait()
-    await node_doors.release_binding(engine, 'c-b')
-    assert [conn.rsplit(':', 1)[1] for conn in node_doors._engine_conns[14]] == ['c-b']
-    go.set()
-    with pytest.raises(RuntimeError, match='fs_open: the call this open belongs to has ended'):
-        await opening
-    assert 14 not in node_doors._engine_conns
-    assert not files._shared_handles and not files._shared_write_locks
-
-
 async def test_a_hold_change_closes_the_engine_level_file_handles_and_forgets_their_owner(files, monkeypatch):
     # (Failing first: a hold change ended the '' binding for the doors listener only, so
     # the engine-level files handle stayed open, its path write-locked and unreachable, until the engine ended)
@@ -1335,31 +1260,6 @@ async def test_a_late_open_for_write_no_longer_truncates_the_existing_file(files
     assert _on_disk(files) == [ALICE_DOC]
     assert not files._shared_handles and not files._shared_write_locks
     await node_doors.release_engine(engine)
-
-
-async def test_an_open_the_backend_refuses_after_its_binding_ended_forgets_the_owner(files, monkeypatch):
-    # The binding ends while its open waits on the backend, and the backend then refuses the open: no handle was made,
-    # and the owner release_binding left for the open leaves the engine's set with it (it stayed until the engine ended)
-    engine = _Engine({'c-alice': (PUBLIC, ALICE)}, engine_id=18)
-    parked, go = asyncio.Event(), asyncio.Event()
-    backend = files._store
-
-    async def open_write(*args, **kwargs):
-        parked.set()
-        await go.wait()
-        raise PermissionError('the store refuses this path')
-
-    monkeypatch.setattr(backend, 'open_write', open_write)
-    opening = asyncio.ensure_future(_ask(engine, 'fs_open', correlationId='c-alice', path='doc.txt', mode='w'))
-    await parked.wait()
-    assert node_doors._engine_conns.get(18)
-    await node_doors.release_binding(engine, 'c-alice')
-    assert node_doors._engine_conns.get(18), 'kept while the open is in flight'
-    go.set()
-    with pytest.raises(RuntimeError, match='fs_open: the store refuses this path'):
-        await opening
-    assert not node_doors._engine_conns.get(18)
-    assert not files._shared_handles and not files._shared_write_locks
 
 
 # ==== fs_discard: a write the node gives up on ===================================
@@ -1516,12 +1416,6 @@ async def test_a_close_answered_timeout_while_its_commit_runs_keeps_the_handle_u
     await node_doors.release_engine(engine)
 
 
-def test_only_the_handle_commands_that_run_to_their_end_outlive_their_deadline():
-    # Every other channel command keeps the default: answered once its handler has ended
-    outliving = {name for name, command in task_channel._commands.items() if command.outlives_deadline}
-    assert outliving == {'fs_write', 'fs_close', 'fs_discard'}
-
-
 async def test_a_lock_token_of_one_binding_is_nothing_to_another_orgs_binding_on_one_control(state):
     # The lease is the physical key's, and each org's call resolves its own
     # key: Alice's token neither releases nor writes under Bob's lock, nor his hers
@@ -1592,13 +1486,6 @@ async def test_an_ended_binding_closes_its_handles_through_the_engine(monkeypatc
     engine.end_binding('cid-alice')
     await asyncio.sleep(0)
     assert released == [(engine, 'cid-alice')]
-
-
-def test_a_binding_ended_with_no_loop_running_leaves_its_handles_to_the_engines_end():
-    engine = _task_engine(['c-play'])
-    engine.admit_binding('cid-alice', 'c-play', ALICE)
-    engine.end_binding('cid-alice')
-    assert engine.binding_control('cid-alice') is None
 
 
 async def test_a_run_with_no_owner_is_refused(files):

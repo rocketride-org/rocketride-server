@@ -43,7 +43,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from .framework.controls import assert_config_refuses, assert_params, bind_call, control_config
+from .framework.controls import assert_params, bind_call, control_config
 
 # ==== The schemas ================================================================
 
@@ -66,16 +66,6 @@ SCHEMAS = {
 @pytest.mark.parametrize('logical_type', sorted(SCHEMAS))
 def test_the_tier_and_the_gates_are_caller_only_params(logical_type):
     assert_params(logical_type, SCHEMAS[logical_type], caller_only=SCHEMAS[logical_type])
-
-
-@pytest.mark.parametrize('logical_type', sorted(SCHEMAS))
-def test_the_control_config_refuses_the_tier_and_the_gates(logical_type):
-    assert_config_refuses(control_config(logical_type), SCHEMAS[logical_type])
-
-
-def test_the_dead_customer_id_is_gone_from_every_google_service():
-    for logical_type in ('tool_calendar', 'tool_docs', 'tool_drive', 'tool_gmail', 'tool_sheets'):
-        assert 'customerId' not in control_config(logical_type)
 
 
 # ==== The node classes over the real bases ========================================

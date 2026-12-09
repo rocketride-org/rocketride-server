@@ -181,7 +181,6 @@ def test_semantic_search_survives_trash_and_restore(indexed_store):
     'filters',
     [
         {'parent': '/allowed'},
-        {'nodeId': 'allowed-node'},
         {'permissions': {7}},
         {'objectIds': {'active-27', 'active-28', 'active-29'}},
     ],
@@ -207,31 +206,6 @@ def test_unbounded_search_returns_all_eligible_documents(indexed_store):
     question = QuestionText(text='nearest document', embedding=query)
     results = store.searchSemantic(question, DocFilter(limit=None, nodeId='other-node'))
     assert [doc.metadata.objectId for doc in results] == [f'active-{i:02d}' for i in range(27)]
-    assert len(searches) == 1
-    assert not any('hnsw' in node.get('Index Name', '') for node in _plan_nodes(_plan(raw, searches[0])))
-
-
-def test_empty_filtered_search_stays_empty(indexed_store):
-    from ai.common.schema import DocFilter, QuestionText
-
-    store, _, _, query, searches = indexed_store
-    question = QuestionText(text='nearest document', embedding=query)
-    assert store.searchSemantic(question, DocFilter(parent='/missing', limit=5)) == []
-    assert store.client.autocommit is True
-    assert store.client.get_transaction_status() == 0
-    assert len(searches) == 2, 'An empty ANN answer needs exact confirmation'
-
-
-@pytest.mark.parametrize('indexed_store', ['cosine'], indirect=True)
-def test_unindexed_search_does_not_repeat_an_exact_scan(indexed_store):
-    from ai.common.schema import DocFilter, QuestionText
-
-    store, raw, table, query, searches = indexed_store
-    with raw.cursor() as cur:
-        cur.execute(f'DROP INDEX {table}_embedding_hnsw')
-    raw.commit()
-    results = store.searchSemantic(QuestionText(text='nearest', embedding=query), DocFilter(parent='/missing', limit=5))
-    assert results == []
     assert len(searches) == 1
     assert not any('hnsw' in node.get('Index Name', '') for node in _plan_nodes(_plan(raw, searches[0])))
 

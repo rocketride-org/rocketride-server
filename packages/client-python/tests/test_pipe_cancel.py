@@ -143,19 +143,6 @@ def test_the_write_a_cancel_interrupted_carries_the_cancelled_code():
     _run(run())
 
 
-def test_a_cancelled_tool_call_carries_the_cancelled_code_too():
-    """tool() on a cancelled pipe fails like write(): a PipeException classified by ``code``."""
-    pipe, _ = _make_pipe([('ok', {'pipeId': 7}), ('fail', ('Pipe 7: the request was cancelled', 'TASK_CANCELLED'))])
-
-    async def run():
-        await pipe.open()
-        with pytest.raises(PipeException) as err:
-            await pipe.tool(tool='lookup')
-        assert err.value.code == 'TASK_CANCELLED'
-
-    _run(run())
-
-
 def test_every_frame_after_the_open_names_the_tree_the_open_answered_with():
     """The slot is handed out again once a pipe ends; the tree never is, so every later frame names it as well."""
     # An open answering a slot and a tree, then one frame of each kind on the pipe

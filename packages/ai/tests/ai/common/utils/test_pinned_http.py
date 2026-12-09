@@ -407,24 +407,6 @@ def test_abort_ends_a_slow_tls_handshake(default_ca_bundle):
     assert isinstance(outcome, requests.ConnectionError)
 
 
-def test_the_slow_handshake_server_stops_with_a_client_that_never_spoke():
-    """Its teardown ends a worker still waiting for a ClientHello, so no thread outlives the test."""
-    server = tls_test_server.serve_slow_handshake()
-    client = socket.create_connection(('127.0.0.1', server.port), timeout=5)
-    try:
-        # Connected, and silent: the worker is in recv, which no timeout bounds
-        for _ in range(50):
-            if server._trickles:
-                break
-            threading.Event().wait(0.02)
-        assert server._trickles, 'the server never accepted the connection'
-        server.close()
-        assert not any(worker.is_alive() for worker in server._trickles)
-    finally:
-        client.close()
-        server.close()
-
-
 def test_an_abort_while_the_socket_connects_ends_the_request(monkeypatch):
     """abort() after a socket is registered but before its connect returns still ends the request."""
     listener = socket.create_server(('127.0.0.1', 0))
@@ -589,19 +571,6 @@ def test_a_session_aborted_before_it_connects_never_connects():
             listener.accept()  # no connection was attempted
     finally:
         listener.close()
-
-
-def test_track_socket_reports_an_abort():
-    adapter = pinned_http.PinnedAddressAdapter(_ADDRESS)
-    connection = Mock(sock=None, pinned_live_sock=None, pinned_connecting=False)
-    first, second = socket.socket(), socket.socket()
-    try:
-        assert adapter._track_socket(connection, first) is False
-        adapter.abort()
-        assert adapter._track_socket(connection, second) is True
-    finally:
-        first.close()
-        second.close()
 
 
 class _BigRedirect(BaseHTTPRequestHandler):

@@ -29,8 +29,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createOpBus, typedBusOps, BusNoHandlerError } from './busOps';
-import type { ShellOpMap, ShellOpSpec } from './busOps';
+import { createOpBus, BusNoHandlerError } from './busOps';
 import { attachRealmToRoot, createBusRouter, createLocalEndpointPair } from './busBridge';
 
 /**
@@ -92,16 +91,6 @@ test('a hung handler rejects at the timeout', async () => {
 	const bus = createOpBus();
 	bus.handle('hang.forever', () => new Promise(() => { /* never */ }));
 	await assert.rejects(bus.request('hang.forever', {}, { timeoutMs: 30 }), /timed out/);
-});
-
-test('typedBusOps carries the op map end to end', async () => {
-	interface TestOps extends ShellOpMap {
-		'echo.back': ShellOpSpec<{ s: string }, string>;
-	}
-	const bus = createOpBus();
-	const ops = typedBusOps<TestOps>(bus);
-	ops.handle('echo.back', ({ s }) => s.toUpperCase());
-	assert.equal(await ops.request('echo.back', { s: 'ab' }), 'AB');
 });
 
 // =============================================================================

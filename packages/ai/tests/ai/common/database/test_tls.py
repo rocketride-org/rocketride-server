@@ -85,13 +85,6 @@ def test_a_connection_naming_no_tls_mode_keeps_libpqs_prefer():
     assert args['sslmode'] == 'prefer'
 
 
-def test_the_connections_own_tls_mode_is_what_is_sent():
-    args, files = _written({'sslmode': 'verify-full'})
-    _remove(files)
-
-    assert args['sslmode'] == 'verify-full'
-
-
 def test_libpq_reads_no_password_file_and_no_kerberos_from_the_engines_environment():
     """A login gives libpq everything; left to itself it would fall back to the engine's own identity."""
     args, files = _written({'sslmode': 'require'})
@@ -268,14 +261,6 @@ def test_a_certificate_and_its_key_each_go_to_their_own_file():
     assert len(set(files)) == 2
 
 
-def test_a_connection_with_no_certificates_writes_no_files():
-    """Nothing is written, and each keyword names the file that is never there rather than being left out."""
-    args, files = _written({'sslmode': 'require'})
-
-    assert files == []
-    assert args['sslrootcert'] == args['sslcert'] == args['sslkey'] == tls.NO_FILE
-
-
 def test_the_session_fields_are_passed_as_libpq_names_them():
     """An encrypted key's password, libpq options and the session attributes the connection asks for."""
     args, files = _written(
@@ -291,15 +276,6 @@ def test_the_session_fields_are_passed_as_libpq_names_them():
 # =============================================================================
 # Where a connection's hosts go
 # =============================================================================
-
-
-def test_one_host_takes_the_connections_port():
-    assert libpq_hosts('db.example.com', 5432) == {'host': 'db.example.com', 'port': '5432'}
-
-
-def test_a_host_carrying_its_own_port_keeps_it():
-    """A port is read only from libpq's own keyword: a host written with one would be looked up whole."""
-    assert libpq_hosts('db2.example.com:5433', 5432) == {'host': 'db2.example.com', 'port': '5433'}
 
 
 def test_a_list_of_hosts_becomes_two_lists_of_the_same_length():

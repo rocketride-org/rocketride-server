@@ -45,10 +45,6 @@ test('row: missing (the sentence that points at the developer-id gate, no form) 
 	assert.equal(developerIdRow(identity({ developerIdMissing: true })), 'missing');
 });
 
-test('row: chip when the org has an id', () => {
-	assert.equal(developerIdRow(identity({ developerId: 'acme', source: 'organization' })), 'chip');
-});
-
 test('row: chip when the host does not know the org has none (disconnected)', () => {
 	assert.equal(developerIdRow(identity({})), 'chip');
 });

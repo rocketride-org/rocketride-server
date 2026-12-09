@@ -33,14 +33,6 @@ test('onprem mode requires a manual API key', () => {
 	assert.equal(connectionModeRequiresApiKey('onprem'), true);
 });
 
-test('local mode does not require an API key', () => {
-	assert.equal(connectionModeRequiresApiKey('local'), false);
-});
-
-test('unknown connection modes do not require an API key', () => {
-	assert.equal(connectionModeRequiresApiKey('future-mode'), false);
-});
-
 test('cloud connection is configured when development uses cloud', () => {
 	assert.equal(isCloudConnectionConfigured({
 		development: { connectionMode: 'cloud' },

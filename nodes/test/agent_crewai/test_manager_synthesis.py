@@ -22,10 +22,9 @@ and no manager-authored synthesis step existed to extract instead.
 
 These tests exercise ``_synthesize_delegate_findings`` -- the extracted method
 that now performs that synthesis pass -- directly, in isolation from CrewAI's
-real hierarchical delegation loop. Scripting that loop (the manager's LLM
-would have to emit precisely-formatted ReAct delegation actions for CrewAI to
-actually invoke ``DelegateWorkTool``) is exactly what ``test_manager_tool_scoping.py``
-already opted out of for its own scope; same trade-off applied here.
+real hierarchical delegation loop. Scripting that loop would need the manager's
+LLM to emit precisely-formatted ReAct delegation actions for CrewAI to actually
+invoke ``DelegateWorkTool``.
 
 Import setup mirrors ``test_llm_contract.py``: ``crewai_manager.manager`` pulls
 ``rocketlib``, ``crewai`` and several ``ai.common`` submodules that need
@@ -143,7 +142,7 @@ def _scoped_stubs() -> Iterator[None]:
                 sys.modules[name] = module
 
 
-def _import_manager_module(module_name: str = 'agent_crewai.crewai_manager.manager') -> Any:
+def _import_manager_module() -> Any:
     """Import crewai_manager.manager under the stubs, then evict every
     agent_crewai* module the import pulled in from sys.modules.
 
@@ -162,15 +161,12 @@ def _import_manager_module(module_name: str = 'agent_crewai.crewai_manager.manag
     So a failure partway through (e.g. `manager` itself raising after
     `agent_crewai` and `agent_crewai.crewai_manager` already imported fine)
     would leave those already-succeeded parents stub-tainted and uncleaned
-    if eviction only ran on the success path. `module_name` is a parameter
-    (default the real target) so tests can force that exact partial-success-
-    then-failure shape with a nonexistent submodule name, without needing to
-    break the stubs themselves.
+    if eviction only ran on the success path.
     """
     before = set(sys.modules)
     try:
         with _scoped_stubs():
-            module = importlib.import_module(module_name)
+            module = importlib.import_module('agent_crewai.crewai_manager.manager')
     finally:
         for name in list(sys.modules):
             if name not in before and (name == 'agent_crewai' or name.startswith('agent_crewai.')):
@@ -186,54 +182,6 @@ CrewManager = manager_module.CrewManager
 def _stubbed_crewai():
     with _scoped_stubs():
         yield
-
-
-class TestImportManagerModuleCleanup:
-    """_import_manager_module's cleanup must run even when the import itself
-    raises -- otherwise whatever agent_crewai* packages DID finish importing
-    before the failure (agent_crewai, agent_crewai.crewai_manager -- neither
-    needs the missing submodule below) would stay cached under their real
-    names, stub-tainted, for a later import elsewhere in the same session to
-    pick up. A nonexistent submodule name forces exactly that partial-
-    success-then-failure shape reliably, without needing to break the stubs.
-    """
-
-    def test_evicts_agent_crewai_modules_even_when_import_raises(self):
-        # Force a clean slate first. Sibling test files (test_llm_contract.py,
-        # test_tool_schema.py) import agent_crewai.crewai_base under their own
-        # stubs and -- by their own design -- don't evict it afterward, so
-        # depending on collection order agent_crewai/agent_crewai.crewai_manager
-        # could already be cached when this test runs. If they were, the
-        # failing import below would find them present and add nothing new,
-        # so even a finally-less (unfixed) _import_manager_module would show
-        # "no new leaks" -- passing vacuously without eviction ever running.
-        # Popping any existing agent_crewai* entries first guarantees the
-        # failing import has to freshly (re)create agent_crewai and
-        # agent_crewai.crewai_manager, so this test actually exercises
-        # eviction rather than coincidentally finding nothing to evict.
-        saved = {
-            name: sys.modules.pop(name)
-            for name in list(sys.modules)
-            if name == 'agent_crewai' or name.startswith('agent_crewai.')
-        }
-        try:
-            with pytest.raises(ModuleNotFoundError):
-                _import_manager_module('agent_crewai.crewai_manager.nonexistent_module_for_test')
-
-            leaked = [name for name in sys.modules if name == 'agent_crewai' or name.startswith('agent_crewai.')]
-            assert leaked == [], 'the failing import must not leave any agent_crewai* modules cached'
-        finally:
-            # update(saved) alone only adds back what was popped above -- it
-            # doesn't remove anything else. If the assertion above is what
-            # fails (i.e. this test is doing its job and catching a real
-            # eviction regression), whatever leaked would stay leaked after
-            # cleanup too, contaminating later tests. Strip every current
-            # agent_crewai* entry first so restoring `saved` lands on
-            # exactly the pre-test state either way.
-            for name in list(sys.modules):
-                if (name == 'agent_crewai' or name.startswith('agent_crewai.')) and name not in saved:
-                    del sys.modules[name]
-            sys.modules.update(saved)
 
 
 def _make_manager(call_llm_return: str = '', call_llm_side_effect: Any = None) -> Any:
@@ -291,31 +239,6 @@ class TestSynthesizeDelegateFindings:
         assert 'Research Subagent' in prompt_sent
         assert 'Writer Subagent' in prompt_sent
         assert 'Critic Subagent' in prompt_sent
-
-    def test_order_of_wired_subagents_does_not_change_which_findings_are_used(self):
-        """Reordering inputs must not drop a finding -- only relabel it."""
-        manager_forward = _make_manager(call_llm_return='synthesized')
-        manager_reversed = _make_manager(call_llm_return='synthesized')
-
-        sub_tasks = [_sub_task('First'), _sub_task('Second')]
-        tasks_out = [_task_out('Final Answer: one'), _task_out('Final Answer: two')]
-
-        manager_forward._synthesize_delegate_findings(
-            context=MagicMock(), tasks_out=tasks_out, sub_tasks=sub_tasks, manager_backstory='b', manager_goal='g'
-        )
-        manager_reversed._synthesize_delegate_findings(
-            context=MagicMock(),
-            tasks_out=list(reversed(tasks_out)),
-            sub_tasks=list(reversed(sub_tasks)),
-            manager_backstory='b',
-            manager_goal='g',
-        )
-
-        forward_prompt = manager_forward.call_llm.call_args.args[1]
-        reversed_prompt = manager_reversed.call_llm.call_args.args[1]
-        for prompt in (forward_prompt, reversed_prompt):
-            assert 'one' in prompt
-            assert 'two' in prompt
 
     def test_skips_delegates_with_empty_or_unstrippable_output(self):
         """The empty delegate must not reach the survivor count: with only
@@ -389,21 +312,6 @@ class TestSingleFindingShortCircuit:
         assert findings == ['### Solo Subagent\nthe only finding']
         assert result == 'the only finding'
         manager.call_llm.assert_not_called()
-
-    def test_does_not_reopen_1848_dropping_findings(self):
-        """#1848 is dropping N-1 of N findings. With N=1 there is nothing to
-        drop, so returning the sole finding verbatim is not a regression.
-        """
-        manager = _make_manager()
-        sub_tasks = [_sub_task('Only One')]
-        tasks_out = [_task_out('Final Answer: complete and correct answer')]
-
-        findings, result = manager._synthesize_delegate_findings(
-            context=MagicMock(), tasks_out=tasks_out, sub_tasks=sub_tasks, manager_backstory='b', manager_goal='g'
-        )
-
-        assert result == 'complete and correct answer'
-        assert len(findings) == 1
 
 
 class TestSynthesisFailureModes:

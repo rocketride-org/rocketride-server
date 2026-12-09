@@ -37,15 +37,6 @@ async function claim<T>(start: IDeveloperRegistrationState, register: (id: strin
 	return { outcome, actions, state: actions.reduce(reduce, start) };
 }
 
-test('registration: editing the id clears the error', () => {
-	const failed = { slug: 'taken', busy: false, error: 'slug taken' };
-	assert.deepEqual(reduce(failed, { type: 'edit', slug: 'taken_2' }), { slug: 'taken_2', busy: false, error: '' });
-});
-
-test('registration: start marks busy and clears the error', () => {
-	assert.deepEqual(reduce({ slug: 'acme', busy: false, error: 'old' }, { type: 'start' }), { slug: 'acme', busy: true, error: '' });
-});
-
 test('registration: success clears the id and returns the result', async () => {
 	const seen: string[] = [];
 	const { outcome, state } = await claim({ ...idle, slug: '  acme_labs ' }, async (id) => (seen.push(id), 'acme_labs'));

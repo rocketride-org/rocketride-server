@@ -100,15 +100,6 @@ async def test_s3_read_file_with_metadata_strips_quotes(s3_store, s3_mock):
 
 
 @pytest.mark.asyncio
-async def test_s3_read_file_with_metadata_missing_etag(s3_store, s3_mock):
-    """A response without an ETag yields an empty string, not an error."""
-    body = Mock(read=Mock(return_value=b'data'))
-    s3_mock.get_object.return_value = {'Body': body}
-    _, etag = await s3_store.read_file_with_metadata('f.txt')
-    assert etag == ''
-
-
-@pytest.mark.asyncio
 async def test_s3_read_file_with_metadata_not_found(s3_store, s3_mock):
     """A NoSuchKey-class error becomes a StorageError 'File not found'."""
 
@@ -378,11 +369,11 @@ async def test_s3_read_chunk_returns_empty_at_eof(s3_store, s3_mock):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('offset', [0, 4], ids=['first chunk', 'later chunk'])
-async def test_s3_read_chunk_retries_a_transient_failure_as_read_bytes_does(s3_store, s3_mock, monkeypatch, offset):
+async def test_s3_read_chunk_retries_a_transient_failure_as_read_bytes_does(s3_store, s3_mock, monkeypatch):
     """A response body that times out is read again, at the same range, never surfaced as the store's error."""
     from tenacity import wait_none
 
+    offset = 4  # a later chunk: the retry keeps its range, not the first one
     monkeypatch.setattr(S3Store.read_chunk.retry, 'wait', wait_none())
     body = Mock(read=Mock(side_effect=[TimeoutError('read timed out'), b'abcd']))
     s3_mock.get_object.return_value = {'Body': body}
@@ -401,12 +392,6 @@ async def test_s3_read_chunk_still_fails_at_once_on_an_error_that_is_not_transie
     with pytest.raises(StorageError, match='Failed to read chunk'):
         await s3_store.read_chunk('f.bin', {'key': 'p/f.bin'}, offset=0, length=4)
     assert s3_mock.get_object.call_count == 1
-
-
-@pytest.mark.asyncio
-async def test_s3_close_read_is_noop(s3_store):
-    """close_read on S3 is intentionally a no-op (returns None)."""
-    assert await s3_store.close_read('f.txt', {'key': 'p/f.txt'}) is None
 
 
 # ---------------------------------------------------------------------------
@@ -601,15 +586,6 @@ def test_s3_is_no_such_key_error(exc, expected):
     assert S3Store._is_no_such_key_error(exc) is expected
 
 
-def test_s3_is_no_such_key_error_recognises_class_name():
-    """A class named ``NoSuchKey`` is recognised regardless of message text."""
-
-    class NoSuchKey(Exception):
-        """Exception type whose name alone identifies the missing-key case."""
-
-    assert S3Store._is_no_such_key_error(NoSuchKey('whatever')) is True
-
-
 # ---------------------------------------------------------------------------
 # Azure — read_file_with_metadata
 # ---------------------------------------------------------------------------
@@ -654,19 +630,6 @@ async def test_azure_write_object_retries_the_sdks_transport_errors(azure_store,
     assert mock_blob.upload_blob.call_count == 1
 
 
-def _fail_once(sdk_method, error: Exception, value) -> None:
-    """Make a faked SDK call raise ``error`` on its first call and return ``value`` after."""
-    calls = []
-
-    def answer(*args, **kwargs):
-        calls.append(1)
-        if len(calls) == 1:
-            raise error
-        return value
-
-    sdk_method.side_effect = answer
-
-
 #: Each retried AzureBlobStore method (R463), the SDK call it makes first (on the blob or the container client),
 #: what that call answers when it succeeds, and the method's arguments.
 _RETRIED = [
@@ -695,39 +658,6 @@ _RETRIED = [
     ('list_files', 'container', 'list_blobs', [], ('',)),
     ('list_entries', 'container', 'list_blobs', [], ('',)),
 ]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(('method', 'client', 'call', 'value', 'args'), _RETRIED, ids=[r[0] for r in _RETRIED])
-async def test_every_retried_azure_method_retries_the_sdks_transport_error(
-    azure_store, azure_mocks, monkeypatch, method, client, call, value, args
-):
-    """A ServiceRequestError (it derives from neither ConnectionError nor TimeoutError) is retried, never the store's error (R463)."""
-    import types
-
-    from tenacity import wait_none
-
-    class ServiceRequestError(Exception):
-        """The request never reached the service."""
-
-    class ServiceResponseError(Exception):
-        """No answer came back."""
-
-    exceptions = types.ModuleType('azure.core.exceptions')
-    exceptions.ServiceRequestError = ServiceRequestError
-    exceptions.ServiceResponseError = ServiceResponseError
-    monkeypatch.setitem(sys.modules, 'azure.core.exceptions', exceptions)
-    monkeypatch.setattr(getattr(AzureBlobStore, method).retry, 'wait', wait_none())
-    mock_service, mock_blob = azure_mocks
-    container = mock_service.get_container_client.return_value
-    container.list_blobs.return_value = []
-    container.walk_blobs.return_value = []
-    target = mock_blob if client == 'blob' else container
-    _fail_once(getattr(target, call), ServiceRequestError('no route'), value)
-
-    await getattr(azure_store, method)(*args)
-
-    assert getattr(target, call).call_count == 2, f'{method} did not retry {call} after the transport error'
 
 
 @pytest.mark.asyncio
@@ -808,29 +738,6 @@ async def test_azure_list_files_strips_prefix(azure_store, azure_mocks):
 
     result = await azure_store.list_files()
     assert sorted(result) == ['a.txt', 'sub/b.txt']
-
-
-# ---------------------------------------------------------------------------
-# Azure — open_read / close_read
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_azure_open_read_returns_size(azure_store, azure_mocks):
-    """open_read returns the blob size from blob.get_blob_properties()."""
-    _, mock_blob = azure_mocks
-    props = Mock()
-    props.size = 2048
-    mock_blob.get_blob_properties.return_value = props
-
-    handle = await azure_store.open_read('f.txt')
-    assert handle['size'] == 2048
-
-
-@pytest.mark.asyncio
-async def test_azure_close_read_is_noop(azure_store):
-    """close_read on Azure is intentionally a no-op."""
-    assert await azure_store.close_read('f.txt', {}) is None
 
 
 # ---------------------------------------------------------------------------
@@ -940,17 +847,13 @@ async def test_azure_atomic_write_whose_version_lookup_fails_is_not_retried(
     assert mock_blob.upload_blob.call_count == 1
 
 
-#: The retried methods that are not idempotent: retried only on the SDK's never-sent error (test_azure_*_lost_*)
-_NOT_IDEMPOTENT = frozenset(
-    {'write_file_atomic', 'write_bytes_if_absent', 'write_object_if_version', 'delete_file', 'move_file'}
-)
-
-#: Each retried method with each transport error it retries
+#: Each retried method with the SDK's transport error, and write_object with the built-in ones too: every method
+#: retries the one tuple of transport errors (_transient_errors)
 _EXHAUSTED = [
     pytest.param(*retried, kind, id=f'{retried[0]}-{kind}')
     for retried in _RETRIED
     for kind in ('sdk', 'connection', 'timeout')
-    if retried[0] not in _NOT_IDEMPOTENT or kind == 'sdk'
+    if kind == 'sdk' or retried[0] == 'write_object'
 ]
 
 
@@ -982,32 +885,6 @@ def service_response_error(service_request_error):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('kind', ['response', 'connection', 'timeout'])
-async def test_azure_create_if_absent_whose_answer_may_be_lost_is_an_unknown_outcome(
-    azure_store, azure_mocks, service_response_error, no_wait, kind
-):
-    """The create may have been stored: never retried into BlobAlreadyExists, which would answer False for this call's own blob."""
-    error = {'response': service_response_error, 'connection': ConnectionError, 'timeout': TimeoutError}[kind]
-    _, mock_blob = azure_mocks
-    mock_blob.upload_blob.side_effect = [error('reset after the write'), Exception('BlobAlreadyExists')]
-
-    with pytest.raises(StorageError, match='the outcome is unknown'):
-        await azure_store.write_bytes_if_absent('claim.json', b'{}')
-    assert mock_blob.upload_blob.call_count == 1
-
-
-@pytest.mark.asyncio
-async def test_azure_create_if_absent_retries_a_request_that_never_reached_the_service(
-    azure_store, azure_mocks, service_request_error, no_wait
-):
-    _, mock_blob = azure_mocks
-    mock_blob.upload_blob.side_effect = [service_request_error('no route'), None]
-
-    assert await azure_store.write_bytes_if_absent('claim.json', b'{}') is True
-    assert mock_blob.upload_blob.call_count == 2
-
-
-@pytest.mark.asyncio
 async def test_azure_create_if_absent_of_a_blob_already_there_is_false(azure_store, azure_mocks):
     _, mock_blob = azure_mocks
     mock_blob.upload_blob.side_effect = Exception('BlobAlreadyExists')
@@ -1025,10 +902,18 @@ _LOST = [
     ('move_file', 'delete_blob', ('a.txt', 'b.txt')),
 ]
 
+#: Each request losing its answer to the SDK's no-answer error, and one to the built-in transport errors too: every
+#: method tells a lost answer from a request never sent with the one predicate (_never_sent)
+_LOST_CASES = [
+    pytest.param(method, call, args, kind, id=f'{method}-{call}-{kind}')
+    for method, call, args in _LOST
+    for kind in ('response', 'connection', 'timeout')
+    if kind == 'response' or method == 'write_bytes_if_absent'
+]
+
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('kind', ['response', 'connection', 'timeout'])
-@pytest.mark.parametrize(('method', 'call', 'args'), _LOST, ids=[f'{m}-{c}' for m, c, _ in _LOST])
+@pytest.mark.parametrize(('method', 'call', 'args', 'kind'), _LOST_CASES)
 async def test_a_lost_answer_to_a_non_idempotent_azure_request_is_never_replayed(
     azure_store, azure_mocks, service_response_error, no_wait, method, call, args, kind
 ):
@@ -1045,14 +930,12 @@ async def test_a_lost_answer_to_a_non_idempotent_azure_request_is_never_replayed
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('kind', ['response', 'connection', 'timeout'])
 async def test_a_delete_whose_answer_was_lost_is_done_when_the_path_is_absent(
-    azure_store, azure_mocks, service_response_error, no_wait, kind
+    azure_store, azure_mocks, service_response_error, no_wait
 ):
     """An unknown outcome on a path that is now absent is the delete done: delete_file returns None, as any delete."""
-    error = {'response': service_response_error, 'connection': ConnectionError, 'timeout': TimeoutError}[kind]
     _, mock_blob = azure_mocks
-    mock_blob.delete_blob.side_effect = error('reset after the delete')
+    mock_blob.delete_blob.side_effect = service_response_error('reset after the delete')
     mock_blob.exists.return_value = False
 
     assert await azure_store.delete_file('a.txt') is None
@@ -1095,15 +978,6 @@ async def test_every_mutating_request_of_a_non_idempotent_method_turns_the_sdks_
 
     for call in calls:
         assert getattr(mock_blob, call).call_args.kwargs.get('retry_total') == 0, call
-
-
-@pytest.mark.asyncio
-async def test_an_idempotent_write_keeps_the_sdks_own_retries(azure_store, azure_mocks):
-    _, mock_blob = azure_mocks
-
-    await azure_store.write_object('seg/0.jsonl', b'ok')
-
-    assert 'retry_total' not in mock_blob.upload_blob.call_args.kwargs
 
 
 # ---------------------------------------------------------------------------

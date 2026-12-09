@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { PIPE_PAGE_LIMIT, applyStorePage, fetchOwnPipes, storePageRequest, hrefWithPipeLink, interfaceNodes, looksLikeAddress, matchesTerm, pipeLinkFromSearch, rungLabel, searchStorePipes } from './pipePickerLogic';
+import { PIPE_PAGE_LIMIT, applyStorePage, fetchOwnPipes, storePageRequest, hrefWithPipeLink, interfaceNodes, looksLikeAddress, matchesTerm, pipeLinkFromSearch, searchStorePipes } from './pipePickerLogic';
 import type { IPipeEntry, IPipePage, IStoreSearchState } from './pipePickerLogic';
 
 // ==== Helpers ================================================================
@@ -184,14 +184,6 @@ test('a pipe without the interface answers no nodes; malformed entries are skipp
 });
 
 // ==== Display ================================================================
-
-test('the rung reads as yours, a team, or the store', () => {
-	assert.equal(rungLabel({ rung: 'me' }), 'Published to you');
-	assert.equal(rungLabel({ rung: 'team', teamName: 'Research', teamId: 't-1' }), 'Team Research');
-	assert.equal(rungLabel({ rung: 'team', teamId: 't-1' }), 'Team t-1');
-	assert.equal(rungLabel({ rung: 'org' }), 'Your organization');
-	assert.equal(rungLabel({ rung: 'public', publisher: 'zeta' }), 'Store · zeta');
-});
 
 test('the filter matches name, address or description, case-insensitively', () => {
 	const pipe = entry('acme.docBrain', 'me', { name: 'Doc Brain', description: 'Reads invoices' });

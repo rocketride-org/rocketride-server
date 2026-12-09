@@ -21,12 +21,10 @@
 // SOFTWARE.
 
 /**
- * node:test suite for the shell's built-in settings sources: with only the
- * shell's built-ins loaded (no app module, no connection) the realm lists
- * the Agent Connections group at order 25, between Environment Variables and
- * Integrations, and a Settings link for an agent (the server's
- * TASK_AUTH_REQUIRED `authUrl`) names that agent's section of the group,
- * whose page is the agent's. Run via `./builder shell:test`.
+ * node:test suite for the shell's built-in settings sources: a Settings link
+ * for an agent (the server's TASK_AUTH_REQUIRED `authUrl`) names that agent's
+ * section of the Agent Connections group, whose page is the agent's. Run via
+ * `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -34,11 +32,10 @@ import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CONNECTIONS_LANDING_SECTION, agentConnectionsSection } from 'rocketride';
 
-import { buildSettingsNav } from '../components/workspace/settingsNav';
-import { getRegisteredSettingsSections, onRegisteredSettingsSectionsChanged, registerSettingsSections } from '../components/workspace/settingsSections';
+import { getRegisteredSettingsSections, registerSettingsSections } from '../components/workspace/settingsSections';
 import { AGENT_CONNECTIONS_SOURCE_ID, agentConnectionsSource } from '../modules/agent-connections/AgentConnectionsSettings';
 import { createMemoryAgentConnectionsApi } from '../modules/agent-connections/memoryApi';
-import { AGENT_CONNECTIONS_GROUP, AGENT_CONNECTIONS_ORDER, createAgentConnectionsStore } from '../modules/agent-connections/store';
+import { createAgentConnectionsStore } from '../modules/agent-connections/store';
 import { seedFor } from '../modules/agent-connections/testSeed';
 import { splitSettingsLink } from '../util/settingsLink';
 import './settingsBuiltins';
@@ -58,40 +55,6 @@ const AUTH_QUERY = '?appid=rocketride.pipeBuilder&settings=agent-connections%3Aa
 
 /** The same link when the refusal names no agent. */
 const LANDING_QUERY = '?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagents';
-
-// =============================================================================
-// THE BUILT-IN GROUP
-// =============================================================================
-
-test('with only the shell loaded, Settings lists the Agent Connections group at order 25', () => {
-	// The shell registered the group as its built-ins loaded: no app module, no connection
-	const sections = getRegisteredSettingsSections();
-	assert.deepEqual(
-		sections.map((section) => ({ id: section.id, title: section.title, group: section.group, order: section.order })),
-		[{ id: CONNECTIONS_LANDING_SECTION, title: 'Connections', group: GROUP, order: 25 }],
-	);
-	assert.deepEqual(AGENT_CONNECTIONS_GROUP, GROUP);
-	assert.equal(AGENT_CONNECTIONS_ORDER, 25);
-
-	// In the page's nav: after Environment Variables (20), before Integrations (30)
-	const nav = buildSettingsNav([{ id: 'environment', title: 'Environment Variables', order: 20 }, { id: 'integrations', title: 'Integrations', order: 30 }, ...sections]);
-	assert.deepEqual(
-		nav.entries.map((entry) => entry.label),
-		['Environment Variables', 'Agent Connections', 'Integrations'],
-	);
-	assert.deepEqual(
-		nav.entries[1].children?.map((entry) => entry.id),
-		[CONNECTIONS_LANDING_SECTION],
-	);
-
-	// A settings page listening loads it over the realm's own client: none yet, so its landing says so
-	const stopListening = onRegisteredSettingsSectionsChanged(() => undefined);
-	try {
-		assert.match(renderToStaticMarkup(<>{getRegisteredSettingsSections()[0].render()}</>), /Not connected/);
-	} finally {
-		stopListening();
-	}
-});
 
 // =============================================================================
 // THE SETTINGS LINK

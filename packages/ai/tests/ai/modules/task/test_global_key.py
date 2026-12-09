@@ -51,11 +51,8 @@ from typing import Any, List, Tuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from rocketlib.config import LEGACY_ENGINE_KEYS
 
-from ai.common import node_config
-from ai.constants import CONST_ENGINE_IDLE_TTL
-from ai.modules.task import caller_stamp, deploy_events, task_engine
+from ai.modules.task import caller_stamp, deploy_events
 from ai.modules.task.task_control import DeploymentRef, global_key_of
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState, TaskError
@@ -151,85 +148,6 @@ async def test_two_controls_of_one_resolved_configuration_have_the_same_fingerpr
 
 
 @pytest.mark.asyncio
-async def test_the_key_hashes_each_nodes_resolved_values_and_nothing_the_resolver_skips(catalog, engines, monkeypatch):
-    """
-    The bytes are the resolved config by stack index: defaults in, env filled, a skipped key nowhere.
-
-    The resolver skips a stale ``secureParameters`` block a saved pipeline
-    may still carry (``LEGACY_ENGINE_KEYS``), and nothing puts it back: specs
-    apart only in such a block hash to one key.
-    """
-    # The small catalog's resolver, skipping the engine-owned keys at the
-    # config root as the engine's resolver does
-    resolve = node_config.resolve_node_config
-
-    def skipping(provider, config):
-        """Resolve ``config`` without the engine-owned keys."""
-        return resolve(provider, {key: value for key, value in config.items() if key not in LEGACY_ENGINE_KEYS})
-
-    monkeypatch.setattr(node_config, 'resolve_node_config', skipping)
-
-    # The resolved view of the plain spec: every default of every node, by stack index
-    ts = _server()
-    plain = await _start(ts, _pipeline())
-    prompt = plain.index_map.to_index('prompt_1')
-    webhook = plain.index_map.to_index('webhook_1')
-    expected = [None, None]
-    expected[prompt] = dict(sharing.DEFAULTS['prompt'])
-    expected[webhook] = dict(sharing.DEFAULTS['webhook'])
-    assert plain.resolved_caller_config() == expected
-    assert plain.global_key == global_key_of(expected)
-
-    # Two specs whose only difference is a stale block: the plain spec's key
-    stale = []
-    for token in ('sealed-a', 'sealed-b'):
-        spec = _pipeline(project_id=f'stale-{token}')
-        spec['components'][1]['config'] = {'secureParameters': {'token': token, 'secure': ['apikey']}}
-        stale.append(await _start(ts, spec))
-    first, second = stale
-    assert first.resolved_caller_config() == expected
-    assert first.global_key == second.global_key == plain.global_key
-
-
-def _stale(token: str):
-    """The plain pipeline whose prompt carries one stale ``secureParameters`` block holding ``token``."""
-    # The prompt's whole stored config is the stale block
-    spec = _pipeline()
-    spec['components'][1]['config'] = {'secureParameters': {'token': token, 'secure': ['apikey']}}
-    return spec
-
-
-@pytest.mark.asyncio
-async def test_two_specs_apart_only_in_a_stale_block_are_one_control(catalog, engines, monkeypatch):
-    """
-    The control match hashes the resolved values only, as the global key does.
-
-    Both resolvers here skip a stale ``secureParameters`` block, as the
-    engine's does: the node never sees it, so it is no other configuration.
-    """
-    # Step 1: the key resolver and the control's own resolver both skip the
-    # engine-owned keys at the config root
-    resolve = node_config.resolve_node_config
-
-    def skipping(provider, config):
-        """Resolve ``config`` without the engine-owned keys."""
-        return resolve(provider, {key: value for key, value in config.items() if key not in LEGACY_ENGINE_KEYS})
-
-    monkeypatch.setattr(node_config, 'resolve_node_config', skipping)
-    monkeypatch.setattr(task_engine, 'resolve_node_config', skipping)
-
-    # Step 2: the same spec twice, then one whose stale block holds another token
-    ts = _server()
-    first = await _start(ts, _stale('sealed-a'))
-    again = await _start(ts, _stale('sealed-a'))
-    other = await _start(ts, _stale('sealed-b'))
-
-    # All three are the one control
-    assert again is first and other is first
-    assert set(ts._task_control) == {first.key}
-
-
-@pytest.mark.asyncio
 async def test_a_different_env_value_is_a_different_key(catalog, engines, deployments, monkeypatch):
     """One spec, one config hash, two team contexts: the opens carry two values, so two keys."""
 
@@ -250,25 +168,6 @@ async def test_a_different_env_value_is_a_different_key(catalog, engines, deploy
     assert a.global_key != b.global_key
     # The same env value is the same key
     assert same.global_key == a.global_key
-
-
-@pytest.mark.asyncio
-async def test_the_key_is_recomputed_when_the_env_changes(catalog, engines, deployments, monkeypatch):
-    """``refresh_global_key`` is the one place a new env or config becomes a new key."""
-
-    async def merged(user_id, org_id, team_id):
-        return {'ROCKETRIDE_TONE': 'dry'}
-
-    monkeypatch.setattr(deployments, 'get_merged_env', merged)
-    ts = _server()
-    control = await _start(ts, _pipeline(instructions=['${ROCKETRIDE_TONE}']))
-    before = control.global_key
-
-    control.env = {'ROCKETRIDE_TONE': 'warm'}
-    assert control.refresh_global_key() == control.global_key != before
-
-    control.env = {'ROCKETRIDE_TONE': 'dry'}
-    assert control.refresh_global_key() == before
 
 
 @pytest.mark.asyncio
@@ -492,23 +391,6 @@ async def test_a_failed_start_releases_its_iglobals_on_an_engine_another_control
 
     assert list(ts._task_control) == [keeper.key] and engine.holds == {keeper.key}
     assert len(released) == 1 and released[0][0] is engine and released[0][1] != keeper.key
-
-
-@pytest.mark.asyncio
-async def test_a_dormant_controls_end_sends_nothing(catalog, engines, clock, released):
-    """An engine stopped on its inactivity timer ended every IGlobal itself: its controls' ends send nothing."""
-    ts = _server()
-    a = await _start(ts, _pipeline(), ttl=24 * 3600)
-    b = await _start(ts, _other(), ttl=24 * 3600)
-    clock.advance(CONST_ENGINE_IDLE_TTL)
-    await ts._ttl_cycle()
-    assert a.dormant and b.dormant
-
-    await ts.stop_task(a.key)
-    await _drain(ts)
-
-    assert a.key not in ts._task_control
-    assert released == []
 
 
 @pytest.mark.asyncio

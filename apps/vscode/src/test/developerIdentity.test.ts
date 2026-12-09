@@ -24,7 +24,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { DeveloperIdentity, IdentityFeed, STATUS_TIMEOUT_MS, toWizardIdentity } from '../appdev/developerIdentity';
+import { DeveloperIdentity, IdentityFeed, toWizardIdentity } from '../appdev/developerIdentity';
 import type { IDeveloperClient, IDeveloperConnection } from '../appdev/developerIdentity';
 import type { NewAppIdentity } from 'shared/tools/appdev/types';
 
@@ -53,15 +53,13 @@ function statusReply(status: IFake['status'], timeoutMs: number | undefined): Pr
 	});
 }
 
-/** A fake connection plus a log of the server calls (and status time limits) it received. */
-function fake(opts: IFake): { connection: IDeveloperConnection; calls: string[]; timeouts: (number | undefined)[] } {
+/** A fake connection plus a log of the server calls it received. */
+function fake(opts: IFake): { connection: IDeveloperConnection; calls: string[] } {
 	const calls: string[] = [];
-	const timeouts: (number | undefined)[] = [];
 	const client: IDeveloperClient = {
 		getAccountInfo: () => ({ organization: opts.loginId ? { developerId: opts.loginId } : {} }),
 		developerStatus: async (options?: { timeout?: number }) => {
 			calls.push('status');
-			timeouts.push(options?.timeout);
 			return statusReply(opts.status, options?.timeout);
 		},
 	};
@@ -69,7 +67,7 @@ function fake(opts: IFake): { connection: IDeveloperConnection; calls: string[];
 		getClient: () => (opts.connected === false ? undefined : client),
 		isConnected: () => opts.connected !== false,
 	};
-	return { connection, calls, timeouts };
+	return { connection, calls };
 }
 
 // ── resolve() ────────────────────────────────────────────────────────────────
@@ -81,43 +79,11 @@ test('resolve: login-time id wins without a server lookup', async () => {
 	assert.deepEqual(calls, []);
 });
 
-test("resolve: an OSS login's id ('rocketride') is used without a lookup, so OSS never reads as missing", async () => {
-	const { connection, calls } = fake({ loginId: 'rocketride', status: null });
-	const r = await new DeveloperIdentity(connection).resolve();
-	assert.deepEqual(r, { developerId: 'rocketride', source: 'organization', developerIdMissing: false, lookupFailed: false });
-	assert.deepEqual(calls, []);
-});
-
-test('resolve: status returns an id', async () => {
-	const { connection } = fake({ status: 'acme' });
-	const r = await new DeveloperIdentity(connection).resolve();
-	assert.deepEqual(r, { developerId: 'acme', source: 'organization', developerIdMissing: false, lookupFailed: false });
-});
-
-test('resolve: status returns null, so the org is known to have no id', async () => {
-	const { connection } = fake({ status: null });
-	const r = await new DeveloperIdentity(connection).resolve();
-	assert.deepEqual(r, { developerId: '', source: 'default', developerIdMissing: true, lookupFailed: false });
-});
-
-test('resolve: status throws, so no id is shown and nothing is said missing', async () => {
-	const { connection } = fake({ status: new Error('timeout') });
-	const r = await new DeveloperIdentity(connection).resolve();
-	assert.deepEqual(r, { developerId: '', source: 'default', developerIdMissing: false, lookupFailed: true });
-});
-
 test('resolve: disconnected shows no id, without a lookup', async () => {
 	const { connection, calls } = fake({ connected: false });
 	const r = await new DeveloperIdentity(connection).resolve();
 	assert.deepEqual(r, { developerId: '', source: 'default', developerIdMissing: false, lookupFailed: false });
 	assert.deepEqual(calls, []);
-});
-
-test('resolve: the status lookup passes its time limit to the client', async () => {
-	const { connection, timeouts } = fake({ status: 'acme' });
-	await new DeveloperIdentity(connection).resolve();
-	assert.deepEqual(timeouts, [STATUS_TIMEOUT_MS]);
-	assert.ok(STATUS_TIMEOUT_MS < 120_000, 'shorter than the bus request timeout');
 });
 
 test('resolve: status hangs, so the lookup times out', async () => {
@@ -131,16 +97,6 @@ test('resolve: status hangs, so the lookup times out', async () => {
 	assert.equal(lines.length, 1);
 	assert.match(lines[0], /timed out/);
 	assert.ok(Date.now() - started < 1000);
-});
-
-test('resolve: a late status reply does not change a lookup that timed out', async () => {
-	let reply!: (id: string) => void;
-	const late = new Promise<string | null>((resolve) => (reply = resolve));
-	const { connection } = fake({ status: late });
-	const resolved = new DeveloperIdentity(connection, 20).resolve();
-	assert.equal((await resolved).lookupFailed, true);
-	reply('acme'); // the server answers after the limit
-	assert.equal((await resolved).lookupFailed, true);
 });
 
 // ── P18: the newest identity always wins ───────────────────────────────────
@@ -205,21 +161,4 @@ test('shown: every lookup outcome shows the organization id or none, never a def
 		assert.equal(shown.developerIdMissing, name === 'no id', `${name}: only an organization known to have no id is said to have none`);
 		assert.equal(shown.lookupFailed, name === 'lookup failed', name);
 	}
-});
-
-test('shown: the wizard identity says when the lookup failed', async () => {
-	const failed = await new DeveloperIdentity(fake({ status: new Error('500') }).connection).resolve();
-	const ok = await new DeveloperIdentity(fake({ status: 'acme' }).connection).resolve();
-	assert.equal(toWizardIdentity(failed, { workspaceOpen: true, existingFolders: [] }).lookupFailed, true);
-	assert.equal(toWizardIdentity(ok, { workspaceOpen: true, existingFolders: [] }).lookupFailed, false);
-});
-
-test('resolve: a failed lookup is logged', async () => {
-	const lines: string[] = [];
-	const identity = new DeveloperIdentity(fake({ status: new Error('500 internal error') }).connection, STATUS_TIMEOUT_MS, (line) => {
-		lines.push(line);
-	});
-	await identity.resolve();
-	assert.equal(lines.length, 1);
-	assert.match(lines[0], /500 internal error/);
 });

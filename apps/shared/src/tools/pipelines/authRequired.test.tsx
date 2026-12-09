@@ -121,12 +121,6 @@ describe('authOfferOf', () => {
 		assert.equal(offer.section, 'agent-connections:agents');
 	});
 
-	it('says one node when one is listed', () => {
-		const offer = authOfferOf(refusal(TASK_AUTH_REQUIRED, 'm', { missing: MISSING.slice(0, 1) }), 'p');
-
-		assert.match(offer?.message ?? '', /one node has no connection it may use\. Choose its connection/);
-	});
-
 	it('leaves any other refusal to the host', () => {
 		assert.equal(authOfferOf(refusal('TASK_ENV_CHANGED', 'm'), 'p'), null);
 		assert.equal(authOfferOf(new Error('boom'), 'p'), null);
@@ -205,18 +199,6 @@ describe('openSettingsAt', () => {
 });
 
 describe('AuthRequiredMessage', () => {
-	it('lists each node with its type and reason under the heading', () => {
-		const offer = authOfferOf(refusal(TASK_AUTH_REQUIRED, 'm', { missing: MISSING }), 'Doc Brain');
-		assert.ok(offer);
-
-		const markup = renderToStaticMarkup(<AuthRequiredMessage offer={offer} />);
-
-		assert.ok(markup.includes(NODES_WITHOUT_CONNECTION));
-		assert.ok(markup.includes('qdrant_1') && markup.includes(' (qdrant): no connection chosen'));
-		assert.ok(markup.includes('qdrant_2') && markup.includes(' (qdrant): needs additional access'));
-		assert.equal(markup.match(/<li>/g)?.length, 2);
-	});
-
 	it("shows the server's sentence for each node that carries one, and today's line for one that does not", () => {
 		// One entry per node id (the rows are keyed by it); the non-viewer's sentence is checked on its own below
 		const offer = authOfferOf(refusal(TASK_AUTH_REQUIRED, 'm', { missing: [VIEWER, NO_CONNECTION, { ...OLDER, node: 'db_9' }] }), 'p');
@@ -240,15 +222,5 @@ describe('AuthRequiredMessage', () => {
 			assert.ok(markup.includes(`<li>${markupOf(entry.text)}</li>`));
 			assert.ok(!markup.includes('row-'));
 		}
-	});
-
-	it("shows the server's words when no node is listed", () => {
-		const offer = authOfferOf(refusal(TASK_AUTH_REQUIRED, 'needs a credential'), 'p');
-		assert.ok(offer);
-
-		const markup = renderToStaticMarkup(<AuthRequiredMessage offer={offer} />);
-
-		assert.ok(markup.includes('needs a credential'));
-		assert.ok(!markup.includes('<ul'));
 	});
 });

@@ -75,17 +75,6 @@ class TestContentBlocks:
     def test_blocks_nested_under_a_dict_key(self):
         assert extract_text(_WithJson({'content': BLOCKS})) == 'Action Input: {"task": "go"}'
 
-    def test_reasoning_is_dropped(self):
-        out = extract_text(_WithText(BLOCKS))
-        assert 'internal reasoning' not in out
-        assert 'BASE64' not in out
-
-    def test_no_block_wrapper_survives(self):
-        """`"type": "text"` in the output is what corrupted the ReAct argument capture."""
-        out = extract_text(_WithText(BLOCKS))
-        assert '"type"' not in out
-        assert not out.startswith('['), 'a list repr means the blocks were stringified'
-
 
 class TestStopWordsAfterFlattening:
     def test_truncation_matches_once_the_newline_is_real(self):

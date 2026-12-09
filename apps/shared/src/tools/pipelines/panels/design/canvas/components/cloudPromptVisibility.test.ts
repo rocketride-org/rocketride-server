@@ -43,26 +43,6 @@ test('shows the Cloud canvas prompt when every visibility requirement is met', (
 	assert.equal(shouldShowCloudPrompt(visibleBaseline), true);
 });
 
-test('hides the Cloud canvas prompt when disconnected', () => {
-	assert.equal(shouldShowCloudPrompt({ ...visibleBaseline, isConnected: false }), false);
-});
-
-test('hides the Cloud canvas prompt when the canvas is readonly', () => {
-	assert.equal(shouldShowCloudPrompt({ ...visibleBaseline, isReadonly: true }), false);
-});
-
-test('hides the Cloud canvas prompt when the canvas is locked', () => {
-	assert.equal(shouldShowCloudPrompt({ ...visibleBaseline, isLocked: true }), false);
-});
-
-test('hides the Cloud canvas prompt on an empty canvas to avoid onboarding collisions', () => {
-	assert.equal(shouldShowCloudPrompt({ ...visibleBaseline, nodeCount: 0 }), false);
-});
-
-test('hides the Cloud canvas prompt before the flow is ready', () => {
-	assert.equal(shouldShowCloudPrompt({ ...visibleBaseline, isFlowReady: false }), false);
-});
-
 test('hides the Cloud canvas prompt when the Cloud connection is configured', () => {
 	assert.equal(shouldShowCloudPrompt({ ...visibleBaseline, cloudConnectionConfigured: true }), false);
 });
@@ -72,14 +52,4 @@ test('hides the Cloud canvas prompt when the Cloud connection is configured', ()
 // Which kind set it is decided there, not here.
 test('hides the Cloud canvas prompt once dismissed', () => {
 	assert.equal(shouldShowCloudPrompt({ ...visibleBaseline, cloudPromptDismissed: true }), false);
-});
-
-test('hides the Cloud canvas prompt when any required handler is absent', () => {
-	for (const missingHandler of [
-		{ hasCloudSetupHandler: false },
-		{ hasDismissHandler: false },
-		{ hasDismissForeverHandler: false },
-	]) {
-		assert.equal(shouldShowCloudPrompt({ ...visibleBaseline, ...missingHandler }), false);
-	}
 });

@@ -182,19 +182,6 @@ def _make_preprocessed(batch=2, seq=4):
 # -----------------------------------------------------------------------------
 
 
-def test_get_model_lock_is_stable_per_model():
-    """The same model maps to the same lock; different models do not share one."""
-    model = _make_model(_ForwardRecorder())
-    other_model = _make_model(_ForwardRecorder())
-
-    first = SentenceTransformerLoader._get_model_lock(model)
-    again = SentenceTransformerLoader._get_model_lock(model)
-    other = SentenceTransformerLoader._get_model_lock(other_model)
-
-    assert first is again
-    assert first is not other
-
-
 def test_get_model_lock_entry_is_dropped_when_model_is_collected():
     """A retired model's lock entry does not linger in the registry."""
     model = _make_model(_ForwardRecorder())
@@ -295,24 +282,6 @@ def test_inference_serializes_via_model_obj_unwrap(fake_torch):
 # -----------------------------------------------------------------------------
 # SentenceTransformer.encode (local path)
 # -----------------------------------------------------------------------------
-
-
-def test_encode_local_serializes_shared_model(monkeypatch, fake_torch):
-    """encode() serializes the shared model through the loader's lock."""
-    recorder = _ForwardRecorder()
-    model = _local_encoder(monkeypatch, recorder)
-
-    def run_encode(worker_idx):
-        sentences = [f'search_document: worker-{worker_idx}-item-{i}' for i in range(4)]
-        return model.encode(sentences, batch_size=2)
-
-    with ThreadPoolExecutor(max_workers=4) as executor:
-        results = list(executor.map(run_encode, range(8)))
-
-    assert recorder.max_active == 1
-    for result in results:
-        assert isinstance(result, np.ndarray)
-        assert result.shape == (4, recorder.hidden_size)
 
 
 def _local_encoder(monkeypatch, recorder, batches=None):

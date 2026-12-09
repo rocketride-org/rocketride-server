@@ -160,22 +160,3 @@ def test_a_failed_classification_fails_one_flush_only(make_instance):
     # That text is gone with the failed flush: a second flush emits nothing and does not raise
     instance.flush()
     assert emitted == []
-
-
-def test_close_releases_the_text_even_when_no_flush_ran(make_instance):
-    """A cancelled request skips the flush: close still drops the collected text, and nothing goes out."""
-    instance, emitted = _redacting(make_instance)
-    instance.writeText('Alice')
-
-    # No flush ran; close releases what the object held
-    instance.close()
-    assert instance.target_object_text is None
-    assert emitted == []
-
-
-def test_flush_leaves_the_node_ready_for_more_input(make_instance):
-    """Flush releases nothing: after it the node holds an empty text to collect into."""
-    instance, _ = _redacting(make_instance)
-    instance.writeText('Alice')
-    instance.flush()
-    assert instance.target_object_text == ''

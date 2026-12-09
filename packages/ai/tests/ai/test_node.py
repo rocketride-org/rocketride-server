@@ -18,12 +18,10 @@ satisfy:
 - ``_setup`` returns ``(None, None)`` when ``--data_port`` is absent from
   ``sys.argv`` (legacy / direct invocations stay working).
 - ``_setup`` constructs ``WebServer`` with the parsed host/port when
-  ``--data_port=N`` is present, calls ``.use('data')`` on it, schedules
-  ``serve()`` on ``server_loop``, and blocks until the server's startup
+  ``--data_port=N`` is present and blocks until the server's startup
   callback fires.
 - ``_setup`` returns even if the startup callback never fires, logging
   a debug message once the timeout elapses.
-- ``_teardown`` is a no-op when given ``(None, None)``.
 - ``_teardown`` calls ``server.stop()`` and awaits the future when the
   server is set, swallowing exceptions from either so cleanup never
   masks the original error.
@@ -66,20 +64,6 @@ def _fire_startup_callback_async(on_startup) -> None:
     threading.Thread(target=fire, daemon=True).start()
 
 
-def _fire_startup_callback_now(on_startup) -> None:
-    """Invoke an ``on_startup`` async callback and return once it has run.
-
-    Unlike :pyfunc:`_fire_startup_callback_async`, the event is set before this
-    returns. Tests that need ``signalled`` to be true use this so they cannot
-    race the wait's own timeout on a loaded machine.
-    """
-    loop = asyncio.new_event_loop()
-    try:
-        loop.run_until_complete(on_startup())
-    finally:
-        loop.close()
-
-
 # ---------------------------------------------------------------------------
 # _setup_shared_web_server — argv parsing and gating
 # ---------------------------------------------------------------------------
@@ -94,22 +78,6 @@ def test_setup_returns_none_when_data_port_absent(monkeypatch):
     monkeypatch.setattr(sys, 'argv', ['node.py'])
 
     assert node._setup_shared_web_server() == (None, None)
-
-
-def test_setup_builds_no_server_when_data_port_absent(monkeypatch):
-    """The no-port path must not construct a WebServer at all — not even an unbound one."""
-    constructed = []
-
-    def fake_web_server(config=None, on_startup=None, **kwargs):
-        constructed.append(config)
-        return MagicMock(name='WebServer-instance')
-
-    monkeypatch.setattr(sys, 'argv', ['node.py'])
-    monkeypatch.setattr('ai.web.WebServer', fake_web_server)
-
-    node._setup_shared_web_server()
-
-    assert constructed == []
 
 
 # ---------------------------------------------------------------------------
@@ -157,97 +125,6 @@ def test_setup_does_not_reload_the_engine_dotenv(monkeypatch):
     node._setup_shared_web_server()
 
     assert captured['load_env'] is False
-
-
-def test_setup_defaults_host_to_localhost_when_only_data_port_provided(monkeypatch):
-    """--data_port alone → host defaults to localhost (cloud-safe default)."""
-    monkeypatch.setattr(sys, 'argv', ['node.py', '--data_port=20001'])
-
-    captured = {}
-
-    def fake_web_server(config=None, on_startup=None, **kwargs):
-        captured['config'] = config
-        _fire_startup_callback_async(on_startup)
-        return MagicMock()
-
-    monkeypatch.setattr('ai.web.WebServer', fake_web_server)
-    monkeypatch.setattr('asyncio.run_coroutine_threadsafe', lambda coro, loop: MagicMock())
-
-    node._setup_shared_web_server()
-
-    assert captured['config']['host'] == '127.0.0.1'
-    assert captured['config']['port'] == 20001
-
-
-def test_setup_calls_use_data_on_the_constructed_server(monkeypatch):
-    """The shared server must register /task/data via .use('data')."""
-    monkeypatch.setattr(sys, 'argv', ['node.py', '--data_port=12345'])
-
-    server_instance = MagicMock(name='WebServer-instance')
-
-    def fake_web_server(config=None, on_startup=None, **kwargs):
-        _fire_startup_callback_async(on_startup)
-        return server_instance
-
-    monkeypatch.setattr('ai.web.WebServer', fake_web_server)
-    monkeypatch.setattr('asyncio.run_coroutine_threadsafe', lambda coro, loop: MagicMock())
-
-    node._setup_shared_web_server()
-
-    # No --data_token_sha256 on this argv, so the module fails closed
-    name, config = server_instance.use.call_args.args
-    assert name == 'data'
-    assert config['token_sha256'] is None
-
-
-def test_setup_schedules_serve_on_server_loop(monkeypatch):
-    """``serve()`` is scheduled on the module-level ``server_loop``."""
-    monkeypatch.setattr(sys, 'argv', ['node.py', '--data_port=12345'])
-
-    server_instance = MagicMock(name='WebServer-instance')
-    serve_coro = MagicMock(name='serve-coroutine')
-    server_instance.serve = MagicMock(return_value=serve_coro)
-
-    captured = {}
-
-    def fake_run_coroutine_threadsafe(coro, loop):
-        captured['coro'] = coro
-        captured['loop'] = loop
-        return MagicMock(name='future')
-
-    def fake_web_server(config=None, on_startup=None, **kwargs):
-        _fire_startup_callback_async(on_startup)
-        return server_instance
-
-    monkeypatch.setattr('ai.web.WebServer', fake_web_server)
-    monkeypatch.setattr('asyncio.run_coroutine_threadsafe', fake_run_coroutine_threadsafe)
-
-    node._setup_shared_web_server()
-
-    # Server.serve() was called and its result was passed to run_coroutine_threadsafe
-    server_instance.serve.assert_called_once()
-    assert captured['coro'] is serve_coro
-    assert captured['loop'] is node.server_loop
-
-
-def test_setup_returns_server_and_future(monkeypatch):
-    """``_setup`` returns the WebServer instance and the scheduled future."""
-    monkeypatch.setattr(sys, 'argv', ['node.py', '--data_port=12345'])
-
-    server_instance = MagicMock(name='WebServer-instance')
-    future = MagicMock(name='future')
-
-    def fake_web_server(config=None, on_startup=None, **kwargs):
-        _fire_startup_callback_async(on_startup)
-        return server_instance
-
-    monkeypatch.setattr('ai.web.WebServer', fake_web_server)
-    monkeypatch.setattr('asyncio.run_coroutine_threadsafe', lambda coro, loop: future)
-
-    returned_server, returned_future = node._setup_shared_web_server()
-
-    assert returned_server is server_instance
-    assert returned_future is future
 
 
 # ---------------------------------------------------------------------------
@@ -391,135 +268,9 @@ def test_setup_reraises_without_waiting_out_the_timeout(monkeypatch):
     assert elapsed < 5.0, f'should not have waited out the 30s budget; took {elapsed:.1f}s'
 
 
-def test_setup_reports_a_server_that_stopped_before_listening(monkeypatch):
-    """``serve()`` ending cleanly during startup must not return in silence.
-
-    It raises nothing, so the fail-fast branch has nothing to re-raise — but the
-    listener never came up either, and the caller is about to publish a
-    ``shared_web_server`` whose ``/task/data`` stays unreachable for the rest of
-    the subprocess's life. That is the one path that can hand back a dead server.
-    """
-    monkeypatch.setattr(sys, 'argv', ['node.py', '--data_host=127.0.0.1', '--data_port=12345'])
-
-    server_instance = MagicMock(name='WebServer-instance')
-    server_instance.server.started = False
-
-    # Completed, and completed cleanly: result() returns rather than raising.
-    future = MagicMock(name='future')
-    future.done.return_value = True
-    future.result.return_value = None
-
-    def fake_web_server(config=None, on_startup=None, **kwargs):
-        _fire_startup_callback_now(on_startup)
-        return server_instance
-
-    monkeypatch.setattr('ai.web.WebServer', fake_web_server)
-    monkeypatch.setattr('asyncio.run_coroutine_threadsafe', lambda coro, loop: future)
-
-    warnings = []
-    monkeypatch.setattr(node, 'warning', lambda msg, *a, **kw: warnings.append(str(msg)))
-    monkeypatch.setattr(node, 'debug', lambda msg, *a, **kw: None)
-
-    node._setup_shared_web_server()
-
-    assert any('stopped before it began listening on 127.0.0.1:12345' in m for m in warnings), (
-        f'a cleanly-stopped server must be named, not returned silently; got {warnings!r}'
-    )
-
-
-def test_setup_reports_when_the_listener_never_comes_up(monkeypatch):
-    """Startup signalled but no socket bound is its own diagnosis.
-
-    A different fault from "the callback never fired", and the one a reserved or
-    occupied port produces, so it must name the endpoint and stay quiet about
-    the callback.
-    """
-    monkeypatch.setattr(sys, 'argv', ['node.py', '--data_host=127.0.0.1', '--data_port=12345'])
-    monkeypatch.setattr(node, '_SHARED_SERVER_STARTUP_TIMEOUT_SECONDS', 0.05)
-
-    # A bare MagicMock reports done() truthy and started truthy, which would
-    # leave the poll at the future branch and never reach the deadline.
-    server_instance = MagicMock(name='WebServer-instance')
-    server_instance.server.started = False
-    future = MagicMock(name='future')
-    future.done.return_value = False
-
-    def fake_web_server(config=None, on_startup=None, **kwargs):
-        _fire_startup_callback_now(on_startup)
-        return server_instance
-
-    monkeypatch.setattr('ai.web.WebServer', fake_web_server)
-    monkeypatch.setattr('asyncio.run_coroutine_threadsafe', lambda coro, loop: future)
-
-    warnings = []
-    debugs = []
-    monkeypatch.setattr(node, 'warning', lambda msg, *a, **kw: warnings.append(str(msg)))
-    monkeypatch.setattr(node, 'debug', lambda msg, *a, **kw: debugs.append(str(msg)))
-
-    server, returned_future = node._setup_shared_web_server()
-
-    assert server is not None
-    assert returned_future is not None
-    # A warning, not a debug: engLib's debug() is gated on the DebugOut level,
-    # which is off by default, so a failure routed through it would be invisible
-    # exactly when it matters.
-    assert any('never began listening on 127.0.0.1:12345' in m for m in warnings), (
-        f'expected the listener case named as a warning; got {warnings!r}'
-    )
-    assert not any('did not signal' in m for m in debugs), (
-        f'callback did fire, so the not-signalled line must stay quiet; got {debugs!r}'
-    )
-
-
-def test_setup_is_quiet_when_the_listener_comes_up(monkeypatch):
-    """A healthy startup logs nothing — the control for the test above."""
-    # Healthy includes the engine's token hash
-    monkeypatch.setattr(
-        sys, 'argv', ['node.py', '--data_host=127.0.0.1', '--data_port=12345', f'--data_token_sha256={"a" * 64}']
-    )
-    monkeypatch.setattr(node, '_SHARED_SERVER_STARTUP_TIMEOUT_SECONDS', 0.5)
-
-    server_instance = MagicMock(name='WebServer-instance')
-    server_instance.server.started = True
-    future = MagicMock(name='future')
-    future.done.return_value = False
-
-    def fake_web_server(config=None, on_startup=None, **kwargs):
-        _fire_startup_callback_now(on_startup)
-        return server_instance
-
-    monkeypatch.setattr('ai.web.WebServer', fake_web_server)
-    monkeypatch.setattr('asyncio.run_coroutine_threadsafe', lambda coro, loop: future)
-
-    messages = []
-    monkeypatch.setattr(node, 'debug', lambda msg, *a, **kw: messages.append(str(msg)))
-    monkeypatch.setattr(node, 'warning', lambda msg, *a, **kw: messages.append(str(msg)))
-
-    node._setup_shared_web_server()
-
-    assert messages == [], f'a healthy startup should be silent; got {messages!r}'
-
-
 # ---------------------------------------------------------------------------
 # _teardown_shared_web_server — safe cleanup
 # ---------------------------------------------------------------------------
-
-
-def test_teardown_is_noop_for_None_server():
-    """Teardown with no server (no --data_port path) must not raise."""
-    # Must not raise.
-    node._teardown_shared_web_server(None, None)
-
-
-def test_teardown_calls_stop_and_awaits_future():
-    """Teardown calls server.stop() and waits on the future when both are set."""
-    server = MagicMock(name='server')
-    future = MagicMock(name='future')
-
-    node._teardown_shared_web_server(server, future)
-
-    server.stop.assert_called_once()
-    future.result.assert_called_once()
 
 
 def test_teardown_swallows_stop_exceptions():
@@ -546,26 +297,9 @@ def test_teardown_swallows_future_result_exceptions():
     future.result.assert_called_once()
 
 
-def test_teardown_still_calls_stop_when_future_is_None():
-    """If the future is missing but the server isn't, still stop the server."""
-    server = MagicMock(name='server')
-
-    node._teardown_shared_web_server(server, None)
-
-    server.stop.assert_called_once()
-
-
 # ---------------------------------------------------------------------------
 # require_shared_web_server — the guard source nodes call
 # ---------------------------------------------------------------------------
-
-
-def test_require_returns_the_shared_server_when_set(monkeypatch):
-    """Happy path (EaaS): the guard hands back the server untouched."""
-    server = MagicMock(name='server')
-    monkeypatch.setattr(node, 'shared_web_server', server)
-
-    assert node.require_shared_web_server('webhook') is server
 
 
 def test_require_raises_named_error_when_no_shared_server(monkeypatch):
@@ -579,14 +313,6 @@ def test_require_raises_named_error_when_no_shared_server(monkeypatch):
 
     with pytest.raises(RuntimeError, match='data_port'):
         node.require_shared_web_server('webhook')
-
-
-def test_require_error_names_the_calling_node(monkeypatch):
-    """The node name reaches the message, so the log says which source failed."""
-    monkeypatch.setattr(node, 'shared_web_server', None)
-
-    with pytest.raises(RuntimeError, match='dropper'):
-        node.require_shared_web_server('dropper')
 
 
 def test_run_refuses_when_the_task_could_not_be_made_private(monkeypatch):

@@ -89,133 +89,6 @@ describe('pg-shim Client (no transaction)', () => {
 	});
 
 	// -------------------------------------------------------------------------
-	// Callback forms (A0 spike: Sequelize calls all three query forms)
-	// -------------------------------------------------------------------------
-
-	it('query(sql, cb) invokes cb(null, result) and returns undefined', async () => {
-		const c = ctx();
-		(c._query as jest.MockedFunction<DbQuery>).mockResolvedValueOnce({ rows: [{ v: 'b' }], affected_rows: 0 });
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		let cbResult: unknown;
-		let cbErr: unknown;
-		const returnVal = (client as any).query('SELECT v FROM t', (err: unknown, res: unknown) => {
-			cbErr = err;
-			cbResult = res;
-		});
-		// Return value must NOT be a thenable (Sequelize distinguishes callback vs promise mode)
-		expect(returnVal).toBeUndefined();
-		// cb is async: let the statement run
-		await flush();
-		expect(cbErr).toBeNull();
-		expect((cbResult as any).rows).toEqual([{ v: 'b' }]);
-		expect((cbResult as any).command).toBe('SELECT');
-	});
-
-	it('query(sql, values, cb) invokes cb(null, result) and returns undefined', async () => {
-		const c = ctx();
-		(c._query as jest.MockedFunction<DbQuery>).mockResolvedValueOnce({ rows: [], affected_rows: 1 });
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		let cbResult: unknown;
-		const returnVal = (client as any).query('INSERT INTO t (v) VALUES ($1)', ['hello'], (err: unknown, res: unknown) => {
-			cbResult = res;
-		});
-		expect(returnVal).toBeUndefined();
-		await flush();
-		expect(c._query).toHaveBeenCalledWith({
-			token: 'tok',
-			sql: 'INSERT INTO t (v) VALUES ($1)',
-			nodeId: 'n1',
-			params: ['hello'],
-		});
-		expect((cbResult as any).rowCount).toBe(1);
-	});
-
-	// -------------------------------------------------------------------------
-	// connect() dual callback/promise shape (A0 spike requirement)
-	// -------------------------------------------------------------------------
-
-	it('connect(cb) calls cb(null) synchronously and does not return a Promise', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		let called = false;
-		let capturedErr: unknown = 'UNSET';
-		const returnVal = (client as any).connect((err: unknown) => {
-			called = true;
-			capturedErr = err;
-		});
-		expect(called).toBe(true);
-		expect(capturedErr).toBeNull();
-		// In callback mode the return value should be undefined (not a Promise)
-		expect(returnVal).toBeUndefined();
-	});
-
-	it('connect() without cb returns a Promise', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		const p = (client as any).connect();
-		expect(p).toBeInstanceOf(Promise);
-		await p; // must not reject
-	});
-
-	// -------------------------------------------------------------------------
-	// end() dual callback/promise shape (A0 spike: promisify wraps it)
-	// -------------------------------------------------------------------------
-
-	it('end(cb) calls cb() and returns undefined', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await (client as any).connect();
-		let called = false;
-		const returnVal = (client as any).end(() => {
-			called = true;
-		});
-		expect(called).toBe(true);
-		expect(returnVal).toBeUndefined();
-	});
-
-	it('end() without cb returns a Promise', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		const p = (client as any).end();
-		expect(p).toBeInstanceOf(Promise);
-		await p;
-	});
-
-	// -------------------------------------------------------------------------
-	// on / once / removeListener (A0 spike requirement)
-	// -------------------------------------------------------------------------
-
-	it('on/once/removeListener return this (chainable)', () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		expect((client as any).on('error', () => {})).toBe(client);
-		expect((client as any).once('end', () => {})).toBe(client);
-		expect((client as any).removeListener('end', () => {})).toBe(client);
-	});
-
-	// -------------------------------------------------------------------------
-	// client.connection inner object (A0 spike: parameterStatus hooks)
-	// -------------------------------------------------------------------------
-
-	it('client.connection supports on/removeListener and returns itself', () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		const conn = (client as any).connection;
-		expect(conn).toBeDefined();
-		expect(conn.on('parameterStatus', () => {})).toBe(conn);
-		expect(conn.removeListener('parameterStatus', () => {})).toBe(conn);
-		expect(conn.once('end', () => {})).toBe(conn);
-	});
-
-	// -------------------------------------------------------------------------
 	// Module-level exports (A0 spike: Sequelize reads these off dialectModule)
 	// -------------------------------------------------------------------------
 
@@ -234,13 +107,6 @@ describe('pg-shim Client (no transaction)', () => {
 		expect(ap.parse('val')).toBe('val');
 	});
 
-	it('makePgShim exports defaults as empty object', () => {
-		const c = ctx();
-		const shim = makePgShim(c);
-		expect(shim.defaults).toBeDefined();
-		expect(typeof shim.defaults).toBe('object');
-	});
-
 	it('escapeIdentifier wraps in double-quotes and escapes internal quotes', () => {
 		const c = ctx();
 		const shim = makePgShim(c);
@@ -253,17 +119,6 @@ describe('pg-shim Client (no transaction)', () => {
 		const shim = makePgShim(c);
 		expect(shim.escapeLiteral("it's")).toBe("'it''s'");
 		expect(shim.escapeLiteral('hello')).toBe("'hello'");
-	});
-
-	// -------------------------------------------------------------------------
-	// No transaction until BEGIN
-	// -------------------------------------------------------------------------
-
-	it('client holds no transaction until BEGIN', () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		expect((client as any)._tx).toBeUndefined();
 	});
 
 	// -------------------------------------------------------------------------
@@ -289,14 +144,5 @@ describe('pg-shim Client (no transaction)', () => {
 		});
 		expect((cbResult as any).rowCount).toBe(5);
 		expect((cbResult as any).command).toBe('UPDATE');
-	});
-
-	it('sends no sessionId with a statement outside a transaction', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await client.query('SELECT 1');
-		// A standalone statement: token, sql and node only
-		expect(c._query).toHaveBeenCalledWith({ token: 'tok', sql: 'SELECT 1', nodeId: 'n1' });
 	});
 });

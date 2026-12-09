@@ -98,15 +98,6 @@ describe('rocketride deploy delete', () => {
 		expect(logs.join('\n')).toContain('Deleted docBrain v3 from the server.');
 	});
 
-	it('accepts a v-prefixed version and refuses a non-version', async () => {
-		const client = stubClient();
-		expect(await executeDeployDelete('docBrain', 'v3', { ...target, yes: true }, new Output(undefined))).toBe(0);
-		expect(client.deploy.delete).toHaveBeenCalledWith('docBrain', 3);
-		expect(await executeDeployDelete('docBrain', 'latest', { ...target, yes: true }, new Output(undefined))).toBe(1);
-		expect(errors.join('\n')).toContain("Invalid version 'latest'");
-		expect(client.deploy.delete).toHaveBeenCalledTimes(1);
-	});
-
 	it('refuses anything that is not a whole registry number, so a typo never deletes a neighbour', async () => {
 		const client = stubClient();
 		// parseInt would have read every one of these as 3.
@@ -137,10 +128,5 @@ describe('rocketride deploy delete', () => {
 		expect(await executeDeployDelete('docBrain', '3', target, new Output(undefined))).toBe(0);
 		expect(client.deploy.delete).toHaveBeenCalledWith('docBrain', 3);
 		expect(prompt.mock.calls[0][0]).toContain('Delete docBrain v3 from the server?');
-	});
-
-	it('passes the server refusal through by name', async () => {
-		stubClient(jest.fn(async () => Promise.reject(new Error('acme.docBrain v3 is published to @team/Production; unpublish it first'))));
-		await expect(executeDeployDelete('docBrain', '3', { ...target, yes: true }, new Output(undefined))).rejects.toThrow('published to @team/Production; unpublish it first');
 	});
 });

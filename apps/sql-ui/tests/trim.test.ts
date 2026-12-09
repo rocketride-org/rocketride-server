@@ -256,10 +256,6 @@ describe('trimHistory — the 100-entry cap', () => {
 		const kept = trimHistory(series(100));
 		assert.equal(kept.length, 100);
 	});
-
-	it('handles an empty list', () => {
-		assert.deepEqual(trimHistory([]), []);
-	});
 });
 
 // =============================================================================

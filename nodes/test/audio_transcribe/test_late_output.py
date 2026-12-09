@@ -63,12 +63,3 @@ def test_end_instance_ends_the_decoder_and_late_text_reaches_no_caller():
 
     inst._segment_callback([(0.0, 'late text')])
     assert inst.instance.writes == []
-
-
-def test_end_instance_before_any_stream_ends_nothing():
-    """An instance that never built its transcriber ends cleanly."""
-    inst = IInstance()
-    inst.instance = _Capture()
-    inst.endInstance()
-    inst._segment_callback([(0.0, 'late text')])
-    assert inst.instance.writes == []

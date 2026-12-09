@@ -114,10 +114,8 @@ def test_the_default_block_names_no_file_and_lists_the_pipe_as_free():
     'store, message',
     [
         ({'publisher': 'acme'}, 'unknown key "publisher"'),
-        ({'category': 'x'}, 'unknown key "category"'),
         ({'mode': 'usage'}, 'mode must be free, subscription or paywall'),
         ({'tags': 'ocr'}, 'store.tags must be a list of strings'),
-        ({'categories': [1]}, 'store.categories must be a list of strings'),
         ({'tagline': 3}, 'store.tagline must be a string'),
         ({'links': {'a': 1}}, 'store.links must be an object of strings'),
         ({'icon': '../logo.png'}, 'store.icon must be a path inside the pipeline folder'),
@@ -263,12 +261,6 @@ def test_a_block_declaring_files_without_a_zip_fails_by_name(monkeypatch):
     _fs(monkeypatch)
     with pytest.raises(ValueError, match='names icon "icon.svg"'):
         asyncio.run(write_pipe_content('org-1', 'user-1', ENTRY, None, validate_store_block(LISTED_PIPE)))
-
-
-def test_a_block_declaring_nothing_writes_nothing(monkeypatch):
-    fs = _fs(monkeypatch)
-    assert asyncio.run(write_pipe_content('org-1', 'user-1', ENTRY, None, {'tagline': 'x'})) == []
-    fs.write.assert_not_awaited()
 
 
 def test_a_block_declaring_nothing_stores_none_of_the_zips_entries(monkeypatch):

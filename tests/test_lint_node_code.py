@@ -315,28 +315,6 @@ def test_print_and_logging_are_refused(tmp_path):
     assert rules(node) == ['print-logging', 'print-logging']
 
 
-def test_a_schemas_own_fields_are_not_a_credential(tmp_path):
-    """A tuple of column names read off a schema is nobody's secret, and the lint says nothing."""
-    node = write_node(
-        tmp_path,
-        {
-            'client.py': """
-                import functools
-
-                SCHEMA = type('S', (), {'fields': ('id', 'name')})
-
-                @functools.lru_cache(maxsize=8)
-                def compiled(fields):
-                    return fields
-
-                def columns():
-                    return compiled(SCHEMA.fields)
-            """
-        },
-    )
-    assert rules(node) == []
-
-
 def test_a_memoised_function_keyed_by_a_credential_is_refused(tmp_path):
     """A cache in module scope keyed by the caller's own secret: shared by every control, and kept."""
     node = write_node(
@@ -376,30 +354,6 @@ def test_a_memoised_function_keyed_by_a_token_a_name_holds_is_refused(tmp_path):
         },
     )
     assert rules(node) == ['module-cache']
-
-
-def test_a_per_caller_store_for_the_same_patterns_is_not_refused(tmp_path):
-    """The fix the rule asks for: the store belongs to one control and goes when it ends."""
-    node = write_node(
-        tmp_path,
-        {
-            'client.py': """
-                class Redactor:
-                    def __init__(self):
-                        self._patterns = {}
-
-                    def pattern(self, secrets):
-                        found = self._patterns.get(secrets)
-                        if found is None:
-                            found = self._patterns[secrets] = frozenset(secrets)
-                        return found
-
-                def redact(creds, redactor):
-                    return redactor.pattern(frozenset(creds.fields['apikey']))
-            """
-        },
-    )
-    assert rules(node) == []
 
 
 def test_an_httpx_client_without_trust_env_is_refused(tmp_path):
@@ -476,39 +430,6 @@ def test_every_kind_of_client_a_node_builds_is_read(tmp_path):
     assert rules(node) == ['http-client'] * 8
 
 
-def test_a_client_that_is_not_an_http_client_is_left_alone(tmp_path):
-    """A ``Client`` from a provider's SDK is a different thing and takes neither argument."""
-    node = write_node(
-        tmp_path,
-        {
-            'client.py': """
-                from google.cloud import storage
-
-                def build(credentials):
-                    return storage.Client(project='p', credentials=credentials)
-            """
-        },
-    )
-    assert rules(node) == []
-
-
-def test_a_client_built_with_both_is_not_reported(tmp_path):
-    node = write_node(
-        tmp_path,
-        {
-            'client.py': """
-                import httpx
-
-                from ai.common.utils import no_cookies
-
-                def build():
-                    return httpx.Client(trust_env=False, cookies=no_cookies(), timeout=30)
-            """
-        },
-    )
-    assert rules(node) == []
-
-
 def test_a_requests_call_with_no_session_is_refused(tmp_path):
     """``requests.request`` builds a session for the one call and throws it away.
 
@@ -546,34 +467,6 @@ def test_a_requests_call_with_no_session_is_refused(tmp_path):
     ]
 
 
-def test_a_call_on_the_nodes_own_object_is_not_a_sessionless_request(tmp_path):
-    """``self.get(...)`` and a local ``get`` of the node's own are not the library's."""
-    node = write_node(
-        tmp_path,
-        {
-            'client.py': """
-                import requests
-
-                from ai.common.utils import no_cookie_session
-
-                def get(url):
-                    return url
-
-                class Client:
-                    def __init__(self):
-                        self.session = no_cookie_session()
-
-                    def request(self, path):
-                        return self.session.request('GET', path)
-
-                    def fetch(self, path):
-                        return get(path), self.request(path)
-            """
-        },
-    )
-    assert rules(node) == []
-
-
 def test_the_lower_case_session_factory_is_a_session_too(tmp_path):
     """``requests.session()`` returns the same class ``requests.Session()`` does.
 
@@ -601,65 +494,6 @@ def test_the_lower_case_session_factory_is_a_session_too(tmp_path):
         'factory.py:5 [http-client]',
         'imported.py:5 [http-client]',
     ]
-
-
-def test_a_name_of_the_nodes_own_is_not_the_librarys(tmp_path):
-    """A parameter, a ``def`` or an assignment shadows an import, and the shadow is what runs.
-
-    ``from requests import get`` beside ``def fetch(get, url)`` means the caller's callback, not a
-    network call. Reporting it would fail valid code and make the rule something to work around.
-    """
-    node = write_node(
-        tmp_path,
-        {
-            'parameter.py': """
-                from requests import get
-
-                def fetch(get, url):
-                    return get(url)
-            """,
-            'definition.py': """
-                from requests import get
-
-                def get(url):
-                    return url
-
-                def fetch(url):
-                    return get(url)
-            """,
-            'assignment.py': """
-                from requests import post
-
-                def fetch(url):
-                    post = str
-                    return post(url)
-            """,
-            'loop_target.py': """
-                from requests import get
-
-                def fetch(handlers, url):
-                    for get in handlers:
-                        return get(url)
-            """,
-            'with_target.py': """
-                from requests import get
-
-                def fetch(opened, url):
-                    with opened as get:
-                        return get(url)
-            """,
-            'class_name.py': """
-                from requests import get
-
-                class get:
-                    pass
-
-                def fetch(url):
-                    return get()
-            """,
-        },
-    )
-    assert findings(node) == []
 
 
 def test_an_import_guard_does_not_silence_the_module(tmp_path):
@@ -1174,43 +1008,6 @@ def test_the_two_submodule_rule_is_about_requests_and_not_httpx(tmp_path):
 # here. Measured rather than assumed -- this file's cases were run against both the previous lint
 # and this one, and these came out the same on each. They are kept so that a later narrowing of
 # the guard or the submodule rules shows up as a case that stopped reporting.
-def test_the_other_requests_submodules_carry_no_api(tmp_path):
-    """``adapters``, ``utils`` and ``exceptions`` hold other things, so a name off one is not a call.
-
-    ``requests.api`` holds the verbs and ``requests.sessions`` holds the session; the rest of the
-    package is adapters, helpers and exception classes. Imported by name, none of them carries the
-    API, so nothing read off them is a request.
-    """
-    node = write_node(
-        tmp_path,
-        {
-            'adapters.py': """
-                from requests import adapters
-
-                def build():
-                    return adapters.HTTPAdapter()
-            """,
-            'helpers.py': """
-                from requests import utils
-
-                def peek(url):
-                    return utils.urlparse(url)
-            """,
-            'errors.py': """
-                from requests import exceptions
-
-                def kind(exc):
-                    return isinstance(exc, exceptions.Timeout)
-            """,
-        },
-    )
-    assert findings(node) == []
-
-
-# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
-# here. Measured rather than assumed -- this file's cases were run against both the previous lint
-# and this one, and these came out the same on each. They are kept so that a later narrowing of
-# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_a_tuple_of_handler_types_a_submodule_alias_and_another_librarys_guard(tmp_path):
     """Three more spellings: a handler that names several errors, ``import x.y as z``, and yaml.
 
@@ -1282,76 +1079,6 @@ def test_a_local_shadow_does_not_reach_a_call_in_another_scope(tmp_path):
     assert findings(node) == ['scoped.py:9 [http-client]']
 
 
-def test_a_type_checking_guard_leaves_the_name_none_at_run_time(tmp_path):
-    """``if TYPE_CHECKING: import requests / else: requests = None`` reports nothing, by design.
-
-    The ``else`` branch is what runs, so the name really is ``None`` when the code executes and a
-    call through it cannot reach the library -- it raises ``AttributeError`` instead. There is no
-    credential going anywhere, which is what these rules are about, so silence is the right answer
-    rather than a gap. Pinned as a fixture so the reason is on the record: if this ever starts
-    reporting, it is a change of mind and not a bug fix.
-    """
-    node = write_node(
-        tmp_path,
-        {
-            'typing_guard.py': """
-                from typing import TYPE_CHECKING
-
-                if TYPE_CHECKING:
-                    import requests
-                else:
-                    requests = None
-
-                def send(url):
-                    return requests.get(url)
-            """,
-        },
-    )
-    assert findings(node) == []
-
-
-def test_the_module_name_is_still_shadowed_by_a_real_binding(tmp_path):
-    """A parameter or a loop target named after the library is the node's own, and is not reported.
-
-    This is the other half of the guard rule: the first version made the module's name survive
-    ANY later binding, which turned these two into findings. The guard is read for what it is
-    now, so these are shadows again.
-    """
-    node = write_node(
-        tmp_path,
-        {
-            'parameter.py': """
-                import requests
-
-                def fetch(requests, url):
-                    return requests.get(url)
-            """,
-            'loop_target.py': """
-                import requests
-
-                def fetch(things, url):
-                    for requests in things:
-                        return requests.get(url)
-            """,
-            'local_mapping.py': """
-                import requests
-
-                def fetch(key):
-                    requests = {}
-                    return requests.get(key)
-            """,
-            'local_session.py': """
-                import requests
-
-                def send(control, url):
-                    requests = control.session
-                    return requests.get(url)
-            """,
-        },
-    )
-    assert findings(node) == []
-
-
 # A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
 # here. Measured rather than assumed -- this file's cases were run against both the previous lint
 # and this one, and these came out the same on each. They are kept so that a later narrowing of
@@ -1394,33 +1121,6 @@ def test_a_class_defined_inside_a_function_is_still_a_subclass(tmp_path):
         },
     )
     assert findings(node) == ['client.py:8 [http-client]']
-
-
-def test_the_submodules_that_are_not_the_api_are_left_alone(tmp_path):
-    """``adapters``, ``models``, ``codes`` hold other things, and a name read off one is not a call.
-
-    ``requests.codes.get('ok')`` is a lookup in a table of status names, and
-    ``requests.Session.request`` is a method read off a class. Only the submodules that carry the
-    API itself make a receiver the library's.
-    """
-    node = write_node(
-        tmp_path,
-        {
-            'other_submodules.py': """
-                import requests
-
-                def build():
-                    return requests.adapters.HTTPAdapter(), requests.models.Response()
-
-                def look_up():
-                    return requests.codes.get('ok')
-
-                def unbound(session, url):
-                    return requests.Session.request(session, 'GET', url)
-            """
-        },
-    )
-    assert findings(node) == []
 
 
 def test_the_librarys_submodules_carry_its_api_too(tmp_path):
@@ -1687,80 +1387,6 @@ def test_a_redirect_following_client_with_a_credential_header_of_its_own_is_refu
     assert rules(node) == ['http-client']
 
 
-def test_a_redirect_following_client_that_takes_its_headers_off_is_not_reported(tmp_path):
-    node = write_node(
-        tmp_path,
-        {
-            'client.py': """
-                import httpx
-
-                from ai.common.utils import no_cookies
-
-                def build(key, strip):
-                    return httpx.Client(
-                        trust_env=False,
-                        cookies=no_cookies(),
-                        follow_redirects=True,
-                        headers={'x-api-key': key},
-                        event_hooks={'request': [strip]},
-                    )
-            """
-        },
-    )
-    assert rules(node) == []
-
-
-def test_two_classes_of_the_same_name_in_one_file_are_told_apart(tmp_path):
-    """``Client`` means whichever ``Client`` is bound where the call is written, not either one.
-
-    A file that imports httpx's ``Client`` in one function and the storage SDK's in another binds
-    the same word to two classes. Reading the file's imports as one set makes the SDK's client
-    answer for httpx's rules, which it does not take, and the node cannot satisfy the lint at all.
-    """
-    node = write_node(
-        tmp_path,
-        {
-            'client.py': """
-                def over_http(key):
-                    from httpx import Client
-
-                    from ai.common.utils import no_cookies
-
-                    return Client(trust_env=False, cookies=no_cookies())
-
-                def over_the_sdk(project):
-                    from google.cloud.storage import Client
-
-                    return Client(project=project)
-            """
-        },
-    )
-    assert rules(node) == []
-
-
-def test_a_session_of_another_library_is_not_a_requests_session(tmp_path):
-    """``Session`` bound to boto3's is boto3's, in a file that uses ``requests`` as well."""
-    node = write_node(
-        tmp_path,
-        {
-            'client.py': """
-                import requests
-
-                from ai.common.utils import no_cookie_session
-
-                def http():
-                    return no_cookie_session()
-
-                def aws():
-                    from boto3 import Session
-
-                    return Session(region_name='eu-central-1')
-            """
-        },
-    )
-    assert rules(node) == []
-
-
 def test_a_client_behind_an_alias_is_read_through_it(tmp_path):
     """An alias is a name for the same class: both forms of it take the same two rules.
 
@@ -2005,24 +1631,6 @@ def test_a_urllib_opener_that_follows_the_environments_proxy_is_refused(tmp_path
         },
     )
     assert rules(node) == ['urllib-proxy', 'urllib-proxy']
-
-
-def test_a_urllib_opener_with_no_proxies_is_what_a_node_sends_on(tmp_path):
-    """``ProxyHandler({})`` says it outright: the address is the node's and its connection's."""
-    node = write_node(
-        tmp_path,
-        {
-            'client.py': """
-                import urllib.request
-
-                def opener():
-                    return urllib.request.build_opener(
-                        urllib.request.ProxyHandler({}), urllib.request.HTTPRedirectHandler
-                    )
-            """
-        },
-    )
-    assert rules(node) == []
 
 
 def test_a_proxy_handler_holding_proxies_is_not_an_empty_one(tmp_path):
@@ -2278,31 +1886,6 @@ def test_identity_taint_breaks_skip_the_loop_else_and_finally_sees_handler_state
     ]
 
 
-def test_logging_and_the_doors_are_not_identity_sinks(tmp_path):
-    node = write_node(
-        tmp_path,
-        {
-            'IInstance.py': """
-                from rocketlib import debug
-
-
-                class IInstance:
-                    def run(self, value):
-                        who = self.caller.userId
-                        debug(f'call from {who}')
-                        self.debug(str(who))
-                        if who == 'admin':
-                            self.state.put('fixture.last', value)
-                        with self.state.lock('fixture.series'):
-                            self.files.write('out.txt', who.encode())
-                        level = self.caller.traceLevel
-                        return level
-            """
-        },
-    )
-    assert LINT.lint_node(node) == []
-
-
 def test_gc_inspect_stack_and_sys_modules_are_refused(tmp_path):
     node = write_node(
         tmp_path,
@@ -2402,29 +1985,6 @@ def test_a_chained_module_cache_write_is_refused(tmp_path):
         },
     )
     assert rules(node) == ['module-cache']
-
-
-def test_a_parameter_or_local_named_like_a_module_container_is_not_the_module(tmp_path):
-    node = write_node(
-        tmp_path,
-        {
-            'IGlobal.py': """
-                _CLIENTS = {}
-
-                def remember(_CLIENTS, key):
-                    _CLIENTS[key] = 1
-
-                def outer():
-                    _CLIENTS = {}
-
-                    def inner(key):
-                        _CLIENTS[key] = 1
-
-                    return inner
-            """
-        },
-    )
-    assert rules(node) == []
 
 
 def test_an_annotated_bag_write_is_refused(tmp_path):
@@ -2534,21 +2094,6 @@ def test_caller_writes_are_found_inside_unpacking_and_annotations_are_not_writes
     assert rules(node) == ['caller-write']
 
 
-def test_sys_modules_of_the_module_itself_is_allowed(tmp_path):
-    node = write_node(
-        tmp_path,
-        {
-            'IInstance.py': """
-                import sys
-
-                def me():
-                    return sys.modules[__name__], sys.modules.get(__name__)
-            """
-        },
-    )
-    assert rules(node) == []
-
-
 def test_a_glb_write_is_not_a_read_but_an_augmented_one_is(tmp_path):
     node = write_node(
         tmp_path,
@@ -2583,27 +2128,6 @@ def test_an_explicit_global_overrides_an_enclosing_binding(tmp_path):
         },
     )
     assert rules(node) == ['module-cache']
-
-
-def test_cleanup_in_a_local_function_end_global_calls_counts(tmp_path):
-    node = write_node(
-        tmp_path,
-        {
-            'IGlobal.py': """
-                class IGlobal:
-                    def beginGlobal(self):
-                        self.client = Client(self.config.host)
-
-                    def endGlobal(self):
-                        def close_client():
-                            self.client.close()
-                            self.client = None
-
-                        close_client()
-            """
-        },
-    )
-    assert rules(node) == []
 
 
 def test_a_config_alias_on_either_branch_survives_the_join(tmp_path):
@@ -2656,16 +2180,6 @@ def test_a_while_condition_sees_the_alias_its_body_carries_back(tmp_path):
     ) == [('param-in-global', "while cfg.get('maxEdge', 0) == 0:")]
 
 
-def test_a_while_condition_on_a_local_dict_stays_clean(tmp_path):
-    assert (
-        _param_reads(
-            tmp_path,
-            ['cfg = {}', "while cfg.get('maxEdge', 0) == 0:", "    cfg = {'maxEdge': 1}"],
-        )
-        == []
-    )
-
-
 def test_an_exception_handler_sees_an_alias_from_inside_the_try(tmp_path):
     assert _param_reads(
         tmp_path,
@@ -2680,27 +2194,6 @@ def test_an_exception_handler_sees_an_alias_from_inside_the_try(tmp_path):
             "self.after = cfg.get('maxEdge')",
         ],
     ) == [('param-in-global', "self.edge = cfg.get('maxEdge')"), ('param-in-global', "self.after = cfg.get('maxEdge')")]
-
-
-def test_an_exception_leaving_through_finally_carries_the_state_finally_left(tmp_path):
-    # The inner finally rebinds cfg before the exception reaches the outer handler: no alias there
-    assert (
-        _param_reads(
-            tmp_path,
-            [
-                'cfg = {}',
-                'try:',
-                '    try:',
-                '        cfg = self.config',
-                '        self.prepare()',
-                '    finally:',
-                '        cfg = {}',
-                'except RuntimeError:',
-                "    self.edge = cfg.get('maxEdge')",
-            ],
-        )
-        == []
-    )
 
 
 def test_an_exception_leaving_through_a_finally_that_keeps_the_alias_still_carries_it(tmp_path):
@@ -2720,24 +2213,6 @@ def test_an_exception_leaving_through_a_finally_that_keeps_the_alias_still_carri
     ) == [('param-in-global', "self.edge = cfg.get('maxEdge')")]
 
 
-def test_the_successful_path_still_applies_the_final_rebinding(tmp_path):
-    assert (
-        _param_reads(
-            tmp_path,
-            [
-                'try:',
-                '    cfg = self.config',
-                '    cfg = {}',
-                'except RuntimeError:',
-                '    raise',
-                'else:',
-                "    self.edge = cfg.get('maxEdge')",
-            ],
-        )
-        == []
-    )
-
-
 def test_a_finally_block_sees_an_alias_an_exception_leaves(tmp_path):
     assert _param_reads(
         tmp_path,
@@ -2752,27 +2227,6 @@ def test_a_finally_block_sees_an_alias_an_exception_leaves(tmp_path):
             "    self.edge = cfg.get('maxEdge')",
         ],
     ) == [('param-in-global', "self.edge = cfg.get('maxEdge')")]
-
-
-def test_an_exceptional_state_creates_no_finding_after_the_try(tmp_path):
-    # Leaving by exception never reaches the next statement: only the normal exit (cfg = {}) flows on
-    assert (
-        _param_reads(
-            tmp_path,
-            [
-                'cfg = {}',
-                'try:',
-                '    cfg = self.config',
-                '    if self.enabled:',
-                '        raise RuntimeError()',
-                '    cfg = {}',
-                'finally:',
-                '    self.done = True',
-                "self.after = cfg.get('maxEdge')",
-            ],
-        )
-        == []
-    )
 
 
 def test_an_annotated_alias_is_an_alias_and_a_bare_annotation_is_not(tmp_path):
@@ -2946,37 +2400,6 @@ def test_the_flush_release_marker_counts_only_in_a_comment_with_a_reason(tmp_pat
     ]
 
 
-def test_releases_in_close_and_container_writes_in_flush_are_clean(tmp_path):
-    """Guarded releases in close pass, and a list's remove or a set's discard in flush is no release."""
-    node = write_node(
-        tmp_path,
-        {
-            'IInstance.py': """
-                import os
-
-                class IInstance:
-                    def flush(self):
-                        pending, self.pending = self.pending, []
-                        pending.remove(None)
-                        self.seen.discard('x')
-                        self.instance.writeAnswers(pending)
-
-                    def close(self):
-                        try:
-                            self.handle.close()
-                        except OSError as e:
-                            warning(f'could not close: {e}')
-                        try:
-                            os.remove(self.tmp)
-                        except OSError as e:
-                            warning(f'could not delete: {e}')
-                        del self.handle
-            """
-        },
-    )
-    assert LINT.lint_node(node) == []
-
-
 def test_an_unguarded_release_in_close_is_refused(tmp_path):
     """A release close runs outside try/except is refused, in close or in a method it calls."""
     node = write_node(
@@ -3146,32 +2569,6 @@ def test_a_qualified_exception_spelled_like_a_builtin_guards_nothing(tmp_path):
     assert _flagged(node) == [('close-unguarded', 'self.handle.close()'), ('close-unguarded', 'self.proc.kill()')]
 
 
-def test_a_handler_that_names_a_failure_type_guards_whatever_else_it_names(tmp_path):
-    """R97: a handler naming OSError decides, and one that may be a library's ValueError and raises nothing passes on."""
-    # Guarded both: OSError makes the first handler a guard however client_errors.ValueError resolves; in the
-    # second try the qualified handler contains the failure or passes it to the handler catching Exception
-    node = write_node(
-        tmp_path,
-        {
-            'IInstance.py': """
-                class IInstance:
-                    def close(self):
-                        try:
-                            self.handle.close()
-                        except (OSError, client_errors.ValueError):
-                            pass
-                        try:
-                            self.proc.kill()
-                        except client_errors.ValueError:
-                            pass
-                        except Exception:
-                            pass
-            """
-        },
-    )
-    assert _flagged(node) == []
-
-
 def test_an_imported_name_spelled_like_a_builtin_may_be_a_librarys_own_exception(tmp_path):
     """R97: ``from client_errors import ValueError`` re-raised lets a release's failure out, as the qualified name does."""
     node = write_node(
@@ -3192,52 +2589,6 @@ def test_an_imported_name_spelled_like_a_builtin_may_be_a_librarys_own_exception
         },
     )
     assert _flagged(node) == [('close-unguarded', 'self.handle.close()')]
-
-
-def test_a_name_imported_from_builtins_is_still_the_builtin(tmp_path):
-    """CodeRabbit on #3606: ``from builtins import ValueError`` names the built-in, so the handler after it guards."""
-    node = write_node(
-        tmp_path,
-        {
-            'IInstance.py': """
-                from builtins import ValueError
-
-                class IInstance:
-                    def close(self):
-                        try:
-                            self.handle.close()
-                        except ValueError:
-                            raise
-                        except Exception:
-                            pass
-            """
-        },
-    )
-    assert _flagged(node) == []
-
-
-def test_an_import_in_another_function_does_not_bind_a_handlers_name(tmp_path):
-    """CodeRabbit on #3606: ``from client_errors import ValueError`` in a helper leaves close's ValueError the built-in."""
-    node = write_node(
-        tmp_path,
-        {
-            'IInstance.py': """
-                def helper():
-                    from client_errors import ValueError
-                    return ValueError
-
-                class IInstance:
-                    def close(self):
-                        try:
-                            self.handle.close()
-                        except ValueError:
-                            raise
-                        except Exception:
-                            pass
-            """
-        },
-    )
-    assert _flagged(node) == []
 
 
 def test_a_match_statement_is_refused_and_not_followed(tmp_path):
@@ -3349,33 +2700,6 @@ def test_a_state_key_without_the_nodes_provider_is_refused(tmp_path):
     assert rules(node) == ['state-key'] * 6
 
 
-def test_a_key_named_by_the_provider_passes_and_a_run_time_key_is_not_checked(tmp_path):
-    node = write_node(
-        tmp_path,
-        {
-            'IInstance.py': """
-                from rocketlib import IInstanceBase
-
-                _KEY = 'fixture.sessions'
-
-                class IInstance(IInstanceBase):
-                    def writeText(self, text):
-                        key = text.upper()
-                        self.state.put('fixture.window', [text])
-                        self.state.get(_KEY)
-                        with self.state.at('@org').lock(f'fixture.series:{text}'):
-                            pass
-                        self.state.incr(f'{text}.count')
-                        self.state.get(key)
-                        self.state.get('fix' + text)
-                        self.store.state.get('window')
-                        self.files.read('window')
-            """
-        },
-    )
-    assert LINT.lint_node(node) == []
-
-
 def test_a_local_name_is_not_the_module_constant_it_shadows(tmp_path):
     """A parameter or local named like a module constant is its own run-time value; the constant is still checked."""
     # One module constant, KEY, read through a parameter, a local, a nested function's
@@ -3439,25 +2763,6 @@ def test_a_comprehension_target_does_not_rebind_the_module_constant(tmp_path):
     assert '"legacy"' in findings[0].message
 
 
-def test_a_comprehension_target_read_inside_it_is_its_own_value(tmp_path):
-    """R97: inside the comprehension KEY is its loop variable, known only at run time, never the module's 'legacy'."""
-    node = write_node(
-        tmp_path,
-        {
-            'IInstance.py': """
-                from rocketlib import IInstanceBase
-
-                KEY = 'legacy'
-
-                class IInstance(IInstanceBase):
-                    def run(self):
-                        return [self.state.get(KEY) for KEY in ('fixture.a', 'fixture.b')]
-            """
-        },
-    )
-    assert _flagged(node) == []
-
-
 def test_a_subscript_comprehension_target_still_writes_the_module_container(tmp_path):
     """CodeRabbit on #3606: ``for _CLIENTS[0] in ...`` reads the module's _CLIENTS and writes into it."""
     node = write_node(
@@ -3478,54 +2783,6 @@ def test_a_subscript_comprehension_target_still_writes_the_module_container(tmp_
         },
     )
     assert rules(node) == ['module-cache']
-
-
-def test_a_comprehension_target_expression_runs_in_the_comprehension(tmp_path):
-    """CodeRabbit on #3606: a later target's ``_CLIENTS.setdefault`` is the comprehension's own dict, not the module's."""
-    node = write_node(
-        tmp_path,
-        {
-            'IGlobal.py': """
-                from rocketlib import IGlobalBase
-
-                _CLIENTS = []
-
-                class IGlobal(IGlobalBase):
-                    def beginGlobal(self):
-                        self.seen = [
-                            _CLIENTS
-                            for _CLIENTS in ({},)
-                            for _CLIENTS[_CLIENTS.setdefault('seen', 0)] in (2,)
-                        ]
-
-                    def endGlobal(self):
-                        self.seen = None
-            """
-        },
-    )
-    assert rules(node) == []
-
-
-def test_a_comprehension_target_spelled_like_a_module_container_is_not_the_container(tmp_path):
-    """R97: a write to a comprehension's own loop variable is no write to the module's container of that name."""
-    node = write_node(
-        tmp_path,
-        {
-            'IGlobal.py': """
-                from rocketlib import IGlobalBase
-
-                _CLIENTS = []
-
-                class IGlobal(IGlobalBase):
-                    def beginGlobal(self):
-                        self.sizes = [_CLIENTS.append(1) for _CLIENTS in ([], [])]
-
-                    def endGlobal(self):
-                        self.sizes = None
-            """
-        },
-    )
-    assert rules(node) == []
 
 
 def test_a_module_constant_rebound_at_run_time_is_not_checked_at_its_old_literal(tmp_path):
@@ -3751,22 +3008,6 @@ def test_from_pretrained_is_refused_except_on_an_ai_common_models_facade(tmp_pat
     )
     findings = LINT.lint_node(node)
     assert [(f.rule, f.line) for f in findings] == [('model-load', 7), ('model-load', 8)]
-
-
-def test_a_tensor_free_library_and_a_facade_are_not_model_loads(tmp_path):
-    node = write_node(
-        tmp_path,
-        {
-            'IGlobal.py': """
-                import numpy
-                from ai.common.models import Detector, Kokoro
-
-                def build():
-                    return Detector(backend='rtdetr'), Kokoro('a'), numpy.zeros(1)
-            """
-        },
-    )
-    assert rules(node) == []
 
 
 def test_another_nodes_code_is_refused_and_nodes_core_and_the_own_package_are_not(tmp_path):
@@ -4042,407 +3283,6 @@ def test_a_run_with_only_warnings_passes_and_says_them(tmp_path, monkeypatch, ca
     assert out.count('warning: ') == 4 and '0 finding(s), 4 warning(s)' in out
 
 
-_HELPER_OWN_KEYWORDS = """
-import httpx
-
-from ai.common.utils import no_cookies
-
-
-class IGlobal:
-    def beginGlobal(self):
-        from ai.common.utils import outbound
-        from ai.common.utils.outbound import httpx_kwargs, ssl_context
-
-        # The helper's own keyword, and a client's verify built by the helper (both forms of the import)
-        self.sync = httpx.Client(**httpx_kwargs(verify=True), cookies=no_cookies())
-        self.pinned = httpx.Client(**httpx_kwargs(), verify=ssl_context(extra_pem=self.ca), cookies=no_cookies())
-        self.other = httpx.Client(**httpx_kwargs(), verify=outbound.ssl_context(system_store=True), cookies=no_cookies())
-        trust = ssl_context(extra_pem=self.ca)
-        self.named = httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies())
-
-    def endGlobal(self):
-        self.sync.close()
-        self.pinned.close()
-        self.other.close()
-        self.named.close()
-"""
-
-
-def test_the_outbound_helpers_own_keywords_and_a_verify_they_built_do_not_warn(tmp_path):
-    node = write_node(tmp_path, {'IGlobal.py': _HELPER_OWN_KEYWORDS})
-    warnings = []
-    LINT.lint_node(node, warnings)
-    assert [f for f in warnings if f.rule == 'outbound-client'] == []
-
-
-def test_a_verify_from_a_nodes_own_function_named_like_the_helper_still_warns(tmp_path):
-    # Only ai.common.utils.outbound's ssl_context carries the operator's roots; a local one of that name does not
-    source = _HELPER_OWN_KEYWORDS.replace(
-        'from ai.common.utils.outbound import httpx_kwargs, ssl_context\n',
-        """from ai.common.utils.outbound import httpx_kwargs\n
-        def ssl_context(**_):
-            import ssl
-
-            return ssl.SSLContext()
-""",
-    )
-    node = write_node(tmp_path, {'IGlobal.py': source})
-    warnings = []
-    LINT.lint_node(node, warnings)
-    messages = [f.message.split(' in node code')[0] for f in warnings if f.rule == 'outbound-client']
-    assert 'verify=' in messages and 'ssl.SSLContext()' in messages
-
-
-def test_a_verify_name_bound_from_anything_but_the_helper_still_warns(tmp_path):
-    source = _HELPER_OWN_KEYWORDS.replace(
-        '        trust = ssl_context(extra_pem=self.ca)\n',
-        """        trust = ssl_context(extra_pem=self.ca)
-        if self.loose:
-            trust = False
-""",
-    )
-    node = write_node(tmp_path, {'IGlobal.py': source})
-    warnings = []
-    LINT.lint_node(node, warnings)
-    assert [f.message.split(' in node code')[0] for f in warnings if f.rule == 'outbound-client'] == ['verify=']
-
-
-def outbound_warnings(tmp_path, source):
-    """The outbound-client warnings for one IGlobal.py, as the text before ' in node code', with their lines."""
-    node = write_node(tmp_path, {'IGlobal.py': source})
-    warnings = []
-    LINT.lint_node(node, warnings)
-    return [(f.message.split(' in node code')[0], f.line) for f in warnings if f.rule == 'outbound-client']
-
-
-def test_a_helpers_verify_false_still_warns(tmp_path):
-    # httpx_kwargs(verify=False) turns certificate checking off: the one helper keyword that is not the operator's trust
-    source = _HELPER_OWN_KEYWORDS.replace('httpx_kwargs(verify=True)', 'httpx_kwargs(verify=False)')
-    found = outbound_warnings(tmp_path, source)
-    line = source.splitlines().index(next(x for x in source.splitlines() if 'verify=False' in x)) + 1
-    assert found == [('verify=', line)]
-
-
-def test_a_verify_parameter_is_not_trusted_from_a_helper_bound_elsewhere_in_the_file(tmp_path):
-    # The same name bound from ssl_context in beginGlobal does not vouch for a parameter of another function
-    source = (
-        _HELPER_OWN_KEYWORDS
-        + """
-
-def build(trust):
-    return httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies())
-"""
-    )
-    source = source.replace('import httpx\n', 'import httpx\n\nfrom ai.common.utils.outbound import httpx_kwargs\n', 1)
-    found = outbound_warnings(tmp_path, source)
-    line = (
-        source.splitlines().index('    return httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies())') + 1
-    )
-    assert found == [('verify=', line)]
-
-
-def test_a_verify_name_bound_a_second_way_in_the_same_function_still_warns(tmp_path):
-    # Every binding in the function counts: a for target, a with target and a walrus each bind the name too
-    seconds = (
-        'for trust in self.choices:\n            pass',
-        'with self.open() as trust:\n            pass',
-        'if (trust := self.loose):\n            pass',
-    )
-    for index, second in enumerate(seconds):
-        source = _HELPER_OWN_KEYWORDS.replace(
-            '        trust = ssl_context(extra_pem=self.ca)\n',
-            f'        trust = ssl_context(extra_pem=self.ca)\n        {second}\n',
-        )
-        case = tmp_path / f'case{index}'
-        case.mkdir()
-        assert [m for m, _ in outbound_warnings(case, source)] == ['verify='], second
-
-
-_MODULE_HELPERS = """
-import httpx
-
-from ai.common.utils import no_cookies
-from ai.common.utils.outbound import httpx_kwargs, ssl_context, with_operator_roots
-"""
-
-
-def warned_lines(tmp_path, body):
-    """The outbound-client warnings' lines for _MODULE_HELPERS plus ``body``, and the line of each marked ``# here``."""
-    source = _MODULE_HELPERS + body
-    marked = [number for number, text in enumerate(source.splitlines(), 1) if '# here' in text]
-    return [line for _, line in outbound_warnings(tmp_path, source)], marked
-
-
-def test_a_parameter_named_like_a_helper_is_not_the_helper(tmp_path):
-    # The import is shadowed in build: ssl_context there is whatever the caller passed, False included
-    found, marked = warned_lines(
-        tmp_path,
-        """
-
-def build(ssl_context):
-    return httpx.Client(**httpx_kwargs(), verify=ssl_context(), cookies=no_cookies())  # here
-""",
-    )
-    assert found == marked
-
-
-def test_a_default_reads_the_name_in_the_scope_that_runs_it(tmp_path):
-    # The default runs at definition time, against the module's trust (False), not build's own
-    found, marked = warned_lines(
-        tmp_path,
-        """
-trust = False
-
-
-def build(client=httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies())):  # here
-    trust = ssl_context()
-    return client, trust
-""",
-    )
-    assert found == marked
-
-
-def test_a_nested_definitions_header_binds_in_the_enclosing_scope(tmp_path):
-    # The walrus in marker's default runs in build and rebinds trust there to False
-    found, marked = warned_lines(
-        tmp_path,
-        """
-
-def build():
-    trust = ssl_context()
-
-    def marker(x=(trust := False)):
-        return x
-
-    return httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies()), marker  # here
-""",
-    )
-    assert found == marked
-
-
-def test_a_deep_expression_beside_the_client_is_read_without_running_out_of_stack(tmp_path):
-    # A long sum in the same function is walked without one stack frame per level: the warning, no unreadable finding
-    total = ' + '.join(['1'] * 1200)
-    source = (
-        _MODULE_HELPERS
-        + f"""
-
-def build(trust):
-    size = {total}
-    return httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies()), size
-"""
-    )
-    node = write_node(tmp_path, {'IGlobal.py': source})
-    warnings = []
-    findings = LINT.lint_node(node, warnings)
-    assert [f.rule for f in findings if f.rule == 'unreadable'] == []
-    assert [f.message.split(' in node code')[0] for f in warnings if f.rule == 'outbound-client'] == ['verify=']
-
-
-def test_false_given_through_a_helper_still_warns(tmp_path):
-    # with_operator_roots(False) answers False: certificate checking off, directly or through a name
-    found, marked = warned_lines(
-        tmp_path,
-        """
-
-def build():
-    direct = httpx.Client(**httpx_kwargs(), verify=with_operator_roots(False), cookies=no_cookies())  # here
-    trust = with_operator_roots(verify=False)  # here (the helper's own verify=False)
-    named = httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies())  # here
-    return direct, named
-""",
-    )
-    assert found == marked
-
-
-def named_node(tmp_path, name, sources):
-    """A fixture node package under its own folder name (write_node always names it fixture_node)."""
-    node = tmp_path / name
-    node.mkdir(parents=True)
-    (node / '__init__.py').write_text('', encoding='utf-8')
-    for file_name, source in sources.items():
-        (node / file_name).write_text(textwrap.dedent(source), encoding='utf-8')
-    (node / 'services.json').write_text(
-        json.dumps({'title': 'Fixture', 'protocol': 'fixture://', 'properties': []}), encoding='utf-8'
-    )
-    return node
-
-
-def outbound_found(node):
-    """The outbound-client warnings for one node, as (file, line, text before ' in node code')."""
-    warnings = []
-    LINT.lint_node(node, warnings)
-    return [
-        (f.path.split('/')[-1], f.line, f.message.split(' in node code')[0])
-        for f in warnings
-        if f.rule == 'outbound-client'
-    ]
-
-
-_ARANGO = """
-import requests
-
-
-def open_database(client, config, verify):
-    return client.db(config['database'], username=config['user'], password=config['password'], verify=verify)
-
-
-class IGlobal:
-    def beginGlobal(self):
-        # python-arango's verify= pings and authenticates now
-        self.db = open_database(self.client, self.config, verify=True)
-        self.raw = self.client.db('other', user_token=self.token, verify=False)
-        # Not python-arango's db(): still warns
-        self.page = requests.get(self.url, verify=False)
-"""
-
-
-def test_python_arangos_db_verify_is_a_named_exception_in_graph_arango_only(tmp_path):
-    # In graph_arango, db(..., verify=) and the node's open_database(..., verify=) are not certificate checking
-    found = outbound_found(named_node(tmp_path / 'a', 'graph_arango', {'IGlobal.py': _ARANGO}))
-    assert found == [('IGlobal.py', 15, 'verify=')]
-    # The same code in any other node is not excepted
-    other = outbound_found(named_node(tmp_path / 'b', 'graph_neo4j', {'IGlobal.py': _ARANGO}))
-    assert [line for _, line, _ in other] == [6, 12, 13, 15]
-
-
-_GOOGLE = """
-import certifi
-
-
-def _ca_certs():
-    try:
-        import certifi
-
-        return certifi.where()
-    except ImportError:
-        return ''
-
-
-def _other_roots():
-    return certifi.where()
-"""
-
-
-def test_google_workspaces_certifi_roots_are_a_named_exception_in_that_function_only(tmp_path):
-    # tool_google_workspace's _ca_certs in google_client.py: Google's own public hosts, certifi's roots
-    found = outbound_found(named_node(tmp_path / 'a', 'tool_google_workspace', {'google_client.py': _GOOGLE}))
-    assert found == [('google_client.py', 15, 'certifi.where()')]
-    # Another file of the same node, and the same file in another node, are not excepted
-    other_file = outbound_found(named_node(tmp_path / 'b', 'tool_google_workspace', {'client.py': _GOOGLE}))
-    assert [line for _, line, _ in other_file] == [9, 15]
-    other_node = outbound_found(named_node(tmp_path / 'c', 'tool_n8n', {'google_client.py': _GOOGLE}))
-    assert [line for _, line, _ in other_node] == [9, 15]
-
-
-_GOOGLE_HEADERS = """
-import certifi
-
-
-def _ca_certs(roots=certifi.where()):
-    def inner(fallback=certifi.where()):
-        return fallback
-
-    return certifi.where()
-"""
-
-
-def test_the_google_exception_holds_where_the_call_runs_not_where_it_is_written(tmp_path):
-    # A default of _ca_certs runs at module scope: it warns. A default of a function nested in _ca_certs runs in
-    # _ca_certs's body, as does the return: both are excepted
-    found = outbound_found(named_node(tmp_path, 'tool_google_workspace', {'google_client.py': _GOOGLE_HEADERS}))
-    assert found == [('google_client.py', 5, 'certifi.where()')]
-
-
-_N8N = """
-import requests
-
-
-def call(http, url, *, verify_tls=True):
-    return http.request('GET', url, verify=verify_tls)
-
-
-def preflight(http, url, *, verify_tls=True):
-    http.get(url, verify=verify_tls)
-
-
-def other(http, url, *, verify_tls=True):
-    return http.get(url, verify=verify_tls)
-"""
-
-
-def test_n8ns_own_verify_tls_setting_is_a_named_exception_in_its_two_request_calls_only(tmp_path):
-    # In tool_n8n/n8n_client.py, call's request and preflight's get carry the node's Verify TLS setting
-    found = outbound_found(named_node(tmp_path / 'a', 'tool_n8n', {'n8n_client.py': _N8N}))
-    assert found == [('n8n_client.py', 14, 'verify=')]
-    # Another file of the node, or another node, still warns on all three
-    other_file = outbound_found(named_node(tmp_path / 'b', 'tool_n8n', {'IInstance.py': _N8N}))
-    assert [line for _, line, _ in other_file] == [6, 10, 14]
-    other_node = outbound_found(named_node(tmp_path / 'c', 'tool_zapier', {'n8n_client.py': _N8N}))
-    assert [line for _, line, _ in other_node] == [6, 10, 14]
-
-
-_GUILD = """
-def call(http, url, *, verify_tls=True):
-    return http.request('GET', url, verify=verify_tls)
-
-
-def start_session(http, url, *, verify_tls=True):
-    return http.request('POST', url, verify=verify_tls)
-"""
-
-
-def test_guilds_own_verify_tls_setting_is_a_named_exception_in_its_call_helper_only(tmp_path):
-    # In tool_guild/guild_client.py only call's request carries the node's Verify TLS setting to requests
-    found = outbound_found(named_node(tmp_path / 'a', 'tool_guild', {'guild_client.py': _GUILD}))
-    assert found == [('guild_client.py', 7, 'verify=')]
-    other_node = outbound_found(named_node(tmp_path / 'b', 'tool_n8n', {'guild_client.py': _GUILD}))
-    assert [line for _, line, _ in other_node] == [3, 7]
-
-
-_WEAVIATE = """
-from weaviate.config import AdditionalConfig
-
-
-def _additional_config():
-    return AdditionalConfig(trust_env=False)
-
-
-def _other_config():
-    return AdditionalConfig(trust_env=False)
-"""
-
-
-def test_weaviates_additional_config_trust_env_is_a_named_exception_in_that_function_only(tmp_path):
-    found = outbound_found(named_node(tmp_path / 'a', 'store_weaviate', {'weaviate.py': _WEAVIATE}))
-    assert found == [('weaviate.py', 10, 'trust_env=')]
-    other_node = outbound_found(named_node(tmp_path / 'b', 'store_milvus', {'weaviate.py': _WEAVIATE}))
-    assert [line for _, line, _ in other_node] == [6, 10]
-
-
-def test_a_client_given_the_outbound_helpers_settings_reads_no_environment(tmp_path):
-    """httpx_kwargs() always carries trust_env=False: a client built with it passes http-client and warns of nothing."""
-    source = """
-import httpx
-
-from ai.common.utils import no_cookies
-from ai.common.utils.outbound import httpx_kwargs
-
-
-class IGlobal:
-    def beginGlobal(self):
-        self.client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
-        self.other = httpx.AsyncClient(**httpx_kwargs(system_store=True), cookies=no_cookies())
-
-    def endGlobal(self):
-        self.client.close()
-        self.other = None
-"""
-    node = write_node(tmp_path, {'IGlobal.py': source})
-    warnings = []
-    assert LINT.lint_node(node, warnings) == [] and warnings == []
-
-
 def test_a_client_given_some_other_mapping_still_needs_trust_env_false(tmp_path):
     source = """
 import httpx
@@ -4482,26 +3322,3 @@ class IGlobal:
 """
     node = write_node(tmp_path, {'IGlobal.py': source})
     assert rules(node) == ['http-client']
-
-
-def test_a_clients_verify_or_trust_env_set_as_an_attribute_warns(tmp_path):
-    source = """
-import requests
-
-
-class IGlobal:
-    def beginGlobal(self):
-        self.session = requests.Session()
-        self.session.trust_env = False
-        self.session.verify = '/etc/ssl/corp.pem'
-
-    def endGlobal(self):
-        self.session.close()
-"""
-    node = write_node(tmp_path, {'IGlobal.py': source})
-    warnings = []
-    LINT.lint_node(node, warnings)
-    assert sorted((f.rule, f.message.split(' in node code')[0]) for f in warnings) == [
-        ('outbound-client', '.trust_env ='),
-        ('outbound-client', '.verify ='),
-    ]

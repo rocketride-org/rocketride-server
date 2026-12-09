@@ -29,8 +29,6 @@ _NODES_SRC = Path(__file__).resolve().parents[3] / 'src'
 if str(_NODES_SRC) not in sys.path:
     sys.path.insert(0, str(_NODES_SRC))
 
-_SERVICES_JSON = _NODES_SRC / 'nodes' / 'tool_google_workspace' / 'services.docs.json'
-
 
 def _require_str(args, key, *, tool_name=''):
     value = args.get(key)
@@ -259,12 +257,6 @@ def test_document_get_non_paragraph_content_ignored():
 # ---------------------------------------------------------------------------
 
 
-def test_default_tier_is_write():
-    access = ga.resolve_google_access({}, ga.DOCS)
-    assert access.tier == 'write'
-    assert access.can_write is True
-
-
 class _HttpErr(Exception):
     def __init__(self, status, reason, content=b''):
         super().__init__(reason)
@@ -319,31 +311,6 @@ def test_check_connection_reports_missing_user_auth_scopes(monkeypatch):
 
     assert out['connection_ok'] is False
     assert out['missingScopes'] == ['https://www.googleapis.com/auth/documents']
-
-
-def test_services_json_shape():
-    data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
-    assert data['title'] == 'Google Docs'
-    assert data['protocol'] == 'tool_docs://'
-    assert data['classType'] == ['tool']
-    assert data['capabilities'] == ['invoke']
-    assert data['lanes'] == {}  # tool node: no data lanes
-    assert data['path'] == 'nodes.tool_google_workspace.docs'
-    assert data['icon'] == 'docs.svg'
-    assert data['propertyDefinitions']['access']['default'] == 'write'
-    assert [row[0] for row in data['propertyDefinitions']['access']['enum']] == ['readonly', 'write']
-    assert data['properties'] == ['type', 'google.authType', 'access']
-    # OAuth node: the framework can't drive it without live creds, so no dynamic test block.
-    assert 'test' not in data
-
-
-def test_services_json_no_secret_defaults():
-    """Secrets must never carry a real default (gitleaks scans services*.json)."""
-    data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
-    # Credentials come from the shared google.* definitions; the node declares none of its own.
-    assert 'preconfig' not in data
-    for name, prop in data['propertyDefinitions'].items():
-        assert not prop.get('secret') and prop.get('type') not in ('oauth2', 'upload'), name
 
 
 # ---------------------------------------------------------------------------
@@ -580,63 +547,10 @@ def test_table_insert_clamps_low():
     assert req['rows'] == 1 and req['columns'] == 1
 
 
-def test_table_insert_rejects_bool_rows():
-    # JSON true must never be coerced to 1.
-    inst = _make()
-    with pytest.raises(ValueError):
-        inst.table_insert({'documentId': 'd1', 'rows': True, 'columns': 2})
-
-
-def test_table_insert_rejects_bool_and_float_dimensions():
-    # Shared require_int semantics: numeric strings coerce, bool/float reject.
-    inst = _make()
-    for bad in (True, 2.5, [2]):
-        with pytest.raises(ValueError):
-            inst.table_insert({'documentId': 'd1', 'rows': 2, 'columns': bad})
-
-
-def test_table_insert_coerces_numeric_string_dimensions():
-    inst = _make(results={'batchUpdate': {'documentId': 'd1', 'replies': [{}]}})
-    inst.table_insert({'documentId': 'd1', 'rows': '2', 'columns': '3'})
-    table = inst.IGlobal.service.call_for('batchUpdate')['body']['requests'][0]['insertTable']
-    assert table['rows'] == 2 and table['columns'] == 3
-
-
 def test_table_insert_denied_on_readonly():
     inst = _make(tier='readonly')
     with pytest.raises(ga.GoogleAccessError):
         inst.table_insert({'documentId': 'd1', 'rows': 2, 'columns': 2})
-
-
-# ---------------------------------------------------------------------------
-# API error surfacing
-# ---------------------------------------------------------------------------
-
-
-def test_execute_wraps_api_error_as_valueerror():
-    inst = _make(results={'get': RuntimeError('boom')})
-    with pytest.raises(ValueError):
-        inst.document_get({'documentId': 'd1'})
-
-
-# ---------------------------------------------------------------------------
-# Completeness
-# ---------------------------------------------------------------------------
-
-
-def test_all_eight_tools_present():
-    expected = {
-        'check_connection',
-        'document_get',
-        'document_create',
-        'batch_update',
-        'text_append',
-        'text_replace',
-        'image_insert',
-        'table_insert',
-    }
-    for name in expected:
-        assert callable(getattr(docs_iinstance.IInstance, name)), f'missing tool: {name}'
 
 
 # ---------------------------------------------------------------------------

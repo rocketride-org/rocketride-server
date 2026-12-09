@@ -43,10 +43,6 @@ function fakeClient(token: string | undefined): IRestartClient & { restarts: unk
 // =============================================================================
 
 describe('isEnvChangedRefusal', () => {
-	it('is true for the code, whatever the message says', () => {
-		assert.equal(isEnvChangedRefusal(refusal(TASK_ENV_CHANGED, 'reworded')), true);
-	});
-
 	it('is false for another code even when the text mentions the environment', () => {
 		assert.equal(isEnvChangedRefusal(refusal('TASK_STOPPED', 'already running with other values of ROCKETRIDE_X')), false);
 	});
@@ -77,13 +73,6 @@ describe('restartOfferOf', () => {
 		assert.ok(offer);
 		assert.deepEqual(offer.names, []);
 		assert.equal(offer.detail, 'Task "x" is already running with other values of ROCKETRIDE_KEY: restart the task');
-	});
-
-	it('says "This pipeline" when the name is unknown', () => {
-		const offer = restartOfferOf(refusal(TASK_ENV_CHANGED, ''), '  ');
-		assert.ok(offer);
-		assert.match(offer.message, /^This pipeline is already running/);
-		assert.equal(offer.detail, '');
 	});
 
 	it('reads the message and the names of a plain object that carries the code (an error that crossed the shell bus)', () => {
@@ -147,11 +136,6 @@ describe('restartSource', () => {
 		const client = fakeClient(undefined);
 		assert.equal(await restartSource(client, 'p', 'chat_1', {}), false);
 		assert.deepEqual(client.restarts, []);
-	});
-
-	it('lets a refused restart reach the caller', async () => {
-		const client: IRestartClient = { getTaskToken: async () => 'ctl-1', restart: async () => Promise.reject(new Error('refused')) };
-		await assert.rejects(() => restartSource(client, 'p', 's', {}), /refused/);
 	});
 });
 

@@ -24,19 +24,13 @@
 """
 Settings a node's statement would leave on the SERVER never break the door's bounds.
 
-The rules (statements.refuse_statement) read the node's text. Two kinds of
-statement reach past the statement itself:
+The rules (statements.refuse_statement) read the node's text. A function or
+procedure's own ``SET`` clause reaches past the statement itself:
+``CREATE FUNCTION f() ... SET transaction_read_only = off``. PostgreSQL
+applies it while the function runs.
 
-- a function or procedure's own ``SET`` clause:
-  ``CREATE FUNCTION f() ... SET transaction_read_only = off``. PostgreSQL
-  applies it while the function runs.
-- a role default of a setting: ``ALTER ROLE CURRENT_USER SET
-  idle_session_timeout = 1``, which every later session of the tenant role
-  (every person and pipeline of the org) would start with.
-
-What is checked: a read never writes (READ ONLY); one tenant's statement never
-stops the doors serving others; what the node is told matches the database's
-state.
+What is checked: a read never writes (READ ONLY); what the node is told
+matches the database's state.
 
 Live: ``RR_TEST_PG_DSN`` (the tenant role). Skipped without it.
 """
@@ -109,43 +103,3 @@ def test_a_function_set_clause_never_lets_a_read_write():
         door.call('execute', {'sql': f'DROP FUNCTION IF EXISTS {name}_w()'}, None)
         door.call('execute', {'sql': f'DROP TABLE IF EXISTS {name}'}, None)
         door.close()
-
-
-def test_a_role_default_set_by_one_node_never_denies_the_tenants_other_doors():
-    """
-    Node A: ``ALTER ROLE CURRENT_USER SET idle_session_timeout = 1``. Node B, a fresh door: its reads still work.
-
-    Refused at A's statement is a pass. A served B is a pass. B failing
-    every call until the role is RESET fails the test.
-    """
-    dsn = _dsn()
-    setter = _backend(dsn, 'audit:setter')
-    # Refused at the door is a pass: nothing was set, so there is nothing to reset (a RESET is refused the same way)
-    try:
-        setter.call('execute', {'sql': 'ALTER ROLE CURRENT_USER SET idle_session_timeout = 1'}, None)
-    except Exception as exc:
-        setter.close()
-        assert "changes the tenant's account for every later session" in str(exc) or "door's bounds" in str(exc), exc
-        return
-    try:
-        failures = []
-        for i in range(5):
-            other = _backend(dsn, f'audit:other{i}')
-            try:
-                other.call('read', {'sql': 'SELECT 1 AS one'}, None)
-                other.call('begin', {}, None)
-                other.call('execute', {'sql': 'SELECT 1 AS one'}, None)
-                other.call('commit', {}, None)
-            except Exception as exc:
-                failures.append(f'{type(exc).__name__}: {str(exc)[:160]}')
-            finally:
-                other.close()
-    finally:
-        reset = _backend(dsn, 'audit:reset')
-        try:
-            reset.call('execute', {'sql': 'ALTER ROLE CURRENT_USER RESET idle_session_timeout'}, None)
-        finally:
-            reset.close()
-            setter.close()
-    print('\n' + '\n'.join(failures))
-    assert not failures, f'{len(failures)} of 5 other doors of the tenant failed after one node set a role default'

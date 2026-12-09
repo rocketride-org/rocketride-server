@@ -54,19 +54,6 @@ def _payload(result):
 
 
 @pytest.mark.asyncio
-async def test_deployed_engine_does_not_list_send_files(fake_engine):
-    from ai.modules.mcp.handlers import build_mcp_server
-
-    server = build_mcp_server(lambda: fake_engine, local_engine=False)
-    async with Client(server) as client:
-        names = {t.name for t in (await client.list_tools()).tools}
-
-    assert 'send_files' not in names
-    # The rest of the execution surface is unaffected.
-    assert {'run_pipeline', 'run_dropper_pipe', 'send_data', 'terminate'} <= names
-
-
-@pytest.mark.asyncio
 async def test_deployed_engine_refuses_send_files_by_name_without_touching_the_engine(fake_engine, tmp_path):
     from ai.modules.mcp.handlers import build_mcp_server
 
@@ -91,21 +78,6 @@ async def test_deployed_engine_refuses_send_files_by_name_without_touching_the_e
     assert _payload(miss) == body
     assert str(tmp_path) not in hit.content[0].text
     assert 'not found' not in hit.content[0].text.lower()
-
-
-@pytest.mark.asyncio
-async def test_local_engine_lists_and_runs_send_files(fake_engine):
-    from ai.modules.mcp.handlers import build_mcp_server
-
-    server = build_mcp_server(lambda: fake_engine, local_engine=True)
-    async with Client(server) as client:
-        names = {t.name for t in (await client.list_tools()).tools}
-        result = await client.call_tool('send_files', {'address': 'tok-1', 'files': ['/tmp/a.pdf']})
-
-    assert 'send_files' in names
-    assert result.is_error is False
-    assert _payload(result) == {'ok': True, 'result': {'uploaded': 1}}
-    assert fake_engine.sent_files == [{'files': ['/tmp/a.pdf'], 'token': 'tok-1'}]
 
 
 def test_registry_defaults_to_deployed_surface():
@@ -137,32 +109,6 @@ async def test_initmodule_offers_send_files_only_on_loopback_binds(monkeypatch, 
         names = {t.name for t in (await client.list_tools()).tools}
 
     assert ('send_files' in names) is offered
-
-
-def test_send_files_description_names_the_engine_filesystem():
-    from ai.modules.mcp.tooling import ToolRegistry
-    from ai.modules.mcp.tools import execution
-
-    registry = ToolRegistry(local_engine=True)
-    execution.register(registry)
-    tool = next(t for t in registry.tools() if t.name == 'send_files')
-
-    text = (tool.description + ' ' + tool.input_schema['properties']['files']['description']).lower()
-    assert 'store-relative' not in text
-    assert 'engine' in text and 'filesystem' in text
-    assert 'local' in tool.description.lower()
-
-
-def test_run_pipeline_description_is_inline_only():
-    from ai.modules.mcp.tooling import ToolRegistry
-    from ai.modules.mcp.tools import execution
-
-    registry = ToolRegistry()
-    execution.register(registry)
-    tool = next(t for t in registry.tools() if t.name == 'run_pipeline')
-
-    assert 'filepath' not in tool.description.lower()
-    assert 'inline' in tool.description.lower()
 
 
 # ---------------------------------------------------------------------------

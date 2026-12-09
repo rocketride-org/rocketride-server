@@ -36,8 +36,8 @@ Alice's binding lives and after it ends:
   handle: handle_gone.
 
 The siblings already proven elsewhere: the files door's handles
-(test_node_doors, audit/test_files_handle_across_callers), a parked page's
-cursor (gw.page) and a state lock token (audit/test_sibling_ids_across_callers),
+(test_node_doors), a parked page's cursor (gw.page;
+audit/test_sibling_ids_across_callers), a state lock token (test_node_doors),
 and a gate's one-time login token, which answers only the libpq connection
 the door made for that connection and is burned at its match
 (test_pg_gate.py).

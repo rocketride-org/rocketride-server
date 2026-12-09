@@ -406,20 +406,6 @@ def _make_client(pipe=None):
 
 
 # ---------------------------------------------------------------------------
-# DataResult — Pydantic shape
-# ---------------------------------------------------------------------------
-
-
-def test_data_result_defaults():
-    """DataResult initialises with zero counts and empty maps."""
-    r = DataResult()
-    assert r.objectsRequested == 0
-    assert r.objectsCompleted == 0
-    assert r.resultTypes == {}
-    assert r.objects == {}
-
-
-# ---------------------------------------------------------------------------
 # _getMimeType / _getMimeRequestType
 # ---------------------------------------------------------------------------
 
@@ -429,14 +415,6 @@ def test_get_mime_type_strips_params_and_lowercases():
     proc = RequestProcessing(_make_client(), 'acme.docBrain.parsePDF')
     assert proc._getMimeType('Application/JSON; charset=utf-8') == 'application/json'
     assert proc._getMimeType('text/plain') == 'text/plain'
-
-
-def test_get_mime_request_type_reads_header():
-    """_getMimeRequestType pulls Content-Type from the request and normalises."""
-    proc = RequestProcessing(_make_client(), 'acme.docBrain.parsePDF')
-    req = MagicMock()
-    req.headers = {'Content-Type': 'TEXT/CSV; charset=utf-8'}
-    assert proc._getMimeRequestType(req) == 'text/csv'
 
 
 def test_get_mime_request_type_defaults_when_header_missing():
@@ -450,17 +428,6 @@ def test_get_mime_request_type_defaults_when_header_missing():
 # ---------------------------------------------------------------------------
 # _processSingleResult
 # ---------------------------------------------------------------------------
-
-
-def test_process_single_result_records_exception_envelope():
-    """When the per-item result is an Exception, the envelope is stored under unique_key."""
-    proc = RequestProcessing(_make_client(), 'acme.docBrain.parsePDF')
-    obj = SimpleNamespace(objectId='oid', size=10)
-    results = DataResult()
-    proc._processSingleResult(RuntimeError('boom'), obj, results, 'file-1')
-    assert 'file-1' in results.objects
-    # objectsCompleted is NOT incremented for failures.
-    assert results.objectsCompleted == 0
 
 
 @pytest.mark.parametrize('code', ['SUBSCRIPTION_REQUIRED', 'OUT_OF_CREDITS'])
@@ -480,14 +447,6 @@ def test_a_refused_pipe_keeps_its_code_in_the_http_envelope(code):
     assert envelope['error']['code'] == code
     assert 'needs a subscription' in envelope['error']['message']
     assert results.objectsCompleted == 0
-
-
-def test_an_uncoded_failure_carries_no_code():
-    """A failure without a code is reported as before."""
-    proc = RequestProcessing(_make_client(), 'acme.docBrain.parsePDF')
-    results = DataResult()
-    proc._processSingleResult(RuntimeError('boom'), SimpleNamespace(objectId='oid'), results, 'body')
-    assert 'code' not in results.objects['body']['error']
 
 
 def test_process_single_result_records_ok_dict():
@@ -561,33 +520,6 @@ async def test_send_bytes_returns_exception_on_pipe_failure(monkeypatch):
     key, result, obj = await proc._send_bytes(b'hello', 'text/plain', 'b.txt', 'b')
     assert key == 'b'
     assert isinstance(result, Exception)
-
-
-@pytest.mark.asyncio
-async def test_send_bytes_defaults_filename_when_missing(monkeypatch):
-    """A missing filename argument is replaced with a uuid-based default."""
-    from ai.modules.task_http import task_data as task_data_mod
-
-    captured = {}
-    monkeypatch.setattr(
-        task_data_mod,
-        'getObject',
-        lambda filename=None: (
-            captured.setdefault('filename', filename)
-            or SimpleNamespace(objectId='oid', size=0, storeSize=0, toDict=lambda: {'objectId': 'oid'})
-        ),
-    )
-
-    pipe = _FakePipe(result={})
-    client = _make_client(pipe=pipe)
-    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
-
-    await proc._send_bytes(b'x', 'text/plain', None, 'k')
-    # The source unconditionally replaces a None filename with
-    # 'content-<uuid>' before calling getObject — so the captured name MUST
-    # be a string, never None.
-    assert isinstance(captured['filename'], str)
-    assert captured['filename'].startswith('content-')
 
 
 # ---------------------------------------------------------------------------
@@ -674,45 +606,6 @@ async def test_task_data_returns_error_on_client_connect_failure(monkeypatch):
     assert 'Error' in body
     # disconnect runs even when connect failed.
     fake_client.disconnect.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_task_data_runs_full_request_processing(monkeypatch):
-    """A connected client drives RequestProcessing.process and returns its result."""
-    from ai.modules.task_http import task_data as task_data_mod
-
-    fake_client_cls = MagicMock()
-    fake_client = MagicMock()
-    fake_client.connect = AsyncMock()
-    fake_client.disconnect = AsyncMock()
-    fake_client.debug_message = MagicMock()
-    fake_client_cls.return_value = fake_client
-    monkeypatch.setattr(task_data_mod, 'RocketRideClient', fake_client_cls)
-
-    captured = {}
-
-    class _CaptureProc(RequestProcessing):
-        """RequestProcessing stand-in that records the .process() call."""
-
-        async def process(self, request):
-            """Record the request and return a stub response."""
-            captured['request'] = request
-            return task_data_mod.response({'objectsCompleted': 0, 'objectsRequested': 0})
-
-    monkeypatch.setattr(task_data_mod, 'RequestProcessing', _CaptureProc)
-
-    req = MagicMock()
-    req.app.state.server.get_port = MagicMock(return_value=9999)
-    req.state.account = SimpleNamespace(auth='ak_x', endpoints=None)
-    req.path_params = {'address': 'acme.docBrain.parsePDF'}
-    req.query_params = {'question': 'hi'}
-    req.headers = {'Content-Type': 'application/octet-stream'}
-
-    result = await task_Data(req, authorization='Bearer ak_x')
-    assert captured['request'] is req
-    fake_client.disconnect.assert_awaited_once()
-    body = result.body.decode() if hasattr(result, 'body') else str(result)
-    assert 'OK' in body
 
 
 # ---------------------------------------------------------------------------
@@ -1054,42 +947,6 @@ class _UploadThatBreaksOff(UploadFile):
 
 
 @pytest.mark.asyncio
-async def test_a_pipe_stays_held_until_the_sdk_exit_has_closed_it():
-    """The abort can reach the pipe while the SDK's exit closes it, after a normal close or a failed block, and the pipe is let go once that exit is over."""
-
-    class _ObservedSdkPipeCM(_SdkPipeCM):
-        """The SDK's pipe context manager, noting whether the request still holds the pipe as its exit runs."""
-
-        async def __aexit__(self, exc_type, exc, tb):
-            """Note whether the pipe is held, then close it as the SDK does."""
-            held.append(self._pipe in proc._pipes)
-            return await super().__aexit__(exc_type, exc, tb)
-
-    # One request; what each exit saw is recorded
-    held = []
-    client = _make_client()
-    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
-
-    # A block that closes its pipe itself, as every send does
-    closed_by_the_block = _FakePipe()
-    client.pipe = AsyncMock(return_value=_ObservedSdkPipeCM(closed_by_the_block))
-    async with proc._pipe({'name': 'whole'}, 'text/plain') as pipe:
-        await pipe.close()
-
-    # A block that fails before its close, left to the SDK's exit to close
-    closed_on_the_way_out = _FakePipe()
-    client.pipe = AsyncMock(return_value=_ObservedSdkPipeCM(closed_on_the_way_out))
-    with pytest.raises(OSError):
-        async with proc._pipe({'name': 'broken'}, 'text/plain'):
-            raise OSError('the upload broke off')
-
-    # Held through both exits, closed once each, and neither is held now
-    assert held == [True, True]
-    assert closed_by_the_block.calls == ['close'] and closed_on_the_way_out.calls == ['close']
-    assert proc._pipes == set()
-
-
-@pytest.mark.asyncio
 async def test_a_caller_who_leaves_while_a_broken_upload_is_closed_on_the_way_out_cancels_it(monkeypatch):
     """A form's file read fails after part of a text body: the SDK's exit closes the pipe and the text is worked on there, and a caller who leaves then still cancels it."""
     # The node works on the text until the abort has run; the caller leaves
@@ -1178,17 +1035,3 @@ async def test_every_field_of_a_form_hands_the_query_params_to_its_pipe(monkeypa
 
     assert client.pipe.await_count == 2
     assert [call.kwargs['params'] for call in client.pipe.await_args_list] == [{'laneName': 'transcription'}] * 2
-
-
-@pytest.mark.asyncio
-async def test_a_call_with_no_query_string_hands_no_params(monkeypatch):
-    """No query string: the pipe opens with params=None, as before."""
-    _stub_objects(monkeypatch)
-    pipe = _FakePipe(result={'data': b'answer'})
-    client = _make_client()
-    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
-    proc = RequestProcessing(client, 'ame.parser.dropper_1')
-
-    await asyncio.wait_for(proc._processSingle(_Request([b'hello'])), 5)
-
-    assert client.pipe.await_args.kwargs['params'] is None

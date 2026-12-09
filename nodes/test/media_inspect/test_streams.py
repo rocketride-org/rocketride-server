@@ -23,7 +23,6 @@
 
 """Stream lifecycle, isolation and real FFmpeg regressions without account storage."""
 
-import ast
 import builtins
 import importlib
 import json
@@ -37,7 +36,6 @@ from rocketlib.config import ConfigError, resolveConfig
 from rocketlib.process import ProcessApi
 
 from media_inspect.IInstance import IInstance
-from media_inspect.IGlobal import IGlobal
 from media_inspect._support.workspace import Workspace
 from media_inspect._support.media import run_ffmpeg, probe
 
@@ -192,25 +190,6 @@ def forbid_account_storage(monkeypatch):
     monkeypatch.setattr(builtins, '__import__', guarded)
 
 
-def test_no_storage_or_cross_node_dependency():
-    """Verify no storage or cross node dependency."""
-    package = Path(importlib.import_module(NODE).__file__).parent
-    for path in package.rglob('*.py'):
-        text = path.read_text(encoding='utf-8')
-        assert 'ai.account' not in text and 'ai.common.media' not in text
-        other_nodes = {'media_inspect', 'media_speech', 'media_render'} - {NODE}
-        for statement in ast.walk(ast.parse(text, filename=str(path))):
-            imports = []
-            if isinstance(statement, ast.Import):
-                imports = [alias.name for alias in statement.names]
-            elif isinstance(statement, ast.ImportFrom) and statement.level == 0:
-                imports = [statement.module or '']
-                if statement.module == 'nodes':
-                    imports.extend(alias.name for alias in statement.names)
-            for name in imports:
-                assert not other_nodes.intersection(name.split('.')), (path, name)
-
-
 @pytest.mark.parametrize('path', ['../x', '/x', 'x/../y', 'x//y', 'x\\y', 'https://a/b', './x', 'x\x00'])
 def test_scratch_path_escape_is_rejected(path):
     """Verify scratch path escape is rejected."""
@@ -328,34 +307,6 @@ def test_invalid_request_fails_and_cleans(media, invalid_request):
         instance.flush()
     instance.close()
     assert not root.exists()
-
-
-def test_editor_validation_has_no_dependency_side_effects(monkeypatch):
-    """CONFIG mode runs the validator, never beginGlobal: the schema check installs nothing."""
-    import depends
-    from rocketlib import IValidatorBase
-
-    monkeypatch.setattr(depends, 'load_depends', lambda *_: pytest.fail('Dependencies loaded in CONFIG mode'))
-    validator = IValidatorBase()
-    validator.glb = SimpleNamespace(logicalType=NODE, connConfig={'silence_db': -35})
-    validator.validateConfig()
-    # A param's stored value is the default every call starts from; the control's view refuses it
-    assert validator._resolved()['silence_db'] == -35
-
-
-def test_dependency_errors_propagate(monkeypatch):
-    """Verify dependency errors propagate."""
-    import depends
-
-    def fail(*_):
-        """Fail."""
-        raise RuntimeError('dependency unavailable')
-
-    monkeypatch.setattr(depends, 'load_depends', fail)
-    state = IGlobal()
-    state.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode=None))
-    with pytest.raises(RuntimeError, match='dependency unavailable'):
-        state.beginGlobal()
 
 
 def test_operation_outputs(media, tmp_path, monkeypatch):

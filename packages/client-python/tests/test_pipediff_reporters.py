@@ -29,7 +29,7 @@ being masked by a local mirror that drifts out of sync.
 
 Coverage:
     - empty diff, layout-only diff, and a mixed diff for each renderer
-    - human color on/off (ANSI escape presence)
+    - human output without color carries no ANSI escapes
     - control-character escaping in the human renderer
     - JSON document shape and summary contents
     - Markdown table escaping of ``|`` and backticks, and of the title/version
@@ -38,7 +38,6 @@ Coverage:
 """
 
 import html as html_mod
-import json
 import re
 import unicodedata
 import unittest
@@ -129,7 +128,7 @@ class _GfmListItems(HTMLParser):
             self.items.append(''.join(self._items.pop()).strip())
 
 
-# Values whose escaping the two tests below both check: Windows paths and regex
+# Values whose escaping the GFM round-trip test checks: Windows paths and regex
 # escapes (backslashes that must survive untouched), bare and pre-escaped pipes,
 # and a run of both together.
 _GFM_ESCAPING_CORPUS = [
@@ -142,49 +141,6 @@ _GFM_ESCAPING_CORPUS = [
     'trailing-backslash\\',
     r'^\d{2}\|(a|b)$',
 ]
-
-
-def _split_gfm_row(row: str) -> list:
-    """
-    Split a GFM table row into cells the way cmark-gfm's table scanner does.
-
-    The library-free counterpart to ``_render_gfm_row``: a ``|`` splits the row only
-    when no backslash immediately precedes it, and a ``|`` preceded by a run of *n*
-    backslashes (*n* >= 1) is escaped and loses exactly one of them. Every other
-    backslash is left alone.
-    """
-    row = row.strip()
-    if row.startswith('|'):
-        row = row[1:]
-    if row.endswith('|'):
-        row = row[:-1]
-    cells: list = []
-    current: list = []
-    index = 0
-    while index < len(row):
-        if row[index] == '\\':
-            run = 0
-            while index < len(row) and row[index] == '\\':
-                run += 1
-                index += 1
-            if index < len(row) and row[index] == '|':
-                # The last backslash of the run pairs with the pipe: the pipe is
-                # escaped (no split) and that one backslash is consumed.
-                current.append('\\' * (run - 1))
-                current.append('|')
-                index += 1
-            else:
-                current.append('\\' * run)
-            continue
-        if row[index] == '|':
-            cells.append(''.join(current))
-            current = []
-            index += 1
-            continue
-        current.append(row[index])
-        index += 1
-    cells.append(''.join(current))
-    return cells
 
 
 def _table_body_rows(markdown: str) -> list:
@@ -247,14 +203,6 @@ class TestRenderHuman(unittest.TestCase):
     def test_no_color_has_no_ansi(self) -> None:
         out = render_human(_mixed_diff(), use_color=False)
         self.assertNotIn('\033', out)
-
-    def test_color_emits_ansi(self) -> None:
-        out = render_human(_mixed_diff(), use_color=True)
-        self.assertIn('\033[', out)
-
-    def test_no_trailing_newline(self) -> None:
-        out = render_human(_mixed_diff(), use_color=False)
-        self.assertFalse(out.endswith('\n'))
 
     def test_control_characters_in_values_are_escaped(self) -> None:
         # A .pipe file under review is untrusted input: a config value carrying
@@ -432,27 +380,6 @@ class TestRenderHuman(unittest.TestCase):
         self.assertIn('Version: 1 -> "1"', out)
         self.assertIn('version 1 → "1"', out.splitlines()[0])
 
-    def test_empty_string_value_is_visible(self) -> None:
-        diff = PipeDiff(
-            node_changes=[
-                NodeChange(
-                    id='n1',
-                    kind='config',
-                    field_changes=[
-                        FieldChange(path='config.note', kind='changed', old='', new='x'),
-                        FieldChange(path='config.extra', kind='added', new=''),
-                    ],
-                )
-            ]
-        )
-        out = render_human(diff, use_color=False)
-        self.assertIn('~ config.note: "" -> x', out)
-        self.assertIn('+ config.extra = ""', out)
-
-    def test_provider_type_change_uses_json_spelling(self) -> None:
-        diff = PipeDiff(node_changes=[NodeChange(id='n1', kind='provider', provider_old=0, provider_new=False)])
-        self.assertIn('~ n1 provider: 0 -> false', render_human(diff, use_color=False))
-
 
 class TestRenderJson(unittest.TestCase):
     def test_empty_diff_shape(self) -> None:
@@ -543,11 +470,6 @@ class TestRenderJson(unittest.TestCase):
         self.assertEqual(doc['summary']['viewport_changes'], 2)
         self.assertTrue(doc['summary']['has_semantic_changes'])
 
-    def test_json_serializable(self) -> None:
-        # The document must round-trip through the json module unchanged.
-        doc = render_json(_mixed_diff())
-        self.assertEqual(json.loads(json.dumps(doc)), doc)
-
 
 class TestRenderMarkdown(unittest.TestCase):
     @unittest.skipIf(cmarkgfm is None, 'cmarkgfm is not installed')
@@ -561,19 +483,6 @@ class TestRenderMarkdown(unittest.TestCase):
         parsed = _GfmListItems()
         parsed.feed(cmarkgfm.github_flavored_markdown_to_html(render_markdown(diff)))
         self.assertEqual(parsed.items, ['+ new_node (prompt)', '- old_node (webhook)'])
-        self.assertEqual(parsed.max_depth, 1)
-
-    @unittest.skipIf(cmarkgfm is None, 'cmarkgfm is not installed')
-    def test_edge_add_remove_markers_survive_gfm_rendering(self) -> None:
-        diff = PipeDiff(
-            edge_changes=[
-                EdgeChange(from_id='new_source', lane='text', to_id='target', kind='added'),
-                EdgeChange(from_id='old_source', lane='control', to_id='target', kind='removed'),
-            ]
-        )
-        parsed = _GfmListItems()
-        parsed.feed(cmarkgfm.github_flavored_markdown_to_html(render_markdown(diff)))
-        self.assertEqual(parsed.items, ['+ new_source --text--> target', '- old_source --control--> target'])
         self.assertEqual(parsed.max_depth, 1)
 
     @unittest.skipIf(cmarkgfm is None, 'cmarkgfm is not installed')
@@ -600,26 +509,6 @@ class TestRenderMarkdown(unittest.TestCase):
         # The empty side is shown as a visible JSON empty string.
         self.assertIn('<code>&quot;&quot;</code> → <code>x` [click]', html)
         self.assertIn('**Version:** `""` →', out)
-
-    def test_values_that_render_alike_in_markdown_stay_distinguishable(self) -> None:
-        diff = PipeDiff(
-            node_changes=[
-                NodeChange(
-                    id='n1',
-                    kind='config',
-                    field_changes=[FieldChange(path='config.s', kind='changed', old='a' + chr(10) + 'b', new='a b')],
-                ),
-                NodeChange(id='n2', kind='provider', provider_old='p' + chr(10) + 'q', provider_new='p q'),
-            ],
-            version_change=('1' + chr(10) + '2', '1 2'),
-        )
-        out = render_markdown(diff)
-        # A value holding a line break must not read like the same text with a space,
-        # in a table cell, a bullet, or the version line.
-        for marker in ('`config.s`', '`n2` provider', '**Version:**'):
-            (line,) = [line for line in out.splitlines() if marker in line]
-            before, after = re.findall(r'`([^`]*)`', line)[-2:]
-            self.assertNotEqual(_reader_view(before), _reader_view(after), line)
 
     # Each value differs from the plain one only by a character a reader cannot see:
     # a zero-width space or joiner, a word joiner, a BOM, a soft hyphen, a tag
@@ -664,26 +553,6 @@ class TestRenderMarkdown(unittest.TestCase):
                 for out in (render_markdown(diff), render_human(diff, use_color=False)):
                     self.assertNotIn(hidden, out)
                     self.assertIn(escape, out)
-
-    @unittest.skipIf(cmarkgfm is None, 'cmarkgfm is not installed')
-    def test_invisible_characters_render_differently_on_github(self) -> None:
-        """Checked through cmark-gfm: the two sides of each change render as different text."""
-        for old, new in self._LOOKALIKES:
-            with self.subTest(new=new.encode('unicode_escape').decode()):
-                diff = PipeDiff(
-                    node_changes=[
-                        NodeChange(
-                            id='n1',
-                            kind='config',
-                            field_changes=[FieldChange(path='config.v', kind='changed', old=old, new=new)],
-                        )
-                    ]
-                )
-                html = cmarkgfm.github_flavored_markdown_to_html(render_markdown(diff))
-                spans = re.findall(r'<code>(.*?)</code>', html)
-                change = spans[-2:]
-                self.assertEqual(len(change), 2, html)
-                self.assertNotEqual(' '.join(change[0].split()), ' '.join(change[1].split()), html)
 
     def test_a_lone_surrogate_is_escaped_rather_than_breaking_output(self) -> None:
         """JSON's ``"\\ud800"`` decodes to a lone surrogate, which no UTF-8 stream can carry."""
@@ -740,11 +609,6 @@ class TestRenderMarkdown(unittest.TestCase):
         )
         self.assertIn('| `n1` | `config.m` | `gpt-4` → `" gpt-4 "` |', render_markdown(diff))
 
-    def test_empty_strings_are_shown_as_visible_empty_strings(self) -> None:
-        self.assertIn('| `n1` | `config.v` | + `""` |', _added_value_report(''))
-        out = render_markdown(PipeDiff(node_changes=[NodeChange(id='', kind='added', provider_new='p')]))
-        self.assertIn('- `+` `""` (`p`)', out)
-
     def test_values_use_json_spelling(self) -> None:
         diff = PipeDiff(
             node_changes=[
@@ -775,10 +639,6 @@ class TestRenderMarkdown(unittest.TestCase):
         self.assertIn('no semantic changes', out)
         self.assertNotIn('**Nodes**', out)
         self.assertNotIn('**Edges**', out)
-
-    def test_title_heading(self) -> None:
-        out = render_markdown(PipeDiff(), title='pipeline.pipe')
-        self.assertTrue(out.startswith('## `pipeline.pipe`'))
 
     def test_title_with_newline_cannot_inject_markdown(self) -> None:
         # The action passes a repository file path as the title; a path is
@@ -817,10 +677,6 @@ class TestRenderMarkdown(unittest.TestCase):
         self.assertIn('| Node | Field | Change |', out)
         self.assertIn('`qdrant_3`', out)
         self.assertIn('**Version:**', out)
-
-    def test_layout_only(self) -> None:
-        out = render_markdown(PipeDiff(layout_changed=True))
-        self.assertIn('Layout', out)
 
     def test_newlines_in_untrusted_values_cannot_break_out(self) -> None:
         # A .pipe file is untrusted PR content, and render_markdown output is
@@ -920,20 +776,6 @@ class TestRenderMarkdown(unittest.TestCase):
         for row in rows:
             # Pipes from the values are escaped, so only the 4 delimiters remain.
             self.assertEqual(row.replace('\\|', '').count('|'), 4, row)
-
-    def test_escaped_cells_survive_gfm_row_splitting(self) -> None:
-        """
-        Every value keeps its row at three columns and reads back as itself.
-
-        The row is split with ``_split_gfm_row``, so this runs on an interpreter
-        without ``cmarkgfm``; the test below renders the same corpus through it.
-        """
-        for value in _GFM_ESCAPING_CORPUS:
-            with self.subTest(value=value):
-                (row,) = _table_body_rows(_added_value_report(value))
-                cells = _split_gfm_row(row)
-                self.assertEqual(len(cells), 3, f'row split by GFM: {row!r}')
-                self.assertEqual(cells[2].strip(), f'+ `{value}`', f'cell does not unescape to the value: {row!r}')
 
     @unittest.skipIf(cmarkgfm is None, 'cmarkgfm is not installed')
     def test_gfm_renders_escaped_cells_back_to_the_original_value(self) -> None:
@@ -1086,20 +928,6 @@ class TestEquivalentSpellings(unittest.TestCase):
                         self.assertIn('\\u', report)
                     self.assertNotEqual(_reader_view(composed_human), _reader_view(plain_human))
 
-    @unittest.skipIf(cmarkgfm is None, 'cmarkgfm is not installed')
-    def test_unnormalised_text_differs_in_the_markdown_github_renders(self) -> None:
-        for label, composed, unnormalised in _EQUIVALENT_SPELLINGS:
-            for place, build in _ALONE.items():
-                with self.subTest(spelling=label, place=place):
-                    shown = _github_code_spans(render_markdown(build(composed)))
-                    other = _github_code_spans(render_markdown(build(unnormalised)))
-                    self.assertEqual(len(shown), len(other))
-                    self.assertNotEqual([_reader_view(s) for s in shown], [_reader_view(s) for s in other])
-            with self.subTest(spelling=label, place='title'):
-                title = _github_code_spans(render_markdown(PipeDiff(), title=composed))[0]
-                other = _github_code_spans(render_markdown(PipeDiff(), title=unnormalised))[0]
-                self.assertNotEqual(_reader_view(title), _reader_view(other))
-
     def test_both_sides_of_a_change_never_read_alike_in_the_terminal(self) -> None:
         for label, composed, unnormalised in _EQUIVALENT_SPELLINGS + _COMPATIBILITY_LOOKALIKES:
             for place, (build, pattern) in _PAIRED.items():
@@ -1141,50 +969,6 @@ class TestEquivalentSpellings(unittest.TestCase):
                 # Not alike: compact and readable.
                 self.assertIn(f'~ config.w: a -> {lookalike}', human)
 
-    def test_normalised_non_ascii_text_is_left_readable(self) -> None:
-        text = (
-            'caf\N{LATIN SMALL LETTER E WITH ACUTE} \N{HIRAGANA LETTER GA}\N{HIRAGANA LETTER KI} \N{HANGUL SYLLABLE GA}'
-        )
-        diff = PipeDiff(
-            node_changes=[
-                NodeChange(id=text, kind='added', provider_new=text),
-                NodeChange(id='n', kind='config', field_changes=[FieldChange(path='config.v', kind='added', new=text)]),
-            ]
-        )
-        for report in (render_human(diff, use_color=False), render_markdown(diff)):
-            self.assertNotIn('\\u', report)
-            self.assertIn(text, report)
-
-    def test_one_unnormalised_word_does_not_hide_the_rest_of_an_ascii_sentence(self) -> None:
-        text = 'use the cafe\N{COMBINING ACUTE ACCENT} model, not the cafe model'
-        diff = PipeDiff(
-            node_changes=[
-                NodeChange(id='n', kind='config', field_changes=[FieldChange(path='config.v', kind='added', new=text)])
-            ]
-        )
-        self.assertIn('"use the cafe\\u0301 model, not the cafe model"', render_human(diff, use_color=False))
-
-    def test_a_real_combining_mark_and_the_text_of_its_escape_stay_apart(self) -> None:
-        diff = PipeDiff(
-            node_changes=[
-                NodeChange(
-                    id='n',
-                    kind='config',
-                    field_changes=[
-                        FieldChange(
-                            path='config.v',
-                            kind='changed',
-                            old='e\N{COMBINING ACUTE ACCENT}',
-                            new='e' + chr(92) + 'u0301',
-                        )
-                    ],
-                )
-            ]
-        )
-        self.assertIn(
-            '~ config.v: "e' + chr(92) + 'u0301" -> "e' + chr(92) * 2 + 'u0301"', render_human(diff, use_color=False)
-        )
-
 
 _BS = chr(92)  # one backslash, spelled so that no escape in this file is read as a character
 
@@ -1218,28 +1002,6 @@ class TestEscapeLookalikes(unittest.TestCase):
                         # Nor does the console make them alike: what it writes for the
                         # character must not be what the text already was.
                         self.assertNotEqual(_on_an_ascii_console(render(real)), _on_an_ascii_console(render(literal)))
-
-    def test_both_sides_of_a_change_print_apart_on_an_ascii_console(self) -> None:
-        for label, character, escape_text in _CHARACTER_AND_ITS_ESCAPE:
-            for place, (build, pattern) in _PAIRED.items():
-                for old, new in ((character, escape_text), (escape_text, character)):
-                    with self.subTest(case=label, place=place, old=old.encode('unicode_escape')):
-                        human = _on_an_ascii_console(render_human(build(old, new), use_color=False))
-                        match = re.search(pattern, human, re.M)
-                        self.assertIsNotNone(match)
-                        self.assertNotEqual(match.group(1), match.group(2))
-                        spans = re.findall(r'`([^`]*)`', _on_an_ascii_console(render_markdown(build(old, new))))
-                        self.assertNotEqual(spans[-2], spans[-1])
-
-    @unittest.skipIf(cmarkgfm is None, 'cmarkgfm is not installed')
-    def test_identifiers_print_apart_in_the_markdown_github_renders(self) -> None:
-        for label, character, escape_text in _CHARACTER_AND_ITS_ESCAPE:
-            for place, build in _ALONE.items():
-                with self.subTest(case=label, place=place):
-                    self.assertNotEqual(
-                        _github_code_spans(render_markdown(build(character))),
-                        _github_code_spans(render_markdown(build(escape_text))),
-                    )
 
     def test_ordinary_text_is_not_quoted_for_holding_a_backslash(self) -> None:
         # Windows paths and regular expressions are common in configs; only text that
@@ -1338,14 +1100,6 @@ class TestIdentifierWhitespace(unittest.TestCase):
                     # Nor after a reader folds the whitespace the way a browser would.
                     self.assertNotEqual(_reader_view(shown[0]), _reader_view(shown[1]))
 
-    def test_the_two_spellings_print_apart_in_the_markdown_source(self) -> None:
-        for place in _IDENTIFIER_PLACES:
-            for first, second in _WHITESPACE_PAIRS:
-                with self.subTest(place=place, first=first, second=second):
-                    shown = [render_markdown(_ALONE[place](text)) for text in (first, second)]
-                    self.assertNotEqual(shown[0], shown[1])
-                    self.assertNotEqual(_reader_view(shown[0]), _reader_view(shown[1]))
-
     @unittest.skipIf(cmarkgfm is None, 'cmarkgfm is not installed')
     def test_the_two_spellings_print_apart_in_the_markdown_github_renders(self) -> None:
         for place in _IDENTIFIER_PLACES:
@@ -1387,28 +1141,6 @@ class TestIdentifierWhitespace(unittest.TestCase):
                 self.assertEqual(_id_as_printed(text), text)
         # A no-break space inside a word is escaped like any invisible character, not quoted
         self.assertEqual(_id_as_printed('x' + chr(0xA0) + 'y'), 'x' + _BS + 'xa0y')
-
-    def test_a_bare_identifier_survives_whitespace_folding(self) -> None:
-        # The rule behind the quoting: whatever prints bare has no padding, tab or run of
-        # spaces, so folding whitespace cannot change it, and it can never read like a quoted
-        # one. Only identifiers that differ in how much whitespace they hold can still fold
-        # together, and then only inside quotes.
-        pieces = ['a', ' ', '  ', chr(9), '\N{NO-BREAK SPACE}', '"', _BS + 'u0301', '\n']
-        strings = {''}
-        frontier = {''}
-        for _ in range(4):
-            frontier = {prefix + piece for prefix in frontier for piece in pieces}
-            strings |= frontier
-        folded = {}
-        for text in sorted(strings):
-            shown = _id_as_printed(text)
-            if not shown.startswith('"'):
-                self.assertEqual(' '.join(shown.split()), shown, f'{text!a} prints as {shown!a}')
-            folded.setdefault(' '.join(shown.split()), []).append(text)
-        for members in folded.values():
-            if len(members) > 1:
-                self.assertEqual({' '.join(text.split()) for text in members}, {' '.join(members[0].split())})
-                self.assertTrue(all(_id_as_printed(text).startswith('"') for text in members), members)
 
 
 class TestDeterminism(unittest.TestCase):

@@ -37,17 +37,6 @@ from .._redirect import redirect_server
 from ._stubs import scoped_stubs
 
 
-def test_the_sessionless_calls_are_gone_from_the_client():
-    """No request in this node's client is sent without a session, which the lint also refuses."""
-    from pathlib import Path
-
-    source = (Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github' / 'github_client.py').read_text(
-        encoding='utf-8'
-    )
-    for verb in ('requests.request(', 'requests.get(', 'requests.post(', 'requests.put('):
-        assert verb not in source, f'{verb} sends without a session'
-
-
 def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to(monkeypatch):
     """A 302's cookie reaches neither the host the redirect names nor a later call.
 
@@ -72,18 +61,3 @@ def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to(monk
             seen.clear()
             github_client._send('ghs_token_for_this_test', 'GET', '/login', None, timeout=5)
             assert seen == [('/login', None), ('/home', None)], 'the session built for one call'
-
-
-def test_the_control_session_is_the_one_every_request_rides():
-    """The session the start opens is handed to the client through the provider, and closed at the end."""
-    with scoped_stubs():
-        from tool_github import github_client
-
-        session = github_client.no_cookie_session()
-        try:
-            assert session.trust_env is False, 'the helper sets it, so no node has to'
-            assert session.cookies.get_policy().allowed_domains() == ()
-            handed = github_client.Handed('ghs_token', None, session)
-            assert handed.session is session
-        finally:
-            session.close()

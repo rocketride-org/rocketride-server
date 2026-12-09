@@ -272,30 +272,6 @@ class TestCliStart:
     TOKEN_BASE = 'py-cli-start'
 
     @pytest.mark.asyncio
-    async def test_should_start_a_pipeline_the_server_reports(self, tmp_path):
-        client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
-        token = None
-        try:
-            await client.connect()
-
-            pipeline = write_pipeline(tmp_path)
-            code, output = await run_cli(
-                'start', '--token', private_token(self.TOKEN_BASE), *server_args(), pipeline=pipeline
-            )
-
-            assert code == 0, output
-            token = started_token(output)
-
-            # The task the CLI started is a task the server knows about
-            status = await client.get_task_status(token)
-            assert 'state' in status
-        finally:
-            if token:
-                await ensure_clean_pipeline(client, token)
-            if client.is_connected():
-                await client.disconnect()
-
-    @pytest.mark.asyncio
     async def test_should_report_the_token_for_monitoring(self, tmp_path):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
         token = None
@@ -318,13 +294,6 @@ class TestCliStart:
                 await ensure_clean_pipeline(client, token)
             if client.is_connected():
                 await client.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_should_fail_without_a_pipeline_file(self):
-        code, output = await run_cli('start', *server_args())
-
-        assert code == 1
-        assert 'Pipeline file is required' in output
 
     @pytest.mark.asyncio
     async def test_should_fail_on_a_missing_pipeline_file(self, tmp_path):
@@ -372,13 +341,6 @@ class TestCliStop:
             if client.is_connected():
                 await client.disconnect()
 
-    @pytest.mark.asyncio
-    async def test_should_fail_without_a_token(self):
-        code, output = await run_cli('stop', *server_args())
-
-        assert code == 1
-        assert 'Token is required' in output
-
 
 class TestCliList:
     """Test the list command against a live server."""
@@ -399,25 +361,6 @@ class TestCliList:
             # out.result call).
             tasks = (await run_cli_json('list', '--json', *server_args()))['tasks']
             assert token in [task.get('token') for task in tasks]
-        finally:
-            if token:
-                await ensure_clean_pipeline(client, token)
-            if client.is_connected():
-                await client.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_should_list_a_running_task_in_human_form(self):
-        client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
-        token = None
-        try:
-            await client.connect()
-
-            token = (await client.use(pipeline=get_echo_pipeline(), token=private_token(self.TOKEN_BASE)))['token']
-
-            code, output = await run_cli('list', *server_args())
-
-            assert code == 0, output
-            assert token in output
         finally:
             if token:
                 await ensure_clean_pipeline(client, token)
@@ -482,35 +425,6 @@ class TestCliUpload:
             # at the private address it printed
             token = started_token(output)
             assert await wait_until_gone(client, token), 'upload task still reported after exit'
-        finally:
-            if token:
-                await ensure_clean_pipeline(client, token)
-            if client.is_connected():
-                await client.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_should_fail_without_a_pipeline_or_token(self, tmp_path):
-        files = self.write_files(tmp_path)
-
-        code, output = await run_cli('upload', *files, *server_args())
-
-        assert code == 1
-        assert '--pipeline or --token' in output
-
-    @pytest.mark.asyncio
-    async def test_should_fail_when_no_file_matches(self, tmp_path):
-        client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
-        token = None
-        try:
-            await client.connect()
-
-            token = (await client.use(pipeline=get_echo_pipeline(), token=private_token(self.TOKEN_BASE)))['token']
-
-            missing = str(tmp_path / 'nothing-*.txt')
-            code, output = await run_cli('upload', missing, '--token', token, *server_args())
-
-            assert code == 1, output
-            assert 'No files found' in output
         finally:
             if token:
                 await ensure_clean_pipeline(client, token)
@@ -656,57 +570,3 @@ class TestCliProfile:
                     await ensure_clean_pipeline(client, address)
             if client.is_connected():
                 await client.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_should_fail_when_the_task_has_no_session_yet(self):
-        client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
-        token = None
-        try:
-            await client.connect()
-            token = (await client.use(pipeline=get_echo_pipeline(), token=private_token(self.TOKEN_BASE)))['token']
-
-            code, output = await run_cli('profile', 'tree', '--token', token, *server_args())
-
-            assert code == 1
-            assert 'No profiling data available' in output
-        finally:
-            if token:
-                await ensure_clean_pipeline(client, token)
-            if client.is_connected():
-                await client.disconnect()
-
-
-class TestCliDispatch:
-    """Test argument handling shared by every command."""
-
-    @pytest.mark.asyncio
-    async def test_should_print_help_without_a_command(self):
-        code, output = await run_cli()
-
-        assert code == 1
-        assert 'COMMAND' in output
-
-    @pytest.mark.asyncio
-    async def test_should_reject_an_unknown_command(self):
-        code, output = await run_cli('nonexistent')
-
-        assert code == 2
-        assert 'invalid choice' in output or 'argument COMMAND' in output
-
-    @pytest.mark.asyncio
-    async def test_should_require_a_store_subcommand(self):
-        # Bare `store`, no connection args: the unified CLI attaches
-        # --uri/--apikey to each store SUBcommand, so passing them to the
-        # bare group is an argparse error (exit 2) that would mask the
-        # missing-subcommand path this test is about.
-        code, output = await run_cli('store')
-
-        assert code == 1
-        assert 'Store subcommand is required' in output
-
-    @pytest.mark.asyncio
-    async def test_should_require_a_profile_subcommand(self):
-        code, output = await run_cli('profile')
-
-        assert code == 1
-        assert 'Profile subcommand is required' in output

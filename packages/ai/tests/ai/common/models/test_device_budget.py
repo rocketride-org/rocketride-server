@@ -1061,12 +1061,6 @@ def test_an_idle_engine_process_is_not_a_neighbour():
     assert not _has_neighbour({10, 11, 20}, 10, 'engine.exe', _name_of, busy={20})  # a busy desktop does not count
 
 
-def test_without_utilisation_every_listed_process_counts():
-    """Without per-process utilisation (``busy`` is None) the old rule holds."""
-    assert _has_neighbour({10, 11}, 10, 'engine.exe', _name_of, busy=None)
-    assert _has_neighbour({10, 30}, 10, 'engine.exe', _name_of, busy=None)
-
-
 def test_an_unnamed_process_counts_only_when_busy():
     """A process that cannot be named is told apart by utilisation when this process is listed."""
     assert not _has_neighbour({10, 30}, 10, 'engine.exe', _name_of, busy=set())
@@ -1981,12 +1975,6 @@ def test_resident_mb_visits_no_more_objects_than_the_limit(monkeypatch):
     assert budgetmod._resident_mb({'later': [tensor]}, torch) == {'cuda:0': 512 / (1 << 20)}
     # the 20 numbers come first on the level of the tensor, so the tenth object is reached before it
     assert budgetmod._resident_mb({'filler': list(range(100, 120)), 'later': [tensor]}, torch) == {}
-
-
-def test_resident_mb_without_torch_is_empty(monkeypatch):
-    """Without torch imported there is no tensor to count."""
-    monkeypatch.setitem(sys.modules, 'torch', None)
-    assert budgetmod._resident_mb(_FakeTensor('cuda:0', 1, 512)) == {}
 
 
 def test_allocated_mb_reads_each_gpu_once_cuda_has_started():

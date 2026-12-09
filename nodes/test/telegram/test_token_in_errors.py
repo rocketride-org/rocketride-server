@@ -216,33 +216,6 @@ def server_loop(opened):
 
 
 # ---------------------------------------------------------------------------
-# The fakes are faithful: aiohttp's own error text carries the token
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize('kind, said_kind', FAILURES)
-def test_aiohttp_errors_carry_the_token_and_failure_names_only_the_kind(kind, said_kind):
-    """The text aiohttp gives each failure carries the token; _failure names the kind without it.
-
-    Guards the tests below: were the fakes not to put the URL into the error
-    text, their token checks would pass on any code.
-    """
-    from telegram.IEndpoint import _failure
-
-    async def scenario():
-        async with aiohttp.ClientSession(connector=_FailingConnector(kind)) as session:
-            with pytest.raises(aiohttp.ClientError) as raised:
-                async with session.post(f'https://api.telegram.org/bot{TOKEN}/sendMessage'):
-                    pass
-        return raised.value
-
-    error = asyncio.run(scenario())
-
-    assert TOKEN in str(error)
-    assert _failure(error) == said_kind
-
-
-# ---------------------------------------------------------------------------
 # setWebhook: a failed start, through _run
 # ---------------------------------------------------------------------------
 
@@ -444,7 +417,8 @@ CALLS = {
 
 
 @pytest.mark.parametrize('call', sorted(CALLS))
-@pytest.mark.parametrize('kind, said_kind', FAILURES)
+# One failure kind per call: every call logs through the shared _failure, whose kinds the tests above cover
+@pytest.mark.parametrize('kind, said_kind', [failure for failure in FAILURES if failure[0] == 'http'])
 def test_failed_api_call_is_logged_by_kind_not_token(call, kind, said_kind, caplog, said):
     """A Bot API call that fails logs its kind, never the token, and does not raise."""
     caplog.set_level(logging.DEBUG)

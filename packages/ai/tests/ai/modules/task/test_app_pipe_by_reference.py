@@ -641,17 +641,6 @@ async def test_the_by_reference_mark_is_never_taken_from_arguments(catalog, engi
     assert pipeline_key(control) == 'dev:docBrain'
 
 
-@pytest.mark.asyncio
-async def test_an_overlong_app_key_is_refused_cleanly(catalog, engines, deployments, app_version):
-    """app: + appId + / + project id over the keyring's 255 is the run's own refusal, before any keyring read."""
-    from ai.modules.task.task_credentials import MAX_PIPELINE_KEY, overlong_key
-
-    long_app = 'store.' + 'v' * 240
-    assert overlong_key(app_key_for(long_app, 'docBrain')) is not None
-    assert len(app_key_for(long_app, 'docBrain')) > MAX_PIPELINE_KEY
-    assert overlong_key(app_key_for(APP, 'docBrain')) is None
-
-
 # =============================================================================
 # THE SOURCE FILE ON A BACKEND THAT KEEPS TEXT AS UTF-8 (Azure's semantics)
 # =============================================================================

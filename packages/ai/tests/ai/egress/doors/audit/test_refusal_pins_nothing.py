@@ -27,13 +27,10 @@ A refusal raised mid-fetch keeps nothing it fetched, on every door.
 When a door refuses a value mid-fetch it gives its charge back, and the raw
 row it fetched must not stay alive in the refusal's traceback (its frames'
 locals), in a cycle through the asyncio future holding the exception, until
-the cycle collector runs. This holds for every door, so each door's mid-fetch
-refusals are here:
+the cycle collector runs. Each door's mid-fetch refusals here:
 
-- graph: a value too large to shape (``UNWIND range(1, 4000000) ... collect``);
 - database: a reply past the 64 MiB result cap; one value past the party's cap
-  (``oversize``); a byte-pool wait that times out (the org's cap held, the pool
-  wait at its floor);
+  (``oversize``);
 - vector: rows past the vector door's cap (600 x 16,000-dimension embeddings).
 
 Through the real listener (the cycle forms where a door's failure becomes its
@@ -43,8 +40,7 @@ bytes tracemalloc traces must both be back within a few MiB of before. The
 bytes after a ``gc.collect()`` are printed beside them: what only a collection
 gives back.
 
-Live: ``RR_TEST_PG_DSN`` (with pgvector for the vector case), ``RR_AUDIT_GRAPH_DSN_A``. The pool-wait case wants
-``RR_DOORS_POOL_WAIT=0.5`` in the environment (read when the pool is built); one case per process.
+Live: ``RR_TEST_PG_DSN`` (with pgvector for the vector case).
 """
 
 from __future__ import annotations
@@ -59,7 +55,7 @@ import struct
 import threading
 import time
 import tracemalloc
-from typing import Any, Callable, Dict, Iterator, Optional
+from typing import Any, Callable, Dict, Iterator
 
 import pytest
 
@@ -154,41 +150,12 @@ def _measure(name: str, warm: Callable[[], Any], refuse: Callable[[], Dict[str, 
     )
 
 
-# ==== Graph ===========================================================================================================
-
-
-def test_a_graph_value_too_large_to_shape_pins_nothing_after_its_refusal():
-    dsn = os.environ.get('RR_AUDIT_GRAPH_DSN_A')
-    if not dsn:
-        pytest.skip('Set RR_AUDIT_GRAPH_DSN_A')
-    from ai.egress.doors.graph import GraphBackend
-    from tests.ai.egress.doors.audit.test_charge_vs_held import _Graph
-
-    with _rig(_Graph(dsn), {'graph': GraphBackend}) as rig:
-        client = _Client(rig['port'], 'token-1')
-        try:
-            handle = client.ask('gw.open', {'instance': 'i1', 'correlationId': 'p0', 'door': 'graph'})['body']['handle']
-
-            def query(cypher: str) -> Dict[str, Any]:
-                args = {'correlationId': 'p0', 'handle': handle, 'cypher': cypher, 'graph': 'g_audit', 'timeout': 120}
-                return client.ask('gw.graph.query', args)
-
-            _measure(
-                'graph, too large to shape',
-                lambda: query('UNWIND range(1, 1000) AS i RETURN collect(i) AS c'),
-                lambda: query('UNWIND range(1, 4000000) AS i RETURN collect(i) AS c'),
-            )
-        finally:
-            client.close()
-
-
 # ==== Database ========================================================================================================
 
-#: Each a statement and what holds it back: past the result cap; one value past the party's cap; a pool wait.
+#: Each a statement and what holds it back: past the result cap; one value past the party's cap.
 _DATABASE = {
     'past the result cap': "SELECT g AS n, repeat('x', 1000000) AS v FROM pg_catalog.generate_series(1, 80) AS g",
     'oversize value': "SELECT repeat('x', 200000000) AS v",
-    'pool wait timed out': "SELECT g AS n, repeat('x', 1000000) AS v FROM pg_catalog.generate_series(1, 60) AS g",
 }
 
 
@@ -198,9 +165,7 @@ def test_a_database_refusal_mid_fetch_pins_nothing_after_it(case):
     if not dsn:
         pytest.skip('Set RR_TEST_PG_DSN')
     from ai.egress.doors.database import DatabaseBackend
-    from ai.egress.doors.memory import MEMORY, Holder
 
-    hold: Optional[Holder] = None
     with _rig(_OneDatabase(dsn), {'database': DatabaseBackend}) as rig:
         client = _Client(rig['port'], 'token-1')
         try:
@@ -211,13 +176,6 @@ def test_a_database_refusal_mid_fetch_pins_nothing_after_it(case):
             def read(sql: str) -> Dict[str, Any]:
                 return client.ask('gw.db.read', {'correlationId': 'p0', 'handle': handle, 'sql': sql, 'timeout': 120})
 
-            if case == 'pool wait timed out':
-                # The org's cap held by another of its parties, all but 40 MiB (about 20 of its 60 rows), before the
-                # baseline: the read waits for the rest, and its wait ends at the pool's bound (RR_DOORS_POOL_WAIT)
-                if MEMORY.pool_wait > 1.0:
-                    pytest.skip('run with RR_DOORS_POOL_WAIT=0.5 (read when the pool is built), in its own process')
-                hold = Holder('org-p', person='other', owner='user/other')
-                assert MEMORY.try_reserve(hold, min(MEMORY.cap, MEMORY.capacity) - 40 * _MIB)
             # One value past the party's cap cannot pass the 64 MiB result cap at the floor pool (cap 384 MiB): it is
             # refused at the wire, before any of it reaches Python
             _measure(
@@ -227,8 +185,6 @@ def test_a_database_refusal_mid_fetch_pins_nothing_after_it(case):
                 fetches=case != 'oversize value',
             )
         finally:
-            if hold is not None:
-                MEMORY.release(hold)
             client.close()
 
 

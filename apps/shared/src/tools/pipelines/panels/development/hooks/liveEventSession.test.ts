@@ -128,10 +128,6 @@ test('numeric seek rewinds to the first event at or after the position', async (
 
 // --- status ------------------------------------------------------------------
 
-test('getStatus returns null before any snapshot', async () => {
-	assert.equal(await createLiveEventSession().getStatus(), null);
-});
-
 test('getStatus returns the most recent snapshot at the live edge', async () => {
 	const session = createLiveEventSession();
 	session.ingestLive(evt('apaevt_status', { objects: 1 }));

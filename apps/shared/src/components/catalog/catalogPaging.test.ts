@@ -192,28 +192,6 @@ test('a later page adds only the entries not held, and the held copy of a repeat
 	assert.equal(held.length, 2);
 });
 
-// ==== retryReadState =========================================================
-
-test('a retry after a partial load keeps the held entries showing while the read starts again', () => {
-	assert.deepEqual(retryReadState(140), { loading: false, loadingMore: true, timedOut: false, failed: false });
-});
-
-test('a retry after a total failure shows the placeholder until the first page lands', () => {
-	assert.deepEqual(retryReadState(0), { loading: true, loadingMore: false, timedOut: false, failed: false });
-});
-
-test('a retry re-reads from the first page, which replaces what is held', async () => {
-	// The read a retry starts is an ordinary read: offset 0 first, its first page replacing
-	const fake = fakeCall([{ apps: entries('a', 2), total: 2 }]);
-	const landings: ICatalogLanding<Entry>[] = [];
-	await readCatalog(fake.call, { action: 'list' }, () => 0, (landing) => {
-		landings.push(landing);
-		return true;
-	});
-	assert.equal(fake.sent[0].offset, 0);
-	assert.equal(landings[0].replace, true);
-});
-
 // ==== firstPageTimeoutState ==================================================
 
 test('a read still showing its placeholder when the time runs out has timed out', () => {

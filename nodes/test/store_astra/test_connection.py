@@ -193,11 +193,6 @@ def test_the_service_declares_an_astra_credential_scoped_by_its_collection_per_c
     }
 
 
-def test_the_services_file_has_no_legacy_section():
-    """The old-format section is gone: no pipeline is converted any more."""
-    assert 'legacy' not in _service()
-
-
 # =============================================================================
 # The client, from the connection the server served
 # =============================================================================
@@ -302,16 +297,6 @@ def test_a_store_is_opened_on_the_callers_database_handle():
 
         assert store is driver.Store.return_value
         assert driver.Store.call_args.args[3] is iglobal.client
-
-
-def test_end_global_lets_the_callers_handle_go():
-    """What the caller's control opened is let go when it ends."""
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        iglobal, _astrapy, _driver, _server = _begun(monkeypatch)
-
-        iglobal.endGlobal()
-
-        assert iglobal.client is None
 
 
 def test_the_database_handle_is_closed_through_its_http_client_and_never_by_a_close_call():

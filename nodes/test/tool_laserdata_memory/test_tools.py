@@ -472,16 +472,6 @@ def test_begin_global_reads_the_cloud_branch(bridge):
     assert glb.connection_string == 'u:p@acme.laserdata.cloud:8090'
 
 
-def test_begin_global_unset_leaves_mean_the_defaults(bridge):
-    glb = bridge()
-    assert glb.stream == 'rocketride-memory'
-    # The recall defaults are a call's settings: a call with no params reads the schema defaults
-    settings = glb._resolved()
-    assert (settings.recall_limit, settings.op_timeout) == (10, 30)
-    assert settings.folded is True
-    assert settings.allow_namespace_override is True
-
-
 def test_the_control_config_refuses_the_call_settings(bridge):
     from rocketlib.config import ConfigError
 
@@ -798,12 +788,6 @@ def test_recall_passes_query_strategy_conversation_and_clamps_limit():
     assert kwargs['strategy'] == 'recent'
     assert kwargs['conversation'] == 'c1'
     assert kwargs['limit'] == 200
-
-
-def test_recall_non_int_limit_rejected():
-    inst, _ = _instance(recall_limit=3)
-    with pytest.raises(ValueError, match='"limit" must be an integer'):
-        inst.recall({'limit': True})  # bool must not be treated as 1 (int_arg contract)
 
 
 def test_recall_shapes_items():

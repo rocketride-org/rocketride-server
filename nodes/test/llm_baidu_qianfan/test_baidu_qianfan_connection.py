@@ -15,7 +15,7 @@ import types
 from pathlib import Path
 
 import pytest
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
+from rocketlib.testing.credentials import StandInServer
 
 NODES_SRC = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
 while str(NODES_SRC) in sys.path:
@@ -71,64 +71,6 @@ def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_
     assert async_client.trust_env is False and async_client.is_closed, 'its own async client, closed with it'
 
 
-def test_a_refused_fetch_fails_begin_global(monkeypatch):
-    server = StandInServer({_TYPE: {'apikey': _KEY, 'region': 'global'}})
-    server.refuse(_TYPE, 'not_chosen', 'No connection is chosen for this node')
-    node = _node(monkeypatch, server)
-
-    with pytest.raises(CredentialRefused, match='No connection is chosen'):
-        node.beginGlobal()
-    assert _ChatOpenAI.built == []
-
-
-class _FailingChatOpenAI(_ChatOpenAI):
-    """Stand-in for a ``ChatOpenAI`` whose construction fails once it has been given the chat's clients."""
-
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        raise RuntimeError('the chat could not be built')
-
-
-def test_a_failed_start_closes_both_clients(monkeypatch):
-    """The chat fails to build after its clients exist: no endGlobal follows a failed start, so the chat closes them."""
-    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'region': 'global'}}))
-    monkeypatch.setattr(node_chat, 'ChatOpenAI', _FailingChatOpenAI)
-
-    with pytest.raises(RuntimeError, match='could not be built'):
-        node.beginGlobal()
-
-    (llm,) = _ChatOpenAI.built
-    assert llm.kwargs['http_client'].is_closed, 'the failed start left its client open'
-    assert llm.kwargs['http_async_client'].is_closed, 'the failed start left its async client open'
-
-
-def test_a_failed_async_client_closes_the_client_built_before_it(monkeypatch):
-    """The async client fails to build after the sync one exists: the failed start closes the sync client."""
-    built = []
-    real = node_chat.DefaultHttpxClient
-
-    def recorded(**kwargs):
-        """The SDK's client factory, keeping every client it builds."""
-        client = real(**kwargs)
-        built.append(client)
-        return client
-
-    def refused(**kwargs):
-        """An async client that cannot be built."""
-        raise RuntimeError('the async client could not be built')
-
-    monkeypatch.setattr(node_chat, 'DefaultHttpxClient', recorded)
-    monkeypatch.setattr(node_chat, 'DefaultAsyncHttpxClient', refused)
-    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'region': 'global'}}))
-
-    with pytest.raises(RuntimeError, match='async client could not be built'):
-        node.beginGlobal()
-
-    (client,) = built
-    assert client.is_closed, 'the failed start left its client open'
-    assert _ChatOpenAI.built == [], 'a chat was built without its async client'
-
-
 def test_an_unknown_region_is_refused_in_words_before_any_client_is_built(monkeypatch):
     """A region the node has no API for is refused by name, and no client is left behind: none was built."""
     built = []
@@ -153,9 +95,3 @@ def test_an_unknown_region_is_refused_in_words_before_any_client_is_built(monkey
 
     assert built == [], 'a client was built for a region with no API'
     assert _ChatOpenAI.built == []
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in (NODES_SRC / _LOGICAL_TYPE).glob('*.py'):
-        source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name

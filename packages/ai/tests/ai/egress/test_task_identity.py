@@ -78,10 +78,6 @@ async def test_registering_again_replaces_the_engines_token():
     assert await identity.engine_for('second-token', '127.0.0.1') == EngineRef('e1')
 
 
-async def test_a_first_registration_replaces_nothing():
-    assert TaskIdentity().register('e9', 'x') is False
-
-
 async def test_a_revoked_token_is_refused_and_other_engines_keep_theirs():
     identity = _identity()
     identity.register('e2', 'token-of-e2')

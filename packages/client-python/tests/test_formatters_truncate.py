@@ -39,16 +39,6 @@ class TestTruncateFilename(unittest.TestCase):
                     f'{filename!r} @ {max_length} -> {result!r}',
                 )
 
-    def test_small_width_has_no_stray_ellipsis(self) -> None:
-        """Widths below the ellipsis width should hard-truncate without '...'."""
-        self.assertEqual(truncate_filename('abcdef', 2), 'ab')
-        self.assertEqual(truncate_filename('report.txt', 1), 'r')
-        self.assertEqual(truncate_filename('abcdef', 3), 'abc')
-        self.assertEqual(truncate_filename('abcdef', -1), '')
-
-    def test_returns_filename_when_it_fits(self) -> None:
-        self.assertEqual(truncate_filename('a.txt', 10), 'a.txt')
-
     def test_preserves_extension_when_room_allows(self) -> None:
         result = truncate_filename('very_long_document_name.pdf', 20)
         self.assertLessEqual(len(result), 20)

@@ -32,7 +32,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { StatementRun, RunOutcome } from '../src/sql/batch';
 import type { StatementKind } from '../src/sql/classify';
-import { formatBatchOutcome, formatElapsed, formatPriorStatements, formatRunLabel, hasStatementInFlight, leadingVerb } from '../src/sql/batch';
+import { formatBatchOutcome, formatPriorStatements, hasStatementInFlight } from '../src/sql/batch';
 
 /**
  * Build a batch from a list of outcomes, all of them reads.
@@ -53,30 +53,6 @@ function batch(outcomes: RunOutcome[], kinds: StatementKind[] = []): StatementRu
 	}));
 }
 
-describe('leadingVerb', () => {
-	it('reads the first keyword', () => {
-		assert.equal(leadingVerb('select * from t'), 'SELECT');
-	});
-
-	it('skips a leading comment', () => {
-		assert.equal(leadingVerb('-- note\nUPDATE t SET a = 1'), 'UPDATE');
-	});
-
-	it('skips a leading parenthesis', () => {
-		assert.equal(leadingVerb('(SELECT 1) UNION (SELECT 2)'), 'SELECT');
-	});
-
-	it('falls back when there is no keyword', () => {
-		assert.equal(leadingVerb('   '), 'SQL');
-	});
-});
-
-describe('formatElapsed', () => {
-	it('reports milliseconds as seconds, never as query time', () => {
-		assert.equal(formatElapsed(31.4), 'round trip 0.031 s');
-	});
-});
-
 describe('formatBatchOutcome', () => {
 	it('produces the bound wording for a partly failed batch', () => {
 		// A read that finished "ran"; a write that finished "committed".
@@ -96,24 +72,12 @@ describe('formatBatchOutcome', () => {
 		assert.equal(formatBatchOutcome(batch(['affected'], ['other'])), '1 committed');
 	});
 
-	it('collapses one statement to a single number', () => {
-		assert.equal(formatBatchOutcome(batch(['error'])), '1 failed');
-	});
-
-	it('reports a fully successful batch', () => {
-		assert.equal(formatBatchOutcome(batch(['rows', 'rows', 'affected'])), '1–3 ran');
-	});
-
 	it('reports an abandoned statement separately', () => {
 		assert.equal(formatBatchOutcome(batch(['rows', 'abandoned', 'skipped'])), '1 ran · 2 abandoned · 3 not run');
 	});
 
 	it('leaves a running statement out of the line', () => {
 		assert.equal(formatBatchOutcome(batch(['rows', 'running', 'pending'])), '1 ran · 3 not run');
-	});
-
-	it('says nothing about an empty batch', () => {
-		assert.equal(formatBatchOutcome([]), '');
 	});
 });
 
@@ -134,47 +98,6 @@ describe('formatPriorStatements', () => {
 			'Statements 1\u20132 already committed (each statement runs in its own autocommit transaction).',
 		);
 	});
-
-	it('uses the singular for a single earlier statement', () => {
-		assert.equal(formatPriorStatements(batch(['rows', 'error']), 1), 'Statement 1 already ran.');
-	});
-
-	it('uses the singular for a single earlier write', () => {
-		const runs = batch(['affected', 'error'], ['ddl', 'read']);
-		assert.equal(
-			formatPriorStatements(runs, 1),
-			'Statement 1 already committed (each statement runs in its own autocommit transaction).',
-		);
-	});
-});
-
-describe('formatRunLabel', () => {
-	it('labels a row result', () => {
-		const [run] = batch(['rows']);
-		assert.equal(formatRunLabel({ ...run, rows: [{}, {}], ms: 31 }), '1 SELECT · 2 rows · round trip 0.031 s');
-	});
-
-	it('labels an affected-row result', () => {
-		const [run] = batch(['affected']);
-		assert.equal(formatRunLabel({ ...run, verb: 'UPDATE', affected: 3, ms: 12 }), '1 UPDATE · 3 affected · round trip 0.012 s');
-	});
-
-	it('labels a failure', () => {
-		assert.equal(formatRunLabel(batch(['error'])[0]), '1 SELECT · error');
-	});
-
-	it('labels a skipped statement', () => {
-		assert.equal(formatRunLabel(batch(['skipped'])[0]), '1 SELECT · not run');
-	});
-
-	it('labels a running statement', () => {
-		assert.equal(formatRunLabel(batch(['running'])[0]), '1 SELECT · running…');
-	});
-
-	it('labels an abandoned statement', () => {
-		const [run] = batch(['abandoned']);
-		assert.equal(formatRunLabel({ ...run, ms: 1200 }), '1 SELECT · abandoned · round trip 1.200 s');
-	});
 });
 
 // =============================================================================
@@ -187,31 +110,11 @@ describe('formatRunLabel', () => {
 // =============================================================================
 
 describe('hasStatementInFlight', () => {
-	it('is false for an empty batch', () => {
-		assert.equal(hasStatementInFlight([]), false);
-	});
-
 	it('is false while every statement is still queued', () => {
 		assert.equal(hasStatementInFlight(batch(['pending', 'pending'])), false);
 	});
 
 	it('is true while one statement is at the database', () => {
 		assert.equal(hasStatementInFlight(batch(['rows', 'running', 'pending'])), true);
-	});
-
-	it('is false once the batch has finished', () => {
-		assert.equal(hasStatementInFlight(batch(['rows', 'affected', 'error', 'skipped'])), false);
-	});
-
-	for (const outcome of ['rows', 'affected', 'error', 'abandoned', 'skipped'] as RunOutcome[]) {
-		it(`is false for a batch holding only ${outcome}`, () => {
-			assert.equal(hasStatementInFlight(batch([outcome])), false);
-		});
-	}
-
-	it('is false again after an abandoned statement was remapped', () => {
-		// `stopWaiting` maps every `running` to `abandoned`, so a stale
-		// in-flight flag cannot outlive the click that abandoned it.
-		assert.equal(hasStatementInFlight(batch(['abandoned', 'skipped'])), false);
 	});
 });

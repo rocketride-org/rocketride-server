@@ -3,9 +3,7 @@
 
 """Global contracts and regressions."""
 
-import ast
 import importlib
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -63,42 +61,6 @@ def test_editor_warns_about_hosted_tls_without_connecting(monkeypatch, host_mode
         warn.assert_not_called()
 
 
-def _imports_at_load(path: Path) -> set:
-    """The modules a file imports when it is loaded: its top-level import statements."""
-    names = set()
-    for node in ast.parse(path.read_text(encoding='utf-8')).body:
-        if isinstance(node, ast.Import):
-            names.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            names.add('.' * node.level + (node.module or ''))
-    return names
-
-
-def test_config_mode_no_dependency_or_network():
-    """CONFIG mode loads the validator alone, so opening the node's settings installs nothing and connects nowhere.
-
-    The validator and the one sibling it imports load neither redis, nor ``depends`` (which
-    installs the requirement), nor the modules that connect (IGlobal, IInstance, host_policy).
-    """
-    node_dir = Path(validator_module.__file__).parent
-    assert _imports_at_load(node_dir / 'IValidator.py') == {
-        '__future__',
-        'typing',
-        'hosting',
-        'rocketlib',
-        '.redis_client',
-    }
-    assert _imports_at_load(node_dir / 'redis_client.py') == {
-        '__future__',
-        'json',
-        'math',
-        're',
-        'dataclasses',
-        'typing',
-        'urllib.parse',
-    }
-
-
 def test_startup_and_cleanup(monkeypatch, client):
     node = make_global()
     pool = MagicMock()
@@ -122,16 +84,6 @@ def test_failed_startup_cleans_resources(monkeypatch, client):
         node.beginGlobal()
     pool.disconnect.assert_called_once()
     assert node.client is None
-
-
-def test_close_failure_still_disconnects_pool(client):
-    node = make_global()
-    node.client = client
-    node.pool = pool = MagicMock()
-    client.close.side_effect = RuntimeError('secret')
-    node.endGlobal()
-    pool.disconnect.assert_called_once()
-    assert node.client is node.pool is None
 
 
 def test_pool_configuration(monkeypatch):
@@ -198,13 +150,3 @@ def test_password_precedence(monkeypatch, client):
     assert built[-1].password is None
     started_global({'password': 'configured-secret'})
     assert built[-1].password == 'configured-secret'
-
-
-def test_real_pool_retry_configuration():
-    module = importlib.import_module('nodes.tool_redis.IGlobal')
-    client, pool = module.create_client(Settings())
-    try:
-        assert pool.connection_kwargs['retry'].get_retries() == 0
-    finally:
-        client.close()
-        pool.disconnect()

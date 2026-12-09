@@ -4,13 +4,6 @@ import json
 import pytest
 
 
-def test_module_exposes_initmodule():
-    import ai.modules.mcp as mcp_module
-
-    assert hasattr(mcp_module, 'initModule')
-    assert callable(mcp_module.initModule)
-
-
 def test_base_url_from_uri_normalizes_scheme_and_strips_trailing_slash():
     import ai.modules.mcp as mcp_module
 
@@ -97,18 +90,6 @@ async def test_build_mcp_server_lists_tools_from_real_registry(fake_engine):
     assert caps.tools is not None
     assert caps.resources is not None
     assert caps.prompts is None
-
-
-@pytest.mark.asyncio
-async def test_initmodule_mounts_mcp_route(monkeypatch, fake_engine, fake_web_server):
-    import ai.modules.mcp as mcp_module
-
-    monkeypatch.setattr(mcp_module, 'make_engine_client', lambda cfg, on_event=None: fake_engine)
-
-    srv = fake_web_server
-    mcp_module.initModule(srv, {'mcp_dev_no_auth': True})
-    paths = {getattr(r, 'path', None) for r in srv.app.routes}
-    assert any(p and p.startswith('/mcp') for p in paths)
 
 
 @pytest.mark.asyncio

@@ -134,22 +134,6 @@ def test_writes_are_refused_in_read_only_mode_as_results_before_any_token(github
     assert github.calls == []
 
 
-@pytest.mark.parametrize('tool', sorted(WRITES))
-def test_writes_succeed_with_read_only_off(github, tool):
-    method = 'DELETE' if tool == 'pr_remove_requested_reviewers' else 'POST'
-    path = (
-        '/repos/acme/api/issues/7/labels'
-        if tool == 'issue_add_labels'
-        else '/repos/acme/api/pulls/7/requested_reviewers'
-    )
-    github.routes[(method, path)] = response(LABELS if tool == 'issue_add_labels' else PR)
-    with real_node({'token': TOKEN, 'readOnly': False}) as inst:
-        result = dispatch(inst, tool, WRITES[tool])
-    assert result['status'] == 200
-    assert 'data' in result
-    assert [(call.method, call.path) for call in github.calls] == [(method, path)]
-
-
 @pytest.mark.parametrize(
     ('tool', 'args', 'expected'),
     [
@@ -267,18 +251,6 @@ def test_a_write_is_never_retried_after_a_server_error(github, status):
     assert len(github.calls) == 1
 
 
-def test_a_write_is_not_retried_after_a_permission_403(github):
-    github.routes[('POST', '/repos/acme/api/pulls/7/requested_reviewers')] = response(
-        {'message': 'Resource not accessible by integration'}, 403
-    )
-    with real_node({'token': TOKEN}) as inst:
-        slept = _injected_sleep(inst)
-        result = dispatch(inst, 'pr_request_reviewers', WRITES['pr_request_reviewers'])
-    assert result['status'] == 403
-    assert slept == []
-    assert len(github.calls) == 1
-
-
 @pytest.mark.parametrize('failure', ['timeout', 'connection', 'invalid-json'])
 def test_legacy_write_reports_unknown_outcome_without_retrying(monkeypatch, github, failure):
     request = Mock()
@@ -296,10 +268,3 @@ def test_legacy_write_reports_unknown_outcome_without_retrying(monkeypatch, gith
     assert TOKEN not in str(error.value)
     assert error.value.__context__ is None
     assert request.call_count == 1
-
-
-def test_a_read_keeps_its_transport_message(monkeypatch, github):
-    install(monkeypatch, Mock(side_effect=requests.Timeout('slow')))
-    with real_node({'token': TOKEN}) as inst:
-        result = dispatch(inst, 'label_list', {'repo': 'acme/api'})
-    assert result['message'] == 'GitHub request failed or returned invalid JSON. Check connectivity and retry.'

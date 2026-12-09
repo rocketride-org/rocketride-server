@@ -42,7 +42,6 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 
 #include "test.h"
 
@@ -130,12 +129,10 @@ struct State {
 /// @details
 ///     Starts a Python thread named @p name that calls into the engine,
 ///     the way the data path hands a document to the engine from an
-///     asyncio worker, and returns what that thread saw.  With
-///     @p engineFirst the engine creates its thread context before the
-///     call reaches UnlockPython, as a cancellation check or a log line
-///     would.  Runs on the Catch2 thread.
+///     asyncio worker, and returns what that thread saw.  Runs on the
+///     Catch2 thread.
 //---------------------------------------------------------------------
-Names fromPythonThread(const char *name, bool engineFirst) {
+Names fromPythonThread(const char *name) {
     Names names;
     if (callPython(localfcn()->Error {
             py::exec(R"PY(
@@ -143,20 +140,20 @@ import threading as _rr_threading
 import engtest_thread_names as _rr_thread_names
 
 
-def rr_thread_names_run(name, engine_first):
+def rr_thread_names_run(name):
     seen = []
     # daemon: a worker stuck in a GIL path must not hold up Py_FinalizeEx()
     # at the end of the run, which waits for every other thread
     thread = _rr_threading.Thread(
         name=name,
         daemon=True,
-        target=lambda: seen.append(_rr_thread_names.enter_engine(engine_first)))
+        target=lambda: seen.append(_rr_thread_names.enter_engine()))
     thread.start()
     thread.join(60)
     return seen[0] if seen else ('<no result>', '<no result>')
 )PY");
             auto seen = py::module_::import("__main__")
-                            .attr("rr_thread_names_run")(name, engineFirst)
+                            .attr("rr_thread_names_run")(name)
                             .cast<py::tuple>();
             names.engine = seen[0].cast<std::string>();
             names.python = seen[1].cast<std::string>();
@@ -170,10 +167,7 @@ def rr_thread_names_run(name, engine_first):
 
 // Called from a thread Python started: the engine side of that thread
 PYBIND11_EMBEDDED_MODULE(engtest_thread_names, m) {
-    m.def("enter_engine", [](bool engineFirst) {
-        if (engineFirst)
-            (void)thread_names::engineName();
-
+    m.def("enter_engine", [] {
         thread_names::Names names;
         {
             // The engine's entry from Python, as a pipe write takes it
@@ -195,21 +189,10 @@ PYBIND11_EMBEDDED_MODULE(engtest_thread_names, m) {
 // A thread Python started keeps Python's name, and the engine takes it too.
 //-----------------------------------------------------------------------------
 TEST_CASE("python::thread_names::python_thread") {
-    auto names = thread_names::fromPythonThread("rr-py-thread", false);
+    auto names = thread_names::fromPythonThread("rr-py-thread");
 
     CHECK(names.engine == "rr-py-thread");
     CHECK(names.python == "rr-py-thread");
-}
-
-//-----------------------------------------------------------------------------
-// Same, when the engine made its thread context before the thread reached
-// UnlockPython: the placeholder it started with gives way to Python's name.
-//-----------------------------------------------------------------------------
-TEST_CASE("python::thread_names::python_thread_engine_first") {
-    auto names = thread_names::fromPythonThread("rr-py-engine-first", true);
-
-    CHECK(names.engine == "rr-py-engine-first");
-    CHECK(names.python == "rr-py-engine-first");
 }
 
 //-----------------------------------------------------------------------------
@@ -234,25 +217,4 @@ TEST_CASE("python::thread_names::engine_thread") {
 
     CHECK(state->names.engine == "rr-engine");
     CHECK(state->names.python == "rr-engine");
-}
-
-//-----------------------------------------------------------------------------
-// A thread neither side started keeps the engine's placeholder on both sides.
-//-----------------------------------------------------------------------------
-TEST_CASE("python::thread_names::foreign_thread") {
-    auto state = std::make_shared<thread_names::State>();
-    std::thread thread([state] {
-        state->names = thread_names::bothNames();
-        state->done.signal();
-    });
-
-    if (!state->done.wait()) {
-        // Detached, and its copy of the shared state outlives this case
-        thread.detach();
-        FAIL("foreign thread did not finish within the timeout");
-    }
-    thread.join();
-
-    CHECK(state->names.engine == "External");
-    CHECK(state->names.python == "External");
 }

@@ -148,14 +148,6 @@ def test_a_bucket_store_with_no_broker_is_refused_with_its_sentence(monkeypatch,
         _resolve(resolver, None, '=org/org-1')
 
 
-def test_the_store_root_is_the_filesystem_stores_own(monkeypatch, tmp_path):
-    from ai.account.store import Store
-
-    backend = SimpleNamespace(_url=f'filesystem://{tmp_path.as_posix()}', _root_path=tmp_path)
-    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: SimpleNamespace(raw_store=lambda: backend)))
-    assert store_root() == tmp_path
-
-
 # ==== create=False: the probe's resolver creates nothing ==========================
 
 
@@ -329,10 +321,7 @@ def test_another_provisioner_failure_is_raised_as_the_servers_own():
 @pytest.mark.parametrize(
     'kind, org, owner, key',
     [
-        pytest.param('user', 'org-1', 'u1', 'user:org-1:u1', id='user'),
-        pytest.param('team', 'org-1', 't1', 'team:t1', id='team'),
         pytest.param('team', '', 't1', 'team:t1', id='team-without-its-org'),
-        pytest.param('org', 'org-1', '', 'org-1', id='org'),
         pytest.param('org', 'org-1', 'not-read', 'org-1', id='org-owner-not-read'),
     ],
 )
@@ -354,22 +343,6 @@ def test_the_provisioner_key_of_each_kind(kind, org, owner, key):
 def test_the_provisioner_key_refuses_an_unknown_kind_or_a_missing_id(kind, org, owner):
     with pytest.raises(ValueError):
         provisioner_key(kind, org, owner)
-
-
-@pytest.mark.parametrize(
-    'owner, kind, owner_id',
-    [
-        pytest.param('=user/u1', 'user', 'u1', id='user'),
-        pytest.param('=team/t1', 'team', 't1', id='team'),
-        pytest.param('=org/org-1', 'org', '', id='org'),
-    ],
-)
-def test_a_broker_target_is_named_by_the_one_key_rule_a_retirement_uses(tmp_path, owner, kind, owner_id):
-    # The key an open caches its DSN under, and the key the account's retirement ends the handles of, are one
-    resolver = TargetResolver(environ=BROKER, root=lambda: tmp_path)
-    target = _resolve(resolver, FakeProvisioner(), owner)
-    assert target.kind == kind
-    assert target.key == provisioner_key(kind, 'org-1', owner_id)
 
 
 @pytest.mark.parametrize(

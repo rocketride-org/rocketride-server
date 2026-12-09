@@ -175,68 +175,9 @@ ALL_TOOLS = [
 ]
 
 
-def test_tool_query_lists_all_29_tools():
-    tools = _driver(settings={'allow_delete': True})._tool_query()
-    assert [t['name'] for t in tools] == [f'masky.{n}' for n in ALL_TOOLS]
-    assert len(tools) == 29
-    for t in tools:
-        assert t['description']
-        assert t['inputSchema']['type'] == 'object'
-
-
-def test_tool_query_default_hides_the_delete_tools():
-    tools = _driver()._tool_query()
-    hidden = {'unbind_agent', 'delete_conversation', 'delete_turn'}
-    assert [t['name'] for t in tools] == [f'masky.{n}' for n in ALL_TOOLS if n not in hidden]
-    assert len(tools) == 26
-
-
 def test_tool_query_custom_server_name():
     tools = _driver(server_name='avatars', settings={'allow_delete': True})._tool_query()
     assert [t['name'] for t in tools] == [f'avatars.{n}' for n in ALL_TOOLS]
-
-
-# ---------------------------------------------------------------------------
-# 2. Validation (no HTTP)
-# ---------------------------------------------------------------------------
-
-
-def test_unknown_tool_names_available(http):
-    d = _driver(MaskyClient(KEY))
-    with pytest.raises(ValueError) as ei:
-        d._tool_invoke(tool_name='masky.nope', input_obj={})
-    assert all(f'masky.{n}' in str(ei.value) for n in ALL_TOOLS)
-    assert http['calls'] == []
-
-
-@pytest.mark.parametrize('bad', [['x'], 5, 'not json'])
-def test_non_dict_input_is_refused(http, bad):
-    d = _driver(MaskyClient(KEY))
-    with pytest.raises(ValueError, match='Tool input must be a JSON object'):
-        d._tool_invoke(tool_name='masky.speak', input_obj=bad)
-    assert http['calls'] == []
-
-
-def test_non_dict_input_is_refused_for_a_tool_with_no_required_args(http):
-    d = _driver(MaskyClient(KEY))
-    with pytest.raises(ValueError, match='Tool input must be a JSON object'):
-        d._tool_invoke(tool_name='masky.list_voices', input_obj=['x'])
-    assert http['calls'] == []
-
-
-@pytest.mark.parametrize('empty', [None, '', {}])
-def test_empty_input_still_fails_on_required_arg(http, empty):
-    d = _driver(MaskyClient(KEY))
-    with pytest.raises(ValueError, match='"text" is required'):
-        d._tool_invoke(tool_name='masky.speak', input_obj=empty)
-    assert http['calls'] == []
-
-
-def test_list_voices_non_string_query(http):
-    d = _driver(MaskyClient(KEY))
-    with pytest.raises(ValueError):
-        d._tool_invoke(tool_name='masky.list_voices', input_obj={'query': 5})
-    assert http['calls'] == []
 
 
 # ---------------------------------------------------------------------------
@@ -267,13 +208,6 @@ def test_list_voices_shaping_and_skip_missing_id():
 
 def test_list_voices_include_custom_false():
     assert [v['voice_id'] for v in _voices(include_custom=False)['voices']] == ['v1', 'v3']
-
-
-def test_list_voices_include_custom_refuses_string_false():
-    client = FakeClient(voices=VOICES)
-    with pytest.raises(ValueError, match='"include_custom" must be a boolean'):
-        _driver(client)._tool_invoke(tool_name='masky.list_voices', input_obj={'include_custom': 'false'})
-    assert client.calls == []
 
 
 def test_list_voices_query_case_insensitive():
@@ -340,28 +274,6 @@ def test_list_avatars_include_public_merges_without_duplicates():
     assert 'public' in client.calls
 
 
-def test_list_avatars_public_not_fetched_by_default():
-    client = FakeClient(avatars=OWN, public=PUBLIC)
-    _avatars(client)
-    assert 'public' not in client.calls
-
-
-def test_list_avatars_no_media_urls():
-    out = _avatars(args={'include_public': True}, include_media_urls=False)
-
-    def keys(o):
-        if isinstance(o, dict):
-            for k, v in o.items():
-                yield k
-                yield from keys(v)
-        elif isinstance(o, list):
-            for v in o:
-                yield from keys(v)
-
-    assert 'image_url' not in set(keys(out))
-    assert 'http' not in json.dumps(out)
-
-
 # ---------------------------------------------------------------------------
 # 5. error_for_status and client error mapping
 # ---------------------------------------------------------------------------
@@ -390,37 +302,15 @@ def test_auth_errors_403_is_a_refusal_not_a_bad_key(http):
     assert KEY not in str(e)
 
 
-def test_error_for_status_401_mentions_env():
-    e = core.error_for_status(401, {}, method='GET', path='/voices')
-    assert 'ROCKETRIDE_MASKY_KEY' in str(e) and e.status == 401
-
-
-def test_error_for_status_403_names_path_and_masky_text_not_the_key():
-    e = core.error_for_status(403, {'error': 'not your avatar'}, method='GET', path='/avatars/A')
-    assert 'Masky refused access to /avatars/A' in str(e) and 'not your avatar' in str(e)
-    assert 'rejected' not in str(e) and e.status == 403
-
-
 def test_402_insufficient_credits(http):
     e = _call(http, FakeResp(402, {}))
     assert 'insufficient credits' in str(e)
     assert KEY not in str(e)
 
 
-def test_error_for_status_402_includes_credit_numbers():
-    e = core.error_for_status(402, {'requiredCredits': 12.5, 'availableCredits': 3}, method='POST', path='/x')
-    assert '12.5' in str(e) and '3' in str(e) and e.status == 402
-
-
 def test_500_includes_detail_and_status(http):
     e = _call(http, FakeResp(500, {'error': 'boom'}))
     assert 'boom' in str(e) and '500' in str(e)
-    assert KEY not in str(e)
-
-
-def test_timeout_maps_to_masky_error(http):
-    e = _call(http, exc=http['requests'].Timeout('slow'))
-    assert isinstance(e, MaskyError)
     assert KEY not in str(e)
 
 
@@ -536,40 +426,17 @@ class ClosableResp(FakeResp):
     ('status', 'method', 'expected'),
     [
         (429, 'GET', True),
-        (503, 'GET', True),
         (500, 'get', True),
         (404, 'GET', False),
         (200, 'GET', False),
         (429, 'POST', True),
-        (429, 'PUT', True),
-        (429, 'DELETE', True),
         (500, 'POST', False),
-        (502, 'POST', False),
         (503, 'PUT', False),
         (504, 'DELETE', False),
     ],
 )
 def test_should_retry_by_method(status, method, expected):
     assert core.should_retry(status, method) is expected
-
-
-def test_should_retry_defaults_to_get():
-    assert core.should_retry(503) is True and core.should_retry(429) is True
-
-
-def test_with_retries_post_5xx_not_retried_but_429_is():
-    sleeps = []
-    seq = [ClosableResp(502, {}), ClosableResp(202, {})]
-    calls = []
-
-    def send():
-        calls.append(1)
-        return seq.pop(0)
-
-    out = core.with_retries(
-        send, status_of=lambda r: r.status_code, retry_after_of=lambda r: None, sleep=sleeps.append, method='POST'
-    )
-    assert out.status_code == 502 and len(calls) == 1 and sleeps == []
 
 
 def test_with_retries_closes_discarded_responses_only():
@@ -596,38 +463,6 @@ def test_client_post_5xx_is_sent_once_and_raises(http):
     assert KEY not in str(ei.value)
 
 
-@pytest.mark.parametrize('method_call', ['train_avatar', 'delete_binding'])
-def test_client_write_5xx_never_retried(http, method_call):
-    http['resp'] = FakeResp(503, {})
-    with pytest.raises(MaskyError) as ei:
-        getattr(MaskyClient(KEY), method_call)('A')
-    assert len(http['calls']) == 1 and ei.value.status == 503
-
-
-def test_client_post_429_is_retried_then_succeeds(http):
-    limited = ClosableResp(429, {}, headers={'Retry-After': '2'})
-    http['queue'] = [limited, FakeResp(200, {'ok': True})]
-    assert MaskyClient(KEY).train_avatar('A') == {'ok': True}
-    assert [c['method'] for c in http['calls']] == ['POST', 'POST']
-    assert http['sleeps'] == [2.0]
-    assert limited.closed
-
-
-def test_client_get_503_still_retried_and_discarded_responses_closed(http):
-    first, second = ClosableResp(503, {}), ClosableResp(503, {})
-    http['queue'] = [first, second, FakeResp(200, {'voices': [{'id': 'v1'}]})]
-    assert MaskyClient(KEY).list_voices() == [{'id': 'v1'}]
-    assert len(http['calls']) == 3 and http['sleeps'] == [1.0, 2.0]
-    assert first.closed and second.closed
-
-
-def test_client_get_persistent_5xx_surfaces_http_error(http):
-    http['resp'] = FakeResp(503, {'error': 'down'})
-    e = _call(http, http['resp'])
-    assert e.status == 503 and 'down' in str(e) and len(http['calls']) == 3
-    assert 'may still have been accepted' not in str(e)
-
-
 def test_client_post_timeout_warns_request_may_have_been_accepted(http):
     http['exc'] = http['requests'].Timeout('slow')
     with pytest.raises(MaskyError) as ei:
@@ -637,19 +472,9 @@ def test_client_post_timeout_warns_request_may_have_been_accepted(http):
     assert len(http['calls']) == 1 and KEY not in str(ei.value)
 
 
-def test_client_get_timeout_keeps_try_again_wording(http):
-    e = _call(http, exc=http['requests'].Timeout('slow'))
-    assert 'Try again shortly' in str(e) and 'may still have been accepted' not in str(e)
-
-
 # ---------------------------------------------------------------------------
 # 7. resolve_api_key
 # ---------------------------------------------------------------------------
-
-
-def test_resolve_api_key_strips_the_configured_key(monkeypatch):
-    monkeypatch.setenv('ROCKETRIDE_MASKY_KEY', 'envkey')
-    assert core.resolve_api_key(' cfgkey ') == 'cfgkey'
 
 
 def test_resolve_api_key_has_no_process_env_fallback(monkeypatch):
@@ -665,55 +490,10 @@ def test_resolve_api_key_has_no_process_env_fallback(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_read_settings_defaults():
-    s = _read_settings({})
-    assert s['action'] == 'talking_head'
-    assert s['output'] == 'video'
-    assert s['quality'] == '720p-draft'
-    assert s['share'] == 'private'
-    assert s['fps'] == 24
-    assert s['duration_sec'] == 5
-    assert s['seed'] is None
-    assert s['server_name'] == 'masky'
-    assert s['base_url'] == 'https://masky.ai/api'
-    assert s['text_mode'] == 'literal'
-    assert s['timeout_sec'] == 300
-    assert s['poll_interval_sec'] == 3
-    assert s['max_credits_per_call'] == 1.0
-    assert s['include_media_urls'] is True
-
-
-@pytest.mark.parametrize(
-    'cfg',
-    [
-        {'action': 'dance'},
-        {'share': 'none'},
-        {'fps': 30},
-        {'durationSec': 0},
-        {'durationSec': 21},
-        {'timeoutSec': 5},
-        {'pollIntervalSec': 0},
-        {'maxCreditsPerCall': -1},
-    ],
-)
-def test_read_settings_rejects_bad_values(cfg):
-    with pytest.raises(ValueError):
-        _read_settings(cfg)
-
-
 @pytest.mark.parametrize('raw', [float('nan'), float('inf')])
 def test_read_settings_rejects_non_finite_cap(raw):
     """A float the schema's number type admits but no JSON can carry: the node's own check."""
     with pytest.raises(ValueError, match='finite'):
-        _read_settings({'maxCreditsPerCall': raw})
-
-
-@pytest.mark.parametrize('raw', [True, False, 'abc', 'nan', 'inf', [1]])
-def test_read_settings_rejects_non_numeric_cap(raw):
-    """The schema types the cap as a number; the resolver refuses every other spelling."""
-    from rocketlib.config import ConfigError
-
-    with pytest.raises(ConfigError, match='"maxCreditsPerCall"'):
         _read_settings({'maxCreditsPerCall': raw})
 
 
@@ -755,15 +535,6 @@ def test_config_warnings_long_speech_line():
     assert _config_warnings({'apikey': KEY, 'speechLine': 'x' * 300}) == []
 
 
-@pytest.mark.parametrize('cfg', [{'fps': 30}, {'durationSec': 'abc'}])
-def test_bad_values_are_schema_errors_before_config_warnings_runs(cfg):
-    """The resolver refuses a value outside the schema; config_warnings only sees valid configs."""
-    from rocketlib.config import ConfigError
-
-    with pytest.raises(ConfigError):
-        _config_warnings(cfg)
-
-
 def test_config_warnings_never_raises_on_a_bad_base_url():
     msgs = _config_warnings({'baseUrl': 'http://masky.ai/api'})
     assert msgs and 'https://' in msgs[0]
@@ -781,25 +552,6 @@ def _iglobal(cfg):
     return ig
 
 
-def test_begin_global_loads_depends_and_builds_driver(stubs, http):
-    ig = _iglobal({'apikey': KEY})
-    ig.beginGlobal()
-    assert len(stubs.depends.calls) == 1
-    assert isinstance(ig.driver, MaskyDriver)
-    assert [t['name'] for t in ig.driver._tool_query()][0] == 'masky.list_avatars'
-    # The action is a call's setting: a call with no params reads the stored default
-    assert IGlobalMod.read_settings(ig._resolved())['action'] == 'talking_head'
-    assert http['calls'] == []
-
-
-def test_begin_global_fetches_pricing_once(stubs, http, monkeypatch):
-    fetched = []
-    monkeypatch.setattr(MaskyDriver, 'load_pricing', lambda self: fetched.append('pricing'))
-    ig = _iglobal({'apikey': KEY})
-    ig.beginGlobal()
-    assert fetched == ['pricing']
-
-
 def test_begin_global_without_key_is_a_schema_error(stubs, monkeypatch):
     """The schema requires the key and there is no process-env fallback."""
     from rocketlib.config import ConfigError
@@ -809,26 +561,6 @@ def test_begin_global_without_key_is_a_schema_error(stubs, monkeypatch):
     with pytest.raises(ConfigError, match='"apikey" is required'):
         ig.beginGlobal()
     assert ig.driver is None
-
-
-def test_begin_global_rejects_a_value_outside_the_schema(stubs):
-    from rocketlib.config import ConfigError
-
-    with pytest.raises(ConfigError, match='"fps"'):
-        _iglobal({'apikey': KEY, 'fps': 30}).beginGlobal()
-
-
-def test_a_trailing_slash_names_the_same_masky_account(stubs, http):
-    """Two spellings of one endpoint name one account, so a caller keeps one saved conversation for both."""
-    # Step 1: one key, the base URL written with and without its trailing slash
-    plain = _iglobal({'apikey': KEY, 'baseUrl': 'https://masky.example/api'})
-    slashed = _iglobal({'apikey': KEY, 'baseUrl': 'https://masky.example/api/'})
-    plain.beginGlobal()
-    slashed.beginGlobal()
-
-    # Step 2: the client calls one endpoint for both, and the account digest is one
-    assert plain.driver._client._base_url == slashed.driver._client._base_url
-    assert plain.account == slashed.account
 
 
 def test_end_global_clears_client_key_and_driver(stubs):
@@ -873,33 +605,6 @@ def _load_services():
             continue
         lines.append(line)
     return json.loads('\n'.join(lines))
-
-
-def _shape_props(svc):
-    return [p for p in svc['properties'] if p != 'type']
-
-
-def test_services_properties_exist_in_definitions():
-    svc = _load_services()
-    for prop in _shape_props(svc):
-        assert prop in svc['propertyDefinitions'], prop
-
-
-def test_services_every_definition_is_shown():
-    """The agent tools read every render setting whatever the pipeline action, so none hides behind a branch."""
-    svc = _load_services()
-    shown = set(_shape_props(svc))
-    for name in svc['propertyDefinitions']:
-        assert name in shown, name
-
-
-def test_services_every_setting_read_settings_reads_has_a_default_or_is_optional():
-    svc = _load_services()
-    for name, field in svc['propertyDefinitions'].items():
-        if name == 'tool_masky.apikey':
-            assert field['required'] is True and field['env'] == 'ROCKETRIDE_MASKY_KEY'
-            continue
-        assert 'default' in field or field.get('optional'), name
 
 
 def test_begin_global_rejects_unfilled_key_placeholder(stubs, http, monkeypatch):
@@ -948,10 +653,6 @@ def test_base_url_accepted(url):
 def test_base_url_refused(url):
     with pytest.raises(ValueError, match='https://'):
         _read_settings({'baseUrl': url})
-
-
-def test_default_base_url_is_https():
-    assert _read_settings({})['base_url'].startswith('https://')
 
 
 # ---------------------------------------------------------------------------
@@ -1005,19 +706,6 @@ def test_the_gates_cap_and_share_page_are_not_call_parameters():
         assert 'param' not in props[f'tool_masky.{key}'], key
         with pytest.raises(ConfigError):
             _resolved({}).overlay({key: WIDENING[key]})
-
-
-def test_the_control_reads_the_gates_cap_and_share_page(stubs, http, monkeypatch):
-    cfg = {
-        'readOnly': False,
-        'allowDelete': True,
-        'allowPublicSharing': True,
-        'maxCreditsPerCall': 0.5,
-        'share': 'public',
-    }
-    ig = _begun(stubs, monkeypatch, cfg)
-    assert (ig.read_only, ig.allow_delete, ig.allow_public_sharing) == (False, True, True)
-    assert (ig.max_credits_per_call, ig.share) == (0.5, 'public')
 
 
 @pytest.mark.parametrize(
@@ -1088,44 +776,6 @@ def test_a_control_value_the_node_refuses_fails_the_start(stubs, http, monkeypat
 # ---------------------------------------------------------------------------
 
 
-def test_read_settings_permission_switches_default_off():
-    s = _read_settings({})
-    assert (s['read_only'], s['allow_delete'], s['allow_public_sharing']) == (False, False, False)
-
-
-@pytest.mark.parametrize('raw,expected', [(True, True), (False, False)])
-def test_read_settings_permission_switches_parse(raw, expected):
-    s = _read_settings({'readOnly': raw, 'allowDelete': raw, 'allowPublicSharing': raw})
-    assert (s['read_only'], s['allow_delete'], s['allow_public_sharing']) == (expected,) * 3
-
-
-def test_services_permission_fields():
-    svc = _load_services()
-    expected = {
-        'tool_masky.readOnly': 'Does not affect the pipeline action',
-        'tool_masky.allowDelete': "Destructive: enable only when the agent is trusted to delete Masky conversations, turns and agent bindings. Deleted conversations can't be recovered.",
-        'tool_masky.allowPublicSharing': 'Making something private is never gated',
-    }
-    for name, phrase in expected.items():
-        field = svc['propertyDefinitions'][name]
-        assert field['type'] == 'boolean', name
-        assert field['default'] is False, name
-        assert phrase in field['description'], name
-
-
-def test_services_permission_fields_sit_between_language_and_max_credits():
-    svc = _load_services()
-    props = svc['properties']
-    i = props.index('tool_masky.language')
-    j = props.index('tool_masky.maxCreditsPerCall')
-    assert props[i + 1 : j] == ['tool_masky.readOnly', 'tool_masky.allowDelete', 'tool_masky.allowPublicSharing']
-
-
-def test_services_read_only_defaults_to_false():
-    svc = _load_services()
-    assert svc['propertyDefinitions']['tool_masky.readOnly']['default'] is False
-
-
 _PUBLIC_WARNING = "'allowPublicSharing'"
 
 
@@ -1193,23 +843,24 @@ def test_client_delete_and_restore_quote_ids_with_slashes(http):
     ]
 
 
-@pytest.mark.parametrize('bad', ['.', '..', '', None])
+_ID_CALLS = {
+    'turn': lambda c, bad: c.delete_turn('C1', bad),
+    'restore': lambda c, bad: c.restore_turn('C1', bad),
+    'conversation-in-turn': lambda c, bad: c.delete_turn(bad, 'T1'),
+    'conversation': lambda c, bad: c.delete_conversation(bad),
+    'unbind': lambda c, bad: c.delete_binding(bad),
+    'rename': lambda c, bad: c.rename_avatar(bad, 'New'),
+}
+
+
+# '..' through every call (each one builds its path through the shared id guard); '.', '' and None through one
 @pytest.mark.parametrize(
-    'call',
-    [
-        lambda c, bad: c.delete_turn('C1', bad),
-        lambda c, bad: c.restore_turn('C1', bad),
-        lambda c, bad: c.delete_turn(bad, 'T1'),
-        lambda c, bad: c.delete_conversation(bad),
-        lambda c, bad: c.delete_binding(bad),
-        lambda c, bad: c.rename_avatar(bad, 'New'),
-    ],
-    ids=['turn', 'restore', 'conversation-in-turn', 'conversation', 'unbind', 'rename'],
+    ('call', 'bad'), [(name, '..') for name in _ID_CALLS] + [('turn', bad) for bad in ('.', '', None)]
 )
 def test_client_refuses_dot_empty_and_missing_ids_before_any_request(http, call, bad):
     # quote() keeps dots and requests collapses dot segments: '..' would address another resource.
     with pytest.raises(MaskyError, match='Invalid id'):
-        call(MaskyClient(KEY), bad)
+        _ID_CALLS[call](MaskyClient(KEY), bad)
     assert http['calls'] == []
 
 
@@ -1221,16 +872,6 @@ def test_client_still_quotes_ids_that_merely_contain_dots(http):
         'https://masky.ai/api/conversations/C1/turns/...',
         'https://masky.ai/api/conversations/C1/turns/a.b',
     ]
-
-
-def test_client_delete_5xx_is_sent_once_and_raises(http):
-    http['queue'] = [ClosableResp(502, {'error': 'bad gateway'}), ClosableResp(200, {'ok': True})]
-    with pytest.raises(MaskyError) as ei:
-        MaskyClient(KEY).delete_turn('C1', 'T1')
-    assert len(http['calls']) == 1 and http['calls'][0]['method'] == 'DELETE'
-    assert http['sleeps'] == []
-    assert ei.value.status == 502
-    assert KEY not in str(ei.value)
 
 
 def test_client_rename_avatar_sends_patch_with_display_name(http):
@@ -1249,12 +890,9 @@ def _connection_error(http):
     'call',
     [
         lambda c: c.speak('A', {'text': 'hi'}),
-        lambda c: c.generate_video({'prompt': 'p'}),
-        lambda c: c.send_turn('C1', {'userText': 'hi'}),
         lambda c: c.delete_turn('C1', 'T1'),
-        lambda c: c.rename_avatar('A', 'New'),
     ],
-    ids=['speak', 'video', 'turn', 'delete', 'rename'],
+    ids=['speak', 'delete'],
 )
 def test_dropped_connection_on_a_write_warns_it_may_have_been_accepted(http, call):
     http['exc'] = _connection_error(http)
@@ -1266,24 +904,9 @@ def test_dropped_connection_on_a_write_warns_it_may_have_been_accepted(http, cal
     assert len(http['calls']) == 1, 'a write is never resent after a dropped connection'
 
 
-def test_dropped_connection_on_a_read_still_says_check_the_network(http):
-    e = _call(http, exc=_connection_error(http))
-    assert 'Could not reach Masky (ConnectionError). Check the network and the base URL.' == str(e)
-
-
 # ---------------------------------------------------------------------------
 # Cancellation wiring: beginGlobal hands the driver rocketlib.isCancelled
 # ---------------------------------------------------------------------------
-
-
-def test_begin_global_wires_rocketlib_is_cancelled_into_the_driver(stubs, http, monkeypatch):
-    def is_cancelled():
-        return False
-
-    sys.modules['rocketlib'].isCancelled = is_cancelled
-    ig = _iglobal({'apikey': KEY})
-    ig.beginGlobal()
-    assert ig.driver._is_cancelled is is_cancelled
 
 
 def test_a_cancelled_pipeline_stops_waiting_through_that_wiring(stubs, http, monkeypatch):

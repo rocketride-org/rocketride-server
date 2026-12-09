@@ -89,26 +89,6 @@ async def test_a_live_control_is_served_without_the_team_check():
     conn.verify_team_permission.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_an_engine_that_never_confirms_running_is_engine_start_failed():
-    """wait_for_running's bare TimeoutError becomes the plan 3.8 error, carrying the engine key."""
-    engine = SimpleNamespace(engine_key='hash-1:user-a', wait_for_running=AsyncMock(side_effect=TimeoutError('silent')))
-
-    with pytest.raises(TaskError) as err:
-        await wait_running(engine)
-    assert (err.value.code, err.value.engineKey) == (TaskError.ENGINE_START_FAILED, 'hash-1:user-a')
-
-
-@pytest.mark.asyncio
-async def test_a_running_engine_passes_wait_running():
-    """No conversion on the happy path."""
-    engine = SimpleNamespace(engine_key='k', wait_for_running=AsyncMock())
-
-    await wait_running(engine)
-
-    engine.wait_for_running.assert_awaited_once_with()
-
-
 # =============================================================================
 # A START IS RUNNING OR A CLEAN COMPLETION OF A SOURCE THAT RUNS BY ITSELF
 # =============================================================================
@@ -175,13 +155,3 @@ async def test_a_failed_run_reports_its_failure_on_a_start():
     with pytest.raises(TaskError) as err:
         await engine.wait_for_running(start=True)
     assert (err.value.code, str(err.value)) == (TaskError.STOPPED, 'the folder could not be read')
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('self_driven', [True, False])
-@pytest.mark.parametrize('start', [True, False])
-async def test_a_running_engine_passes_either_wait(self_driven, start):
-    """Running is a start and a live engine for every source."""
-    engine = _engine_that(TASK_STATE.RUNNING.value, self_driven=self_driven)
-
-    await engine.wait_for_running(start=start)

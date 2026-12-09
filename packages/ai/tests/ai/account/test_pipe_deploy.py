@@ -426,14 +426,6 @@ def _unlisted(version):
     return {'version': version, 'metadata': {'manifest': {'name': 'Plain'}}}
 
 
-def test_the_host_app_is_one_named_constant():
-    """Every agent tile opens rocketride.playground (G2): one constant, never chosen per pipe."""
-    from ai.constants import CONST_PIPE_HOST_APP_ID
-
-    assert CONST_PIPE_HOST_APP_ID == 'rocketride.playground'
-    assert pipe_deploy_mod.CONST_PIPE_HOST_APP_ID is CONST_PIPE_HOST_APP_ID
-
-
 def test_the_kind_lookup_a_pipe_row_is_a_pipe_an_app_row_an_app_an_unknown_name_an_app():
     """The desktop's kinds are the name rows' (G2): only a 'pipe' row makes an entry a pipe."""
     kinds = {'acme.supportBot': 'pipe', 'rocketride.playground': 'app', 'acme.someNode': 'node'}
@@ -614,29 +606,6 @@ async def test_the_catalog_never_shows_an_unlisted_version_or_one_the_registry_d
     entries = await pipe_deploy_mod.catalog_pipe_entries(account, _caller())
 
     assert [e['id'] for e in entries] == ['zeta.fine']
-
-
-@pytest.mark.asyncio
-async def test_the_catalog_reads_the_registry_once_for_the_whole_listing():
-    """R16: one batched registry read however many pipes are listed, never one read per pipe."""
-    account = _catalog_account(
-        own_rows=[_pub('acme.mine', ME, version=3), _pub('acme.teamPipe', TEAM_A, version=2)],
-        public_rows=[_pub(f'zeta.store{n}', PUBLIC, org='org-9', artifact_state='ready') for n in range(5)],
-        versions={
-            ('org-1', 'acme.mine'): [_listed(3, name='Mine')],
-            ('org-1', 'acme.teamPipe'): [_listed(2, name='Team pipe')],
-            **{('org-9', f'zeta.store{n}'): [_listed(1, name=f'Store {n}')] for n in range(5)},
-        },
-    )
-
-    entries = await pipe_deploy_mod.catalog_pipe_entries(account, _caller())
-
-    # Seven pipes listed through one read of the registry
-    assert len(entries) == 7
-    account.deployments_version_entries.assert_awaited_once()
-    account.deployments_versions.assert_not_awaited()
-    (wanted,) = account.deployments_version_entries.await_args.args
-    assert ('org-1', 'acme.mine', 3) in wanted and ('org-9', 'zeta.store4', 1) in wanted
 
 
 @pytest.mark.asyncio

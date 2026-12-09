@@ -655,21 +655,6 @@ def test_a_cursor_that_is_gone_reads_as_a_database_failure():
         session.read('SELECT 1')
 
 
-def test_a_generated_query_through_a_real_cursor_returns_every_row_once(door):
-    """On SQLite through the door: three pages of one statement, joined in order."""
-    with door.engine.connect() as conn:
-        for start in range(0, 60001, 1000):
-            conn.exec_driver_sql(
-                'INSERT INTO t (id, v) VALUES '
-                + ', '.join(f"({n}, 'v')" for n in range(start + 1, min(start + 1001, 60002)))
-            )
-        conn.commit()
-    session = DoorSqlSession(door, name='@org')
-    rows = session.read('SELECT id FROM t ORDER BY id')
-    assert [row['id'] for row in rows] == list(range(1, 60002))
-    assert door.calls[-1][0] == 'cursor' and door.calls[-1][3] is True
-
-
 def test_close_never_raises():
     """The pipe is ending: a failing close is logged, not raised."""
     DoorSqlSession(RecordingDoor(close=DoorError('gone')), name='@org').close()

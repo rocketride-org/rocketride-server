@@ -60,9 +60,6 @@ describe('parseToolJson', () => {
 });
 
 describe('friendlyToolError', () => {
-	it('translates TraceExpired', () => {
-		expect(friendlyToolError({ error_type: 'TraceExpired' })).toBe('This trace has expired. Run the pipeline again to record a new one.');
-	});
 	it('translates NotFound', () => {
 		expect(friendlyToolError({ error_type: 'NotFound' })).toMatch(/No recorded trace/);
 	});

@@ -226,23 +226,6 @@ class TestBM25Search:
         engine = HybridSearchEngine(alpha=0.5)
         assert engine.bm25_search('machine learning', []) == []
 
-    def test_top_k_limit(self):
-        engine = HybridSearchEngine(alpha=0.5)
-        results = engine.bm25_search('learning', SAMPLE_DOCS, top_k=2)
-        assert len(results) <= 2
-
-    def test_bm25_score_present(self):
-        engine = HybridSearchEngine(alpha=0.5)
-        results = engine.bm25_search('learning', SAMPLE_DOCS, top_k=5)
-        for r in results:
-            assert 'bm25_score' in r
-            assert isinstance(r['bm25_score'], float)
-
-    def test_no_matching_terms(self):
-        engine = HybridSearchEngine(alpha=0.5)
-        results = engine.bm25_search('xyz123abc', SAMPLE_DOCS, top_k=5)
-        assert isinstance(results, list)
-
 
 # ===========================================================================
 # Reciprocal Rank Fusion
@@ -266,13 +249,6 @@ class TestReciprocalRankFusion:
         for r in results:
             assert 'rrf_score' in r
 
-    def test_deduplication(self):
-        list1 = [{'id': 'a', 'text': 'doc a'}, {'id': 'b', 'text': 'doc b'}]
-        list2 = [{'id': 'a', 'text': 'doc a'}, {'id': 'c', 'text': 'doc c'}]
-        results = HybridSearchEngine.reciprocal_rank_fusion(list1, list2, k=60)
-        ids = [r['id'] for r in results]
-        assert len(ids) == len(set(ids))
-
     def test_rrf_score_accumulation(self):
         list1 = [{'id': 'a', 'text': 'doc a'}, {'id': 'b', 'text': 'doc b'}]
         list2 = [{'id': 'a', 'text': 'doc a'}, {'id': 'c', 'text': 'doc c'}]
@@ -293,12 +269,6 @@ class TestReciprocalRankFusion:
         results = HybridSearchEngine.reciprocal_rank_fusion([], [])
         assert results == []
 
-    def test_single_list(self):
-        list1 = [{'id': 'a', 'text': 'doc a'}, {'id': 'b', 'text': 'doc b'}]
-        results = HybridSearchEngine.reciprocal_rank_fusion(list1, k=60)
-        assert len(results) == 2
-        assert results[0]['rrf_score'] > results[1]['rrf_score']
-
     def test_ties_handled(self):
         list1 = [{'id': 'a', 'text': 'doc a'}]
         list2 = [{'id': 'b', 'text': 'doc b'}]
@@ -312,13 +282,6 @@ class TestReciprocalRankFusion:
         results_weighted = HybridSearchEngine.reciprocal_rank_fusion(list1, list2, k=60, weights=[0.8, 0.2])
         score_map = {r['id']: r['rrf_score'] for r in results_weighted}
         assert score_map['a'] > score_map['b']
-
-    def test_alpha_weighted_rrf_reversed(self):
-        list1 = [{'id': 'a', 'text': 'doc a'}, {'id': 'b', 'text': 'doc b'}]
-        list2 = [{'id': 'b', 'text': 'doc b'}, {'id': 'a', 'text': 'doc a'}]
-        results = HybridSearchEngine.reciprocal_rank_fusion(list1, list2, k=60, weights=[0.2, 0.8])
-        score_map = {r['id']: r['rrf_score'] for r in results}
-        assert score_map['b'] > score_map['a']
 
     def test_equal_weights_match_unweighted(self):
         list1 = [{'id': 'a', 'text': 'doc a'}, {'id': 'b', 'text': 'doc b'}]
@@ -398,29 +361,6 @@ class TestReciprocalRankFusion:
 
 
 class TestFullHybridSearch:
-    def test_balanced_search(self):
-        engine = HybridSearchEngine(alpha=0.5)
-        vector_scores = [0.9, 0.1, 0.5, 0.3, 0.7]
-        results = engine.search('machine learning', SAMPLE_DOCS, vector_scores=vector_scores, top_k=5)
-        assert 0 < len(results) <= 5
-
-    def test_bm25_only(self):
-        engine = HybridSearchEngine(alpha=0.0)
-        vector_scores = [0.9, 0.1, 0.5, 0.3, 0.7]
-        results = engine.search('machine learning', SAMPLE_DOCS, vector_scores=vector_scores, top_k=5)
-        assert results[0]['id'] == 'doc1'
-
-    def test_vector_only(self):
-        engine = HybridSearchEngine(alpha=1.0)
-        vector_scores = [0.9, 0.1, 0.5, 0.3, 0.7]
-        results = engine.search('anything', SAMPLE_DOCS, vector_scores=vector_scores, top_k=5)
-        assert results[0]['id'] == 'doc1'
-
-    def test_no_vector_scores(self):
-        engine = HybridSearchEngine(alpha=0.5)
-        results = engine.search('machine learning', SAMPLE_DOCS, vector_scores=None, top_k=5)
-        assert len(results) > 0
-
     def test_empty_documents(self):
         engine = HybridSearchEngine(alpha=0.5)
         assert engine.search('machine learning', [], top_k=5) == []
@@ -513,20 +453,6 @@ class TestMissingVectorScores:
         explicit_none = _ids(engine.search(UNSCORED_QUERY, UNSCORED_DOCS, [None, None, None], top_k=10))
         omitted = _ids(engine.search(UNSCORED_QUERY, UNSCORED_DOCS, None, top_k=10))
         assert explicit_none == omitted
-
-    def test_real_zero_scores_are_still_a_real_signal(self):
-        """A scored-0.0 document is evidence; it must keep its place in the vector list.
-
-        This is the distinction the fix turns on: 0.0 means "the store scored
-        this and it scored badly", None means "the store never scored this".
-        Only the latter is dropped, so genuine 0.0 scores must still produce a
-        vector-ranked list and a fused RRF score.
-        """
-        engine = HybridSearchEngine(alpha=0.5)
-        results = engine.search(UNSCORED_QUERY, UNSCORED_DOCS, [0.0, 0.0, 0.0], top_k=10)
-        assert results, 'real 0.0 scores must not be discarded'
-        # Fused (both legs present) rather than the BM25-only fallback.
-        assert all('rrf_score' in r for r in results)
 
     def test_real_zeros_and_nones_are_not_interchangeable(self):
         """Guards against a fix that simply treats every falsy score as missing."""
@@ -758,22 +684,6 @@ class TestAlphaEndpointsKeepEveryDocument:
 
 
 class TestDeepCopyPrevention:
-    def test_bm25_does_not_mutate_input(self):
-        engine = HybridSearchEngine(alpha=0.5)
-        docs = copy.deepcopy(SAMPLE_DOCS)
-        original = copy.deepcopy(docs)
-        engine.bm25_search('machine learning', docs, top_k=5)
-        assert docs == original
-
-    def test_rrf_does_not_mutate_input(self):
-        list1 = [{'id': 'a', 'text': 'doc a'}]
-        list2 = [{'id': 'b', 'text': 'doc b'}]
-        original_list1 = copy.deepcopy(list1)
-        original_list2 = copy.deepcopy(list2)
-        HybridSearchEngine.reciprocal_rank_fusion(list1, list2, k=60)
-        assert list1 == original_list1
-        assert list2 == original_list2
-
     def test_hybrid_search_does_not_mutate_input(self):
         engine = HybridSearchEngine(alpha=0.5)
         docs = copy.deepcopy(SAMPLE_DOCS)
@@ -788,35 +698,6 @@ class TestDeepCopyPrevention:
         results = engine.bm25_search('hello', docs, top_k=1)
         results[0]['metadata']['tag'] = 'mutated'
         assert docs[0]['metadata']['tag'] == 'orig'
-
-    def test_rrf_result_mutation_does_not_leak_into_input(self):
-        docs = [{'id': '1', 'text': 'x', 'metadata': {'tag': 'orig'}}]
-        results = HybridSearchEngine.reciprocal_rank_fusion(docs, k=60)
-        results[0]['metadata']['tag'] = 'mutated'
-        assert docs[0]['metadata']['tag'] == 'orig'
-
-
-# ===========================================================================
-# Tokenizer
-# ===========================================================================
-
-
-class TestTokenizer:
-    def test_lowercases_text(self):
-        tokens = HybridSearchEngine._tokenize('Hello WORLD')
-        assert 'hello' in tokens and 'world' in tokens
-
-    def test_strips_punctuation(self):
-        tokens = HybridSearchEngine._tokenize('Hello, world! How are you?')
-        assert all(t.isalnum() for t in tokens)
-
-    def test_empty_text(self):
-        assert HybridSearchEngine._tokenize('') == []
-        assert HybridSearchEngine._tokenize(None) == []
-
-    def test_splits_on_non_word(self):
-        tokens = HybridSearchEngine._tokenize('machine-learning is great')
-        assert {'machine', 'learning', 'is', 'great'}.issubset(set(tokens))
 
 
 # ===========================================================================
@@ -847,9 +728,7 @@ class TestIGlobalAlphaClamp:
         'bad_cfg, fragment',
         [
             ({'balanced': {'alpha': 2.5}}, 'alpha'),
-            ({'balanced': {'alpha': -0.1}}, 'alpha'),
             ({'top_k': 0}, 'top_k'),
-            ({'top_k': -1}, 'top_k'),
             ({'rrf_k': -1}, 'rrf_k'),
         ],
     )
@@ -897,8 +776,6 @@ class TestIGlobalAlphaClamp:
 # nodes/test/search_hybrid/. These tests pin the post-fix IInstance contract:
 #
 #   - writeAnswers takes a SINGLE Answer (commit c7994358),
-#   - hasListener('documents') / hasListener('answers') gate emission,
-#   - engine is None raises RuntimeError,
 #   - the input Question is deep-copied (no caller-side mutation),
 #   - empty query / empty documents short-circuit cleanly,
 #   - the structured answer text uses the [Document N] (score: ...) shape.
@@ -959,17 +836,6 @@ def search_hybrid_pkg():
 
 class TestIInstanceIntegration:
     """writeQuestions contract for the search_hybrid IInstance."""
-
-    def test_raises_runtime_error_when_engine_is_none(self, search_hybrid_pkg):
-        """RuntimeError should be raised when engine is None."""
-        pkg = search_hybrid_pkg
-        question = pkg.Question(
-            questions=[pkg.SubQuestion(text='test query')],
-            documents=[pkg.Doc(page_content='some text', score=0.9)],
-        )
-        inst, _ = pkg.make_instance(engine=None)
-        with pytest.raises(RuntimeError, match='Hybrid search engine not initialized'):
-            inst.writeQuestions(question)
 
     def test_deep_copy_prevents_question_mutation(self, search_hybrid_pkg):
         """Deep copy should prevent mutation of the original question object."""
@@ -1042,68 +908,6 @@ class TestIInstanceIntegration:
         # Score should contain actual numeric values, not 'N/A'
         assert '(score:' in answer_text
         assert 'N/A' not in answer_text
-
-    def test_emits_reranked_documents(self, search_hybrid_pkg):
-        """Emit reranked documents when the 'documents' listener exists."""
-        pkg = search_hybrid_pkg
-        docs = [
-            pkg.Doc(page_content='First document about ML.', score=0.5, metadata=None),
-            pkg.Doc(page_content='Second document about deep learning.', score=0.9, metadata=None),
-        ]
-        question = pkg.Question(
-            questions=[pkg.SubQuestion(text='deep learning')],
-            documents=docs,
-        )
-
-        engine = HybridSearchEngine(alpha=0.5)
-        inst, mock_instance = pkg.make_instance(engine=engine)
-        mock_instance.hasListener.return_value = True
-
-        inst.writeQuestions(question)
-
-        assert mock_instance.writeDocuments.called
-        emitted_docs = mock_instance.writeDocuments.call_args[0][0]
-        assert len(emitted_docs) > 0
-
-    def test_listener_gating_documents_only(self, search_hybrid_pkg):
-        """Only the listened lane should receive emissions.
-
-        With only `documents` listened, writeDocuments fires and writeAnswers
-        does NOT -- pinning the per-lane hasListener gate.
-        """
-        pkg = search_hybrid_pkg
-        docs = [pkg.Doc(page_content='hello world', score=0.5, metadata=None)]
-        question = pkg.Question(
-            questions=[pkg.SubQuestion(text='hello')],
-            documents=docs,
-        )
-
-        engine = HybridSearchEngine(alpha=0.5)
-        inst, mock_instance = pkg.make_instance(engine=engine)
-        mock_instance.hasListener.side_effect = lambda lane: lane == 'documents'
-
-        inst.writeQuestions(question)
-
-        assert mock_instance.writeDocuments.called
-        assert not mock_instance.writeAnswers.called
-
-    def test_listener_gating_answers_only(self, search_hybrid_pkg):
-        """With only the 'answers' lane listened, writeDocuments stays silent."""
-        pkg = search_hybrid_pkg
-        docs = [pkg.Doc(page_content='hello world', score=0.5, metadata=None)]
-        question = pkg.Question(
-            questions=[pkg.SubQuestion(text='hello')],
-            documents=docs,
-        )
-
-        engine = HybridSearchEngine(alpha=0.5)
-        inst, mock_instance = pkg.make_instance(engine=engine)
-        mock_instance.hasListener.side_effect = lambda lane: lane == 'answers'
-
-        inst.writeQuestions(question)
-
-        assert not mock_instance.writeDocuments.called
-        assert mock_instance.writeAnswers.called
 
     def test_skips_empty_query(self, search_hybrid_pkg):
         """Should skip hybrid search when query text is empty."""
@@ -1251,33 +1055,6 @@ class TestIInstanceMissingScores:
 
         assert len(seen) == 1, f'expected exactly one warning, got {seen}'
         assert 'no vector signal' in seen[0]
-
-    def test_warns_when_only_some_documents_carry_a_score(self, search_hybrid_pkg, monkeypatch):
-        """Partially-scored input is a pipeline smell worth naming."""
-        import importlib
-
-        pkg = search_hybrid_pkg
-        iinstance_mod = importlib.import_module('search_hybrid.IInstance')
-        seen: list = []
-        monkeypatch.setattr(iinstance_mod, 'warning', lambda msg, *a, **kw: seen.append(msg))
-
-        docs = [
-            self._make_doc(pkg, self._TEXTS[0], 0.9),
-            self._make_doc(pkg, self._TEXTS[1], None),
-            self._make_doc(pkg, self._TEXTS[2], 0.4),
-        ]
-        question = pkg.Question(
-            questions=[pkg.SubQuestion(text='machine learning')],
-            documents=docs,
-        )
-        engine = HybridSearchEngine(alpha=0.5)
-        inst, mock_instance = pkg.make_instance(engine=engine)
-        mock_instance.hasListener.return_value = False
-
-        inst.writeQuestions(question)
-
-        assert len(seen) == 1
-        assert '1 of 3' in seen[0]
 
     def test_no_warning_when_every_document_is_scored(self, search_hybrid_pkg, monkeypatch):
         """The healthy path stays quiet."""

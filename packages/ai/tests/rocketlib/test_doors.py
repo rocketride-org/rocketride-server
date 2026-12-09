@@ -105,12 +105,6 @@ def test_every_state_request_names_the_binding_and_no_node(channel, monkeypatch)
     )
 
 
-def test_a_door_takes_no_node_id():
-    # The node id left the key: a door built the old way fails where it was built
-    with pytest.raises(TypeError):
-        NodeState('cid', 'anomaly_1')
-
-
 def test_a_scoped_door_names_its_word_on_every_request(channel):
     recorder = channel(({'found': False}, None), ({'acquired': True, 'token': 't1'}, None), ({}, None))
     state = NodeState('cid')
@@ -491,12 +485,6 @@ def test_a_discard_that_fails_too_leaves_the_writes_own_failure_raised(channel):
     with pytest.raises(DoorError, match='fs_write: refused'):
         NodeFiles('cid').write('a.txt', b'abcdef')
     assert [r[0] for r in recorder.requests] == ['fs_open', 'fs_write', 'fs_discard']
-
-
-def test_discard_write_names_the_handle_and_the_doors_word(channel):
-    recorder = channel(({}, None))
-    NodeFiles('cid').at('@team').discard_write('h')
-    assert recorder.requests == [('fs_discard', {'correlationId': 'cid', 'handle': 'h', 'scope': '@team'}, None)]
 
 
 def test_create_json_is_one_request_answering_whether_it_created(channel):

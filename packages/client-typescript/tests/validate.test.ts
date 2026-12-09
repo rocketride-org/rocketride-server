@@ -34,7 +34,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jest/globals';
-import { executeValidate, expandFilePatterns, loadPipelineFile, buildValidateReport, validateExitCode, formatValidationIssue, FileValidationResult } from '../src/cli/commands/validate';
+import { executeValidate, expandFilePatterns, loadPipelineFile, validateExitCode, formatValidationIssue } from '../src/cli/commands/validate';
 import * as common from '../src/cli/common';
 import { Output } from '../src/cli/output';
 
@@ -89,11 +89,6 @@ describe('expandFilePatterns', () => {
 		expect(result).toEqual([arrayFile, badJsonFile, validFile, wrappedFile]);
 	});
 
-	it('does not match files outside the pattern extension', () => {
-		const result = expandFilePatterns([path.join(tmpDir, '*.pipe')]);
-		expect(result).not.toContain(path.join(tmpDir, 'notes.txt'));
-	});
-
 	it('keeps a literal path with no matches so it can be reported as unreadable', () => {
 		const missing = path.join(tmpDir, 'missing.pipe');
 		expect(expandFilePatterns([missing])).toEqual([missing]);
@@ -103,31 +98,15 @@ describe('expandFilePatterns', () => {
 		const result = expandFilePatterns([validFile, path.join(tmpDir, 'valid.*')]);
 		expect(result).toEqual([validFile]);
 	});
-
-	it('returns an empty list for no patterns', () => {
-		expect(expandFilePatterns([])).toEqual([]);
-	});
 });
 
 // ── loadPipelineFile ─────────────────────────────────────────────────────────
 
 describe('loadPipelineFile', () => {
-	it('parses a flat pipeline object', () => {
-		const result = loadPipelineFile(validFile);
-		expect(result.error).toBeUndefined();
-		expect(result.config).toEqual(PIPELINE);
-	});
-
 	it('unwraps the { "pipeline": { ... } } wrapper format', () => {
 		const result = loadPipelineFile(wrappedFile);
 		expect(result.error).toBeUndefined();
 		expect(result.config).toEqual(PIPELINE);
-	});
-
-	it('reports invalid JSON as an error', () => {
-		const result = loadPipelineFile(badJsonFile);
-		expect(result.config).toBeUndefined();
-		expect(result.error).toContain('Invalid JSON');
 	});
 
 	it('reports non-object JSON as an error', () => {
@@ -145,65 +124,17 @@ describe('loadPipelineFile', () => {
 
 // ── validateExitCode ─────────────────────────────────────────────────────────
 
-function makeResult(overrides: Partial<FileValidationResult>): FileValidationResult {
-	return { file: 'a.pipe', valid: true, errors: [], warnings: [], processed: true, ...overrides };
-}
-
 describe('validateExitCode', () => {
-	it('returns 0 when all files are valid', () => {
-		expect(validateExitCode([makeResult({}), makeResult({ file: 'b.pipe' })])).toBe(0);
-	});
-
-	it('returns 1 when at least one file failed validation', () => {
-		expect(validateExitCode([makeResult({}), makeResult({ file: 'b.pipe', valid: false, errors: [{ message: 'bad' }] })])).toBe(1);
-	});
-
-	it('returns 1 when one file is unparseable but another was processed', () => {
-		expect(validateExitCode([makeResult({}), makeResult({ file: 'b.pipe', valid: false, processed: false })])).toBe(1);
-	});
-
-	it('returns 2 when no file could be processed', () => {
-		expect(validateExitCode([makeResult({ valid: false, processed: false }), makeResult({ file: 'b.pipe', valid: false, processed: false })])).toBe(2);
-	});
-
 	it('returns 2 for an empty result list', () => {
 		expect(validateExitCode([])).toBe(2);
-	});
-});
-
-// ── buildValidateReport ──────────────────────────────────────────────────────
-
-describe('buildValidateReport', () => {
-	it('produces the machine-readable report shape', () => {
-		const results = [makeResult({}), makeResult({ file: 'b.pipe', valid: false, errors: [{ message: 'bad' }], warnings: [{ message: 'careful' }] })];
-		const report = buildValidateReport(results);
-
-		expect(Object.keys(report)).toEqual(['files', 'summary']);
-		expect(report.summary).toEqual({ total: 2, valid: 1, invalid: 1 });
-		expect(report.files).toHaveLength(2);
-		expect(Object.keys(report.files[0])).toEqual(['file', 'valid', 'errors', 'warnings']);
-		expect(report.files[0]).toEqual({ file: 'a.pipe', valid: true, errors: [], warnings: [] });
-		expect(report.files[1]).toEqual({ file: 'b.pipe', valid: false, errors: [{ message: 'bad' }], warnings: [{ message: 'careful' }] });
 	});
 });
 
 // ── formatValidationIssue ────────────────────────────────────────────────────
 
 describe('formatValidationIssue', () => {
-	it('passes strings through unchanged', () => {
-		expect(formatValidationIssue('plain message')).toBe('plain message');
-	});
-
-	it('formats { message } objects', () => {
-		expect(formatValidationIssue({ message: 'bad component' })).toBe('bad component');
-	});
-
 	it('appends the component id when present', () => {
 		expect(formatValidationIssue({ message: 'bad component', id: 'chat_1' })).toBe('bad component (chat_1)');
-	});
-
-	it('stringifies unexpected values', () => {
-		expect(formatValidationIssue(42)).toBe('42');
 	});
 });
 

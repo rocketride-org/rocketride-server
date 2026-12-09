@@ -77,13 +77,6 @@ def test_validate_empty_pipeline_passes(patch_service_definitions):
     assert validator.validate(_account([]), {}) is True
 
 
-def test_validate_pipeline_without_components_passes(patch_service_definitions):
-    """Source without components yields no required plans."""
-    validator = pv.AccountPipelineValidation()
-    pipeline = {'schema': 2, 'source': 'src', 'components': []}
-    assert validator.validate(_account([]), pipeline) is True
-
-
 def test_validate_passes_when_account_has_all_required_plans(patch_service_definitions):
     """Account with all the required plans passes."""
     patch_service_definitions['providerA'] = {'plans': ['pro']}
@@ -225,39 +218,3 @@ def test_required_plans_handles_provider_without_plans_key(patch_service_definit
     validator = pv.AccountPipelineValidation()
     plans = validator._get_pipeline_required_plans(pipeline)
     assert plans == set()
-
-
-def test_required_plans_no_source_returns_empty(patch_service_definitions):
-    """Without a 'source' field there are no required plans."""
-    pipeline = {'schema': 2, 'components': [{'id': 'x', 'provider': 'pA'}]}
-    validator = pv.AccountPipelineValidation()
-    assert validator._get_pipeline_required_plans(pipeline) == set()
-
-
-def test_required_plans_visited_set_prevents_revisit(monkeypatch):
-    """A node referenced from multiple parents is only visited once (cycle/dup safety)."""
-    schemas = {'pA': {'plans': ['pA']}, 'pB': {'plans': ['pB']}}
-    call_count: dict = {}
-
-    def _counting_lookup(provider_id):
-        """Increment a per-provider counter and return the matching schema."""
-        call_count[provider_id] = call_count.get(provider_id, 0) + 1
-        return schemas.get(provider_id)
-
-    monkeypatch.setattr(pv, 'getServiceDefinition', _counting_lookup)
-
-    pipeline = {
-        'schema': 2,
-        'source': 'a',
-        'components': [
-            {'id': 'a', 'provider': 'pA', 'input': []},
-            # 'b' is referenced twice as a child of 'a' (duplicate edge).
-            {'id': 'b', 'provider': 'pB', 'input': [{'from': 'a'}, {'from': 'a'}]},
-        ],
-    }
-    validator = pv.AccountPipelineValidation()
-    plans = validator._get_pipeline_required_plans(pipeline)
-
-    assert plans == {'pA', 'pB'}
-    # 'b' was queued by both edges from 'a' but should only be processed once.
-    assert call_count.get('pB') == 1

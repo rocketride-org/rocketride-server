@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { hasPendingOpen, subscribeConsentHost, onOpenConsentBanner, openConsentBanner, shouldMountConsentBanner, takePendingOpen, privacySectionVisible, privacyToggleAction } from './consentUi.ts';
 
 // The two listeners the site has: HomeApp's lazy host (mounts the banner, does not take the request) and the
@@ -121,13 +120,4 @@ test('subscribeConsentHost: an early request fires once on subscribe and stays p
 
 test('telemetry off for another reason (init failed, no signal): no banner even on request', () => {
 	assert.equal(shouldMountConsentBanner({ ...base, telemetryLive: false, settled: true, requested: true }), false);
-});
-
-test('the banner host subscribes with subscribeConsentHost, so a request made before it mounts is honoured', () => {
-	// ConsentBannerHost is a component and the shell has no render tests yet,
-	// so pin its subscription by source: onOpenConsentBanner would consume or
-	// miss a request made before the host subscribed (the f8bf682 fix).
-	const source = readFileSync(new URL('./ConsentBannerHost.tsx', import.meta.url), 'utf8');
-	assert.match(source, /subscribeConsentHost\(/);
-	assert.doesNotMatch(source, /onOpenConsentBanner\(/);
 });

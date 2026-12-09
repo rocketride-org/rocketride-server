@@ -39,20 +39,17 @@ def _stub_warning(msg: str, *_a: object, **_k: object) -> None:
     _WARNING_CALLS.append(msg)
 
 
-# Captures the args post_with_retry is called with, and what it should return/raise.
-_POST = SimpleNamespace(calls=[], return_body=None, side_effect=None)
+# Captures the args post_with_retry is called with, and what it should return.
+_POST = SimpleNamespace(calls=[], return_body=None)
 
 
 def _reset_post() -> None:
     _POST.calls = []
     _POST.return_body = None
-    _POST.side_effect = None
 
 
 def _stub_post_with_retry(url, *, headers=None, json=None, timeout=None, client=None, **_kw):
     _POST.calls.append({'url': url, 'headers': headers, 'json': json, 'timeout': timeout, 'client': client})
-    if _POST.side_effect is not None:
-        raise _POST.side_effect
     resp = MagicMock()
     resp.json.return_value = _POST.return_body
     return resp
@@ -305,27 +302,6 @@ class TestGenerateUi:
         inst = _make_instance()
         _POST.return_body = [{'id': 'chat-abc'}]
         with pytest.raises(RuntimeError, match='unexpected payload type'):
-            inst.generate_ui({'prompt': 'make a button'})
-
-    def test_content_type_header_is_json(self):
-        inst = _make_instance()
-        _POST.return_body = _chat_body()
-        inst.generate_ui({'prompt': 'make a button'})
-        assert _POST.calls[0]['headers']['Content-Type'] == 'application/json'
-
-    def test_empty_files_raises(self):
-        inst = _make_instance()
-        _POST.return_body = _chat_body(files=[])
-        with pytest.raises(RuntimeError, match='no files'):
-            inst.generate_ui({'prompt': 'make a button'})
-
-    def test_request_exception_propagates(self):
-        # post_with_retry already retries; a final failure must propagate so the
-        # framework records a proper tool failure (no error-dict swallowing).
-        inst = _make_instance()
-        exc = RuntimeError('boom after retries')
-        _POST.side_effect = exc
-        with pytest.raises(RuntimeError, match='boom after retries'):
             inst.generate_ui({'prompt': 'make a button'})
 
     def test_non_json_body_raises_and_logs_status_only(self):

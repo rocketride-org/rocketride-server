@@ -23,8 +23,7 @@
 """
 Pytest configuration and shared fixtures for client-python tests.
 
-Provides TEST_CONFIG, ensure_clean_pipeline, and a connected client fixture
-following the same patterns as client-mcp/tests/conftest.py.
+Provides TEST_CONFIG, ensure_clean_pipeline, and a connected client fixture.
 """
 
 # Configure Python path for tests to import rocketride from source

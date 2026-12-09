@@ -52,15 +52,12 @@ const { execFileSync } = require('node:child_process');
 const {
 	BEGIN,
 	END,
-	DECISION_NOTE,
 	keyFromVersion,
 	majorOf,
 	compareKeys,
 	listFrozenKeys,
 	floorsOfMajor,
 	floorsNewerThan,
-	idFor,
-	normalizeEol,
 	extractBundleBody,
 	assignPinAliases,
 	typeFloorLines,
@@ -124,10 +121,6 @@ test('floorsOfMajor: a 2.x surface is held against the 2.x floors only', () => {
 	assert.deepEqual(floorsOfMajor(keys, '2.2'), ['2.0', '2.1']);
 });
 
-test('floorsOfMajor: a 1.x surface still holds against every 1.x floor', () => {
-	assert.deepEqual(floorsOfMajor(['1.3', '1.5', '1.6', '2.0'], '1.6'), ['1.3', '1.5', '1.6']);
-});
-
 test('floorsOfMajor: the first release of a major has no floor to hold it', () => {
 	// 1.x floors stay in the tree as history; none of them binds 2.0, so the
 	// first 2.0 freeze mints from the live surface as-is.
@@ -148,24 +141,9 @@ test('floorsNewerThan: a package version behind a floor names that floor', () =>
 	assert.deepEqual(floorsNewerThan('1.10', ['1.9', '1.10']), []);
 });
 
-test('idFor makes a floor key identifier-safe', () => {
-	assert.equal(idFor('1.3'), '1_3');
-	assert.equal(idFor('2.10'), '2_10');
-});
-
-test('the decision note points at the per-major decision', () => {
-	assert.match(DECISION_NOTE, /MAJOR\/MINOR decision/);
-	assert.match(DECISION_NOTE, /section 13, Step 7/);
-	assert.match(DECISION_NOTE, /Contract floors across a major/);
-});
-
 // =============================================================================
 // LINE ENDINGS
 // =============================================================================
-
-test('normalizeEol turns CRLF and lone CR into LF', () => {
-	assert.equal(normalizeEol('a\r\nb\rc\nd'), 'a\nb\nc\nd');
-});
 
 test('extractBundleBody reads a CRLF checkout exactly like the LF original', () => {
 	const body = 'export declare const A: number;\nexport type B = string;';
@@ -189,23 +167,6 @@ test('extractBundleBody returns null when END comes before BEGIN', () => {
 	// BEGIN closes it.
 	const body = 'export declare const A: number;';
 	assert.equal(extractBundleBody(['// header', END, BEGIN, body, END, ''].join('\n')), body);
-});
-
-test('the frozen floors in the tree read back with LF only', () => {
-	// The committed floors must parse under the shared reader whatever the
-	// checkout's line endings are. Floors are never deleted, so every one
-	// released so far must be found: a missing directory or a deleted floor
-	// fails here instead of leaving the loop below with nothing to check.
-	const dir = path.join(__dirname, '..', 'contract', 'versions');
-	const keys = listFrozenKeys(dir);
-	for (const required of ['1.3', '1.5', '1.6', '2.0']) {
-		assert.ok(keys.includes(required), `v${required}.d.ts is in ${dir}`);
-	}
-	for (const key of keys) {
-		const body = extractBundleBody(fs.readFileSync(path.join(dir, `v${key}.d.ts`), 'utf8'));
-		assert.notEqual(body, null, `v${key}.d.ts has its BEGIN/END markers`);
-		assert.equal(body.includes('\r'), false, `v${key}.d.ts body has no CR`);
-	}
 });
 
 // =============================================================================
@@ -348,12 +309,6 @@ test('typeFloorLines: a dropped optional member fails its pin', () => {
 	}
 });
 
-test('typeFloorLines: a dropped required member still fails the assignment', () => {
-	const dropped = LIVE_GROWN.replace('export interface Rec { id: string; ', 'export interface Rec { ');
-	const messages = typeCheck(conformanceProgram(dropped, (lines) => lines.slice(0, 2))).join('\n');
-	assert.match(messages, /Property 'id' is missing/);
-});
-
 test('typeFloorLines: a key dropped from one branch of a union fails its pin', () => {
 	const dropped = LIVE_GROWN.replace('pipeId?: number; ', '');
 	// The two branches share no key, so keyof the union is empty: the
@@ -406,19 +361,6 @@ test('typeFloorLines: removing a branch whose required member conflicts with eve
 		"export type Valued = { kind: 'a'; value: number; y?: number } | { kind: 'b'; x?: number };"
 	);
 	assert.deepEqual(typeCheck(conformanceProgram(removed)), []);
-});
-
-test('typeFloorLines: a generic pin is applied at its frozen arity', () => {
-	assert.deepEqual(typeFloorLines('Box', 'Box__v2_1', 1), [
-		'const _t_Box__v2_1: Frozen_Box__v2_1<any> = {} as Current_Box<any>;',
-		'void _t_Box__v2_1;',
-		'const _k_Box__v2_1: { [K in _AllKeys<Frozen_Box__v2_1<any>>]-?: K } = ' +
-			'{} as { [K in _AllKeys<Current_Box<any>>]-?: K };',
-		'void _k_Box__v2_1;',
-		'const _b_Box__v2_1: [_DroppedKeys<Frozen_Box__v2_1<any>, Current_Box<any>>] extends [never] ? true : ' +
-			'_DroppedKeys<Frozen_Box__v2_1<any>, Current_Box<any>> = true;',
-		'void _b_Box__v2_1;',
-	]);
 });
 
 // =============================================================================

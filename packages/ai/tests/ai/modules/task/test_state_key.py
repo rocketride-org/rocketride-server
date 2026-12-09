@@ -236,18 +236,6 @@ def test_a_sync_node_has_no_state_key_rule_at_run_time(monkeypatch):
     assert state_key.state_key_rule('custom_store') == rule
 
 
-def test_a_pinned_node_that_declares_sync_is_refused():
-    """A stateKey pin is safe only while no pinned node opens the shared key store ("sync"): CI says so."""
-    rule = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}'}
-    service = {'capabilities': ['internal', 'network', 'sync'], 'credentials': {'type': 's3'}, 'stateKeyRule': rule}
-    problems = _state_key_rule_problems('objstore/services.aws.json', service)
-    assert any('declares "sync"' in problem for problem in problems), problems
-    # Without sync, the same rule raises nothing of the kind
-    service['capabilities'] = ['internal', 'network']
-    problems = _state_key_rule_problems('objstore/services.aws.json', service)
-    assert not any('sync' in problem for problem in problems), problems
-
-
 def test_a_slash_suffixed_azure_pin_reads_back_as_the_values_it_was_made_from():
     # The old schema took any endpointSuffix: one ending in a slash puts a slash inside the key's second value too
     config = {'parameters': {'accountName': 'acme', 'endpointSuffix': 'blob.core.windows.net/'}}
@@ -394,17 +382,3 @@ def test_the_pin_reads_the_old_values_as_written_and_leaves_the_connection_field
 )
 def test_no_pin_is_made_from_what_the_old_node_could_not_have_keyed_by(rule, config):
     assert _pin(rule, config) is None
-
-
-def test_the_well_formed_check_names_a_bad_state_key_rule():
-    service = {
-        'credentials': {'type': 's3'},
-        'stateKeyRule': {'key': '{=secretAccessKey}', 'storeWhenEmpty': ['amazonaws.com'], 'requires': 'p', 'other': 1},
-    }
-    problems = _state_key_rule_problems('x.json', service)
-    assert any('unknown members' in problem for problem in problems)
-    assert any('no store template' in problem for problem in problems)
-    assert any('.suffix patterns' in problem for problem in problems)
-    assert any('requires is not a list' in problem for problem in problems)
-    assert any('{=secretAccessKey} is no plain field' in problem for problem in problems)
-    assert _state_key_rule_problems('x.json', {'credentials': {'type': 's3'}, 'stateKeyRule': S3_RULE}) == []

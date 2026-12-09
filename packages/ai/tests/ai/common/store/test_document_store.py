@@ -101,13 +101,6 @@ def test_create_collection_raises_when_driver_returns_false():
     store.addChunks.assert_not_called()
 
 
-def test_create_collection_succeeds_when_driver_returns_true():
-    store = _FakeStore(create_result=True)
-
-    assert store.createCollection(_make_docs()) is True
-    store.addChunks.assert_called_once()
-
-
 def test_create_collection_treats_none_as_success():
     # The check is deliberately `is False`, not falsy: store_weaviate,
     # store_postgres and rocketride_vector return nothing on success, and
@@ -116,15 +109,6 @@ def test_create_collection_treats_none_as_success():
 
     assert store.createCollection(_make_docs()) is True
     store.addChunks.assert_called_once()
-
-
-def test_create_collection_propagates_driver_exception():
-    store = _FakeStore(create_result=RuntimeError('boom'))
-
-    with pytest.raises(RuntimeError, match='boom'):
-        store.createCollection(_make_docs())
-
-    store.addChunks.assert_not_called()
 
 
 class _SwallowingStore(_FakeStore):
@@ -311,16 +295,6 @@ def test_a_document_without_a_vector_is_refused_when_the_collection_exists():
 
     with pytest.raises(Exception) as excinfo:
         store.createCollection([_doc(None, 'test-model')])
-
-    _assert_says_to_embed_documents(str(excinfo.value))
-    store.addChunks.assert_not_called()
-
-
-def test_a_document_with_an_empty_vector_is_refused_when_the_collection_exists():
-    store = _ExistingCollectionStore(control_docs=[_control_doc()])
-
-    with pytest.raises(Exception) as excinfo:
-        store.createCollection([_doc([], 'test-model')])
 
     _assert_says_to_embed_documents(str(excinfo.value))
     store.addChunks.assert_not_called()

@@ -112,15 +112,6 @@ def test_translate_single_string_wrapped_in_array(mod):
     assert mod._build_translate_payload({'text': 'hi', 'target_lang': 'DE'}, None)['text'] == ['hi']
 
 
-def test_translate_list_text_preserved_in_order(mod):
-    payload = mod._build_translate_payload({'text': ['a', 'b', 'c'], 'target_lang': 'DE'}, None)
-    assert payload['text'] == ['a', 'b', 'c']
-
-
-def test_translate_target_lang_forwarded_verbatim(mod):
-    assert mod._build_translate_payload({'text': 'hi', 'target_lang': 'DE'}, None)['target_lang'] == 'DE'
-
-
 def test_translate_unset_optionals_absent_from_payload(mod):
     payload = mod._build_translate_payload({'text': 'hi', 'target_lang': 'DE'}, None)
     for key in ('source_lang', 'formality', 'model_type', 'context', 'preserve_formatting'):

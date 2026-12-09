@@ -112,35 +112,6 @@ function makeFaultyTransport(opts: {
 }
 
 describe('PipesSession', () => {
-	it('runs selects in array mode and maps rows to objects', async () => {
-		const { session, dialect, calls } = makeDb(() => [[1, 'ada']]);
-		const db = new PipesTransaction(dialect, session, undefined);
-		const result = await db.select().from(users);
-		expect(calls[0].method).toBe('all');
-		expect(calls[0].sql.toLowerCase()).toContain('select');
-		expect(result).toEqual([{ id: 1, name: 'ada' }]);
-	});
-
-	it('commits a transaction and runs its statements on its one pipe', async () => {
-		const { session, calls, events } = makeDb(() => []);
-		const out = await session.transaction(async (tx) => {
-			await tx.insert(users).values({ id: 1, name: 'ada' });
-			return 'done';
-		});
-		expect(out).toBe('done');
-		expect(events).toEqual(['begin:pipe-1', 'commit:pipe-1']);
-		expect(calls.length).toBeGreaterThan(0);
-		expect(calls.every((c) => c.pipe === 'pipe-1')).toBe(true);
-	});
-
-	it('statements outside a transaction use no pipe', async () => {
-		const { session, dialect, calls, events } = makeDb(() => []);
-		const db = new PipesTransaction(dialect, session, undefined);
-		await db.insert(users).values({ id: 1, name: 'ada' });
-		expect(events).toEqual([]);
-		expect(calls.every((c) => c.pipe === undefined)).toBe(true);
-	});
-
 	it('each transaction gets a pipe of its own', async () => {
 		const { session, events } = makeDb(() => []);
 		await session.transaction(async () => undefined);

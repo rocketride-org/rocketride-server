@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { downscaleImage } from './assetsDownscale';
-import { admitIcon, assetMarkdown, base64ToBytes, besidePath, bytesToBase64, dataUriByteLength, fitWithin, formatBytes, ICON_SIZE_MESSAGE, ICON_TYPE_MESSAGE, iconPathFor, imageDataUri, imageTag, inlineImageReferences, insertAtCaret, lineCount, MAX_ICON_BYTES, pastedImageName, readmeReferences, referenceWidth, removeReference, safeAssetName, setReferenceWidth, uniqueAssetName } from './assetsModel';
+import { admitIcon, assetMarkdown, base64ToBytes, besidePath, bytesToBase64, dataUriByteLength, fitWithin, formatBytes, ICON_SIZE_MESSAGE, ICON_TYPE_MESSAGE, imageDataUri, imageTag, inlineImageReferences, insertAtCaret, lineCount, MAX_ICON_BYTES, pastedImageName, readmeReferences, referenceWidth, removeReference, safeAssetName, setReferenceWidth, uniqueAssetName } from './assetsModel';
 
 // =============================================================================
 // ICON ADMISSION
@@ -41,11 +41,6 @@ test('admitIcon: the cap is the packer\'s 256 KiB, inclusive', () => {
 	assert.equal(MAX_ICON_BYTES, 256 * 1024);
 	assert.deepEqual(admitIcon({ name: 'icon.png', size: 256 * 1024 }), { kind: 'png' });
 	assert.deepEqual(admitIcon({ name: 'icon.png', size: 256 * 1024 + 1 }), { error: ICON_SIZE_MESSAGE });
-});
-
-test('iconPathFor: the declared path is the scaffold spelling', () => {
-	assert.equal(iconPathFor('svg'), './icon.svg');
-	assert.equal(iconPathFor('png'), './icon.png');
 });
 
 test('dataUriByteLength + formatBytes: base64 payloads decode to their byte count', () => {

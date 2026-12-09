@@ -36,7 +36,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { spawn, spawnSync } from 'child_process';
-import { classifyDevOutput, DEV_SERVER_GUARD_SOURCE, DevSession, devPreviewUrl, materializeDevServerGuard, resolveRsbuildInvocation, splitCompleteLines, stopDevServer, writeProxyConfig } from '../src/app-dev/index';
+import { classifyDevOutput, DevSession, devPreviewUrl, materializeDevServerGuard, resolveRsbuildInvocation, splitCompleteLines, stopDevServer, writeProxyConfig } from '../src/app-dev/index';
 import * as vendor from '../src/app-pack/vendor';
 import * as common from '../src/cli/common';
 import { executeAppDev } from '../src/cli/commands/app';
@@ -164,13 +164,6 @@ describe('primitives', () => {
 		// manifest + declared icon ride the compiled output for self-registration
 		expect(wrapper).toContain('"package.json"');
 		expect(wrapper).toContain('"assets/icon.png"');
-	});
-
-	it('materializeDevServerGuard writes the guard once, owner-only', () => {
-		const file = materializeDevServerGuard();
-
-		expect(fs.readFileSync(file, 'utf8')).toBe(DEV_SERVER_GUARD_SOURCE);
-		expect(materializeDevServerGuard()).toBe(file);
 	});
 
 	it('the guard passes output through and dies when its stdin closes', async () => {

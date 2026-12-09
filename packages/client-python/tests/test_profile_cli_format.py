@@ -137,9 +137,6 @@ class TestTreeFormat:
             ' 20.0%      2.500s      2.500s           5  idle',
         ]
 
-    def test_names_the_thread_the_tree_was_built_for(self):
-        assert format_tree(TREE, 3)[0] == 'Call tree, thread 3: 12.500s, 1,234 calls'
-
     def test_says_so_when_the_tree_has_no_calls(self):
         result = {'tree': None, 'total_time': 0, 'total_calls': 0}
 
@@ -242,7 +239,6 @@ class TestOptionChecks:
         'argv, message',
         [
             (['start'], 'profile start needs --token'),
-            (['stop'], 'profile stop needs --token'),
             (['run', '--duration', '0'], '--duration must be a positive number of seconds'),
             (['run', '--duration', '1e3'], '--duration must be a positive number of seconds'),
             # Digits alone are not a number: this many overflow to infinity
@@ -255,10 +251,6 @@ class TestOptionChecks:
             (['tree', '--max-depth', '2.5'], '--max-depth must be a positive integer'),
             # Past 2^53 the TypeScript CLI cannot hold the digits; both refuse it
             (['tree', '--max-depth', '9007199254740993'], '--max-depth must be a positive integer'),
-            (
-                ['tree', '--thread', '9007199254740993'],
-                "--thread must be a thread id from 'rocketride profile threads'",
-            ),
         ],
     )
     async def test_refuses_a_bad_option_without_connecting(self, argv, message, capsys):

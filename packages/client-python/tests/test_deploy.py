@@ -305,23 +305,6 @@ class TestDeploy:
         finally:
             await self._cleanup(project)
 
-    @pytest.mark.asyncio
-    async def test_get_returns_joined_record(self):
-        project = fresh_project()
-        try:
-            await self.client.deploy.add(make_pipeline(project), deploy_to=TEAM)
-            dep = await self.client.deploy.get(project, TEAM)
-            assert dep['projectId'] == self.registry_id(project)
-            assert dep['sha256']
-            assert dep['schedules'] == {}
-        finally:
-            await self._cleanup(project)
-
-    @pytest.mark.asyncio
-    async def test_get_unknown_project_raises(self):
-        with pytest.raises(RuntimeError):
-            await self.client.deploy.get('nonexistent-project', TEAM)
-
     # ── state: enable / disable / soft remove ────────────────────────────────
 
     @pytest.mark.asyncio

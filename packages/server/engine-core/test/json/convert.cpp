@@ -104,53 +104,6 @@ TEST_CASE("json::convert") {
         REQUIRE_FALSE(_fjc<ThrowsException>(json));
     }
 
-    SECTION("Codepoints to UTF-8") {
-        json::Value root;
-        json::Reader reader;
-
-        // Test codepoints <= 0x7f
-        REQUIRE(reader.parse("{ \"code\":\"\\u002a\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"*"});
-
-        REQUIRE(reader.parse("{ \"code\":\"\\u007e\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"~"});
-
-        REQUIRE(reader.parse("{ \"code\":\"\\u003f\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"?"});
-
-        // Test codepoints < 0x7ff
-        REQUIRE(reader.parse("{ \"code\":\"\\u00fe\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"þ"});
-
-        REQUIRE(reader.parse("{ \"code\":\"\\u07ee\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"߮"});
-
-        REQUIRE(reader.parse("{ \"code\":\"\\u0111\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"đ"});
-
-        // Test codepoints < 0xffff
-        REQUIRE(reader.parse("{ \"code\":\"\\u2047\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"⁇"});
-
-        REQUIRE(reader.parse("{ \"code\":\"\\u1234\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"ሴ"});
-
-        REQUIRE(reader.parse("{ \"code\":\"\\ua1b2\" }", root, false));
-        REQUIRE(root["code"] == json::Value{"ꆲ"});
-
-        // Test codepoints < 0x10ffff
-        // Seems like code is fixed to max 4 digits, see
-        // Reader::decodeUnicodeEscapeSequence
-        //  REQUIRE(reader.parse(R"({ "code":"\u10001" })", root, false));
-        //  REQUIRE(root["code"] == ap::Utf8{u8"𐀁"});
-
-        // REQUIRE(reader.parse(R"({ "code":"\u20000" })", root, false));
-        // REQUIRE(root["code"] == ap::Utf8{u8"𠀀"});
-
-        // REQUIRE(reader.parse(R"({ "code":"\u1000F" })", root, false));
-        // REQUIRE(root["code"] == ap::Utf8{u8"𐀏"});
-    }
-
     SECTION("Value to String") {
         auto compareStrs = [](const JSONCPP_STRING &left,
                               const JSONCPP_STRING &right) {

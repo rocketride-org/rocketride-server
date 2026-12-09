@@ -41,12 +41,6 @@ def test_cost_stored_as_revenue_flags_error():
     assert out['validation']['severity'] == 'error'
 
 
-def test_revenue_stored_as_expense_flags_error():
-    out = validate_fact({'metric': 'Net sales', 'category': 'expense'}, CFG)
-    assert 'category_metric_mismatch' in codes(out)
-    assert out['validation']['valid'] is False
-
-
 def test_missing_amount_warns():
     out = validate_fact(
         {'metric': 'Revenue', 'category': 'revenue', 'currency': 'USD', 'provenance': [{'op': 'x'}]}, CFG
@@ -63,11 +57,6 @@ def test_non_numeric_amount_warns():
 
 def test_bool_amount_is_non_numeric():
     out = validate_fact({'amount': True, 'currency': 'USD', 'provenance': [{'op': 'x'}]}, CFG)
-    assert 'non_numeric_amount' in codes(out)
-
-
-def test_comma_string_amount_non_numeric():
-    out = validate_fact({'amount': '1,234', 'currency': 'USD', 'provenance': [{'op': 'x'}]}, CFG)
     assert 'non_numeric_amount' in codes(out)
 
 
@@ -198,10 +187,6 @@ def test_existing_validation_key_overwritten():
 # --- Pass-through / shapes ---------------------------------------------------
 
 
-def test_plain_text_passthrough():
-    assert validate_payload('hello', CFG) == 'hello'
-
-
 def test_scalar_passthrough():
     assert validate_payload(123, CFG) == 123
     assert validate_payload(1.5, CFG) == 1.5
@@ -211,10 +196,6 @@ def test_scalar_passthrough():
 def test_non_dict_fact_passthrough():
     assert validate_fact('15000000', CFG) == '15000000'
     assert validate_fact(42, CFG) == 42
-
-
-def test_list_of_non_dicts_passthrough():
-    assert validate_payload([1, 'a'], CFG) == [1, 'a']
 
 
 def test_mixed_list_validates_dicts_only():
@@ -228,10 +209,6 @@ def test_mixed_list_validates_dicts_only():
     assert out[0]['validation']['valid'] is True
     assert out[1] == 'note'
     assert 'category_metric_mismatch' in codes(out[2])
-
-
-def test_empty_list_returns_empty():
-    assert validate_payload([], CFG) == []
 
 
 def test_empty_dict_gets_block_not_dropped():

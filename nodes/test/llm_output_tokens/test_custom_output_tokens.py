@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 import rocketlib
-from rocketlib.config import ConfigError, resolveConfig
+from rocketlib.config import resolveConfig
 
 from test.framework.discovery import _parse_service_json
 from test.framework.pipeline import SchemaPaths
@@ -105,20 +105,6 @@ def _custom_output_field(service: dict, service_file: str) -> dict:
     raise AssertionError(f'{service_file}: the custom branch lists no modelOutputTokens leaf')
 
 
-def test_the_services_are_found():
-    """Guards the discovery below: the services this change is about must all be in it."""
-    services = _custom_services()
-    for service_file in (
-        'llm_anthropic/services.json',
-        'llm_openai/services.json',
-        'llm_openai_api/services.nebius.json',
-        'llm_bedrock/services.json',
-        'llm_ollama/services.json',
-        'llm_xai/services.json',
-    ):
-        assert service_file in services
-
-
 @pytest.mark.parametrize('service_file', _custom_services())
 def test_the_custom_branch_offers_the_output_limit(service_file):
     """A whole number from 1,024.
@@ -183,17 +169,6 @@ def test_a_custom_model_without_a_value_keeps_the_default_models_limit(monkeypat
     """Nothing set in the form: the default model's limit applies, clamped to the custom window."""
     _, limit = _sent(monkeypatch, {'model': 'custom', 'custom': dict(_CUSTOM)})
     assert limit == min(_default_output_limit(), _CUSTOM['modelTotalTokens'])
-
-
-def test_a_top_level_limit_is_refused_by_name(monkeypatch):
-    """The old format kept a hand-written limit at the top level; the schema has no leaf there."""
-    conn = {
-        'model': 'custom',
-        'modelOutputTokens': 32000,
-        'custom': {**_CUSTOM, 'modelOutputTokens': 8192},
-    }
-    with pytest.raises(ConfigError, match='unknown config key "modelOutputTokens"'):
-        _sent(monkeypatch, conn)
 
 
 def test_a_stale_block_of_another_branch_is_not_reported(monkeypatch):

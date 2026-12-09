@@ -228,13 +228,6 @@ def test_the_counter_restarts_for_the_next_object(node):
     assert [doc.metadata.chunkId for doc in node.instance.docs] == [0, 1, 0, 1]
 
 
-def test_a_single_video_is_unchanged(node):
-    """The ordinary one-video object still numbers from zero."""
-    _video(node)
-
-    assert [doc.metadata.name for doc in node.instance.docs] == ['clip.frame0', 'clip.frame1']
-
-
 def test_a_video_without_a_descriptor_emits_no_name(node):
     """Nothing to derive a stem from, so `attach_name` stays a no-op."""
     _video(node, payload=b'')

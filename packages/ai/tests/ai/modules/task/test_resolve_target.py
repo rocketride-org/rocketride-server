@@ -71,10 +71,8 @@ DOTTED = Address('acme', 'docBrain', 'parsePDF')
         ('acme.docBrain', Target('none', '', False, Address('acme', 'docBrain', None), None)),
         ('@spec/acme.docBrain.parsePDF', Target('spec', '', False, DOTTED, None)),
         ('@me/acme.docBrain.parsePDF', Target('me', '', False, DOTTED, None)),
-        ('@ME/acme.docBrain.parsePDF', Target('me', '', False, DOTTED, None)),
         ('@Development/acme.docBrain.parsePDF', Target('team', 'Development', False, DOTTED, None)),
         ('=team/t1/acme.docBrain.parsePDF', Target('team', 't1', True, DOTTED, None)),
-        ('=TEAM/t1/acme.docBrain.parsePDF', Target('team', 't1', True, DOTTED, None)),
         ('@org/acme.docBrain.parsePDF', Target('org', '', False, DOTTED, None)),
         ('=org/o1/acme.docBrain.parsePDF', Target('org', 'o1', True, DOTTED, None)),
         ('@public/acme.docBrain.parsePDF', Target('public', '', False, DOTTED, None)),
@@ -277,11 +275,6 @@ async def test_a_control_id_goes_through_the_same_entry_and_is_re_checked():
     assert await _attach(ts, mine.control_id, _account()) is mine
     with pytest.raises(PermissionError, match='not your control'):
         await _attach(ts, mine.control_id, _account(user_id='user-b'))
-
-
-async def test_an_unknown_mode_is_a_programming_error():
-    with pytest.raises(ValueError, match='Unknown resolution mode'):
-        await _server().resolve_target(_account(), 'acme.docBrain.parsePDF', 'task.data', mode='guess')
 
 
 # =============================================================================

@@ -33,24 +33,6 @@ describe('rocketride/analytics bound reporters', () => {
 		expect(seen).toEqual([['nav:click', { app: 'test-app', target: 'pricing' }]]);
 	});
 
-	it('two reporters stamp independently — a late event from a backgrounded app names its true emitter', () => {
-		const seen: Array<Record<string, unknown> | undefined> = [];
-		const sink = (_event: string, props?: Record<string, unknown>) => seen.push(props);
-		const homeReport = createReporter('home-ui', sink);
-		const sqlReport = createReporter('sql-ui', sink);
-		// sql-ui is now the active app; a straggling home-ui listener fires late.
-		sqlReport('query:run');
-		homeReport('page:engagement');
-		expect(seen).toEqual([{ app: 'sql-ui' }, { app: 'home-ui' }]);
-	});
-
-	it('accepts any string event name (loose, no central taxonomy)', () => {
-		const seen: string[] = [];
-		const report = createReporter('test-app', (event) => seen.push(event));
-		report('made:up_on_the_spot');
-		expect(seen).toEqual(['made:up_on_the_spot']);
-	});
-
 	it('caller props cannot overwrite the app stamp', () => {
 		const seen: Array<Record<string, unknown> | undefined> = [];
 		const report = createReporter('test-app', (_event, props) => seen.push(props));

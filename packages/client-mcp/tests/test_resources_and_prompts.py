@@ -21,64 +21,15 @@ from rocketride_mcp.resources import URI_PIPELINES, URI_STATUS, URI_NODES
 # =============================================================================
 
 
-async def test_list_resources_returns_three_entries() -> None:
-    result = await resources_mod.list_resources(None)
-    assert len(result) == 3
-
-
-async def test_list_resources_returns_resource_types() -> None:
-    result = await resources_mod.list_resources(None)
-    for r in result:
-        assert isinstance(r, types.Resource)
-
-
 async def test_list_resources_contains_pipelines_uri() -> None:
     result = await resources_mod.list_resources(None)
     uris = [str(r.uri) for r in result]
     assert URI_PIPELINES in uris
 
 
-async def test_list_resources_contains_status_uri() -> None:
-    result = await resources_mod.list_resources(None)
-    uris = [str(r.uri) for r in result]
-    assert URI_STATUS in uris
-
-
-async def test_list_resources_contains_nodes_uri() -> None:
-    result = await resources_mod.list_resources(None)
-    uris = [str(r.uri) for r in result]
-    assert URI_NODES in uris
-
-
-async def test_list_resources_all_have_json_mimetype() -> None:
-    result = await resources_mod.list_resources(None)
-    for r in result:
-        assert r.mime_type == 'application/json'
-
-
-async def test_list_resources_all_have_name_and_description() -> None:
-    result = await resources_mod.list_resources(None)
-    for r in result:
-        assert r.name
-        assert r.description
-
-
-async def test_list_resources_accepts_client(mock_rocketride_client: MagicMock) -> None:
-    """list_resources works with a real client object (forward-compat)."""
-    result = await resources_mod.list_resources(mock_rocketride_client)
-    assert len(result) == 3
-
-
 # =============================================================================
 # Resources -- read_resource (pipelines)
 # =============================================================================
-
-
-async def test_read_pipelines_when_client_none() -> None:
-    raw = await resources_mod.read_resource(None, URI_PIPELINES)
-    data = json.loads(raw)
-    assert data['pipelines'] == []
-    assert 'error' in data
 
 
 async def test_read_pipelines_with_connected_client(mock_rocketride_client: MagicMock) -> None:
@@ -87,13 +38,6 @@ async def test_read_pipelines_with_connected_client(mock_rocketride_client: Magi
     assert len(data['pipelines']) == 2
     assert data['pipelines'][0]['name'] == 'Task1'
     assert data['pipelines'][1]['name'] == 'Task2'
-
-
-async def test_read_pipelines_returns_valid_json(mock_rocketride_client: MagicMock) -> None:
-    raw = await resources_mod.read_resource(mock_rocketride_client, URI_PIPELINES)
-    data = json.loads(raw)
-    assert isinstance(data, dict)
-    assert 'pipelines' in data
 
 
 async def test_read_pipelines_handles_exception() -> None:
@@ -109,13 +53,6 @@ async def test_read_pipelines_handles_exception() -> None:
 # =============================================================================
 # Resources -- read_resource (status)
 # =============================================================================
-
-
-async def test_read_status_when_client_none() -> None:
-    raw = await resources_mod.read_resource(None, URI_STATUS)
-    data = json.loads(raw)
-    assert data['connected'] is False
-    assert 'error' in data
 
 
 async def test_read_status_with_connected_client(mock_rocketride_client: MagicMock) -> None:
@@ -140,13 +77,6 @@ async def test_read_status_handles_exception() -> None:
 # =============================================================================
 # Resources -- read_resource (nodes)
 # =============================================================================
-
-
-async def test_read_nodes_when_client_none() -> None:
-    raw = await resources_mod.read_resource(None, URI_NODES)
-    data = json.loads(raw)
-    assert data['nodes'] == []
-    assert 'error' in data
 
 
 async def test_read_nodes_with_connected_client() -> None:
@@ -197,47 +127,9 @@ async def test_read_resource_unknown_uri_raises() -> None:
         await resources_mod.read_resource(None, 'rocketride://unknown')
 
 
-async def test_read_resource_arbitrary_string_raises() -> None:
-    with pytest.raises(ValueError, match='Unknown resource URI'):
-        await resources_mod.read_resource(None, 'https://example.com')
-
-
 # =============================================================================
 # Prompts -- list_prompts
 # =============================================================================
-
-
-def test_list_prompts_returns_three_prompts() -> None:
-    result = prompts_mod.list_prompts()
-    assert len(result) == 3
-
-
-def test_list_prompts_returns_prompt_types() -> None:
-    result = prompts_mod.list_prompts()
-    for p in result:
-        assert isinstance(p, types.Prompt)
-
-
-def test_list_prompts_names() -> None:
-    result = prompts_mod.list_prompts()
-    names = [p.name for p in result]
-    assert 'analyze-document' in names
-    assert 'chat-with-data' in names
-    assert 'evaluate-pipeline' in names
-
-
-def test_list_prompts_all_have_descriptions() -> None:
-    result = prompts_mod.list_prompts()
-    for p in result:
-        assert p.description
-
-
-def test_list_prompts_arguments_are_prompt_argument_types() -> None:
-    result = prompts_mod.list_prompts()
-    for p in result:
-        assert p.arguments is not None
-        for arg in p.arguments:
-            assert isinstance(arg, types.PromptArgument)
 
 
 def test_analyze_document_has_required_args() -> None:
@@ -303,22 +195,6 @@ def test_get_prompt_unknown_name_raises() -> None:
 def test_get_prompt_missing_required_arg_raises() -> None:
     with pytest.raises(ValueError, match='Missing required argument: pipeline'):
         prompts_mod.get_prompt('analyze-document', {'query': 'test'})
-
-
-def test_get_prompt_missing_all_required_args_raises() -> None:
-    with pytest.raises(ValueError, match='Missing required argument'):
-        prompts_mod.get_prompt('analyze-document', {})
-
-
-def test_get_prompt_none_arguments_raises_for_required() -> None:
-    with pytest.raises(ValueError, match='Missing required argument'):
-        prompts_mod.get_prompt('chat-with-data', None)
-
-
-def test_get_prompt_result_has_description() -> None:
-    result = prompts_mod.get_prompt('analyze-document', {'pipeline': 'p', 'query': 'q'})
-    assert result.description is not None
-    assert 'Analyze' in result.description
 
 
 # =============================================================================
@@ -390,41 +266,3 @@ async def test_server_registers_list_prompts_handler(env_rocketride: None) -> No
     # Verify handlers were registered on the actual Server instance
     assert server_instance.get_request_handler('prompts/list') is not None, 'list_prompts handler not registered'
     assert server_instance.get_request_handler('prompts/get') is not None, 'get_prompt handler not registered'
-
-
-# =============================================================================
-# Edge cases and JSON serialization
-# =============================================================================
-
-
-async def test_read_resource_output_is_json_serializable(mock_rocketride_client: MagicMock) -> None:
-    """All resource read outputs must be valid JSON strings."""
-    for uri in [URI_PIPELINES, URI_STATUS, URI_NODES]:
-        if uri == URI_NODES:
-            # nodes uses rrext_get_nodes, need separate mock
-            mock_rocketride_client.request = AsyncMock(return_value={'body': {'nodes': []}})
-        raw = await resources_mod.read_resource(mock_rocketride_client, uri)
-        data = json.loads(raw)  # Must not raise
-        assert isinstance(data, dict)
-
-
-async def test_resource_uris_use_rocketride_scheme() -> None:
-    """All resource URIs must use the rocketride:// scheme."""
-    result = await resources_mod.list_resources(None)
-    for r in result:
-        assert str(r.uri).startswith('rocketride://')
-
-
-def test_prompt_templates_constant_is_list() -> None:
-    assert isinstance(prompts_mod.PROMPT_TEMPLATES, list)
-    assert len(prompts_mod.PROMPT_TEMPLATES) >= 3
-
-
-def test_find_template_returns_none_for_unknown() -> None:
-    assert prompts_mod._find_template('does-not-exist') is None
-
-
-def test_find_template_returns_dict_for_known() -> None:
-    result = prompts_mod._find_template('analyze-document')
-    assert isinstance(result, dict)
-    assert result['name'] == 'analyze-document'

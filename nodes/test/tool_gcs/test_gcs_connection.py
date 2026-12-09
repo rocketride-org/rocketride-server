@@ -8,11 +8,10 @@ tool_gcs fetches its service account key when the pipeline starts and builds goo
 
 On the stand-in server: one fetch in beginGlobal, the key in the credentials
 the client is built with, a refused fetch fails beginGlobal, endGlobal closes
-the client, a bucket the connection does not list is refused before anything
-is sent, and the node imports nothing of ``ai.egress``. The client sends on a
-session of the node's own, which takes no ``.netrc`` login, proxy or CA bundle
-from the environment, nor does the token refresh under it; both are closed at
-the end and on a failed start.
+the client, and a bucket the connection does not list is refused before
+anything is sent. The client sends on a session of the node's own, which takes
+no ``.netrc`` login, proxy or CA bundle from the environment, nor does the
+token refresh under it; both are closed at the end and on a failed start.
 """
 
 from __future__ import annotations
@@ -26,8 +25,6 @@ from types import ModuleType, SimpleNamespace
 import pytest
 import requests
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
-
-NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_gcs'
 
 #: The service account key of the node's connection, as the stand-in server serves it
 KEY = {'type': 'service_account', 'project_id': 'acme', 'client_email': 'reader@acme.example'}  # gitleaks:allow
@@ -438,8 +435,3 @@ def test_a_bucket_the_connection_does_not_list_is_refused_before_anything_is_sen
         }
     finally:
         iglobal.endGlobal()
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in NODE.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name

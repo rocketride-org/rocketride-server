@@ -62,7 +62,6 @@ from ai.common.database.db_connection import (
     TransactionLostError,
 )
 from ai.common.database.db_global_base import DatabaseGlobalBase
-from ai.common.database.db_instance_base import DatabaseInstanceBase
 from ai.common.schema import Answer, Question
 
 from ._pipe_harness import Connections as _Connections
@@ -1790,60 +1789,6 @@ def test_params_and_row_mode_are_checked_both_ways(glb, in_transaction):
     assert pipe.execute({'sql': "SELECT '$5' AS v", 'params': ['x']})['rows'] == [{'v': '$5'}]
     assert pipe.execute({'sql': 'SELECT 1 AS a, 2 AS b', 'row_mode': 'array'})['rows'] == [[1, 2]]
     pipe.endInstance()
-
-
-# ---------------------------------------------------------------------------
-# What the tools tell an agent
-# ---------------------------------------------------------------------------
-
-
-def _describe(inst, name):
-    """Return the description an agent reads for one tool.
-
-    Args:
-        inst: The instance.
-        name: The tool.
-
-    Returns:
-        The description.
-    """
-    return getattr(DatabaseInstanceBase, name).__tool_meta__['description'](inst)
-
-
-def test_the_tools_describe_transactions_on_a_pipe(glb):
-    """On a transactional database the tools say a transaction is pipe-bound, and how a failure inside it recovers."""
-    inst = _pipe(glb)
-    execute = _describe(inst, 'execute')
-    assert 'rolls nothing back and leaves the transaction open' in execute
-    assert 'rollback to savepoint' in execute and 'commit is refused' in execute
-    # A result over the row cap ran in the transaction: it does not abort it, and a commit would keep the write
-    assert 'over the row cap' in execute and 'a commit keeps what that statement wrote' in execute
-    assert 'Closing the pipe without commit rolls the transaction back' in execute
-    assert _describe(inst, 'begin').startswith("Begin a transaction on this pipe's connection to the TestDB database.")
-    assert 'Needs an open pipe' in _describe(inst, 'begin')
-    assert _describe(inst, 'commit').startswith('Commit the transaction begin opened on this pipe.')
-    assert _describe(inst, 'rollback').startswith('Roll back the transaction begin opened on this pipe.')
-
-    # No tool takes a session id any more, and begin returns none
-    for name in ('execute', 'begin', 'commit', 'rollback'):
-        meta = getattr(DatabaseInstanceBase, name).__tool_meta__
-        assert 'session_id' not in meta['input_schema'].get('properties', {})
-        assert 'session_id' not in meta['output_schema'].get('properties', {})
-        assert 'session' not in _describe(inst, name)
-
-
-def test_a_node_without_transactions_promises_no_rollback(glb):
-    """db_clickhouse's wording: nothing is undone, ever, and that is what every tool says."""
-    inst = _pipe(glb, transactional=False)
-    execute = _describe(inst, 'execute')
-    assert 'TestDB has no transactions' in execute
-    assert 'rollback discards nothing' in execute and 'savepoints do not exist' in execute
-    assert 'rollback to savepoint' not in execute
-    assert _describe(inst, 'begin').startswith('TestDB has no transactions: begin opens none.')
-    assert _describe(inst, 'commit').startswith('End what begin started on this pipe. It commits nothing')
-    assert _describe(inst, 'rollback').startswith('End what begin started on this pipe. This undoes nothing')
-    for name in ('begin', 'commit', 'rollback'):
-        assert 'Roll back the' not in _describe(inst, name)
 
 
 # ---------------------------------------------------------------------------

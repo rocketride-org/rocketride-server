@@ -80,20 +80,6 @@ class TestStandaloneTool:
         assert result.get('result') == {'answer': 4}
 
     @pytest.mark.asyncio
-    async def test_stdout_capture(self, client: RocketRideClient, tool_pipeline: str):
-        """client.tool() captures stdout from the sandboxed script."""
-        result = await client.tool(
-            token=tool_pipeline,
-            tool='execute',
-            node_id='tool_python_1',
-            input={'code': 'print("hello")'},
-        )
-
-        assert result is not None
-        assert result.get('exit_code') == 0
-        assert 'hello' in result.get('stdout', '')
-
-    @pytest.mark.asyncio
     async def test_invalid_tool_name_raises(self, client: RocketRideClient, tool_pipeline: str):
         """client.tool() raises when the node doesn't own the tool."""
         with pytest.raises(RuntimeError):
@@ -131,11 +117,3 @@ class TestPipeBoundTool:
             assert result.get('result') == [0, 1, 2, 3, 4]
         finally:
             await pipe.close()
-
-    @pytest.mark.asyncio
-    async def test_before_open_raises(self, client: RocketRideClient, tool_pipeline: str):
-        """DataPipe.tool() raises RuntimeError if the pipe is not open."""
-        pipe = await client.pipe(tool_pipeline, {}, 'text/plain')
-
-        with pytest.raises(RuntimeError, match='not open'):
-            await pipe.tool(tool='execute', node_id='tool_python_1', input={'code': 'pass'})

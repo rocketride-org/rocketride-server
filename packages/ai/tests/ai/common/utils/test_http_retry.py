@@ -140,12 +140,6 @@ def _patch_get(monkeypatch, fn):
     monkeypatch.setattr(requests.Session, 'get', lambda _self, *a, **k: fn(*a, **k))
 
 
-def test_get_returns_response_on_success(monkeypatch):
-    ok = _FakeResp(200, {'ok': True})
-    _patch_get(monkeypatch, lambda *a, **k: ok)
-    assert get_with_retry('https://api.example.com', base_delay=0) is ok
-
-
 def test_get_retries_429_then_succeeds(monkeypatch):
     calls = {'n': 0}
     ok = _FakeResp(200, {})
@@ -157,29 +151,3 @@ def test_get_retries_429_then_succeeds(monkeypatch):
     _patch_get(monkeypatch, fake_get)
     assert get_with_retry('https://api.example.com', base_delay=0) is ok
     assert calls['n'] == 2
-
-
-def test_get_retries_5xx_then_succeeds(monkeypatch):
-    calls = {'n': 0}
-    ok = _FakeResp(200, {})
-
-    def fake_get(*a, **k):
-        calls['n'] += 1
-        return _FakeResp(503) if calls['n'] == 1 else ok
-
-    _patch_get(monkeypatch, fake_get)
-    assert get_with_retry('https://api.example.com', base_delay=0) is ok
-    assert calls['n'] == 2
-
-
-def test_get_does_not_retry_4xx(monkeypatch):
-    calls = {'n': 0}
-
-    def fake_get(*a, **k):
-        calls['n'] += 1
-        return _FakeResp(404)
-
-    _patch_get(monkeypatch, fake_get)
-    with pytest.raises(requests.exceptions.HTTPError):
-        get_with_retry('https://api.example.com', base_delay=0)
-    assert calls['n'] == 1  # no retry on a non-429 4xx

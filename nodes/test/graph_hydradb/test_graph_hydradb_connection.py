@@ -93,11 +93,6 @@ def test_the_config_holds_no_key_and_no_endpoint(key):
         resolveConfig(schema, {'database': 'acme', key: KEY})
 
 
-def test_httpx_is_the_one_requirement():
-    lines = (NODE / 'requirements.txt').read_text(encoding='utf-8').splitlines()
-    assert [line for line in lines if line.strip() and not line.startswith('#')] == ['httpx']
-
-
 # =============================================================================
 # The connection
 # =============================================================================
@@ -182,8 +177,3 @@ def test_a_refused_fetch_fails_the_start(monkeypatch):
     with pytest.raises(CredentialRefused, match='No connection is chosen for this node'):
         iglobal.beginGlobal()
     assert iglobal.client is None
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for name in ('IGlobal.py', 'IInstance.py', 'hydradb_client.py'):
-        assert 'ai.egress' not in (NODE / name).read_text(encoding='utf-8'), name

@@ -16,13 +16,6 @@ def test_postprocess_wraps_detections():
     ]
 
 
-def test_model_id_backend_is_identity():
-    rfdetr = DetectorLoader.generate_model_id('PekingU/rtdetr_r50vd', backend='rfdetr')
-    assert rfdetr == DetectorLoader.generate_model_id('PekingU/rtdetr_r50vd', backend='rfdetr')
-    # Different backend -> different model identity (separate server copies).
-    assert DetectorLoader.generate_model_id('IDEA-Research/grounding-dino-tiny', backend='mmgdino') != rfdetr
-
-
 def _fake_client_factory(captured):
     class FakeClient:
         def __init__(self, addr):

@@ -347,10 +347,17 @@ function layer(id: string, path: string, content: string): Layer {
 	return { id, label: id, entries: new Map([[path, { kind: 'write', content, before: null, baseHash: null, stamp: 1 }]]) };
 }
 
-/** The two servers every staging test below runs against: one from before versions, and one that has them. */
+/** The two servers the staging tests below run against: one from before versions, and one that has them. */
 for (const [server, versioned] of [['old server', false], ['versioned server', true]] as const) {
 	/** One staging test against this server, its title prefixed with the server's kind. */
 	const testOn = (name: string, fn: (t: TestContext) => Promise<void>) => test(`${server}: ${name}`, fn);
+	/**
+	 * A staging test whose path does not depend on the server having versions (the manifest read or write fails or
+	 * hangs the same way on both, and the timing and reopen logic is the client's), so it runs on the old server only.
+	 */
+	const testOnOldServer = (name: string, fn: (t: TestContext) => Promise<void>) => {
+		if (!versioned) testOn(name, fn);
+	};
 
 	testOn('load() with the server unreachable throws, and nothing is written afterwards; a manifest proven absent loads as an empty store, as before (R450)', async (t) => {
 		const store = flakyStore(versioned);
@@ -429,7 +436,7 @@ for (const [server, versioned] of [['old server', false], ['versioned server', t
 		assert.equal(await new StagingStore('test.app', 'r450-absent-stale').load(), null);
 	});
 	
-	testOn('a scope switch whose currency check gets no answer in time reopens the kept workspace with its layers, and its store writes only over what it last saw (R450)', async (t) => {
+	testOnOldServer('a scope switch whose currency check gets no answer in time reopens the kept workspace with its layers, and its store writes only over what it last saw (R450)', async (t) => {
 		const store = flakyStore(versioned);
 		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
 		const A: WorkspaceScope = { kind: 'team', teamId: 'r450-a' };
@@ -459,7 +466,7 @@ for (const [server, versioned] of [['old server', false], ['versioned server', t
 		assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(A)).load())?.map((l) => l.id), ['other']);
 	});
 	
-	testOn("a currency check's time limit runs from the call: a write still in the store's queue cannot delay the answer (R450)", async (t) => {
+	testOnOldServer("a currency check's time limit runs from the call: a write still in the store's queue cannot delay the answer (R450)", async (t) => {
 		const store = flakyStore(versioned);
 		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
 		const staging = new StagingStore('test.app', 'r450-deadline');
@@ -497,7 +504,7 @@ for (const [server, versioned] of [['old server', false], ['versioned server', t
 		assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(scope)).load())?.map((l) => l.id), ['other']);
 	});
 	
-	testOn('a check that times out behind a persist in progress stops waiting, but a later save still waits for that persist: it never overtakes it (R450)', async (t) => {
+	testOnOldServer('a check that times out behind a persist in progress stops waiting, but a later save still waits for that persist: it never overtakes it (R450)', async (t) => {
 		const store = flakyStore(versioned);
 		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
 		const staging = new StagingStore('test.app', 'r450-order');
@@ -531,7 +538,7 @@ for (const [server, versioned] of [['old server', false], ['versioned server', t
 		assert.equal(ws.view.changedPaths().has('apps/demo/late.ts'), true, 'the write called after it survives');
 	});
 	
-	testOn('after a switch whose check could not tell, the re-walk that completes later drops the contents cached before the switch: the next read takes the server copy (R450)', async (t) => {
+	testOnOldServer('after a switch whose check could not tell, the re-walk that completes later drops the contents cached before the switch: the next read takes the server copy (R450)', async (t) => {
 		const store = flakyStore(versioned);
 		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
 		const A: WorkspaceScope = { kind: 'team', teamId: 'r450-stale-a' };
@@ -580,7 +587,7 @@ for (const [server, versioned] of [['old server', false], ['versioned server', t
 		assert.equal(ws.view.hasPendingChanges(), true, 'refused: the changes are pending again');
 	});
 	
-	testOn('after a successful discard that leaves committed history, a subscriber hears that nothing is pending (R450)', async (t) => {
+	testOnOldServer('after a successful discard that leaves committed history, a subscriber hears that nothing is pending (R450)', async (t) => {
 		const store = flakyStore(versioned);
 		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
 		const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope: { kind: 'team', teamId: 'r450-notify' } });
@@ -598,7 +605,7 @@ for (const [server, versioned] of [['old server', false], ['versioned server', t
 		assert.equal(heard, false, 'the last notification a subscriber heard says nothing is pending');
 	});
 	
-	testOn("first boot with the server unreachable fails the workspace (the host's error state), never opens an empty one that then writes over the pending changes (R450)", async (t) => {
+	testOnOldServer("first boot with the server unreachable fails the workspace (the host's error state), never opens an empty one that then writes over the pending changes (R450)", async (t) => {
 		const store = flakyStore(versioned);
 		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
 		const scope: WorkspaceScope = { kind: 'team', teamId: 'r450-boot' };

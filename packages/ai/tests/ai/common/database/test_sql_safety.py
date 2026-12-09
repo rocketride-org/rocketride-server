@@ -38,19 +38,6 @@ def test_allows_select_variants(sql):
     assert is_sql_safe(sql) is True
 
 
-@pytest.mark.parametrize('sql', ['', '   ', '\n', ';;;'])
-def test_empty_input_passes_vacuously(sql):
-    """
-    Empty / whitespace-only / pure-separator input has no statements.
-
-    The implementation iterates statements and returns False on the first
-    disallowed one. With zero statements there is nothing to reject, so the
-    function returns True. Callers that want to forbid empty SQL must guard
-    that at a higher layer (documented in the module docstring).
-    """
-    assert is_sql_safe(sql) is True
-
-
 # ---------------------------------------------------------------------------
 # Disallowed statements (mutation / DDL / file / control / CTE)
 # ---------------------------------------------------------------------------

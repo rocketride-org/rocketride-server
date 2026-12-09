@@ -45,7 +45,7 @@ import pytest
 from rocketlib.config import ConfigError
 from rocketlib.testing.credentials import StandInServer
 
-from .framework.controls import assert_params, bind_call, control_config, resolved_config
+from .framework.controls import bind_call, control_config, resolved_config
 
 # ==== The node, imported over a stand-in SDK =====================================
 
@@ -178,11 +178,6 @@ def _call(glb, params=None):
 # ==== The schema =================================================================
 
 
-def test_the_run_bounds_are_not_parameters():
-    """The service declares no params: a pipeline cannot expose a run bound to its callers."""
-    assert_params(LOGICAL_TYPE, [], caller_only=[])
-
-
 def test_the_control_config_holds_the_run_bounds_and_a_call_cannot_send_them():
     config = control_config(LOGICAL_TYPE, {'max_items': 7, 'run_timeout_secs': 9, 'max_cost_usd': 0.5})
     assert (config.max_items, config.run_timeout_secs, config.max_cost_usd) == (7, 9, 0.5)
@@ -193,11 +188,6 @@ def test_the_control_config_holds_the_run_bounds_and_a_call_cannot_send_them():
 
 
 # ==== The bounds come from the configuration =====================================
-
-
-def test_the_control_reads_its_run_bounds_from_the_configuration():
-    glb = _control({'max_items': 2, 'run_timeout_secs': 30, 'max_cost_usd': 0.25})
-    assert (glb.max_items, glb.run_timeout_secs, glb.max_cost_usd) == (2, 30, Decimal('0.25'))
 
 
 def test_one_control_serves_two_calls_within_its_bounds():

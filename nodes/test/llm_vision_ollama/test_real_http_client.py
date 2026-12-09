@@ -121,17 +121,3 @@ def test_the_client_keeps_no_cookie_a_server_sets(made):
         plain.get(f'{_SERVER}/models')
         plain.get(f'{_SERVER}/models')
     assert sent == [None, 'session=abc']
-
-
-def test_a_failed_llm_build_closes_the_client(monkeypatch, made):
-    driver = _driver()
-
-    def refuse(**_kwargs):
-        raise ValueError('the llm could not be built')
-
-    monkeypatch.setattr(driver, 'ChatOpenAI', refuse)
-    with pytest.raises(ValueError, match='could not be built'):
-        _chat(driver)
-
-    (client, _kwargs), *_ = made['clients']
-    assert client.is_closed

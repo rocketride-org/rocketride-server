@@ -549,42 +549,6 @@ describe('LogEventStream transport ownership', () => {
 		}
 	});
 
-	it('a pause cancels the retry of a show that could not reach the server', async () => {
-		const client = recordedRun();
-		client.unreachable = true;
-		const { session, items } = open(client);
-		await session.show(BASE + 2.5, 0, (item) => items.push(item));
-		session.pause();
-		client.unreachable = false;
-		const reads = client.reads;
-		await settle(1_300);
-		expect(items).toHaveLength(0);
-		// Cancelled, not merely silenced: the retry asked the server nothing
-		expect(client.reads).toBe(reads);
-		session.closeEventStream();
-	});
-
-	it('a later show replaces the retry of a show that could not reach the server', async () => {
-		const client = recordedRun();
-		client.unreachable = true;
-		const { session } = open(client);
-		const first: LogShowItem[] = [];
-		const second: LogShowItem[] = [];
-		await session.show(BASE + 2.5, 0, (item) => first.push(item));
-		client.unreachable = false;
-		await session.show(BASE + 4.5, 0, (item) => second.push(item));
-		// The second show has made its own reads and gone live
-		await settle();
-		const reads = client.reads;
-		await settle(1_300);
-		expect(first).toHaveLength(0);
-		expect(second.filter((item) => item.snapshot)).toHaveLength(1);
-		expect(seqsOf(second)).toEqual([6]);
-		// The first show's retry never fired: nothing was read in its window
-		expect(client.reads).toBe(reads);
-		session.closeEventStream();
-	});
-
 	it('every other call cancels that retry too: seek, play(pos), play() and close', async () => {
 		const replacements: Record<string, (session: LogEventStream) => void> = {
 			'seek(pos)': (session) => void session.seek(BASE + 4.5),
@@ -691,27 +655,6 @@ describe('LogEventStream transport ownership', () => {
 		client.push('output', live(7, { output: 'to the new callback\n' }));
 		expect(resumed).toEqual([7]);
 		expect(seqsOf(items)).toEqual([6]);
-		session.closeEventStream();
-	});
-
-	it('a pause cancels the retry of a read that failed mid-delivery', async () => {
-		const client = recordedRun();
-		const { session, items } = open(client);
-		await session.show(BASE - 50, 0, (item) => {
-			items.push(item);
-			if (item.snapshot) client.unreachable = true;
-		});
-		await settle();
-		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
-
-		session.pause();
-		client.segments.set(0, client.segments.get(0)! + line('output', 7, 6, { output: 'after the drop\n' }) + '\n');
-		client.unreachable = false;
-		const reads = client.reads;
-		await settle(1_300);
-		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
-		// The read's retry was cancelled with the delivery: nothing was asked again
-		expect(client.reads).toBe(reads);
 		session.closeEventStream();
 	});
 

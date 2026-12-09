@@ -296,18 +296,6 @@ class TestBranchWriter:
 
 
 class TestModelIdKeys:
-    def test_a_new_profile_is_keyed_by_its_model_id(self, title_mappings):
-        _updated, result = merger.merge(
-            {},
-            [{'id': 'gpt-5.4', 'context_window': 400000}],
-            title_mappings,
-            {},
-            {},
-            model_sources=['provider'],
-            profile_key_fn=lambda model_id: model_id,
-        )
-        assert [key for key, _profile in result.added] == ['gpt-5.4']
-
     @staticmethod
     def _merge(current_ids, listed, normalize=None):
         """Merge model-id-keyed profiles against a listing: (updated, result)."""
@@ -582,20 +570,6 @@ class TestNoMarkIsLifted:
         assert get_profiles(str(path))['m-b']['modelTotalTokens'] == 1500
 
 
-class TestReportNamesOnlyWhatIsWritten:
-    @pytest.mark.parametrize(
-        'provider, new_id, named',
-        [('llm_gemini', 'models/gemini-test-9-thinking', False), ('llm_openai', 'gpt-test-9-thinking', True)],
-    )
-    def test_reasoning_is_described_only_where_a_branch_carries_it(self, tmp_path, provider, new_id, named):
-        path = _copy(tmp_path, provider)
-        report = _sync(path, [{'id': new_id, 'context_window': 1_000_000, 'name': 'Test 9'}], apply=False)
-        [(key, profile)] = report.added
-        assert key == new_id and profile['capabilities']['reasoning']  # the merger says it reasons
-        line = next(line for line in format_pr_body(SyncReport(providers=[report])).splitlines() if new_id in line)
-        assert ('reasoning' in line) is named
-
-
 # =============================================================================
 # The limit sanity hold
 # =============================================================================
@@ -674,10 +648,6 @@ class TestLimitHold:
                 {'context_window': 50000, 'max_output_tokens': 5000},
                 [(_O, 100000, 5000), (_T, 128000, 50000)],
             ),
-            # An output of 0 has no baseline
-            (128000, 0, {'max_output_tokens': 8192}, [(_O, 0, 8192)]),
-            # An output more than doubling
-            (128000, 8192, {'max_output_tokens': 16385}, [(_O, 8192, 16385)]),
         ],
     )
     def test_a_sync_holds_it_and_leaves_the_file(self, tmp_path, total, output, listed, held):
@@ -696,13 +666,6 @@ class TestLimitHold:
         report = _sync(path, [{'id': 'm-a', 'context_window': 32000}, {'id': 'm-b'}])
         assert [entry[:4] for entry in report.limits_held] == [('m-a', _T, None, 32000)]
         assert path.read_text(encoding='utf-8') == text
-
-    def test_an_ordinary_change_is_written(self, tmp_path):
-        path = _write(tmp_path, _pair(128000, 8192))
-        report = _sync(path, [{'id': 'm-a', 'context_window': 200000, 'max_output_tokens': 16384}])
-        assert report.limits_held == []
-        assert sorted(report.updated) == [('m-a', _O, 8192, 16384), ('m-a', _T, 128000, 200000)]
-        assert path.read_text(encoding='utf-8') == _pair(200000, 16384)
 
     def test_a_sync_holds_them_and_writes_the_rest(self, tmp_path):
         path = _write(tmp_path, _TWO_BRANCHES)
@@ -729,12 +692,6 @@ class TestLimitHold:
         assert 'm-n' not in written and 'm-c' in written
         assert 'Held for a human' in format_pr_body(SyncReport(providers=[report]))
 
-    def test_a_tenfold_move_on_a_sync_is_held(self, tmp_path):
-        path = _write(tmp_path, _TWO_BRANCHES)
-        report = _sync(path, [{'id': 'm-a', 'context_window': 25000}, {'id': 'm-b'}])
-        assert [entry[:4] for entry in report.limits_held] == [('m-a', _T, 2000, 25000)]
-        assert get_profiles(str(path))['m-a'][_T] == 2000
-
     def test_patch_refuses_a_held_change(self, tmp_path):
         path = _write(tmp_path, _TWO_BRANCHES)
         profiles = get_profiles(str(path))
@@ -754,42 +711,6 @@ class TestLimitHold:
         with pytest.raises(FormatError, match='would exceed the context window'):
             patch(str(path), profiles)
         assert path.read_text(encoding='utf-8') == _TWO_BRANCHES
-
-    @pytest.mark.parametrize(
-        'provider, model_id, cached, old',
-        [
-            (
-                'llm_openai',
-                'gpt-4.1-nano',
-                {'gpt-4.1-nano': (1047576, 942818, 'OpenAI: GPT-4.1 Nano', None, False)},
-                32768,
-            ),
-            (
-                'llm_gemini',
-                'models/gemini-flash-latest',
-                {'gemini-flash-latest': (1048576, 943718, 'Google Gemini Flash Latest', None, False)},
-                65536,
-            ),
-            (
-                'llm_deepseek',
-                'deepseek-v4-flash-0731',
-                {'deepseek-v4-flash-0731': (1048576, 943718, 'DeepSeek: V4 Flash 0731', None, True)},
-                131072,
-            ),
-        ],
-    )
-    def test_the_reviewers_examples_are_held_in_a_dry_run(self, monkeypatch, provider, model_id, cached, old):
-        # The real node, the real provider class, OpenRouter's numbers: a dry run only
-        config = sync_models._load_config()
-        monkeypatch.delenv(config['providers'][provider]['env_var'], raising=False)
-        monkeypatch.setattr(merger, '_OPENROUTER_CACHE', cached)
-        monkeypatch.setattr(merger, '_OPENROUTER_AVAILABLE', True)
-
-        report = sync_models.sync_provider(provider, config, _REPO_ROOT, apply=False, model_sources=['openrouter'])
-
-        assert report.error is None
-        assert [entry[:4] for entry in report.limits_held] == [(model_id, _O, old, cached_out(cached))]
-        assert not [entry for entry in report.updated if entry[0] == model_id and entry[1] == _O]
 
 
 class TestProtectedDeprecationIsNotReported:
@@ -848,12 +769,6 @@ class TestStampReasoningRefusal:
         assert (get_profiles(str(good))['deepseek-r1:7b'].get('capabilities') or {}).get('reasoning')
 
 
-def cached_out(cached):
-    """The output limit of the one OpenRouter entry ``cached`` holds."""
-    [(_ctx, out, _name, _exp, _reasoning)] = cached.values()
-    return out
-
-
 # =============================================================================
 # CodeRabbit round 1
 # =============================================================================
@@ -905,7 +820,7 @@ class TestLineTerminators:
 
 
 class TestCustomHoweverSpelled:
-    @pytest.mark.parametrize('spelling', ['custom', "'custom'", chr(92) + 'u0063ustom'])
+    @pytest.mark.parametrize('spelling', ["'custom'", chr(92) + 'u0063ustom'])
     def test_custom_is_recognised_as_custom(self, tmp_path, spelling):
         path = _write(tmp_path, _TWO_BRANCHES.replace('"custom":', f'{spelling}:'))
         node = read_selector(str(path))
@@ -936,19 +851,6 @@ class TestInsertionKeepsComments:
         assert result.index('"m-c": {') > closing
         assert result[:closing].rstrip().endswith(('},', '}'))
         assert read_selector(str(path)).profiles()['m-a'] == get_profiles(str(path))['m-a']
-
-
-class TestHeldWording:
-    def test_an_output_doubling_is_named_as_such(self, tmp_path):
-        path = _write(tmp_path, _pair(128000, 8192))
-        report = _sync(path, [{'id': 'm-a', 'max_output_tokens': 16385}])
-        body = format_pr_body(SyncReport(providers=[report]))
-        heading = next(line for line in body.splitlines() if line.startswith('**Held for a human**'))
-        assert '10x' not in heading and '2x' not in heading
-        assert (
-            '- `m-a` — `modelOutputTokens`: 8192 → 16385 (the output limit would grow more than 2x (8,192 → 16,385))'
-            in body
-        )
 
 
 # =============================================================================

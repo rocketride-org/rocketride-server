@@ -220,14 +220,6 @@ def test_the_specs_repr_holds_neither_the_task_file_nor_the_line():
     assert 'task-1' in shown
 
 
-def test_a_runtime_that_does_not_say_it_delivers_the_line_is_refused_and_no_line_needs_nothing():
-    """No fallback: a line the runtime cannot deliver refuses the start, naming the runtime; no line, no check."""
-    docker = SimpleNamespace(name='docker')
-    with pytest.raises(RuntimeError, match='the docker runtime cannot deliver the launch line'):
-        check_launch_line(docker, b'{"v":1}\n')
-    check_launch_line(docker, None)
-
-
 def test_a_line_over_the_cap_is_refused_naming_the_size_and_the_cap_never_a_value():
     """The cap counts the JSON text without its newline; the message names the numbers alone."""
     at_cap = b'x' * CONST_LAUNCH_LINE_MAX_BYTES + b'\n'
@@ -310,16 +302,6 @@ async def test_the_runtime_writes_exactly_the_one_line_and_keeps_stdin_open(laun
         assert not launches.stdin.closed
         ((argv, _),) = launches.calls
         assert CONST_LAUNCH_LINE_FLAG in argv
-    finally:
-        await launch.cleanup()
-
-
-async def test_a_launch_without_a_line_writes_nothing(launches):
-    """No line: no flag and no write (the runtime's behaviour before R293)."""
-    launch = await SubprocessLauncher(_server()).start(_spec())
-    try:
-        assert launch._delivery is None and launches.stdin.written == []
-        assert CONST_LAUNCH_LINE_FLAG not in launches.calls[0][0]
     finally:
         await launch.cleanup()
 

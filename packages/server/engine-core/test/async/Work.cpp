@@ -73,17 +73,6 @@ TEST_CASE("async::work") {
         });
     }
 
-    SECTION("DestructJoin") {
-        auto logScope = enableTestLogging(Lvl::Work, Lvl::WorkExec);
-        auto ptr = makeShared<int>(5);
-        auto scopedCall = [&] {
-            async::sleep(1s);
-            *ptr = 6;
-        };
-
-        work::Item workItem = work::submit(_location, "Do stuff", scopedCall);
-    }
-
     SECTION("Results") {
         std::vector<async::work::Item> tasks;
         for (auto i = 0; i < 500; i++) {

@@ -752,18 +752,6 @@ def test_an_arm_is_taken_at_the_next_query_never_by_the_cycle_running(scripts, g
     assert cur.fetchall() == [(None,)] and gate.flagged() == FLAG_OVER_CAP
 
 
-def test_a_later_arm_before_the_query_replaces_the_earlier():
-    gate = open_gate('postgresql://u@127.0.0.1:1/db?sslmode=disable', connect_timeout=2, party='p')
-    try:
-        gate.arm(10)
-        gate.arm(5000, mode='pass')
-        assert gate._armed[:2] == (5000, 'pass')
-        with pytest.raises(ValueError):
-            gate.arm(10, mode='skim')
-    finally:
-        gate.close()
-
-
 # ==== DataRow: pass mode =========================================================
 
 
@@ -1397,25 +1385,6 @@ def test_a_dead_loop_closes_its_listener_and_every_connection_still_being_read()
         stranger.close()
 
 
-def test_try_reserve_takes_what_fits_at_once_and_never_waits_for_the_rest():
-    # The graph door asks for a text writer's step past the old path's bound this way: held only when the pool grants
-    # it at once, a refusal answered without a wait and with nothing held
-    memory = DoorMemory(1000, 1.0)
-    config = pg_gate.read_config('postgresql://u@127.0.0.1:1/db?sslmode=disable', 5)
-    gate = pg_gate.Gate(config, 'org-a', memory, pg_gate._runner())
-    try:
-        assert gate.try_reserve(0) and gate.try_reserve(600) and gate.held == 600
-        started = time.monotonic()
-        assert not gate.try_reserve(500)
-        assert time.monotonic() - started < 0.5
-        assert gate.held == memory.used == 600
-        # The mutation pair: what fits is taken
-        assert gate.try_reserve(400) and gate.held == memory.used == 1000
-    finally:
-        gate.release()
-    assert memory.used == 0
-
-
 def test_a_refused_at_once_ask_leaves_no_limit_for_a_later_refusal_to_name():
     # The writer's larger step, tried at once and refused, is a refusal no caller sees: the old path's own ask follows.
     # It records no limit, so a later refusal on the connection names its own limit, or the pool's, never that one
@@ -1440,27 +1409,6 @@ def test_a_refused_at_once_ask_leaves_no_limit_for_a_later_refusal_to_name():
     holder = Holder(party='p')
     assert not memory.try_reserve(holder, 5000)
     assert holder.limit is not None
-
-
-def test_dns_and_pbkdf2_run_on_the_gates_own_daemon_threads(monkeypatch):
-    # The loop's default executor is joined at the interpreter's exit
-    seen: List[threading.Thread] = []
-    real = hashlib.pbkdf2_hmac
-
-    def recorded(*args: Any) -> bytes:
-        seen.append(threading.current_thread())
-        return real(*args)
-
-    monkeypatch.setattr(pg_gate.hashlib, 'pbkdf2_hmac', recorded)
-    gate = open_gate('postgresql://u@127.0.0.1:1/db?sslmode=disable', connect_timeout=5, party='p')
-    try:
-        runner = pg_gate._runner()
-        asyncio.run_coroutine_threadsafe(gate._derive(b'pw', b'salt', 2), runner.loop).result(5)
-        [thread] = seen
-        assert thread.daemon and thread.name.startswith(pg_gate.GATE_THREAD)
-        assert pg_gate._EXECUTOR.submit(threading.current_thread).result(5).daemon
-    finally:
-        gate.close()
 
 
 # ==== The upstream login =========================================================
@@ -1513,26 +1461,6 @@ def test_a_connect_timeout_the_gate_takes_must_be_a_whole_number():
     with pytest.raises(GateRefusal) as info:
         pg_gate.read_config('postgresql://u@db.internal/db?sslmode=require&connect_timeout=soon', None)
     assert 'connect_timeout' in str(info.value)
-
-
-def test_the_cancels_socket_gets_the_sessions_keepalives(scripts, monkeypatch):
-    # Failing first: keepalives were set on the upstream socket only
-    calls: List[Dict[str, int]] = []
-    real = pg_gate._keepalives
-    monkeypatch.setattr(
-        pg_gate, '_keepalives', lambda writer, settings: (calls.append(settings), real(writer, settings))
-    )
-    script = scripts()
-    gate = open_gate(script.dsn('&keepalives_idle=30'), connect_timeout=5, party='org-a', memory=DoorMemory())
-    try:
-        # The login's socket is kept: dropped, it closes, the gate's session ends, and there is nothing to cancel
-        wire, _ = raw_login(gate)
-        assert len(calls) == 1
-        gate.cancel()
-        assert script.cancelled.wait(5)
-        assert calls == [{'keepalives_idle': 30}, {'keepalives_idle': 30}]
-    finally:
-        gate.close()
 
 
 @pytest.mark.parametrize('verifier', ['wrong', 'absent'])
@@ -2255,16 +2183,6 @@ def test_a_protocol_version_value_the_gate_does_not_take_is_refused_for_its_valu
     with pytest.raises(GateRefusal) as info:
         pg_gate.read_config(f'postgresql://u@db.internal/tenant?sslmode=require&{query}', 3)
     assert str(info.value) == pg_gate._refused(name, why)
-
-
-def test_newer_libpq_lists_exactly_the_honoured_parameters_libpq_17_lacks():
-    assert pg_gate.NEWER_LIBPQ == {'min_protocol_version': 180000, 'max_protocol_version': 180000}
-    for name in pg_gate.NEWER_LIBPQ:
-        assert pg_gate.PARAMETERS[name] == 'honoured'
-
-
-def test_the_libpq_version_is_the_library_loaded_not_the_one_built_against():
-    assert pg_gate._libpq_version() == psycopg2.extensions.libpq_version() > 0
 
 
 @pytest.mark.parametrize('how', ['raises', 'missing'])

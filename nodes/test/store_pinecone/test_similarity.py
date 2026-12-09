@@ -39,11 +39,6 @@ def _store():
     return store, client
 
 
-def test_the_metric_is_cosine():
-    store, _ = _store()
-    assert store.similarity == 'cosine'
-
-
 def test_the_index_is_created_with_the_cosine_metric():
     store, client = _store()
     store._doesCollectionExist = lambda: False
@@ -91,25 +86,3 @@ def test_a_euclidean_index_keeps_the_closest_match_under_the_default_score():
 
     assert len(kept) == 1
     assert abs(kept[0] - 1.0 / 1.1) < 1e-9
-
-
-def test_a_euclidean_index_with_a_zero_score_keeps_every_match_closest_first():
-    store, client = _store()
-    store.threshold_search = 0.0
-
-    kept = _search(store, client, [0.0, 0.5, 4.0], metric='euclidean')
-
-    assert len(kept) == 3
-    assert kept == sorted(kept, reverse=True)
-    assert abs(kept[0] - 1.0) < 1e-9
-
-
-def test_the_index_metric_is_read_once():
-    store, client = _store()
-    store.threshold_search = 0.0
-
-    _search(store, client, [0.9], metric='euclidean')
-    _search(store, client, [0.9], metric='euclidean')
-
-    assert client.describe_index.call_count == 1
-    assert store.metric == 'euclidean'

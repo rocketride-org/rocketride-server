@@ -1,8 +1,7 @@
 """Regression tests for the extract_data node (IInstance.py).
 
 Covers the `documents` input lane added for issue #1408:
-  - writeDocuments forwards the received documents to _extractData unchanged
-  - _extractData feeds those documents into the LLM question via addDocuments
+  - writeDocuments feeds the received documents into the LLM question via addDocuments
 
 Server-free: the engine/AI modules the node imports are stubbed (only for the
 attributes it needs, and only when missing) so the node's Python can be imported
@@ -18,11 +17,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from test.framework.discovery import _parse_service_json
-
-
 _TEST_ROOT = Path(__file__).resolve().parent
-_SERVICES_PATH = _TEST_ROOT.parent / 'src' / 'nodes' / 'extract_data' / 'services.json'
 _NODE_ROOT = _TEST_ROOT.parent / 'src' / 'nodes'
 _STUB_MODULE_NAMES = (
     'rocketlib',
@@ -34,14 +29,6 @@ _STUB_MODULE_NAMES = (
     'ai.common.config',
 )
 _MISSING = object()
-
-
-def test_services_documents_lane_maps_to_answers_and_documents():
-    """The services contract exposes the documents input lane."""
-    services = _parse_service_json(str(_SERVICES_PATH))
-
-    assert services is not None
-    assert services['lanes']['documents'] == ['answers', 'documents']
 
 
 class _StubBase:
@@ -168,30 +155,6 @@ def _make_instance(node_module):
     inst.table = []
     inst.chunkId = 0
     return inst
-
-
-class TestWriteDocumentsRouting:
-    """writeDocuments must hand the documents straight to _extractData."""
-
-    def test_forwards_documents_to_extract(self, extract_data_module):
-        inst = _make_instance(extract_data_module)
-        received = []
-        inst._extractData = lambda arg: received.append(arg)
-
-        Doc = extract_data_module.Doc
-        docs = [Doc(page_content='Alice, 30'), Doc(page_content='Bob, 40')]
-        inst.writeDocuments(docs)
-
-        assert received == [docs], f'writeDocuments should forward the doc list unchanged, got {received}'
-
-    def test_empty_document_list_still_extracts(self, extract_data_module):
-        inst = _make_instance(extract_data_module)
-        received = []
-        inst._extractData = lambda arg: received.append(arg)
-
-        inst.writeDocuments([])
-
-        assert received == [[]], 'writeDocuments([]) should still invoke extraction with an empty list'
 
 
 class TestDocumentsReachQuestion:

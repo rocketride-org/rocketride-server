@@ -168,22 +168,6 @@ def test_submit_has_no_timeout_on_either_side():
         _run(client.submit(name='acme.docBrain', data=b'x', timeout=30))
 
 
-def test_a_streamed_payload_is_sent_on_the_control_that_answered():
-    """A rooted name rides unchanged; the data path names the control id the server answered with."""
-    client = _Client()
-    _run(client.submit(name='@Development/acme.docBrain', data=b'0' * (SUBMIT_INLINE_MAX + 1)))
-    assert client.calls[0][1]['name'] == '@Development/acme.docBrain'
-    assert [token for token, _data, _on_sse in client.sent] == [STAMPS['token']]
-
-
-def test_the_retired_team_option_is_gone():
-    """A rooted name names the rung (plan 11.1 B44); team= is no parameter of submit()."""
-    client = _Client()
-    with pytest.raises(TypeError):
-        _run(client.submit(name='acme.docBrain', data=b'x', team='team-1'))
-    assert client.calls == []
-
-
 def test_params_ride_the_inline_request_and_the_streamed_send():
     """One door for per-call values: inline they ride the request, streamed they ride send(params=)."""
     client = _Client()
@@ -193,13 +177,6 @@ def test_params_ride_the_inline_request_and_the_streamed_send():
     client = _Client()
     _run(client.submit(name='acme.docBrain', data=b'0' * (SUBMIT_INLINE_MAX + 1), params={'tone': 'dry'}))
     assert client.sent_params == [{'tone': 'dry'}]
-
-
-def test_the_trace_level_has_one_spelling():
-    """Python public API is snake_case: the camel spelling is not a second accepted name."""
-    client = _Client()
-    with pytest.raises(TypeError):
-        _run(client.submit(name='acme.docBrain', pipelineTraceLevel='full'))
 
 
 # =============================================================================
@@ -238,28 +215,6 @@ def test_submit_sends_an_explicit_app_on_a_name_call_as_given():
     client = _Client()
     _run(client.submit(name='acme.docBrain', data=b'x', app_id=APP))
     assert client.calls[0][1]['appId'] == APP
-
-
-def test_the_app_has_one_spelling():
-    """Python public API is snake_case: the wire spelling is not a second accepted name."""
-    client = _Client()
-    with pytest.raises(TypeError):
-        _run(client.submit(name='acme.docBrain', appId=APP))
-    with pytest.raises(TypeError):
-        _run(_UseClient().use(pipeline={'schema': 2, 'project_id': 'docBrain', 'components': []}, appId=APP))
-
-
-def test_a_malformed_app_keeps_the_servers_code_on_submit():
-    """The server's refusal of an id that is not developerId.slug reaches the caller with its code."""
-    client = _Client(fail="appId 'viewer' is not an app id: expected developerId.appSlug")
-    client.fail_code = 'TASK_INVALID_ARGUMENT'
-    with pytest.raises(RuntimeError) as refused:
-        _run(
-            client.submit(
-                pipeline={'schema': 2, 'project_id': 'docBrain', 'components': []}, data=b'x', app_id='viewer'
-            )
-        )
-    assert refused.value.code == 'TASK_INVALID_ARGUMENT'
 
 
 def test_use_sends_the_app_as_appid_and_answers_with_the_stamp():

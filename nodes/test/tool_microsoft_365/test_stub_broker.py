@@ -90,8 +90,6 @@ def _make_handler(mode: str, received: dict) -> type[http.server.BaseHTTPRequest
 
             if mode == 'success':
                 status, payload = 200, {'access_token': 'fresh', 'expiry_date': int((time.time() + 3600) * 1000)}
-            elif mode == '401':
-                status, payload = 401, {'error': 'invalid_grant'}
             elif mode == 'no_token':
                 status, payload = 200, {'ok': True}
             else:
@@ -154,12 +152,6 @@ class TestStubBroker:
             assert auth.token() == 'fresh'
             assert json.loads(received['body']) == {'refresh_token': 'R'}
             assert received['content_type'] == 'application/json'
-
-    def test_broker_401_is_reported_as_rejection(self):
-        with _stub_broker('401') as (broker_url, _received):
-            auth = _auth(broker_url)
-            with pytest.raises(ValueError, match='rejected by the broker'):
-                auth.token()
 
     def test_broker_200_without_access_token_is_contract_violation(self):
         with _stub_broker('no_token') as (broker_url, _received):

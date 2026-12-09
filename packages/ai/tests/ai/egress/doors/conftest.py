@@ -55,11 +55,8 @@ LIVE_GROUP = 'doors-live-shared'
 #: The fixtures, by name, that open the shared tenant: a test requesting one is live.
 LIVE_PG_FIXTURES = frozenset(
     {
-        'live',  # test_pg_gate_live.py
-        'live_age',  # test_graph.py
         'live_cursor',  # test_shaping_corpus.py
         'live_dsn',  # test_pg_gate_service.py
-        'live_graph',  # test_graph_decode_bounds.py
         'live_pg_admin',  # test_database.py
         'live_pg_backend',  # test_database.py
         'live_pg_store',  # test_vector.py

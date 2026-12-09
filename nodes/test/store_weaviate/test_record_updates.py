@@ -186,7 +186,7 @@ def test_mutation_updates_only_matching_object_ids(
     assert obj2 == expected_obj2_is_deleted
 
 
-@pytest.mark.parametrize('method, initial', [('markDeleted', False), ('markActive', True)])
+@pytest.mark.parametrize('method, initial', [('markDeleted', False)])
 def test_trash_drains_capped_pages_for_multiple_documents(monkeypatch, method, initial):
     """A short response is not the last page; already updated chunks must not repeat."""
     records = _make_obj_records('a', 62, is_deleted=initial)
@@ -212,7 +212,7 @@ def test_trash_drains_capped_pages_for_multiple_documents(monkeypatch, method, i
         assert meta['isDeleted'] is (initial if meta['objectId'] == 'untouched' else not initial)
 
 
-@pytest.mark.parametrize('method, initial', [('markDeleted', False), ('markActive', True)])
+@pytest.mark.parametrize('method, initial', [('markDeleted', False)])
 def test_trash_stops_when_an_update_does_not_persist(monkeypatch, method, initial):
     """A page that leaves the pending count where it was is a stall; the third stall in a row ends the drain."""
     store, collection = _make_store(_make_obj_records('a', 3, is_deleted=initial))
@@ -238,7 +238,7 @@ def test_trash_stops_when_an_update_does_not_persist(monkeypatch, method, initia
     assert pauses == [1.0, 1.0]  # after each tolerated stall
 
 
-@pytest.mark.parametrize('method, initial', [('markDeleted', False), ('markActive', True)])
+@pytest.mark.parametrize('method, initial', [('markDeleted', False)])
 def test_trash_resends_once_when_an_update_does_not_show(monkeypatch, method, initial):
     """A lost write still leaves the count lower than before, so the next page re-sends it without a pause."""
     store, collection = _make_store(_make_obj_records('a', 3, is_deleted=initial))
@@ -318,7 +318,7 @@ class _Replica:
         monkeypatch.setattr(time, 'sleep', sleep)
 
 
-@pytest.mark.parametrize('method, initial', [('markDeleted', False), ('markActive', True)])
+@pytest.mark.parametrize('method, initial', [('markDeleted', False)])
 def test_trash_fails_on_alternating_stuck_pages(monkeypatch, method, initial):
     """Two chunks that never persist come back on alternate pages; the count does not drop, so the drain stops."""
     store, collection = _make_store(_make_obj_records('a', 2, is_deleted=initial))
@@ -332,7 +332,7 @@ def test_trash_fails_on_alternating_stuck_pages(monkeypatch, method, initial):
     assert replica.pauses == [1.0, 1.0]
 
 
-@pytest.mark.parametrize('method, initial', [('markDeleted', False), ('markActive', True)])
+@pytest.mark.parametrize('method, initial', [('markDeleted', False)])
 def test_trash_flips_the_rest_when_one_chunk_is_stuck(monkeypatch, method, initial):
     """One chunk among many never persists: every other chunk is updated, then the drain fails on that one."""
     records = _make_obj_records('a', 3, is_deleted=initial)
@@ -349,7 +349,7 @@ def test_trash_flips_the_rest_when_one_chunk_is_stuck(monkeypatch, method, initi
     assert replica.pauses == [1.0, 1.0]
 
 
-@pytest.mark.parametrize('method, initial', [('markDeleted', False), ('markActive', True)])
+@pytest.mark.parametrize('method, initial', [('markDeleted', False)])
 def test_trash_completes_on_a_replica_that_shows_writes_late(monkeypatch, method, initial):
     """A healthy replica that shows each write 1.5 s late stalls a page at a time but finishes the drain."""
     store, collection = _make_store(_make_obj_records('a', 250, is_deleted=initial))

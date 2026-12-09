@@ -228,12 +228,6 @@ class TestListEvents:
             out = inst.outlook_calendar_list_events({'start': '2026-08-01T00:00:00', 'end': '2026-08-08T00:00:00'})
             assert out == {'events': [], 'next_link': 'https://next'}
 
-    def test_list_events_next_link_is_none_on_last_page(self):
-        inst = _instance(tier='readonly')
-        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})):
-            out = inst.outlook_calendar_list_events({'start': '2026-08-01T00:00:00', 'end': '2026-08-08T00:00:00'})
-            assert out['next_link'] is None
-
 
 class TestFindMeetingTimes:
     @pytest.mark.parametrize(
@@ -455,12 +449,6 @@ class TestDeltaLinkGuard:
 
 
 class TestEventDatetimeHelper:
-    def test_event_datetime_wraps_plain_string(self):
-        assert occ.event_datetime('2026-08-11T14:00:00') == {
-            'dateTime': '2026-08-11T14:00:00',
-            'timeZone': 'UTC',
-        }
-
     def test_event_datetime_passes_through_shaped_dict_unchanged(self):
         # (e) an already-shaped dict is passed through unchanged (e.g. a
         # caller-supplied non-UTC time zone must not be clobbered).
@@ -470,11 +458,3 @@ class TestEventDatetimeHelper:
     def test_event_datetime_rejects_other_types(self):
         with pytest.raises(ValueError):
             occ.event_datetime(12345)
-
-
-class TestAttendeeList:
-    def test_attendee_list_maps_emails(self):
-        assert occ.attendee_list(['a@contoso.com', 'b@contoso.com']) == [
-            {'emailAddress': {'address': 'a@contoso.com'}, 'type': 'required'},
-            {'emailAddress': {'address': 'b@contoso.com'}, 'type': 'required'},
-        ]

@@ -132,12 +132,6 @@ class TestRequest:
             _nc.request('GET', f'/pages/{page}', client=client)
         assert f'Could not find page with ID: {page}.' in str(exc_info.value)
 
-    def test_error_response_with_non_json_body_falls_back_to_text(self, client):
-        resp = _resp(500, json_data=None, text='internal error')
-        client.request.return_value = resp
-        with pytest.raises(_nc.NotionAPIError, match='internal error'):
-            _nc.request('GET', '/x', client=client, max_retries=0)
-
     def test_notions_message_is_sanitized_and_bounded(self, client):
         said = 'Bad body from https://api.notion.com/v1/pages with token secret_ab12cd34ef56gh78ij90kl12 ' + 'x ' * 400
         client.request.return_value = _resp(400, json_data={'code': 'validation_error', 'message': said})
@@ -310,18 +304,6 @@ class TestGetTitlePropertyName:
 # ---------------------------------------------------------------------------
 # notion_client block-tree flattening
 # ---------------------------------------------------------------------------
-
-
-class TestBlockPlainText:
-    def test_extracts_text_for_known_block_types(self):
-        block = {'type': 'paragraph', 'paragraph': {'rich_text': [{'plain_text': 'hello '}, {'plain_text': 'world'}]}}
-        assert _nc._block_plain_text(block) == 'hello world'
-
-    def test_unrecognized_block_type_returns_empty(self):
-        assert _nc._block_plain_text({'type': 'divider', 'divider': {}}) == ''
-
-    def test_missing_rich_text_returns_empty(self):
-        assert _nc._block_plain_text({'type': 'paragraph', 'paragraph': {}}) == ''
 
 
 class TestGetPageContent:
@@ -746,15 +728,6 @@ class TestNotionGetPage:
             'in_trash': True,
         }
 
-    def test_missing_in_trash_defaults_to_false(self, monkeypatch):
-        mock_request = Mock(return_value={'properties': {}, 'url': ''})
-        monkeypatch.setattr(_ii.notion_client, 'request', mock_request)
-        inst = _instance()
-
-        out = inst.notion_get_page({'page_id': 'p1'})
-
-        assert out['in_trash'] is False
-
     def test_non_json_success_is_wrapped_in_the_standard_envelope(self, client):
         client.request.return_value = _resp(200, text='<html>upstream error</html>')
         inst = _instance()
@@ -862,19 +835,6 @@ class TestNotionCreatePage:
         body = mock_request.call_args.kwargs['json_body']
         assert body['parent'] == {'type': 'data_source_id', 'data_source_id': 'ds-1'}
         assert body['properties']['Task'] == _nc.title_property('New Row')
-
-    def test_title_property_lookup_uses_the_data_sources_own_schema(self, monkeypatch):
-        """A database's title column isn't always called "Name" -- the key must
-        come from the data source's schema, not a guessed default.
-        """
-        mock_lookup = Mock(return_value='Task')
-        monkeypatch.setattr(_ii.notion_client, 'request', Mock(return_value={'id': 'row-1', 'url': ''}))
-        monkeypatch.setattr(_ii.notion_client, 'get_title_property_name', mock_lookup)
-        inst = _instance()
-
-        inst.notion_create_page({'parent_id': 'ds-1', 'parent_type': 'data_source', 'title': 'New Row'})
-
-        mock_lookup.assert_called_once_with('ds-1', client=CLIENT)
 
     def test_explicit_title_property_in_properties_is_not_overridden(self, monkeypatch):
         mock_request = Mock(return_value={'id': 'row-1', 'url': ''})

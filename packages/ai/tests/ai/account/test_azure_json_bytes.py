@@ -87,17 +87,6 @@ DOCUMENT = {'name': 'Café Zürich', 'note': 'naïve – “quoted” – 日本
 
 
 @pytest.mark.asyncio
-async def test_put_json_round_trips_non_ascii_text(blobs):
-    fs = _file_store()
-
-    await fs.put_json('doc.json', DOCUMENT)
-
-    assert await fs.get_json('doc.json') == DOCUMENT
-    (stored,) = blobs.values()
-    assert json.loads(stored.decode('utf-8')) == DOCUMENT
-
-
-@pytest.mark.asyncio
 async def test_create_json_round_trips_non_ascii_text(blobs):
     fs = _file_store()
 

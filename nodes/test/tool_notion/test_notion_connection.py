@@ -6,13 +6,10 @@
 """The Notion tool fetches its ``notion`` secret when the pipeline starts and builds its own client from it."""
 
 import importlib
-from pathlib import Path
 
 import httpx
 import pytest
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
-
-NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_notion'
 
 #: The key of the node's Notion connection, as the stand-in server serves it
 KEY = 'secret_notion-test-connection-key'  # gitleaks:allow
@@ -67,8 +64,3 @@ def test_a_refused_fetch_fails_the_start(monkeypatch):
     with pytest.raises(CredentialRefused, match='No connection is chosen'):
         iglobal.beginGlobal()
     assert iglobal.client is None
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in NODE.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name

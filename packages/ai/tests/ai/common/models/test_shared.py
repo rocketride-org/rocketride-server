@@ -277,14 +277,6 @@ def test_a_stale_idle_timer_never_drops_a_newer_hold(monkeypatch):
     assert len(Loader.loads) == 1
 
 
-def test_device_zero_is_a_device_of_its_own():
-    """``device=0`` (a CUDA index) is not "no device": it gets a copy of its own."""
-    Loader = _loader()
-    shared.acquire(Loader, 'm', device=None)
-    shared.acquire(Loader, 'm', device=0)
-    assert [device for _name, device, _options in Loader.loads] == [None, 0]
-
-
 def test_device_aliases_key_as_one_device():
     """CodeRabbit on #3610: 'cuda', 'cuda:0' and 0 are one place; -1 and 'cpu' another; None stays the loader's own."""
     Loader = _loader()

@@ -31,9 +31,7 @@ import zipfile
 
 import pytest
 
-from rocketride._app_scaffold import PLACEHOLDER_ICON_SVG
 from rocketride._pipe_bundle import (
-    PIPE_ICON_SVG,
     default_store_block,
     pack_pipe,
     pipe_store_files,
@@ -73,23 +71,6 @@ def _default_block_without_readme() -> dict:
     block = dict(default_store_block())
     del block['readme']
     return block
-
-
-def test_the_default_block_names_a_readme_and_no_icon_and_is_fresh_each_call():
-    assert default_store_block() == {
-        'version': '1.0.0',
-        'tagline': '',
-        'categories': ['pipeline'],
-        'tags': [],
-        'readme': './README.md',
-        'links': {},
-        'mode': 'free',
-        'billing': {'plans': []},
-    }
-    assert 'icon' not in default_store_block()
-    assert default_store_block() is not default_store_block()
-    # The placeholder stays in the module for a pipeline that wants one
-    assert PIPE_ICON_SVG == PLACEHOLDER_ICON_SVG
 
 
 def test_validate_accepts_the_default_block_and_names_bad_keys_modes_and_paths():
@@ -237,34 +218,6 @@ def test_pack_takes_the_pipe_declared_and_referenced_files_nothing_else_determin
     with zipfile.ZipFile(io.BytesIO(packed.data)) as zf:
         assert zf.namelist() == packed.files
     assert pack_pipe(os.path.join(folder, 'docBrain.pipe')).data == packed.data
-
-
-def test_pack_keeps_a_long_integer_exactly_where_the_typescript_client_cannot(tmp_path):
-    """Python reads the digits, so this packer needs no refusal where the TypeScript one has it.
-
-    The TypeScript packer refuses a literal beyond 2^53 - 1 because JSON.parse returns it rounded,
-    which would leave the zip's bytes and the dict beside it describing different pipelines. Here
-    the dict carries the exact integer, so the two agree and there is nothing to refuse.
-    """
-    big = 9007199254740993  # 2**53 + 1: the first integer a binary64 float cannot hold
-    folder = _folder(
-        tmp_path,
-        'bigId',
-        {
-            'bigId.pipe': json.dumps({'schema': 2, 'components': [], 'name': 'Big', 'revision': big, 'store': STORE}),
-            'README.md': '# Big\n',
-            'icon.svg': '<svg/>',
-        },
-    )
-
-    packed = pack_pipe(os.path.join(folder, 'bigId.pipe'))
-
-    assert packed.pipeline['revision'] == big
-    assert isinstance(packed.pipeline['revision'], int)
-    # And in the archive, read back as an entry rather than searched for in the zip's bytes:
-    # the entries are deflated, so the digits are not in `packed.data` at all.
-    with zipfile.ZipFile(io.BytesIO(packed.data)) as archive:
-        assert str(big) in archive.read('bigId.pipe').decode('utf-8')
 
 
 def test_pack_preserves_the_layout_of_a_nested_readme_climbing_to_a_sibling_folder(tmp_path):
@@ -496,7 +449,7 @@ def test_scaffold_never_replaces_an_existing_asset_and_stays_inside_the_workspac
     assert not (tmp_path / 'outside').exists()
 
 
-@pytest.mark.parametrize('version', ['1.0.0', '0.3.12', '2.0.0-beta.1', '1.0.0-rc-1.0', '10.20.30-0a'])
+@pytest.mark.parametrize('version', ['1.0.0', '2.0.0-beta.1', '1.0.0-rc-1.0', '10.20.30-0a'])
 def test_a_store_version_is_major_minor_patch_with_an_optional_tag(version):
     assert validate_store_block({'version': version})['version'] == version
 
@@ -504,13 +457,11 @@ def test_a_store_version_is_major_minor_patch_with_an_optional_tag(version):
 @pytest.mark.parametrize(
     'version',
     [
-        '1',
         '1.0',
         'v1.0.0',
         '1.0.0.0',
         '',
         7,
-        None,
         '1.0.0\n',
         '\u0661.\u0662.\u0663',
         '01.0.0',

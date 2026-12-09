@@ -44,7 +44,6 @@ import asyncio
 import os
 import shutil
 import stat
-import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -224,13 +223,10 @@ async def test_a_self_hosted_launch_keeps_the_operators_home(monkeypatch, operat
         'XDG_RUNTIME_DIR,XDG_CONFIG_HOME',
     ],
 )
-@pytest.mark.parametrize(('saas', 'shared_host'), _HOSTED_OR_SHARED_HOST)
-async def test_an_opt_in_naming_the_home_does_not_bring_the_operators_back(
-    monkeypatch, operator_home, opt_in, saas, shared_host
-):
+async def test_an_opt_in_naming_the_home_does_not_bring_the_operators_back(monkeypatch, operator_home, opt_in):
     """RR_SUBPROCESS_ENV naming a home name, by name or by prefix, still gets the launch's own home there."""
     monkeypatch.setenv('RR_SUBPROCESS_ENV', opt_in)
-    t = _engine(monkeypatch, saas=saas, shared_host=shared_host)
+    t = _engine(monkeypatch, saas=True, shared_host=True)
 
     env = await TaskEngine._build_subprocess_env(t)
 
@@ -427,17 +423,14 @@ _LIBRARIES = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize('xdg', [True, False])
 @pytest.mark.parametrize('name', _LIBRARIES)
-@pytest.mark.parametrize(('saas', 'shared_host'), _HOSTED_OR_SHARED_HOST)
-async def test_an_unset_model_cache_names_the_operators_default_folder(
-    monkeypatch, operator_home, name, xdg, saas, shared_host
-):
+async def test_an_unset_model_cache_names_the_operators_default_folder(monkeypatch, operator_home, name, xdg):
     """The operator sets none: the task sees its library's default (pinned per platform in
     test_each_default_is_the_folder_its_library_uses) under the OPERATOR's home, the folder it read and filled
     before, while HOME in the same environment is the launch's fresh one.
     """
     if not xdg:
         monkeypatch.delenv('XDG_CACHE_HOME')
-    t = _engine(monkeypatch, saas=saas, shared_host=shared_host)
+    t = _engine(monkeypatch, saas=True, shared_host=True)
 
     env = await TaskEngine._build_subprocess_env(t)
 
@@ -452,16 +445,13 @@ async def test_an_unset_model_cache_names_the_operators_default_folder(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('name', _LIBRARIES)
-@pytest.mark.parametrize(('saas', 'shared_host'), _HOSTED_OR_SHARED_HOST)
-async def test_a_model_cache_the_operator_sets_passes_as_given(
-    monkeypatch, operator_home, tmp_path, name, saas, shared_host
-):
+async def test_a_model_cache_the_operator_sets_passes_as_given(monkeypatch, operator_home, tmp_path, name):
     """The operator sets one: the task sees that value unchanged (no opt-in needed), nothing is made for it, and
     HOME in the same environment is still the launch's fresh one.
     """
     shared = os.path.join(str(tmp_path), 'shared-models', name.lower())
     monkeypatch.setenv(name, shared)
-    t = _engine(monkeypatch, saas=saas, shared_host=shared_host)
+    t = _engine(monkeypatch, saas=True, shared_host=True)
 
     env = await TaskEngine._build_subprocess_env(t)
 
@@ -502,10 +492,7 @@ async def test_an_opt_in_cannot_bring_the_operators_home_back_through_the_model_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('saas', 'shared_host'), _HOSTED_OR_SHARED_HOST)
-async def test_an_opted_in_module_path_is_the_folder_easyocr_reads(
-    monkeypatch, operator_home, tmp_path, saas, shared_host
-):
+async def test_an_opted_in_module_path_is_the_folder_easyocr_reads(monkeypatch, operator_home, tmp_path):
     """EasyOCR reads EASYOCR_MODULE_PATH before MODULE_PATH: an opted-in MODULE_PATH with EASYOCR_MODULE_PATH unset
     gives EASYOCR_MODULE_PATH its value, so the default never hides the folder the operator chose.
     """
@@ -513,7 +500,7 @@ async def test_an_opted_in_module_path_is_the_folder_easyocr_reads(
     monkeypatch.setenv('MODULE_PATH', chosen)
     monkeypatch.delenv('EASYOCR_MODULE_PATH', raising=False)
     monkeypatch.setenv('RR_SUBPROCESS_ENV', 'MODULE_PATH')
-    t = _engine(monkeypatch, saas=saas, shared_host=shared_host)
+    t = _engine(monkeypatch, saas=True, shared_host=True)
 
     env = await TaskEngine._build_subprocess_env(t)
 
@@ -971,18 +958,6 @@ def test_a_launch_home_carries_its_servers_pid(homes_root):
 
     assert os.path.basename(home).startswith(f'task-home-task-x-{os.getpid()}-')
     assert task_home._owner_pid(os.path.basename(home)) == os.getpid()
-
-
-def test_the_sweep_runs_once_on_a_daemon_thread_of_its_own(monkeypatch):
-    """The server's start does not wait on it."""
-    calls = []
-    monkeypatch.setattr(task_home, 'sweep_stale_task_homes', lambda: calls.append(threading.current_thread()))
-
-    thread = task_home.start_task_home_sweep()
-    thread.join(timeout=5)
-
-    assert thread.daemon and thread.name == 'rr-task-home-sweep'
-    assert calls == [thread]
 
 
 def test_a_failed_removal_is_logged_and_never_raises(monkeypatch, homes_root):

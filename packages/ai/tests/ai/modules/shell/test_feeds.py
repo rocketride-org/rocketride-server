@@ -247,27 +247,6 @@ def test_hostile_strings_keep_feed_well_formed(shell_root, monkeypatch):
     assert len(feed.findall(f'{A}entry')) == 2
 
 
-def test_a_lone_surrogate_that_reaches_the_aggregate_is_dropped_from_the_feed(shell_root, monkeypatch):
-    # The validator refuses lone surrogates; the feed drops them anyway, as it
-    # does every character XML 1.0 cannot carry.
-    monkeypatch.setenv('RR_APP_URL', APP_URL)
-    odd = 'A \ud83d B \udc00 \x01 C \uffff'
-    post = Page('/blog/a', 'rocketride.home', odd, odd, published='2026-11-09', authors=((odd, ''),))
-    pp.swap(Aggregate(exact={post.path: post}, site={'title': odd}, feeds={FEED['path']: {**FEED, 'title': odd}}))
-    resp = _client().get('/blog/feed.xml')
-    assert resp.status_code == 200
-    feed = ET.fromstring(resp.content)
-    entry = feed.find(f'{A}entry')
-    texts = [
-        feed.findtext(f'{A}title'),
-        feed.find(f'{A}author').findtext(f'{A}name'),
-        entry.findtext(f'{A}title'),
-        entry.findtext(f'{A}summary'),
-        entry.find(f'{A}author').findtext(f'{A}name'),
-    ]
-    assert texts == ['A  B   C '] * 5
-
-
 def test_a_feed_titled_with_a_lone_surrogate_is_refused_and_pages_still_serve(shell_root, monkeypatch):
     monkeypatch.setenv('RR_APP_URL', APP_URL)
     home = copy.deepcopy(BLOG_HOME)
@@ -352,11 +331,6 @@ def test_a_feed_path_another_app_serves_is_dropped_at_build(monkeypatch):
     agg = build_aggregate([home, other])
     assert agg.exact['/taken.xml'].app_id == 'rocketride.other'
     assert agg.feeds == {FEED['path']: FEED} and 'feeds' not in agg.site
-
-
-def test_the_build_time_never_makes_two_aggregates_differ():
-    one = Aggregate(exact={}, built_at=1.0)
-    assert one == Aggregate(exact={}, built_at=2.0) and one != Aggregate(exact={}, feeds={FEED['path']: FEED})
 
 
 def test_the_feed_answers_anonymous_callers_through_the_real_server(shell_root, monkeypatch):

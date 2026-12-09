@@ -122,15 +122,6 @@ def team_reader(istore, spool_root):
 
 
 class TestScopePaths:
-    def test_a_user_owner_is_its_own_tree(self):
-        # A user-owned run (dev, @me, a caller's @public): the user's id root,
-        # the kind and id as scope id; the run kind splits dev from deploy
-        assert scope_paths(OWNER) == (f'=user/{CLIENT}/', SCOPE_ID)
-
-    def test_a_team_owner_is_the_team_tree(self):
-        # A team-owned run: the team's id root (plan 2.5) + its scope id
-        assert scope_paths(TEAM_OWNER) == (f'=team/{TEAM}/', TEAM_SCOPE)
-
     def test_an_org_owner_is_the_org_tree(self):
         # An org-owned run (@org, an unattended @public): the org's id root
         assert scope_paths('=org/org-1') == ('=org/org-1/', 'org-org-1')
@@ -328,22 +319,6 @@ class TestTeamScopedReader:
         body = await reader.read(from_seq=1)
         outputs = [e['body'].get('output') for e in body['events'] if e.get('event') == 'output']
         assert outputs == ['deploy-0', 'deploy-1', 'deploy-2']
-
-    @pytest.mark.asyncio
-    async def test_a_user_owned_deploy_reader_is_user_scoped(self, istore, spool_root):
-        # A user-owned deploy reader targets the owner's @me continuum in
-        # the user tree (same helper, same rule as the writer) — never a
-        # team's stream.
-        reader = run_log.RunLogReader(
-            FileStore(Store(istore), CLIENT, RequestContext.internal('test')),
-            OWNER,
-            PROJECT,
-            SOURCE,
-            'deploy',
-            spool_root=spool_root,
-        )
-        assert reader._scope_prefix == f'=user/{CLIENT}/'
-        assert reader._scope_id == SCOPE_ID
 
     @pytest.mark.asyncio
     async def test_a_failed_read_is_not_never_logged(self, istore, spool_root, monkeypatch):

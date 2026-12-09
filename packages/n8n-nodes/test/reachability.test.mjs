@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isLocalHostUrl, isConnectionError, reachabilityMessage } from '../nodes/RocketRide/helpers.ts';
+import { isLocalHostUrl, isConnectionError } from '../nodes/RocketRide/helpers.ts';
 import { RocketRide } from '../nodes/RocketRide/RocketRide.node.ts';
 
 describe('reachability helpers', () => {
@@ -14,13 +14,6 @@ describe('reachability helpers', () => {
 		expect(isConnectionError(new Error('connect ECONNREFUSED 127.0.0.1:5567'))).toBe(true);
 		expect(isConnectionError({ cause: { code: 'ENOTFOUND' }, message: 'fetch failed' })).toBe(true);
 		expect(isConnectionError(new Error('Request failed with status code 400'))).toBe(false);
-	});
-
-	it('gives 127.0.0.1 + Docker hints for localhost, generic guidance for remote', () => {
-		const local = reachabilityMessage('http://localhost:5567', 'ECONNREFUSED');
-		expect(local).toMatch(/127\.0\.0\.1/);
-		expect(local).toMatch(/host\.docker\.internal/);
-		expect(reachabilityMessage('https://rr.example.com', 'ECONNREFUSED')).not.toMatch(/host\.docker\.internal/);
 	});
 });
 

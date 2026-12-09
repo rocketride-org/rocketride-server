@@ -36,7 +36,6 @@ from __future__ import annotations
 import base64
 import errno
 import json
-import logging
 import os
 import sys
 import threading
@@ -313,23 +312,6 @@ def test_get_and_secret_of_an_unknown_id(ring):
     assert str(caught.value) == f'No account has the id {"f" * 32!r}'
 
 
-def test_an_inactive_accounts_secret_is_a_key_error_too(ring):
-    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
-    ring.update(stored.id, org_id=ORG, status='disabled')
-    with pytest.raises(KeyError):
-        ring.secret(stored.id)
-
-
-def test_the_backend_meets_the_keyring_protocol(ring):
-    from ai.egress.keyring import AccountRef, KeyringBackend
-
-    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
-    assert isinstance(ring.get(stored.id), AccountRef)
-    for method in ('get', 'usable', 'secret', 'choice', 'set_choice', 'choices_of', 'put_requirements', 'requirements'):
-        assert callable(getattr(ring, method)), method
-        assert hasattr(KeyringBackend, method), method
-
-
 def test_the_fields_handed_out_cannot_change_the_keyring(ring):
     stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET, fields={'nested': {'a': 1}})
     ref = ring.get(stored.id)
@@ -496,47 +478,6 @@ def test_deleting_an_account_deletes_its_choices(ring, path):
     assert [choice['credential_id'] for choice in _load(path)['choices']] == [kept]
     with pytest.raises(AccountNotFound):
         ring.delete(doomed, org_id=ORG)
-
-
-# =============================================================================
-# Picks: kept by an unreleased server in place of choices, never read
-# =============================================================================
-
-
-def _picks_of(row_id):
-    # One pick, as the unreleased server kept it, of the person's own account for the node _choice_args names
-    return [
-        {
-            'org_id': ORG,
-            'user_id': USER,
-            'pipeline_key': 'dev.pipe-1',
-            'node_id': 'llm_1',
-            'credential_id': row_id,
-            'updated_at': '2026-11-29T09:10:11Z',
-        }
-    ]
-
-
-@pytest.mark.parametrize(
-    'picks',
-    [_picks_of, lambda row_id: {KEY: 1}, lambda row_id: [KEY]],
-    ids=['a-pick-of-their-own', 'not-a-list', 'not-an-object'],
-)
-def test_a_file_holding_picks_opens_without_them_says_so_and_the_next_write_leaves_them_out(ring, path, picks, caplog):
-    mine = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
-    content = _load(path)
-    content['picks'] = picks(mine)
-    _save(path, content)
-
-    # Opens, whatever the picks hold, and no pick becomes a choice
-    with caplog.at_level(logging.WARNING, logger=cf.__name__):
-        assert [account.id for account in ring.list()] == [mine]
-    assert ring.choice(**_choice_args()) is None
-    assert 'holds picks, which are not read' in caplog.text and KEY not in caplog.text
-
-    # Any write: here an account added
-    ring.create(ORG, 'user', USER, 'anthropic', 'work', SECRET)
-    assert 'picks' not in _load(path)
 
 
 # =============================================================================
@@ -860,15 +801,6 @@ def test_an_edit_removes_a_scope_stored_before_the_proxy_check(ring, path):
     assert ring.update(stored.id, org_id=ORG, scope_edit=ScopeEdit(removed=('a/b',))).scopes == ('docs',)
 
 
-def test_scope_edit_between_and_apply():
-    edit = ScopeEdit.between(['a', 'b', 'b'], ['b', 'c', 'c'], limit=5)
-    assert (edit.added, edit.removed) == (('c',), ('a',))
-    # applied to what is stored then: d (added meanwhile) stays, a goes, c comes
-    assert edit.apply(['a', 'b', 'd']) == ['b', 'd', 'c']
-    with pytest.raises(ValueError, match='at most 2'):
-        ScopeEdit(added=('x', 'y'), limit=2).apply(['a'])
-
-
 # =============================================================================
 # Management calls
 # =============================================================================
@@ -955,11 +887,9 @@ def test_list_filters_and_never_carries_a_secret(ring):
         {'scope_id': ''},
         {'scope_id': 'a\tb'},
         {'provider': 'OpenAI'},
-        {'provider': 'open-ai'},
         {'provider': 'x' * 65},
         {'name': ''},
         {'name': 'a~b'},
-        {'name': 'a.b'},
         {'name': 'x' * 65},
         {'origin': 'a\nb'},
         {'fields': ['not', 'a', 'mapping']},

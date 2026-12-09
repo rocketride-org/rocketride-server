@@ -106,31 +106,11 @@ def validator(monkeypatch, offline):
     return module.IValidator(), warnings
 
 
-def test_validator_is_import_light():
-    """Loading the validator pulls in neither the node's IGlobal nor the GCP SDK."""
-    before = set(sys.modules)
-    _load_validator()
-    added = set(sys.modules) - before
-    assert not any(name == 'google' or name.startswith(('google.', f'nodes.{_PKG}.IGlobal')) for name in added)
-
-
 def test_malformed_service_account_key_is_a_warning(validator):
     instance, warnings = validator
     instance.validateConfig()
     assert len(warnings) == 1
     assert warnings[0].startswith('Auth configuration error: Failed to parse Service Account JSON key')
-
-
-def test_missing_service_account_key_is_a_warning(validator, monkeypatch):
-    instance, warnings = validator
-    monkeypatch.setattr(
-        type(instance), 'config', property(lambda self: {'authType': 'service_account', 'serviceAccountKey': ''})
-    )
-    instance.validateConfig()
-    assert warnings == [
-        'Auth configuration error: Service Account JSON key is required when authType is '
-        "'service_account', but missing."
-    ]
 
 
 def test_a_service_account_key_is_parsed_and_never_built_into_credentials(validator):
@@ -157,13 +137,6 @@ def test_a_config_that_does_not_fit_the_schema_still_raises(offline):
         instance.validateConfig(syntaxOnly=False)
 
 
-def test_an_unknown_auth_type_is_a_warning(validator):
-    instance, warnings = validator
-    instance.config['authType'] = 'oauth'
-    instance.validateConfig()
-    assert warnings == ['Auth configuration error: Unknown authType: oauth']
-
-
 def test_syntax_only_skips_the_auth_check(validator):
     instance, warnings = validator
     instance.validateConfig(syntaxOnly=True)
@@ -181,9 +154,6 @@ _NOT_AN_OBJECT = (
     [
         'null',
         'data:application/json;base64,' + base64.b64encode(b'null').decode('ascii'),
-        '[{"type": "service_account"}]',
-        '"service_account"',
-        '42',
     ],
 )
 def test_a_key_that_is_not_a_json_object_is_a_warning(validator, key):

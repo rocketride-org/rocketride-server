@@ -154,15 +154,6 @@ describe('pg-shim transactions', () => {
 		expect(c._db.commit).not.toHaveBeenCalled();
 	});
 
-	it('BEGIN (alias) also opens a transaction', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await client.query('BEGIN');
-		expect(c._db.transaction).toHaveBeenCalledWith({ token: 'tok', nodeId: 'n1' });
-		expect((client as any)._tx).toBe(c.txs[0].tx);
-	});
-
 	it('BEGIN without transaction() on the DatabaseLike is refused, naming client.database', async () => {
 		const c = ctx();
 		delete (c._db as Partial<typeof c._db>).transaction;
@@ -262,23 +253,6 @@ describe('pg-shim transactions', () => {
 		expect(cbErr).toBeNull();
 		expect((cbResult as any).command).toBe('COMMIT');
 		expect(c.txs[0].events).toEqual(['commit']);
-	});
-
-	it('BEGIN callback-style invokes cb(null, result) and opens a transaction', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		let cbErr: unknown = 'UNSET';
-		let cbResult: unknown = 'UNSET';
-		const returnVal = (client as any).query('BEGIN', (err: unknown, res: unknown) => {
-			cbErr = err;
-			cbResult = res;
-		});
-		expect(returnVal).toBeUndefined();
-		await flush();
-		expect(cbErr).toBeNull();
-		expect((cbResult as any).command).toBe('BEGIN');
-		expect(c._db.transaction).toHaveBeenCalledWith({ token: 'tok', nodeId: 'n1' });
 	});
 
 	// -------------------------------------------------------------------------

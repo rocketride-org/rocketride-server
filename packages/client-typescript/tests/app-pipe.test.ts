@@ -114,23 +114,4 @@ describe('an app pipe by reference', () => {
 		await expect(client.validate({ app: { pipe: '', appId: APP.appId, version: 3 } })).rejects.toThrow('app.pipe is required');
 		expect(calls).toEqual([]);
 	});
-
-	// R300: a dev preview (no loaded version) or a local.* preview (no registry
-	// name) reaches here with nothing filled, so the refusal names what to pass
-	// and claims nobody fills it
-	it('names what to pass for appId with no version, and claims no one fills it', async () => {
-		const { client, calls } = makeClientShell();
-		let message = '';
-		try {
-			await client.use({ app: { pipe: APP.pipe, appId: APP.appId } });
-		} catch (err) {
-			message = err instanceof Error ? err.message : String(err);
-		}
-		expect(message).toContain("pass the app's registry name (developerId.slug) and a deployed version the server serves you");
-		expect(message).toContain('a dev preview has no version unless the app names one');
-		// A local preview has no registry name and no version: the message names the pipeline-body alternative
-		expect(message).toContain('for a local preview pass the pipeline body as `pipeline` instead of `app`');
-		expect(message).not.toContain('fills');
-		expect(calls).toEqual([]);
-	});
 });

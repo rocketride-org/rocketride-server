@@ -44,14 +44,6 @@ using namespace aptest::ap::test;
 }  // namespace engine::test
 
 //-----------------------------------------------------------------------------
-// Support shared with engtest. The word list is test data, so it stays in the
-// test tree rather than shipping inside the engine module; the filter harness
-// itself lives in engLib/store/testing
-//-----------------------------------------------------------------------------
-#include "../../engine-lib/test/test/util.hpp"
-#include "../../engine-lib/test/test/words.h"
-
-//-----------------------------------------------------------------------------
 // Include our namespaces
 //-----------------------------------------------------------------------------
 using namespace engine;

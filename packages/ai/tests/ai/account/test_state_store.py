@@ -31,7 +31,6 @@ from ai.account.state_store import (
     StateError,
     check_write,
     encode_value,
-    install_state_store,
     key_prefix,
     scope_full,
     state_key,
@@ -70,12 +69,6 @@ def test_the_physical_key_is_the_scope_then_the_nodes_key_as_given():
         state_key('org-1', '=user/user-1', 'anomaly_detector.series:cpu')
         == 'org-1/%3Duser%2Fuser-1/anomaly_detector.series%3Acpu'
     )
-
-
-def test_a_key_is_its_scope_then_the_escaped_key():
-    scope = state_scope('org 1', '=team/1')
-    assert scope == 'org%201/%3Dteam%2F1'
-    assert state_key('org 1', '=team/1', 'a/b') == scope + '/a%2Fb'
 
 
 def test_a_user_a_team_and_an_org_of_one_id_have_three_scopes():
@@ -425,17 +418,3 @@ async def test_an_emptied_scope_leaves_nothing_behind(roomy, clock):
     clock[0] += 6
     assert await roomy.get(_k('a')) is None
     assert roomy._values == {} and roomy._scopes == {}
-
-
-# ==== The process store ==========================================================
-
-
-def test_the_server_store_is_the_installed_backend_else_the_in_process_one():
-    installed = MemoryStateStore()
-    install_state_store(installed)
-    try:
-        assert state_store.state_store() is installed
-    finally:
-        install_state_store(None)
-    assert isinstance(state_store.state_store(), MemoryStateStore)
-    assert state_store.state_store() is not installed

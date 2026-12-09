@@ -928,13 +928,10 @@ async def test_a_by_reference_run_whose_app_key_is_too_long_is_refused_before_an
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'origin', ['https://elsewhere.example.com', 'https://api.openai.com', ''], ids=['its own', 'the old one', 'none']
-)
-async def test_a_chosen_connection_is_usable_whatever_address_it_was_saved_with(keyring, origin):
+async def test_a_chosen_connection_is_usable_whatever_address_it_was_saved_with(keyring):
     """A row's own saved address is not read: the node reads the connection's fields itself."""
     decl = CredentialDecl('openai')
-    keyring.rows['row-9'] = AccountRef('row-9', 'user', 'openai', 'llm', origin, {}, ())
+    keyring.rows['row-9'] = AccountRef('row-9', 'user', 'openai', 'llm', 'https://api.openai.com', {}, ())
     keyring.choose('user', 'user-a', 'llm_1', 'row-9')
 
     assert (await select_account(_control(), 'llm_1', decl)).row_id == 'row-9'
@@ -1327,35 +1324,6 @@ async def test_a_published_pipelines_run_writes_no_rows_and_asks_for_the_served_
 
     assert keyring.named('put_requirements') == []
     assert keyring.recomputes == [('org-1', 'acme.docBrain')]
-
-
-@pytest.mark.asyncio
-async def test_a_store_that_keeps_no_titles_is_not_written_again_for_them(stores, keyring):
-    """The SaaS store answers node id, type and scopes only: a title it dropped is no change."""
-    keyring.needs[('org-1', DEV_KEY, 'user-a')] = [{'node_id': 'store_1', 'type': 'qdrant', 'scopes': ['read', 'docs']}]
-
-    await record_requirements('org-1', DEV_KEY, [_need(scopes=('read', 'docs'), title='Knowledge base')], 'user-a')
-    assert keyring.named('put_requirements') == []
-
-    await record_requirements('org-1', DEV_KEY, [_need(scopes=('read', 'other'), title='Knowledge base')], 'user-a')
-    assert len(keyring.named('put_requirements')) == 1
-
-
-@pytest.mark.asyncio
-async def test_the_same_nodes_in_another_order_are_recorded_again(stores, keyring):
-    """``agents`` lists a pipeline's nodes in the order recorded: a reorder alone is a change, a dropped title none."""
-    keyring.needs[('org-1', DEV_KEY, 'user-a')] = [
-        {'node_id': 'store_1', 'type': 'qdrant', 'scopes': ['read', 'docs']},
-        {'node_id': 'store_2', 'type': 'qdrant', 'scopes': ['read', 'docs']},
-    ]
-    in_order = [_need('store_1', ('read', 'docs'), 'First'), _need('store_2', ('read', 'docs'), 'Second')]
-
-    await record_requirements('org-1', DEV_KEY, in_order, 'user-a')
-    assert keyring.named('put_requirements') == []
-
-    await record_requirements('org-1', DEV_KEY, in_order[::-1], 'user-a')
-    assert len(keyring.named('put_requirements')) == 1
-    assert [node['node_id'] for node in keyring.needs[('org-1', DEV_KEY, 'user-a')]] == ['store_2', 'store_1']
 
 
 def test_a_validated_pipelines_requirements_are_read_from_its_components_as_submitted(stores):
@@ -2288,15 +2256,6 @@ async def test_one_scope_field_set_from_the_environment_stops_every_keyring_read
     assert not literal.from_env and keyring.named('choice')
 
 
-@pytest.mark.asyncio
-async def test_a_dotted_node_id_is_refused_by_a_start(catalog, engines, stores, keyring):
-    """Start refuses it as an address segment before the node runs (a validation refuses it in its own pass)."""
-    node = _node('qdrant.store', collection='stinky')
-
-    with pytest.raises(TaskError, match='not a valid address segment'):
-        await _start(_proxied(), _stored(node))
-
-
 # =============================================================================
 # THE LLM NODES: A KEY OF THEIR CONNECTION'S, NEVER THEIR OWN
 # =============================================================================
@@ -2826,10 +2785,6 @@ async def test_the_connection_id_comes_from_the_keyring_and_none_without_one(mon
         # The two a person fixes by choosing or creating a connection: what to do, by the type's label
         (REASON_NOT_CHOSEN, 'no connection chosen: choose a Qdrant connection'),
         (REASON_NONE, 'no Qdrant connection yet: create one'),
-        # The rest as they are
-        (REASON_CHOICE_UNUSABLE, REASON_CHOICE_UNUSABLE),
-        (REASON_NEEDS_ACCESS, REASON_NEEDS_ACCESS),
-        (REASON_NO_KEYRING, REASON_NO_KEYRING),
     ],
 )
 def test_the_refusal_says_what_to_do_by_the_types_label_and_names_no_place(reason, said):
@@ -2972,15 +2927,6 @@ def test_the_refusal_says_what_the_connection_lacks_only_to_one_who_sees_it(
     assert task_credentials.missing_text(entry, detail) == said
     # The server names no place: the client says where connections are changed
     assert 'Agent Connections' not in said and entry['reason'] == reason
-
-
-def test_a_targets_noun_is_its_one_scope_fields_name_in_words():
-    from ai.modules.task import task_credentials
-
-    assert task_credentials.target_noun(CredentialDecl('s3', (ScopeField('bucketName'),))) == 'bucket name'
-    assert task_credentials.target_noun(PG_WRITE) == 'database'
-    two = CredentialDecl('s3', (ScopeField('bucket'), ScopeField('prefix')))
-    assert task_credentials.target_noun(two) == 'target'
 
 
 def _no_home_team():

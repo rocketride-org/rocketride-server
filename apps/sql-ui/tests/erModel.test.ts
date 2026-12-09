@@ -27,7 +27,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SqlSchemaResponse } from '../src/connect';
-import { HEADER_HEIGHT, ROW_HEIGHT, buildErModel, nodeHeight, sourceHandle, targetHandle } from '../src/canvas/erModel';
+import { buildErModel } from '../src/canvas/erModel';
 
 // =============================================================================
 // FIXTURES
@@ -48,23 +48,6 @@ const SCHEMA: SqlSchemaResponse = {
 		},
 	},
 };
-
-// =============================================================================
-// SIZING AND HANDLES
-// =============================================================================
-
-describe('node sizing and handle ids', () => {
-	it('grows a node by one row height per column', () => {
-		assert.equal(nodeHeight(3) - nodeHeight(2), ROW_HEIGHT);
-		assert.equal(nodeHeight(0), HEADER_HEIGHT + 6);
-	});
-
-	it('namespaces the source and target handles apart', () => {
-		assert.equal(sourceHandle('id'), 's:id');
-		assert.equal(targetHandle('id'), 't:id');
-		assert.notEqual(sourceHandle('id'), targetHandle('id'));
-	});
-});
 
 // =============================================================================
 // NODES

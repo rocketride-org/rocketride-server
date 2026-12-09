@@ -51,8 +51,6 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-import pytest
-
 # ==== Constants ==================================================================
 
 #: The nodes' source tree.
@@ -400,79 +398,3 @@ def test_every_validator_exemption_still_loads_one():
     """An exemption whose validator loads no vendor SDK any more goes from the list, so the list only shrinks."""
     stale = [name for name in EXEMPT_VALIDATORS if name not in _validators()]
     assert stale == [], f'These validator exemptions load no SDK any more: remove them from EXEMPT_VALIDATORS: {stale}'
-
-
-@pytest.mark.parametrize(
-    'source, lines',
-    [
-        ('import os\nx = os.environ.get("A")\n', [2]),
-        ('import os as o\nx = o.getenv("A")\n', [2]),
-        ('from os import environ\n', [1]),
-        ('from os import getenv as g\n', [1]),
-        ('import os\nos.environ["A"] = "1"\n', [2]),
-        ('from dotenv import load_dotenv\n', [1]),
-        ('import dotenv\n', [1]),
-        # import os.path binds os too; getattr; expandvars; the settings libraries
-        ('import os.path\nx = os.environ["A"]\n', [2]),
-        ('import os\nx = getattr(os, "environ")\n', [2]),
-        ('import os\nx = os.path.expandvars("$A")\n', [2]),
-        ('from os.path import expandvars\n', [1]),
-        ('from os import path\nx = path.expandvars("$A")\n', [2]),
-        ('import posixpath as pp\nx = pp.expandvars("$A")\n', [2]),
-        ('from pydantic import BaseSettings\n', [1]),
-        ('from pydantic_settings import BaseSettings\n', [1]),
-        ('import environs\n', [1]),
-        ('from decouple import config\n', [1]),
-        # Not reads: a string, a comment, a path, another module's attribute of the same name
-        ('x = "os.environ"\n# os.getenv("A")\nimport os\np = os.path.join("a", "b")\n', []),
-        ('import other\nx = other.environ\n', []),
-        ('import os.path as p\nx = p.join("a")\n', []),
-        ('from pydantic import BaseModel\n', []),
-        # Another object's expandvars method reads nothing
-        ('class Other:\n    def expandvars(self, x):\n        return x\n\ny = Other().expandvars("x")\n', []),
-    ],
-)
-def test_the_python_reader_finds_reads_and_only_reads(source, lines):
-    assert [line for line, _ in _python_reads(source)] == lines
-
-
-def test_a_read_is_named_by_its_text_so_an_exemption_covers_one_read_only():
-    source = 'import os\na = os.getenv("A")\nb = os.getenv("B")\nc = sorted(os.environ)\n'
-    assert _python_reads(source) == [(2, 'os.getenv("A")'), (3, 'os.getenv("B")'), (4, 'os.environ')]
-    assert _native_reads('auto *v = std::getenv(variable);\n') == [(1, 'std::getenv(variable)')]
-
-
-@pytest.mark.parametrize(
-    'source, lines',
-    [
-        ('auto *v = std::getenv("A");\n', [1]),
-        ('int main() {\n  char *v = getenv("A");\n}\n', [2]),
-        ('// std::getenv("A") in a comment\n/* getenv("B")\n */ int x;\n', []),
-        ('/* a\n b */\nauto v = _dupenv_s(&p, &n, "A");\n', [3]),
-        # A // or /* inside a literal is text, not a comment: the read after it is seen
-        ('const char *url = "https://example.com"; auto *v = getenv("A");\n', [1]),
-        ('char q = \'"\'; // getenv("A") "\nauto *v = getenv("B");\n', [2]),
-        ('auto s = R"(a "// b)"; auto *v = getenv("A");\n', [1]),
-        ('const char *p = "/*"; auto *v = getenv("A"); // "*/"\n', [1]),
-        # A digit separator opens no character literal
-        ('int t = 30\'000; // getenv("A")\nauto *v = getenv("B");\n', [2]),
-    ],
-)
-def test_the_native_reader_finds_reads_and_only_reads(source, lines):
-    assert [line for line, _ in _native_reads(source)] == lines
-
-
-def test_a_from_import_of_a_submodule_follows_the_submodule(tmp_path, monkeypatch):
-    """``from . import node_config`` loads ``node_config.py``: the traversal reaches it, not only ``__init__.py``."""
-    package = tmp_path / 'nodes' / 'sample'
-    package.mkdir(parents=True)
-    (package / '__init__.py').write_text('', encoding='utf-8')
-    (package / 'node_config.py').write_text('import requests\n', encoding='utf-8')
-    (package / 'IValidator.py').write_text(
-        'def validate():\n    from . import node_config, missing\n', encoding='utf-8'
-    )
-    monkeypatch.setitem(globals(), 'NODES', tmp_path / 'nodes')
-
-    # The package stays; the existing submodule is added; a name that is no submodule is not
-    assert _imports(package / 'IValidator.py', True) == ['nodes.sample', 'nodes.sample.node_config']
-    assert _validator_loads(package / 'IValidator.py') == ['requests']

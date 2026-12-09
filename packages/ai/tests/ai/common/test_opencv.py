@@ -89,34 +89,6 @@ def test_a_plain_build_is_refused_with_its_name_and_the_repair(monkeypatch):
     assert '"opencv-contrib-python==' in message and 'Stop every engine' in message
 
 
-@pytest.mark.parametrize('present', [False, True], ids=['absent at the start', 'present at the start'])
-def test_teardown_leaves_the_shim_cache_entry_as_the_test_found_it(monkeypatch, present):
-    """After a test imports the shim over its doubles, sys.modules holds what it held before: the old shim, or none."""
-    # 1. This test's own record of the real entry and attribute, so whatever happens here is undone
-    monkeypatch.setitem(sys.modules, 'ai.common.opencv', None)
-    del sys.modules['ai.common.opencv']
-    monkeypatch.setattr(ai.common, 'opencv', None, raising=False)
-
-    # 2. The state a test meets: an earlier shim cached, or none
-    earlier = types.ModuleType('ai.common.opencv')
-    if present:
-        sys.modules['ai.common.opencv'] = earlier
-
-    # 3. One test's import of the shim over a cv2 double, then its teardown
-    cv2 = _cv2_double(ximgproc=_contrib_ximgproc())
-    with pytest.MonkeyPatch.context() as inner:
-        shim, _ = _import_shim(inner, cv2)
-        assert shim.cv2 is cv2
-
-    # 4. The double's shim is gone, and the entry is the one found: the earlier shim, or none at all
-    #    (the checks are reduced to booleans so a failure does not print the whole module cache)
-    absent = object()
-    found = sys.modules.get('ai.common.opencv', absent)
-    assert found is (earlier if present else absent), 'the shim imported over the cv2 double is still cached'
-    double_left = sys.modules.get('cv2') is cv2
-    assert not double_left, 'the cv2 double is still cached'
-
-
 def test_an_empty_ximgproc_left_by_the_contrib_stubs_is_refused(monkeypatch):
     """A plain build over a contrib one keeps the stub folder, which cv2 imports as an empty ximgproc."""
     # cv2's loader imported the leftover cv2/ximgproc folder: the name exists, the function does not

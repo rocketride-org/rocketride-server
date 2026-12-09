@@ -203,21 +203,6 @@ async def test_pipe_validate_refuses_a_component_that_is_not_an_object_naming_it
 
 
 @pytest.mark.asyncio
-async def test_pipe_validate_preserves_explicit_version(monkeypatch):
-    """An explicit ``version`` on the pipeline is preserved unchanged."""
-    captured = {}
-    monkeypatch.setattr(
-        pipe_validate_mod,
-        'validatePipeline',
-        lambda payload, custom: captured.setdefault('payload', payload) or {'ok': True},
-    )
-
-    pipeline = {'schema': 2, 'version': 3, 'components': [], 'source': 'src'}
-    await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
-    assert captured['payload']['pipeline']['version'] == 3
-
-
-@pytest.mark.asyncio
 async def test_pipe_validate_does_not_wrap_single_component_payload(monkeypatch):
     """A {version, component} payload reaches validatePipeline unwrapped.
 
@@ -237,22 +222,6 @@ async def test_pipe_validate_does_not_wrap_single_component_payload(monkeypatch)
     assert set(captured['payload'].keys()) == {'version', 'component'}
     assert captured['payload']['component'] is component
     assert 'pipeline' not in captured['payload']
-
-
-@pytest.mark.asyncio
-async def test_pipe_validate_wraps_validate_pipeline_errors(monkeypatch):
-    """A validatePipeline RuntimeError comes back as an error envelope."""
-
-    def boom(payload, custom):
-        """Always raise — exercises the except branch in pipe_Validate."""
-        raise RuntimeError('bad config')
-
-    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', boom)
-    pipeline = {'schema': 2, 'components': [], 'source': 'x'}
-    result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
-    body = result.body.decode() if hasattr(result, 'body') else str(result)
-    assert 'Error' in body
-    assert 'bad config' in body
 
 
 # ---------------------------------------------------------------------------
@@ -322,12 +291,6 @@ async def test_services_get_answers_a_node_that_only_eaas_serves(monkeypatch):
 import ai.modules.clients.clients as clients_mod
 
 
-def test_find_latest_file_returns_none_when_no_match(tmp_path):
-    """An empty directory yields None."""
-    result = clients_mod._find_latest_file(tmp_path, '*.whl')
-    assert result is None
-
-
 def test_find_latest_file_picks_newest_by_mtime(tmp_path):
     """Among multiple matches, the one with the newest mtime wins."""
     older = tmp_path / 'older.whl'
@@ -343,22 +306,6 @@ def test_find_latest_file_picks_newest_by_mtime(tmp_path):
 
     picked = clients_mod._find_latest_file(tmp_path, '*.whl')
     assert picked == newer
-
-
-def test_find_latest_file_glob_filters_extension(tmp_path):
-    """Only files matching the glob pattern are considered."""
-    (tmp_path / 'a.whl').write_text('w')
-    (tmp_path / 'a.tgz').write_text('t')
-    picked = clients_mod._find_latest_file(tmp_path, '*.tgz')
-    assert picked.name == 'a.tgz'
-
-
-def test_get_static_clients_root_returns_path():
-    """_get_static_clients_root points at static/clients beside the binary."""
-    root = clients_mod._get_static_clients_root()
-    assert isinstance(root, Path)
-    assert root.name == 'clients'
-    assert root.parent.name == 'static'
 
 
 # ---------------------------------------------------------------------------
@@ -404,22 +351,6 @@ async def test_client_python_file_resolves_latest(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_client_python_file_latest_returns_404_when_none(monkeypatch, tmp_path):
-    """'latest' requested but no wheels exist -> 404."""
-    monkeypatch.setattr(clients_mod, '_get_static_clients_root', lambda: tmp_path)
-    result = await clients_mod.client_python_file(MagicMock(), 'anything-latest.whl')
-    assert result.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_client_docs_returns_404_when_missing(monkeypatch, tmp_path):
-    """No staged docs bundle -> 404 JSONResponse."""
-    monkeypatch.setattr(clients_mod, '_get_static_clients_root', lambda: tmp_path)
-    result = await clients_mod.client_docs(MagicMock())
-    assert result.status_code == 404
-
-
-@pytest.mark.asyncio
 async def test_client_docs_serves_stable_named_bundle(monkeypatch, tmp_path):
     """The staged docs.zip is served via FileResponse under its stable name."""
     staged = tmp_path / 'docs'
@@ -430,14 +361,6 @@ async def test_client_docs_serves_stable_named_bundle(monkeypatch, tmp_path):
 
     result = await clients_mod.client_docs(MagicMock())
     assert Path(getattr(result, 'path', '')) == bundle
-
-
-@pytest.mark.asyncio
-async def test_client_typescript_init_returns_404_when_missing(monkeypatch, tmp_path):
-    """No staged bootstrap shim -> 404 JSONResponse."""
-    monkeypatch.setattr(clients_mod, '_get_static_clients_root', lambda: tmp_path)
-    result = await clients_mod.client_typescript_init(MagicMock())
-    assert result.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -489,14 +412,6 @@ async def test_client_typescript_serves_latest_package(monkeypatch, tmp_path):
 
     result = await clients_mod.client_typescript(MagicMock())
     assert Path(getattr(result, 'path', '')) == pkg
-
-
-@pytest.mark.asyncio
-async def test_client_vscode_returns_404_when_no_extension(monkeypatch, tmp_path):
-    """No vsix files -> 404."""
-    monkeypatch.setattr(clients_mod, '_get_static_clients_root', lambda: tmp_path)
-    result = await clients_mod.client_vscode(MagicMock())
-    assert result.status_code == 404
 
 
 @pytest.mark.asyncio

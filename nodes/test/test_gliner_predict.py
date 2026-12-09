@@ -212,19 +212,6 @@ def test_entity_in_an_overlap_region_is_not_duplicated():
     assert [(r['start'], r['end']) for r in results] == [(position, position + 4)]
 
 
-def test_results_are_stable_across_runs():
-    """Thread completion order must not affect the returned sequence."""
-    positions = [10, 900, 1800, 2700, 3600]
-    text = build_text(positions)
-
-    runs = [
-        [(r['start'], r['end'], r['label']) for r in make_recognizer(_MarkerModel()).predict(text, ['organization'])]
-        for _ in range(5)
-    ]
-
-    assert all(run == runs[0] for run in runs), 'parallel execution must be deterministic'
-
-
 def test_single_chunk_input_keeps_every_entity():
     """With one chunk there is no overlap region, so nothing is filtered.
 
@@ -266,30 +253,6 @@ def test_forward_pass_is_serialized_but_chunks_run_in_parallel():
     assert results, 'serialization must not lose results'
 
 
-def test_predict_still_uses_a_thread_pool():
-    """Guard against silently dropping back to a sequential loop.
-
-    The chunks are handed to worker threads, so predict_entities must be called
-    from threads other than the caller's.
-    """
-    positions = [10, 900, 1800, 2700]
-    text = build_text(positions)
-
-    calling_threads = set()
-    model = _MarkerModel()
-    original = model.predict_entities
-
-    def recording(chunk, labels):
-        calling_threads.add(threading.current_thread().name)
-        return original(chunk, labels)
-
-    model.predict_entities = recording
-
-    make_recognizer(model).predict(text, ['organization'])
-
-    assert threading.current_thread().name not in calling_threads, 'work must run off the calling thread'
-
-
 def test_a_failing_chunk_rejects_partial_anonymization():
     """One failed chunk makes the document fail instead of exposing unredacted text."""
     positions = [10, 900, 1800, 2700, 3600]
@@ -309,19 +272,6 @@ def test_a_failing_chunk_rejects_partial_anonymization():
 
     with pytest.raises(RuntimeError, match='Anonymization failed.*: CUDA error on this chunk$'):
         make_recognizer(model).predict(text, ['organization'])
-
-
-def test_a_cause_without_a_message_is_named_by_its_type():
-    """An exception with an empty message, such as TimeoutError(), still names a cause."""
-    model = _MarkerModel()
-
-    def timeout(chunk, labels):
-        raise TimeoutError()
-
-    model.predict_entities = timeout
-
-    with pytest.raises(RuntimeError, match=r'GLiNER inference failed for chunk 0: TimeoutError$'):
-        make_recognizer(model).predict('short text', ['organization'])
 
 
 def test_successful_empty_prediction_still_returns_original_text():

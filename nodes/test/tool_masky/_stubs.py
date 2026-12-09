@@ -252,7 +252,7 @@ def _make_rocketlib() -> types.ModuleType:
     return rl
 
 
-def install_stubs(*, real_tools_base: bool = False, stub_network: bool = True) -> types.SimpleNamespace:
+def install_stubs(*, real_tools_base: bool = False) -> types.SimpleNamespace:
     """Install the stand-ins into ``sys.modules`` and return handles the tests need."""
     sys.modules['rocketlib'] = _make_rocketlib()
 
@@ -280,9 +280,8 @@ def install_stubs(*, real_tools_base: bool = False, stub_network: bool = True) -
     desc.forward_enriched_image = _forwarder('Image')
     sys.modules['ai.common.avi.descriptor'] = desc
 
-    if stub_network:
-        sys.modules['depends'] = make_depends()
-        sys.modules['requests'] = make_requests()
+    sys.modules['depends'] = make_depends()
+    sys.modules['requests'] = make_requests()
 
     pkg = types.ModuleType('tool_masky')
     pkg.__path__ = [str(NODE_DIR)]
@@ -295,19 +294,18 @@ def _node_modules() -> list[str]:
 
 
 @contextmanager
-def scoped_stubs(*, real_tools_base: bool = False, stub_network: bool = True) -> Iterator[types.SimpleNamespace]:
+def scoped_stubs(*, real_tools_base: bool = False) -> Iterator[types.SimpleNamespace]:
     """Install the stubs for the duration of the block, then restore ``sys.modules`` exactly.
 
     ``real_tools_base=True`` binds ``ai.common.tools.ToolsBase`` to the engine's real class.
-    ``stub_network=False`` leaves ``requests`` and ``depends`` untouched (the live tests use
-    the real library; import it before entering). Yields a namespace with ``descriptor``
-    (the ``ai.common.avi.descriptor`` stub, for tests that re-install it per test) and ``tools_base``.
+    Yields a namespace with ``descriptor`` (the ``ai.common.avi.descriptor`` stub, for tests
+    that re-install it per test) and ``tools_base``.
     """
     saved = {name: sys.modules.get(name) for name in (*STUB_MODULE_NAMES, *_node_modules())}
     for name in _node_modules():
         del sys.modules[name]
     try:
-        yield install_stubs(real_tools_base=real_tools_base, stub_network=stub_network)
+        yield install_stubs(real_tools_base=real_tools_base)
     finally:
         for name in _node_modules():
             del sys.modules[name]

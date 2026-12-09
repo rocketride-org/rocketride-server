@@ -88,25 +88,6 @@ def test_unknown_non_browser_uas_are_logged_once_and_bounded(monkeypatch):
     assert len(logged) == 1
 
 
-def test_roster_names_the_search_ai_and_inspection_crawlers():
-    tokens = set(CRAWLERS)
-    for token in (
-        'Claude-SearchBot',
-        'DuckAssistBot',
-        'Meta-ExternalAgent',
-        'meta-externalfetcher',
-        'meta-webindexer',
-        'Amazonbot',
-        'MistralAI-User',
-        'GoogleOther',
-        'Google-InspectionTool',
-        'Google-CloudVertexBot',
-        # Robots-only: Apple's AI-training opt-out, never sent as a user agent.
-        'Applebot-Extended',
-    ):
-        assert token in tokens
-
-
 def test_roster_tokens_are_unique():
     tokens = [t.lower() for t in CRAWLERS]
     assert len(tokens) == len(set(tokens))

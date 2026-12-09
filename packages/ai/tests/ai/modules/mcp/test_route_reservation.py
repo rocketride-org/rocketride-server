@@ -149,14 +149,6 @@ async def test_get_mcp_without_credentials_is_challenged_not_the_shell_page(monk
     assert built == []
 
 
-def test_mcp_paths_are_not_public(monkeypatch, tmp_path):
-    server = _web_server(monkeypatch, tmp_path, [])
-    _eaas_order(server)
-
-    for path in ('/mcp', '/mcp/', '/mcp/anything'):
-        assert server.is_public_route(path) is False, path
-
-
 # --- the marketing page moved, and still serves publicly -------------------
 
 

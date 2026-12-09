@@ -13,14 +13,13 @@ from __future__ import annotations
 
 import hashlib
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect, WebSocketState
+from starlette.websockets import WebSocketDisconnect
 
-from ai.modules.data import initModule
 from ai.modules.data.data_server import CONST_DATA_REFUSED, DataServer
 
 TOKEN = 'run-token-a'
@@ -194,66 +193,3 @@ def test_reconnect_after_close_is_accepted():
         pass
 
     assert data_server._dapbase_on_connected.await_count == 2
-
-
-def _socket(client_state, application_state):
-    """Build a stand-in for the Starlette socket holding the channel.
-
-    Args:
-        client_state: The peer side's state.
-        application_state: The server side's state.
-
-    Returns:
-        MagicMock: An object with the two state attributes.
-    """
-    return MagicMock(client_state=client_state, application_state=application_state)
-
-
-@pytest.mark.parametrize(
-    'client_state, application_state, busy',
-    [
-        (WebSocketState.CONNECTING, WebSocketState.CONNECTING, True),
-        (WebSocketState.CONNECTED, WebSocketState.CONNECTED, True),
-        (WebSocketState.DISCONNECTED, WebSocketState.CONNECTED, False),
-        (WebSocketState.CONNECTED, WebSocketState.DISCONNECTED, False),
-    ],
-    ids=['handshaking', 'open', 'peer-closed', 'server-closed'],
-)
-def test_channel_is_free_once_the_holder_is_closed(client_state, application_state, busy):
-    """A closed holder frees the channel even while its handlers still drain."""
-    _, data_server = _client(TOKEN)
-    data_server._live = _socket(client_state, application_state)
-
-    assert data_server._channel_busy() is busy
-
-
-def test_channel_is_free_with_no_holder():
-    """No connection yet: the channel is free."""
-    _, data_server = _client(TOKEN)
-
-    assert data_server._channel_busy() is False
-
-
-# ---------------------------------------------------------------------------
-# Module wiring
-# ---------------------------------------------------------------------------
-
-
-def test_initModule_hands_the_configured_hash_to_the_server():
-    """``use('data', {'token_sha256': ...})`` reaches the DataServer behind /task/data."""
-    server = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()), add_socket=MagicMock())
-
-    initModule(server, {'token_sha256': _sha256(TOKEN)})
-
-    path, listener = server.add_socket.call_args.args
-    assert path == '/task/data'
-    assert listener.__self__._token_sha256 == _sha256(TOKEN)
-
-
-def test_initModule_without_a_hash_configures_none():
-    """No hash in the config: the server refuses every connection."""
-    server = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()), add_socket=MagicMock())
-
-    initModule(server, {})
-
-    assert server.add_socket.call_args.args[1].__self__._token_sha256 is None

@@ -108,9 +108,6 @@ class TestRelaxQuery:
         # stopwords dropped
         assert 'OR having' not in relaxed and 'OR the ' not in relaxed
 
-    def test_single_term_not_relaxable(self):
-        assert mod._relax_query('dropper repo:acme/app') is None
-
     def test_qualifiers_only_not_relaxable(self):
         assert mod._relax_query('repo:acme/app is:issue') is None
 

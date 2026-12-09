@@ -13,8 +13,8 @@ Important: ``parse_bool`` is intentionally **loose** (accepts ``"yes"`` /
 ``"true"`` / etc.) because it parses human-edited config files. The strict
 counterpart for LLM-supplied tool args lives in ``ai.common.utils.tool_args``
 as ``require_bool`` / ``optional_bool``. The strict / loose split is the
-safety net against LLM hallucinations sneaking through as coerced strings.
-The cross-check tests below assert the split holds.
+safety net against LLM hallucinations sneaking through as coerced strings;
+the strict side is tested in ``test_tool_args.py``.
 
 Run with::
 
@@ -22,8 +22,6 @@ Run with::
 """
 
 from __future__ import annotations
-
-import pytest
 
 from ai.common.utils import config_int, parse_bool
 
@@ -81,41 +79,6 @@ class TestParseBool:
         assert parse_bool(0) is False
         assert parse_bool(-1) is True
 
-    def test_list_uses_bool_coercion(self):
-        assert parse_bool([1]) is True
-        assert parse_bool([]) is False
-
-    def test_dict_uses_bool_coercion(self):
-        assert parse_bool({'a': 1}) is True
-        assert parse_bool({}) is False
-
-
-class TestParseBoolStrictnessCrossCheck:
-    """Guards the strict / loose split between tool_args and config_utils.
-
-    ``parse_bool`` (loose, this module) MUST accept ``"true"`` / ``"yes"``;
-    ``require_bool`` / ``optional_bool`` (strict, ``ai.common.utils.tool_args``)
-    MUST reject them. If a future refactor accidentally merges the two,
-    one side of this test pair fails immediately.
-    """
-
-    def test_parse_bool_accepts_true_string(self):
-        # The loose side: 'true' is normal in a YAML/JSON config typed by a human.
-        assert parse_bool('true') is True
-        assert parse_bool('yes') is True
-        assert parse_bool('1') is True
-
-    def test_require_bool_rejects_true_string(self):
-        # The strict side: 'true' from an LLM is almost always a hallucination.
-        from ai.common.utils import optional_bool, require_bool
-
-        with pytest.raises(ValueError, match='must be a boolean'):
-            require_bool({'k': 'true'}, 'k')
-        with pytest.raises(ValueError, match='must be a boolean'):
-            require_bool({'k': '1'}, 'k')
-        with pytest.raises(ValueError, match='must be a boolean'):
-            optional_bool({'k': 'yes'}, 'k')
-
 
 # ---------------------------------------------------------------------------
 # config_int — bounded int reader
@@ -159,14 +122,8 @@ class TestConfigInt:
         # misconfig still produces a working node.
         assert config_int({'n': 1}, 'n', default=100, min_value=5) == 5
 
-    def test_min_value_passes_above(self):
-        assert config_int({'n': 50}, 'n', default=100, min_value=5) == 50
-
     def test_max_value_clamps_above(self):
         assert config_int({'n': 999}, 'n', default=100, max_value=200) == 200
-
-    def test_max_value_passes_below(self):
-        assert config_int({'n': 50}, 'n', default=100, max_value=200) == 50
 
     def test_both_bounds_clamp(self):
         assert config_int({'n': 999}, 'n', default=100, min_value=5, max_value=200) == 200

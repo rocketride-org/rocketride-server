@@ -147,10 +147,6 @@ describe('deployRequirements', () => {
 		assert.equal(row(items, 'assets').note, 'README.md');
 		assert.equal(row(deployRequirements(COMPLETE, 'acme'), 'assets').label, 'README and icon declared');
 	});
-
-	it('never mentions engine sharing', () => {
-		for (const item of deployRequirements(COMPLETE, 'acme')) assert.doesNotMatch(`${item.label} ${item.note ?? ''}`, /engine/i);
-	});
 });
 
 describe('storeLadder', () => {

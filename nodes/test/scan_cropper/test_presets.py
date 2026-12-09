@@ -156,10 +156,6 @@ class TestResolvedValues(unittest.TestCase):
                 if len(parts) == 3 and parts[1] == scan_type:
                     self.assertEqual(config[parts[2]], spec['default'], f'{scan_type} resolves {parts[2]} wrongly')
 
-    def test_the_shared_default_reaches_a_scan_type_without_an_alias(self):
-        config = self._resolve({'profile': 'textured'})
-        self.assertEqual((config['texture'], config['detectSize'], config['maxDepth']), (9.0, 3000, 4))
-
 
 if __name__ == '__main__':
     unittest.main()

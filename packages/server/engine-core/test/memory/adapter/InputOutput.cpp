@@ -72,15 +72,6 @@ TEST_CASE("memory::adapter::InputOutput") {
         REQUIRE(dest == "Hi my name is John");
     }
 
-    SECTION("backupFile") {
-        // open source/target
-
-        // create pipeline
-        // <enc> <comp> <hdr> <hash>
-
-        // target << source
-    }
-
     SECTION("copyFile") {
         {
             file::FileStream source(root / "copySource.dat", file::Mode::WRITE);

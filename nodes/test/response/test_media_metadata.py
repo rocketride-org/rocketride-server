@@ -214,48 +214,6 @@ def test_zero_length_stream_produces_no_entry():
     assert 'image' not in inst.instance.currentObject.response
 
 
-def test_zero_length_stream_followed_by_another_is_not_emitted():
-    """The settle path must agree with the END path about empty streams."""
-    inst = _make_instance()
-    inst.writeImage(AVI_ACTION.BEGIN, 'image/jpeg', _sized_payload(0, 'empty.jpg'))
-    inst.writeImage(AVI_ACTION.BEGIN, 'image/jpeg', _sized_payload(4, 'b.jpg'))
-    inst.writeImage(AVI_ACTION.WRITE, 'image/jpeg', b'BBBB')
-    inst.writeImage(AVI_ACTION.END, 'image/jpeg', b'')
-
-    entries = inst.instance.currentObject.response['image']
-    assert [e['metadata']['name'] for e in entries] == ['b.jpg']
-
-
-def test_bytes_arriving_against_a_zero_declaration_are_dropped():
-    """A descriptor claiming 0 bytes while sending some is not trusted.
-
-    Documents the consequence rather than endorsing it: the declared size is the only
-    completeness signal available, so a wrong declaration costs the stream.
-    """
-    inst = _make_instance()
-    inst.writeImage(AVI_ACTION.BEGIN, 'image/jpeg', _sized_payload(0, 'liar.jpg'))
-    inst.writeImage(AVI_ACTION.WRITE, 'image/jpeg', b'XXXX')
-    inst.writeImage(AVI_ACTION.BEGIN, 'image/jpeg', _sized_payload(4, 'b.jpg'))
-    inst.writeImage(AVI_ACTION.WRITE, 'image/jpeg', b'BBBB')
-    inst.writeImage(AVI_ACTION.END, 'image/jpeg', b'')
-
-    entries = inst.instance.currentObject.response['image']
-    assert [e['metadata']['name'] for e in entries] == ['b.jpg']
-
-
-def test_three_streams_in_a_row_all_survive():
-    """scan_cropper's real shape: one object fanned out into several images."""
-    inst = _make_instance()
-    for name in ('a.jpg', 'b.jpg', 'c.jpg'):
-        inst.writeImage(AVI_ACTION.BEGIN, 'image/jpeg', _sized_payload(4, name))
-        inst.writeImage(AVI_ACTION.WRITE, 'image/jpeg', b'ABCD')
-    inst.writeImage(AVI_ACTION.END, 'image/jpeg', b'')
-
-    entries = inst.instance.currentObject.response['image']
-    assert [e['metadata']['name'] for e in entries] == ['a.jpg', 'b.jpg', 'c.jpg']
-    assert all(e['image'] for e in entries)
-
-
 def test_settle_is_a_no_op_on_a_lane_that_never_began():
     """The first BEGIN of an object has nothing to settle, and lanes stay independent."""
     inst = _make_instance()

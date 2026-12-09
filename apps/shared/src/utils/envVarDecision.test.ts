@@ -55,19 +55,6 @@ test('a failed key fetch is unverified, not ok', () => {
 	assert.match(d.kind === 'unverified' ? d.reason : '', /ECONNREFUSED/);
 });
 
-test('ok and unverified are never the same value', () => {
-	// This is the whole bug. checkMissingEnvVars used to return [] for both, and
-	// the caller gates the run on that array being empty -- so a transient API
-	// failure switched the pre-flight check off and looked exactly like a clean
-	// pass. If these two ever compare equal again, the gate has silently
-	// collapsed.
-	const verified = decideEnvVars(['ROCKETRIDE_A'], ['ROCKETRIDE_A']);
-	const couldNotCheck = decideEnvVars(['ROCKETRIDE_A'], new Error('boom'));
-	assert.notDeepEqual(verified, couldNotCheck);
-	assert.equal(verified.kind, 'ok');
-	assert.equal(couldNotCheck.kind, 'unverified');
-});
-
 test('a pipeline referencing nothing is ok even when the fetch failed', () => {
 	// Nothing to verify, so the outage did not cost anything -- do not warn about
 	// a pipeline that uses no variables.

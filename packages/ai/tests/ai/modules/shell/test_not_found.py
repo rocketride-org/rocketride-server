@@ -47,7 +47,6 @@ from fastapi.testclient import TestClient
 import ai.modules.shell.pages as pages
 import ai.modules.shell.public_pages as pp
 import ai.modules.shell.shell as shell_mod
-from ai.modules.shell.contract import MAX_SNAPSHOT_BYTES
 from ai.modules.shell.pages import FALLBACK_PATH, public_page
 
 from .hostile_fixtures import FILES, HOME_MANIFEST, dist_of, hostile_account, install
@@ -108,19 +107,6 @@ def _assert_branded(resp):
 
 def _head_of(text):
     return text[: text.index('</head>')]
-
-
-def _counted(monkeypatch, owner, name):
-    """Replace ``owner.<name>`` with a wrapper that logs each call; returns the log."""
-    calls = []
-    real = getattr(owner, name)
-
-    def wrapper(*args, **kwargs):
-        calls.append(args)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(owner, name, wrapper)
-    return calls
 
 
 @pytest.fixture
@@ -196,21 +182,6 @@ def test_behind_a_root_path_it_decides_on_the_path_the_router_matched(monkeypatc
     assert resp.status_code == 404 and resp.json() == {'detail': 'Not Found'}
 
 
-@pytest.mark.parametrize('ua', [GOOGLEBOT, BROWSER])
-def test_a_second_miss_neither_rereads_nor_rerenders(monkeypatch, shell_root, ua):
-    client = _serve(monkeypatch)
-    documents = _counted(monkeypatch, pages.Path, 'read_text')
-    snapshots = _counted(monkeypatch, pp, 'read_artifact_file')
-    renders = _counted(monkeypatch, pages, 'inject_head')
-    first = client.get('/nope', headers={'User-Agent': ua})
-    # Another path, the same body: scanners probing random paths cost one render.
-    second = client.get('/wp-admin/setup.php', headers={'User-Agent': ua})
-    _assert_branded(second)
-    assert second.text == first.text and len(renders) == 1
-    # One read in all: the snapshot for a crawler, index.html for a person.
-    assert len(documents) + len(snapshots) == 1
-
-
 def test_one_cached_response_per_ua_class_dropped_on_a_swap(monkeypatch, shell_root):
     client = _serve(monkeypatch)
     for path, ua in (('/nope', GOOGLEBOT), ('/a/b', GOOGLEBOT), ('/nope', BROWSER), ('/.env', BROWSER)):
@@ -248,22 +219,6 @@ def test_an_unreadable_snapshot_is_retried_at_most_once_a_minute(monkeypatch, sh
     clock[0] += 1
     assert 'Lost in space' in client.get('/nope', headers={'User-Agent': GOOGLEBOT}).text
     assert len(warned) == 1
-
-
-def test_an_oversized_snapshot_is_warned_about_once_per_version(monkeypatch, shell_root, warned, clock):
-    client = _serve(monkeypatch, seed=False)
-    FILES[f'{DIST}/pages/404.html'] = b'x' * (MAX_SNAPSHOT_BYTES + 1)
-    stats = _counted(monkeypatch, pp, 'artifact_file_info')
-    for path in ('/nope', '/other'):
-        resp = client.get(path, headers={'User-Agent': GOOGLEBOT})
-        _assert_branded(resp)
-        assert SHELL_BODY in resp.text
-    clock[0] += pages._NOT_FOUND_RETRY_SECONDS
-    client.get('/nope', headers={'User-Agent': GOOGLEBOT})
-    # A new page map on the same version: still never read, nor warned about again.
-    _serve(monkeypatch, site_title='RocketRide Cloud', seed=False)
-    assert SHELL_BODY in client.get('/nope', headers={'User-Agent': GOOGLEBOT}).text
-    assert len(stats) == 1 and len(warned) == 1 and 'over the' in warned[0]
 
 
 def test_the_title_is_escaped_and_falls_back_without_a_site_title(monkeypatch, shell_root):

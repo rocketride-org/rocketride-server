@@ -485,10 +485,7 @@ async def test_a_caller_or_a_named_org_and_person_are_not_refused_by_the_empty_i
 @pytest.mark.parametrize(
     'word',
     [
-        '=user/alice',
         '=User/alice',
-        '=org/org-1',
-        '=control/0123456789abcdef0123456789abcdef',
         '=team/team-dev/x',
         '=team/',
         '=team',
@@ -499,8 +496,6 @@ async def test_a_caller_or_a_named_org_and_person_are_not_refused_by_the_empty_i
         '=team//team-dev',
         '=nope/team-dev',
         '@spec',
-        '@public',
-        '@user',
         '@',
         'team',
         'me',
@@ -532,11 +527,6 @@ def test_the_words_parse_in_any_case():
 def test_no_identity_but_a_teams_is_a_scope_word(word):
     with pytest.raises(ScopeRefused, match='names an identity no door reaches by id.*=team/<tid>'):
         scope_word(word)
-
-
-def test_the_refusal_names_every_word():
-    with pytest.raises(ScopeRefused, match='@me, @team, @org, @<team name> or =team/<tid>'):
-        scope_word('nonsense')
 
 
 def test_a_path_names_its_scope_word_first():

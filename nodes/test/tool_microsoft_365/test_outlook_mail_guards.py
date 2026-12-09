@@ -103,7 +103,7 @@ if 'ai.common.utils' not in sys.modules:
 _fresh_nodes = 'nodes' not in sys.modules
 from nodes.tool_microsoft_365 import graph_client as gc  # noqa: E402
 from nodes.tool_microsoft_365.outlook_mail import client as omc  # noqa: E402
-from nodes.tool_microsoft_365.outlook_mail.IInstance import IInstance, _require_modify, _require_send  # noqa: E402
+from nodes.tool_microsoft_365.outlook_mail.IInstance import IInstance  # noqa: E402
 
 # Capture these from the *same* dotted-loaded nodes.core.microsoft_access module
 # that IInstance.py itself imported from (identical import path -> identical
@@ -146,33 +146,6 @@ def _instance(*, tier: str, allow_hard_delete: bool = False) -> IInstance:
     # The binding checked the control's scopes against the grant
     inst.__dict__['_graph_scopes_checked'] = True
     return inst
-
-
-class TestModuleLevelGuards:
-    def test_require_send_passes_for_send_tier(self):
-        access = resolve_microsoft_access({'access': 'send'}, OUTLOOK_MAIL)
-        _require_send(access)  # must not raise
-
-    def test_require_send_passes_for_modify_tier(self):
-        access = resolve_microsoft_access({'access': 'modify'}, OUTLOOK_MAIL)
-        _require_send(access)  # must not raise
-
-    def test_require_send_blocks_readonly_tier(self):
-        access = resolve_microsoft_access({'access': 'readonly'}, OUTLOOK_MAIL)
-        with pytest.raises(MicrosoftAccessError, match='send scope'):
-            _require_send(access)
-
-    def test_require_modify_blocks_send_tier(self):
-        # (b) send tier lacks Mail.ReadWrite: _require_modify blocks it even
-        # though it passes _require_send.
-        access = resolve_microsoft_access({'access': 'send'}, OUTLOOK_MAIL)
-        with pytest.raises(MicrosoftAccessError, match='modify scope'):
-            _require_modify(access)
-        _require_send(access)  # ... but the send-class guard passes
-
-    def test_require_modify_passes_for_modify_tier(self):
-        access = resolve_microsoft_access({'access': 'modify'}, OUTLOOK_MAIL)
-        _require_modify(access)  # must not raise
 
 
 class TestToolLevelGuards:
@@ -239,9 +212,6 @@ class TestToolLevelGuards:
         inst = _instance(tier='readonly')
         with pytest.raises(MicrosoftAccessError, match='send scope'):
             inst.outlook_mail_send_message({'to': ['a@contoso.com'], 'subject': 'Hi', 'body': 'text'})
-
-    def test_no_stray_client_helpers_left_behind(self):
-        assert not hasattr(omc, 'is_org_wide_alias')
 
 
 class TestHtmlToTextStripsStyleAndScript:

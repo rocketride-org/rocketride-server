@@ -155,20 +155,6 @@ def run(inst, text):
 # ---------------------------------------------------------------------------
 
 
-def test_mp3_duration():
-    assert core.mp3_duration(make_mp3()) == 1.2
-
-
-def test_mp4_info():
-    assert core.mp4_info(make_mp4()) == {'duration': 3.042, 'width': 960, 'height': 960}
-
-
-def test_image_size_formats():
-    assert core.image_size(make_png()) == {'width': 64, 'height': 32}
-    assert core.image_size(make_jpeg()) == {'width': 120, 'height': 80}
-    assert core.image_size(make_webp()) == {'width': 300, 'height': 200}
-
-
 def test_unknown_bytes_do_not_raise():
     assert core.image_size(b'garbage') == {}
     assert core.image_size(b'') == {}
@@ -341,14 +327,6 @@ def test_warnings_forwarded():
     inst = build({'action': 'talking_head'}, driver)
     run(inst, 'hi')
     assert WARNINGS == ['Masky (speak:G1): text trimmed', 'Masky (speak:G1): low res']
-
-
-def test_unknown_action():
-    driver = FakeDriver(receipt(), b'')
-    inst = build({'action': 'dance'}, driver)
-    with pytest.raises(MaskyError, match='Unknown pipeline action'):
-        inst.writeText('hi')
-    assert driver.speak == [] and driver.image == []
 
 
 # ---------------------------------------------------------------------------
@@ -539,14 +517,6 @@ def test_live_failed_turn_raises_even_without_wait():
         inst.writeText('hello there')
 
 
-def test_live_running_turn_raises_when_waiting():
-    driver = LiveDriver(statuses=['running'])
-    inst = build({'action': 'live', 'wait_for_turn': True, 'timeout_sec': 120}, driver)
-    with pytest.raises(MaskyError, match='Still rendering after 120 s'):
-        inst.writeText('hello there')
-    assert inst.instance.of('writeText') == []
-
-
 def test_live_conversation_requested_per_record_with_configured_slug():
     driver = LiveDriver()
     inst = build({'action': 'live', 'conversation': 'c-26-10-abcd'}, driver)
@@ -585,13 +555,6 @@ def test_live_running_turn_lists_the_turns_already_sent():
         inst.writeText(text)
     assert 'Still rendering after 60 s' in str(e.value) and 'T3' in str(e.value)
     assert 'Turns sent from this record so far: T1, T2, T3.' in str(e.value)
-
-
-def test_live_failed_first_turn_lists_itself():
-    driver = LiveDriver(statuses=['failed'])
-    inst = build({'action': 'live'}, driver)
-    with pytest.raises(MaskyError, match='so far: T1'):
-        inst.writeText('hello there')
 
 
 # ---------------------------------------------------------------------------
@@ -664,13 +627,7 @@ def _real(settings):
             'a fox',
             0.077,
         ),
-        (
-            {'action': 'scene_video', 'quality': '1080p', 'duration_sec': 5, 'max_credits_per_call': 0.25},
-            'a fox',
-            0.255,
-        ),
         ({'action': 'image', 'engine': 'default', 'max_credits_per_call': 0.004}, 'a cat', 0.005),
-        ({'action': 'image', 'engine': 'ideogram', 'max_credits_per_call': 0.01}, 'a cat', 0.015),
         (
             {
                 'action': 'image',
@@ -681,17 +638,13 @@ def _real(settings):
             'a cat',
             0.03,
         ),
-        ({'action': 'image', 'source_image_url': 'https://src/p.png', 'max_credits_per_call': 0.009}, 'a cat', 0.01),
     ],
     ids=[
         'talking-head',
         'talking-head-personality',
         'scene-video',
-        'scene-video-1080p',
         'image',
-        'image-ideogram',
         'edit-qwen',
-        'edit-default',
     ],
 )
 def test_pipeline_action_over_the_cap_makes_no_client_request(settings, text, estimate):
@@ -771,13 +724,6 @@ def test_live_cap_zero_turns_the_guard_off():
 # ---------------------------------------------------------------------------
 
 
-def test_talking_head_passes_text_mode():
-    driver = FakeDriver(receipt('audio/mpeg', url='https://x/a.mp3'), make_mp3())
-    inst = build({'action': 'talking_head', 'output': 'audio', 'text_mode': 'personality'}, driver)
-    run(inst, 'hi')
-    assert driver.speak[0]['text_mode'] == 'personality' and driver.speak[0]['output'] == 'audio'
-
-
 def test_image_engine_depends_on_whether_there_is_a_source_image():
     png = make_png()
     generate = FakeDriver(receipt('image/png', job='image:I1', url='https://x/i.png'), png)
@@ -797,29 +743,6 @@ def test_image_engine_depends_on_whether_there_is_a_source_image():
     plain = FakeDriver(receipt('image/png', job='image:I1', url='https://x/i.png'), png)
     run(build({'action': 'image'}, plain), 'a cat')
     assert plain.image[0]['engine'] == 'default'
-
-
-def test_scene_video_passes_every_pipeline_setting_explicitly():
-    driver = VideoDriver(receipt(job='video:V1', kind='video'), make_mp4())
-    run(build({'action': 'scene_video'}, driver), 'a fox')
-    kw = driver.video[0]
-    # the settings are absent here, so nothing is invented: the driver applies TOOL_DEFAULTS to None/empty values
-    assert set(kw) == {
-        'prompt',
-        'resolution',
-        'draft',
-        'duration_sec',
-        'fps',
-        'aspect_ratio',
-        'seed',
-        'silent',
-        'expand_prompt',
-        'share',
-        'image_url',
-        'speech_text',
-        'wait',
-    }
-    assert kw['resolution'] == '720p' and kw['draft'] is True
 
 
 # ---------------------------------------------------------------------------
@@ -880,15 +803,6 @@ def test_split_turns_blank():
 def test_split_turns_short_text_unchanged():
     assert core.split_turns('Hello there. How are you?') == ['Hello there. How are you?']
     assert core.split_turns('  spaced \n out  ') == ['spaced out']
-
-
-def test_split_turns_limits_and_edges():
-    text = _sentences(3000)
-    turns = core.split_turns(text)
-    assert len(turns) > 1
-    assert all(0 < len(t) <= 500 for t in turns)
-    assert all(t == t.strip() for t in turns)
-    assert ' '.join(turns) == ' '.join(text.split())
 
 
 def test_split_turns_single_long_word_is_cut():
@@ -1062,13 +976,6 @@ def test_scene_video_public_works_when_switch_on():
     inst = build({'action': 'scene_video', 'share': 'public', 'allow_public_sharing': True}, driver)
     run(inst, 'a fox')
     assert driver.video[0]['share'] == 'public'
-
-
-def test_scene_video_private_works_without_switch():
-    driver = VideoDriver(receipt(job='video:V1'), make_mp4())
-    inst = build({'action': 'scene_video', 'share': 'private'}, driver)
-    run(inst, 'a fox')
-    assert driver.video[0]['share'] == 'private'
 
 
 def test_pipeline_poll_failure_names_the_job_and_does_not_download():

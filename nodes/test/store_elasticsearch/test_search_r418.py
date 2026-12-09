@@ -18,7 +18,6 @@ that carries neither the host, the credential nor the client's text.
 import socket
 import sys
 import types
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -189,39 +188,6 @@ def test_a_list_holding_a_placeholder_is_a_warning_not_an_exception(no_network, 
     _validator(logical_type, **config).validateConfig()
 
     assert warnings == [words]
-
-
-@pytest.mark.parametrize(
-    'index', [['${ROCKETRIDE_ES_INDEX}'], {'name': '${ROCKETRIDE_ES_INDEX}'}], ids=['list', 'dict']
-)
-def test_an_index_that_is_not_text_does_not_hide_a_bad_port(warnings, index):
-    search_validator.check_elasticsearch({'index': index, 'port': 0})
-
-    assert warnings == ['Index name must be text', 'Port cannot be 0']
-
-
-@pytest.mark.parametrize(
-    'field, words',
-    [
-        ('host', 'Host must be text'),
-        ('collection', 'Collection name must be text'),
-        ('username', 'Username must be text'),
-    ],
-)
-def test_an_opensearch_dict_holding_a_placeholder_is_a_warning(warnings, field, words):
-    config = {'host': 'localhost:9200', 'collection': 'docs', 'auth': 'basic', 'username': 'admin'}
-    config[field] = {'name': '${ROCKETRIDE_OS_VALUE}'}
-
-    search_validator.check_opensearch(config)
-
-    assert warnings == [words]
-
-
-def test_the_validator_imports_no_client_or_probe_helper():
-    """The probes' imports and helpers are gone with them."""
-    source = Path(search_validator.__file__).read_text(encoding='utf-8')
-    for gone in ('from elasticsearch', 'opensearch_client', 'probe_', '_format_error', 'ping(', 'health('):
-        assert gone not in source, gone
 
 
 # =============================================================================
@@ -399,21 +365,6 @@ def test_the_opensearch_start_check_is_bounded_at_ten_seconds(monkeypatch):
     assert glb.client is store_client
     store_client.client.info.assert_not_called()
     store_client.close.assert_not_called()
-
-
-def test_the_opensearch_probe_client_is_closed_when_the_start_check_fails(monkeypatch):
-    client = MagicMock()
-    store_client, probe = MagicMock(), MagicMock()
-    client.side_effect = [store_client, probe]
-    probe.client.info.side_effect = _ConnectionError('Connection refused')
-    module = types.ModuleType('nodes.store_elasticsearch.opensearch_client')
-    module.OpenSearchClient = client
-    monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.opensearch_client', module)
-
-    with pytest.raises(RuntimeError, match='could not reach OpenSearch'):
-        _iglobal('opensearch', {'auth': 'none'})._begin_opensearch(_resolve('opensearch', {'auth': 'none'}))
-
-    probe.close.assert_called_once_with()
 
 
 @pytest.mark.parametrize(

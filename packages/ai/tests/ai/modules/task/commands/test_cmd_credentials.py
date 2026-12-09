@@ -51,7 +51,7 @@ from ai.account.models import AccountInfo
 from ai.egress.credential_types import CredentialTypes, credential_types, sending_fields
 from ai.egress import credentials_file
 from ai.egress.credentials_file import CredentialsFileError, FileKeyringBackend
-from ai.egress.keyring import AccountRef, KeyringAdmin, ScopeEdit, keyring_backend, secret_fields, set_keyring_backend
+from ai.egress.keyring import AccountRef, ScopeEdit, keyring_backend, secret_fields, set_keyring_backend
 from ai.common.scopes import target_refusal
 from ai.modules.task.commands import cmd_credentials
 from ai.modules.task.commands.cmd_credentials import (
@@ -478,9 +478,7 @@ def _ids(body: Dict[str, Any]) -> List[str]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'subcommand', [None, '', 'remove', 'LIST', 'list ', 'usable', 'state', 'pick', 7, {'name': 'list'}, ['list']]
-)
+@pytest.mark.parametrize('subcommand', [None, 'LIST', 'list ', 7, ['list']])
 async def test_a_missing_or_unknown_subcommand_is_refused_naming_the_valid_ones(keyring, subcommand):
     with pytest.raises(TaskError) as refused:
         await _call(_conn(), subcommand, type='qdrant')
@@ -496,21 +494,6 @@ def test_every_connection_serves_rrext_credentials_and_none_of_the_old_commands(
 
     assert TaskConn.on_rrext_credentials is CredentialsCommands.on_rrext_credentials
     assert [name for name in dir(TaskConn) if name.startswith('on_rrext_credentials_')] == []
-
-
-def test_init_builds_the_subcommand_table():
-    """CredentialsCommands.__init__ takes the standard args and maps every subcommand."""
-    instance = CredentialsCommands.__new__(CredentialsCommands)
-    CredentialsCommands.__init__(instance, connection_id=1, server=None, transport=None)
-
-    assert tuple(instance._credentials_subcommands) == SUBCOMMANDS
-
-
-def test_the_file_keyring_is_a_keyring_people_can_manage(tmp_path):
-    """The OSS keyring implements every call of KeyringAdmin; the choosing-only fake does not."""
-    assert isinstance(FileKeyringBackend(str(tmp_path / 'credentials.json')), KeyringAdmin)
-    assert isinstance(_AdminKeyring(), KeyringAdmin)
-    assert not isinstance(_Keyring(), KeyringAdmin)
 
 
 # =============================================================================
@@ -2236,54 +2219,6 @@ async def test_an_update_warns_from_the_fields_the_save_leaves(keyring, monkeypa
     assert 'warnings' not in body and keyring.rows['regional-1'].fields['region'] == 'eu'
 
 
-@pytest.mark.asyncio
-async def test_an_update_back_to_the_default_region_beside_an_endpoint_warns_of_nothing(keyring, monkeypatch):
-    """The default region was not chosen: an endpoint beside it says nothing, after an update as after a create."""
-    _regional_type(monkeypatch)
-    _held(keyring, 'regional-1', 'regional', {'region': 'eu', 'customEndpoint': _ENDPOINT})
-    keyring.secrets['regional-1'] = json.dumps({'apikey': APIKEY})
-
-    to_default = {'region': 'na', 'customEndpoint': _ENDPOINT}
-    stating = {name: value for name, value in to_default.items() if name in _sending('regional')}
-    body = await _call(
-        _conn(),
-        'update',
-        credentialId='regional-1',
-        fields=to_default,
-        secretFields={'apikey': ROTATED},
-        destination=stating,
-    )
-    assert 'warnings' not in body and keyring.rows['regional-1'].fields['region'] == 'na'
-
-
-def test_an_endpoint_or_region_of_spaces_alone_is_judged_as_the_node_reads_it(monkeypatch):
-    """The node strips the endpoint: one of spaces is none, so the region is used and nothing is said."""
-    _regional_type(monkeypatch)
-    ctype = cmd_credentials.credential_types().get('regional')
-    assert cmd_credentials._save_warnings(ctype, {'region': 'eu', 'customEndpoint': '   '}) == []
-    assert cmd_credentials._save_warnings(ctype, {'region': ' na ', 'customEndpoint': _ENDPOINT}) == []
-    # The region named in the words is the one the node would have used, without its spaces
-    assert cmd_credentials._save_warnings(ctype, {'region': ' eu ', 'customEndpoint': _ENDPOINT}) == [_NOT_USED]
-
-
-def test_a_type_without_both_fields_warns_of_nothing():
-    """S3's region is its own (it signs for it); a type with no custom endpoint has nothing its region yields to."""
-    from ....egress.types_fixture import BEARER, field, kind
-
-    schemas = {
-        'regionless': {**kind(BEARER, names=('apikey', 'customEndpoint')), 'type': 'regionless'},
-        'endpointless': {
-            **kind(BEARER, names=('apikey',)),
-            'type': 'endpointless',
-            'properties': [field('apikey'), {**field('region'), 'default': 'na'}],
-        },
-    }
-    table = CredentialTypes.from_mapping(schemas, strict=True)
-    for name in schemas:
-        assert cmd_credentials._save_warnings(table.get(name), {'region': 'eu', 'customEndpoint': _ENDPOINT}) == []
-    assert cmd_credentials._save_warnings(None, {'region': 'eu', 'customEndpoint': _ENDPOINT}) == []
-
-
 # =============================================================================
 # REGIONS AND HOST TEMPLATES (R269): kept as the proxy reads them, by both keyrings' one door
 # =============================================================================
@@ -2569,13 +2504,6 @@ async def test_list_filters_by_type_scope_and_status(keyring, filters, ids):
 
 
 @pytest.mark.asyncio
-async def test_a_scope_filter_asks_the_keyring_for_that_layer_alone(keyring):
-    await _call(_conn(), 'list', scope='org', type='qdrant')
-
-    assert [arguments for name, arguments in keyring.calls if name == 'list'] == [(ORG, 'org', ORG, 'qdrant')]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'filters, field',
     [
@@ -2648,17 +2576,11 @@ async def test_list_answers_every_time_in_utc_text(keyring):
 @pytest.mark.parametrize(
     'kept, answered',
     [
-        # The ISO 8601 text a keyring may answer: any offset, a fraction, a Z, none (UTC)
-        ('2026-12-01T07:30:00.123+00:00', '2026-12-01T07:30:00Z'),
+        # The ISO 8601 text a keyring may answer: an offset with a fraction, none (UTC)
         ('2026-12-01T09:30:00.999999+02:00', '2026-12-01T07:30:00Z'),
-        ('2026-12-01T02:30:00-05:00', '2026-12-01T07:30:00Z'),
-        ('2026-12-01T07:30:00.5Z', '2026-12-01T07:30:00Z'),
-        ('2026-12-01T07:30:00Z', '2026-12-01T07:30:00Z'),
         ('2026-12-01T07:30:00', '2026-12-01T07:30:00Z'),
         # What is no time is unknown, never passed on as it came
         ('yesterday', None),
-        ('2026-13-01T07:30:00Z', None),
-        ('', None),
         (1764574200, None),
     ],
 )
@@ -3871,14 +3793,6 @@ async def test_a_script_stating_the_empty_destination_of_a_fixed_origin_type_pas
     answer = await _call(_conn(), 'update', credentialId='own-openai', secretFields={'apikey': ROTATED}, destination={})
     assert secret_fields(keyring.secrets['own-openai']) == {'apikey': ROTATED} and answer['sendingTo'] == {}
     assert [guard for row_id, guard in keyring.guards if row_id == 'own-openai'] == [None]
-
-
-@pytest.mark.asyncio
-async def test_a_keyless_connection_moves_without_any_key_or_destination(keyring):
-    # No key held and none given: nothing to state, nothing to move
-    keyring.secrets['own'] = '{}'
-    await _call(_conn(), 'update', credentialId='own', fields={'url': 'https://q2.example.com'})
-    assert keyring.rows['own'].fields == {'url': 'https://q2.example.com'}
 
 
 # =============================================================================

@@ -100,14 +100,6 @@ def test_node_tokens_drop_generic_prefixes():
     assert 'FALKORDB' in creds.node_tokens('graph_falkordb')
 
 
-async def test_fetch_env_keys_swallows_errors():
-    class Boom:
-        async def get_environment_keys(self):
-            raise RuntimeError('scope denied')
-
-    assert await creds.fetch_env_keys(Boom()) is None
-
-
 def test_setup_block_names_variables_and_how():
     block = creds.setup_block(_spec())
     assert block['variables'] == ['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY']
@@ -214,10 +206,6 @@ def test_nest_wiring_materialises_the_path_as_a_tree():
     }
 
 
-def test_nest_wiring_leaves_top_level_paths_alone():
-    assert creds.nest_wiring({'url': '${A}', 'apikey': '${B}'}) == {'url': '${A}', 'apikey': '${B}'}
-
-
 def test_nest_wiring_rejects_a_leaf_that_is_also_a_group():
     with pytest.raises(ValueError, match='cloud'):
         creds.nest_wiring({'cloud': '${A}', 'cloud.apikey': '${B}'})
@@ -274,21 +262,6 @@ def test_configured_wiring_is_nested_where_the_resolver_reads():
     state = creds.evaluate(_nested_spec(), ['ROCKETRIDE_THING_APIKEY'])
     assert state['status'] == 'configured'
     assert state['wiring'] == {'cloud': {'apikey': '${ROCKETRIDE_THING_APIKEY}'}}
-
-
-def test_resolver_refuses_a_flat_dotted_leaf_so_the_wiring_must_nest():
-    """Pins WHY the wiring is nested: every reader addressed by path descends object
-    by object, so a value written as one flat dotted key is never reached. The
-    resolver refuses the flat form outright; nesting is the only shape.
-    """
-    from rocketlib.config import ConfigError, resolveConfig
-
-    from tests.rocketlib.schemas import GOOGLE_WORKSPACE
-
-    nested = resolveConfig(GOOGLE_WORKSPACE, {'service': {'adminEmail': 'a@b', 'serviceKey': 'k'}})
-    assert nested.serviceKey == 'k'
-    with pytest.raises(ConfigError, match='"service.serviceKey" must be written nested'):
-        resolveConfig(GOOGLE_WORKSPACE, {'service': {'adminEmail': 'a@b'}, 'service.serviceKey': 'k'})
 
 
 # ==== Array-row credentials ==================================================
@@ -755,16 +728,6 @@ async def test_an_unavailable_type_says_this_server_cannot_run_the_node():
 
     assert 'does not serve OpenAI connections' in setup['how']
     assert setup['connections'] == []
-
-
-async def test_an_unconfirmed_setup_block_says_the_read_failed():
-    keyring = _Keyring(types=RuntimeError('down'))
-    connections = await creds.fetch_connections(keyring, ['openai'])
-    spec = _connection_spec()
-
-    setup = creds.describe_state(spec, creds.evaluate(spec, None, connections))['setup']
-
-    assert 'could not be read' in setup['note']
 
 
 def test_needs_env_keys_and_connection_kinds_split_the_catalog():

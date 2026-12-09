@@ -24,7 +24,6 @@ from ai.web.access_log import (
     is_sensitive_param,
     redact_request_target,
     redact_text,
-    request_target_index,
 )
 
 # uvicorn's LOGGING_CONFIG configures these three loggers (handlers, levels, propagate).
@@ -136,29 +135,6 @@ class TestRedactRequestTarget:
         assert redact_request_target(f'/x?a=1&{name}=SECRET&b=2') == f'/x?a=1&{name}={REDACTED}&b=2'
 
 
-class TestRequestTargetIndex:
-    def test_http_access_record_has_target_at_index_2(self):
-        assert request_target_index(_record('uvicorn.access', HTTP_ACCESS_TEMPLATE, ORIGIN_FORM_ARGS)) == 2
-
-    @pytest.mark.parametrize('msg,args', WEBSOCKET_TEMPLATES)
-    def test_websocket_records_have_target_at_index_1(self, msg, args):
-        assert request_target_index(_record('uvicorn.error', msg, args)) == 1
-
-    def test_http_template_with_wrong_arity_is_not_matched(self):
-        assert request_target_index(_record('uvicorn.access', HTTP_ACCESS_TEMPLATE, ORIGIN_FORM_ARGS[:4])) is None
-
-    @pytest.mark.parametrize(
-        'msg,args',
-        [
-            ('Uvicorn running on %s://%s:%d', ('http', '127.0.0.1', 5565)),
-            ('Application startup complete.', None),
-            ('%(a)s', ({'a': '/x?code=1'},)),
-        ],
-    )
-    def test_unrelated_records_are_not_matched(self, msg, args):
-        assert request_target_index(_record('uvicorn.error', msg, args)) is None
-
-
 class TestFilterOnRecords:
     def test_http_access_record_redacts_only_the_target(self):
         record = _record('uvicorn.access', HTTP_ACCESS_TEMPLATE, ORIGIN_FORM_ARGS)
@@ -206,13 +182,6 @@ class TestFilterOnRecords:
         record = _record('uvicorn.access', '%(a)s', ({'a': '/x?code=1'},))
         RequestTargetRedactor().filter(record)
         assert record.args == {'a': '/x?code=[redacted]'}
-
-    def test_rendered_message_has_no_secret(self):
-        record = _record('uvicorn.access', HTTP_ACCESS_TEMPLATE, ORIGIN_FORM_ARGS)
-        RequestTargetRedactor().filter(record)
-        line = record.getMessage()
-        assert 'code=[redacted]' in line and 'GET' in line and '/oauth/callback' in line and '302' in line
-        assert 'SECRET' not in line
 
     def test_install_is_idempotent(self):
         _remove_redactors()

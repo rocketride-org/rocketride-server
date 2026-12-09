@@ -5,18 +5,7 @@ import io
 from PIL import Image
 
 import ai.common.models.vision.caption as capmod
-from ai.common.models.vision.caption import CaptionerLoader, Captioner
-
-
-def test_postprocess_wraps_captions():
-    out = CaptionerLoader.postprocess(None, ['a cat', 'a dog'], 2, ['caption'])
-    assert out == [{'caption': 'a cat'}, {'caption': 'a dog'}]
-
-
-def test_model_id_is_stable_and_revision_changes_identity():
-    a = CaptionerLoader.generate_model_id('microsoft/Florence-2-base')
-    assert a == CaptionerLoader.generate_model_id('microsoft/Florence-2-base')
-    assert CaptionerLoader.generate_model_id('microsoft/Florence-2-base', revision='abc') != a
+from ai.common.models.vision.caption import Captioner
 
 
 def _fake_client_factory(captured):

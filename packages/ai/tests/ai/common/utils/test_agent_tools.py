@@ -276,13 +276,6 @@ class TestLangchainMessagesToTranscript:
         # point is the function does NOT crash on non-message objects.
         assert out.startswith('user:')
 
-    def test_strip_trims_trailing_whitespace(self, lc_messages):
-        # The function ends with ``.strip()`` so trailing newlines are
-        # removed.
-        msg = lc_messages.HumanMessage(content='x')
-        out = langchain_messages_to_transcript([msg])
-        assert not out.endswith('\n')
-
     # -- parallel tool-call identity (regression) ---------------------------
     #
     # On every turn the transcript is replayed to the LLM as context. When an

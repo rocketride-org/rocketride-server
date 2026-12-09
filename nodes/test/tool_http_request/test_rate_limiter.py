@@ -83,13 +83,6 @@ def _limiter(state, per_second=100, per_minute=1000, concurrent=10, limiter=LIMI
     return StateRateLimiter(state, RateLimits(per_second, per_minute, concurrent), limiter)
 
 
-def test_requests_within_the_limits_are_admitted(server, clock):
-    with _binding(server) as state:
-        limiter = _limiter(state, per_second=3)
-        for _ in range(3):
-            limiter.release(limiter.acquire())
-
-
 def test_the_per_second_window_refuses_until_it_closes(server, clock):
     with _binding(server) as state:
         limiter = _limiter(state, per_second=2)

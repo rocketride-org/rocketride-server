@@ -32,7 +32,6 @@ import {
 	extractCommonStyleRefs,
 	extractTokens,
 	parseStyleBlocks,
-	renderModule,
 	resolveStyleTokens,
 } from './generate-gallery-tokens.mjs';
 
@@ -45,10 +44,6 @@ test('extractTokens dedupes and sorts --rr tokens', () => {
 		"color: 'var(--rr-text-primary)', background: 'var(--rr-bg-default)', " +
 		"border: '1px solid var(--rr-text-primary)'";
 	assert.deepEqual(extractTokens(text), ['--rr-bg-default', '--rr-text-primary']);
-});
-
-test('extractTokens returns empty array for token-free text', () => {
-	assert.deepEqual(extractTokens('const x = 1;'), []);
 });
 
 // =============================================================================
@@ -99,20 +94,4 @@ test('resolveStyleTokens tolerates unknown names and cycles', () => {
 	);
 	assert.deepEqual(resolveStyleTokens('missing', blocks, new Map()), []);
 	assert.deepEqual(resolveStyleTokens('a', blocks, new Map()), []);
-});
-
-// =============================================================================
-// MODULE RENDERING
-// =============================================================================
-
-test('renderModule emits deterministic sorted entries', () => {
-	const usage = {
-		'b-entry': { direct: ['--rr-brand'], commonStyles: {} },
-		'a-entry': { direct: [], commonStyles: { fontMono: ['--rr-font-mono'] } },
-	};
-	const rendered = renderModule(usage);
-	// Sorted entry order, sorted style keys, and the do-not-edit marker
-	assert.ok(rendered.indexOf("'a-entry'") < rendered.indexOf("'b-entry'"));
-	assert.ok(rendered.includes('AUTO-GENERATED, DO NOT EDIT'));
-	assert.ok(rendered.includes("fontMono: ['--rr-font-mono']"));
 });

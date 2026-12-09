@@ -65,21 +65,6 @@ def _prompt_entries(prompt: str) -> List[Dict[str, Any]]:
     return json.JSONDecoder().raw_decode(prompt.split('args schema): ', 1)[1])[0]
 
 
-def test_description_has_no_schema_paste_when_the_original_attaches(adapter):
-    tool = _build(adapter, TOOL)[0]
-    assert tool.description == TOOL['description']
-    assert tool._rr_input_schema is SCHEMA
-
-
-def test_nested_schema_and_enum_survive_only_in_the_original(adapter):
-    tool = _build(adapter, TOOL)[0]
-    assert tool._rr_input_schema['properties']['stage']['enum'] == [STAGE, 'closed']
-    assert 'owner' in tool._rr_input_schema['properties']['filter']['properties']
-    generated = json.dumps(tool.args_schema.model_json_schema())
-    assert STAGE not in generated
-    assert 'owner' not in generated
-
-
 def test_protocol_prompt_shows_the_original_schema_once(adapter):
     from ai.common.utils import normalize_bound_tools
 

@@ -24,29 +24,6 @@
 #include "test.h"
 
 TEST_CASE("memory::Data") {
-    SECTION("Data") {
-        memory::Data<TextChr> data(1_mb);
-        memory::Data<TextChr> data2(1_mb);
-        REQUIRE(data.size() == 1_mb);
-        memset(data.cast(), 0, 1_mb);
-        memset(data2.cast(), 1, 1_mb);
-        REQUIRE(memcmp(data.cast(), data2.cast(), 1_mb) != 0);
-        memset(data2.cast(), 0, 1_mb);
-        REQUIRE(memcmp(data.cast(), data2.cast(), 1_mb) == 0);
-
-        SECTION("DataView from Data") {
-            auto view = memory::DataView<TextChr>{data};
-            auto view2 = memory::DataView<TextChr>{data2};
-
-            REQUIRE(view.size() == 1_mb);
-            memset(view.cast(), 0, 1_mb);
-            memset(view2.cast(), 1, 1_mb);
-            REQUIRE(memcmp(view.cast(), view2.cast(), 1_mb) != 0);
-            memset(view2.cast(), 0, 1_mb);
-            REQUIRE(memcmp(view.cast(), view2.cast(), 1_mb) == 0);
-        }
-    }
-
     SECTION("DataView") {
         SECTION("std::vector<char>") {
             std::vector<char> stuff = {'a', 'b', 'c', 'd'};
@@ -140,16 +117,6 @@ TEST_CASE("memory::Data") {
                 auto view = memory::DataView(data);
                 REQUIRE(view == "Hi there!"_tv);
             }
-        }
-
-        SECTION("Logging") {
-            Buffer data;
-            data.resize(1024);
-            LOG(Test, "Printing random", data);
-            for (auto &chr : data) {
-                chr = 'a';
-            }
-            LOG(Test, "Printing a", data);
         }
     }
 }

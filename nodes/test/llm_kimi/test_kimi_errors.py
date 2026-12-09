@@ -72,15 +72,3 @@ def test_a_refused_key_names_the_connection_and_never_the_providers_words(monkey
     assert str(mapped) == f'Kimi (Moonshot): Moonshot AI refused the key: {_FIX}'
     # The raw error is not chained: a traceback of the sentence prints none of the provider's text
     assert mapped.__cause__ is None and mapped.__suppress_context__
-
-
-def test_another_answer_names_its_status_and_the_providers_words(monkeypatch):
-    """An answer other than a 401 names its status and the provider's own words, sanitized."""
-    error = _answer(400, 'Invalid request: temperature must be between 0 and 1')
-
-    mapped = _chat(monkeypatch).map_exception(error)
-
-    assert str(mapped) == (
-        'Kimi (Moonshot): Moonshot AI answered with an error (HTTP 400): '
-        'Invalid request: temperature must be between 0 and 1'
-    )

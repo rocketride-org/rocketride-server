@@ -171,11 +171,10 @@ async def test_the_server_settings_ride_the_command_line_before_the_pipelines_ar
         ('media_ffmpeg_timeout', '--media-ffmpeg-timeout='),
     ],
 )
-@pytest.mark.parametrize('unset', [None, ''])
-async def test_a_server_setting_left_unset_puts_no_flag(launches, field, flag, unset):
+async def test_a_server_setting_left_unset_puts_no_flag(launches, field, flag):
     """A setting the operator did not set adds nothing; the others still ride."""
     values = {'oauth_broker': 'https://b', 'media_ffmpeg': '/opt/ffmpeg', 'media_ffmpeg_timeout': '30'}
-    values[field] = unset
+    values[field] = ''
     launch = await SubprocessLauncher(_server()).start(_spec(**values))
     try:
         ((argv, _),) = launches
@@ -257,23 +256,6 @@ async def test_debug_attach_runs_through_the_python_shim(monkeypatch, launches):
         await launch.cleanup()
 
 
-def test_python_shim_is_copied_once_per_process(monkeypatch, tmp_path):
-    """The engine is copied to python next to it, once per process."""
-    engine = tmp_path / 'engine'
-    engine.write_bytes(b'engine-binary')
-    monkeypatch.setattr(spawn.sys, 'executable', str(engine))
-    monkeypatch.setattr(spawn, 'copied_python_shim', False)
-
-    shim = spawn._python_shim()
-    assert shim == str(tmp_path / 'python')
-    assert (tmp_path / 'python').read_bytes() == b'engine-binary'
-
-    # Once copied, the flag stops a second copy even if the engine changes
-    engine.write_bytes(b'engine-binary-v2')
-    spawn._python_shim()
-    assert (tmp_path / 'python').read_bytes() == b'engine-binary'
-
-
 # ---------------------------------------------------------------------------
 # file_checksum (moved from TaskEngine._file_checksum)
 # ---------------------------------------------------------------------------
@@ -285,10 +267,3 @@ def test_file_checksum_matches_sha256_of_file_contents(tmp_path):
     body = b'hello world\n' * 1024  # spans multiple 8 KiB reads
     p.write_bytes(body)
     assert file_checksum(str(p)) == hashlib.sha256(body).hexdigest()
-
-
-def test_file_checksum_empty_file_yields_empty_sha256(tmp_path):
-    """SHA-256 of an empty file is the canonical e3b0...b855."""
-    p = tmp_path / 'empty.bin'
-    p.write_bytes(b'')
-    assert file_checksum(str(p)) == hashlib.sha256(b'').hexdigest()

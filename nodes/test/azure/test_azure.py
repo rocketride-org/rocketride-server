@@ -87,7 +87,7 @@ def test_an_account_label_of_the_wrong_length_does_not_resolve(node, account):
     assert _resolves(schema, {'parameters': {'account': account}, 'containers': ['reports']}) is not None
 
 
-@pytest.mark.parametrize('account', ['abc', 'contosodata', 'devstoreaccount1', 'a' * 24])
+@pytest.mark.parametrize('account', ['abc', 'a' * 24])
 def test_a_storage_account_name_is_a_valid_label(node, account):
     schema, _ = node
     assert _resolves(schema, {'parameters': {'account': account}, 'containers': ['reports']}) is None

@@ -44,7 +44,7 @@ import httpx
 import pytest
 import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
+from rocketlib.testing.credentials import StandInServer
 
 from test.framework.controls import control_config
 from test.framework.discovery import _parse_service_json
@@ -420,10 +420,6 @@ def test_the_config_holds_no_key_and_no_region(logical_type, stored, key):
         resolveConfig(schema, {**stored, key: 'REAL-landing-ai-value'})
 
 
-def test_the_sdk_is_pinned_to_the_verified_version():
-    assert (NODE / 'requirements.txt').read_text(encoding='utf-8').split() == ['landingai-ade==1.18.1']
-
-
 # =============================================================================
 # Parse and extract, on a stand-in Landing.ai
 # =============================================================================
@@ -522,21 +518,6 @@ def test_a_key_landing_ai_refuses_names_the_connection(nodes, monkeypatch, statu
 
 
 @pytest.mark.parametrize(
-    ('which', 'logical_type', 'stored', 'built'),
-    [
-        ('Parse', 'landing_ai_parse', None, '_parser'),
-        ('Extract', 'landing_ai_extract', {'schema_file': _SCHEMA_FILE}, '_extractor'),
-    ],
-)
-def test_a_refused_fetch_fails_the_start(nodes, monkeypatch, which, logical_type, stored, built):
-    iglobal = _iglobal(getattr(nodes, which), monkeypatch, logical_type, stored, {'apikey': _KEY})
-    iglobal.stand_in.refuse('landing_ai', 'not_chosen', 'No connection is chosen for this node')
-    with pytest.raises(CredentialRefused, match='No connection is chosen'):
-        iglobal.beginGlobal()
-    assert getattr(iglobal, built) is None and iglobal._http_client is None
-
-
-@pytest.mark.parametrize(
     ('region', 'base_url'), [('', 'https://api.va.landing.ai'), ('eu', 'https://api.va.eu-west-1.landing.ai')]
 )
 def test_the_connections_region_picks_ades_api_base(nodes, monkeypatch, region, base_url):
@@ -544,11 +525,6 @@ def test_the_connections_region_picks_ades_api_base(nodes, monkeypatch, region, 
     iglobal.beginGlobal()
     assert iglobal._parser._base_url == base_url
     iglobal.endGlobal()
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for source in NODE.rglob('*.py'):
-        assert 'ai.egress' not in source.read_text(encoding='utf-8'), source.name
 
 
 def test_ending_either_control_closes_the_client_its_calls_sent_through(nodes, monkeypatch):

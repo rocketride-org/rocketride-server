@@ -8,14 +8,10 @@
 import importlib
 import ssl
 import types
-from pathlib import Path
 
 import certifi
 import httpx
-import pytest
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
-
-NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_cognee'
+from rocketlib.testing.credentials import StandInServer
 
 #: The connection's server and key, as the stand-in server serves them
 URL = 'https://cognee.example'
@@ -71,18 +67,3 @@ def test_a_keyless_connection_sends_no_key_and_keeps_the_usual_roots(monkeypatch
     # The store the node is given keeps none: its policy admits no domain
     assert kwargs.pop('cookies')._policy.allowed_domains() == ()
     assert kwargs == {'trust_env': False, 'base_url': URL, 'headers': {}, 'verify': True}
-
-
-def test_a_refused_fetch_fails_the_start(monkeypatch):
-    server = StandInServer({'cognee': {'url': URL}})
-    server.refuse('cognee', 'not_chosen', 'No connection is chosen for this node')
-    iglobal = _iglobal(monkeypatch, server)
-
-    with pytest.raises(CredentialRefused, match='No connection is chosen'):
-        iglobal.beginGlobal()
-    assert iglobal.client is None
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in NODE.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name

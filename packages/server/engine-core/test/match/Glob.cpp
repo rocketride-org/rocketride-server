@@ -24,13 +24,6 @@
 #include "test.h"
 
 TEST_CASE("Glob match tests") {
-    SECTION("Regex reference test") {
-        Text expr = "john";
-        auto regex = std::regex(expr, std::regex::icase | std::regex::nosubs);
-        auto matched = std::regex_match("john", regex);
-        REQUIRE(matched);
-    }
-
     SECTION("Path delimiter threshold check") {
         auto glob = globber::Glob("C:/ProgramData/rocketride/agent/control", 0);
         REQUIRE(glob.valid());

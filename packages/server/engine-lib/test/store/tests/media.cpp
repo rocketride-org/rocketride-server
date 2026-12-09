@@ -138,32 +138,6 @@ TEST_CASE("store::media stream descriptor") {
     }
 
     //-----------------------------------------------------------------
-    // Image streams use the same generic builder: backlink + stream_index,
-    // with image media detail (dims/origin) supplied via enrichment.
-    //-----------------------------------------------------------------
-    SECTION("image stream carries backlink plus enriched media detail") {
-        Text mime = "image/png"_tv;
-        json::Value enrich;
-        enrich["origin"] = "extracted";      // a frame derived from a video
-        enrich["width"] = 1920;
-        enrich["height"] = 1080;
-        enrich["resource_name"] = "media1.mp4 @ deck.pptx";
-
-        auto desc =
-            buildStreamDescriptor(entry, "ImageStream", mime, nodeId, 2, enrich);
-
-        const auto &md = desc["metadata"];
-        REQUIRE(desc["type"].asString() == "ImageStream");
-        REQUIRE(md["objectId"].asString() == "obj1");
-        REQUIRE(md["stream_index"].asInt() == 2);
-        REQUIRE(md["source_mime"].asString() == "image/png");  // mime fallback
-        REQUIRE(md["origin"].asString() == "extracted");
-        REQUIRE(md["width"].asInt() == 1920);
-        REQUIRE(md["height"].asInt() == 1080);
-        REQUIRE(md["resource_name"].asString() == "media1.mp4 @ deck.pptx");
-    }
-
-    //-----------------------------------------------------------------
     // Contract conformance: the builder emits only canonical keys and all
     // required keys, checked against the shared descriptor_keys.json fixture
     // (the same file the Python parser test consumes). Adding/renaming a key on

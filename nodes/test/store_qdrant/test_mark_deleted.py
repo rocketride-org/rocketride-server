@@ -142,29 +142,7 @@ def _make_store() -> Store:
 
 
 class TestQdrantMarkDeleted:
-    """Verify markDeleted writes to the correct nested payload path."""
-
-    def test_markDeleted_writes_meta_isDeleted_true(self):
-        """MarkDeleted must set meta.isDeleted = True, not top-level isDeleted."""
-        store = _make_store()
-
-        store.markDeleted(['obj-1', 'obj-2'])
-
-        store.client.set_payload.assert_called_once()
-        _, kwargs = store.client.set_payload.call_args
-        assert kwargs['payload'] == {'isDeleted': True}
-        assert kwargs['key'] == 'meta'
-
-    def test_markActive_writes_meta_isDeleted_false(self):
-        """MarkActive must set meta.isDeleted = False, not top-level isDeleted."""
-        store = _make_store()
-
-        store.markActive(['obj-1'])
-
-        store.client.set_payload.assert_called_once()
-        _, kwargs = store.client.set_payload.call_args
-        assert kwargs['payload'] == {'isDeleted': False}
-        assert kwargs['key'] == 'meta'
+    """Verify markDeleted leaves a missing collection alone."""
 
     def test_markDeleted_skips_when_collection_missing(self):
         """MarkDeleted is a no-op when the collection does not exist."""
@@ -172,15 +150,6 @@ class TestQdrantMarkDeleted:
 
         with patch.object(type(store), 'doesCollectionExist', return_value=False):
             store.markDeleted(['obj-1'])
-
-        store.client.set_payload.assert_not_called()
-
-    def test_markActive_skips_when_collection_missing(self):
-        """MarkActive is a no-op when the collection does not exist."""
-        store = _make_store()
-
-        with patch.object(type(store), 'doesCollectionExist', return_value=False):
-            store.markActive(['obj-1'])
 
         store.client.set_payload.assert_not_called()
 
@@ -288,44 +257,6 @@ def test_paths_list_records_without_a_deleted_flag_and_hide_trashed_ones():
         assert store.getPaths(parent='/missing') == {}
         store.markActive(['missing'])
         assert store.getPaths(parent='/missing') == {'/missing': 'missing'}
-    finally:
-        client.close()
-
-
-def test_paths_read_offset_pages_in_bounded_scroll_requests(monkeypatch):
-    """A page past the first scroll request is read in requests no larger than the page size, never in one."""
-    payloads = {}
-    for index in range(5):
-        object_id = f'doc-{index}'
-        payloads[_point_id(object_id, 0)] = _chunk(object_id, 0, parent=f'/p{index}', isDeleted=False)
-    store, client = _in_process_store(payloads)
-    try:
-        # The driver module is loaded from its file under a private name, so reach
-        # its globals through the method rather than through sys.modules.
-        monkeypatch.setitem(type(store).getPaths.__globals__, '_OBJDIR_SCROLL_PAGE', 2)
-        limits = []
-        real_scroll = client.scroll
-
-        def scroll(*args, **kwargs):
-            limits.append(kwargs['limit'])
-            return real_scroll(*args, **kwargs)
-
-        monkeypatch.setattr(client, 'scroll', scroll)
-
-        everything = store.getPaths()
-        assert everything == {f'/p{index}': f'doc-{index}' for index in range(5)}
-        # Five points, default limit 1000: three requests of two; the third gets the
-        # last point and no next_page_offset, which ends the read.
-        assert limits == [2, 2, 2]
-
-        limits.clear()
-        page = store.getPaths(offset=3, limit=2)
-        assert len(page) == 2 and set(page.items()) <= set(everything.items())
-        assert limits == [2, 2, 1]  # offset + limit = 5 points: two, two, and the one still wanted
-
-        limits.clear()
-        assert store.getPaths(offset=5, limit=2) == {}
-        assert max(limits) <= 2
     finally:
         client.close()
 

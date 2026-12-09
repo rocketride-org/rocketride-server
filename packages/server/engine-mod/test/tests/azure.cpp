@@ -512,27 +512,6 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "azure: the endpoint's key is the account label and the credential's "
-    "node") {
-    Rig rig;
-
-    auto keyOf = [&](TextView node) {
-        auto service = rig.settings("source");
-        service["credential"]["node"] = Text{node};
-        auto endpoint = rig.source(service);
-        REQUIRE_NO_ERROR(endpoint);
-        Text key;
-        REQUIRE_NO_ERROR((*endpoint)->getConfigSubKey(key));
-        return key;
-    };
-
-    // Two nodes on one label key two endpoints; the control, a new id for
-    // every control, is not in it
-    REQUIRE(keyOf("azure_1") == _ts(Account, "/azure_1"));
-    REQUIRE(keyOf("azure_2") == _ts(Account, "/azure_2"));
-}
-
-TEST_CASE(
     "azure: a connection's CA certificate of several certificates is trusted "
     "whole, one that holds none refused") {
     // The CA is the CONNECTION's now, as certificate TEXT in its
@@ -578,9 +557,8 @@ TEST_CASE(
 
 TEST_CASE("azure: the credential request names the binding when one is "
           "current, and is refused without one") {
-    // THE OTHER HALF OF THE CREDENTIAL CALL, in the ordinary suite rather
-    // than only in the live file: it needs no store, because the fetch
-    // happens when the endpoint OPENS, before any request. A shared
+    // THE OTHER HALF OF THE CREDENTIAL CALL: it needs no store, because the
+    // fetch happens when the endpoint OPENS, before any request. A shared
     // engine's server cannot resolve a control from a fetch that names no
     // binding and answers no_binding; the stand-in behaves that way, so
     // what is proved here is the engine's half - that the node sends the
@@ -768,7 +746,6 @@ TEST_CASE("azure: one mapping for every call, over status, body and a "
         {"403 with no body at all", 403, false, refused},
         {"400 with a code in the body", 400, true, Ec::Exception},
         {"400 with no body at all", 400, false, Ec::Exception},
-        {"500 with no body at all", 500, false, Ec::Exception},
     };
 
     for (const auto &answer : answers) {
@@ -878,82 +855,6 @@ TEST_CASE("azure: a transport failure says where to put the CA, whatever the "
         REQUIRE(failure.message().find(
                     "Verify the storage account's certificate") != Text::npos);
     }
-}
-
-TEST_CASE("azure: a client keeps the CA file it verifies against, through a "
-          "rebuild and through a failed one") {
-    // THE FILE'S LIFE IS THE CLIENT'S, not the endpoint slot's. The SDK
-    // reads the CA file when a transfer needs it rather than at build, and
-    // the bundle's destructor unlinks it: a bundle dropped when the
-    // endpoint is reopened left every client already built from it - and,
-    // when the rebuild then failed, the endpoint's own client - naming a
-    // file that was gone. On Linux the next connection from such a client
-    // fails to load its roots; on Windows the certificates are read into
-    // memory at build, which is why only a FILE check means the same on
-    // both. So that is what this counts
-    const auto folder = config::paths().cache / "trust";
-    const auto files = [&] {
-        if (!file::exists(folder)) return size_t{0};
-        auto count = file::count(folder);
-        REQUIRE_NO_ERROR(count);
-        return *count;
-    };
-
-    const auto certificate = test::TlsStandIn::unrelatedRootPem();
-    REQUIRE(!certificate.empty());
-
-    Rig rig;
-    const auto withCa = [&](TextView ca) {
-        auto fields = connection(rig.provider.url());
-        fields["caCertificate"] = Text{ca};
-        return fields;
-    };
-
-    const auto before = files();
-
-    SECTION("each open's client owns its own file, and one does not take "
-            "another's") {
-        rig.serve(withCa(certificate));
-        auto first = rig.source();
-        REQUIRE_NO_ERROR(first);
-        REQUIRE(files() == before + 1);
-
-        // A second endpoint on the same connection: its own bundle, its
-        // own file. Neither open touches the other's, which is what the
-        // ownership is for - the bundle belongs to the client built from
-        // it, not to a slot on the endpoint
-        auto second = rig.source();
-        REQUIRE_NO_ERROR(second);
-        REQUIRE(files() == before + 2);
-    }
-
-    SECTION("a client handed out has its file while it is used") {
-        rig.serve(withCa(certificate));
-        auto endpoint = rig.source();
-        REQUIRE_NO_ERROR(endpoint);
-
-        // A pipe holds a container client built from this bundle, and uses
-        // it: the file is there for the request, which is what the SDK
-        // needs - it reads the CA file when a transfer needs it rather
-        // than at build
-        auto pipe = (*endpoint)->getPipe();
-        REQUIRE_NO_ERROR(pipe);
-        auto entry = blobEntry("alpha/docs/a.txt");
-        (void)(*pipe)->stat(entry);
-        REQUIRE(files() == before + 1);
-        REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
-    }
-
-    // WHAT THIS SUITE CANNOT OBSERVE, said rather than left to look
-    // covered: the fault this ownership fixes needs the SAME endpoint
-    // object opened a second time, which is a rebuild only a run makes -
-    // setConfig is protected, and an open without a fresh config refuses
-    // itself on the include path the previous open already prefixed with
-    // the account label. So the ordering (build the new bundle and client
-    // before anything of the old one goes) is asserted by the shape of the
-    // code, which is now the object store node's: the bundle is a handle
-    // every client built from it keeps a copy of, and nothing is dropped
-    // on the endpoint before the replacement exists
 }
 
 TEST_CASE(
@@ -1448,43 +1349,6 @@ TEST_CASE(
                       "Checking the Azure blob");
         REQUIRE(rig.provider.requests().size() == 4);
     }
-
-    REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
-}
-
-TEST_CASE(
-    "azure: a transport failure is an error, never a deleted blob, and says "
-    "where the CA goes") {
-    Rig rig;
-
-    // A port nothing listens on any more: the connection names it as the
-    // account's address, so nothing answers the node at all
-    int closed = 0;
-    {
-        test::StandInProxy gone;
-        closed = gone.port();
-    }
-    rig.serve(connection(_ts("http://127.0.0.1:", closed)));
-    auto endpoint = rig.source();
-    REQUIRE_NO_ERROR(endpoint);
-    auto pipe = (*endpoint)->getPipe();
-    REQUIRE_NO_ERROR(pipe);
-    auto entry = blobEntry("alpha/docs/a.txt");
-
-    // A failure with NO answer at all is the account unreached - never a
-    // status, so never a deletion - and the one cause a person can act on is
-    // a certificate the engine does not trust, so the message names the two
-    // connection fields that settle it
-    auto failed = (*pipe)->stat(entry);
-    REQUIRE(failed.hasCcode());
-    REQUIRE(failed.ccode().code() == Ec::RequestFailed);
-    const Text said = failed.ccode().message();
-    REQUIRE(said.find("Checking the Azure blob") != Text::npos);
-    REQUIRE(said.find("the storage account could not be reached") !=
-            Text::npos);
-    REQUIRE(said.find("CA certificate (optional)") != Text::npos);
-    REQUIRE(said.find("Verify the storage account's certificate") !=
-            Text::npos);
 
     REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
 }

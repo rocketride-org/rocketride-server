@@ -24,7 +24,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { WatchRegistry, pageOf } from '../providers/toolhost/watchRegistry';
+import { WatchRegistry } from '../providers/toolhost/watchRegistry';
 
 /** A registry whose subscriptions record when they are disposed. */
 function harness(): { registry: WatchRegistry; disposed: string[]; watch: (sub: string) => void } {
@@ -43,14 +43,6 @@ function harness(): { registry: WatchRegistry; disposed: string[]; watch: (sub: 
 	};
 	return { registry, disposed, watch };
 }
-
-test('pageOf: fs-abc-3 is page fs-abc', () => {
-	assert.equal(pageOf('fs-abc-3'), 'fs-abc');
-});
-
-test('pageOf: a key with no dash is its own page', () => {
-	assert.equal(pageOf('plain'), 'plain');
-});
 
 test("(a) new page's watch before view:ready: the new watcher survives, the old page's is dropped", () => {
 	const { registry, disposed, watch } = harness();

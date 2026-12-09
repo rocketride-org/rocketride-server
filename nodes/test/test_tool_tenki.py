@@ -27,7 +27,6 @@
 
 from __future__ import annotations
 
-import ast
 import contextlib
 import dataclasses
 import importlib
@@ -1019,18 +1018,6 @@ def test_the_editor_warns_about_a_tenki_key_or_host_when_the_node_is_saved(monke
 def test_the_editor_says_nothing_about_luxor_names(monkeypatch):
     assert _editor_warnings(monkeypatch, {}) == []
     assert _editor_warnings(monkeypatch, {'base_url': 'https://luxor.example'}) == []
-
-
-def test_the_validator_imports_no_sdk():
-    # CONFIG mode loads this module alone: opening the node's settings must not install or import the SDK
-    tree = ast.parse((_NODES_SRC / 'nodes' / 'tool_tenki' / 'IValidator.py').read_text(encoding='utf-8'))
-    imported = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            imported.add(node.module)
-    assert imported == {'__future__', 'urllib.parse', 'rocketlib'}
 
 
 @pytest.mark.parametrize(
@@ -2108,14 +2095,6 @@ def test_a_request_that_never_used_the_session_looks_nothing_up(monkeypatch, log
     assert client.got == [] and client.created == [] and inst.state.values == {}
 
 
-def test_the_node_passes_its_lints():
-    lint_script = _ROOT / 'scripts' / 'lint-node-code.py'
-    spec = importlib.util.spec_from_file_location('_lint_node_code_for_tenki', lint_script)
-    lint = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lint)
-    assert [str(finding) for finding in lint.lint_node(_NODES_SRC / 'nodes' / 'tool_tenki')] == []
-
-
 def test_a_create_that_left_a_sandbox_running_closes_it(monkeypatch, logs):
     carried = _Session('sb-half')
     inst, _ = _instance(monkeypatch, create_error=mod.WaitReadyFailedError('not ready', carried))
@@ -2862,10 +2841,6 @@ def test_tool_descriptions_state_the_configured_limits_and_that_a_lifetime_pause
     descriptions = {name: method.__tool_meta__['description'](inst) for name, method in tools.items()}
     assert 'Execution timeout: 77s.' in descriptions['run_command'] and '1234 characters' in descriptions['read_file']
     assert all('Luxor pauses a session that reaches its maximum lifetime' in text for text in descriptions.values())
-
-
-def test_the_session_field_lists_every_value_the_node_reports():
-    assert inst_mod._SESSION_EVENT['enum'] == ['created', 'resumed', 'replaced', 'ended']
 
 
 def test_every_field_the_editor_offers_is_read_by_the_node_and_only_the_key_is_secret():

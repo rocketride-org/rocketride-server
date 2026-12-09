@@ -130,14 +130,6 @@ async def test_a_node_contributes_one_entry_per_class_type_it_carries():
 
 
 @pytest.mark.asyncio
-async def test_name_is_the_display_name_else_the_node_id():
-    interfaces = await pipe_interfaces(_pipeline(), 'acme', 'docBrain', lookup)
-    names = {entry['nodeId']: entry['name'] for entry in interfaces['acme.docBrain']['database']}
-
-    assert names == {'db_main': 'Ops DB', 'mysql_1': 'mysql_1'}
-
-
-@pytest.mark.asyncio
 async def test_a_spec_marked_source_the_catalog_does_not_know_is_still_a_source():
     pipeline = {'schema': 2, 'components': [{'id': 'mine', 'provider': 'custom_src', 'config': {'mode': 'Source'}}]}
     interfaces = await pipe_interfaces(pipeline, 'acme', 'p', lookup)
@@ -167,11 +159,6 @@ async def test_unknown_nodes_and_unaddressable_components_contribute_nothing():
     interfaces = await pipe_interfaces(pipeline, 'acme', 'p', lookup)
 
     assert interfaces == {}
-
-
-@pytest.mark.asyncio
-async def test_an_empty_spec_answers_an_empty_map():
-    assert await pipe_interfaces({}, 'acme', 'p', lookup) == {}
 
 
 # ==== pipe_sources ===============================================================

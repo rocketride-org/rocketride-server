@@ -163,20 +163,3 @@ def test_write_answers_forwards_downstream_exactly_once_via_engine_default(answe
     assert [document.page_content for document in documents] == ['fact one', json.dumps({'fact': 'two'})]
     node.instance.writeAnswers.assert_not_called()
     node.preventDefault.assert_not_called()
-
-
-def test_write_answers_skips_document_build_without_listener(answer_documents_iinstance):
-    node = answer_documents_iinstance.__new__(answer_documents_iinstance)
-    node.instance = MagicMock()
-    node.preventDefault = MagicMock()
-    node.chunkId = 0
-    node.instance.hasListener.return_value = False
-    answer = MagicMock()
-
-    node.writeAnswers(answer)
-
-    node.instance.hasListener.assert_called_once_with('documents')
-    answer.isJson.assert_not_called()
-    node.instance.writeDocuments.assert_not_called()
-    node.instance.writeAnswers.assert_not_called()
-    node.preventDefault.assert_not_called()

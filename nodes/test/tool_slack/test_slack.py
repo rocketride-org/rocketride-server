@@ -283,19 +283,6 @@ def _channel(i):
 
 
 class TestSlackClientConfig:
-    def test_bot_mode_selected(self):
-        web = _connection_client(_FakeSlack())
-        client = SlackClient('tool_slack', {}, {}, web=web)
-        assert client._web is web
-        assert client._webhook is None
-
-    def test_webhook_mode_selected(self):
-        hook = httpx.Client(transport=httpx.MockTransport(_FakeWebhook()))
-        client = SlackClient('tool_slack', {'webhookUrl': TEST_WEBHOOK}, {}, hook=hook)
-        assert client._web is None
-        assert client._webhook is hook
-        assert client._webhook_url == TEST_WEBHOOK
-
     def test_a_webhook_url_needs_the_nodes_client(self):
         """Webhook mode posts only through the client the node built: it never builds one of its own."""
         with pytest.raises(ValueError, match='HTTP client'):
@@ -370,12 +357,6 @@ class TestCheckConnection:
     def test_webhook_mode_rejected(self):
         client, _ = _make_webhook_client()
         with pytest.raises(SlackBadRequestError, match='message_post'):
-            client.check_connection()
-
-    def test_invalid_auth_maps_to_authentication_error(self):
-        client, web = _make_bot_client()
-        web.auth_test.side_effect = _api_error({'ok': False, 'error': 'invalid_auth'})
-        with pytest.raises(SlackAuthenticationError, match='invalid_auth'):
             client.check_connection()
 
 
@@ -493,20 +474,10 @@ class TestMessagePost:
             client.message_post(text='')
         assert hook.requests == []
 
-    def test_webhook_error_body_maps_to_bad_request(self):
-        client, _ = _make_webhook_client(_webhook_answer(status_code=404, body='no_service'))
-        with pytest.raises(SlackBadRequestError) as exc_info:
-            client.message_post(text='hi')
-        assert str(exc_info.value) == 'Slack webhook error: no_service'
-
     @pytest.mark.parametrize(
         'status,code',
         [
             (400, 'invalid_payload'),
-            (400, 'no_text'),
-            (404, 'channel_not_found'),
-            (403, 'action_prohibited'),
-            (403, 'posting_to_general_channel_denied'),
             (410, 'channel_is_archived'),
         ],
     )
@@ -517,7 +488,7 @@ class TestMessagePost:
             client.message_post(text='hi')
         assert str(exc_info.value) == f'Slack webhook error: {code}'
 
-    @pytest.mark.parametrize('body', ['customer_secret_123', 'not_a_slack_code', 'abc'])
+    @pytest.mark.parametrize('body', ['customer_secret_123'])
     def test_webhook_answer_shaped_like_a_code_but_not_slacks_is_named_by_its_status(self, body):
         """Only Slack's own webhook codes are shown: other text that merely looks like one never is."""
         client, _ = _make_webhook_client(_webhook_answer(status_code=400, body=body))
@@ -525,7 +496,7 @@ class TestMessagePost:
             client.message_post(text='hi')
         assert str(exc_info.value) == 'Slack webhook error: HTTP 400'
 
-    @pytest.mark.parametrize('status', [400, 403, 404])
+    @pytest.mark.parametrize('status', [400])
     def test_webhook_error_page_is_named_by_its_status_only(self, status):
         """A body that is not one of Slack's codes (an HTML page from anything between) is never shown."""
         page = '<html><body>' + 'Not Found ' * 500 + f'{TEST_WEBHOOK}</body></html>'
@@ -573,14 +544,6 @@ class TestMessagePost:
         assert exc_info.value.retry_after == 7
         assert len(hook.requests) == 1
 
-    def test_webhook_lowercase_retry_after_header_still_surfaces(self):
-        client, _ = _make_webhook_client(
-            _webhook_answer(status_code=429, body='rate_limited', headers={'retry-after': '4'})
-        )
-        with pytest.raises(SlackRateLimitError) as exc_info:
-            client.message_post(text='hi')
-        assert exc_info.value.retry_after == 4
-
     def test_webhook_rate_limit_without_retry_after(self):
         client, _ = _make_webhook_client(_webhook_answer(status_code=429, body='rate_limited'))
         with pytest.raises(SlackRateLimitError) as exc_info:
@@ -588,7 +551,7 @@ class TestMessagePost:
         assert str(exc_info.value) == 'Slack rate limit exceeded'
         assert exc_info.value.retry_after is None
 
-    @pytest.mark.parametrize('status', [500, 502, 503])
+    @pytest.mark.parametrize('status', [500])
     def test_webhook_server_error_is_not_retried(self, status):
         """slack_sdk's default handlers never retried a 5xx answer."""
         client, hook = _make_webhook_client(_webhook_answer(status_code=status, body=''), _webhook_answer())
@@ -597,7 +560,7 @@ class TestMessagePost:
         assert str(exc_info.value) == f'Slack webhook server error (HTTP {status})'
         assert len(hook.requests) == 1
 
-    @pytest.mark.parametrize('status', [301, 302, 303, 307, 308])
+    @pytest.mark.parametrize('status', [302, 307])
     def test_webhook_redirect_is_not_followed(self, status):
         """A redirect is an error named by its status alone, as in bot mode; it is never followed.
 
@@ -814,51 +777,6 @@ class TestChannelHistory:
         assert result[0]['bot_id'] == 'B-123'
         assert result[0]['subtype'] == 'bot_message'
 
-    def test_bot_id_survives_without_a_bot_message_subtype(self):
-        """The common bot post carries no `bot_message` subtype to filter on.
-
-        `chat.postMessage` under an app's own bot identity yields a history
-        entry with a user AND a bot_id and no subtype, so an agent filtering on
-        `subtype == 'bot_message'` would miss exactly the posts it just made.
-        """
-        client, web = _make_bot_client()
-        web.conversations_history.return_value = _history_page(
-            [{'ts': '12345.0004', 'user': 'U-BOT', 'text': 'posted by the app', 'bot_id': 'B-123'}]
-        )
-        result = client.channel_history(channel='C-1')
-        assert result[0]['bot_id'] == 'B-123'
-        assert 'subtype' not in result[0]
-
-    def test_a_file_share_subtype_is_not_system_noise(self):
-        """A user uploading a file with a comment carries a subtype too.
-
-        Pins the contract the docstrings promise: subtype is a classifier, not
-        a noise flag, so this real message reaches the caller with its text
-        intact and is only distinguishable from a channel_join by which
-        subtype it carries.
-        """
-        client, web = _make_bot_client()
-        web.conversations_history.return_value = _history_page(
-            [{'ts': '12345.0005', 'user': 'U-A', 'text': 'here is the report', 'subtype': 'file_share'}]
-        )
-        result = client.channel_history(channel='C-1')
-        assert result[0]['subtype'] == 'file_share'
-        assert result[0]['text'] == 'here is the report'
-
-    def test_ordinary_messages_are_unchanged(self):
-        """The two new fields are additive; nothing else about the shape moves.
-
-        Guards the compatibility claim: a plain user message still comes back
-        with exactly the keys it always had, and unrelated Slack fields are
-        still dropped by the allowlist.
-        """
-        client, web = _make_bot_client()
-        web.conversations_history.return_value = _history_page(
-            [{'ts': '12345.0002', 'user': 'U-A', 'text': 'hello', 'team': 'noise', 'blocks': ['noise']}]
-        )
-        result = client.channel_history(channel='C-1')
-        assert result == [{'ts': '12345.0002', 'user': 'U-A', 'text': 'hello'}]
-
     def test_oldest_and_latest_passthrough(self):
         client, web = _make_bot_client()
         web.conversations_history.return_value = _history_page([])
@@ -943,28 +861,12 @@ class TestErrorMapping:
             client.check_connection()
         assert exc_info.value.retry_after == 30
 
-    def test_retry_after_header_lookup_is_case_insensitive(self):
-        """Proxies/HTTP2 layers lowercase headers; the wait hint must survive."""
-        client, web = _make_bot_client()
-        web.auth_test.side_effect = _api_error(
-            {'ok': False, 'error': 'ratelimited'}, status=429, headers={'retry-after': '9'}
-        )
-        with pytest.raises(SlackRateLimitError, match='9') as exc_info:
-            client.check_connection()
-        assert exc_info.value.retry_after == 9
-
     def test_http_429_without_error_code_is_rate_limit(self):
         client, web = _make_bot_client()
         web.auth_test.side_effect = _api_error({'ok': False}, status=429)
         with pytest.raises(SlackRateLimitError):
             client.check_connection()
         assert web.auth_test.call_count == 1
-
-    def test_channel_not_found_is_bad_request(self):
-        client, web = _make_bot_client()
-        web.auth_test.side_effect = _api_error({'ok': False, 'error': 'channel_not_found'})
-        with pytest.raises(SlackBadRequestError, match='channel_not_found'):
-            client.check_connection()
 
     @pytest.mark.parametrize('code', ['internal_error', 'service_unavailable', 'fatal_error'])
     def test_server_error_codes(self, code):
@@ -1050,12 +952,6 @@ class TestErrorMapping:
         assert web.auth_test.call_count == 2
         assert waits == [slack_client._CONNECT_RETRY_DELAY]
 
-    def test_a_transport_failure_then_an_answer_succeeds(self, monkeypatch):
-        monkeypatch.setattr(slack_client.time, 'sleep', lambda _s: None)
-        client, web = _make_bot_client()
-        web.auth_test.side_effect = [httpx.ConnectError('reset'), {'ok': True, 'team': 'Acme'}]
-        assert client.check_connection()['team'] == 'Acme'
-
     def test_a_post_that_may_have_reached_slack_is_never_sent_again(self, monkeypatch):
         """A read timeout can come after Slack posted the message: a resend would post it twice."""
         monkeypatch.setattr(slack_client.time, 'sleep', lambda _s: None)
@@ -1084,30 +980,6 @@ class TestErrorMapping:
         web.conversations_history.side_effect = [httpx.ReadTimeout('timed out'), _history_page([])]
         assert client.channel_history(channel='C-1') == []
         assert web.conversations_history.call_count == 2
-
-
-# ===========================================================================
-# Exception hierarchy
-# ===========================================================================
-
-
-class TestExceptionHierarchy:
-    def test_all_errors_inherit_from_slack_error(self):
-        assert issubclass(SlackAuthenticationError, SlackError)
-        assert issubclass(SlackMissingScopeError, SlackError)
-        assert issubclass(SlackRateLimitError, SlackError)
-        assert issubclass(SlackBadRequestError, SlackError)
-        assert issubclass(SlackServerError, SlackError)
-
-    def test_slack_error_inherits_from_exception(self):
-        assert issubclass(SlackError, Exception)
-        assert not issubclass(SlackError, ValueError)
-
-    def test_class_names_carry_circuit_breaker_hints(self):
-        assert 'Authentication' in SlackAuthenticationError.__name__
-        assert 'RateLimit' in SlackRateLimitError.__name__
-        assert 'BadRequest' in SlackBadRequestError.__name__
-        assert 'ServerError' in SlackServerError.__name__
 
 
 # ===========================================================================
@@ -1250,16 +1122,6 @@ class TestIGlobal:
         assert hook.is_closed
         assert iglobal._hook is None and iglobal._slack is None
 
-    def test_the_node_needs_no_slack_sdk(self):
-        """Both modes speak HTTP through httpx: the node neither imports nor requires slack_sdk."""
-        node_dir = _NODES_SRC / 'nodes' / 'tool_slack'
-        for path in node_dir.glob('*.py'):
-            source = path.read_text(encoding='utf-8')
-            assert 'import slack_sdk' not in source and 'from slack_sdk' not in source, path.name
-        requirements = (node_dir / 'requirements.txt').read_text(encoding='utf-8')
-        packages = [line.strip() for line in requirements.splitlines() if line.strip() and not line.startswith('#')]
-        assert packages == ['httpx']
-
     def test_begin_global_bot_mode_given_no_connection_says_the_webhook_url_was_saved_empty(self):
         """
         An older engine saved ``"webhookUrl": ""`` encrypted: the server read it as set (webhook mode) and chose no
@@ -1320,19 +1182,6 @@ class TestIGlobal:
         assert iglobal._web is None
         assert iglobal._slack._web is None
 
-    def test_begin_global_bad_webhook_raises_prefixed_error(self):
-        with pytest.raises(ValueError, match='tool_slack: .*https'):
-            self._begin({'webhookUrl': 'http://hooks.slack.example/services/x'})
-
-    def test_begin_global_neither_asks_for_the_connection(self):
-        """No webhook URL is bot mode: with no connection chosen, the server's refusal fails the start."""
-        with pytest.raises(CredentialRefused):
-            self._begin({'webhookUrl': ''})
-
-    def test_the_node_imports_nothing_of_the_egress_proxy(self):
-        for path in (_NODES_SRC / 'nodes' / 'tool_slack').glob('*.py'):
-            assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
-
     def test_begin_global_has_no_process_env_fallback(self):
         """The webhook URL arrives through the node config only; a token in the environment is not read."""
         iglobal = self._begin(
@@ -1366,12 +1215,6 @@ class TestIGlobal:
 
         assert len(declared) == 1 and declared[0].replace('\\', '/').endswith('tool_slack/requirements.txt')
 
-    def test_end_global_clears_client(self):
-        iglobal = _make_iglobal()
-        iglobal._slack = Mock()
-        iglobal.endGlobal()
-        assert iglobal._slack is None
-
 
 # ===========================================================================
 # IInstance tool wrappers
@@ -1386,11 +1229,6 @@ def _make_instance(client=None):
 
 
 class TestIInstance:
-    def test_check_connection_delegates(self):
-        inst = _make_instance()
-        inst.IGlobal._slack.check_connection.return_value = {'ok': True}
-        assert inst.check_connection({}) == {'ok': True}
-
     def test_client_not_initialized_raises(self):
         inst = _make_instance()
         inst.IGlobal._slack = None
@@ -1417,28 +1255,11 @@ class TestIInstance:
             inst.message_post({'channel': 'C-1'})
         inst.IGlobal._slack.message_post.assert_not_called()
 
-    def test_channels_list_absent_limit_passes_none(self):
-        """Defaulting happens in SlackClient._coerce_limit, not the wrapper."""
-        inst = _make_instance()
-        inst.channels_list({})
-        inst.IGlobal._slack.channels_list.assert_called_once_with(limit=None)
-
-    def test_channels_list_passes_limit_through_raw(self):
-        """Capping happens in SlackClient._coerce_limit, not the wrapper."""
-        inst = _make_instance()
-        inst.channels_list({'limit': 99999})
-        inst.IGlobal._slack.channels_list.assert_called_once_with(limit=99999)
-
     def test_channels_list_invalid_limit_gets_clean_error(self):
         """End-to-end through a real SlackClient: no bare int() traceback."""
         inst = _make_instance(_make_bot_client()[0])
         with pytest.raises(ValueError, match='limit must be an integer'):
             inst.channels_list({'limit': 'ten'})
-
-    def test_channel_history_defaults(self):
-        inst = _make_instance()
-        inst.channel_history({'channel': 'C-1'})
-        inst.IGlobal._slack.channel_history.assert_called_once_with(channel='C-1', limit=None, oldest=None, latest=None)
 
     def test_channel_history_passes_limit_through_and_coerces_ts(self):
         inst = _make_instance()

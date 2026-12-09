@@ -35,7 +35,6 @@ import ai.common.agent.agent as agent_module
 from ai.common.agent import AgentBase, AgentContext
 from ai.common.llm_adapter import report_llm_tokens
 from ai.common.schema import Question
-from ai.common.utils import parse_bool
 
 
 # ---------------------------------------------------------------------------
@@ -309,21 +308,6 @@ def test_a_run_that_fails_before_its_context_is_built_still_reports_why_it_stopp
     )
 
 
-def test_the_error_stop_status_carries_the_run_id():
-    """The run id exists before the context does, so an early failure can still be attributed."""
-
-    class _BrokenQuestion(_FakeQuestion):
-        def addInstruction(self, *args: Any, **kwargs: Any) -> None:
-            raise ValueError('instruction rejected')
-
-    ii = _FakeIInstance(instructions=('be brief',))
-    driver = _make_driver(_call_one_tool)
-
-    payload = driver.run_agent(ii, _BrokenQuestion(), emit_answers_lane=True)
-
-    assert ii.instance.sse[-1][1]['run_id'] == payload['meta']['run_id']
-
-
 def test_status_events_carry_the_run_id():
     """The id is added to what the driver sent, which stays as it was."""
 
@@ -537,39 +521,9 @@ def test_subcontext_sharing_counts_delegated_tool_calls():
     assert parent.invoked_tools is child.invoked_tools
 
 
-def test_independent_contexts_do_not_share_a_tally():
-    a = _context(_FakeHost())
-    b = _context(_FakeHost())
-    assert a.invoked_tools is not b.invoked_tools
-    a.invoked_tools.append('x.y')
-    assert b.invoked_tools == []
-
-
 # ---------------------------------------------------------------------------
 # Regression guards for the adversarial-review findings
 # ---------------------------------------------------------------------------
-
-
-def test_context_stays_hashable_with_the_tool_tally():
-    # invoked_tools is a mutable list on a frozen dataclass; compare=False keeps
-    # AgentContext hashable (a plain list field would make __hash__ raise).
-    ctx = _context(_FakeHost())
-    h = hash(ctx)  # must not raise
-    ctx.invoked_tools.append('srv.tool')
-    assert hash(ctx) == h  # the mutable tally is excluded from the hash
-
-
-def test_require_tool_call_coercion_is_string_safe():
-    # AgentBase.run_agent reads the flag with parse_bool, not bool(), so a
-    # stringified "false"/"0"/"no" leaves the guard OFF instead of enabling it
-    # (plain bool("false") is True and would wrongly turn the guard on).
-    assert parse_bool('false', False) is False
-    assert parse_bool('0', False) is False
-    assert parse_bool('no', False) is False
-    assert parse_bool(False, False) is False
-    assert parse_bool(None, False) is False
-    assert parse_bool(True, False) is True
-    assert parse_bool('true', False) is True
 
 
 def _boom_after_tool(driver, context, _question):

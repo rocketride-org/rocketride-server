@@ -22,15 +22,15 @@
 // =============================================================================
 
 /**
- * Tests for the C++ runtime check's pure parts (R361): reading nm's output, the
- * host's multiarch lib dir, and finding the real compiler behind a ccache link.
+ * Tests for the C++ runtime check's pure parts (R361): reading nm's output, and
+ * finding the real compiler behind a ccache link.
  * Run with: node --test packages/server/scripts/runtime-libs.test.js
  */
 
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { parseNmSymbols, multiarchLibDir, realCompiler } = require('./runtime-libs');
+const { parseNmSymbols, realCompiler } = require('./runtime-libs');
 
 test('an import nm marks weak (w, v) is never one the runtime must define', () => {
 	const stdout = [
@@ -56,12 +56,6 @@ test('a definition of any kind counts, weak ones included', () => {
 	].join('\n');
 	const names = [...parseNmSymbols(stdout, false)].sort();
 	assert.deepStrictEqual(names, ['_ZNSt3__16__itoaEm', '_ZNSt3foo', '_ZTVSt3bar']);
-});
-
-test("the multiarch lib dir is the host architecture's, not always x86_64's", () => {
-	assert.strictEqual(multiarchLibDir('x64'), '/usr/lib/x86_64-linux-gnu');
-	assert.strictEqual(multiarchLibDir('arm64'), '/usr/lib/aarch64-linux-gnu');
-	assert.strictEqual(multiarchLibDir('ppc64'), '');
 });
 
 test('a compiler that is a ccache link resolves to the real compiler further on the PATH', () => {

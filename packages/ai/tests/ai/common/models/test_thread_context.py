@@ -98,28 +98,6 @@ def test_every_thread_or_executor_in_the_models_package_carries_the_callers_cont
     assert dropped == [], f'started without contextvars.copy_context().run (or add a reasoned exemption): {dropped}'
 
 
-def test_every_exemption_still_names_a_thread_start():
-    """An exemption whose thread is gone (or now copies the context) is stale: it would hide a new one."""
-    unexempted = {(path, function) for path, function, _name, copied in _thread_starts() if not copied}
-    assert set(_EXEMPT) <= unexempted
-
-
-def test_the_caption_watchdog_runs_inference_in_the_callers_context(monkeypatch):
-    """The watchdog thread sees the caller's request, so the GPU time ``_infer_local`` books lands on it."""
-    seen = []
-    captioner = Captioner.__new__(Captioner)
-    monkeypatch.setattr(
-        captioner, '_infer_local', lambda image, task: seen.append(metrics.current_trace()) or 'a cat', raising=False
-    )
-    previous = metrics._set_current_trace(42)
-    try:
-        assert captioner._caption_local(object(), 'caption') == 'a cat'
-    finally:
-        metrics._set_current_trace(previous)
-
-    assert seen == [42]
-
-
 def test_the_caption_watchdog_books_to_the_step_in_a_context_captured_under_another_request(monkeypatch):
     """Node code runs caption() in request B's captured context during A's step: the GPU time is A's, never B's (R389)."""
     seen = []

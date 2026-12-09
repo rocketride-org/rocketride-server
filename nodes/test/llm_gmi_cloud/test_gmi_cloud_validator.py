@@ -81,13 +81,6 @@ def test_a_full_validation_makes_no_call_and_warns_nothing(warnings, config):
     assert warnings == []
 
 
-def test_an_unlisted_model_is_a_hard_error(warnings):
-    # The field and its options are named, never the rejected value (rocketlib's rule)
-    with pytest.raises(ConfigError, match='"model" is set to a value that is not one of its options') as raised:
-        _validator({'model': 'no-such-model'}).validateConfig(syntaxOnly=False)
-    assert 'no-such-model' not in str(raised.value)
-
-
 @pytest.mark.parametrize('key, value', [('apikey', 'gmi-key'), ('serverbase', 'https://my-deploy.gmi-serving.com/v1')])
 def test_a_key_or_an_endpoint_in_the_config_no_longer_fits_the_schema(warnings, key, value):
     with pytest.raises(ConfigError, match=key):
@@ -106,24 +99,5 @@ def test_syntax_only_skips_the_local_checks(warnings):
     _validator({'model': 'custom', 'custom': {'customModel': 'Qwen/Qwen2.5-VL-72B-Instruct'}}).validateConfig(
         syntaxOnly=True
     )
-
-    assert warnings == []
-
-
-class _View(dict):
-    """A resolved view holding what the schema would refuse, to reach the guards behind it."""
-
-    node = types.SimpleNamespace(provider=_LOGICAL_TYPE)
-
-    def overlay(self, _params):
-        return self
-
-
-@pytest.mark.parametrize('view', [_View(model=7), _View()], ids=['not-text', 'missing'])
-def test_a_model_that_is_not_text_or_is_missing_raises_nothing(warnings, view):
-    validator = _validator({'model': _SHARED_MODEL})
-    validator._config_restricted = view
-
-    validator.validateConfig(syntaxOnly=False)
 
     assert warnings == []

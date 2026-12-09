@@ -35,16 +35,6 @@ describe('RocketRide.execute — pipeline address', () => {
 		expect(ctx.calls[0].url).toBe('http://localhost:5567/webhook/acme.docBrain.webhook_1');
 	});
 
-	it('accepts the two-segment address (the pipeline default source)', async () => {
-		const ctx = makeContext({
-			params: { operation: 'chat', question: 'q', address: 'acme.docBrain' },
-			credentials: { baseUrl: 'http://localhost:5567', apiKey: 'rr_x', ignoreSslIssues: false },
-			httpMock: ok,
-		});
-		await RocketRide.prototype.execute.call(ctx);
-		expect(ctx.calls[0].url).toBe('http://localhost:5567/webhook/acme.docBrain');
-	});
-
 	it('refuses a value that is not an address before sending anything', async () => {
 		const ctx = makeContext({
 			params: { operation: 'run', payloadMode: 'text', text: 'x', address: 'acme/docBrain' },
@@ -59,28 +49,6 @@ describe('RocketRide.execute — pipeline address', () => {
 });
 
 describe('RocketRide.execute — Run Pipeline', () => {
-	it('POSTs text/plain to {baseUrl}/webhook and returns the unwrapped data', async () => {
-		const ctx = makeContext({
-			params: { operation: 'run', payloadMode: 'text', text: 'hello rocketride' },
-			credentials: { baseUrl: 'http://localhost:5567/', apiKey: 'rr_x', ignoreSslIssues: false },
-			httpMock: () => ({
-				status: 'OK',
-				data: { objectsRequested: 1, objectsCompleted: 1, resultTypes: {}, objects: { body: { status: 'OK', text: 'HELLO' } } },
-			}),
-		});
-
-		const result = await RocketRide.prototype.execute.call(ctx);
-		const opts = ctx.calls[0];
-
-		expect(opts.method).toBe('POST');
-		expect(opts.url).toBe('http://localhost:5567/webhook');
-		expect(opts.headers['Content-Type']).toBe('text/plain');
-		expect(opts.body).toBe('hello rocketride');
-		expect(opts.skipSslCertificateValidation).toBe(false);
-		expect(result[0][0].json.text).toBe('HELLO');
-		expect(result[0][0].json._rocketride.object).toBe('body');
-	});
-
 	it('sends structured text + documents as JSON, coercing metadata', async () => {
 		const ctx = makeContext({
 			params: {

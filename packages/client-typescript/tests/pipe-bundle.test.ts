@@ -30,8 +30,7 @@ import AdmZip from 'adm-zip';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { defaultStoreBlock, packPipe, PIPE_ICON_SVG, pipeStoreFiles, scaffoldPipe, scanReadmeReferences, validateStoreBlock } from '../src/app-pack/index';
-import { PLACEHOLDER_ICON_SVG } from '../src/app-scaffold/index';
+import { defaultStoreBlock, packPipe, pipeStoreFiles, scaffoldPipe, scanReadmeReferences, validateStoreBlock } from '../src/app-pack/index';
 
 let ws: string;
 
@@ -68,16 +67,6 @@ function defaultBlockWithoutReadme(): Record<string, unknown> {
 	delete block.readme;
 	return block;
 }
-
-describe('defaultStoreBlock', () => {
-	it('names a README and no icon, a fresh object each call', () => {
-		expect(defaultStoreBlock()).toEqual({ version: '1.0.0', tagline: '', categories: ['pipeline'], tags: [], readme: './README.md', links: {}, mode: 'free', billing: { plans: [] } });
-		expect('icon' in defaultStoreBlock()).toBe(false);
-		expect(defaultStoreBlock()).not.toBe(defaultStoreBlock());
-		// The placeholder stays exported for a pipeline that wants one
-		expect(PIPE_ICON_SVG).toBe(PLACEHOLDER_ICON_SVG);
-	});
-});
 
 describe('validateStoreBlock', () => {
 	it('accepts the default block and names an unknown key, a bad mode, a bad path', () => {

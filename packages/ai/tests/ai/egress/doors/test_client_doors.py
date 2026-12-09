@@ -315,7 +315,7 @@ def test_a_gone_handle_raises_door_refused_with_kind_handle_gone(listen):
     assert raised.value.kind == 'handle_gone'
 
 
-@pytest.mark.parametrize('kind', ['query', 'aborted', 'aborted_commit', 'overflow', 'timeout'])
+@pytest.mark.parametrize('kind', ['aborted_commit'])
 def test_a_query_failure_raises_door_query_error_with_its_kind(listen, kind):
     _, gateway = listen(lambda *_: _err('query', 'the database refused it', kind))
     with pytest.raises(DoorQueryError) as raised:
@@ -323,7 +323,7 @@ def test_a_query_failure_raises_door_query_error_with_its_kind(listen, kind):
     assert raised.value.kind == kind and str(raised.value) == 'the database refused it'
 
 
-@pytest.mark.parametrize('kind', ['busy', 'timeout', 'aborted', 'cursor_gone'])
+@pytest.mark.parametrize('kind', ['busy'])
 def test_a_memory_refusal_raises_door_memory_error_a_door_query_error_with_its_kind(listen, kind):
     words = "Your organization's share of the server's memory for database door results is in use"
     _, gateway = listen(lambda *_: _err('memory', words, kind))

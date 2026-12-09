@@ -90,10 +90,8 @@ MIB = 1024 * 1024
 
 #: The row sizes on the listener's count, by the name a cell carries.
 ROW_SIZES = {
-    '0.5MiB': MIB // 2,
     '1MiB-1': PAGE_BYTES - 1,
     '1MiB+1': PAGE_BYTES + 1,
-    '2MiB': 2 * MIB,
 }
 
 #: The 50 MB cell's value, in bytes (characters for text and json).

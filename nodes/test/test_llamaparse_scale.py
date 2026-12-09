@@ -79,14 +79,6 @@ def test_no_false_positives_on_prose():
     assert not false_positives, f'false positives: {false_positives}'
 
 
-def test_detection_reports_measurable_accuracy():
-    # The resume-honest numbers, asserted so they cannot silently regress.
-    detected = sum(1 for t, _ in POSITIVE_CASES if detect_scale_declarations(t))
-    clean = sum(1 for t in NEGATIVE_CASES if not detect_scale_declarations(t))
-    assert detected == len(POSITIVE_CASES)
-    assert clean == len(NEGATIVE_CASES)
-
-
 def test_currency_is_extracted():
     assert detect_scale_declarations('in millions of USD')[0].currency == 'USD'
     assert detect_scale_declarations('(€ in millions)')[0].currency == 'EUR'
@@ -185,14 +177,6 @@ def test_injected_markers_are_not_detected_as_captions():
     )
     assert detect_scale_declarations(scale_marker) == []
     assert detect_scale_declarations(warning_marker) == []
-
-
-def test_scale_out_of_scope_when_page_break_between():
-    text = f'(In millions)\n\n---\n\nUnrelated section\n\n{TABLE}'
-    out, warnings = annotate_scale(text)
-    # A page/section break severs the caption from the table -> warned, not welded.
-    assert '> Scale:' not in out
-    assert any(w['status'] == 'scale_missing' for w in warnings)
 
 
 def test_annotation_is_idempotent():

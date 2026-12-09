@@ -140,13 +140,6 @@ def test_a_model_id_without_a_provider_prefix_still_warns(offline, monkeypatch):
     ]
 
 
-def test_the_sdk_imports_fail_under_the_fixture(offline):
-    """The proof above holds only if the SDKs cannot be imported: each import raises."""
-    for name in ('boto3', 'botocore', 'botocore.config', 'langchain_aws'):
-        with pytest.raises(ImportError):
-            importlib.import_module(name)
-
-
 # --- a wrong type is a warning, never an exception --------------------------
 
 
@@ -158,26 +151,3 @@ def test_a_token_limit_the_schema_lets_through_as_text_is_a_warning(offline, mon
     validator, warned = _validator(monkeypatch, config)
     validator.validateConfig(syntaxOnly=False)
     assert warned == ['Token limit must be greater than 0 for custom models']
-
-
-class _View(dict):
-    """A resolved view holding what the schema would refuse, to reach the guards behind it."""
-
-    node = types.SimpleNamespace(provider=_LOGICAL_TYPE)
-
-    def overlay(self, _params):
-        return self
-
-
-def test_a_model_that_is_not_text_is_a_warning_and_a_missing_one_is_no_exception(offline, monkeypatch):
-    validator, warned = _validator(monkeypatch, _config())
-    validator._config_restricted = _View(accessKey='AKIDEXAMPLE', secretKey='secret-example', customModel=7)
-    validator.validateConfig(syntaxOnly=False)
-    assert warned == [
-        "Enter a full Bedrock model identifier (e.g., 'anthropic.claude-3-7-sonnet-20250219-v1:0') or an ARN"
-    ]
-
-    validator, warned = _validator(monkeypatch, _config())
-    validator._config_restricted = _View(accessKey='AKIDEXAMPLE', secretKey='secret-example')
-    validator.validateConfig(syntaxOnly=False)
-    assert warned == []

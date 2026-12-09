@@ -941,20 +941,6 @@ async def test_set_monitor_token_for_deploy_run_builds_team_key():
     assert 'p.deploy.team-1.proj-1.src-1' in conn._monitors
 
 
-@pytest.mark.asyncio
-async def test_on_rrext_monitor_passes_team_id_through():
-    """The wire teamId argument reaches set_monitor's team scope."""
-    server = MagicMock()
-    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control(run_kind='deploy')))
-    server.broadcast_server_event = AsyncMock()
-    conn = _make_conn(account_info=_account_info(), server=server)
-    conn.get_token_slot = MagicMock(return_value='')
-
-    request = {'arguments': {'projectId': 'proj-1', 'source': 'src-1', 'teamId': 'team-1', 'types': ['SUMMARY']}}
-    await MonitorCommands.on_rrext_monitor(conn, request)
-    assert 'p.deploy.team-1.proj-1.src-1' in conn._monitors
-
-
 # ---------------------------------------------------------------------------
 # Team-scope authorization (security) — a team_id subscription requires
 # membership, checked BEFORE the not-running swallow can register the key.
@@ -1001,19 +987,6 @@ async def test_set_monitor_own_team_scope_allowed_before_a_run_exists():
         conn, project_id='proj-1', source='src-1', type=EVENT_TYPE.SUMMARY, team_id='team-1'
     )
     assert 'p.deploy.team-1.proj-1.src-1' in conn._monitors
-
-
-# ---------------------------------------------------------------------------
-# Constructor
-# ---------------------------------------------------------------------------
-
-
-def test_monitor_commands_init_creates_empty_monitor_registry():
-    """The constructor seeds _monitors as an empty dict."""
-    conn = MonitorCommands.__new__(MonitorCommands)
-    conn._task_order = asyncio.Lock()
-    MonitorCommands.__init__(conn, connection_id=1, server=None, transport=None)
-    assert conn._monitors == {}
 
 
 @pytest.mark.asyncio

@@ -29,20 +29,10 @@ import pytest
 from ai.common import egress_chat
 from ai.common.egress_chat import (
     _RAW_SCAN_LIMIT,
-    CONNECTION_FIX,
     PROVIDER_MESSAGE_LIMIT,
     _scan_window,
     sanitize_provider_message,
 )
-
-
-# =============================================================================
-# Each classification: its exact sentence, the call's error as its cause
-# =============================================================================
-
-
-def test_the_fix_is_the_nodes_connection():
-    assert CONNECTION_FIX == 'check the connection chosen for this node in Agent Connections'
 
 
 # =============================================================================

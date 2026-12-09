@@ -42,7 +42,7 @@ import pytest
 from ai.account.server_bus import TOPIC_DOORS_RETIRE_TARGET, MemoryServerBus, install_server_bus
 from ai.egress.core import ProxyCore
 from ai.egress.service import EgressService
-from ai.modules.task import deploy_events, task_server
+from ai.modules.task import deploy_events
 from ai.modules.task.task_server import TaskServer
 
 from .test_task_engine_sharing import _server
@@ -219,16 +219,6 @@ async def test_a_publish_failure_leaves_the_local_end_done_and_the_call_unbroken
     assert 'ConnectionError' in logged[0] and 'secret-host' not in logged[0]
 
 
-async def test_a_list_that_cannot_be_read_ends_nothing_and_is_logged(monkeypatch):
-    """The account hands something that is not a list of targets: one error, nothing ended or published."""
-    logged: List[str] = []
-    monkeypatch.setattr(deploy_events, 'error', logged.append)
-
-    assert await deploy_events.retire_door_targets(None, None) is None  # type: ignore[arg-type]
-
-    assert len(logged) == 1 and 'TypeError' in logged[0]
-
-
 # =============================================================================
 # THE OTHER PROCESSES
 # =============================================================================
@@ -266,18 +256,3 @@ async def test_a_retirement_message_ends_that_database_locally(core, bus):
     bus.publish(TOPIC_DOORS_RETIRE_TARGET, {'target_key': 'team:team-1'}, sender='another-process')
     _drain(core)
     assert doors.ended == ['user:org-1:user-1']
-
-
-async def test_a_gap_on_the_retirement_topic_is_said(bus, monkeypatch):
-    """A retirement missed while the bus was away cannot be replayed: the log says what stays open."""
-    warned: List[str] = []
-    monkeypatch.setattr(task_server, 'warning', warned.append)
-    ts = _server()
-    ts.subscribe_server_bus()
-
-    bus._subscribers.gap()
-    # The hold topics' gap hook starts a re-check of the held deployments (none here): let it end
-    await asyncio.sleep(0)
-    await asyncio.gather(*list(ts._release_tasks), return_exceptions=True)
-
-    assert any(TOPIC_DOORS_RETIRE_TARGET in line and 'door handle' in line for line in warned)

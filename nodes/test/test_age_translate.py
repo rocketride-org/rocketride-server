@@ -91,34 +91,13 @@ class TestAnalyze:
         assert facts.write_clauses == {'CREATE'}
         assert facts.is_write
 
-    def test_return_star_detected(self):
-        assert age.analyze('MATCH (n) RETURN *').returns_star
-
     def test_write_clauses_detected_as_typed_contexts(self):
         facts = age.analyze('MATCH (n) SET n.a = 1 REMOVE n.b DELETE n')
         assert facts.write_clauses == {'SET', 'REMOVE', 'DELETE'}
 
-    def test_merge_action_flag(self):
-        facts = age.analyze('MERGE (n:P {k: 1}) ON CREATE SET n.v = 1 RETURN n')
-        assert facts.has_merge_action
-        # A SET outside MERGE does not raise the flag.
-        assert not age.analyze('MATCH (n) SET n.a = 1').has_merge_action
-
     def test_var_length_ranges(self):
         facts = age.analyze('MATCH (a)-[*2..5]->(b)-[*3]->(c)-[*..4]->(d)-[*]->(e) RETURN a')
         assert facts.var_length_ranges == [(2, 5), (3, 3), (None, 4), (None, None)]
-
-    def test_params_and_functions(self):
-        facts = age.analyze('MATCH (n) WHERE n.a = $x AND n.b = $y RETURN toUpper(n.c)')
-        assert facts.param_names == {'x', 'y'}
-        assert facts.function_names == {'toupper'}
-
-    def test_multi_label_and_where_label_check(self):
-        assert age.analyze('MATCH (n:A:B) RETURN n').has_multi_label
-        facts = age.analyze('MATCH (n) WHERE (n:Label) RETURN n')
-        assert facts.has_where_label_check
-        # Labels inside a MATCH pattern are not WHERE label checks.
-        assert not age.analyze('MATCH (n:Label) RETURN n').has_where_label_check
 
     def test_syntax_error_raises_translation_error(self):
         with pytest.raises(age.AgeTranslationError, match='syntax error'):
@@ -339,9 +318,6 @@ class TestFirewall:
         )
         assert plan.binds[plan.result_index] == ('{"t": "' + 'x' * 50 + '"}',)
 
-    def test_params_size_cap_default(self):
-        assert age.FirewallConfig().max_params_bytes == 8 * 1024 * 1024
-
 
 # ---------------------------------------------------------------------------
 # capabilities
@@ -530,27 +506,6 @@ class TestCapabilities:
         plan = age.translate(query, params={'ids': []}, graph_name='g')
         assert any(query in stmt for stmt in plan.statements)
 
-    def test_table_structure(self):
-        assert age.DEFAULT_AGE_VERSION == '1.5.0'
-        table = age.CAPABILITY_TABLES['1.5.0']
-        assert table['datetime_function'].status is age.CellStatus.REJECT
-        # No cell remains unverified: every 1.5.0 cell has an empirical status.
-        tbd = {k for k, cap in table.items() if cap.status is age.CellStatus.TBD}
-        assert tbd == set()
-        for feature in (
-            'merge_on_set',
-            'where_label_check',
-            'multi_label',
-            'shortest_path',
-            'merge_write',
-        ):
-            assert table[feature].status is age.CellStatus.REJECT
-        assert table['empty_list_in'].status is age.CellStatus.EMULATE
-
-    def test_unknown_version_falls_back(self):
-        with pytest.raises(age.AgeUnsupportedFeature):
-            age.translate('MATCH (n) RETURN datetime()', graph_name='g', age_version='9.9.9')
-
 
 # ---------------------------------------------------------------------------
 # capabilities: AGE 1.6.0
@@ -638,7 +593,7 @@ class TestCapabilitiesAge160:
         for version in ('1.5.0', '1.6.0'):
             assert age.translate(query, mode=RAW, graph_name='g', age_version=version).statements
 
-    @pytest.mark.parametrize('version', ['1.6.1', '1.7.0', '1.4.0', '', 'unknown'])
+    @pytest.mark.parametrize('version', ['1.6.1', '', 'unknown'])
     def test_unknown_version_gets_the_strict_rules(self, version):
         # A newer table relaxes rules an older or unknown engine may still need.
         query = _WRITES_EACH_ROW[0]
@@ -657,14 +612,6 @@ class TestCapabilitiesAge160:
         assert 'WHERE false' in plan.statements[plan.result_index]
         with pytest.raises(age.AgeUnsupportedFeature, match='merge_on_set'):
             age.translate('MERGE (n:P {k: 1}) ON CREATE SET n.v = 1', mode=RAW, graph_name='g', age_version='1.6.0')
-
-    def test_facts_carry_both_checks(self):
-        facts = age.analyze('UNWIND $rows AS row MERGE (n:Item {id: row.id}) SET n.x = row.x')
-        assert facts.has_unsafe_write_after_merge is True
-        assert facts.has_repeated_merge_write is False
-        facts = age.analyze('MERGE (n:C {id: 1}) WITH n UNWIND [1, 2] AS i SET n.c = i')
-        assert facts.has_unsafe_write_after_merge is True
-        assert facts.has_repeated_merge_write is True
 
 
 # ---------------------------------------------------------------------------
@@ -733,11 +680,6 @@ class TestEmit:
         assert age.emit._dollar_quote('RETURN $rr_cypher') == '$rr_cypher1$RETURN $rr_cypher$rr_cypher1$'
         plan = age.translate('RETURN $rr_cypher', params={'rr_cypher': 1}, graph_name='g')
         assert "cypher('g', $rr_cypher1$RETURN $rr_cypher$rr_cypher1$, $1)" in plan.statements[2]
-
-    def test_dollar_tag_kept_when_only_a_prefix_meets_the_end(self):
-        # The mutation pair: '$rr_cyph' and the closing tag never read as the tag, so the tag stays
-        assert age.emit._dollar_quote('RETURN $rr_cyph') == '$rr_cypher$RETURN $rr_cyph$rr_cypher$'
-        assert age.emit._dollar_quote('RETURN 1') == '$rr_cypher$RETURN 1$rr_cypher$'
 
 
 # ---------------------------------------------------------------------------

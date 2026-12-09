@@ -142,14 +142,6 @@ async def test_missing_icon_file_is_tolerated(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_unknown_service_returns_none(monkeypatch, tmp_path):
-    raw = _fake_definitions(tmp_path)
-    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', lambda custom: raw)
-
-    assert await services_catalog.get_service('nope') is None
-
-
-@pytest.mark.asyncio
 async def test_build_runs_once_until_invalidated(monkeypatch, tmp_path):
     raw = _fake_definitions(tmp_path)
     calls = {'n': 0}

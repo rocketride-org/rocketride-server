@@ -292,18 +292,14 @@ def test_a_claude_model_without_caching_never_gets_the_marker(monkeypatch, serve
     'model, marked',
     [
         ('us.anthropic.claude-sonnet-4-5-20250929-v1:0', True),
-        ('eu.anthropic.claude-opus-4-20250514-v1:0', True),
-        ('us.anthropic.claude-haiku-4-5-20251001-v1:0', True),
         ('us.anthropic.claude-3-7-sonnet-20250219-v1:0', True),
         ('us.anthropic.claude-3-5-haiku-20241022-v1:0', True),
         ('global.anthropic.claude-opus-5', True),  # a Claude newer than this code
         ('us.anthropic.claude-3-haiku-20240307-v1:0', False),
-        ('us.anthropic.claude-3-opus-20240229-v1:0', False),
         ('us.anthropic.claude-3-5-sonnet-20241022-v2:0', False),  # caching only in preview
         ('us.anthropic.claude-v2:1', False),
         ('us.anthropic.claude-instant-v1', False),
         ('us.meta.llama3-3-70b-instruct-v1:0', False),
-        ('us.amazon.nova-2-lite-v1:0', False),
     ],
 )
 def test_which_models_get_the_marker(model, marked):

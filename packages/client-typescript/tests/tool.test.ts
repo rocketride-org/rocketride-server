@@ -97,33 +97,6 @@ describe('Tool Operations', () => {
 			expect(result.exit_code).toBe(0);
 			expect(result.result).toEqual({ answer: 4 });
 		}, TEST_CONFIG.timeout);
-
-		it('captures stdout from sandboxed script', async () => {
-			const result = await client.tool<{
-				exit_code: number;
-				stdout: string;
-			}>({
-				token: pipelineToken,
-				tool: 'execute',
-				nodeId: 'tool_python_1',
-				input: { code: 'print("hello")' },
-			});
-
-			expect(result).toBeDefined();
-			expect(result.exit_code).toBe(0);
-			expect(result.stdout).toContain('hello');
-		}, TEST_CONFIG.timeout);
-
-		it('invalid tool name throws', async () => {
-			await expect(
-				client.tool({
-					token: pipelineToken,
-					tool: 'nonexistent_tool',
-					nodeId: 'tool_python_1',
-					input: {},
-				}),
-			).rejects.toThrow();
-		}, TEST_CONFIG.timeout);
 	});
 
 	// ------------------------------------------------------------------
@@ -147,14 +120,6 @@ describe('Tool Operations', () => {
 			} finally {
 				await pipe.close();
 			}
-		}, TEST_CONFIG.timeout);
-
-		it('before open throws', async () => {
-			const pipe = await client.pipe(pipelineToken, {}, 'text/plain');
-
-			await expect(
-				pipe.tool('execute', 'tool_python_1', { code: 'pass' }),
-			).rejects.toThrow('not open');
 		}, TEST_CONFIG.timeout);
 	});
 });

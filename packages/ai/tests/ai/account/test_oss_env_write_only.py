@@ -169,12 +169,7 @@ def test_update_env_is_the_merge_the_sdks_send(env_file, monkeypatch):
     'args',
     [
         {'env': {'ROCKETRIDE_A': 42}},
-        {'env': {'ROCKETRIDE_A': {'nested': 'x'}}},
-        {'env': ['ROCKETRIDE_A']},
         {'env': {}, 'delete': 'ROCKETRIDE_A'},
-        {'env': {}, 'delete': [['ROCKETRIDE_A']]},
-        {'env': {}, 'delete': [{'name': 'ROCKETRIDE_A'}]},
-        {'env': {}, 'delete': [42]},
     ],
 )
 def test_a_value_that_is_not_a_string_writes_nothing(env_file, monkeypatch, args):

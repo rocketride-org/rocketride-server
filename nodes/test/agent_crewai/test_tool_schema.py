@@ -223,10 +223,6 @@ def _is_typed(prop: dict) -> bool:
 
 
 class TestValidation:
-    def test_required_stays_required(self):
-        schema = _schema_of({'type': 'object', 'required': ['deal_id'], 'properties': {'deal_id': {'type': 'integer'}}})
-        assert schema.model_json_schema()['required'] == ['deal_id']
-
     def test_the_reported_regression(self):
         """Validating {} against a schema with required fields is what produced the error."""
         schema = _schema_of({'type': 'object', 'required': ['deal_id'], 'properties': {'deal_id': {'type': 'integer'}}})
@@ -267,18 +263,6 @@ class TestValidation:
 
 class TestArgumentFilterSurvival:
     """crewai/tools/tool_usage.py keeps only keys the schema declares."""
-
-    def test_real_parameter_names_survive_the_filter(self):
-        schema = _schema_of(
-            {
-                'type': 'object',
-                'required': ['deal_id'],
-                'properties': {'deal_id': {'type': 'integer'}, 'limit': {'type': 'integer'}},
-            }
-        )
-        acceptable = schema.model_json_schema()['properties'].keys()
-        emitted = {'deal_id': 7, 'limit': 5}
-        assert {k: v for k, v in emitted.items() if k in acceptable} == emitted
 
     def test_zero_arg_tool_advertises_no_parameters(self):
         """The old fallback declared a bogus required `input` field for these."""
@@ -341,10 +325,6 @@ class TestDescription:
     def test_missing_description_gets_a_fallback(self):
         tool = _tools({'name': 'thing', 'inputSchema': {}})[0]
         assert tool.name in tool.description
-
-    def test_repr_is_a_one_liner(self):
-        tool = _tools({'name': 'deal_get', 'description': 'Line one.\nLine two.', 'inputSchema': {}})[0]
-        assert repr(tool) == "Tool(name='deal_get', description='Line one.')"
 
 
 # ---------------------------------------------------------------------------

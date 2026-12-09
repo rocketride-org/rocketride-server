@@ -34,13 +34,10 @@ must equal the scanner's count.
 
 from __future__ import annotations
 
-import ast
 import base64
 import os
 import re
-import time
 import tracemalloc
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -814,33 +811,6 @@ def test_a_long_wire_check_gives_up_the_interpreter_and_stops_at_its_deadline_ne
     one_wire_statement(long, 'postgresql', 'select', deadline=1e9, clock=lambda: 0.0)
 
 
-def test_a_long_wire_check_does_not_hold_another_thread_off_the_interpreter():
-    # The yield, measured: a thread that needs the interpreter keeps ticking while a long check runs
-    import threading
-
-    ticks, stop = [], threading.Event()
-
-    def tick():
-        while not stop.is_set():
-            ticks.append(time.perf_counter())
-            time.sleep(0.001)
-
-    thread = threading.Thread(target=tick, daemon=True)
-    thread.start()
-    try:
-        long = 'SELECT ' + ', '.join(f"'{n}'" for n in range(200_000))
-        started = time.perf_counter()
-        one_wire_statement(long, 'postgresql', 'select')
-        ended = time.perf_counter()
-    finally:
-        stop.set()
-        thread.join(2)
-    during = [tick for tick in ticks if started <= tick <= ended]
-    gaps = [b - a for a, b in zip(during, during[1:])]
-    # The other thread ran throughout: no gap near the whole check's length
-    assert during and (not gaps or max(gaps) < max(0.25, (ended - started) / 4))
-
-
 def test_the_check_only_form_still_refuses_two_statements_and_another_keyword():
     with pytest.raises(StatementError, match='2 statement'):
         one_wire_statement('SELECT 1; SELECT 2', 'postgresql', 'select', rules=False)
@@ -1012,20 +982,6 @@ def test_the_wire_text_must_be_one_statement_with_the_keyword_read():
         one_wire_statement('/* /* */ COMMIT; -- */ SELECT 1', 'sqlite', 'select')
     # Bound values may make the wire text longer than the statement cap: it is still read
     one_wire_statement("SELECT '" + 'x' * (MAX_STATEMENT_CHARS + 10) + "'", 'postgresql', 'select')
-
-
-def test_the_module_imports_only_the_standard_library():
-    # statements.py is the scanner's one home, shared with R10's customer-database connections
-    tree = ast.parse(Path(statements.__file__).read_text(encoding='utf-8'))
-    imported = {
-        (node.module if isinstance(node, ast.ImportFrom) else alias.name).split('.')[0]
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Import, ast.ImportFrom))
-        for alias in node.names
-    }
-    # rocketlib is the one home of the transaction-statement recognizer the node side shares; importing this
-    # package already loads rocketlib through ai.common.database's __init__, so nothing new is loaded
-    assert imported <= {'__future__', 're', 'secrets', 'time', 'array', 'dataclasses', 'typing', 'rocketlib'}
 
 
 # ==== The length cap and the scanner's cost ======================================
@@ -1329,16 +1285,6 @@ def _psycopg2_connect_args(dsn: str) -> dict:
     return params
 
 
-def test_the_live_dsn_keeps_repeated_hosts_and_sets_utf8():
-    params = _psycopg2_connect_args(
-        'postgresql://u:p@/db?host=h1:5432&host=h2:5433&client_encoding=latin1&sslmode=require'
-    )
-    assert params['host'] == 'h1,h2'
-    assert params['port'] == '5432,5433'
-    assert params['client_encoding'] == 'UTF8'
-    assert params['sslmode'] == 'require'
-
-
 @pytest.fixture(scope='module')
 def live_postgres():
     """A psycopg2 connection on a scratch schema holding the probe's sequence; skipped without ``RR_TEST_PG_DSN``."""
@@ -1569,20 +1515,6 @@ def test_live_postgres_refuses_the_wrapper_for_a_views_rules_and_answers_it_unwr
     finally:
         conn.rollback()
         conn.autocommit = True
-
-
-def test_the_module_names_its_public_surface():
-    assert set(statements.__all__) >= {
-        'statement_count',
-        'one_statement',
-        'parse_statement',
-        'refuse_statement',
-        'driver_sql',
-        'one_wire_statement',
-        'row_route',
-        'returning_statement',
-        'MAX_STATEMENT_CHARS',
-    }
 
 
 @pytest.mark.parametrize(

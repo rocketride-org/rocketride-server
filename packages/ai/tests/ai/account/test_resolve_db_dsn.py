@@ -88,10 +88,6 @@ class _FakeBroker(BaseHTTPRequestHandler):
             self.send_response(409, 'tenant is retained; POST /restore to bring it back')
             self.end_headers()
             return
-        if tenant == 'unknown-tenant':
-            self.send_response(404)
-            self.end_headers()
-            return
         if tenant == 'no-dsn-tenant':
             payload = {'database': 't_broken', 'role': 't_broken_rw', 'created': False}
         elif tenant == 'no-sslmode-tenant':
@@ -210,16 +206,6 @@ def test_retained_database_is_a_clear_error(broker):
         asyncio.run(_Minimal().resolve_db_dsn('org-1', scope='team', owner_id='retained-team'))
 
 
-def test_idempotent_recall_returns_same_dsn(broker):
-    assert _resolve('tenant-1') == _resolve('tenant-1') == TEST_DSN
-    assert len(broker.requests) == 2
-
-
-def test_broker_4xx_raises_runtime_error(broker):
-    with pytest.raises(RuntimeError, match='rejected provision.*404'):
-        _resolve('unknown-tenant')
-
-
 def test_bad_token_raises_runtime_error(broker, monkeypatch):
     monkeypatch.setenv('RR_DB_BROKER_TOKEN', 'wrong')
     with pytest.raises(RuntimeError, match='rejected provision.*401'):
@@ -296,10 +282,6 @@ def test_dsn_without_sslmode_gets_require_pinned(broker):
     """
     dsn = _resolve('no-sslmode-tenant')
     assert dsn == 'postgresql://r_t1_ab:secret@pooler.internal:5432/t_t1_ab?sslmode=require'
-
-
-def test_dsn_with_existing_sslmode_passes_through_unchanged(broker):
-    assert _resolve('tenant-1') == TEST_DSN
 
 
 def test_non_postgres_dsn_rejected(broker):

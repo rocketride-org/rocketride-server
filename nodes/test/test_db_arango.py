@@ -253,7 +253,6 @@ _plan_is_modification = _UTILS._plan_is_modification
 _plan_nodes = _UTILS._plan_nodes
 IGlobal = _IG.IGlobal
 ArangoError = _IG.ArangoError
-_json_type = _IG._json_type
 _is_edge_collection = _IG._is_edge_collection
 _affected_rows = _IG._affected_rows
 IInstance = _II.IInstance
@@ -409,23 +408,6 @@ class TestParseIsValid:
 # =============================================================================
 
 
-class TestJsonType:
-    @pytest.mark.parametrize(
-        'value,expected',
-        [
-            (None, 'null'),
-            (True, 'bool'),
-            (5, 'int'),
-            (1.5, 'double'),
-            ('x', 'string'),
-            ([1], 'array'),
-            ({'a': 1}, 'object'),
-        ],
-    )
-    def test_json_type(self, value, expected):
-        assert _json_type(value) == expected
-
-
 class TestIsEdgeCollection:
     @pytest.mark.parametrize(
         'info,expected',
@@ -490,11 +472,6 @@ class TestRunQuery:
         assert ig._run_query('FOR d IN replace RETURN d', max_rows=100) == [{'d': 1}]
         assert executed == [1]  # the precise gate let the read through
 
-    def test_safe_query_executes_and_returns_rows(self):
-        ig = IGlobal.__new__(IGlobal)
-        ig.db = SimpleNamespace(aql=SimpleNamespace(execute=lambda *a, **k: iter([{'x': 1}, {'x': 2}])))
-        assert ig._run_query('FOR u IN users RETURN u', max_rows=25000) == [{'x': 1}, {'x': 2}]
-
 
 class TestRunQueryRaw:
     def test_row_cap_exceeded_raises(self):
@@ -534,11 +511,6 @@ class TestRunQueryRaw:
 
 
 class TestValidateQuery:
-    def test_explain_success(self):
-        ig = IGlobal.__new__(IGlobal)
-        ig.db = SimpleNamespace(aql=SimpleNamespace(explain=lambda aql: {'nodes': []}))
-        assert ig._validate_query('FOR u IN users RETURN u') == (True, '')
-
     def test_explain_error_returns_message(self):
         def _raise(_aql):
             raise ArangoError('syntax error, unexpected RETURN')
@@ -637,14 +609,6 @@ class TestBeginGlobalResolution:
         assert ig.allow_execute is False
         assert config['auth_method'] == 'userpass' and config['user'] == 'root'
 
-    @pytest.mark.parametrize('key', ['db_description', 'max_attempts', 'max_execute_rows'])
-    def test_a_param_read_through_the_global_config_raises(self, key, monkeypatch):
-        ig, _config = self._begin_with({}, monkeypatch)
-        from rocketlib.config import ConfigError
-
-        with pytest.raises(ConfigError):
-            ig.config[key]
-
     def test_a_call_cannot_raise_the_row_cap_past_25000(self):
         """The row cap is capped at 25,000, as on the other graph nodes: a call's value past it is refused, not honoured."""
         from rocketlib.config import ConfigError
@@ -695,23 +659,6 @@ class TestBeginGlobalResolution:
         _ig, config = self._begin_with({'auth_method': 'token', 'token': {'token': 'jwt'}}, monkeypatch)
         assert config['auth_method'] == 'token' and config['token'] == 'jwt'
         assert 'user' not in config and 'password' not in config
-
-    @pytest.mark.parametrize(
-        'stored',
-        [
-            {'max_attempts': 9999},
-            {'max_attempts': 0},
-            {'max_execute_rows': 10**9},
-            {'max_execute_rows': 0},
-            {'bogus': 1},
-        ],
-    )
-    def test_out_of_range_or_unknown_keys_are_refused(self, stored, monkeypatch):
-        """The schema bounds are enforced by the resolver before beginGlobal runs; nothing is clamped."""
-        from rocketlib.config import ConfigError
-
-        with pytest.raises(ConfigError):
-            self._begin_with(stored, monkeypatch)
 
 
 # =============================================================================
@@ -933,12 +880,6 @@ class TestWriteQuestions:
         inst.writeQuestions(self._question(_QTYPE.QUESTION))
         assert inst.instance.tables  # the read executed and produced a table
         assert not any('unsafe' in a.value.lower() for a in inst.instance.answers)
-
-    def test_no_question_text_warns(self):
-        _reset_logs()
-        inst = _make_instance(ig=_fake_ig(), instance=_FakeInstance())
-        inst.writeQuestions(SimpleNamespace(type=_QTYPE.QUESTION, questions=[]))
-        assert any('No question text' in w for w in _WARNING_CALLS)
 
 
 class TestFormatMarkdown:

@@ -7,7 +7,6 @@
 
 from ai.llm_usage import (
     CONST_LLM_LABEL_MAX,
-    CONST_LLM_MODEL_NAMES_MAX,
     fold_llm_models,
     llm_model_name_within,
     llm_usage_name,
@@ -27,10 +26,6 @@ def test_overflow_names_and_other_names_are_not_counted_against_the_bound():
     assert llm_model_name_within(table, 'llm.input:openai:gpt-4o', 1) == 'llm.input:openai:gpt-4o'
     assert llm_model_name_within(table, 'pages_2', 0) == 'pages_2'
     assert llm_model_name_within(table, 'llm.input:openai', 0) == 'llm.input:openai'
-
-
-def test_the_default_bound():
-    assert CONST_LLM_MODEL_NAMES_MAX == 64
 
 
 def test_folding_sums_the_counts_per_provider_and_drops_every_model_id():

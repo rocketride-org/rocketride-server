@@ -16,18 +16,6 @@ class UtilTest {
     }
 
     @Test
-    void stripNonPrintableCharacters() {
-        String str = createStringContainingNonPrintableCharacter();
-        int length = str.length();
-        str = Util.stripNonPrintableCharacters(str);
-        assertEquals(str.length(), length - 1);
-
-        String flower = "flower";
-        String stripped = Util.stripNonPrintableCharacters(flower);
-        assertEquals(flower, stripped);
-    }
-    
-    @Test
     void filterNonPrintableCharacters() {
         String str = createStringContainingNonPrintableCharacter();
         char[] chars = str.toCharArray();

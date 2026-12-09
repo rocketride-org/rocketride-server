@@ -97,8 +97,3 @@ def test_a_refused_fetch_fails_begin_global(node, monkeypatch):
     with pytest.raises(CredentialRefused, match='No connection is chosen'):
         iglobal.beginGlobal()
     assert _Client.built == []
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in NODE.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name

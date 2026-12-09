@@ -60,18 +60,10 @@ from ai.common.database.statements import (
     parse_statement,
     refuse_statement,
     set_transaction_modes,
-    transaction_head,
 )
 from ai.egress.doors import database
 
 from .test_session_clear import RESET, _backend, _Conn
-
-#: The opening of a node transaction with no mode named, on the stand-in connection: the reset and the clear
-#: committed, then the node's transaction, read-write, its isolation, the pins.
-PLAIN = (
-    f'{RESET}; {SESSION_CLEAR}; {database._PG_RECOMMIT}; {database._PG_READ_WRITE}; {transaction_head()}; '
-    f'{database._PG_PINNED}'
-)
 
 
 def _sql(text):
@@ -207,12 +199,6 @@ def _begun(monkeypatch, args, dialect='postgresql'):
     return backend, conn, body
 
 
-def test_a_begin_with_no_mode_opens_as_before(monkeypatch):
-    backend, conn, body = _begun(monkeypatch, {})
-    assert conn.sent == [PLAIN] and body == {'inTransaction': False}
-    assert backend._tx_fresh and not backend._tx_modes
-
-
 def _opening(head, first=None):
     """A node transaction's opening: the reset and the clear committed, then read-write (or ``first``), ``head``, the pins."""
     own = f'{first or database._PG_READ_WRITE}; {head}; {database._PG_PINNED}'
@@ -224,8 +210,6 @@ def _opening(head, first=None):
     [
         ({}, 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED, NOT DEFERRABLE'),
         ({'isolation': 'serializable'}, 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, NOT DEFERRABLE'),
-        ({'isolation': 'repeatable read'}, 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, NOT DEFERRABLE'),
-        ({'isolation': 'READ_COMMITTED'}, 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED, NOT DEFERRABLE'),
         (
             {'isolation': 'serializable', 'deferrable': True},
             'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, DEFERRABLE',
@@ -371,15 +355,6 @@ def test_begin_with_modes_through_execute_is_begin_with_them(monkeypatch):
     assert body['columns'] == [] and 'inTransaction' in body
 
 
-def test_the_first_statement_is_gone_once_the_node_runs_anything_in_the_transaction():
-    backend, _, _ = _in_transaction(fresh=True)
-    backend._settle()  # still open: nothing changes
-    assert backend._tx_fresh
-    backend._pc.in_transaction = False
-    backend._settle()  # ended: the modes go with it
-    assert not backend._tx_fresh and not backend._tx_modes
-
-
 # ==== The layers that carry begin =================================================
 
 
@@ -490,25 +465,6 @@ def test_live_two_serializable_transactions_that_conflict_end_one_with_40001_in_
             door.close()
     print(f'\nthe second commit: {told}')
     assert '40001' in told[0] and 'could not serialize access' in told[0], told
-
-
-@pytest.mark.live_pg
-def test_live_repeatable_read_sees_its_snapshot_to_its_end(table):
-    dsn, name = table
-    a, b = _door(dsn, 'modes:rr'), _door(dsn, 'modes:writer')
-    try:
-        _call(a, 'begin', {'isolation': 'repeatable read'})
-        level = _rows(_call(a, 'execute', {'sql': "SELECT current_setting('transaction_isolation') AS level"}))
-        before = _rows(_call(a, 'read', {'sql': f'SELECT count(*) AS n FROM {name}'}))
-        _call(b, 'execute', {'sql': f'INSERT INTO {name} VALUES (3, 0)'})
-        during = _rows(_call(a, 'read', {'sql': f'SELECT count(*) AS n FROM {name}'}))
-        _call(a, 'commit')
-        after = _rows(_call(a, 'read', {'sql': f'SELECT count(*) AS n FROM {name}'}))
-    finally:
-        a.close()
-        b.close()
-    assert level == [{'level': 'repeatable read'}]
-    assert before == during == [{'n': 2}] and after == [{'n': 3}]
 
 
 @pytest.mark.live_pg

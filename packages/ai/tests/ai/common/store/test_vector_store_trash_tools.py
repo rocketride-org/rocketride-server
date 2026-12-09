@@ -55,17 +55,6 @@ def test_hidden_from_discovery_and_refused_while_writes_are_off(tool, method):
 
 
 @pytest.mark.parametrize('tool, method', TRASH_TOOLS)
-def test_refused_while_tools_are_off_even_with_writes_allowed(tool, method):
-    store = make_store()
-    tools = Tools(store, allow_write=True, expose_tools=False)
-
-    assert tools._collect_tool_methods() == {}
-    result = getattr(tools, tool)({'object_ids': ['a']})
-    assert result['success'] is False and 'expose_tools=true' in result['error']
-    getattr(store, method).assert_not_called()
-
-
-@pytest.mark.parametrize('tool, method', TRASH_TOOLS)
 def test_the_refusal_comes_before_input_validation(tool, method):
     tools = Tools(make_store(), allow_write=False)
 

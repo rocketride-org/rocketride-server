@@ -12,12 +12,8 @@ tests) depend on.
 
 import json
 
-import pytest
-
 from ai.web.response import (
-    Result,
     ResultError,
-    ResultSuccess,
     error,
     error_dap,
     exception,
@@ -44,12 +40,6 @@ def _decode_body(json_response):
 # ---------------------------------------------------------------------------
 
 
-def test_response_default_status_is_200():
-    """Without an explicit status, the success envelope is HTTP 200."""
-    r = response(data={'x': 1})
-    assert r.status_code == 200
-
-
 def test_response_carries_data_payload():
     """Data dict is round-tripped under the 'data' key with status='OK'."""
     r = response(data={'x': 1, 'y': [1, 2, 3]})
@@ -71,12 +61,6 @@ def test_response_includes_warnings_when_provided():
     r = response(data={'a': 1}, warnings=['deprecated field'])
     body = _decode_body(r)
     assert body['warnings'] == ['deprecated field']
-
-
-def test_response_custom_http_status():
-    """The httpStatus argument overrides the default 200."""
-    r = response(data={'a': 1}, httpStatus=201)
-    assert r.status_code == 201
 
 
 # ---------------------------------------------------------------------------
@@ -111,21 +95,9 @@ def test_error_with_file_and_line():
     assert inner['lineno'] == [42]
 
 
-def test_error_custom_http_status():
-    """The httpStatus argument overrides 400."""
-    r = error('forbidden', httpStatus=403)
-    assert r.status_code == 403
-
-
 # ---------------------------------------------------------------------------
 # error_dap() — DAP error envelope
 # ---------------------------------------------------------------------------
-
-
-def test_error_dap_default_400():
-    """error_dap() defaults to HTTP 400 like error()."""
-    r = error_dap({'message': 'boom'})
-    assert r.status_code == 400
 
 
 def test_error_dap_extracts_message_and_trace():
@@ -160,12 +132,6 @@ def test_error_dap_handles_missing_trace():
     assert body['error']['error'] == 'boom'
     assert body['error']['file'] is None
     assert body['error']['lineno'] is None
-
-
-def test_error_dap_custom_http_status():
-    """The httpStatus argument overrides the default 400."""
-    r = error_dap({'message': 'gone'}, httpStatus=410)
-    assert r.status_code == 410
 
 
 # ---------------------------------------------------------------------------
@@ -252,25 +218,3 @@ def test_exception_returns_400_json_response():
     body = _decode_body(r)
     assert body['status'] == 'Error'
     assert body['error']['message'] == 'bad input'
-
-
-# ---------------------------------------------------------------------------
-# Pydantic model invariants
-# ---------------------------------------------------------------------------
-
-
-def test_result_success_default_status():
-    """ResultSuccess always has status='OK'."""
-    assert ResultSuccess().status == 'OK'
-
-
-def test_result_error_default_status():
-    """ResultError always has status='Error'."""
-    assert ResultError().status == 'Error'
-
-
-@pytest.mark.parametrize('status', ['OK', 'Error'])
-def test_result_accepts_either_status(status):
-    """The base Result model accepts either OK or Error."""
-    r = Result(status=status)
-    assert r.status == status

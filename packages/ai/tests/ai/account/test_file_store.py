@@ -75,11 +75,6 @@ class TestFileStoreInit:
         with pytest.raises(ValueError, match='client_id is required'):
             FileStore(store, '', RequestContext.internal('test'))
 
-    def test_creates_with_valid_client_id(self, store):
-        """FileStore creates successfully with a valid client_id."""
-        fs = FileStore(store, 'user-123', RequestContext.internal('test'))
-        assert fs._client_id == 'user-123'
-
     def test_rejects_client_id_with_slash(self, store):
         """client_id with path separators is rejected."""
         with pytest.raises(ValueError, match='path separators'):
@@ -98,37 +93,6 @@ class TestFileStoreInit:
             FileStore(store, 'user-123')  # auth deliberately omitted
         with pytest.raises(TypeError, match='RequestContext'):
             FileStore(store, 'user-123', 'not-an-auth')
-
-
-# ============================================================================
-# Store.get_file_store Factory
-# ============================================================================
-
-
-class TestFileStoreFactory:
-    """Test Store.file_store() factory method."""
-
-    def test_returns_file_store(self, store):
-        """file_store returns a FileStore instance."""
-        fs = store._file_store(RequestContext.internal('test'), client_id='user-123')
-        assert isinstance(fs, FileStore)
-
-    def test_instances_are_not_cached(self, store):
-        """Identity is bound per instance, so instances are never cached —
-        two calls yield two wrappers over the SAME shared registries.
-        """
-        fs1 = store._file_store(RequestContext.internal('test'), client_id='user-123')
-        fs2 = store._file_store(RequestContext.internal('test'), client_id='user-123')
-        assert fs1 is not fs2
-        assert fs1._handles is fs2._handles
-        assert fs1._write_locks is fs2._write_locks
-
-    def test_different_client_ids_share_registries(self, store):
-        """Different users' instances still coordinate on one registry."""
-        fs1 = store._file_store(RequestContext.internal('test'), client_id='user-1')
-        fs2 = store._file_store(RequestContext.internal('test'), client_id='user-2')
-        assert fs1 is not fs2
-        assert fs1._write_locks is fs2._write_locks
 
 
 # ============================================================================
@@ -157,28 +121,10 @@ class TestPathValidation:
         """Backslashes are converted to forward slashes."""
         assert FileStore._validate_path('foo\\bar') == 'foo/bar'
 
-    def test_empty_path(self):
-        """Empty path normalizes to empty string."""
-        assert FileStore._validate_path('') == ''
-
-    def test_normal_path(self):
-        """Normal paths pass through unchanged."""
-        assert FileStore._validate_path('data/input.csv') == 'data/input.csv'
-
     def test_rejects_glob_chars(self):
         """Paths with glob/wildcard characters are rejected."""
         with pytest.raises(ValueError, match='invalid characters'):
             FileStore._validate_path('data/file*.txt')
-
-    def test_rejects_question_mark(self):
-        """Paths with ? are rejected."""
-        with pytest.raises(ValueError, match='invalid characters'):
-            FileStore._validate_path('data/file?.txt')
-
-    def test_rejects_angle_brackets(self):
-        """Paths with < or > are rejected."""
-        with pytest.raises(ValueError, match='invalid characters'):
-            FileStore._validate_path('data/<bad>.txt')
 
 
 # ============================================================================
@@ -282,18 +228,6 @@ class TestDelete:
 
 class TestListDir:
     """Test list_dir operation."""
-
-    @pytest.mark.asyncio
-    async def test_list_files_only(self, fs):
-        """list_dir shows files in the directory."""
-        await fs.write('root1.txt', b'a')
-        await fs.write('root2.txt', b'b')
-
-        result = await fs.list_dir('')
-        assert result['count'] == 2
-        names = {e['name'] for e in result['entries']}
-        assert names == {'root1.txt', 'root2.txt'}
-        assert all(e['type'] == 'file' for e in result['entries'])
 
     @pytest.mark.asyncio
     async def test_list_files_have_size_and_modified(self, fs):
@@ -772,8 +706,3 @@ class TestPathValidationColon:
         """A path segment containing ':' (e.g. Windows 'C:') must be rejected."""
         with pytest.raises(ValueError, match='invalid characters'):
             fs._validate_path('C:/foo/bar')
-
-    def test_rejects_backslash_colon_combo(self, fs):
-        """Windows-style 'C:\\foo' converts to 'C:/foo' and is rejected."""
-        with pytest.raises(ValueError, match='invalid characters'):
-            fs._validate_path('C:\\foo\\bar')

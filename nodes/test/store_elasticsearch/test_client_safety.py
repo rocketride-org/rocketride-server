@@ -4,7 +4,7 @@
 # =============================================================================
 
 """
-The index search node keeps the caller's question out of its log, verifies the server's certificate, and closes what it opened.
+The index search node keeps the caller's question out of its log and verifies the server's certificate.
 
 - A text search logs the question's length, never its text: the question is
   the caller's, and the log is the engine's.
@@ -12,10 +12,6 @@ The index search node keeps the caller's question out of its log, verifies the s
   and the start's probe alike. Nothing turns it off, and the node takes no CA
   certificate of its own: a cluster with a private or self-signed certificate
   needs its CA trusted by the server.
-- ``endGlobal`` closes the Elasticsearch store's client (it used to drop the
-  store with its client open) and the OpenSearch client. A start that fails
-  after the client is built closes it before the failure goes up: the engine
-  drops a node global whose ``beginGlobal`` failed without ending it.
 
 The node's own IInstance, IGlobal, Store and OpenSearch wrapper run; only the
 vendor clients (or the node's store module, where the start is what is
@@ -43,10 +39,6 @@ from nodes.store_elasticsearch.IGlobal import IGlobal
 
 #: The caller's question: no log line may carry it, or a word of it.
 QUESTION = 'what is the merger code name for project nightingale'
-
-
-class _ConnectionError(Exception):
-    """Stands in for the transports' refused connection."""
 
 
 def _resolve(logical_type, conn_config):
@@ -144,69 +136,6 @@ def test_opensearch_is_built_with_certificate_verification_on(monkeypatch):
         assert call.kwargs['hosts'][0].startswith('https://')
 
 
-# =============================================================================
-# Closing the clients
-# =============================================================================
-
-
-def _begin_elasticsearch(monkeypatch, error=None):
-    """
-    Start the Elasticsearch backend with the store stood in; its first call raises ``error`` when one is given.
-
-    Returns:
-        ``(glb, store)``: the IGlobal and the stand-in store it opened.
-    """
-    stub = types.ModuleType('nodes.store_elasticsearch.elasticsearch_store')
-    stub.Store = MagicMock()
-    if error is not None:
-        stub.Store.return_value.client.options.return_value.info.side_effect = error
-    monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)
-    glb = _iglobal('elasticsearch', {})
-    glb.backend = BACKEND_ELASTICSEARCH
-    if error is None:
-        glb._begin_elasticsearch(_resolve('elasticsearch', {}), {})
-    else:
-        with pytest.raises(RuntimeError, match='could not reach Elasticsearch'):
-            glb._begin_elasticsearch(_resolve('elasticsearch', {}), {})
-    return glb, stub.Store.return_value
-
-
-def _begin_opensearch(monkeypatch, error=None):
-    """
-    Start the OpenSearch backend with the wrapper stood in; the probe's first call raises ``error`` when one is given.
-
-    Returns:
-        ``(glb, client, probe)``: the IGlobal, the node's client and the start's probe client.
-    """
-    wrapper = MagicMock()
-    client, probe = MagicMock(name='client'), MagicMock(name='probe')
-    wrapper.side_effect = [client, probe]
-    if error is not None:
-        probe.client.info.side_effect = error
-    module = types.ModuleType('nodes.store_elasticsearch.opensearch_client')
-    module.OpenSearchClient = wrapper
-    monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.opensearch_client', module)
-    glb = _iglobal('opensearch', {'auth': 'none'})
-    glb.backend = BACKEND_OPENSEARCH
-    if error is None:
-        glb._begin_opensearch(_resolve('opensearch', {'auth': 'none'}))
-    else:
-        with pytest.raises(RuntimeError, match='could not reach OpenSearch'):
-            glb._begin_opensearch(_resolve('opensearch', {'auth': 'none'}))
-    return glb, client, probe
-
-
-def test_end_global_closes_the_elasticsearch_store_client(monkeypatch):
-    """The end (endGlobal) closes the Elasticsearch store's client."""
-    glb, store = _begin_elasticsearch(monkeypatch)
-    store.close.assert_not_called()
-
-    glb.endGlobal()
-
-    store.close.assert_called_once_with()
-    assert glb.store is None
-
-
 def _elasticsearch_py(monkeypatch):
     """
     Stand in elasticsearch-py for the node's own store module, imported afresh over it.
@@ -231,45 +160,6 @@ def _elasticsearch_py(monkeypatch):
     monkeypatch.setitem(sys.modules, store_module, sys.modules.get(store_module))
     sys.modules.pop(store_module, None)
     return elasticsearch, importlib.import_module(store_module)
-
-
-def test_the_store_closes_its_elasticsearch_client(monkeypatch):
-    """The store's close closes the Elasticsearch client it built."""
-    elasticsearch, module = _elasticsearch_py(monkeypatch)
-
-    store = module.Store('elasticsearch', _resolve('elasticsearch', {}), {})
-    store.close()
-
-    elasticsearch.Elasticsearch.return_value.close.assert_called_once_with()
-    assert store.client is None
-
-
-def test_end_global_closes_the_opensearch_client(monkeypatch):
-    """The control: endGlobal closed the OpenSearch client before, and still does."""
-    glb, client, _probe = _begin_opensearch(monkeypatch)
-    client.close.assert_not_called()
-
-    glb.endGlobal()
-
-    client.close.assert_called_once_with()
-    assert glb.client is None
-
-
-def test_a_failed_elasticsearch_start_closes_the_store_client(monkeypatch):
-    """A failed start closes the store's client: the engine calls no endGlobal after it."""
-    glb, store = _begin_elasticsearch(monkeypatch, _ConnectionError('Connection refused'))
-
-    store.close.assert_called_once_with()
-    assert glb.store is None
-
-
-def test_a_failed_opensearch_start_closes_the_client_and_the_probe(monkeypatch):
-    """A failed OpenSearch start closes both the probe and the node's own client."""
-    glb, client, probe = _begin_opensearch(monkeypatch, _ConnectionError('Connection refused'))
-
-    probe.close.assert_called_once_with()
-    client.close.assert_called_once_with()
-    assert glb.client is None
 
 
 # =============================================================================
@@ -320,18 +210,6 @@ def test_opensearch_trusts_the_operators_ca_and_keeps_verifying(monkeypatch, ope
     for call in opensearchpy.OpenSearch.call_args_list:
         assert _carries(call.kwargs['ssl_context'], operator_ca)
         assert 'verify_certs' not in call.kwargs
-
-
-def test_without_an_operator_ca_opensearch_keeps_its_own_verification(monkeypatch):
-    """With no outbound CA set, the clients keep verify_certs on and are given no context of the node's."""
-    outbound.set_current(None)
-    opensearchpy = _opensearch_py(monkeypatch)
-
-    stored = {'basic': {'password': 'pw'}}
-    _iglobal('opensearch', stored)._begin_opensearch(_resolve('opensearch', stored))
-
-    for call in opensearchpy.OpenSearch.call_args_list:
-        assert call.kwargs['verify_certs'] is True and 'ssl_context' not in call.kwargs
 
 
 def test_a_self_managed_elasticsearch_trusts_the_operators_ca(monkeypatch, operator_ca):

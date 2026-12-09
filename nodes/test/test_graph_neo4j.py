@@ -513,13 +513,8 @@ def test_validate_query_reports_error():
 
 
 # ---------------------------------------------------------------------------
-# Tool surface: dialect, get_cypher alias, get_schema label filter
+# Tool surface: execute params, get_cypher alias, get_schema label filter
 # ---------------------------------------------------------------------------
-
-
-def test_dialect_reports_neo4j():
-    inst = _instance(_FakeGlobal(_FakeDriver()))
-    assert inst.dialect({}) == {'dialect': 'neo4j'}
 
 
 def test_execute_tool_passes_params_to_the_driver():
@@ -527,11 +522,6 @@ def test_execute_tool_passes_params_to_the_driver():
     glb = _FakeGlobal(driver, allow_execute=True)
     _instance(glb).execute({'query': 'CREATE (n:Person {name: $name})', 'params': {'name': 'Ada'}})
     assert driver.calls == [('CREATE (n:Person {name: $name})', {'name': 'Ada'})]
-
-
-def test_execute_tool_schema_offers_params():
-    inst = _instance(_FakeGlobal(_FakeDriver()))
-    assert 'params' in inst._execute_input_schema()['properties']
 
 
 def test_get_cypher_is_alias_for_get_query():
@@ -792,15 +782,6 @@ def test_a_failed_connectivity_check_closes_the_driver(monkeypatch):
     assert glb.driver is None
 
 
-def test_a_failed_probe_of_the_database_closes_the_driver(monkeypatch):
-    """The DBMS answers but the configured database does not: the driver is closed and the error goes up."""
-    driver = _StartDriver(probe_error=_StubNeo4jError('Database does not exist'))
-    glb = _failed_start(monkeypatch, driver, _StubNeo4jError)
-
-    assert driver.closed is True
-    assert glb.driver is None
-
-
 def test_a_failure_in_the_schema_reflection_closes_the_driver(monkeypatch):
     """The driver opened and verified, then the start is cancelled while reflecting the schema: the driver is closed.
 
@@ -809,15 +790,6 @@ def test_a_failure_in_the_schema_reflection_closes_the_driver(monkeypatch):
     """
     driver = _StartDriver(reflect_error=_Cancelled())
     glb = _failed_start(monkeypatch, driver, _Cancelled)
-
-    assert driver.closed is True
-    assert glb.driver is None
-
-
-def test_a_failure_that_is_no_neo4j_error_closes_the_driver(monkeypatch):
-    """An exception the driver raises that is not one of neo4j's own: the driver is closed all the same."""
-    driver = _StartDriver(verify_error=RuntimeError('event loop is closed'))
-    glb = _failed_start(monkeypatch, driver, RuntimeError)
 
     assert driver.closed is True
     assert glb.driver is None

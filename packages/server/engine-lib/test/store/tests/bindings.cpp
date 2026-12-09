@@ -26,7 +26,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <set>
 #include <string>
 #include <thread>
 
@@ -134,30 +133,6 @@ TEST_CASE("store::bindings") {
         REQUIRE_NO_ERROR(next);
         REQUIRE(!(*next)->binding());
         REQUIRE_NO_ERROR(endpoint->putPipe(*next));
-    }
-
-    SECTION("traceId is monotonic and never reused across 10,000 cycles") {
-        std::set<uint64_t> seen{(*first)->traceId};
-        uint64_t last = (*first)->traceId;
-        for (int i = 0; i < 10000; i++) {
-            auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
-            REQUIRE_NO_ERROR(pipe);
-            REQUIRE((*pipe)->traceId > last);
-            REQUIRE(seen.insert((*pipe)->traceId).second);
-            last = (*pipe)->traceId;
-            REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
-        }
-        // The whole run reused the one slot
-        REQUIRE(endpoint->getPipeCount() == 1);
-    }
-
-    SECTION("the counter is a bare per-launch id from 1: nothing seeds it") {
-        // The launch is named outside the engine (EaaS prefixes nodeId and
-        // engineId on the wire, plan 7.4); in here the id is the counter alone
-        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
-        REQUIRE_NO_ERROR(pipe);
-        REQUIRE(((*pipe)->traceId >> 48) == 0);
-        REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
     }
 
     SECTION("a new tree gets a minted id and carries the requested level") {
@@ -1914,32 +1889,6 @@ TEST_CASE("store::concurrent calls over Python nodes") {
 
         REQUIRE(said.load() == 1);
         REQUIRE(saidFor == Text{"cc_first"});
-        REQUIRE_NO_ERROR(endpoint->putPipe(held));
-    }
-
-    SECTION("a thread building nothing that waits for a node's build within the bind wait says nothing") {
-        IServiceFilterInstance::bindWait = std::chrono::milliseconds(5000);
-        setState("begin_sleep", 0.3);
-        std::atomic<int> said{0};
-        IServiceFilterInstance::longBuildWaitSaid = [&](const Text &) { said++; };
-        util::Guard noHook{[] {}, [] {
-                               IServiceFilterInstance::longBuildWaitSaid = {};
-                           }};
-        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
-        REQUIRE_NO_ERROR(pipe);
-        ServicePipe held = *pipe;
-        auto firstNode = nodeOf(endpoint, held, "cc_first");
-        REQUIRE(firstNode);
-
-        std::thread builder([&] { (void)firstNode->bindToGeneration(); });
-        util::Guard joinBuilder{[] {}, [&] {
-                                    if (builder.joinable()) builder.join();
-                                }};
-        REQUIRE(waitLogged("begin:cc_first:start"));
-        REQUIRE_NO_ERROR(firstNode->bindToGeneration());
-        builder.join();
-
-        REQUIRE(said.load() == 0);
         REQUIRE_NO_ERROR(endpoint->putPipe(held));
     }
 

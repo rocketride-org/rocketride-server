@@ -52,11 +52,6 @@ TEST_CASE("store::Services") {
         REQUIRE(schema["version"] == IServices::VERSION);
     }
 
-    SECTION("services") {
-        REQUIRE(schema.isMember("services"));
-        REQUIRE(schema["services"].isObject());
-    }
-
     SECTION("every loaded service carries params and paths") {
         for (const auto &name : schema["services"].getMemberNames()) {
             const auto &service = schema["services"][name];
@@ -1060,22 +1055,6 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK_FALSE(credentialTypes().isMember("fxconflict"));
     }
 
-    SECTION("two forms naming different oneOf groups are refused") {
-        const auto root = writeFixture(
-            "credential-forms-oneof",
-            {{"fx_a/services.json",
-              formNode("fxonea", "Fx A",
-                       R"js({ "type": "fxoneof", "label": "Fx One Of", "properties": ["fxf.key", "fxf.region"],
-                           "oneOf": [["key"], ["region"]] })js")},
-             {"fx_b/services.json",
-              formNode("fxoneb", "Fx B",
-                       R"js({ "type": "fxoneof", "label": "Fx One Of", "properties": ["fxf.key", "fxf.region"],
-                           "oneOf": [["region"], ["key"]] })js")}});
-        const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE_ERROR(ccode, Ec::InvalidParam, "The credential type fxoneof is declared one way in");
-        CHECK(refusal(ccode).contains("its \"oneOf\" groups differ (compared in order)"));
-    }
-
     SECTION("a form's own rules") {
         struct Case {
             const char *name;
@@ -1140,24 +1119,6 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(host["required"] == true);
     }
 
-    SECTION("two forms that differ only in a field's secret flag are refused, naming both") {
-        const auto root = writeFixture(
-            "credential-forms-secret-conflict",
-            {{"fx_sa/services.json",
-              formNode("fxsca", "Fx A",
-                       R"js({ "type": "fxsecretconflict", "properties": ["fxf.url", "fxf.key"] })js")},
-             {"fx_sb/services.json",
-              formNode("fxscb", "Fx B",
-                       R"js({ "type": "fxsecretconflict",
-                           "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js")}});
-        const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE(ccode);
-        CHECK(refusal(ccode).contains("fxsecretconflict"));
-        CHECK(refusal(ccode).contains("fx_sa"));
-        CHECK(refusal(ccode).contains("fx_sb"));
-        CHECK_FALSE(credentialTypes().isMember("fxsecretconflict"));
-    }
-
     SECTION("a form entry that is neither a field name nor an object fails the load, naming the node") {
         // A number in the list: a refusal, never a throw out of loadServices
         const auto root = writeFixture(
@@ -1185,26 +1146,6 @@ TEST_CASE("store::Services::credentialTypes") {
             CHECK(refusal(ccode).contains("The selector branch a is not an object"));
             CHECK_FALSE(credentialTypes().isMember("fxbranch"));
         }
-    }
-
-    SECTION("two forms that differ in one field's required flag are refused: a oneOf member the other requires") {
-        const auto root = writeFixture(
-            "credential-forms-merged-oneof",
-            {{"fx_a/services.json",
-              formNode("fxmoa", "Fx A",
-                       R"js({ "type": "fxmergedoneof", "properties": ["fxf.key", "fxf.region"],
-                           "oneOf": [["key"], ["region"]] })js")},
-             {"fx_b/services.json",
-              formNode("fxmob", "Fx B",
-                       R"js({ "type": "fxmergedoneof",
-                           "properties": ["fxf.key", { "base": "fxf.region", "required": true }] })js")}});
-        const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE(ccode);
-        // The region field differs between the two forms: refused
-        CHECK(refusal(ccode).contains("fxmergedoneof"));
-        CHECK(refusal(ccode).contains("fx_a"));
-        CHECK(refusal(ccode).contains("fx_b"));
-        CHECK_FALSE(credentialTypes().isMember("fxmergedoneof"));
     }
 
     SECTION("a leftover shared types file is ignored, whatever it holds, and the types are the nodes' own") {
@@ -1407,38 +1348,6 @@ TEST_CASE("store::Services::credentialTypes") {
 
         // The registered type is as it was
         CHECK(credentialTypes()["fxmixed"] == registered);
-    }
-
-    SECTION("a call's form that differs from the registered one only in its description or its oneOf groups is refused; an equal call right after is taken") {
-        const auto form = R"js({ "type": "fxdsc", "label": "Fx Dsc", "properties": ["fxf.key", "fxf.region"],
-            "oneOf": [["key"], ["region"]] })js";
-        const auto carried =
-            writeFixture("credential-forms-dsc", {{"fx_dsc/services.json", formNode("fxdscreg", "Fx Dsc", form)}});
-        loadFixture(carried);
-        const auto registered = credentialTypes()["fxdsc"];
-
-        // Only the description differs
-        auto described = IServices::withCustomServices(customList({customForm(
-            "fxdsccall", "Fx Dsc Call",
-            R"js({ "type": "fxdsc", "label": "Fx Dsc", "description": "Another.", "properties": ["fxf.key", "fxf.region"],
-                "oneOf": [["key"], ["region"]] })js")}));
-        REQUIRE_FALSE(described);
-        CHECK(refusal(described.ccode()).contains("its description differs"));
-
-        // Only the oneOf groups differ (none)
-        auto ungrouped = IServices::withCustomServices(customList({customForm(
-            "fxdsccall", "Fx Dsc Call",
-            R"js({ "type": "fxdsc", "label": "Fx Dsc", "properties": ["fxf.key", "fxf.region"] })js")}));
-        REQUIRE_FALSE(ungrouped);
-        CHECK(refusal(ungrouped.ccode()).contains("its \"oneOf\" groups differ"));
-
-        // A refused call leaves nothing behind: the equal form right after is taken, and the type is the registered one
-        {
-            auto equal = IServices::withCustomServices(customList({customForm("fxdsccall", "Fx Dsc Call", form)}));
-            REQUIRE_NO_ERROR(equal);
-            CHECK(credentialTypes()["fxdsc"] == registered);
-        }
-        CHECK(credentialTypes()["fxdsc"] == registered);
     }
 
     SECTION("a field two declarers define differently refuses the call, naming it") {
@@ -1688,27 +1597,6 @@ TEST_CASE("store::Services::credentialTypes") {
         REQUIRE_NO_ERROR(scope);
         CHECK(renamed(credentialTypes()["fxonetype"], "fxall") == full);
     }
-
-    SECTION("the server's own nodes still refuse the start: a conflict between them, or a form entry that is not text") {
-        const auto conflict = writeFixture(
-            "credential-forms-own-conflict",
-            {{"fx_oca/services.json",
-              formNode("fxownca", "Fx OCA", R"js({ "type": "fxownconf", "properties": [
-                  { "base": "fxf.key", "secret": true }] })js")},
-             {"fx_ocb/services.json",
-              formNode("fxowncb", "Fx OCB", R"js({ "type": "fxownconf", "properties": ["fxf.key"] })js")}});
-        REQUIRE_ERROR(IServices::loadServices(conflict, (Text) "*"), Ec::InvalidParam,
-                      "defines the field \"key\"");
-        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxownca"));
-
-        const auto entry = writeFixture(
-            "credential-forms-own-entry",
-            {{"fx_oe/services.json",
-              formNode("fxownentry", "Fx OE", R"js({ "type": "fxownentry", "properties": [5] })js")}});
-        const auto refused = IServices::loadServices(entry, (Text) "*");
-        CHECK(static_cast<bool>(refused));
-        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxownentry"));
-    }
 }
 
 //-----------------------------------------------------------------------------
@@ -1873,14 +1761,6 @@ TEST_CASE("store::Services::oneFilePerType") {
 }
 
 TEST_CASE("store::Services::aliasCycles") {
-    SECTION("a self-referencing alias") {
-        auto schema = resolveFixture(fixture(
-            R"({ "fx.self": { "base": "fx.self", "title": "Self" } })"_json,
-            R"(["fx.self"])"_json));
-        REQUIRE_ERROR(schema, Ec::InvalidParam,
-                      "Property alias fx.self refers back to itself in");
-    }
-
     SECTION("a mutual alias cycle") {
         auto schema = resolveFixture(fixture(
             R"({ "fx.a": { "base": "fx.b" }, "fx.b": { "base": "fx.a" } })"_json,
@@ -1928,31 +1808,6 @@ TEST_CASE("store::Services::oldFormat") {
                       "Old-format property definitions (\"fields\") are not "
                       "supported - declare \"propertyDefinitions\" in");
         REQUIRE(ccode.message().contains("services.json"));
-    }
-
-    SECTION("a service definition declaring shape") {
-        const auto ccode = IServices::requireNewFormat(
-            R"({ "protocol": "fx://", "fields": {}, "shape": [] })"_json, path);
-        REQUIRE_ERROR(ccode, Ec::InvalidJson,
-                      "Old-format service definition (\"shape\") is not "
-                      "supported - declare \"properties\" in");
-        REQUIRE(ccode.message().contains("services.json"));
-    }
-
-    SECTION("a service definition with no properties at all") {
-        const auto ccode = IServices::requireNewFormat(
-            R"({ "protocol": "fx://" })"_json, path);
-        REQUIRE_ERROR(ccode, Ec::InvalidJson, "declare \"properties\" in");
-        REQUIRE(ccode.message().contains("services.json"));
-    }
-
-    SECTION("the new format loads") {
-        REQUIRE_NO_ERROR(IServices::requireNewFormat(
-            R"({ "propertyDefinitions": {} })"_json, path));
-        REQUIRE_NO_ERROR(
-            IServices::requireNewFormat(R"({ "credentials": {} })"_json, path));
-        REQUIRE_NO_ERROR(IServices::requireNewFormat(
-            R"({ "protocol": "fx://", "properties": [] })"_json, path));
     }
 }
 

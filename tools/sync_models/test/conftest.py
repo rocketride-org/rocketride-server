@@ -5,9 +5,6 @@ Provides:
   - sys.path setup so tools/sync_models/src/ modules are importable
   - mock_provider_api fixture for offline tests
   - sample_services_json fixture for patcher tests
-
-Per-provider skip markers live in markers.py so they can be imported
-directly by test modules without the 'conftest not on sys.path' problem.
 """
 
 from __future__ import annotations
@@ -66,8 +63,6 @@ for _p in [str(_TOOLS_SRC), str(_TOOLS_TEST)]:
         sys.path.insert(0, _p)
 
 # Load .env from repo root so ROCKETRIDE_<PROVIDER>_KEY vars are available.
-# This must run before markers.py is imported (skipif conditions are
-# evaluated at import time).
 try:
     from dotenv import load_dotenv
 except ImportError:

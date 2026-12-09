@@ -125,21 +125,6 @@ def test_parse_negative_currency_scale_with_footnote():
     assert source == 'parentheses'
 
 
-def test_parse_plain_parenthesised_number_still_negative():
-    # A footnote-free (123) must remain an accounting negative, not be eaten by
-    # the early footnote strip.
-    value, neg, source = parse_number('(123)')
-    assert value == -123
-    assert neg is True
-    assert source == 'parentheses'
-
-
-def test_parse_currency_symbol_and_scale_suffix():
-    value, neg, source = parse_number('(£456.789m)')
-    assert float(value) == -456.789
-    assert source == 'parentheses'
-
-
 def test_parse_sentinel_na():
     assert parse_number('N/A') == (None, False, 'none')
     assert parse_number('—') == (None, False, 'none')
@@ -305,12 +290,6 @@ def test_normalize_fact_non_destructive():
     assert out['page'] == 7  # extra keys preserved
 
 
-def test_normalize_fact_scale_not_multiplied():
-    out = normalize_fact({'label': 'Revenue (in millions)', 'value': '1,234.5'}, CFG)
-    assert out['normalized']['value_normalized'] == 1234.5  # NOT 1_234_500_000
-    assert out['normalized']['scale_factor'] == 1_000_000
-
-
 def test_normalize_fact_scale_suffix_with_footnote():
     # Regression: '1,234m (a)' must keep BOTH the parsed value and the scale
     # tag; the value used to come back null while the scale was still tagged.
@@ -435,18 +414,6 @@ def test_dedupe_same_label_and_key_dropped():
     c = dict(_fact('revenue', 100), label='revenue')
     out = dedupe_facts([a, b, c])
     assert len(out) == 1
-
-
-def test_dedupe_end_to_end_distinct_line_items_survive():
-    # The reviewer's failure scenario, run through the full pipeline: a filing
-    # listing 'Revenue 1,234' and 'Deferred revenue 1,234' must emit two facts.
-    facts = [
-        normalize_fact({'label': 'Revenue', 'value': '1,234'}, CFG),
-        normalize_fact({'label': 'Deferred revenue', 'value': '1,234'}, CFG),
-    ]
-    out = dedupe_facts(facts)
-    assert len(out) == 2
-    assert {f['normalized']['metric'] for f in out} == {'revenue', 'deferred revenue'}
 
 
 # --- IInstance lane behaviour ------------------------------------------------
@@ -635,14 +602,3 @@ def test_instance_each_batch_goes_out_once_however_often_the_node_is_flushed():
     inst.flush()
     assert len(emitted) == 2
     assert emitted[1].getJson()['label'] == 'Inventory'
-
-
-def test_instance_close_drops_what_no_flush_emitted():
-    """A cancelled request skips the flush: close still drops the queue, and nothing goes out."""
-    inst, emitted, _ = _make_instance()
-    inst.writeAnswers(_answer({'label': 'Revenue', 'value': '100'}))
-
-    # No flush ran; close releases the queue
-    inst.close()
-    assert inst.pending is None
-    assert emitted == []

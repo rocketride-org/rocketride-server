@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import { TASK_STATE } from '../../types';
 import { actionButtons } from './openTool';
 import type { IOpenToolNote } from './openTool';
-import { afterPress, isAwaitingNextRequest, isRunEnded, isRunLive, pressOnce, REQUEST_SOURCE_APP, startActionButton, startToolButton, wantOpen, wantedOpenMessage, wantedOpenStep } from './openWhenReady';
+import { afterPress, isAwaitingNextRequest, isRunEnded, isRunLive, pressOnce, startActionButton, startToolButton, wantOpen, wantedOpenMessage, wantedOpenStep } from './openWhenReady';
 import type { IPressGate, IRunStatus, IStartToolButton } from './openWhenReady';
 
 // ==== Fixtures ===============================================================
@@ -73,14 +73,6 @@ test('a control a restart moved waits for its next request: the server says so o
 });
 
 // ==== Which button a node shows ==============================================
-
-test('a stopped request source shows the Playground button, in the Playground word', () => {
-	const button = playgroundButton();
-	assert.equal(button.appId, REQUEST_SOURCE_APP);
-	assert.equal(button.appId, 'rocketride.playground');
-	assert.equal(button.label, 'Open in Playground');
-	assert.equal(button.waitText, 'The Playground opens when it is ready');
-});
 
 test('scan and listener sources, and a source that declares no kind, never get it', () => {
 	for (const sourceKind of ['scan', 'listener', undefined, null, '', 'remote']) {

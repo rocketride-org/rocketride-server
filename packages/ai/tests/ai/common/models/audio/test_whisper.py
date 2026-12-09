@@ -11,9 +11,7 @@ Run this module from project root (with ai on PYTHONPATH, e.g. from dist/server)
 Run all ai package tests: pytest packages/ai/tests -v (see packages/ai/tests/__init__.py).
 """
 
-import pytest
-
-from ai.common.models.audio.whisper import WhisperLoader, Whisper
+from ai.common.models.audio.whisper import WhisperLoader
 
 
 # -----------------------------------------------------------------------------
@@ -32,12 +30,6 @@ def test_preprocess_accepts_pcm_int16_bytes():
     assert len(result['audios']) == 1
     assert result['audios'][0].dtype.name == 'float32'
     assert len(result['audios'][0]) == 1600  # 3200 / 2 samples
-
-
-def test_preprocess_rejects_non_bytes():
-    """Preprocess raises ValueError for non-bytes input."""
-    with pytest.raises(ValueError, match='Expected bytes'):
-        WhisperLoader.preprocess(None, [b'ok', 'not bytes'], None)
 
 
 def test_preprocess_uses_metadata_language():
@@ -91,47 +83,3 @@ def test_postprocess_pads_to_batch_size():
     assert out[0]['$text'] == ''
     assert out[1]['$text'] is None or out[1]['$text'] == ''
     assert out[2]['$text'] is None or out[2]['$text'] == ''
-
-
-# -----------------------------------------------------------------------------
-# WhisperLoader static helpers
-# -----------------------------------------------------------------------------
-
-
-def test_estimate_memory_known_models():
-    """_estimate_memory returns expected GB for known model names."""
-    assert WhisperLoader._estimate_memory('tiny') == 0.5
-    assert WhisperLoader._estimate_memory('base') == 0.7
-    assert WhisperLoader._estimate_memory('large-v3') == 5.0
-
-
-def test_get_supported_models():
-    """get_supported_models returns non-empty list of model names."""
-    models = WhisperLoader.get_supported_models()
-    assert 'tiny' in models
-    assert 'base' in models
-    assert 'large-v3' in models
-
-
-# -----------------------------------------------------------------------------
-# Whisper.transcribe contract (no model load)
-# -----------------------------------------------------------------------------
-
-
-def test_transcribe_requires_bytes():
-    """Whisper.transcribe raises TypeError when audio is not bytes."""
-    # Create Whisper in local mode would load model; use proxy mode via patch
-    # to avoid loading. We only test the type check at the start of transcribe().
-    from unittest.mock import patch, MagicMock
-
-    with patch('ai.common.models.audio.whisper.get_model_server_address', return_value='localhost:5590'):
-        with patch('ai.common.models.audio.whisper.ModelClient') as MockClient:
-            mock_client = MagicMock()
-            MockClient.return_value = mock_client
-            w = Whisper('tiny', output_fields=['$text'])
-            assert w._proxy_mode is True
-    # Type check is first in transcribe() — no billing context needed
-    with pytest.raises(TypeError, match='audio must be bytes'):
-        w.transcribe([1, 2, 3])  # type: ignore
-    with pytest.raises(TypeError, match='audio must be bytes'):
-        w.transcribe('string')

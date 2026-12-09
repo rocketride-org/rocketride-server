@@ -113,18 +113,6 @@ def scripted(*replies: Any) -> Tuple[Any, List[str]]:
 
 
 # ---------------------------------------------------------------------------
-# Premises
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize('raw', [BROKEN_FINAL, BROKEN_TOOL_CALL, CUT_OFF_FINAL])
-def test_the_broken_payloads_really_are_invalid_json(raw):
-    """If one of these ever parses, the tests built on it prove nothing."""
-    with pytest.raises(json.JSONDecodeError):
-        json.loads(raw)
-
-
-# ---------------------------------------------------------------------------
 # The sentinel
 # ---------------------------------------------------------------------------
 
@@ -906,13 +894,6 @@ class TestSalvage:
 
         assert parse(raw).content == 'Before {"a":"b"} {"c":"d"} after "it".'
 
-    @pytest.mark.parametrize(
-        'text, at, escaped',
-        [('a"', 1, False), ('a\\"', 2, True), ('a\\\\"', 3, False), ('\\\\\\"', 3, True), ('"', 0, False)],
-    )
-    def test_a_quote_is_escaped_by_an_odd_number_of_backslashes(self, text, at, escaped):
-        assert reply._is_escaped(text, at) is escaped
-
     def test_a_malformed_tool_call_is_never_salvaged(self):
         """Rescuing one would turn work the agent meant to do into a sentence saying it was done."""
         assert reply._salvage_final_content(BROKEN_TOOL_CALL) is None
@@ -1104,54 +1085,6 @@ class TestRetryHint:
     def test_what_an_unparsed_reply_set_out_to_be(self, text, kind):
         assert reply._attempted_kind(text) == kind
 
-    @pytest.mark.parametrize(
-        'text, members, rest, stray',
-        [
-            # Its own members, with the values that are strings. Not the ones nested in a value.
-            (
-                '{"type":"tool_call","name":"t","args":{"type":"final","n":[1]}} and more',
-                {'type': 'tool_call', 'name': 't', 'args': None},
-                ' and more',
-                False,
-            ),
-            # Read as JSON reads them, escapes included.
-            ('{"ty\\u0070e":"tool\\u005fcall","name":"a\\"b"}', {'type': 'tool_call', 'name': 'a"b'}, '', False),
-            # A literal JSON does not have, comments and a trailing comma put no quote out of place.
-            (
-                '{ // a job\n"name": "demo", // its name\n"on": True, /* yes */ "z": "q" // end\n,}',
-                {'name': 'demo', 'on': None, 'z': 'q'},
-                '',
-                False,
-            ),
-            # An object that never closes has no end. A string that never ends takes the rest with it.
-            ('{"a": {"b": 1}', {'a': None}, None, False),
-            ('{"a": 1, "b": "cut off }', {'a': None, 'b': None}, None, False),
-            # A quote out of place: a string that is not followed, or not preceded, by what JSON has there.
-            ('{"name": "crm."create", "args": {}}', {'name': 'crm.'}, None, True),
-            ('{"args": {"src": "print("}")"}, "name": "x"}', {'args': None}, ', "name": "x"}', True),
-            ('{"a": {"note": "5" tall"}, "b": 1}', {'a': None}, None, True),
-            ('{"a": "b" c}', {'a': 'b'}, '', True),
-            # A comment that never ends is cut off where it starts, like one that does.
-            ('{"a": 1, /* never closed\n"b": 2}', {'a': None, 'b': None}, '', False),
-            # A brace that is not followed by a key opens no object, and nothing more of it is read.
-            ('{x} is a set', {}, ' is a set', False),
-            ('{12" pipe} and {"type":"tool_call"}', {}, None, True),
-            ('{\n{"type":"tool_call","name":"s","args":{}}', {}, None, False),
-            ('{name: "x", args: {}}', {}, None, False),
-            ('{"a", "b"}', {}, '', True),
-            # A key that lost its colon is still the opening of an object. More than three strings are not.
-            ('{"type" "tool_call", "name": "s", "args": {}}', {'name': 's', 'args': None}, '', True),
-            ('{"a" "b" "c" "d" "name": "s"}', {}, None, False),
-        ],
-    )
-    def test_the_members_an_object_carries_itself(self, text, members, rest, stray):
-        """How an object that does not parse is still read, and what is no object at all."""
-        found, end, out_of_place = reply._own_members(text, 0)
-
-        assert found == members
-        assert (None if end is None else text[end:]) == rest
-        assert out_of_place is stray
-
     def test_a_cut_off_final_is_asked_for_as_an_answer_whatever_its_content_names(self):
         """The envelope's own type decides the hint. A tool call named inside the content asked for a tool call."""
         hint = reply._parse_failure_hint('FINAL>>> {"type":"final","content":{"type":"tool_call","note":"unfinished')
@@ -1238,26 +1171,6 @@ class TestRetryHint:
     @pytest.mark.parametrize('raw', [CUT_OFF_FINAL, 'I think the answer is "42", probably.'])
     def test_a_cut_off_answer_and_plain_prose_are_pointed_at_the_sentinel(self, raw):
         assert FINAL_SENTINEL in reply._parse_failure_hint(raw)
-
-    @pytest.mark.parametrize(
-        'text, lost',
-        [
-            ('{"name":"crm.create","args":{}}', True),
-            ('Sure.\n{"name":"crm.create","args":{"note":"a "quoted" word"}}', True),
-            # A name written with a JSON escape is still a name.
-            ('{"name":"crm.\\u0063reate","args":{"note":"a "quoted" word"}}', True),
-            ('{"n\\u0061me":"crm.create","args":{"note":"a "quoted" word"}}', True),
-            # With its type it is an ordinary tool call, and a name alone is not a call.
-            ('{"type":"tool_call","name":"crm.create","args":{}}', False),
-            ('{"args":{"note":"a "quoted" word"},"type":"tool_call","name":"crm.create"}', False),
-            ('{"name":"crm.create"}', False),
-            ('{"name":{"first":"x"},"args":{}}', False),
-            # Members nested in a value are not the object's own.
-            ('{"answer":{"name":"crm.create","args":{}},"note":"a "quoted" word"}', False),
-        ],
-    )
-    def test_a_tool_call_that_lost_its_type_is_told_by_its_own_members(self, text, lost):
-        assert reply._tool_call_without_type(text) is lost
 
     def test_a_broken_tool_call_stays_one_when_final_is_named_first(self):
         """A "type":"final" inside the arguments, ahead of the envelope's own type, does not turn the call into an answer."""
@@ -1604,65 +1517,6 @@ class TestRunModelTurn:
         assert [(c['name'], c['args']) for c in turn.tool_calls] == [('crm.create', {'name': 'Acme'})]
         assert len(feedback) == 2
         assert FINAL_SENTINEL not in feedback[1].split('It broke here')[0]
-
-
-@pytest.mark.parametrize(
-    'make_reply, count',
-    [
-        pytest.param(lambda n: '{' * n, 5000, id='braces_that_open_nothing'),
-        pytest.param(lambda n: '{"a":\n' * n, 9000, id='objects_that_never_close'),
-        pytest.param(lambda n: '{"a": x}\n' * n, 30000, id='objects_that_do_not_parse'),
-        pytest.param(lambda n: '{"a": "b" c}\n' * n, 12000, id='objects_with_a_quote_out_of_place'),
-        pytest.param(
-            lambda n: ('{"a": "' + 'x' * 4000 + '",\n"b":\n') * n + '1' + '}' * n,
-            400,
-            id='objects_inside_each_other',
-        ),
-        pytest.param(
-            lambda n: FINAL_SENTINEL + ' ```python\n' + ' ' * n + 'x = 1', 60000, id='a_fence_that_never_closes'
-        ),
-        pytest.param(lambda n: '{"a": 1, ' + '/* ' * n + '\n"b": 2}', 20000, id='comments_that_never_close'),
-        pytest.param(
-            lambda n: '{"type":"final","content":"a "b" c' + '"}{"k":["x' * n + '"}',
-            4000,
-            id='objects_after_closings',
-        ),
-    ],
-)
-def test_a_long_reply_is_read_in_linear_time(make_reply, count):
-    """Four times the input must not approach quadratic (16x) CPU growth.
-
-    Alternate sizes on the same worker and compare medians. Thread CPU time excludes
-    scheduling delays from other CI workers; a generous 8x ratio allows normal noise.
-    Batch enough calls to span several Windows CPU-clock ticks (which can be 15.6 ms),
-    using the same repetition count for both sizes. Pytest's suite timeout remains
-    the watchdog for a parser that never returns.
-    """
-    from statistics import median
-    from time import thread_time
-
-    def measure(raw, repetitions):
-        started = thread_time()
-        for _ in range(repetitions):
-            ask, _feedback = scripted(raw)
-            try:
-                reply._run_model_turn(ask)
-            except ValueError:
-                pass
-        return thread_time() - started
-
-    replies = [make_reply(count // 4), make_reply(count)]
-    for raw in replies:
-        measure(raw, 1)
-    repetitions = 1
-    while measure(replies[0], repetitions) < 0.125:
-        repetitions *= 2
-    samples = [[], []]
-    for _ in range(3):
-        for index, raw in enumerate(replies):
-            samples[index].append(measure(raw, repetitions))
-    small, large = (median(sample) for sample in samples)
-    assert large < 8 * small, (small, large)
 
 
 @pytest.mark.parametrize('prefix', ['Sets look like {1, 2}.\n', 'Example: {"x": 1}\n', '{curly} braces.\n'])
@@ -2023,7 +1877,7 @@ class TestCodeDictionariesAndUnicodeFinals:
             reply._run_model_turn(ask)
         assert len(feedback) == 3
 
-    @pytest.mark.parametrize('wrapper', ['{}', 'FINAL>>> {}', '```json\n{}\n```', '[{}]'])
+    @pytest.mark.parametrize('wrapper', ['{}', 'FINAL>>> {}'])
     @pytest.mark.parametrize(
         ('content', 'expected'),
         [

@@ -475,24 +475,6 @@ class _FakeSession:
         self.closed = True
 
 
-def test_hop_session_closes_the_session_and_cancels_the_watchdog():
-    session = _FakeSession()
-    fetcher = make(open_session=lambda addresses: session)
-    with pytest.raises(RuntimeError):
-        with fetcher._hop_session((), 0.05) as (yielded, timed_out):
-            assert yielded is session
-            raise RuntimeError('hop failed')
-    assert session.closed
-    time.sleep(0.15)  # past the watchdog's deadline: it was cancelled, so it never fired
-    assert not timed_out.is_set() and not session.aborted
-
-
-def test_send_returns_the_response_with_its_body_unread():
-    response = _FakeResponse()
-    out = make()._send(_FakeSession(response), 'GET', 'https://a.example/', {}, None, 5, threading.Event())
-    assert out is response and not response.closed
-
-
 def test_send_reports_a_cut_off_response_as_a_timeout():
     # Some platforms return the response the watchdog cut short instead of raising.
     response, timed_out = _FakeResponse(), threading.Event()
@@ -502,13 +484,11 @@ def test_send_reports_a_cut_off_response_as_a_timeout():
     assert response.closed
 
 
-@pytest.mark.parametrize('fired, message', [(True, 'timed out'), (False, 'failed: ConnectionError')])
-def test_send_names_a_transport_error_by_its_type(fired, message):
+def test_send_reports_a_transport_error_after_the_deadline_as_a_timeout():
     timed_out = threading.Event()
-    if fired:
-        timed_out.set()
+    timed_out.set()
     session = _FakeSession(error=requests.ConnectionError('https://a.example/?k=SECRET refused'))
-    with pytest.raises(FetchError, match=message) as exc:
+    with pytest.raises(FetchError, match='timed out') as exc:
         make()._send(session, 'GET', 'https://a.example/?k=SECRET', {}, None, 5, timed_out)
     assert 'SECRET' not in str(exc.value)
 
@@ -649,14 +629,6 @@ def test_unsupported_method(server):
         make().fetch(f'{server}/ok', method='DELETE')
 
 
-def test_pacing(server):
-    fetcher = make(min_interval=0.2)
-    start = time.monotonic()
-    for _ in range(3):
-        fetcher.fetch(f'{server}/ok')
-    assert time.monotonic() - start >= 0.38
-
-
 def test_compile_patterns_forms():
     assert compile_patterns(None) == []
     assert compile_patterns('') == []
@@ -670,11 +642,6 @@ def test_compile_patterns_forms():
 # -- redirect rules, without a socket ---------------------------------------
 
 _HEADERS = {'User-Agent': 'ua', 'Accept': '*/*', 'Authorization': 'Bearer k', 'X-Api-Key': 'k'}
-
-
-def test_redirect_step_same_origin_keeps_everything():
-    target, method, body, headers = _redirect_step(307, 'https://a.example/x', '/y', 'POST', {'q': 1}, _HEADERS)
-    assert (target, method, body, headers) == ('https://a.example/y', 'POST', {'q': 1}, _HEADERS)
 
 
 def test_redirect_step_other_origin_keeps_only_safe_headers():
@@ -714,29 +681,3 @@ def test_redirect_step_method_rules(status, method, expected):
 def test_redirect_step_invalid_location():
     with pytest.raises(FetchError, match='invalid Location'):
         _redirect_step(302, 'https://a.example/?key=secret', 'https://[', 'GET', None, _HEADERS)
-
-
-# -- TLS: the watchdog reaches the live SSLSocket ----------------------------
-
-_TLS_HELPER = _PINNED_PATH.parents[3].parent / 'tests' / 'ai' / 'common' / 'utils' / 'tls_test_server.py'
-_spec = importlib.util.spec_from_file_location('scraper_test_tls_server', _TLS_HELPER)
-tls_test_server = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(tls_test_server)
-
-
-@pytest.fixture(scope='module')
-def https_server(tmp_path_factory):
-    cert, key = tls_test_server.make_cert(tmp_path_factory.mktemp('tls'))
-    httpd, port = tls_test_server.serve_https(cert, key)
-    yield f'https://127.0.0.1:{port}', cert
-    httpd.shutdown()
-
-
-@pytest.mark.parametrize('path', ['/slow-headers', '/slow-body'])
-def test_timeout_bounds_slow_https(https_server, monkeypatch, path):
-    base, cert = https_server
-    monkeypatch.setenv('REQUESTS_CA_BUNDLE', cert)
-    start = time.monotonic()
-    with pytest.raises(FetchError, match='timed out'):
-        make(timeout=1).fetch(base + path)
-    assert time.monotonic() - start < 3

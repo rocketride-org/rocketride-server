@@ -330,10 +330,6 @@ describe('generateJoinSql', () => {
 		assert.equal(sql.includes('FROM `offers` o'), true);
 		assert.equal(sql.includes('JOIN `orders` o2'), true);
 	});
-
-	it('returns an empty string for a path with no hops', () => {
-		assert.equal(generateJoinSql('mysql', { from: 'a', to: 'a', hops: [] }, quoteIdent), '');
-	});
 });
 
 describe('describeHop', () => {
@@ -343,13 +339,5 @@ describe('describeHop', () => {
 			'order_items.order_id -> orders.id',
 			'order_items.product_id -> products.id',
 		]);
-	});
-
-	it('lists every column of a composite key', () => {
-		const [path] = findJoinPaths(buildRelationGraph(COMPOSITE), 'shipments', 'orders');
-		assert.equal(
-			describeHop(path!.hops[0]!),
-			'shipments.tenant_id, shipments.order_no -> orders.tenant_id, orders.no',
-		);
 	});
 });

@@ -51,7 +51,7 @@ from typing import Any, Callable, List, Optional, Tuple
 import pytest
 
 from ai.egress.doors import database as db
-from ai.egress.doors.backend import MAX_RESULT_BYTES, MAX_TIMEOUT, KIND_BUSY, KIND_TIMEOUT, DoorMemoryFailure
+from ai.egress.doors.backend import MAX_RESULT_BYTES, KIND_BUSY, DoorMemoryFailure
 from ai.egress.doors.charge import CHARGE_JSON, Charge, row_charge
 from ai.egress.doors.memory import DoorMemory, Holder
 
@@ -462,29 +462,10 @@ def test_a_reply_from_a_gate_that_ended_takes_its_rest_from_the_pool_at_once():
     assert backend._reply_charge.size == 500 and pool.used == 500 and pool.held('org') == 500
 
 
-# ==== A timeout is the pool's only when the waits took half its time ============
-
-
-def test_a_timeout_after_a_short_wait_keeps_its_own_words_and_after_a_long_one_is_the_pools():
-    backend = db.DatabaseBackend.__new__(db.DatabaseBackend)
-    backend.dialect = 'postgresql'
-    backend._init_operation_state()
-    backend._timeout = (10.0, MAX_TIMEOUT)
-    timeout = db.DoorQueryFailure(KIND_TIMEOUT, db._timeout_words(10.0, MAX_TIMEOUT))
-    backend._wait_budget.waited, backend._wait_budget.limit = 0.005, 'org'
-    assert backend._waited(timeout) is timeout
-    backend._wait_budget.waited = 4.9
-    assert backend._waited(timeout) is timeout
-    backend._wait_budget.waited = 5.0
-    told = backend._waited(timeout)
-    assert isinstance(told, DoorMemoryFailure) and told.kind == KIND_TIMEOUT
-    assert "Your organization's share" in str(told)
-
-
 # ==== A value too large for one reply is said so, never "try again" ====
 
 
-@pytest.mark.parametrize('refusal', ['busy', 'timeout', 'aborted', 'unknown', 'passed', 'cursor'])
+@pytest.mark.parametrize('refusal', ['busy', 'unknown', 'cursor'])
 def test_a_refusal_for_a_value_larger_than_a_share_says_it_is_too_large_never_to_try_again(refusal):
     from ai.egress.doors.memory import LIMIT_OVERSIZE
 

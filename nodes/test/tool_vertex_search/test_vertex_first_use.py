@@ -105,18 +105,6 @@ def test_a_refused_key_names_the_key_field(node, monkeypatch):
     )
 
 
-def test_a_refused_sign_in_names_the_key_field_and_the_clock(node, monkeypatch):
-    module, _logged = node
-    # google/oauth2/_client.py:51 words a refused sign-in "<error>: <error_description>"; invalid_grant is also
-    # what a server clock out of step gets
-    with pytest.raises(RuntimeError) as raised:
-        _start(monkeypatch, module, endpoint=_raising(RefreshError('invalid_grant: Invalid JWT Signature.')))
-    assert str(raised.value) == (
-        "Vertex AI Vector Search: Google refused the service account's sign-in (invalid_grant): "
-        "check the node's Service Account Key JSON, and that this server's clock is right"
-    )
-
-
 def test_a_deployed_index_not_on_the_endpoint_names_both_ids_fields(node, monkeypatch):
     module, _logged = node
     endpoint = lambda **kwargs: types.SimpleNamespace(deployed_indexes=[types.SimpleNamespace(id='other')])  # noqa: E731

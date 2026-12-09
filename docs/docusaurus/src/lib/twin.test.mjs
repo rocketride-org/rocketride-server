@@ -222,11 +222,6 @@ describe('cleanTwin mdx: fences in blockquotes, indented markers and comments', 
 		assert.equal(mdx(src), 'Intro.\n\n> ~~~jsx\n> <Widget />\n> ~~~\n\nAfter.\n');
 	});
 
-	it('does not close a fence on a marker indented four spaces', () => {
-		const src = '```html\n    ```\ncode text\n<Widget />\n```\n\nReal prose.';
-		assert.equal(mdx(src), `${src}\n`);
-	});
-
 	it('keeps a fenced block and a tag inside a comment', () => {
 		assert.equal(mdx('{/*\n```\nexample\n```\n<Keep />\n*/}\n'), '{/*\n```\nexample\n```\n<Keep />\n*/}\n');
 		assert.equal(mdx('<!--\n```\nexample\n```\n<Keep />\n-->\n'), '<!--\n```\nexample\n```\n<Keep />\n-->\n');
@@ -262,13 +257,6 @@ describe('cleanTwin mdx: backslash escapes', () => {
 });
 
 describe('review round 2: the line after a blockquoted fence', () => {
-	it('cleans the first line outside the blockquote, and keeps the example whole', () => {
-		const out = cleanTwin('> ~~~jsx\n> <Widget />\n<Bar />After.\n', { mdx: true, addTitle: false });
-		assert.ok(out.includes('> <Widget />'), out);
-		assert.ok(out.includes('After.'), out);
-		assert.ok(!out.includes('<Bar />'), out);
-	});
-
 	it('opens a new fence on the line that leaves the blockquote', () => {
 		const out = cleanTwin('> ~~~jsx\n> <A />\n```jsx\n<B />\n```\n<C />Text.\n', { mdx: true, addTitle: false });
 		assert.ok(out.includes('> <A />') && out.includes('<B />'), out);

@@ -31,7 +31,6 @@ import pytest
 from ai.egress import credential_types as module
 from ai.egress.credential_types import (
     LOGIN_TYPES,
-    CredentialType,
     CredentialTypeError,
     CredentialTypes,
     allowed_scopes,
@@ -45,7 +44,7 @@ from ai.egress.credential_types import (
     trimmed_fields,
 )
 
-from .types_fixture import arangoish, bearer, field, fixture_schemas, fixture_types, kind, login
+from .types_fixture import arangoish, bearer, field, fixture_schemas, fixture_types, kind
 
 
 def _refused(schema, name='acme', match=None):
@@ -71,11 +70,6 @@ def test_every_type_of_the_engines_answer_parses_and_the_login_types_are_among_t
     assert LOGIN_TYPES == {'postgres', 'mysql', 'mariadb'}
 
 
-def test_the_snapshot_holds_only_the_members_of_a_form():
-    for name, schema in fixture_schemas().items():
-        assert set(schema) <= {'type', 'label', 'description', 'properties', 'oneOf'}, name
-
-
 def test_a_shipped_type_reads_its_fields_secrets_requirements_and_scopes():
     types = fixture_types()
     qdrant = types.get('qdrant')
@@ -91,7 +85,7 @@ def test_a_shipped_type_reads_its_fields_secrets_requirements_and_scopes():
 # ==== A type that cannot be read ========================================================
 
 
-@pytest.mark.parametrize('name', ['', 'Open', 'open-ai', 'open ai', 'a.b', 'x' * 65, 7])
+@pytest.mark.parametrize('name', ['', 'Open', 'open-ai', 'x' * 65, 7])
 def test_a_type_name_is_a_short_name(name):
     _refused(bearer(), name=name, match='lowercase')
 
@@ -149,14 +143,6 @@ def test_parse_type_ignores_every_member_but_the_forms_so_an_older_answer_still_
     assert table.get('acme').fields == ('url', 'apikey')
 
 
-def test_a_type_has_only_the_forms_attributes():
-    ctype = parse_type('acme', login())
-    assert not hasattr(ctype, 'origin') and not hasattr(ctype, 'protocol') and not hasattr(ctype, 'regions')
-    with pytest.raises(AttributeError):
-        ctype.label = 'other'
-    assert isinstance(ctype, CredentialType)
-
-
 # ==== The uniform trim ==================================================================
 
 
@@ -195,12 +181,6 @@ def test_a_value_that_is_no_text_is_kept_and_an_unknown_type_trims_nothing():
     values = {'url': 7, 'apikey': ['a '], 'scopes': [' docs '], 'flag': True}
     assert trimmed_fields(ctype, values) == values
     assert trimmed_fields(None, {'url': ' x '}) == {'url': ' x '}
-
-
-def test_the_trim_returns_a_copy():
-    ctype = _trimming()
-    values = {'url': ' x '}
-    assert trimmed_fields(ctype, values) is not values and values == {'url': ' x '}
 
 
 def test_a_type_keeps_the_default_each_field_declares_and_none_for_one_without():

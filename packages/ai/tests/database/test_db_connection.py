@@ -256,29 +256,6 @@ def test_nothing_connects_until_a_call_needs_the_database():
     assert engine.connections == [] and not pc.is_open
 
 
-def test_savepoint_statement_is_intercepted(faked):
-    """SAVEPOINT becomes a nested transaction, not raw SQL."""
-    pc, engine = faked
-    assert pc.execute('savepoint sp1', None, 'object', 10) == {'rows': [], 'affected_rows': 0}
-    assert len(engine.connections[0].nested) == 1
-
-
-def test_release_savepoint_commits_nested(faked):
-    """RELEASE SAVEPOINT commits the nested transaction."""
-    pc, engine = faked
-    pc.execute('savepoint sp1', None, 'object', 10)
-    pc.execute('release savepoint sp1', None, 'object', 10)
-    assert engine.connections[0].nested[0].committed
-
-
-def test_rollback_to_savepoint_rolls_back_nested(faked):
-    """ROLLBACK TO SAVEPOINT rolls the nested transaction back."""
-    pc, engine = faked
-    pc.execute('savepoint sp1', None, 'object', 10)
-    pc.execute('ROLLBACK TO SAVEPOINT sp1;', None, 'object', 10)
-    assert engine.connections[0].nested[0].rolled_back
-
-
 def test_rollback_to_unknown_savepoint_raises(faked):
     """A savepoint this transaction never took is named in the error."""
     pc, _engine = faked

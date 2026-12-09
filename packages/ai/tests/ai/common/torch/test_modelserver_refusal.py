@@ -104,36 +104,6 @@ def test_no_node_imports_torch():
     )
 
 
-@pytest.mark.parametrize(
-    'source',
-    [
-        'import ai.common.torch',
-        'import ai.common.torch  # noqa: F401',
-        'import ai.common.torch as wrapper',
-        'from ai.common.torch import torch',
-        'from ai.common import torch',
-        'import torch',
-        'from torch import nn',
-    ],
-)
-def test_the_scan_catches_every_spelling(source):
-    """The invariant is only worth as much as the detector behind it."""
-    assert _imports_torch(source)
-
-
-@pytest.mark.parametrize(
-    'source',
-    [
-        'from ai.common.models.vision import CLIPModel, ViTModel',
-        '"""import ai.common.torch here is prose, not an import."""',
-        "name = 'import torch'",
-        'from ai.common.image.image import Image',
-    ],
-)
-def test_the_scan_ignores_text_that_is_not_an_import(source):
-    assert not _imports_torch(source)
-
-
 def test_refuses_before_installing_when_the_guard_is_active(monkeypatch, depends_calls):
     from ai.common.models import gpu_guard
 

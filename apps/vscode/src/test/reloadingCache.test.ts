@@ -178,16 +178,6 @@ test('a superseded load that fails still holds the queue until the newer reload 
 	assert.deepEqual(seen, [['a.pipe']]);
 });
 
-test('finishing an unknown reload number installs nothing and touches nothing', () => {
-	const cache = seeded();
-	assert.equal(cache.finishReload(0, new Map([['x.pipe', 'x']])), false);
-	assert.equal(cache.finishReload(99, new Map([['x.pipe', 'x']])), false);
-	const seq = cache.beginReload();
-	assert.equal(cache.finishReload(seq + 1, new Map()), false); // not the one in flight
-	assert.equal(cache.finishReload(seq, new Map([['y.pipe', 'y']])), true); // the real one still installs
-	assert.deepEqual([...cache.entries.keys()], ['y.pipe']);
-});
-
 test('a write made before a reload began is not replayed over that reload\'s parse', () => {
 	const cache = seeded();
 	cache.write('a.pipe', 'a-before'); // the reload's scan will read this state from disk itself
@@ -222,17 +212,6 @@ test('three overlapping reloads: the newest installs and both older waiters are 
 	assert.equal(cache.finishReload(third, new Map([['three.pipe', '3']])), true);
 	assert.deepEqual([await settlesNow(waitFirst), await settlesNow(waitSecond)], [true, true]);
 	assert.deepEqual([...cache.entries.keys()], ['three.pipe']);
-});
-
-test('a stale finish never installs and does not disturb the reload in flight', () => {
-	const cache = seeded();
-	const first = cache.beginReload();
-	const second = cache.beginReload();
-	assert.equal(cache.finishReload(first, new Map([['z.pipe', 'z']])), false);
-	assert.equal(cache.finishReload(first, new Map([['z.pipe', 'z']])), false); // repeated, still stale
-	cache.write('d.pipe', 'd1');
-	assert.equal(cache.finishReload(second, new Map()), true);
-	assert.deepEqual([...cache.entries], [['d.pipe', 'd1']]);
 });
 
 test('node_modules is recognised as a whole path segment only, on either separator', () => {

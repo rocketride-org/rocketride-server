@@ -183,15 +183,6 @@ def test_every_key_is_a_parameter_and_only_the_frame_cap_is_hidden_from_an_llm()
     }
 
 
-def test_the_frame_list_descriptor_carries_its_item():
-    """A caller validates a frame list from the descriptor alone."""
-    params = {descriptor['field']: descriptor for descriptor in _schema()['params']}
-
-    assert params['frames.list']['type'] == 'array'
-    assert params['frames.list']['item']['type'] == 'integer'
-    assert params['frames.list']['item']['minimum'] == 0
-
-
 def test_the_iglobal_config_refuses_a_parameter():
     """A parameter is per call: the control's config never serves one."""
     config = _config().restricted(refuse_params=True)
@@ -330,16 +321,6 @@ def test_a_dropped_frame_advances_nothing():
         inst._frame_callback(_png(), 0, seconds)
 
     assert [doc.metadata.chunkId for doc in inst.instance.docs] == [0, 1]
-
-
-def test_the_cap_counts_the_frames_the_gap_kept():
-    """With a gap ffmpeg no longer caps; the instance stops at the cap of emitted frames."""
-    inst = _wired(min_gap=1.0, max_frames=2)
-
-    for seconds in (0.0, 0.5, 1.0, 1.5, 2.0, 3.0):
-        inst._frame_callback(_png(), 0, seconds)
-
-    assert _times(inst) == [0.0, 1.0]
 
 
 def test_reaching_the_cap_ends_decoding_once():

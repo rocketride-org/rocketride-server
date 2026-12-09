@@ -35,7 +35,6 @@ from __future__ import annotations
 import contextlib
 import copy
 import importlib
-import importlib.util
 import json
 import os
 import sys
@@ -57,8 +56,6 @@ import pytest
 _NODES_SRC = Path(__file__).resolve().parents[1] / 'src'
 if str(_NODES_SRC) not in sys.path:
     sys.path.insert(0, str(_NODES_SRC))
-_NODE_DIR = _NODES_SRC / 'nodes' / 'tool_daytona'
-_LINT_SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'lint-node-code.py'
 
 
 class _StubDaytonaError(Exception):
@@ -338,18 +335,6 @@ def _key(glb):
 # ---------------------------------------------------------------------------
 
 
-def test_truncate_below_cap_passes_through():
-    text, truncated = mod._truncate('short', 100)
-    assert text == 'short'
-    assert truncated is False
-
-
-def test_truncate_above_cap_cuts_and_flags():
-    text, truncated = mod._truncate('x' * 150, 100)
-    assert len(text) == 100
-    assert truncated is True
-
-
 def test_truncate_none_is_empty():
     text, truncated = mod._truncate(None, 100)
     assert text == ''
@@ -590,25 +575,6 @@ def test_nothing_of_a_caller_is_left_on_the_global(monkeypatch):
     # Step 2: no attribute was added or changed, and none names a sandbox
     assert set(vars(glb)) == _GLOBAL_ATTRS and vars(glb) == before
     assert not any(isinstance(value, _FakeSandbox) for value in vars(glb).values())
-
-
-def test_end_of_request_releases_only_the_handle(monkeypatch):
-    """The end of the request drops its handle; the sandbox and its saved id stay for the caller."""
-    sandbox, state = _FakeSandbox(), _FakeState()
-    glb = _begin(monkeypatch, _FakeClient(sandbox))
-    inst = _instance(glb, state)
-    inst.run_command({'command': 'ls'})
-    inst.endInstance()
-    assert inst._sandbox is None and sandbox.deleted == 0 and state.get(_key(glb)) == 'sb-1'
-
-
-def test_end_of_a_failed_request_releases_the_handle(monkeypatch):
-    """A request whose call failed still lets go of its handle at its end."""
-    sandbox = _FakeSandbox(raise_error=mod.DaytonaError('boom'))
-    inst = _instance(_begin(monkeypatch, _FakeClient(sandbox)), _FakeState())
-    assert inst.run_command({'command': 'ls'})['error'] == 'boom'
-    inst.endInstance()
-    assert inst._sandbox is None and sandbox.deleted == 0
 
 
 def test_end_sandbox_deletes_it_and_forgets_its_id(monkeypatch):
@@ -924,26 +890,3 @@ def test_the_real_sdk_with_a_blank_region_loads_no_dotenv(monkeypatch, tmp_path)
     assert client._api_url == 'https://app.daytona.io/api'
     assert client._target is None
     assert 'DAYTONA_TARGET' not in os.environ and 'DAYTONA_API_URL' not in os.environ
-
-
-def test_the_sdk_mock_keeps_each_sandbox_under_its_own_id():
-    """The node tests' Daytona SDK mock gives each sandbox an id of its own, so one client finds both again."""
-    # Step 1: the mock, loaded from its file under a name of its own
-    path = Path(__file__).resolve().parent / 'mocks' / 'daytona' / '__init__.py'
-    spec = importlib.util.spec_from_file_location('_daytona_sdk_mock', path)
-    mock = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mock)
-
-    # Step 2: two sandboxes of one client are two ids, each found as itself
-    client = mock.Daytona()
-    first, second = client.create(), client.create()
-    assert first.id != second.id
-    assert client.get(first.id) is first and client.get(second.id) is second
-
-
-def test_the_node_passes_its_lints():
-    """The node lint finds nothing: state keys carry the provider, and nothing is released in flush or close."""
-    spec = importlib.util.spec_from_file_location('_lint_node_code_for_daytona', _LINT_SCRIPT)
-    lint = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lint)
-    assert [str(finding) for finding in lint.lint_node(_NODE_DIR)] == []

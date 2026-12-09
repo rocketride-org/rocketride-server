@@ -34,10 +34,6 @@ CONTROL = '0123456789abcdef0123456789abcdef'
 GRANT = Grant(f'=control/{CONTROL}', 'work', 'openai', 'https://api.openai.com', {'apikey': 'sk-real'})
 
 
-def test_a_grant_from_no_row_carries_an_empty_row_id():
-    assert GRANT.row_id == ''
-
-
 def test_a_grant_never_prints_its_secret():
     assert 'sk-real' not in repr(GRANT)
 

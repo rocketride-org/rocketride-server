@@ -103,10 +103,6 @@ private:
 //---------------------------------------------------------------------
 void definePythonHelpers() {
     py::exec(R"PY(
-import sys as _rr_sys
-import threading as _rr_threading
-
-
 def rr_profiler_marker():
     return 1
 
@@ -115,16 +111,6 @@ def rr_profiler_marker_calls(profiler):
     """Marker calls the last completed session captured."""
     return sum(e['ncall'] for e in (profiler._last_stats_data or [])
                if e['key'][2] == 'rr_profiler_marker')
-
-
-def rr_profiler_other_threads():
-    """Thread ids other than the caller currently executing Python.
-
-    Not 'len(...) == 1': called straight from C++ the caller may hold no
-    Python frame at all, so a perfectly quiet process reports zero entries.
-    """
-    me = _rr_threading.get_ident()
-    return [tid for tid in _rr_sys._current_frames() if tid != me]
 )PY");
 }
 
@@ -160,103 +146,11 @@ int stopSessionAndCount() {
     return py::cast<int>(helper("rr_profiler_marker_calls")(profiler));
 }
 
-/// Thread ids other than the caller currently executing Python; GIL must be held
-int otherPythonThreads() {
-    return static_cast<int>(py::len(helper("rr_profiler_other_threads")()));
-}
-
-//---------------------------------------------------------------------
-/// @details
-///     Preconditions this whole lane rests on, checked on the Catch2
-///     thread before any worker exists.  Returned rather than asserted
-///     in place: a Catch2 assertion inside a callPython lambda would be
-///     caught by __call and turned into an Error.
-//---------------------------------------------------------------------
-struct Preconditions {
-    bool hasRegister = false;
-    int otherThreads = -1;
-};
-
-Preconditions readPreconditions() {
-    Preconditions pre;
-    REQUIRE_NO_ERROR(callPython(localfcn()->Error {
-        definePythonHelpers();
-        pre.hasRegister =
-            py::hasattr(profilerObject(), "register_current_thread");
-        pre.otherThreads = otherPythonThreads();
-        return {};
-    }));
-    return pre;
-}
-
 }  // namespace
 
 //-----------------------------------------------------------------------------
-// The "before" number, produced on every run of every build: threads that take
-// the GIL without going through __callPython are invisible to the profiler.
-//
-// Same GIL acquisition and thread-state pinning as production — it skips
-// setupDebug() as well as the seam, but setupDebug() installs no profile hook,
-// so the seam is the only profiling-relevant difference.
-//
-// This case is never tagged [!shouldfail], which is why the preconditions live
-// here: a stale dist/server/ai would make the seam swallow an AttributeError
-// and report zero, and in a case expected to fail that would look like success.
-//-----------------------------------------------------------------------------
-TEST_CASE("python::profiler::control") {
-    const auto pre = readPreconditions();
-
-    INFO(
-        "dist/server/ai has no register_current_thread — run "
-        "./builder ai:sync before engtest");
-    REQUIRE(pre.hasRegister);
-
-    INFO("another Python thread is running ("
-         << pre.otherThreads
-         << "); this lane's determinism assumes engtest is quiet");
-    REQUIRE(pre.otherThreads == 0);
-
-    REQUIRE_NO_ERROR(callPython(localfcn()->Error {
-        startSession("engtest-control");
-        return {};
-    }));
-
-    Completion completion;
-    std::vector<std::thread> threads;
-    for (int i = 0; i < kThreads; ++i) {
-        threads.emplace_back([&] {
-            for (int c = 0; c < kCallsPerThread; ++c) {
-                // Straight to LockPython: no __callPython, so no seam
-                engine::python::LockPython lock;
-                callMarker();
-            }
-            completion.signal();
-        });
-    }
-
-    if (!completion.wait(kThreads)) {
-        // Joining would hang forever, and ~thread() on a joinable thread
-        // terminates before Catch2 can report anything
-        for (auto &thread : threads) thread.detach();
-        FAIL("control workers did not finish within the timeout");
-    }
-    for (auto &thread : threads) thread.join();
-
-    int captured = -1;
-    REQUIRE_NO_ERROR(callPython(localfcn()->Error {
-        captured = stopSessionAndCount();
-        return {};
-    }));
-
-    INFO("control captured " << captured << " of "
-                             << kThreads * kCallsPerThread
-                             << " marker calls, expected 0");
-    REQUIRE(captured == 0);
-}
-
-//-----------------------------------------------------------------------------
-// The "after" number: the same threads entering through __callPython must be
-// captured completely.  Each thread makes kCallsPerThread separate entries, one
+// Engine worker threads entering through __callPython must be captured
+// completely.  Each thread makes kCallsPerThread separate entries, one
 // per item as the engine does, so registration on the first entry has to
 // survive the rest — this covers pinning within a single session too.
 //

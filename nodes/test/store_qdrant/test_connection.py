@@ -27,7 +27,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from .._operator_ca import certifi_names, common_names, no_operator_ca, operator_ca, private_ca
-from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_qdrant'
 
@@ -38,28 +37,15 @@ PACKAGE = '_store_qdrant_under_test'
 FIELDS = {'url': 'https://q.example:6333', 'apikey': 'the-key'}
 
 
-def _service() -> dict:
-    """The node's services.json, read as the node test framework reads it: its comments dropped, trailing ones too."""
-    service = _parse_service_json(str(NODE / 'services.json'))
-    assert service is not None, 'store_qdrant/services.json does not parse'
-    return service
-
-
 class _StoreGlobalBase:
     """The store base as the node's IGlobal uses it: it fetches the caller's connection and builds one client."""
 
     CREDENTIAL_TYPE = ''
-    began = ended = 0
+    began = 0
 
     def beginGlobal(self):
         self.began += 1
         self.client = self._build_client(self.server.credentials(self.CREDENTIAL_TYPE))
-
-    def endGlobal(self):
-        self.ended += 1
-        client, self.client = self.client, None
-        if client is not None:
-            client.close()
 
 
 def _load_iglobal(monkeypatch):
@@ -97,14 +83,12 @@ def _load_iglobal(monkeypatch):
     return module.IGlobal, driver
 
 
-def _begun(monkeypatch, fields=None, refuse=None):
+def _begun(monkeypatch, fields=None):
     """An IGlobal past ``beginGlobal`` on a connection the server served: ``(iglobal, driver, server)``."""
     from rocketlib.testing.credentials import StandInServer
 
     IGlobal, driver = _load_iglobal(monkeypatch)
     server = StandInServer({'qdrant': dict(FIELDS if fields is None else fields)})
-    if refuse is not None:
-        server.refuse('qdrant', *refuse)
 
     iglobal = object.__new__(IGlobal)
     # ``server`` and ``process`` are properties of the engine's base class; the stand-in base has neither
@@ -112,25 +96,6 @@ def _begun(monkeypatch, fields=None, refuse=None):
     iglobal.process = MagicMock(name='process')
     iglobal.beginGlobal()
     return iglobal, driver, server
-
-
-# =============================================================================
-# The declaration
-# =============================================================================
-
-
-def test_the_service_declares_a_qdrant_credential_scoped_by_its_collection_per_call():
-    """The collection is per call: the node is granted every collection its connection lists."""
-    assert {k: v for k, v in _service()['credentials'].items() if k not in ('label', 'description')} == {
-        'type': 'qdrant',
-        'properties': ['qdrant.url', 'qdrant.apikey', 'qdrant.scopes', 'qdrant.caCertificate'],
-        'scopes': [{'field': 'collection', 'perCall': True}],
-    }
-
-
-def test_the_services_file_has_no_legacy_section():
-    """The old-format section is gone: no pipeline is converted any more."""
-    assert 'legacy' not in _service()
 
 
 # =============================================================================
@@ -207,14 +172,6 @@ def test_the_sdks_version_check_is_never_started_with_the_environments_proxy_set
             assert gets == [], 'the version check sent a request'
         finally:
             client.close()
-
-
-def test_a_connection_without_a_key_sends_none():
-    """A Qdrant that takes no key: the client is built with none, not with an empty one."""
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        _iglobal, driver, _server = _begun(monkeypatch, fields={'url': FIELDS['url']})
-
-        assert driver.QdrantClient.call_args.kwargs['api_key'] is None
 
 
 def test_a_key_is_never_sent_in_clear_to_another_machine():
@@ -301,42 +258,3 @@ def test_a_connections_own_ca_is_what_the_client_checks_against():
         bad = {**FIELDS, 'caCertificate': '-----BEGIN CERTIFICATE-----\nnot a certificate\n-----END CERTIFICATE-----\n'}
         with pytest.raises(ssl.SSLError):
             _begun(monkeypatch, fields=bad)
-
-
-def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
-    """A refusal is the start's failure: no client is built, and the refusal's code is kept."""
-    from rocketlib.testing.credentials import CredentialRefused
-
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        with pytest.raises(CredentialRefused) as refusal:
-            _begun(monkeypatch, refuse=('connection_not_chosen', 'No Qdrant connection is chosen'))
-
-    assert refusal.value.code == 'connection_not_chosen'
-
-
-# =============================================================================
-# The stores on it, and the end
-# =============================================================================
-
-
-def test_a_store_is_opened_on_the_callers_client():
-    """The store sends on the IGlobal's client: it holds no client of its own."""
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        iglobal, driver, _server = _begun(monkeypatch)
-
-        store = iglobal._open_store('qdrant', {'collection': 'docs', 'score': 0.5}, {}, iglobal.client)
-
-        assert store is driver.Store.return_value
-        assert driver.Store.call_args.args[3] is iglobal.client
-
-
-def test_end_global_closes_the_callers_client():
-    """The client the caller's control opened is closed when it ends."""
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        iglobal, driver, _server = _begun(monkeypatch)
-        client = iglobal.client
-
-        iglobal.endGlobal()
-
-        assert client.close.called
-        assert iglobal.client is None

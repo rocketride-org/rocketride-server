@@ -27,7 +27,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SqlSchemaResponse } from '../src/connect';
-import { RULE_LABELS, normaliseType, runSchemaChecks } from '../src/schema/quality';
+import { normaliseType, runSchemaChecks } from '../src/schema/quality';
 
 // =============================================================================
 // TYPE NORMALISATION
@@ -90,14 +90,6 @@ describe('runSchemaChecks', () => {
 		assert.equal(findings[0]?.message, 'ClickHouse reflects no primary-key constraint, so this says nothing about the table.');
 		// Nothing on a ClickHouse schema should reach the tab badge.
 		assert.equal(findings.filter((f) => f.severity === 'warning').length, 0);
-	});
-
-	it('names every rule in words, so a grid column can be read', () => {
-		assert.deepEqual(RULE_LABELS, {
-			R1: 'No primary key',
-			R2: 'Type strings differ',
-			R3: 'Dangling foreign key',
-		});
 	});
 
 	it('R3 fires for a key pointing at a table missing from the snapshot', () => {

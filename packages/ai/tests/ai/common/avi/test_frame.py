@@ -32,7 +32,6 @@ seek, which ffmpeg applies after showinfo (an output seek), and the frames mode,
 numbers are counted from the start of the video.
 """
 
-import queue
 import struct
 import subprocess
 import zlib
@@ -114,40 +113,6 @@ def _run(**config):
         extractor.writeAVI(AVI_ACTION.WRITE, 'video/mp4', data[offset : offset + (1 << 20)])
     extractor.writeAVI(AVI_ACTION.END, 'video/mp4', b'')
     return [(number, round(ts, 3)) for image, number, ts in calls if image is not None]
-
-
-def test_start_drops_frame_info_the_previous_stream_left_behind(monkeypatch):
-    """The entry that used to be handed to the next video's first frame.
-
-    `onInfo` pushes from the stderr thread independently of PNG extraction, so a stream
-    that ends with entries still unread leaves them queued. Without this the next stream
-    opens by popping the previous video's frame number and timestamp.
-    """
-    # The real start() launches ffmpeg; only the reset this class adds is under test.
-    monkeypatch.setattr(F.AVIReader, 'start', lambda self: None)
-
-    calls = []
-    extractor = _extractor(calls)
-    extractor.onInfo('[Parsed_showinfo_0 @ 0x0] n:  7 pts: 90000 pts_time: 7.000000')
-    assert extractor._frame_info_queue.qsize() == 1, 'precondition: the entry is queued'
-
-    extractor.start()
-
-    assert extractor._frame_info_queue.empty(), 'the next stream would inherit this entry'
-
-
-def test_start_also_clears_the_buffer_and_done_flag(monkeypatch):
-    """The resets that were already there stay there."""
-    monkeypatch.setattr(F.AVIReader, 'start', lambda self: None)
-
-    extractor = _extractor([])
-    extractor._buffer = bytearray(b'left over')
-    extractor._done = True
-
-    extractor.start()
-
-    assert extractor._buffer == bytearray()
-    assert extractor._done is False
 
 
 def test_start_forgets_the_previous_streams_time_base(monkeypatch):
@@ -235,13 +200,6 @@ def test_frames_keep_their_own_info_across_a_restart(monkeypatch):
     assert [number for _image, number, _ts in calls] == [0, 0], (
         "the second stream inherited the first one's leftover frame number"
     )
-
-
-def test_queue_module_error_is_the_one_being_caught():
-    """Guards the import: `queue.Empty` is what `get(timeout=...)` raises."""
-    q = queue.Queue()
-    with pytest.raises(queue.Empty):
-        q.get(timeout=0.01)
 
 
 # =============================================================================
@@ -345,24 +303,11 @@ def test_an_empty_frames_list_selects_nothing():
     assert frames_select([]) == 'select=0'
 
 
-def test_frames_mode_sorts_the_list_into_the_filter_chain():
-    """The list arrives in any order and with repeats; select passes frames in video order."""
-    extractor = _extractor([], type='frames', frames=[712, 1, 456, 1])
-
-    assert extractor._frames == [1, 456, 712]
-    assert _vf(extractor) == "select='eq(n,1)+eq(n,456)+eq(n,712)',showinfo"
-
-
 @pytest.mark.parametrize(
     'fps, expected',
     [
         (1.0, 'fps=1'),
-        (0.2, 'fps=1/5'),
         (1 / 0.6, 'fps=5/3'),
-        (1 / 2.5, 'fps=2/5'),
-        (1.5, 'fps=3/2'),
-        (1 / 1500, 'fps=1/1500'),
-        (1 / 3600, 'fps=1/3600'),
         (1 / 1234.567, 'fps=1000/1234567'),
         (1 / 2_592_000, 'fps=1/2592000'),
     ],

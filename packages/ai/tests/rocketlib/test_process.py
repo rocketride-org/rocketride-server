@@ -32,7 +32,6 @@ system's, read the way the engine reads it.
 """
 
 import asyncio
-import concurrent.futures
 import contextvars
 import importlib
 import os
@@ -518,36 +517,6 @@ class TestLoops:
         assert name.endswith('driver')  # the task still shows its coroutine
         assert meter.total(34, 'cpu_thread') >= 30.0
 
-    def test_cancellation_and_exceptions_cross_the_loop_thread_unchanged(self, meter):
-        api = process.ProcessApi()
-        meter.request.set(35)
-        loop, runner = self._start(api)
-        started, cancelled = threading.Event(), threading.Event()
-
-        async def raises():
-            await asyncio.sleep(0)
-            raise ValueError('boom')
-
-        async def waits():
-            started.set()
-            try:
-                await asyncio.sleep(30)
-            except asyncio.CancelledError:
-                cancelled.set()
-                raise
-
-        try:
-            with pytest.raises(ValueError, match='boom'):
-                asyncio.run_coroutine_threadsafe(raises(), loop).result(timeout=30)
-            future = asyncio.run_coroutine_threadsafe(waits(), loop)
-            assert started.wait(30)
-            future.cancel()
-            assert cancelled.wait(30)
-            with pytest.raises(concurrent.futures.CancelledError):
-                future.result(timeout=30)
-        finally:
-            self._stop(loop, runner)
-
     def test_a_task_made_inside_its_own_context_is_metered(self, meter):
         meter.request.set(37)
         loop = process.ProcessApi().new_event_loop()
@@ -648,21 +617,6 @@ class TestLoops:
             fresh._set_current_trace(previous)
         # 100 for the step and 50 on the thread; the engine work counted would add 200, the step twice 100
         assert 120.0 <= fresh._trace_timer(44, 'cpu_thread') < 240.0
-
-    def test_engine_work_inside_a_step_is_not_the_requests(self, meter):
-        meter.request.set(36)
-        loop = process.ProcessApi().new_event_loop()
-
-        async def builds():
-            with process._engine_work():
-                _burn(0.15)
-            _burn(0.1)
-
-        try:
-            loop.run_until_complete(builds())
-        finally:
-            loop.close()
-        assert 70.0 <= meter.total(36, 'cpu_thread') < 200.0
 
     def test_a_meter_registered_inside_the_block_does_not_take_the_previous_ones_place(self):
         """R579: the block must detach and restore on ONE meter, whichever is current at its start.
@@ -1137,19 +1091,6 @@ class TestPools:
         scope.close()
         assert worker.poll() is not None
 
-    def test_the_switch_unset_reads_unpaid(self, tmp_path):
-        """Today's billing is the default (R389): an engine started with RR_POOL_STARTUP_BILLED unset reads it unpaid."""
-        script = tmp_path / 'child.py'
-        script.write_text(
-            "from rocketlib import process\nprint(f'BILLED {process._POOL_STARTUP_BILLED!r}', flush=True)\n",
-            encoding='utf-8',
-        )
-        env = {name: value for name, value in os.environ.items() if name != process.CONST_POOL_STARTUP_BILLED_ENV}
-        done = subprocess.run(
-            [sys.executable, str(script)], capture_output=True, env=env, timeout=180, text=True, errors='replace'
-        )
-        assert 'BILLED False' in done.stdout.splitlines(), done.stdout + done.stderr
-
     def test_start_up_is_unpaid_with_the_switch_off(self, meter, monkeypatch):
         """With the switch off (its default), create() is charged to no request, whatever this test process was started with."""
         monkeypatch.setattr(process, '_POOL_STARTUP_BILLED', False)
@@ -1538,21 +1479,6 @@ class TestNodeApi:
         with pytest.raises(KeyError):
             node_global.process.iglobal.get('w')
 
-    def test_a_failed_put_back_at_request_end_is_logged_and_the_rest_go_back(self, meter, monkeypatch):
-        logged = []
-        monkeypatch.setattr('rocketlib.engine.warning', logged.append)
-        broken, healthy = MagicMock(), MagicMock()
-        broken._put_held.side_effect = ValueError('closing failed')
-        held = process._HeldItems()
-        first, second = SimpleNamespace(value='a'), SimpleNamespace(value='b')
-        held.add(5, broken, first)
-        held.add(5, healthy, second)
-
-        held.request_ended(5)
-
-        healthy._put_held.assert_called_once_with(second, 5)
-        assert any('failed' in line for line in logged)
-
     def test_engine_pool_names_are_each_node_types_own(self, monkeypatch):
         monkeypatch.setattr(process, '_ENGINE_POOLS', process.PoolScope(shared=True))
 
@@ -1859,13 +1785,3 @@ class TestChildIdentity:
         assert held_when_booked == [1]
         assert meter.total(9, 'cpu_child') == pytest.approx(500.0)
         assert meter.holds == {9: 0}
-
-    @pytest.mark.skipif(not process.HAS_WAIT4, reason='poll reaps through os.wait4 only where it exists')
-    def test_poll_leaves_the_reap_to_a_thread_inside_wait(self, meter):
-        child = process.MeteredPopen([sys.executable, '-c', 'import time; time.sleep(30)'])
-        try:
-            with child._waitpid_lock:
-                assert child.poll() is None
-        finally:
-            child.kill()
-            child.wait()

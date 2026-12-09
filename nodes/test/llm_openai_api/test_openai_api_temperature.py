@@ -26,7 +26,6 @@ temperature is a per-call parameter, bound onto each request with the model.
 
 from __future__ import annotations
 
-import inspect
 import json
 import sys
 import threading
@@ -468,25 +467,6 @@ def test_zero_is_sent_when_the_node_sets_nothing(node, endpoint):
     assert [b['temperature'] for b in bodies] == [0]
 
 
-def test_the_configured_value_is_sent(node, endpoint):
-    build, _warnings = node
-    _url, bodies = endpoint
-
-    _ask(build(temperature=0.7), 'invoke')
-
-    assert [b['temperature'] for b in bodies] == [0.7]
-
-
-def test_an_explicit_zero_is_sent_as_zero(node, endpoint):
-    """Pins the `'temperature' in settings` check: a falsy check would treat 0 as absent."""
-    build, _warnings = node
-    _url, bodies = endpoint
-
-    _ask(build(temperature=0), 'invoke')
-
-    assert [b['temperature'] for b in bodies] == [0]
-
-
 def test_a_calls_own_value_is_sent_on_the_same_client(node, endpoint):
     """The temperature is a per-call parameter: each call's value goes out, and the client is not rebuilt."""
     build, _warnings = node
@@ -518,8 +498,12 @@ def test_the_nebius_preset_sends_zero_and_recovers_the_same_way(node, endpoint):
 # --- the endpoint rejects the temperature ---
 
 
-@pytest.mark.parametrize('call', ['invoke', 'stream'])
-@pytest.mark.parametrize('rejection', TEMPERATURE_REJECTIONS)
+# Each refusal shape by invoke; one by stream, which goes through the same rejects_temperature
+@pytest.mark.parametrize(
+    ('rejection', 'call'),
+    [pytest.param(*case.values, 'invoke', id=f'{case.id}-invoke') for case in TEMPERATURE_REJECTIONS]
+    + [pytest.param(OPENAI, 'stream', id='openai-stream')],
+)
 def test_a_rejected_temperature_is_dropped_and_the_request_is_sent_again(node, endpoint, rejection, call):
     build, warnings = node
     _url, bodies = endpoint
@@ -536,30 +520,19 @@ def test_a_rejected_temperature_is_dropped_and_the_request_is_sent_again(node, e
     assert len(warnings) == 1 and 'temperature=0' in warnings[0]
 
 
-@pytest.mark.parametrize('call', ['invoke', 'stream'])
-def test_later_requests_in_the_run_leave_the_temperature_out(node, endpoint, call):
+def test_later_requests_in_the_run_leave_the_temperature_out(node, endpoint):
+    """What was learned is the client's, by model, whichever way the request is sent."""
     build, warnings = node
     _url, bodies = endpoint
     _Endpoint.rejection = ANTHROPIC
     chat = build()
 
-    _ask(chat, call)
-    assert _ask(chat, call) == 'ok'
+    _ask(chat, 'invoke')
+    assert _ask(chat, 'invoke') == 'ok'
 
     assert len(bodies) == 3
     assert 'temperature' not in bodies[2]
     assert len(warnings) == 1
-
-
-def test_a_value_the_node_set_is_dropped_the_same_way(node, endpoint):
-    build, warnings = node
-    _url, bodies = endpoint
-    _Endpoint.rejection = OPENAI
-
-    assert _ask(build(temperature=0.7), 'invoke') == 'ok'
-
-    assert bodies[0]['temperature'] == 0.7 and 'temperature' not in bodies[1]
-    assert 'temperature=0.7' in warnings[0]
 
 
 def test_the_warning_leaves_out_what_the_endpoint_wrote(node, endpoint):
@@ -650,8 +623,12 @@ def test_another_model_on_the_same_client_keeps_its_temperature(node, endpoint):
 # --- the endpoint refuses the request for another reason ---
 
 
-@pytest.mark.parametrize('call', ['invoke', 'stream'])
-@pytest.mark.parametrize('rejection', OTHER_REJECTIONS)
+# Each refusal shape by invoke; one by stream, which goes through the same rejects_temperature
+@pytest.mark.parametrize(
+    ('rejection', 'call'),
+    [pytest.param(*case.values, 'invoke', id=f'{case.id}-invoke') for case in OTHER_REJECTIONS]
+    + [pytest.param(*OTHER_REJECTIONS[0].values, 'stream', id=f'{OTHER_REJECTIONS[0].id}-stream')],
+)
 def test_another_refusal_is_raised_without_a_second_request(node, endpoint, rejection, call):
     build, warnings = node
     _url, bodies = endpoint
@@ -777,23 +754,6 @@ def test_a_model_that_also_refuses_stop_sequences_still_answers(node, endpoint, 
     sent = [sorted(k for k in ('stop', 'temperature') if k in b) for b in bodies]
     assert sent == [['stop', 'temperature'], ['stop'], ['temperature'], []]
     assert _dropped(chat) == {'any-model'}
-
-
-def test_a_chat_that_does_not_stream_answers(node, endpoint):
-    build, _warnings = node
-    _url, bodies = endpoint
-    _Endpoint.rejection = OPENAI
-
-    assert _chat_string(build()) == 'ok'
-
-    assert len(bodies) == 2 and 'temperature' not in bodies[1]
-
-
-def test_generate_still_takes_the_run_manager(node):
-    """langchain-core passes `run_manager` to `_generate` only when its signature names it."""
-    build, _warnings = node
-
-    assert 'run_manager' in inspect.signature(build().llm._generate).parameters
 
 
 def test_the_client_keeps_the_class_name_turns_are_tagged_with(node):

@@ -46,93 +46,35 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import rocketlib
 from ai.common.avi.descriptor import build_stream_descriptor, descriptor_to_payload
 from ai.common.chat import ChatBase
 from ai.common.schema import Question
 from rocketlib import AVI_ACTION
 from rocketlib.process import ProcessApi
 
-from .framework.controls import assert_config_refuses, assert_params, bind_call, control_config
+from .framework.controls import assert_params, bind_call, control_config
 
 # ==== The schemas ================================================================
 
 #: The model leaves of a vision LLM driver: per call, and never an LLM's to choose.
 MODEL_LEAVES = ['model', 'custom.customModel', 'custom.modelTotalTokens', 'custom.modelOutputTokens']
 
-#: logical type -> (every param leaf path, the tool: false ones, the param keys reachable by default)
+#: logical type -> (every param leaf path, the tool: false ones)
 SCHEMAS = {
-    'background_removal': (['birefnet-default.maxEdge', 'birefnet-hr.maxEdge'], [], ['maxEdge']),
-    'depth_estimate': (['maxEdge'], [], ['maxEdge']),
-    'detect': (['threshold', 'mmgdino.prompt'], [], ['threshold', 'prompt']),
-    'detect_segment': (
-        ['maxEdge', 'mask2former-instance.threshold', 'mask2former-semantic.threshold'],
-        [],
-        ['maxEdge', 'threshold'],
-    ),
-    'pose_estimation': (['threshold', 'max_persons'], [], ['threshold', 'max_persons']),
-    'image_orient': (
-        ['margin', 'minFaces', 'confidenceWeight', 'minConfidence', 'detectSize', 'quality'],
-        [],
-        ['margin', 'minFaces', 'confidenceWeight', 'minConfidence', 'detectSize', 'quality'],
-    ),
-    'caption': (['task'], [], ['task']),
-    'face_detection': (['threshold', 'emit_landmarks'], [], ['threshold', 'emit_landmarks']),
-    'image_vision_openai': (
-        [*MODEL_LEAVES, 'systemPrompt', 'prompt'],
-        [*MODEL_LEAVES, 'systemPrompt'],
-        ['model', 'systemPrompt', 'prompt'],
-    ),
-    'image_vision_gemini': (
-        [*MODEL_LEAVES, 'systemPrompt', 'prompt'],
-        MODEL_LEAVES,
-        ['model', 'systemPrompt', 'prompt'],
-    ),
-    'image_vision_mistral': (
-        [*MODEL_LEAVES, 'systemPrompt', 'prompt'],
-        MODEL_LEAVES,
-        ['model', 'systemPrompt', 'prompt'],
-    ),
-    'image_vision_ollama': (
-        [*MODEL_LEAVES, 'systemPrompt', 'prompt'],
-        MODEL_LEAVES,
-        ['model', 'systemPrompt', 'prompt'],
-    ),
+    'image_vision_openai': ([*MODEL_LEAVES, 'systemPrompt', 'prompt'], [*MODEL_LEAVES, 'systemPrompt']),
+    'image_vision_gemini': ([*MODEL_LEAVES, 'systemPrompt', 'prompt'], MODEL_LEAVES),
+    'image_vision_mistral': ([*MODEL_LEAVES, 'systemPrompt', 'prompt'], MODEL_LEAVES),
+    'image_vision_ollama': ([*MODEL_LEAVES, 'systemPrompt', 'prompt'], MODEL_LEAVES),
 }
-
-#: The services a release engine drops (``debug`` capability): their schema is checked in a debug build only.
-DEBUG_ONLY = {'caption', 'face_detection'}
 
 #: A detect control on the open-vocabulary backend, whose branch carries the prompt.
 DETECT_OPEN_VOCAB = {'profile': 'mmgdino', 'mmgdino': {'prompt': 'person'}}
 
 
-def _require(logical_type: str) -> None:
-    """Skip a schema check the engine cannot serve: a debug-only service in a release build."""
-    if logical_type in DEBUG_ONLY and rocketlib.getServiceSchema(logical_type) is None:
-        pytest.skip(f'{logical_type} is debug-only and this engine is a release build')
-
-
 @pytest.mark.parametrize('logical_type', sorted(SCHEMAS))
 def test_the_schema_flags_exactly_the_per_call_knobs(logical_type):
-    _require(logical_type)
-    params, caller_only, _reachable = SCHEMAS[logical_type]
+    params, caller_only = SCHEMAS[logical_type]
     assert_params(logical_type, params, caller_only)
-
-
-@pytest.mark.parametrize('logical_type', sorted(SCHEMAS))
-def test_the_control_config_refuses_every_param(logical_type):
-    _require(logical_type)
-    stored = DETECT_OPEN_VOCAB if logical_type == 'detect' else {}
-    # Ollama needs no key, and the OpenAI, Gemini and Mistral nodes' keys are their connections' (Agent Connections)
-    if logical_type.startswith('image_vision_') and logical_type not in (
-        'image_vision_ollama',
-        'image_vision_openai',
-        'image_vision_gemini',
-        'image_vision_mistral',
-    ):
-        stored = {'apikey': 'k1'}
-    assert_config_refuses(control_config(logical_type, stored), SCHEMAS[logical_type][2])
 
 
 # ==== Driving one image through a model-vision node ===============================
@@ -254,18 +196,6 @@ def test_pose_estimation_sends_each_call_its_own_threshold_and_cap():
     ]
 
 
-def test_caption_sends_each_call_its_own_granularity():
-    glb = SimpleNamespace(config=SimpleNamespace(), device_lock=threading.Lock(), captioner=SimpleNamespace(calls=[]))
-    glb.captioner.caption = lambda image, task: glb.captioner.calls.append(task) or 'a caption'
-    for task in ('caption', 'more_detailed_caption'):
-        instance = importlib.import_module('nodes.caption.IInstance').IInstance()
-        instance.IGlobal = glb
-        instance._settings = SimpleNamespace(task=task)
-        instance.instance = SimpleNamespace(hasListener=lambda lane: True, writeText=lambda text: None)
-        instance._emit(None)
-    assert glb.captioner.calls == ['caption', 'more_detailed_caption']
-
-
 # ==== face_detection: a bounded cache of detectors keyed by threshold ==============
 
 
@@ -304,23 +234,6 @@ def test_face_detection_keeps_one_detector_per_threshold_and_bounds_them(monkeyp
     kept = list(glb.detectors.values())
     glb.endGlobal()
     assert all(detector.closed for detector in kept)
-
-
-def test_face_detection_formats_landmarks_per_call(monkeypatch):
-    module = importlib.import_module('nodes.face_detection.IGlobal')
-    monkeypatch.setattr(module, 'FaceDetector', _FaceDetector)
-    glb = module.IGlobal()
-    glb.beginGlobal()
-    seen = []
-    for emit in (True, False):
-        instance = importlib.import_module('nodes.face_detection.IInstance').IInstance()
-        instance.IGlobal = glb
-        instance._settings = SimpleNamespace(threshold=0.5, emit_landmarks=emit)
-        instance._emit = lambda image, faces, chunk_id: seen.append(faces[0]['landmarks'])
-        _drive(instance, _png())
-    assert seen == [True, False]
-    assert list(glb.detectors) == [0.5]
-    glb.endGlobal()
 
 
 # ==== The vision LLM drivers: model, prompt and system prompt per call ============

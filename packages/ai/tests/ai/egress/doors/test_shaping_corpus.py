@@ -444,28 +444,6 @@ def test_the_corpus_covers_every_type_the_door_shapes(offline_cursor):
     assert elements >= {'int', 'float', 'bool', 'decimal', 'text', 'bytea', 'json', 'jsonb', 'uuid', 'hstore', 'cast'}
 
 
-def test_the_mutation_pairs_the_text_alone_is_not_todays_reply(offline_cursor):
-    # Where the text as it stands is not today's reply, the door's writing is what makes it so: each of these differs
-    # from its own text (a corpus that only held texts that are their own JSON would prove nothing)
-    for oid, text in (
-        (1700, '0.0000001'),
-        (701, '100000'),
-        (3802, '{"a": 1, "b": [1, 2]}'),
-        (114, ' { "a" : 1 } '),
-        # Not '{"a":1,"a":2}': a key given twice is written with every member, as its text
-        # (the node's json.loads reads the last value in the first key's place, as develop's caster did); the
-        # corpus compares such texts by decoded value (_holds_a_key_twice)
-        (114, '{"$date":"x"}'),
-        (1007, '{{1,2},{3,4}}'),
-        (1007, '[0:1]={1,2}'),
-        (HSTORE_OID, '"$date"=>"x"'),
-        (1000, '{t,f,NULL}'),
-    ):
-        state, written = _today(oid, text, offline_cursor)
-        assert state == 'ok' and written != text, (oid, text)
-        assert _door(oid, text, offline_cursor) == (state, written)
-
-
 def test_a_row_is_todays_row_in_both_row_modes_duplicate_columns_included(offline_cursor):
     # A row's bytes: the values' JSON joined as a list, or as an object whose duplicated name keeps the last value in
     # the first one's place, as the dict today's reply was built from

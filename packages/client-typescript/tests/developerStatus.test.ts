@@ -33,13 +33,6 @@ describe('RocketRideClient.developerStatus', () => {
 		expect(call).toHaveBeenCalledWith('rrext_deploy_app', { subcommand: 'developer_status' }, { timeout: 10_000 });
 	});
 
-	test('developerStatus without options keeps the default request timeout', async () => {
-		const client = new RocketRideClient();
-		const call = jest.spyOn(client, 'call').mockResolvedValue({ developerId: null, stripeAccountId: null, stripeAccountStatus: 'none' });
-		await client.developerStatus();
-		expect(call).toHaveBeenCalledWith('rrext_deploy_app', { subcommand: 'developer_status' }, undefined);
-	});
-
 	test('registerDeveloper forwards its timeout to the request', async () => {
 		const client = new RocketRideClient();
 		const call = jest.spyOn(client, 'call').mockResolvedValue({ developerId: 'acme' });

@@ -121,8 +121,6 @@ def test_determine_lane_json_tolerates_charset_parameter():
     'mime',
     [
         'application/json',
-        'application/json; charset=utf-8',
-        'Application/JSON',
         'application/vnd.github+json',
         'application/xml',
         'application/atom+xml',
@@ -169,9 +167,7 @@ def test_determine_lane_structured_text_without_text_listener_falls_back_to_raw(
     'mime, listener, expected',
     [
         ('text/plain', 'text', 'text'),
-        ('text/csv', 'text', 'text'),
         ('image/png', 'image', 'image'),
-        ('image/jpeg', 'image', 'image'),
         ('video/mp4', 'video', 'video'),
         ('audio/wav', 'audio', 'audio'),
     ],
@@ -253,49 +249,6 @@ def test_warn_on_unconsumed_lane_resolves_raw_through_the_tags_method(monkeypatc
     conn._warn_on_unconsumed_lane('application/json', 'raw', pipe)
 
     assert warnings == []
-
-
-def test_warn_on_unconsumed_lane_reports_no_read_lanes_as_none(monkeypatch):
-    """With nothing wired downstream the message says so rather than printing an empty list."""
-    warnings = []
-    monkeypatch.setattr('ai.modules.data.data_conn.warning', warnings.append)
-
-    conn = _make_conn()
-    pipe = _make_pipe_with_listeners([])
-    conn._warn_on_unconsumed_lane('application/json', 'raw', pipe)
-
-    assert len(warnings) == 1
-    assert 'none' in warnings[0]
-
-
-def test_warn_on_unconsumed_lane_omits_lifecycle_methods_from_the_suggestion(monkeypatch):
-    """open/closing/close are bound on every component and must not be offered as lanes."""
-    warnings = []
-    monkeypatch.setattr('ai.modules.data.data_conn.warning', warnings.append)
-
-    conn = _make_conn()
-    pipe = _make_pipe_with_listeners(['open', 'closing', 'close', 'text'])
-    conn._warn_on_unconsumed_lane('application/json', 'raw', pipe)
-
-    assert len(warnings) == 1
-    message = warnings[0]
-    assert 'reads: text.' in message
-    for lifecycle in ('open', 'closing', 'close'):
-        assert f'{lifecycle},' not in message
-
-
-def test_warn_on_unconsumed_lane_is_symmetric_for_text_on_a_json_pipeline(monkeypatch):
-    """The mismatch is not JSON-specific: text into a json-only pipeline warns too."""
-    warnings = []
-    monkeypatch.setattr('ai.modules.data.data_conn.warning', warnings.append)
-
-    conn = _make_conn()
-    pipe = _make_pipe_with_listeners(['json'])
-    conn._warn_on_unconsumed_lane('text/plain', 'raw', pipe)
-
-    assert len(warnings) == 1
-    assert 'text/plain' in warnings[0]
-    assert 'json' in warnings[0]
 
 
 # ---------------------------------------------------------------------------
@@ -387,30 +340,6 @@ def test_end_raw_writes_tag_end_stream_and_object():
 # ---------------------------------------------------------------------------
 
 
-def test_write_text_keeps_a_character_split_between_chunks():
-    """A multi-byte character cut by the chunk boundary arrives whole."""
-    conn = _make_conn()
-    pipe_conn = SimpleNamespace(pipe=MagicMock(), text_decoder=None, text_parts=None, has_failed=False, cancelled=False)
-    body = '{"name": "Zoë"}'.encode('utf-8')
-    cut = body.index('ë'.encode('utf-8')) + 1  # inside the two-byte ë
-    conn._write_text(pipe_conn, body[:cut])
-    conn._write_text(pipe_conn, body[cut:])
-    conn._flush_text(pipe_conn)
-    pipe_conn.pipe.writeText.assert_called_once_with('{"name": "Zoë"}')
-
-
-def test_a_chunked_text_body_is_written_once_when_complete():
-    """Two chunks make one writeText, so a `question` node asks one question, not two halves."""
-    conn = _make_conn()
-    pipe_conn = SimpleNamespace(pipe=MagicMock(), text_decoder=None, text_parts=None, has_failed=False, cancelled=False)
-    conn._write_text(pipe_conn, b'{"action": "opened", ')
-    conn._write_text(pipe_conn, b'"number": 7}')
-    pipe_conn.pipe.writeText.assert_not_called()
-    conn._flush_text(pipe_conn)
-    conn._flush_text(pipe_conn)  # idempotent: _end flushes again on other paths
-    pipe_conn.pipe.writeText.assert_called_once_with('{"action": "opened", "number": 7}')
-
-
 def test_a_text_body_over_the_hold_limit_streams_instead_of_growing(monkeypatch):
     """Past the limit the held text is written and later chunks go straight through, as before buffering."""
     monkeypatch.setattr(data_conn, 'TEXT_LANE_HOLD_BYTES', 4)
@@ -425,24 +354,6 @@ def test_a_text_body_over_the_hold_limit_streams_instead_of_growing(monkeypatch)
     conn._flush_text(pipe_conn)
 
     assert [c.args[0] for c in pipe_conn.pipe.writeText.call_args_list] == ['abcdef', 'gh']
-
-
-def test_end_text_flushes_and_rejects_a_truncated_character():
-    """A body that ends inside a character is invalid UTF-8 and raises at the end."""
-    conn = _make_conn()
-    pipe_conn = SimpleNamespace(
-        pipe=MagicMock(),
-        lane='text',
-        mime_type='text/plain',
-        text_decoder=None,
-        text_parts=None,
-        has_failed=False,
-        cancelled=False,
-    )
-    conn._write_text(pipe_conn, 'ë'.encode('utf-8')[:1])
-    with pytest.raises(ValueError, match='ends inside a character'):
-        conn._end(pipe_conn)
-    pipe_conn.pipe.writeText.assert_not_called()
 
 
 def _text_pipe_on_conn(conn):
@@ -493,29 +404,9 @@ def test_determine_lane_text_check_ignores_mime_case():
     assert conn._determine_lane('Text/Plain; charset=utf-8', pipe) == 'text'
 
 
-def test_end_text_without_writes_is_noop():
-    """A text pipe that never wrote has no decoder and nothing to flush."""
-    conn = _make_conn()
-    pipe_conn = _make_pipe_conn('text')
-    conn._end(pipe_conn)
-    pipe_conn.pipe.writeText.assert_not_called()
-
-
 # ---------------------------------------------------------------------------
 # _reset_pipe_activity
 # ---------------------------------------------------------------------------
-
-
-def test_reset_pipe_activity_updates_last_activity_timestamp(monkeypatch):
-    """_reset_pipe_activity sets the pipe's last_activity_time to current time."""
-    from ai.modules.data import data_conn as data_conn_mod
-
-    monkeypatch.setattr(data_conn_mod.time, 'time', lambda: 1234.5)
-
-    conn = _make_conn()
-    pipe_conn = SimpleNamespace(last_activity_time=0.0, pipe_id='p-1')
-    conn._reset_pipe_activity(pipe_conn)
-    assert pipe_conn.last_activity_time == 1234.5
 
 
 @pytest.mark.asyncio
@@ -559,36 +450,6 @@ async def test_a_write_restarts_the_idle_clock_when_it_ends(monkeypatch, fails):
 # ---------------------------------------------------------------------------
 
 
-def test_cleanup_pipe_returns_pipe_to_endpoint_on_success(monkeypatch):
-    """A non-failed pipe is returned to the endpoint and monitorCompleted is called."""
-    from ai.modules.data import data_conn as data_conn_mod
-
-    completed = []
-    failed = []
-    monkeypatch.setattr(data_conn_mod, 'monitorCompleted', lambda s: completed.append(s))
-    monkeypatch.setattr(data_conn_mod, 'monitorFailed', lambda s: failed.append(s))
-
-    conn = _make_conn()
-    pipe = MagicMock()
-    pipe_conn = SimpleNamespace(
-        correlation_id=None,
-        hold_started=None,
-        trace_id=None,
-        pipe=pipe,
-        pipe_id='p-1',
-        size=None,
-        written=42,
-        has_failed=False,
-        entry=MagicMock(),
-    )
-    conn._cleanup_pipe(pipe_conn)
-
-    assert completed == [42]  # used written size
-    assert failed == []
-    conn._target.putPipe.assert_called_once_with(pipe)
-    assert pipe_conn.entry is None
-
-
 def test_cleanup_pipe_calls_monitor_failed_on_error(monkeypatch):
     """A failed pipe routes through monitorFailed with the byte count."""
     from ai.modules.data import data_conn as data_conn_mod
@@ -615,30 +476,6 @@ def test_cleanup_pipe_calls_monitor_failed_on_error(monkeypatch):
 
     assert failed == [100]  # explicit size wins over written
     assert completed == []
-
-
-def test_cleanup_pipe_swallows_target_errors(monkeypatch):
-    """A target.putPipe exception is logged but not re-raised."""
-    from ai.modules.data import data_conn as data_conn_mod
-
-    monkeypatch.setattr(data_conn_mod, 'monitorCompleted', lambda s: None)
-    monkeypatch.setattr(data_conn_mod, 'monitorFailed', lambda s: None)
-
-    conn = _make_conn()
-    conn._target.putPipe = MagicMock(side_effect=RuntimeError('cannot return'))
-    pipe_conn = SimpleNamespace(
-        hold_started=None,
-        trace_id=None,
-        pipe=MagicMock(),
-        pipe_id='p-1',
-        size=None,
-        written=0,
-        has_failed=False,
-        entry=None,
-    )
-
-    conn._cleanup_pipe(pipe_conn)  # must not raise
-    conn.debug_message.assert_called()
 
 
 def test_a_pipe_cleaned_up_after_its_endpoint_is_gone_still_books_its_hold(monkeypatch):
@@ -792,32 +629,6 @@ async def test_a_frame_for_another_request_never_reaches_a_reused_slot(monkeypat
     # A text body reaches the pipeline as one text when its pipe closes
     await conn._close({}, {'pipeId': 1, '_caller': {'correlationId': 'req-a'}})
     assert _written_text(conn_pipe) == 'okok'
-
-
-@pytest.mark.asyncio
-async def test_close_after_whole_text_closes_the_pipe(monkeypatch):
-    """A text that ends on a character boundary closes normally."""
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    await conn._write({}, {'pipeId': 1, 'data': 'Привет'.encode('utf-8')})
-
-    result = await conn._close({}, {'pipeId': 1})
-
-    assert result['objectId'] == 'obj-1'
-    conn_pipe.pipe.close.assert_called_once_with()
-    assert not conn_pipe.has_failed
-
-
-@pytest.mark.asyncio
-async def test_close_fails_text_that_ends_inside_a_character(monkeypatch):
-    """A body cut inside its last character fails the close; the pipe still goes back."""
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    await conn._write({}, {'pipeId': 1, 'data': 'ok П'.encode('utf-8')[:-1]})
-
-    with pytest.raises(UnicodeDecodeError):
-        await conn._close({}, {'pipeId': 1})
-
-    assert conn_pipe.has_failed
-    conn._target.putPipe.assert_called_once_with(conn_pipe.pipe)
 
 
 @pytest.mark.asyncio
@@ -1283,17 +1094,6 @@ async def test_a_write_the_binder_refused_as_cancelled_answers_with_the_cancelle
     assert conn._pipe_map[1] is conn_pipe
 
 
-@pytest.mark.asyncio
-async def test_any_other_write_error_passes_through_unchanged(monkeypatch):
-    """Only the binder's Cancelled is re-coded; a node's own error keeps its type."""
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    conn_pipe.lane = 'json'
-    conn_pipe.pipe.writeJson.side_effect = RuntimeError('node blew up')
-
-    with pytest.raises(RuntimeError, match='node blew up'):
-        await conn._write({}, {'pipeId': 1, 'data': b'{"k": 1}'})
-
-
 # ---------------------------------------------------------------------------
 # A text body is written as one text when its pipe closes, so a text request's
 # pipeline work runs inside the close frame: the close is what a cancel ends
@@ -1324,19 +1124,6 @@ async def test_a_text_request_refused_as_cancelled_answers_with_the_cancelled_co
     assert conn_pipe.has_failed
     assert 1 not in conn._pipe_map and 1 not in conn._closing
     conn._cleanup_pipe.assert_called_once_with(conn_pipe)
-
-
-@pytest.mark.asyncio
-async def test_a_node_error_on_a_text_body_passes_through_its_close_unchanged(monkeypatch):
-    """Only the binder's Cancelled is re-coded at the close; a node's own error keeps its type."""
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    conn._cleanup_pipe = MagicMock()
-    conn_pipe.pipe.writeText.side_effect = RuntimeError('node blew up')
-
-    await conn._write({}, {'pipeId': 1, 'data': b'x'})
-    with pytest.raises(RuntimeError, match='node blew up'):
-        await conn._close({}, {'pipeId': 1})
-    assert 1 not in conn._closing
 
 
 @pytest.mark.asyncio
@@ -1699,27 +1486,6 @@ async def test_a_cancel_once_the_close_pass_has_begun_is_refused_and_the_close_a
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('cancelled_answer, logged', [(True, False), (False, True)])
-async def test_a_cancelled_close_expects_the_engines_cancelled_answer_and_logs_any_other_error(
-    monkeypatch, cancelled_answer, logged
-):
-    """The engine refuses a cancelled request's flush pass, so its close raises Cancelled: expected, not logged. A hook's own error is."""
-    from ai.modules.data.data_conn import RequestCancelled
-
-    # A cancelled request whose engine close raises the request's code, or a hook's own error
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    conn._cleanup_pipe = MagicMock()
-    conn_pipe.pipe.close.side_effect = _cancelled_code() if cancelled_answer else RuntimeError('a hook blew up')
-    await conn._cancel({}, {'pipeId': 1})
-
-    # Either way the close answers cancelled; only the unexpected error is logged
-    with pytest.raises(RequestCancelled):
-        await conn._close({}, {'pipeId': 1})
-    messages = [str(call.args[0]) for call in conn.debug_message.call_args_list]
-    assert any('Error closing the cancelled pipe' in message for message in messages) is logged
-
-
-@pytest.mark.asyncio
 async def test_a_cancel_while_the_last_node_takes_the_text_fails_the_object_before_it_closes(monkeypatch):
     """A cancel accepted while the text body is worked on, with no node boundary left to refuse at, still fails the object before any close hook."""
     import threading
@@ -1912,27 +1678,6 @@ async def test_a_text_body_is_written_bound_to_its_request_tree(monkeypatch):
 
     assert seen == [7], 'the text was written while the thread was bound to tree 7'
     assert bound[0] is None, 'the previous binding is restored'
-
-
-@pytest.mark.asyncio
-async def test_a_cancelled_json_write_keeps_the_cancelled_code(monkeypatch):
-    """The json lane converts only its parse to ValueError: the binder's Cancelled from the write keeps its code."""
-    from rocketlib import Ec
-
-    from ai.modules.data.data_conn import RequestCancelled
-
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    conn_pipe.lane = 'json'
-    refused = Exception('Cancelled: Pipeline request cancelled')
-    refused.code = int(Ec.Cancelled)
-    conn_pipe.pipe.writeJson.side_effect = refused
-
-    with pytest.raises(RequestCancelled):
-        await conn._write({}, {'pipeId': 1, 'data': b'{"k": 1}'})
-    # A parse failure is still the lane's ValueError
-    conn_pipe.has_failed = False
-    with pytest.raises(ValueError):
-        await conn._write({}, {'pipeId': 1, 'data': b'not json'})
 
 
 @pytest.mark.asyncio

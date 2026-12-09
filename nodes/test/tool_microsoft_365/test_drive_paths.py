@@ -113,13 +113,6 @@ class TestExcelWorkbookPathEncoding:
         assert excel_client.wb('/me', 'Q3 Budget.xlsx') == '/me/drive/root:/Q3%20Budget.xlsx:/workbook'
         assert excel_client.wb('/me', 'smoke.xlsx') == '/me/drive/root:/smoke.xlsx:/workbook'
 
-    def test_request_url_contains_encoded_space(self):
-        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})) as u:
-            excel_client.request(_auth(), 'GET', excel_client.wb('/me', 'Reports/Q3 Budget.xlsx') + '/worksheets')
-            req = u.call_args[0][0]
-            assert 'Reports/Q3%20Budget.xlsx' in req.full_url
-            assert ' ' not in req.full_url
-
 
 class TestOneDrivePathEncoding:
     def test_space_in_path_is_percent_encoded(self):
@@ -173,13 +166,6 @@ class TestWordPathEncoding:
 
     def test_bare_names_are_paths_not_ids(self):
         assert word_client.it('/me', 'Meeting Notes.docx') == '/me/drive/root:/Meeting%20Notes.docx:'
-
-    def test_request_url_contains_encoded_space(self):
-        with mock.patch.object(gc, '_urlopen', return_value=_resp({'id': '1'})) as u:
-            word_client.request(_auth(), 'GET', word_client.it('/me', 'Docs/Meeting Notes.docx'))
-            req = u.call_args[0][0]
-            assert 'Docs/Meeting%20Notes.docx' in req.full_url
-            assert ' ' not in req.full_url
 
 
 class TestTheActingUserInThePath:

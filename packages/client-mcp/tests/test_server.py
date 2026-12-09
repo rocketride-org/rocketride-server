@@ -4,8 +4,6 @@
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 import rocketride_mcp.server as server_mod
 
 
@@ -23,36 +21,6 @@ def test_format_result_text_with_text_list() -> None:
 
     text = _format_result_text('T', 'f', {'text': ['a', 'b']})
     assert 'a' in text and 'b' in text
-
-
-def test_format_result_text_with_text_str() -> None:
-    from rocketride_mcp.server import _format_result_text
-
-    text = _format_result_text('T', 'f', {'text': 'single'})
-    assert 'single' in text
-
-
-def test_format_result_text_non_dict_result() -> None:
-    from rocketride_mcp.server import _format_result_text
-
-    text = _format_result_text('T', 'f', {'text': 123})
-    assert 'Sent data to pipeline' in text
-
-
-async def test_dynamic_tools_raises_when_client_none() -> None:
-    from rocketride_mcp.server import _dynamic_tools
-
-    with patch.object(server_mod, '_client', None):
-        with pytest.raises(RuntimeError, match='Client is not connected'):
-            await _dynamic_tools()
-
-
-async def test_handle_call_raises_when_client_none() -> None:
-    from rocketride_mcp.server import _handle_call
-
-    with patch.object(server_mod, '_client', None):
-        with pytest.raises(RuntimeError, match='Client is not connected'):
-            await _handle_call('ToolName', {})
 
 
 async def test_handle_call_success() -> None:

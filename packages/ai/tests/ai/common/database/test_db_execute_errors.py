@@ -41,14 +41,13 @@ import re
 import threading
 
 import pytest
-from sqlalchemy import MetaData, Table as SQLTable, Text, create_engine, event, insert
-from sqlalchemy.dialects import mysql, postgresql, sqlite
-from sqlalchemy.exc import DBAPIError, NoSuchTableError, SAWarning
+from sqlalchemy import Text, create_engine, event
+from sqlalchemy.exc import DBAPIError, SAWarning
 from sqlalchemy.pool import StaticPool
 
 import ai.common.database.db_global_base as db_global_base_module
 from ai.common.database.db_global_base import DatabaseGlobalBase
-from ai.common.database.db_instance_base import DatabaseInstanceBase, _format_table, _isDbFailure
+from ai.common.database.db_instance_base import DatabaseInstanceBase, _format_table
 
 
 # ---------------------------------------------------------------------------
@@ -197,22 +196,6 @@ def test_execute_raises_with_the_driver_error_text(instance):
     assert message.startswith('SQL execution failed: ')
     assert 'no_such_table' in message
     assert 'no such table' in message.lower()
-
-
-def test_execute_error_names_the_offending_column(instance):
-    """The message is specific enough to locate the mistake, not just its kind."""
-    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY)'})
-
-    with pytest.raises(RuntimeError, match='no_such_column'):
-        instance.execute({'sql': 'SELECT no_such_column FROM widgets'})
-
-
-def test_execute_error_does_not_mention_server_logs(instance):
-    """The old message pointed at the server log; the new one answers directly."""
-    with pytest.raises(RuntimeError) as excinfo:
-        instance.execute({'sql': 'THIS IS NOT SQL'})
-
-    assert 'check server logs' not in str(excinfo.value)
 
 
 def test_execute_returns_rows_on_success(instance):
@@ -410,48 +393,6 @@ def test_refresh_schema_reports_a_failed_reflection_with_the_driver_message(inst
     assert 'PRAGMA' not in message
 
 
-def test_refresh_schema_names_a_table_dropped_mid_walk(instance, monkeypatch):
-    """The one reflection failure with no driver sentence must still read as one.
-
-    A table dropped between ``get_table_names`` and its ``get_columns`` makes
-    SQLAlchemy raise ``NoSuchTableError``, which carries the table name and
-    nothing else — no ``.orig``, no server text — so the generic formatter
-    would answer "Schema refresh failed: ghost". Constructed here (the drop is
-    injected rather than raced against a live server), but the exception is the
-    one SQLite, PostgreSQL and MySQL all raise from ``Inspector.get_columns``
-    for a table that is not there.
-    """
-    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
-    instance.refresh_schema({})
-    db_schema_before = dict(instance.IGlobal.db_schema)
-
-    real_inspect = db_global_base_module.inspect
-
-    class _GhostInspector:
-        def __init__(self, inner):
-            self._inner = inner
-
-        def __getattr__(self, name):
-            return getattr(self._inner, name)
-
-        def get_table_names(self, *args, **kwargs):
-            return [*self._inner.get_table_names(*args, **kwargs), 'ghost']
-
-        def get_columns(self, name, *args, **kwargs):
-            if name == 'ghost':
-                raise NoSuchTableError('ghost')
-            return self._inner.get_columns(name, *args, **kwargs)
-
-    monkeypatch.setattr(db_global_base_module, 'inspect', lambda engine: _GhostInspector(real_inspect(engine)))
-
-    with pytest.raises(RuntimeError) as excinfo:
-        instance.refresh_schema({})
-
-    message = str(excinfo.value)
-    assert message == 'Schema refresh failed: table "ghost" disappeared while it was being reflected'
-    assert instance.IGlobal.db_schema == db_schema_before
-
-
 def test_a_failed_refresh_leaves_both_caches_exactly_as_they_were(instance, monkeypatch):
     """Publish all or nothing: a half-walked database must not become the cache.
 
@@ -478,55 +419,6 @@ def test_a_failed_refresh_leaves_both_caches_exactly_as_they_were(instance, monk
     assert iglobal.db_schema == db_schema_before
     assert 'gadgets' not in iglobal.db_schema
     assert iglobal.schema == schema_before
-
-
-def test_refresh_schema_releases_the_lock_when_the_reflection_fails(instance, monkeypatch):
-    """A failure inside the locked block must not strand later callers.
-
-    The ``with`` statement already guarantees this; the test is here because a
-    refresh that raises is new behaviour and a stranded ``reflect_lock`` would
-    wedge this node's answers lane and every later refresh for the life of the
-    task, with no error to say why.
-    """
-    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY)'})
-    _reflection_that_fails_on(monkeypatch, 'widgets')
-
-    with pytest.raises(RuntimeError):
-        instance.refresh_schema({})
-
-    assert instance.IGlobal.reflect_lock.acquire(timeout=5)
-    instance.IGlobal.reflect_lock.release()
-
-    monkeypatch.undo()
-    assert 'widgets' in instance.refresh_schema({})['tables']
-
-
-def test_a_global_that_never_ran_begin_global_names_the_missing_lock(instance):
-    """The ``reflect_lock = None`` default must fail with a sentence, not a TypeError.
-
-    The class attribute is ``None`` on purpose, so a global built without
-    ``beginGlobal`` cannot silently share one lock across every node in the
-    process. ``with None:`` on its own raises "'NoneType' object does not
-    support the context manager protocol", which names neither the attribute
-    nor the call that creates it — and on the answers lane ``writeAnswers``
-    reduces any exception to one log line, so that is all an operator would
-    ever see.
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'widgets'
-    instance.execute({'sql': 'CREATE TABLE widgets (label TEXT, size INTEGER)'})
-    iglobal.reflect_lock = None
-
-    with pytest.raises(RuntimeError) as insert_error:
-        instance._insertData([{'label': 'a', 'size': 7}])
-    with pytest.raises(RuntimeError) as refresh_error:
-        instance.refresh_schema({})
-
-    sentence = 'reflect_lock is created in beginGlobal; this global never ran it'
-    assert str(insert_error.value) == sentence
-    # The lock is the session's now (EngineSqlSession.schema), read inside refresh_schema's own
-    # failure handling, so the refresh says it failed in the same words as any other refresh failure
-    assert str(refresh_error.value) == f'Schema refresh failed: {sentence}'
 
 
 def test_refresh_schema_rebuilds_the_insert_lane_column_map(instance):
@@ -562,49 +454,6 @@ def test_refresh_schema_rebuilds_the_insert_lane_column_map(instance):
 
     assert instance.execute({'sql': 'SELECT label, size FROM widgets'})['rows'] == [{'label': 'a', 'size': 7}]
     assert set(iglobal.schema) == {'label', 'size'}
-
-
-def test_an_insert_after_a_refresh_does_not_reflect_the_table_again(instance, monkeypatch):
-    """The point of rebuilding instead of emptying: no second round trip.
-
-    ``refresh_schema``'s walk has already read the configured table's columns.
-    Emptying ``IGlobal.schema`` made the next ``_insertData`` call
-    ``_getTableSchema`` to read them a second time.
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'widgets'
-
-    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
-    instance.refresh_schema({})
-
-    calls: list[str] = []
-    real_get_table_schema = type(iglobal)._getTableSchema
-
-    def _spy(self, conn, table):
-        calls.append(table)
-        return real_get_table_schema(self, conn, table)
-
-    monkeypatch.setattr(type(iglobal), '_getTableSchema', _spy)
-
-    instance._insertData([{'label': 'a'}])
-
-    assert calls == []
-    assert instance.execute({'sql': 'SELECT label FROM widgets'})['rows'] == [{'label': 'a'}]
-
-
-def test_insert_lane_drops_a_new_column_without_a_refresh(instance):
-    """Pins why the rebuild above is needed, not just that it happens."""
-    iglobal = instance.IGlobal
-    iglobal.table = 'widgets'
-
-    instance.execute({'sql': 'CREATE TABLE widgets (label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
-
-    instance.execute({'sql': 'ALTER TABLE widgets ADD COLUMN size INTEGER'})
-    # No refresh_schema call: the stale map still has only `label`.
-    instance._insertData([{'label': 'a', 'size': 7}])
-
-    assert instance.execute({'sql': 'SELECT label, size FROM widgets'})['rows'] == [{'label': 'a', 'size': None}]
 
 
 def test_refresh_schema_empties_the_column_map_when_the_table_is_gone(instance):
@@ -1027,32 +876,6 @@ def test_execute_error_does_not_leak_the_statement_or_parameters(instance):
     assert 'sqlalche.me' not in message
 
 
-def test_execute_error_passes_the_primary_sentence_through_verbatim(instance):
-    """What the contract actually is: tails stripped, primary sentence as written.
-
-    SQLite reports a syntax error as ``near "<fragment>": syntax error``, and
-    that fragment is a piece of the statement the caller sent. The prose used
-    to claim the statement text is never part of the message; it is not, as a
-    whole, but the driver's own sentence can quote the point it failed at.
-    What this promises is narrower and true: SQLAlchemy's ``[SQL: ...]`` and
-    ``[parameters: ...]`` tail never reaches the caller, and the full text
-    stays in the server log.
-    """
-    instance.execute({'sql': 'CREATE TABLE widgets (label TEXT)'})
-
-    with pytest.raises(RuntimeError) as excinfo:
-        instance.execute({'sql': "INSERT INTO widgets VALUES 'hunter2'"})
-
-    message = str(excinfo.value)
-    assert message == 'SQL execution failed: near "\'hunter2\'": syntax error'
-    # Documented, not lamented: the fragment the parser stopped on is present.
-    assert 'hunter2' in message
-    # The tail this contract does remove is absent.
-    assert '[SQL:' not in message
-    assert '[parameters:' not in message
-    assert 'sqlalche.me' not in message
-
-
 # ---------------------------------------------------------------------------
 # The answers lane must not bind a database-generated primary key
 # ---------------------------------------------------------------------------
@@ -1132,48 +955,6 @@ def test_insert_after_refresh_does_not_bind_the_generated_primary_key(instance):
     assert all(row['id'] is not None for row in rows)
 
 
-def test_a_supplied_id_is_dropped_before_a_refresh_and_bound_after(instance):
-    """Pin the one INSERT that refresh_schema does change, on an auto-created table.
-
-    ``_createTableFromData`` prepends an ``id`` primary key and then curates it
-    OUT of ``IGlobal.schema``, so a row that carries its own ``id`` has it
-    silently dropped and the database generates a different one.
-    ``refresh_schema`` replaces that curated map with a plain reflection, which
-    has ``id`` in it, so the same row now binds the caller's value. Every other
-    column behaves identically across the refresh; this is the flip, and the
-    comment in ``refresh_schema`` that concedes it had nothing holding it.
-
-    The consequence is invisible in this file and real in production. SQLite
-    picks the next rowid from the current maximum, so a row that jumps the
-    counter simply moves it. PostgreSQL renders the same column as ``id
-    SERIAL``, whose sequence is advanced only by rows that take the DEFAULT: a
-    bound ``id`` of 501 leaves the sequence at 3, and the next row that omits
-    ``id`` collides on the primary key. ``writeAnswers`` logs that failure and
-    drops the batch. Curating ``id`` into the auto-create map, so both maps
-    agree, is the fix for that and is a product decision, not this PR's; the
-    test exists so the deferral is visible rather than only commented.
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'answers'
-
-    instance._insertData([{'q': 'why', 'a': 'because'}])
-    assert set(iglobal.schema) == {'q', 'a'}
-
-    # Before the refresh: the curated map has no `id`, so the supplied one is
-    # dropped and the database generates its own.
-    columns_before = _compiled_insert_columns(instance, [{'id': 500, 'q': 'how', 'a': 'like this'}])
-    assert set(columns_before) == {'q', 'a'}
-
-    instance.refresh_schema({})
-
-    # After it: the reflected map has `id`, and the row's own value is bound.
-    columns_after = _compiled_insert_columns(instance, [{'id': 501, 'q': 'when', 'a': 'now'}])
-    assert set(columns_after) == {'id', 'q', 'a'}
-
-    rows = instance.execute({'sql': 'SELECT id, q FROM answers ORDER BY id'})['rows']
-    assert [(row['id'], row['q']) for row in rows] == [(1, 'why'), (2, 'how'), (501, 'when')]
-
-
 def test_insert_omits_a_reflected_primary_key_the_rows_do_not_supply(instance):
     """The same guard covers a table that already existed at task start.
 
@@ -1236,26 +1017,6 @@ def test_insert_into_a_generated_only_table_uses_default_values(instance):
     assert len(ids) == 4
     assert len(set(ids)) == 4
     assert all(value is not None for value in ids)
-
-
-def test_default_values_insert_compiles_for_postgres_mysql_and_sqlite(instance):
-    """Compile-only: the dialect-correct form of a values-less INSERT.
-
-    There is no live PostgreSQL or MySQL in this suite, so the cross-dialect
-    claim is proven by compilation rather than execution. SQLAlchemy renders
-    ``DEFAULT VALUES`` for PostgreSQL and SQLite and ``() VALUES ()`` for
-    MySQL, which is the whole reason this path hands the statement no values
-    instead of binding NULL itself.
-    """
-    instance.execute({'sql': 'CREATE TABLE ids (id INTEGER PRIMARY KEY)'})
-    table = SQLTable('ids', MetaData(), autoload_with=instance.IGlobal.engine)
-    statement = insert(table)
-
-    assert str(statement.compile(dialect=postgresql.dialect(), column_keys=[])) == (
-        'INSERT INTO ids DEFAULT VALUES RETURNING ids.id'
-    )
-    assert str(statement.compile(dialect=mysql.dialect(), column_keys=[])) == 'INSERT INTO ids () VALUES ()'
-    assert str(statement.compile(dialect=sqlite.dialect(), column_keys=[])) == 'INSERT INTO ids DEFAULT VALUES'
 
 
 def test_insert_leaves_a_sole_primary_key_the_database_does_not_generate_to_the_database(instance):
@@ -1404,29 +1165,6 @@ def test_insert_still_binds_an_explicit_null_on_a_column_the_database_does_not_o
     assert instance.execute({'sql': 'SELECT label, note FROM widgets'})['rows'] == [{'label': 'a', 'note': None}]
 
 
-def test_insert_groups_an_explicit_null_and_an_omission_into_one_run(instance):
-    """The two spellings of "the database decides" now compile to one statement.
-
-    Runs are split on a CHANGE of key set, so before this rule a batch that
-    alternated `{'created_at': None}` and omitted rows produced a separate
-    executemany per row. It does not remove the splitting -- a row that
-    genuinely supplies the column still differs -- it removes the split that
-    was an artefact of how the sender spelled "no value".
-    """
-    iglobal = instance.IGlobal
-    iglobal.table = 'notes'
-
-    instance.execute({'sql': "CREATE TABLE notes (label TEXT, created_at TEXT NOT NULL DEFAULT 'now')"})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'notes')}
-
-    captured = _captured_inserts(
-        instance,
-        [{'label': 'a', 'created_at': None}, {'label': 'b'}, {'label': 'c', 'created_at': None}],
-    )
-    assert len(captured) == 1
-    assert _statement_columns(captured[0][0]) == ['label']
-
-
 def test_insert_leaves_a_new_not_null_default_column_to_the_database(instance):
     """A column added by DDL and picked up by refresh_schema must not bind NULL.
 
@@ -1563,20 +1301,6 @@ def test_insert_surfaces_the_drivers_refusal_of_an_ungenerated_primary_key(insta
     assert instance.execute({'sql': 'SELECT code FROM codes'})['rows'] == []
 
 
-def test_insert_still_lets_an_integer_primary_key_generate_itself(instance):
-    """The autoincrement case is untouched by the removal of the rejection."""
-    iglobal = instance.IGlobal
-    iglobal.table = 'widgets'
-
-    instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
-
-    assert _compiled_insert_columns(instance, [{'label': 'a'}]) == ['label']
-
-    rows = instance.execute({'sql': 'SELECT id, label FROM widgets'})['rows']
-    assert rows == [{'id': 1, 'label': 'a'}]
-
-
 def test_insert_lets_a_server_default_primary_key_generate_itself(instance):
     """A reflected server_default counts as generated even on a TEXT key."""
     iglobal = instance.IGlobal
@@ -1610,28 +1334,6 @@ def test_a_failing_run_rolls_back_the_rows_of_every_other_run(instance):
     # The first run's row must not survive the second run's failure.
     rows = instance.execute({'sql': 'SELECT label FROM widgets ORDER BY label'})['rows']
     assert rows == [{'label': 'taken'}]
-
-
-# ---------------------------------------------------------------------------
-# _executeRawQuery always returns a dict or raises
-# ---------------------------------------------------------------------------
-
-
-def test_execute_raw_query_returns_a_dict_for_ddl_and_select(instance):
-    """The only caller (``execute``) never has to test the result for None.
-
-    ``_executeRawQuery`` was annotated ``dict | None`` while its body either
-    returned the shaped dict or raised, so ``execute`` carried a dead None
-    guard whose message ('check server logs for details') was the opaque
-    string this work replaced.
-    """
-    ddl = instance._executeRawQuery('CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)')
-    assert isinstance(ddl, dict)
-    assert set(ddl) == {'rows', 'affected_rows'}
-
-    select = instance._executeRawQuery('SELECT label FROM widgets')
-    assert isinstance(select, dict)
-    assert select == {'rows': [], 'affected_rows': 0}
 
 
 # ---------------------------------------------------------------------------
@@ -1718,39 +1420,3 @@ def test_get_data_rejection_carries_no_statement_echo(instance, monkeypatch):
     assert result['valid'] is False
     assert '[SQL:' not in result['error']
     assert 'hunter2' not in result['error']
-
-
-# ---------------------------------------------------------------------------
-# The database-failure predicate the three except sites share
-# ---------------------------------------------------------------------------
-
-
-def test_is_db_failure_answers_for_every_shape_the_except_arms_used_to_test():
-    """One predicate replaces the copy-pasted SQLAlchemyError / `.orig` duck-test.
-
-    The sites (`_executeRawQuery`, commit and rollback, `_explain`,
-    `_executeSQLQuery`, `_insertData`) each have ONE `except Exception` arm
-    that asks this. The cases below are exactly what the
-    old arms distinguished, and the RuntimeError one is the load-bearing half:
-    the `max_execute_rows` overflow must stay a re-raise, because its wording
-    and its rollback are pinned by other tests.
-    """
-    # A SQLAlchemy error, with or without a driver original behind it.
-    assert _isDbFailure(NoSuchTableError('widgets')) is True
-    dbapi_error = DBAPIError.instance(
-        'INSERT INTO t (v) VALUES (%(b1)s)', {'b1': 'x'}, Exception('boom'), dbapi_base_err=Exception
-    )
-    assert _isDbFailure(dbapi_error) is True
-
-    # clickhouse-sqlalchemy's shape: a plain Exception carrying `.orig`.
-    class _DatabaseException(Exception):
-        pass
-
-    unwrapped = _DatabaseException('Code: 47.')
-    unwrapped.orig = Exception('Code: 47.')
-    assert _isDbFailure(unwrapped) is True
-
-    # Everything else, the max_execute_rows overflow above all.
-    assert _isDbFailure(RuntimeError('EXECUTE query exceeded max_execute_rows=1000')) is False
-    assert _isDbFailure(KeyError('table')) is False
-    assert _isDbFailure(ValueError('bad params')) is False

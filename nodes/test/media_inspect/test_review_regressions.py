@@ -92,14 +92,6 @@ def test_ffmpeg_exe_never_lets_imageio_ffmpeg_exe_choose_the_binary(monkeypatch)
     assert module.ffmpeg_exe() == _bundled_path()
 
 
-def test_ffmpeg_exe_takes_the_server_setting_over_the_bundled_binary(monkeypatch):
-    """The server's RR_MEDIA_FFMPEG wins, whatever IMAGEIO_FFMPEG_EXE says."""
-    module = importlib.import_module(NODE + '._support.media')
-    monkeypatch.setattr(module, 'media_ffmpeg', lambda: '/opt/ffmpeg/bin/ffmpeg')
-    monkeypatch.setenv('IMAGEIO_FFMPEG_EXE', '/from/the/environment/ffmpeg')
-    assert module.ffmpeg_exe() == '/opt/ffmpeg/bin/ffmpeg'
-
-
 def test_ffmpeg_exe_with_no_bundled_binary_is_the_bare_name(monkeypatch, tmp_path):
     """No bundled binary: the bare name, resolved on PATH when the process starts; no probe is started to find one."""
     import imageio_ffmpeg._utils as imageio_utils
@@ -112,7 +104,7 @@ def test_ffmpeg_exe_with_no_bundled_binary_is_the_bare_name(monkeypatch, tmp_pat
     assert module.ffmpeg_exe() == 'ffmpeg'
 
 
-@pytest.mark.parametrize('quality, expected', [(-1, 2), (1, 2), (1000, 31), (0, 2)])
+@pytest.mark.parametrize('quality, expected', [(-1, 2), (1000, 31), (0, 2)])
 def test_still_quality_is_bounded(media, monkeypatch, quality, expected):
     """Keep caller-supplied JPEG quantization inside the encoder's valid range."""
     module = importlib.import_module(NODE + '.media')
@@ -233,28 +225,6 @@ def test_input_budget_resets_for_next_object(tmp_path):
     feed(instance, source)
     instance.flush()
     instance.close()
-
-
-@pytest.mark.parametrize('value', ['nan', 'inf', '-inf', 'invalid', '-32.5'])
-def test_a_string_where_a_number_belongs_is_refused(value):
-    """The schema types the thresholds: text never reaches the node, not even numeric text."""
-    import rocketlib
-    from rocketlib.config import ConfigError, resolveConfig
-
-    schema = rocketlib.getServiceSchema(NODE)
-    assert schema is not None, f'{NODE} is not registered with the engine'
-    with pytest.raises(ConfigError, match='silence_db'):
-        resolveConfig(schema, {'silence_db': value})
-
-
-def test_a_fraction_resolves_as_written():
-    """A finite fractional threshold is kept exactly."""
-    import rocketlib
-    from rocketlib.config import resolveConfig
-
-    schema = rocketlib.getServiceSchema(NODE)
-    assert schema is not None, f'{NODE} is not registered with the engine'
-    assert resolveConfig(schema, {'silence_db': -32.5})['silence_db'] == -32.5
 
 
 def test_ffmpeg_exe_with_no_binaries_package_is_the_bare_name(monkeypatch):

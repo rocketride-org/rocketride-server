@@ -113,35 +113,6 @@ def _server_for(control):
 
 
 @pytest.mark.asyncio
-async def test_proxy_requires_task_control_on_the_targets_team():
-    """The target lookup passes account_info + require='task.control' so
-    authorization resolves against the TASK's team, not devTeam.
-    """
-    account = _account_info()
-    server = _server_for(_running_control())
-    conn = _make_conn(account_info=account, server=server)
-
-    response = await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET, 'session': 's'}})
-
-    server.control_by_id.assert_called_once_with(TARGET, account, 'task.control')
-    assert response['body'] == {'status': 'started'}
-
-
-@pytest.mark.asyncio
-async def test_proxy_is_activity_of_the_resolved_control():
-    """A request into the engine restarts the idle clock of the control it came through."""
-    control = _running_control()
-    server = _server_for(control)
-    conn = _make_conn(account_info=_account_info(), server=server)
-
-    await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET, 'session': 's'}})
-
-    # In flight through the control from before the engine is awaited to after it answers
-    control.begin_request.assert_called_once_with()
-    control.end_request.assert_called_once_with()
-
-
-@pytest.mark.asyncio
 async def test_proxy_cross_team_target_denied_before_forwarding():
     """A denied target lookup aborts BEFORE anything reaches the engine
     subprocess — the cross-team profiling hole this closes.
@@ -273,18 +244,6 @@ async def test_a_stopped_engine_is_started_again_before_the_profile():
 # ---------------------------------------------------------------------------
 # Direct mode is untouched
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_direct_mode_does_not_touch_task_lookup():
-    """Without a target, the local profiler runs and no task lookup happens."""
-    server = MagicMock()
-    conn = _make_conn(account_info=_account_info(), server=server)
-
-    response = await CProfileCommands.on_rrext_cprofile_status(conn, {'arguments': {}})
-
-    server.control_by_id.assert_not_called()
-    assert 'active' in (response['body'] or {})
 
 
 @pytest.mark.asyncio

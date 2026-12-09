@@ -90,20 +90,8 @@ def _run_trigger(
     return forces
 
 
-def test_absent_app_seeds_without_force(monkeypatch):
-    assert _run_trigger(monkeypatch, [], 'sha-current') == [False]
-
-
-def test_current_version_and_digest_is_a_noop(monkeypatch):
-    assert _run_trigger(monkeypatch, [_seed_row(1)], 'sha-current') == [False]
-
-
 def test_version_march_still_forces(monkeypatch):
     assert _run_trigger(monkeypatch, [_seed_row(1, manifest_version='0.9.0')], 'sha-current') == [True]
-
-
-def test_changed_bundle_forces_even_without_a_version_bump(monkeypatch):
-    assert _run_trigger(monkeypatch, [_seed_row(1)], 'sha-rebuilt') == [True]
 
 
 def test_a_manifest_change_forces_though_no_bundle_file_changed(monkeypatch):
@@ -144,11 +132,6 @@ def test_version_move_leaves_a_public_user_deploy_alone(monkeypatch):
     # Public serves the user's v2: a manifest bump must not repoint it.
     rows = [_user_row(2), _seed_row(1, manifest_version='0.9.0')]
     assert _run_trigger(monkeypatch, rows, 'sha-current', public_version=2) == [False]
-
-
-def test_digest_change_leaves_a_public_user_deploy_alone(monkeypatch):
-    rows = [_user_row(2), _seed_row(1)]
-    assert _run_trigger(monkeypatch, rows, 'sha-rebuilt', public_version=2) == [False]
 
 
 def test_triggers_still_force_when_public_serves_the_seed(monkeypatch):

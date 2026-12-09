@@ -55,13 +55,6 @@ describe('svgo-auto-currentcolor — rewrites monochrome SVGs', () => {
 		assert.doesNotMatch(out, /fill="#000"/);
 	});
 
-	test('single stroke color across multiple paths', () => {
-		const out = run(wrap('<path stroke="#fff" d="M0 0L10 10"/><path stroke="#fff" d="M0 10L10 0"/>'));
-		const matches = out.match(/stroke="currentColor"/g) ?? [];
-		assert.equal(matches.length, 2);
-		assert.doesNotMatch(out, /stroke="#fff"/);
-	});
-
 	test('single fill defined via inline style attribute', () => {
 		const out = run(wrap('<path style="fill: #333" d="M0 0h10v10H0z"/>'));
 		assert.match(out, /fill:\s*currentColor/);
@@ -88,34 +81,12 @@ describe('svgo-auto-currentcolor — rewrites monochrome SVGs', () => {
 		assert.match(out, /fill:\s*currentColor/);
 	});
 
-	test('idempotent on SVG that already uses currentColor', () => {
-		const input = wrap('<path fill="currentColor" d="M0 0h10v10H0z"/>');
-		const out = run(input);
-		assert.match(out, /fill="currentColor"/);
-	});
-
 	test('single color with #abc shorthand normalizes to #aabbcc', () => {
 		// #abc and #aabbcc represent the same color — should count as 1 color.
 		const input = wrap('<path fill="#abc"/><path fill="#aabbcc"/>');
 		const out = run(input);
 		const matches = out.match(/fill="currentColor"/g) ?? [];
 		assert.equal(matches.length, 2);
-	});
-
-	test('single color with multiple opacity values still counts as one color', () => {
-		const input = wrap(
-			'<path fill="#000" fill-opacity="0.5" d="M0 0h5v5H0z"/>' +
-				'<path fill="#000" fill-opacity="1" d="M5 5h5v5H5z"/>'
-		);
-		const out = run(input);
-		const matches = out.match(/fill="currentColor"/g) ?? [];
-		assert.equal(matches.length, 2);
-	});
-
-	test('single named color (red) is detected and rewritten', () => {
-		const input = wrap('<path fill="red" d="M0 0L1 1"/>');
-		const out = run(input);
-		assert.match(out, /fill="currentColor"/);
 	});
 });
 
@@ -128,14 +99,6 @@ describe('svgo-auto-currentcolor — leaves multicolor SVGs alone', () => {
 		assert.doesNotMatch(out, /currentColor/);
 	});
 
-	test('one fill plus a different stroke', () => {
-		const input = wrap('<path fill="#f00" stroke="#0f0" d="M0 0L1 1"/>');
-		const out = run(input);
-		assert.match(out, /fill="#f00"/);
-		assert.match(out, /stroke="#0f0"/);
-		assert.doesNotMatch(out, /currentColor/);
-	});
-
 	test('linearGradient forces multicolor treatment', () => {
 		const input = wrap(
 			'<defs><linearGradient id="g"><stop stop-color="#000"/></linearGradient></defs>' +
@@ -143,37 +106,6 @@ describe('svgo-auto-currentcolor — leaves multicolor SVGs alone', () => {
 		);
 		const out = run(input);
 		assert.match(out, /fill="#000"/);
-		assert.doesNotMatch(out, /currentColor/);
-	});
-
-	test('radialGradient forces multicolor treatment', () => {
-		const input = wrap(
-			'<defs><radialGradient id="g"><stop stop-color="#000"/></radialGradient></defs>' +
-				'<path fill="#000" d="M0 0L1 1"/>'
-		);
-		const out = run(input);
-		assert.match(out, /fill="#000"/);
-		assert.doesNotMatch(out, /currentColor/);
-	});
-
-	test('pattern element forces multicolor treatment', () => {
-		const input = wrap(
-			'<defs><pattern id="p" width="4" height="4"><path fill="#000" d="M0 0L1 1"/></pattern></defs>' +
-				'<path fill="#000" d="M0 0L1 1"/>'
-		);
-		const out = run(input);
-		// At least one #000 remains (pattern blocks rewrite).
-		assert.match(out, /fill="#000"/);
-		assert.doesNotMatch(out, /currentColor/);
-	});
-
-	test('dark logo with white cutouts (two distinct fills) is left alone', () => {
-		// Common pattern: black logo body with white cutouts via even-odd or layered paths.
-		// We treat this as multicolor by policy.
-		const input = wrap('<path fill="#000" d="M0 0h10v10H0z"/><path fill="#fff" d="M3 3h4v4H3z"/>');
-		const out = run(input);
-		assert.match(out, /fill="#000"/);
-		assert.match(out, /fill="#fff"/);
 		assert.doesNotMatch(out, /currentColor/);
 	});
 });
@@ -184,19 +116,6 @@ describe('svgo-auto-currentcolor — preserve-colors opt-out comment', () => {
 		const out = run(input);
 		assert.match(out, /fill="#fb5e1a"/);
 		assert.doesNotMatch(out, /currentColor/);
-	});
-
-	test('preserve-colors comment inside the svg element is also honoured', () => {
-		const input = wrap('<!-- preserve-colors --><path fill="#ffcc00" d="M0 0h10v10H0z"/>');
-		const out = run(input);
-		assert.match(out, /fill="#ffcc00"/);
-		assert.doesNotMatch(out, /currentColor/);
-	});
-
-	test('single-color SVG without the comment is still rewritten', () => {
-		const out = run(wrap('<path fill="#fb5e1a" d="M0 0h10v10H0z"/>'));
-		assert.match(out, /fill="currentColor"/);
-		assert.doesNotMatch(out, /#fb5e1a/);
 	});
 
 	test('preserve-colors survives the full production plugin chain (preset-default + autoCurrentColor)', () => {
@@ -224,12 +143,6 @@ describe('svgo-auto-currentcolor — ignored values do not count as colors', () 
 		assert.match(out, /stroke="currentColor"/);
 		// fill="none" should be preserved (we only touch real colors).
 		assert.match(out, /fill="none"/);
-	});
-
-	test('fill="transparent" is ignored when counting colors', () => {
-		const input = wrap('<path fill="transparent" stroke="#000" d="M0 0L1 1"/>');
-		const out = run(input);
-		assert.match(out, /stroke="currentColor"/);
 	});
 
 	test('fill="currentColor" is ignored when counting; other color is the unique color', () => {

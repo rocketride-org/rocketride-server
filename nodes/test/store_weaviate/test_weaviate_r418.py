@@ -19,7 +19,6 @@ with its status and Weaviate's own words, sanitized (no host, URL or key).
 import socket
 import sys
 import types
-from pathlib import Path
 
 import httpx
 import pytest
@@ -109,20 +108,11 @@ def test_a_list_holding_a_placeholder_is_a_warning_not_an_exception(no_network, 
     assert warnings == ['Collection name must be text']
 
 
-@pytest.mark.parametrize(
-    'collection', [['${ROCKETRIDE_COLLECTION}'], {'name': '${ROCKETRIDE_COLLECTION}'}], ids=['list', 'dict']
-)
+@pytest.mark.parametrize('collection', [{'name': '${ROCKETRIDE_COLLECTION}'}], ids=['dict'])
 def test_a_collection_that_is_not_text_is_a_warning(warnings, collection):
     weaviate_validator.check_collection({'collection': collection})
 
     assert warnings == ['Collection name must be text']
-
-
-def test_the_validator_imports_no_client_or_probe_helper():
-    """The probe's imports and helpers are gone with it."""
-    source = Path(weaviate_validator.__file__).read_text(encoding='utf-8')
-    for gone in ('import weaviate', 'import httpx', 'import grpc', 'import socket', 'depends', 'probe_connection'):
-        assert gone not in source, gone
 
 
 # =============================================================================

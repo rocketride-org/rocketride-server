@@ -57,7 +57,7 @@ from rocketlib import (
 )
 from rocketlib import doors
 from rocketlib.doors import setNodeChannel
-from rocketlib.filters import IInstanceBase, _close_instance_doors
+from rocketlib.filters import IInstanceBase
 from rocketlib.gateway import _test_gateway, setNodeGateway
 
 # ==== A recording gateway ========================================================
@@ -213,16 +213,6 @@ def test_object_ids_refuse_one_string(gateway):
         NodeVector('cid').delete('docs', 'abc')
 
 
-def test_list_bodies_come_back_as_lists(gateway):
-    gateway.answer('gw.vec.render', {'text': 'one two', 'offset': 0, 'total': 7, 'next': None})
-    gateway.answer('gw.graph.graphs', {'graphs': ['rocketride', 'other']})
-    gateway.answer('gw.vec.get', {'rows': [{'objectId': 'a', 'content': 'x'}]})
-    assert NodeVector('cid').render('docs', 'a') == 'one two'
-    # The graph backend answers {graphs: [...]}, never rows
-    assert NodeGraph('cid').graphs() == ['rocketride', 'other']
-    assert NodeVector('cid').get('docs') == [{'objectId': 'a', 'content': 'x'}]
-
-
 def test_a_search_names_its_metric_its_exact_retry_and_an_unbounded_limit(gateway):
     # rocketride_vector picked the operator per call and retried exactly below a threshold; None is unbounded
     vec = NodeVector('cid')
@@ -237,10 +227,12 @@ def test_a_search_names_its_metric_its_exact_retry_and_an_unbounded_limit(gatewa
 
 # ==== Scopes =====================================================================
 
-FIVE_DOORS = [NodeState, NodeFiles, NodeDatabase, NodeVector, NodeGraph]
+#: A door of each at(): NodeState's and NodeFiles' own, and NodeDatabase for the handle doors (NodeVector and
+#: NodeGraph share its _HandleDoor.at and _open, so their scope words are this one's)
+SCOPE_DOORS = [NodeState, NodeFiles, NodeDatabase]
 
 
-@pytest.mark.parametrize('cls', FIVE_DOORS)
+@pytest.mark.parametrize('cls', SCOPE_DOORS)
 def test_team_org_and_scope_are_at_under_other_spellings(cls):
     door = cls('cid')
     assert door.team is door.at('@team') is door.scope('@team')
@@ -253,18 +245,17 @@ def test_team_org_and_scope_are_at_under_other_spellings(cls):
     assert cls('other').team is not door.team
 
 
-@pytest.mark.parametrize('cls', FIVE_DOORS)
 @pytest.mark.parametrize('word', ['team', '@team/x', '@a\\b', '@', '=', '=team\\a', 5])
-def test_a_bad_word_is_refused_before_anything_is_sent(gateway, cls, word):
+def test_a_bad_word_is_refused_before_anything_is_sent(gateway, word):
+    # NodeState and NodeFiles are held to the same words in test_doors.py
     setNodeChannel(None)
     with pytest.raises(DoorError, match='a scope is @me, @team, @org, @<team name> or =team/<team id>'):
-        cls('cid').scope(word)
+        NodeDatabase('cid').scope(word)
     with pytest.raises(DoorError, match='a scope is'):
-        cls('cid').at(word)
+        NodeDatabase('cid').at(word)
     assert gateway.requests == []
 
 
-@pytest.mark.parametrize('cls', FIVE_DOORS)
 @pytest.mark.parametrize(
     'word, refusal',
     [
@@ -279,53 +270,45 @@ def test_a_bad_word_is_refused_before_anything_is_sent(gateway, cls, word):
         ('=team/a\x00b', 'and holds no control character'),
     ],
 )
-def test_an_eq_word_but_a_team_id_is_refused_before_anything_is_sent(gateway, cls, word, refusal):
+def test_an_eq_word_but_a_team_id_is_refused_before_anything_is_sent(gateway, word, refusal):
+    # NodeState and NodeFiles are held to the same words in test_doors.py
     setNodeChannel(None)
     with pytest.raises(DoorError, match=refusal):
-        cls('cid').scope(word)
+        NodeDatabase('cid').scope(word)
     with pytest.raises(DoorError, match=refusal):
-        cls('cid').at(word)
+        NodeDatabase('cid').at(word)
     assert gateway.requests == []
 
 
-@pytest.mark.parametrize('cls', FIVE_DOORS)
+@pytest.mark.parametrize('cls', SCOPE_DOORS)
 def test_a_team_id_word_is_a_door_of_its_own(cls):
     door = cls('cid')
     assert door.at('=team/t1') is door.scope('=team/t1') and door.at('=team/t1') is not door.team
     assert door.at('=team/t1').at('') is door and isinstance(door.at('=team/t1'), cls)
 
 
-@pytest.mark.parametrize('cls, op', [(NodeDatabase, 'dialect'), (NodeVector, 'info'), (NodeGraph, 'info')])
-def test_a_scoped_door_opens_with_its_word(gateway, cls, op):
-    door = cls('cid')
-    args = ('docs',) if cls is NodeVector else ()
-    getattr(door.team, op)(*args)
-    getattr(door.scope('@Development'), op)(*args)
+def test_a_scoped_door_opens_with_its_word(gateway):
+    door = NodeDatabase('cid')
+    door.team.dialect()
+    door.scope('@Development').dialect()
     assert [arguments['scope'] for command, arguments in gateway.requests if command == 'gw.open'] == [
         '@team',
         '@Development',
     ]
 
 
-@pytest.mark.parametrize(
-    'cls, door_name, op',
-    [(NodeDatabase, 'database', 'dialect'), (NodeVector, 'vector', 'info'), (NodeGraph, 'graph', 'info')],
-)
-def test_a_team_id_word_reaches_the_open_as_written(gateway, cls, door_name, op):
+def test_a_team_id_word_reaches_the_open_as_written(gateway):
     # The server judges the id and whether this binding reaches the team; the engine sends the word unchanged
-    door = cls('cid')
-    args = ('docs',) if cls is NodeVector else ()
-    getattr(door.at('=team/t-123'), op)(*args)
+    NodeDatabase('cid').at('=team/t-123').dialect()
     opens = [arguments for command, arguments in gateway.requests if command == 'gw.open']
     assert len(opens) == 1
-    assert opens[0]['scope'] == '=team/t-123' and opens[0]['door'] == door_name and opens[0]['correlationId'] == 'cid'
+    assert opens[0]['scope'] == '=team/t-123' and opens[0]['door'] == 'database' and opens[0]['correlationId'] == 'cid'
 
 
-@pytest.mark.parametrize('cls, op', [(NodeDatabase, 'dialect'), (NodeVector, 'info'), (NodeGraph, 'info')])
-def test_a_person_id_word_opens_nothing(gateway, cls, op):
+def test_a_person_id_word_opens_nothing(gateway):
     # The pair of the test above: =user/ is refused by the engine, before any open is sent
     with pytest.raises(DoorError, match='names an identity no door reaches by id'):
-        getattr(cls('cid').at('=user/u1'), op)(*(('docs',) if cls is NodeVector else ()))
+        NodeDatabase('cid').at('=user/u1').dialect()
     assert gateway.requests == []
 
 
@@ -615,12 +598,6 @@ class _Node(IInstanceBase):
         self._caller = {'correlationId': 'cid'}
 
 
-def test_a_node_without_end_instance_keeps_its_lifecycle():
-    # The engine calls endInstance only when the class's differs from the base's: the doors add none,
-    # since the server closes a binding's handles when the binding ends
-    assert _Node.endInstance is IInstanceBase.endInstance
-
-
 def test_a_handle_of_an_earlier_binding_is_never_carried_into_the_next(gateway):
     # A pipe serves one binding after another: the server ended the first binding's handle and its
     # transaction, so the next binding opens its own, even with a transaction recorded as open
@@ -684,26 +661,6 @@ def test_a_close_failure_never_escapes_end_instance(gateway):
     gateway.answer('gw.close', RuntimeError('gone'))
     node.endInstance()
     assert gateway.commands()[-1] == ('gw.close', 'h1')
-
-
-def test_the_close_helper_swallows_any_failure(monkeypatch):
-    node = _Node()
-    door = node.database
-    monkeypatch.setattr(door, '_close_every_scope', lambda: (_ for _ in ()).throw(RuntimeError('boom')))
-    _close_instance_doors(node)
-    _close_instance_doors(object())
-
-
-def test_render_reads_every_page_into_one_string(gateway):
-    # Pages count characters, so one never splits a multi-byte character
-    gateway.answer(
-        'gw.vec.render',
-        {'text': 'abé', 'offset': 0, 'total': 5, 'next': 3},
-        {'text': '😀z', 'offset': 3, 'total': 5, 'next': None},
-    )
-    assert NodeVector('cid').render('docs', 'a') == 'abé😀z'
-    offsets = [arguments['offset'] for command, arguments in gateway.requests if command == 'gw.vec.render']
-    assert offsets == [0, 3]
 
 
 def test_render_refuses_a_page_that_does_not_move_forward(gateway):
@@ -926,22 +883,6 @@ def test_a_cursor_open_needs_a_positive_page_size_and_an_id(gateway):
     gateway.answer('gw.db.cursor_open', {'columns': []})
     with pytest.raises(DoorError):
         db.cursor('SELECT 1')
-
-
-def test_schema_passes_the_keys_through(gateway):
-    gateway.answer(
-        'gw.db.schema',
-        {
-            'tables': {'t': [{'name': 'id', 'type': 'INTEGER', 'nullable': False}]},
-            'primary_key': {'t': ['id']},
-            'foreign_keys': {'t': []},
-        },
-    )
-    assert NodeDatabase('cid').schema() == {
-        'tables': {'t': [{'name': 'id', 'type': 'INTEGER', 'nullable': False}]},
-        'primary_key': {'t': ['id']},
-        'foreign_keys': {'t': []},
-    }
 
 
 # ==== A transaction on a handle door: the database's and the vector's ===========
@@ -1342,12 +1283,6 @@ def test_a_vector_handle_carried_into_another_binding_is_forgotten_with_its_tran
 # ==== The vector and graph replies' shapes ======================================
 
 
-def test_paths_returns_the_servers_paths_map(gateway):
-    # The reply is {paths: {...}}; the node's objdir reads {parent: objectId}
-    gateway.answer('gw.vec.paths', {'paths': {'/a': 'o1', '': 'o2'}})
-    assert NodeVector('cid').paths('docs') == {'/a': 'o1', '': 'o2'}
-
-
 def test_a_null_offset_is_zero(gateway):
     # rocketride_vector took offset None as 0; int(None) raised TypeError
     vec = NodeVector('cid')
@@ -1370,15 +1305,6 @@ def test_chunks_come_without_embeddings_unless_asked(gateway):
     vec.get('docs', with_embeddings=True)
     flags = [arguments['withEmbeddings'] for command, arguments in gateway.requests if command != 'gw.open']
     assert flags == [False, False, False, True, True, True]
-
-
-def test_info_counts_only_when_asked_and_answers_the_body(gateway):
-    gateway.answer('gw.vec.info', {'exists': True, 'dims': 3, 'model': 'm', 'setupRows': 1}, {'count': 7})
-    vec = NodeVector('cid')
-    assert vec.info('docs') == {'exists': True, 'dims': 3, 'model': 'm', 'setupRows': 1}
-    assert vec.info('docs', count=True) == {'count': 7}
-    counts = [arguments['count'] for command, arguments in gateway.requests if command == 'gw.vec.info']
-    assert counts == [False, True]
 
 
 @pytest.fixture

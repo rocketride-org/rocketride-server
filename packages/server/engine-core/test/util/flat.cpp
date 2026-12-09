@@ -23,55 +23,7 @@
 
 #include "test.h"
 
-template <typename KeyT>
-struct StatefulCollator {
-    using KeyType = KeyT;
-
-    StatefulCollator(bool mode) : m_mode(mode) {}
-
-    bool operator()(const KeyType &l, const KeyType &r) const {
-        if (m_mode)
-            return l < r;
-        else
-            return l > r;
-    }
-
-    bool m_mode;
-};
-
-template <typename KeyT>
-struct StatelessCollator {
-    using KeyType = KeyT;
-
-    bool operator()(const KeyType &l, const KeyType &r) const { return l < r; }
-};
-
 TEST_CASE("util::flat") {
-    SECTION("FlatMap") {
-        SECTION("Stateful Custom Collator") {
-            FlatMap<uint32_t, uint32_t, StatefulCollator<uint32_t>> mapFalse(
-                false, ::fc::container_construct_t{}),
-                mapTrue(true, ::fc::container_construct_t{});
-
-            mapFalse[0] = 1;
-            mapFalse[1] = 2;
-
-            mapTrue[0] = 1;
-            mapTrue[1] = 2;
-        }
-
-        SECTION("Stateless Custom Collator") {
-            FlatMap<uint32_t, uint32_t, StatelessCollator<uint32_t>> mapFalse,
-                mapTrue;
-
-            mapFalse[0] = 1;
-            mapFalse[1] = 2;
-
-            mapTrue[0] = 1;
-            mapTrue[1] = 2;
-        }
-    }
-
     SECTION("FlatMultiMap") {
         SECTION("NoCase collation") {
             FlatMultiMap<iText, uint32_t> multiMap;

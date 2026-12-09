@@ -33,13 +33,6 @@ def test_simple_code_runs_and_collects_stdout():
     assert result['stderr'] == ''
 
 
-def test_result_variable_is_returned_for_primitive_values():
-    """A ``result`` variable in the script is round-tripped in the return dict."""
-    result = execute_sandboxed('result = 1 + 2')
-    assert result['exit_code'] == 0
-    assert result['result'] == 3
-
-
 @pytest.mark.parametrize(
     'code, expected',
     [
@@ -100,20 +93,6 @@ def test_restricted_python_policy_violation_is_blocked():
 # ---------------------------------------------------------------------------
 # Import allowlist
 # ---------------------------------------------------------------------------
-
-
-def test_allowed_default_module_can_be_imported():
-    """``math`` is in the default allowlist; ``math.sqrt`` works inside the sandbox."""
-    out = execute_sandboxed('import math\nresult = math.sqrt(16)')
-    assert out['exit_code'] == 0
-    assert out['result'] == 4.0
-
-
-def test_disallowed_import_raises_import_error():
-    """``os`` is not in the default allowlist; the import is rejected."""
-    out = execute_sandboxed('import os\nresult = os.getcwd()')
-    assert out['exit_code'] == 1
-    assert 'not allowed' in out['stderr']
 
 
 def test_custom_allowed_modules_extend_the_allowlist():

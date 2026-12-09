@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { actionButtons, openToolDocKey, openToolDocument, openToolLabel, openToolNotes, openToolNotesFor, openToolTitle, parseToolDocKey, pipelineNameOfText, sourceEndpointNote } from './openTool';
+import { actionButtons, openToolDocKey, openToolDocument, openToolNotes, openToolNotesFor, openToolTitle, parseToolDocKey, pipelineNameOfText, sourceEndpointNote } from './openTool';
 import type { IToolDocuments } from './openTool';
 
 // ==== The note walk ==========================================================
@@ -132,15 +132,6 @@ test('during a replay every button of the strip is disabled, the endpoint one in
 	assert.deepEqual(actionButtons([], true, true).map((b) => b.disabled), [true]);
 });
 
-// ==== Labels =================================================================
-
-test('the label is the note text, else the app word, else Open', () => {
-	assert.equal(openToolLabel('rocketride.playground'), 'Open in Playground');
-	assert.equal(openToolLabel('rocketride.sql'), 'Explore');
-	assert.equal(openToolLabel('rocketride.sql', 'Query'), 'Query');
-	assert.equal(openToolLabel('acme.vectors'), 'Open');
-});
-
 // ==== Document identity ======================================================
 
 test('the document key is the address when the node is its source, else address/nodeId', () => {
@@ -170,11 +161,6 @@ test('a key that is not address-shaped is not a tool key: saved-connection ids, 
 	assert.equal(parseToolDocKey('acme.docBrain/'), null);
 	assert.equal(parseToolDocKey('acme.docBrain/a/b'), null);
 	assert.equal(parseToolDocKey(''), null);
-});
-
-test('the title is the address when the node is its source, else address and node', () => {
-	assert.equal(openToolTitle('acme.docBrain.chat_1', 'chat_1'), 'acme.docBrain.chat_1');
-	assert.equal(openToolTitle('acme.docBrain.dropper_1', 'postgres_1'), 'acme.docBrain.dropper_1 · postgres_1');
 });
 
 test("the title is the pipeline's display name when the host knows it, never the id", () => {

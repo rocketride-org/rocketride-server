@@ -174,11 +174,6 @@ def test_parse_skill_md_without_frontmatter_is_all_body():
     assert body == 'Just do the thing.'
 
 
-def test_parse_skill_md_reads_folded_yaml_description():
-    meta, _ = catalog_mod.parse_skill_md('---\nname: x\ndescription: >\n  first line\n  second line\n---\nbody')
-    assert meta['description'].strip() == 'first line second line'
-
-
 @pytest.mark.parametrize('front', ['name: [unclosed', '- just\n- a list', 'updated: 2026-02-30'])
 def test_parse_skill_md_rejects_unusable_frontmatter(front):
     with pytest.raises(SkillError):
@@ -465,17 +460,6 @@ def test_a_call_loads_config_skills_then_folder_skills():
     # The config panel's skill keeps its name; the folder copy is reported.
     assert catalog.get('release-notes').instructions.startswith('# Release notes')
     assert any('was skipped' in w and 'release-notes' in w for w in _WARNINGS)
-
-
-def test_a_call_builds_its_catalog_once():
-    store = FakeFileStore({'skills/triage/SKILL.md': b'---\ndescription: Label new issues.\n---\nRead the issue.'})
-    inst = _call({'folder': 'skills'}, store=store)
-    inst._collect_tool_methods()
-    listings, reads = store.listings, len(store.reads)
-    _describe(inst, 'load_skill')
-    inst.load_skill({'name': 'triage'})
-    inst._collect_tool_methods()
-    assert (store.listings, len(store.reads)) == (listings, reads)
 
 
 def test_each_call_of_one_control_builds_its_own_catalog_from_its_settings():

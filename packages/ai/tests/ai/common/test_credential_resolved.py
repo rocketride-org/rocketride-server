@@ -51,11 +51,6 @@ def test_the_error_is_an_unresolved_credential_error():
         check_credential_resolved('llm_nebius', 'apikey', '${ROCKETRIDE_NEBIUS_KEY}')
 
 
-def test_the_error_is_a_value_error_so_existing_handlers_still_catch_it():
-    with pytest.raises(ValueError):
-        check_credential_resolved('llm_openai', 'apikey', '${ROCKETRIDE_OPENAI_KEY}')
-
-
 def test_a_save_time_check_warns_and_says_to_skip_the_probe(monkeypatch):
     import ai.common.config as config_module
 

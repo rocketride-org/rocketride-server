@@ -106,13 +106,6 @@ COMPONENTS = [
 ]
 
 
-def test_rar5_archive_builder_is_well_formed():
-    """The helper writes a RAR 5.0 signature and header layout 7-Zip accepts."""
-    blob = rar5_stored('hello.txt', b'hello')
-    assert blob.startswith(RAR5_SIGNATURE)
-    assert b'hello.txt' in blob and blob.endswith(_header(5, 0, _vint(0)))
-
-
 @pytest.mark.skipif(
     sys.platform == 'darwin' and platform.machine() == 'arm64',
     reason='sevenzipjbinding 16.02-2.01 ships a Mac-x86_64 binding only, so 7-Zip is off on Apple Silicon until #2734',

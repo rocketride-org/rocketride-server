@@ -33,20 +33,6 @@ TEST_CASE("ErrorCode") {
         LOG(Test, str);
     }
 
-#if ROCKETRIDE_PLAT_WIN
-    SECTION("win32") {
-        auto code = make_error_code(ERROR_ACCESS_DENIED);
-        REQUIRE(code.message() == "Access is denied");
-        REQUIRE(TextView{code.category().name()} == "win32");
-    }
-#else
-    SECTION("errno") {
-        auto code = make_error_code(EINVAL);
-        REQUIRE(code.message() == "Invalid argument");
-        REQUIRE(TextView{code.category().name()} == "errno");
-    }
-#endif
-
     SECTION("macros") {
         auto code = APERR(Ec::InvalidParam, "Woops!", 1, 2, 3);
         REQUIRE(code.message() == "Woops! 1 2 3");

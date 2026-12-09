@@ -103,12 +103,6 @@ needs_setlimit = pytest.mark.skipif(
 
 
 @needs_setlimit
-def test_the_length_limit_is_the_result_cap(guarded):
-    assert guarded.getlimit(sqlite3.SQLITE_LIMIT_LENGTH) == backend.MAX_RESULT_BYTES
-    assert guarded.getlimit(sqlite3.SQLITE_LIMIT_ATTACHED) == 0
-
-
-@needs_setlimit
 def test_a_value_past_the_cap_fails_in_sqlite_before_it_takes_the_memory(tmp_path):
     # Failing first: SELECT zeroblob(999999999) three times held about 3 GB before any row was checked. A
     # zeroblob's size is checked against the limit before anything is allocated, so the real cap is used here

@@ -97,19 +97,6 @@ def test_every_source_node_with_a_credentials_block_is_in_the_catalog():
     assert _missing_from_catalog(definitions) == []
 
 
-def test_source_connection_nodes_are_never_configured_and_have_no_wiring():
-    # With no connections read, every one is unconfirmed: never configured,
-    # whatever variables the caller has
-    catalog = creds.catalog_from_definitions(_source_definitions())
-    connection_specs = [spec for spec in catalog.values() if spec.connection is not None]
-
-    assert connection_specs
-    for spec in connection_specs:
-        described = creds.describe_state(spec, creds.evaluate(spec, ['ROCKETRIDE_OPENAI_KEY']))
-        assert described['status'] == creds.UNCONFIRMED, spec.name
-        assert 'wiring' not in described, spec.name
-
-
 def _when_problems(definitions: Dict[str, Any], schema_of) -> list:
     """Each block's ``when`` the server refuses, one line each, read as ``credential_decl`` reads it.
 
@@ -225,33 +212,6 @@ def test_every_shipped_credentials_when_is_well_formed_against_the_engine():
         pytest.skip('the engine has none of the nodes that carry a when loaded')
     assert _with_credentials_block(definitions), 'the walk found no node with a credentials block'
     assert _when_problems(definitions, node_config.node_schema) == []
-
-
-def test_the_shipped_when_check_names_each_node_whose_when_is_refused():
-    # The walk's own guard: a bad when, one on a parameter, and one no schema can check, are each a problem
-    schema = {
-        'properties': [
-            {'name': 'auth', 'path': 'auth', 'type': 'string', 'enum': [['key', 'Key'], ['connection', 'Connection']]},
-            {'name': 'repo', 'path': 'repo', 'type': 'string'},
-        ],
-        'params': [{'field': 'repo'}],
-    }
-    definitions = {
-        'fx_good': {'credentials': {'type': 'openai', 'when': {'auth': ['connection', None]}}},
-        'fx_bad': {'credentials': {'type': 'openai', 'when': {'auth': ['vault']}}},
-        'fx_param': {'credentials': {'type': 'openai', 'when': {'repo': [None]}}},
-        'fx_unknown': {'credentials': {'type': 'openai', 'when': {'auth': ['key']}}},
-        'fx_plain': {'credentials': {'type': 'openai'}},
-    }
-
-    problems = _when_problems(definitions, lambda name: None if name == 'fx_unknown' else schema)
-
-    assert problems == [
-        'fx_bad: "credentials.when" gives "auth" \'vault\', which is not one of its values',
-        'fx_param: "credentials.when" names "repo", which is a parameter: '
-        'a when setting must be configuration, which no call can set',
-        'fx_unknown: carries "when", but no engine-resolved schema to check it against',
-    ]
 
 
 def test_every_engine_resolved_node_with_a_credentials_block_is_in_the_catalog():

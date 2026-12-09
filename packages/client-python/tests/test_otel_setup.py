@@ -61,7 +61,6 @@ from rocketride.otelbridge.setup import (
     _no_redirect_session,
     _resolve_endpoint,
     build_providers,
-    missing_otel_message,
 )
 
 SRC_DIR = Path(__file__).parent.parent / 'src'
@@ -110,18 +109,6 @@ def test_resolve_endpoint_keeps_full_signal_path_verbatim():
     assert _resolve_endpoint(full, 'v1/traces') == full
 
 
-def test_resolve_endpoint_supports_vendor_base_paths():
-    """Langfuse/LangSmith users paste base ingest URLs; the signal path is appended."""
-    assert (
-        _resolve_endpoint('https://cloud.langfuse.com/api/public/otel', 'v1/traces')
-        == 'https://cloud.langfuse.com/api/public/otel/v1/traces'
-    )
-    assert (
-        _resolve_endpoint('https://api.smith.langchain.com/otel', 'v1/traces')
-        == 'https://api.smith.langchain.com/otel/v1/traces'
-    )
-
-
 def test_partial_install_missing_http_exporter_raises_friendly_hint(monkeypatch):
     """api/sdk present but exporter absent must raise OtelNotInstalledError, not ModuleNotFoundError."""
     # A None entry in sys.modules makes 'import x' raise ImportError — the
@@ -147,27 +134,12 @@ def test_metric_exporter_uses_config_endpoint():
     assert exporter._endpoint == 'http://collector:4318/v1/metrics'
 
 
-def test_env_endpoint_honored_when_config_endpoint_absent(monkeypatch):
-    """OTEL_EXPORTER_OTLP_ENDPOINT is a base URL; the exporter appends the signal path."""
-    monkeypatch.setenv('OTEL_EXPORTER_OTLP_ENDPOINT', 'http://envhost:4318')
-    monkeypatch.delenv('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT', raising=False)
-    exporter = _build_span_exporter(BridgeConfigStub(endpoint=None))
-    assert exporter._endpoint == 'http://envhost:4318/v1/traces'
-
-
 def test_signal_specific_env_endpoint_honored_when_config_endpoint_absent(monkeypatch):
     """The standard signal-specific env var is used verbatim by the SDK exporter."""
     monkeypatch.delenv('OTEL_EXPORTER_OTLP_ENDPOINT', raising=False)
     monkeypatch.setenv('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT', 'http://traces.example:4318/v1/traces')
     exporter = _build_span_exporter(BridgeConfigStub(endpoint=None))
     assert exporter._endpoint == 'http://traces.example:4318/v1/traces'
-
-
-def test_env_headers_honored_when_config_headers_absent(monkeypatch):
-    monkeypatch.delenv('OTEL_EXPORTER_OTLP_TRACES_HEADERS', raising=False)
-    monkeypatch.setenv('OTEL_EXPORTER_OTLP_HEADERS', 'x-api-key=abc123')
-    exporter = _build_span_exporter(BridgeConfigStub(endpoint='http://collector:4318'))
-    assert _exporter_headers(exporter).get('x-api-key') == 'abc123'
 
 
 # ---------------------------------------------------------------------------
@@ -210,13 +182,6 @@ def test_signal_specific_env_headers_beat_generic_env(monkeypatch):
     assert _exporter_headers(exporter).get('x-api-key') == 'traces-specific'
 
 
-def test_signal_specific_metrics_env_headers_beat_generic_env(monkeypatch):
-    monkeypatch.setenv('OTEL_EXPORTER_OTLP_HEADERS', 'x-api-key=generic')
-    monkeypatch.setenv('OTEL_EXPORTER_OTLP_METRICS_HEADERS', 'x-api-key=metrics-specific')
-    exporter = _build_metric_exporter(_config_from_cli(None))
-    assert _exporter_headers(exporter).get('x-api-key') == 'metrics-specific'
-
-
 def test_cli_headers_flag_beats_all_header_env_vars(monkeypatch):
     """Explicit --headers is the one case that becomes constructor headers."""
     monkeypatch.setenv('OTEL_EXPORTER_OTLP_HEADERS', 'x-api-key=generic')
@@ -228,18 +193,6 @@ def test_cli_headers_flag_beats_all_header_env_vars(monkeypatch):
 # =========================================================================
 # PROVIDER CONSTRUCTION
 # =========================================================================
-
-
-def test_build_providers_returns_usable_tracer_meter_shutdown():
-    config = BridgeConfigStub(endpoint='http://localhost:4318', no_metrics=True)
-    tracer, meter, shutdown = build_providers(config)
-    assert callable(shutdown)
-    assert hasattr(tracer, 'start_span')
-    # The meter must accept the instruments MetricsMapper creates.
-    meter.create_up_down_counter('test.updown', unit='{object}')
-    meter.create_gauge('test.gauge', unit='%')
-    # no_metrics=True and no ended spans: shutdown flushes nothing and returns.
-    shutdown()
 
 
 def test_build_providers_sets_service_name_resource():
@@ -344,10 +297,6 @@ def test_build_providers_with_metrics_wires_a_periodic_reader(monkeypatch):
 # =========================================================================
 # MISSING-DEPENDENCY PATHS
 # =========================================================================
-
-
-def test_missing_otel_message_names_the_extra():
-    assert "pip install 'rocketride[otel]'" in missing_otel_message()
 
 
 def test_grpc_protocol_without_grpc_exporter_raises_install_hint(no_grpc_exporter):

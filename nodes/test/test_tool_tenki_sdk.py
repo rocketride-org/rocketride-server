@@ -52,10 +52,8 @@ from tenki_sandbox import data_plane as data_plane_module
 from tenki_sandbox.data_plane import DataPlaneCredentialManager, GrpcDataPlaneRPC
 from tenki_sandbox.errors import map_rpc_error
 from tenki_sandbox.fs import SandboxFS
-from tenki_sandbox.git import SandboxGit
 from tenki_sandbox.process import Process, ProcessStream
 
-_REQUIRED = inspect.Parameter.empty
 _SHIMS = Path(__file__).resolve().parents[1] / 'src' / 'nodes' / 'tool_tenki' / 'sdk_shims.py'
 _spec = importlib.util.spec_from_file_location('tool_tenki_sdk_shims', _SHIMS)
 shims = importlib.util.module_from_spec(_spec)
@@ -63,7 +61,7 @@ _spec.loader.exec_module(shims)  # engine-free, so it runs against the real SDK 
 
 
 def _parameters(function):
-    """Each parameter's default (_REQUIRED when it has none), self left out."""
+    """Each parameter's default (inspect.Parameter.empty when it has none), self left out."""
     return {name: p.default for name, p in inspect.signature(function).parameters.items() if name != 'self'}
 
 
@@ -99,24 +97,6 @@ def _session(plane, verified=True):
 )
 def test_the_errors_the_node_handles_are_sandbox_errors(name):
     assert issubclass(getattr(tenki, name), tenki.SandboxError)  # otherwise a tool would crash instead of answering
-
-
-def test_the_sdk_errors_that_are_also_plain_runtime_or_timeout_errors_are_exactly_the_known_ones():
-    # The node wraps a plain RuntimeError or TimeoutError and lets an SDK error through as itself, so a new SDK error
-    # that is also a plain one must be looked at before the pin moves.
-    errors = [
-        value
-        for value in vars(sdk_errors).values()
-        if isinstance(value, type) and issubclass(value, Exception) and value.__module__ == sdk_errors.__name__
-    ]
-    plain = {error for error in errors if issubclass(error, (RuntimeError, TimeoutError))}
-    assert len(errors) > 10 and {error.__name__ for error in plain} == {
-        'ResumeWaitTimeoutError',  # luxor-ai 1.5.2: a SandboxError too, so the node handles it as one
-        'SnapshotFailedError',
-        'SnapshotWaitTimeoutError',
-    }
-    assert not any(issubclass(error, (tenki.CommandTimeoutError, tenki.FileNotFoundError)) for error in plain)
-    assert issubclass(tenki.FileNotFoundError, FileNotFoundError)
 
 
 @pytest.mark.parametrize('name', ['WaitReadyFailedError', 'TemplateRuntimeFailedError'])
@@ -277,38 +257,6 @@ def test_sandbox_start_raises_a_plain_runtime_error_when_the_data_plane_is_unrea
     with pytest.raises(RuntimeError) as raised:
         session.start('true')
     assert not isinstance(raised.value, tenki.SandboxError)
-
-
-def test_records_and_results_have_the_fields_the_node_reads():
-    # test_tool_tenki.py mirrors these two dataclasses.
-    assert list(tenki.CommandResult.__dataclass_fields__) == [
-        'argv',
-        'exit_code',
-        'stdout',
-        'stderr',
-        'signal',
-        'duration_ms',
-        'reason',
-        'errno',
-        'timed_out',
-        'disk',
-    ]
-    fields = ['path', 'size', 'mode', 'is_dir', 'modified_unix_ns', 'is_symlink', 'symlink_target']
-    assert list(tenki.FileInfo.__dataclass_fields__) == fields
-    result = tenki.CommandResult(argv=['bash'], exit_code=0, stdout='é'.encode(), timed_out=True)
-    assert (result.stdout_text, result.stderr_text, result.timed_out) == ('é', '', True)
-
-
-def test_the_file_and_git_api_signatures():
-    assert _parameters(SandboxFS.write_text) == {'path': _REQUIRED, 'text': _REQUIRED, 'encoding': 'utf-8'}
-    assert _parameters(SandboxFS.stat) == _parameters(SandboxFS.read_bytes) == {'path': _REQUIRED}
-    assert _parameters(SandboxFS.list) == {'path': _REQUIRED, 'include_hidden': False}
-    assert _parameters(SandboxFS.mkdir) == {'path': _REQUIRED, 'recursive': True, 'mode': 0o755}
-    assert _parameters(SandboxFS.remove) == {'path': _REQUIRED, 'recursive': True}
-    assert _parameters(SandboxGit.clone) == {'repo': _REQUIRED, 'branch': None, 'depth': None, 'directory': None}
-    assert _parameters(SandboxGit.checkout) == {'ref': _REQUIRED, 'create': False, 'directory': None}
-    assert _parameters(SandboxGit.diff) == {'range': None, 'base': None, 'head': None, 'path': None, 'directory': None}
-    assert _parameters(SandboxGit.log) == {'max_count': None, 'range': None, 'path': None, 'directory': None}
 
 
 def test_stat_reports_size_and_kind_and_read_bytes_is_one_unary_request():

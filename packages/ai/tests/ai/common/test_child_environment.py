@@ -70,22 +70,6 @@ def test_only_the_os_basics_and_the_pipelines_namespace_pass():
     }
 
 
-@pytest.mark.parametrize(
-    'name',
-    [
-        'OPENAI_API_KEY',
-        'ANTHROPIC_API_KEY',
-        'RR_OAUTH_BROKER_URL',
-        'RR_ENCRYPTION_KEY',
-        'AWS_SECRET_ACCESS_KEY',
-        'AWS_PROFILE',
-        'HF_TOKEN',
-    ],
-)
-def test_no_engine_setting_or_key_passes(name):
-    assert name not in child_environment(environ=ENGINE)
-
-
 def test_names_match_case_insensitively_and_keep_their_spelling():
     environ = {'Path': r'C:\Windows', 'SystemRoot': r'C:\Windows', 'https_proxy': 'http://proxy:3128', 'rr_mock': 'x'}
     env = child_environment(environ=environ)

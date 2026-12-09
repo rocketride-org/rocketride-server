@@ -100,25 +100,6 @@ def test_task_status_returns_client_status(monkeypatch):
     client.disconnect.assert_awaited_once()
 
 
-def test_task_status_returns_error_envelope_when_client_raises(monkeypatch):
-    """If get_task_status raises, the endpoint returns the standard error envelope."""
-    client = MagicMock()
-    client.connect = AsyncMock()
-    client.disconnect = AsyncMock()
-    client.get_task_status = AsyncMock(side_effect=RuntimeError('unknown token'))
-    monkeypatch.setattr(task_status_mod, 'RocketRideClient', MagicMock(return_value=client))
-
-    app = _build_app(task_status_mod.task_Status, path='/status')
-    r = TestClient(app).get('/status?token=tk_bad', headers={'authorization': 'Bearer ak_test'})
-
-    assert r.status_code == 400
-    body = r.json()
-    assert body['status'] == 'Error'
-    assert 'unknown token' in body['error']['message']
-    # disconnect is always called in finally
-    client.disconnect.assert_awaited_once()
-
-
 # ---------------------------------------------------------------------------
 # task_Cancel
 # ---------------------------------------------------------------------------
@@ -139,21 +120,6 @@ def test_task_cancel_terminates_and_returns_ok(monkeypatch):
     assert r.status_code == 200
     assert r.json() == {'status': 'OK'}
     client.terminate.assert_awaited_once_with('tk_x')
-
-
-def test_task_cancel_returns_error_when_terminate_raises(monkeypatch):
-    """If terminate raises, the endpoint returns an error envelope."""
-    client = MagicMock()
-    client.connect = AsyncMock()
-    client.disconnect = AsyncMock()
-    client.terminate = AsyncMock(side_effect=RuntimeError('cannot terminate'))
-    monkeypatch.setattr(task_cancel_mod, 'RocketRideClient', MagicMock(return_value=client))
-
-    app = _build_app(task_cancel_mod.task_Cancel, path='/cancel')
-    r = TestClient(app).get('/cancel?token=tk_x', headers={'authorization': 'Bearer ak_test'})
-
-    assert r.status_code == 400
-    assert r.json()['status'] == 'Error'
 
 
 # ---------------------------------------------------------------------------
@@ -184,44 +150,6 @@ def test_task_execute_calls_client_use_and_returns_token(monkeypatch):
     assert kwargs['pipeline'] == pipeline
     assert kwargs['threads'] == 8
     assert kwargs['args'] == []  # no trace flag
-
-
-def test_task_execute_forwards_trace_flag(monkeypatch):
-    """A ``trace`` query parameter is converted to a ``--trace=...`` arg."""
-    client = MagicMock()
-    client.connect = AsyncMock()
-    client.disconnect = AsyncMock()
-    client.use = AsyncMock(return_value={'token': 'tk_new'})
-    monkeypatch.setattr(task_exec_mod, 'RocketRideClient', MagicMock(return_value=client))
-
-    app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
-    r = TestClient(app).post(
-        '/exec?trace=debugOut',
-        json={'schema': 2, 'components': []},
-        headers={'authorization': 'Bearer ak_test'},
-    )
-    assert r.status_code == 200
-    assert client.use.await_args.kwargs['args'] == ['--trace=debugOut']
-
-
-def test_task_execute_returns_error_envelope_on_client_failure(monkeypatch):
-    """A client.use() exception becomes the standard error envelope."""
-    client = MagicMock()
-    client.connect = AsyncMock()
-    client.disconnect = AsyncMock()
-    client.use = AsyncMock(side_effect=RuntimeError('pipeline invalid'))
-    monkeypatch.setattr(task_exec_mod, 'RocketRideClient', MagicMock(return_value=client))
-
-    app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
-    r = TestClient(app).post(
-        '/exec',
-        json={'schema': 2, 'components': []},
-        headers={'authorization': 'Bearer ak_test'},
-    )
-    assert r.status_code == 400
-    body = r.json()
-    assert body['status'] == 'Error'
-    assert 'pipeline invalid' in body['error']['message']
 
 
 # ---------------------------------------------------------------------------

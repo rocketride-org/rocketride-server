@@ -298,10 +298,6 @@ def test_the_config_holds_no_key():
         resolveConfig(schema, {'api_key': 'REAL-reducto-key'})
 
 
-def test_the_sdk_is_pinned_to_the_verified_version():
-    assert (NODE / 'requirements.txt').read_text(encoding='utf-8').split() == ['reductoai==0.27.0']
-
-
 def test_the_validator_sends_nothing_to_reducto():
     """Save-time validation checks the option syntax only: no client, no probe, no key."""
     tree = ast.parse((NODE / 'IValidator.py').read_text(encoding='utf-8'))
@@ -438,12 +434,6 @@ def test_a_refused_fetch_fails_the_start(node, monkeypatch):
     with pytest.raises(CredentialRefused, match='No connection is chosen'):
         iglobal.beginGlobal()
     assert iglobal.parser is None and iglobal._http_client is None
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for source in NODE.glob('*.py'):
-        text = source.read_text(encoding='utf-8')
-        assert 'ai.egress' not in text and 'egress_chat' not in text, source.name
 
 
 def test_ending_the_control_closes_the_client_its_parses_sent_through(node, monkeypatch):

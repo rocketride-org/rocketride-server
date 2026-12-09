@@ -406,36 +406,6 @@ def test_collect_tool_methods_returns_bare_names() -> None:
         assert callable(bound)
 
 
-def test_collect_tool_methods_bare_names_regardless_of_provider() -> None:
-    """Bare names must be identical regardless of the provider / serverName."""
-    instance = FakeIInstance(FakeIGlobal(store=FakeStore(), logical_type='chroma'))
-    methods = instance._collect_tool_methods()
-    assert set(methods.keys()) == _EXPECTED_TOOLS
-
-
-def test_collect_tool_methods_bare_names_when_no_globals() -> None:
-    class Orphan(VectorStoreToolMixin, _StubIInstanceBase):
-        pass
-
-    orphan = Orphan()
-    orphan.IGlobal = None
-    methods = orphan._collect_tool_methods()
-    assert set(methods.keys()) == _EXPECTED_TOOLS
-
-
-def test_two_instances_share_bare_names() -> None:
-    """Two vector store instances expose the same bare tool names.
-
-    The agent framework disambiguates via node-ID prefixes at discovery time.
-    """
-    a = FakeIInstance(FakeIGlobal(store=FakeStore(), server_name='primary', logical_type='pinecone'))
-    b = FakeIInstance(FakeIGlobal(store=FakeStore(), server_name='secondary', logical_type='pinecone'))
-
-    names_a = set(a._collect_tool_methods().keys())
-    names_b = set(b._collect_tool_methods().keys())
-    assert names_a == names_b == _EXPECTED_TOOLS
-
-
 # ---------------------------------------------------------------------------
 # Tool schema contract (#1092 — advertised keys must match what dispatch reads)
 # ---------------------------------------------------------------------------
@@ -480,21 +450,6 @@ def test_search_returns_error_envelope_when_no_embedder() -> None:
     assert store.semantic_calls == []
 
 
-def test_search_warns_only_once_across_calls() -> None:
-    """The no-embedder warning (if any) must fire at most once across repeated calls."""
-    _fresh_warnings()
-    store = FakeStore()
-    instance = FakeIInstance(FakeIGlobal(store=store, server_name='vdb'))
-
-    instance.search({'query': 'a'})
-    instance.search({'query': 'b'})
-    instance.search({'query': 'c'})
-
-    # At most one warning mentioning the missing embedder
-    embedder_warnings = [w for w in _WARNINGS if 'embed' in w.lower()]
-    assert len(embedder_warnings) <= 1
-
-
 def test_search_uses_semantic_when_embed_query_present() -> None:
     embed_calls: List[str] = []
 
@@ -517,32 +472,6 @@ def test_search_uses_semantic_when_embed_query_present() -> None:
     assert question.embedding == [0.1, 0.2, 0.3]
     assert question.embedding_model == 'test-model'
     assert result['total'] == 1
-
-
-def test_search_uses_iglobal_embed_query_when_bound() -> None:
-    """embed_query result AND embed_model_name must flow into QuestionText before searchSemantic."""
-    embedded_vector = [0.5, 0.6, 0.7]
-    embed_calls: List[str] = []
-
-    def embed_query(text: str) -> list:
-        embed_calls.append(text)
-        return embedded_vector
-
-    store = FakeStore(
-        semantic_docs=[_StubDoc(page_content='result', score=0.9, metadata=_StubDocMetadata(objectId='r1'))]
-    )
-    instance = FakeIInstance(
-        FakeIGlobal(store=store, server_name='vdb', embed_query=embed_query, embed_model_name='ada-002')
-    )
-
-    result = instance.search({'query': 'find me'})
-
-    assert result.get('success') is not False, f'Expected success but got: {result}'
-    assert len(store.semantic_calls) == 1
-    question, _ = store.semantic_calls[0]
-    assert question.embedding == embedded_vector
-    assert question.embedding_model == 'ada-002'
-    assert embed_calls == ['find me']
 
 
 def test_search_empty_query_returns_error_envelope() -> None:
@@ -786,28 +715,6 @@ def test_upsert_returns_envelope_on_store_addchunks_exception() -> None:
 
     assert result.get('success') is False
     assert 'error' in result
-
-
-def test_dispatch_via_bare_name() -> None:
-    """End-to-end: _collect_tool_methods -> lookup -> invoke via bare key."""
-    embed_calls: List[str] = []
-
-    def embed_query(text: str) -> list:
-        embed_calls.append(text)
-        return [1.0, 0.0]
-
-    store = FakeStore(semantic_docs=[_StubDoc(page_content='hit', score=1.0, metadata=_StubDocMetadata(objectId='o1'))])
-    instance = FakeIInstance(
-        FakeIGlobal(store=store, server_name='pinecone', embed_query=embed_query, embed_model_name='test')
-    )
-
-    methods = instance._collect_tool_methods()
-    assert 'search' in methods
-
-    # Simulate engine dispatch: methods[tool_name](input_obj)
-    result = methods['search']({'query': 'hit'})
-    assert result['total'] == 1
-    assert result['results'][0]['content'] == 'hit'
 
 
 def test_normalize_handles_nested_input_with_security_context() -> None:

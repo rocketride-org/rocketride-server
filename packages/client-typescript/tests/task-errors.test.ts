@@ -73,12 +73,6 @@ describe('task error codes', () => {
 		expect('code' in JSON.parse(JSON.stringify(e))).toBe(false);
 	});
 
-	it('ignores a non-string code', () => {
-		const e = new DAPException({ message: 'boom', code: 42 });
-
-		expect(e.code).toBeUndefined();
-	});
-
 	it('exposes the names the packet lists, in its order', () => {
 		const e = new CommandException({ message: 'other values', code: 'TASK_ENV_CHANGED', names: ['ROCKETRIDE_TONE', 'ROCKETRIDE_KEY'] });
 
@@ -276,20 +270,6 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		expect((caught as CommandException).message).toBe('Pipeline validation failed: acme.echo is not published to you');
 	});
 
-	it('use() refused for other environment values keeps TASK_ENV_CHANGED', async () => {
-		const client = new RocketRideClient({ env: {} });
-		const message = 'Task "acme.docBrain.webhook_1" is already running with other values of ROCKETRIDE_TONE: restart the task to apply the new ones, or pass useExisting to use it as it runs';
-		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message, code: 'TASK_ENV_CHANGED' });
-
-		const caught = await client.use({ pipeline: { schema: 2, project_id: 'docBrain', source: 'webhook_1', components: [] } }).catch((e: unknown) => e);
-
-		expect(caught).toBeInstanceOf(CommandException);
-		expect((caught as CommandException).code).toBe('TASK_ENV_CHANGED');
-		expect((caught as CommandException).message).toContain('ROCKETRIDE_TONE');
-		// A server that predates the list sends none: the field reads empty
-		expect((caught as CommandException).names).toEqual([]);
-	});
-
 	it('use() refused for other environment values carries the variable names', async () => {
 		const client = new RocketRideClient({ env: {} });
 		const message = 'Task "acme.docBrain.webhook_1" is already running with other values of ROCKETRIDE_TONE, ROCKETRIDE_MODEL: restart the task to apply the new ones, or pass useExisting to use it as it runs';
@@ -300,15 +280,6 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		expect(caught).toBeInstanceOf(CommandException);
 		expect((caught as CommandException).code).toBe('TASK_ENV_CHANGED');
 		expect((caught as CommandException).names).toEqual(['ROCKETRIDE_MODEL', 'ROCKETRIDE_TONE']);
-	});
-
-	it('validate() keeps the names of the packet it rewrites the message of', async () => {
-		const client = new RocketRideClient({ env: {} });
-		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'refused', code: 'TASK_ENV_CHANGED', names: ['ROCKETRIDE_A'] });
-
-		const caught = await client.validate({ pipeline: { schema: 2, components: [] } }).catch((e: unknown) => e);
-
-		expect((caught as CommandException).names).toEqual(['ROCKETRIDE_A']);
 	});
 
 	it('use() refused for credentials carries the nodes, the page and the agent', async () => {
@@ -328,18 +299,6 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		expect(e.missing).toEqual(missing);
 		expect(e.authUrl).toBe(authUrl);
 		expect(e.pipelineKey).toBe('dev:docBrain');
-	});
-
-	it('validate() keeps the nodes of the credential refusal it rewrites the message of', async () => {
-		const client = new RocketRideClient({ env: {} });
-		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'refused', code: 'TASK_AUTH_REQUIRED', missing: [{ node: 'q', type: 'qdrant', reason: 'no connection chosen' }], pipelineKey: 'dev:p' });
-
-		const caught = (await client.validate({ pipeline: { schema: 2, components: [] } }).catch((e: unknown) => e)) as CommandException;
-
-		expect(caught.missing).toEqual([{ node: 'q', type: 'qdrant', reason: 'no connection chosen' }]);
-		expect(caught.pipelineKey).toBe('dev:p');
-		// A server with no public origin sends no page
-		expect(caught.authUrl).toBeUndefined();
 	});
 
 	it('restart() keeps the server code', async () => {

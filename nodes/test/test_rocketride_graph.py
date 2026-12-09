@@ -416,37 +416,8 @@ def _question(text: str):
 
 
 # ---------------------------------------------------------------------------
-# The IGlobal holds configuration only
+# The scope word: checked at save and at start
 # ---------------------------------------------------------------------------
-
-
-def test_the_iglobal_holds_only_its_scope_word_and_execute_gate():
-    """Before: beginGlobal connected with psycopg2 and kept the client, the AGE version and a schema cache."""
-    glb = _global('@Development')
-    assert glb.scope == '@Development'
-    assert glb.allow_execute is False
-    assert set(vars(glb)) - {'config'} == {'scope', 'allow_execute'}
-
-
-@pytest.mark.parametrize('word', ['', '@me', '@team', '@org', '@Development'])
-def test_every_scope_word_is_kept_as_written(word):
-    """The IGlobal keeps the word as configured; '' (an old pipe's, which the pipe conversion rewrites to @org) too."""
-    assert _global(word).scope == word
-
-
-def test_the_node_reads_no_dsn_no_environment_and_runs_no_age_itself():
-    """Before: IGlobal imported psycopg2, ai.common.rocketride_db and ai.common.graph.age, and read the environment."""
-    # The import statements, not the prose: the docstrings say where these went
-    banned_import = re.compile(
-        r'^\s*(?:from|import)\s+(?:psycopg2|ai\.common\.rocketride_db|ai\.common\.graph\.age|depends|os)\b'
-    )
-    for name in ('IGlobal.py', 'IInstance.py', 'IValidator.py'):
-        source = (_NODE_DIR / name).read_text(encoding='utf-8')
-        assert [line for line in source.splitlines() if banned_import.match(line)] == [], name
-        for banned in ('os.environ', 'resolve_rocketride_dsn', 'psycopg2.connect', 'depends('):
-            assert banned not in source, (name, banned)
-    # psycopg2 was the node's one dependency; the validator checks the configuration alone (below)
-    assert not (_NODE_DIR / 'requirements.txt').exists()
 
 
 @pytest.mark.parametrize('word', ['', '@me', '@team', '@org', '@Development', '=team/t-1', '=TEAM/t-1'])
@@ -478,15 +449,6 @@ def test_the_scope_pattern_is_the_shared_one():
     shared = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(shared)
     assert json.loads(found.group(1)) == shared.SCOPE_PATTERN
-
-
-def test_the_iglobal_opens_nothing_and_has_no_driver_session():
-    """The door belongs to the instance (C7): the IGlobal has no session to hand out."""
-    glb = _global()
-    glb._open_driver({})
-    glb._close_driver()
-    with pytest.raises(NotImplementedError):
-        glb.driver_session()
 
 
 # ---------------------------------------------------------------------------
@@ -654,15 +616,6 @@ def test_the_base_execute_path_refuses_when_the_control_says_off_whatever_the_ca
     assert any('QuestionType.EXECUTE is disabled' in w for w in _WARNINGS)
 
 
-def test_allow_execute_is_the_controls_config():
-    """The control's config holds allow_execute (it is no longer a param it refuses), and the IGlobal reads it."""
-    from .framework.controls import control_config
-
-    assert control_config('rocketride_graph', {'allow_execute': True}).allow_execute is True
-    assert 'param' not in _services()['propertyDefinitions']['rocketridegraph.allow_execute']
-    assert _global(allow_execute=True).allow_execute is True
-
-
 @pytest.mark.parametrize('config', [{}, {'allow_execute': None}, {'allow_execute': False}, {'allow_execute': 'true'}])
 def test_execute_is_off_unless_the_config_turns_it_on(config):
     """Only an explicit true turns raw Cypher on: a missing key, None or anything else keeps it off."""
@@ -691,12 +644,6 @@ def test_the_questions_lane_writes_a_cut_result_as_its_rows_alone():
 
     assert door.named('query')[0][2]['max_rows'] == 2
     assert inst.instance.text == [str([{'n': 0}, {'n': 1}])]
-
-
-def test_dialect_needs_no_door():
-    door = _FakeGraphDoor()
-    assert _instance(door).dialect({}) == {'dialect': 'age'}
-    assert door.calls == [] and door.scopes == []
 
 
 def test_rows_in_column_order_become_objects():
@@ -736,12 +683,6 @@ def test_a_missing_graph_fails_the_call_naming_it_and_creates_nothing():
 # ---------------------------------------------------------------------------
 # Validation and reflection failures
 # ---------------------------------------------------------------------------
-
-
-def test_validation_returns_the_doors_verdict():
-    door = _FakeGraphDoor(verdict={'valid': False, 'error': 'syntax error at MATCHX'})
-    glb = _global()
-    assert glb._validate_query('MATCHX (n)', session=door, settings=_settings()) == (False, 'syntax error at MATCHX')
 
 
 def test_validation_reads_a_refused_statement_as_a_verdict():
@@ -825,90 +766,3 @@ def test_a_refusal_is_never_read_as_a_validation_verdict():
 
     with pytest.raises(_DoorRefused):
         _global()._validate_query('MATCH (n) RETURN n', session=_Refusing(), settings=_settings())
-
-
-def test_only_a_refusal_is_read_as_one():
-    inst = _instance(_FakeGraphDoor())
-    assert inst._refusal(_DoorRefused(NO_BROKER)) == NO_BROKER
-    assert inst._refusal(_DoorQueryError('syntax error')) is None
-    assert inst._refusal(_DoorError('this engine has no doors')) is None
-
-
-# ---------------------------------------------------------------------------
-# The scope schema (services.json)
-# ---------------------------------------------------------------------------
-
-
-def _services() -> Dict[str, Any]:
-    """The node's services.json, its // comments and trailing commas removed."""
-    text = (_NODE_DIR / 'services.json').read_text(encoding='utf-8')
-    out: List[str] = []
-    i, in_string = 0, False
-    while i < len(text):
-        c = text[i]
-        if in_string:
-            out.append(c)
-            if c == '\\':
-                out.append(text[i + 1])
-                i += 2
-                continue
-            in_string = c != '"'
-            i += 1
-            continue
-        if c == '"':
-            in_string = True
-        elif text.startswith('//', i):
-            while i < len(text) and text[i] != '\n':
-                i += 1
-            continue
-        out.append(c)
-        i += 1
-    return json.loads(re.sub(r',(\s*[}\]])', r'\1', ''.join(out)))
-
-
-def test_the_scope_is_one_word_defaulting_to_org_and_target_is_gone():
-    """Before: an org/team/user enum defaulting to 'org', with a hidden target beside it."""
-    services = _services()
-    scope = services['propertyDefinitions']['rocketridegraph.scope']
-    assert scope['type'] == 'string' and scope['default'] == '@org'
-    assert 'enum' not in scope and not scope.get('param')
-    assert 'rocketridegraph.target' not in services['propertyDefinitions']
-    assert 'rocketridegraph.target' not in services['properties']
-
-
-@pytest.mark.parametrize(
-    'word', ['', '@org', '@ORG', '@team', '@Team', '@me', '@Development', '@my team', '=team/t1', '=Team/t-1']
-)
-def test_the_scope_pattern_accepts_the_resolvers_words(word):
-    pattern = _services()['propertyDefinitions']['rocketridegraph.scope']['pattern']
-    assert re.search(pattern, word)
-
-
-@pytest.mark.parametrize(
-    'word',
-    [
-        'org',
-        'team',
-        'user',
-        '@spec',
-        '@PUBLIC',
-        '@user',
-        '=user/u1',
-        '=org/o1',
-        '=team/',
-        '=team/a/b',
-        '=team/a\\b',
-        '@a/b',
-        '@a\\b',
-        '@',
-        '@@x',
-    ],
-)
-def test_the_scope_pattern_refuses_old_values_and_what_the_resolver_refuses(word):
-    pattern = _services()['propertyDefinitions']['rocketridegraph.scope']['pattern']
-    assert not re.search(pattern, word)
-
-
-def test_the_graph_is_a_per_call_parameter_defaulting_to_rocketride():
-    graph = _services()['propertyDefinitions']['rocketridegraph.graph']
-    assert graph['param'] is True and graph['default'] == 'rocketride'

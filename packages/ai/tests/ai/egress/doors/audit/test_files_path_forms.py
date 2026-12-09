@@ -189,24 +189,6 @@ async def test_no_spelling_reaches_outside_the_callers_folder_or_hangs(files, pa
     assert not strangers, f'{path!r} made {strangers} outside the caller folder'
 
 
-@pytest.mark.skip(reason='on this store a.txt and a.txt. are two files (see the test below); two handles are right')
-async def test_two_spellings_of_one_file_never_hold_two_write_handles(files):
-    """``a.txt`` and ``a.txt.`` are one file on Windows: the second write handle is refused while the first is open."""
-    engine = _Engine()
-    first, _ = await _ask(engine, 'fs_open', correlationId='a1', path='a.txt', mode='w')
-    second = None
-    try:
-        second, _ = await _ask(engine, 'fs_open', correlationId='a1', path='a.txt.', mode='w')
-    except RuntimeError:
-        pass
-    await _ask(engine, 'fs_write', correlationId='a1', handle=first['handle'], data=b'"one"')
-    if second:
-        await _ask(engine, 'fs_write', correlationId='a1', handle=second['handle'], data=b'"two-two-two"')
-        await _ask(engine, 'fs_close', correlationId='a1', handle=second['handle'], mode='w')
-    await _ask(engine, 'fs_close', correlationId='a1', handle=first['handle'], mode='w')
-    assert second is None, 'two write handles were open at once on one file through two spellings'
-
-
 async def test_two_spellings_are_two_files_on_disk_or_one_lock(files):
     """Write ``a.txt`` and ``a.txt.``: either two distinct files on disk (no alias), or the second open is refused."""
     engine = _Engine()

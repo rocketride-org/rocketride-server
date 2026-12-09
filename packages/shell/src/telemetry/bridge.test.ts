@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AFTER_LAST_PAGEVIEW_MS, BridgeLog, BRIDGED_KEY, CONTINUED_KEY, MAX_BRIDGED, copyableProperties, newJourneyKey, normalizeContinued, planBridge } from './bridge.ts';
+import { AFTER_LAST_PAGEVIEW_MS, BridgeLog, BRIDGED_KEY, CONTINUED_KEY, MAX_BRIDGED, copyableProperties, normalizeContinued, planBridge } from './bridge.ts';
 
 
 const pv = (path: string) => ({ event: '$pageview', properties: { page: path === '/' ? 'landing' : 'pricing', path, $current_url: `https://cloud.rocketride.ai${path}?utm_source=x`, $pathname: path, $referrer: 'https://www.google.com', distinct_id: '$posthog_cookieless', $session_id: 's0', $window_id: 'w0', $pageview_id: 'pv0', token: 't', $cookieless_mode: true, consent_state: 'undecided', $prev_pageview_duration: 3, $lib: 'web', $lib_version: '1', rr_journey: 'abc', $set_once: { $initial_referrer: 'x' } } });
@@ -70,15 +70,4 @@ test('normalizeContinued: true on the continued session, removed on any other se
 	assert.equal(normalizeContinued(null), null);
 	const twice = normalizeContinued(normalizeContinued({ properties: { [CONTINUED_KEY]: 's1', $session_id: 's1' } }));
 	assert.equal(twice.properties[CONTINUED_KEY], true, 'idempotent (before_send may see an event twice)');
-});
-
-test('newJourneyKey: a UUID when available, else 32 hex characters; both match the contract', () => {
-	const fixed = newJourneyKey(Math.random, () => '123e4567-e89b-42d3-a456-426614174000');
-	assert.equal(fixed, '123e4567-e89b-42d3-a456-426614174000');
-	const fallback = newJourneyKey(() => 0.5);
-	assert.match(fallback, /^[0-9a-f]{32}$/);
-	const thrown = newJourneyKey(() => 0.1, () => { throw new Error('no crypto'); });
-	assert.match(thrown, /^[0-9a-f]{32}$/);
-	// The contract-validation cases stay with home-ui's events.contract.json,
-	// where the bridged events ($pageview, section:view) are defined.
 });

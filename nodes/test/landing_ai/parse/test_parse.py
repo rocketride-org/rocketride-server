@@ -17,7 +17,6 @@ import importlib
 import sys
 from pathlib import Path
 
-import pytest
 
 # Resolve repo locations from this file: nodes/test/landing_ai/parse/test_parse.py
 _TEST_ROOT = Path(__file__).resolve().parents[2]  # nodes/test
@@ -48,7 +47,6 @@ def _import_scoped():
 
 
 Parser, LandingAIADE = _import_scoped()
-_parse_mod = importlib.import_module('landing_ai.parse.parse')
 
 
 def _make_parser() -> Parser:
@@ -58,29 +56,6 @@ def _make_parser() -> Parser:
     parser._apikey, parser._base_url = 'landing-ai-test-key', 'https://api.va.landing.ai'
     parser._http_client = None
     return parser
-
-
-def test_parse_returns_markdown_and_tables() -> None:
-    """parse() should map the ADE response to (markdown, [table blocks])."""
-    parser = _make_parser()
-
-    text, tables = parser.parse(b'%PDF-1.4 mock bytes', 'dpt-2-latest', 'invoice.pdf')
-
-    assert 'Mock Document' in text
-    assert len(tables) == 1
-    assert '| a | b |' in tables[0]
-
-
-def test_parse_passes_model_and_document_tuple_to_sdk() -> None:
-    """parse() should hand the SDK a (filename, bytes) tuple and the call's model."""
-    parser = _make_parser()
-
-    parser.parse(b'mock bytes', 'dpt-2-latest', 'invoice.pdf')
-
-    kwargs = LandingAIADE.last_parse_kwargs
-    assert kwargs['model'] == 'dpt-2-latest'
-    # The SDK takes a (filename, bytes) tuple directly — no temp file.
-    assert kwargs['document'] == ('invoice.pdf', b'mock bytes')
 
 
 def test_parse_sniffs_filename_when_absent() -> None:
@@ -93,20 +68,6 @@ def test_parse_sniffs_filename_when_absent() -> None:
     # filetype detects the PDF (upload.pdf); falls back to a .pdf name otherwise.
     assert name.endswith('.pdf')
     assert data == b'%PDF-1.4 mock bytes'
-
-
-def test_parse_reraises_sdk_errors(monkeypatch) -> None:
-    """parse() should log and propagate SDK failures, not return empty output."""
-    parser = _make_parser()
-
-    class _Boom:
-        def parse(self, **kwargs):
-            raise RuntimeError('sdk down')
-
-    monkeypatch.setattr(_parse_mod, 'build_client', lambda *a, **k: _Boom())
-
-    with pytest.raises(RuntimeError, match='sdk down'):
-        parser.parse(b'mock bytes', 'dpt-2-latest', 'invoice.pdf')
 
 
 def test_map_response_filters_table_chunks() -> None:

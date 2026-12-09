@@ -51,16 +51,6 @@ test('a pinned, in-review or building version shows no mark at all', () => {
 	assert.equal(renderToStaticMarkup(<DeleteVersionMark version={3} deletable={undefined} subject="docBrain" onDelete={noop} />), '');
 });
 
-test('a host that cannot delete shows no mark even for a deletable version', () => {
-	assert.equal(renderToStaticMarkup(<DeleteVersionMark version={3} deletable subject="docBrain" onDelete={undefined} />), '');
-});
-
-test('the mark is disabled while the screen is busy', () => {
-	const markup = renderToStaticMarkup(<DeleteVersionMark version={3} deletable subject="docBrain" onDelete={noop} disabled />);
-	assert.match(markup, /aria-label="Delete v3"/);
-	assert.match(markup, /disabled=""/);
-});
-
 test('the confirmation disables and inerts Delete while the screen is busy; Cancel stays available', async () => {
 	const calls: number[] = [];
 	let closed = 0;

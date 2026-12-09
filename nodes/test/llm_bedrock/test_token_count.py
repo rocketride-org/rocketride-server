@@ -129,16 +129,8 @@ def test_a_claude_chat_is_sent_without_transformers(monkeypatch, no_transformers
     assert bedrock.calls == 1
 
 
-@pytest.mark.parametrize(
-    'model',
-    [
-        'anthropic.claude-sonnet-4-5-20250929-v1:0',
-        'meta.llama3-3-70b-instruct-v1:0',
-        'amazon.nova-2-lite-v1:0',
-        'amazon.titan-text-express-v1',
-        'cohere.command-r-v1:0',
-    ],
-)
+# Every non-Claude family takes the same estimate branch; Claude's is test_the_estimate_is_about_four_characters_a_token
+@pytest.mark.parametrize('model', ['meta.llama3-3-70b-instruct-v1:0'])
 def test_every_model_family_counts_without_transformers(monkeypatch, no_transformers, model):
     """Claude tries the old anthropic tokenizer first; the others go straight to GPT-2."""
     chat = _chat(monkeypatch, model)

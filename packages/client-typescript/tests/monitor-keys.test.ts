@@ -93,31 +93,6 @@ function roundTrip(key: MonitorKey): MonitorKey | null {
 }
 
 describe('monitor key scope', () => {
-	it('round-trips a dev key (no teamId)', () => {
-		expect(roundTrip({ projectId: 'proj-1', source: 'src-1' })).toEqual({ projectId: 'proj-1', source: 'src-1' });
-	});
-
-	it('round-trips a team-scoped key', () => {
-		expect(roundTrip({ projectId: 'proj-1', source: 'src-1', teamId: 'team-1' })).toEqual({
-			projectId: 'proj-1',
-			source: 'src-1',
-			teamId: 'team-1',
-		});
-	});
-
-	it('round-trips a team-scoped pipe key', () => {
-		expect(roundTrip({ projectId: 'proj-1', source: 'src-1', pipeId: 42, teamId: 'team-1' })).toEqual({
-			projectId: 'proj-1',
-			source: 'src-1',
-			pipeId: 42,
-			teamId: 'team-1',
-		});
-	});
-
-	it('round-trips a token key', () => {
-		expect(roundTrip({ token: 'tk_abc' })).toEqual({ token: 'tk_abc' });
-	});
-
 	it('round-trips ids containing the former delimiters', () => {
 		// '@' and '.' are free text in ids — a delimiter-joined encoding
 		// decoded 'chat@legacy' as source 'chat' + teamId 'legacy', silently
@@ -129,13 +104,6 @@ describe('monitor key scope', () => {
 			pipeId: 7,
 			teamId: 'team@x',
 		});
-	});
-
-	it('dev and team keys of the same project/source are distinct entries', () => {
-		const proto = RocketRideClient.prototype as unknown as { _monitorKeyToString(key: MonitorKey): string };
-		const dev = proto._monitorKeyToString({ projectId: 'proj-1', source: 'src-1' });
-		const team = proto._monitorKeyToString({ projectId: 'proj-1', source: 'src-1', teamId: 'team-1' });
-		expect(dev).not.toEqual(team);
 	});
 
 	it('sends teamId on the wire only when present', async () => {

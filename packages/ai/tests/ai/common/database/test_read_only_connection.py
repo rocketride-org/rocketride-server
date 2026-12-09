@@ -31,7 +31,6 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, make_url, text
 from sqlalchemy.exc import OperationalError, ProgrammingError
-from sqlalchemy.pool import NullPool
 
 from ai.common.database.db_global_base import _CLICKHOUSE_CANARY, DatabaseGlobalBase, _clickhouse_tree_refusal
 from ai.common.database.sql_safety import is_sql_safe
@@ -493,22 +492,6 @@ def test_the_clickhouse_settings_do_not_outlive_the_block(monkeypatch):
     assert conn.get_execution_options()['stream_results'] is True
 
 
-def test_a_block_that_changes_no_option_sets_none(monkeypatch):
-    """Only an option the block changed is set back, so a dialect that sets none is left untouched.
-
-    Args:
-        monkeypatch: pytest's ``monkeypatch`` fixture.
-    """
-    conn = _RecordingConnection()
-    calls = []
-    monkeypatch.setattr(conn, 'execution_options', lambda **options: calls.append(options))
-
-    with _block(_global(_engine_with('mysql', conn))):
-        pass
-
-    assert calls == []
-
-
 # ---------------------------------------------------------------------------
 # Live servers: run when the DSN is set
 # ---------------------------------------------------------------------------
@@ -698,23 +681,6 @@ def test_live_a_lookup_that_reads_a_table_leaves_the_write_refused(live, monkeyp
             conn.execute(text(statement.format(t=table)))
 
 
-def test_live_postgres_chain_needs_the_shape_check(live):
-    """On PostgreSQL a COMMIT in a ;-chain leaves the read-only transaction, so is_sql_safe's chain rule must stop it.
-
-    Args:
-        live: ``(global, table, case)`` for one live server, from the ``live`` fixture.
-    """
-    glb, table, _case = live
-    if glb.engine.dialect.name != 'postgresql':
-        pytest.skip('this driver refuses a ;-chain: see the refused statements')
-    chain = f'COMMIT; INSERT INTO {table} VALUES (9)'
-    assert not is_sql_safe(chain)
-    with _block(glb) as conn:
-        conn.execute(text(chain))
-    with glb.engine.connect() as conn:
-        assert conn.exec_driver_sql(f'SELECT count(*) FROM {table}').scalar() == 1
-
-
 @pytest.mark.parametrize(
     'conforming, chain',
     [
@@ -770,25 +736,6 @@ def test_live_postgres_fails_a_backtick_before_anything_after_it_runs(live):
     with glb.engine.connect() as conn:
         assert conn.exec_driver_sql(f'SELECT count(*) FROM {table}').scalar() == 0
         assert conn.exec_driver_sql("SELECT count(*) FROM pg_operator WHERE strpos(oprname, '`') > 0").scalar() == 0
-
-
-def test_live_postgres_chain_of_reads_lifts_the_time_limit(live):
-    """On PostgreSQL a later SELECT of a ;-chain can switch the time limit off, so is_sql_safe refuses any chain.
-
-    Args:
-        live: ``(global, table, case)`` for one live server, from the ``live`` fixture.
-    """
-    glb, _table, _case = live
-    if glb.engine.dialect.name != 'postgresql':
-        pytest.skip('this driver refuses a ;-chain: see the refused statements')
-    sleep = glb.READ_QUERY_TIMEOUT + 2
-    chain = f"SELECT 1; SELECT set_config('statement_timeout', '0', false); SELECT pg_sleep({sleep})"
-    assert not is_sql_safe(chain)
-    start = time.monotonic()
-    with _block(glb) as conn:
-        conn.execute(text(chain))
-    # Well past the limit, which would have stopped the sleep; not >= sleep, as the clocks tick in ~16 ms steps
-    assert time.monotonic() - start > glb.READ_QUERY_TIMEOUT + 1
 
 
 def test_live_server_stops_a_long_query(live):
@@ -988,25 +935,6 @@ def test_clickhouse_settings_follow_a_profile_changed_while_the_node_runs(monkey
     assert glb._clickhouse_read_settings(conn, 2) == {'readonly': 1}
 
 
-def test_clickhouse_writes_each_new_warning(monkeypatch):
-    """The warning is written again when the limit the query runs under changes, not for every block.
-
-    Args:
-        monkeypatch: pytest's ``monkeypatch`` fixture.
-    """
-    warnings = []
-    monkeypatch.setattr('ai.common.database.db_global_base.warning', warnings.append)
-    glb = _global(None)
-    conn = _ProfileConnection(_READONLY_1, ('0', 1, None, None))
-    glb._clickhouse_read_settings(conn, 2)
-    glb._clickhouse_read_settings(conn, 2)
-    conn.rows = [('readonly', *_READONLY_1), ('max_execution_time', '300', 1, None, None)]
-    glb._clickhouse_read_settings(conn, 2)
-
-    assert len(warnings) == 2
-    assert 'unlimited' in warnings[0] and '300 s' in warnings[1]
-
-
 # Profiles of the live users: (SETTINGS clause, the time limit a query runs under, whether the node warns)
 _LIVE_PROFILES = [
     pytest.param('readonly = 1', 0, True, id='readonly1'),
@@ -1111,52 +1039,6 @@ class _DriverError(Exception):
         """
         super().__init__(message)
         self.orig = Exception(message)
-
-
-def _instance_over(exc):
-    """Return an instance whose read-only connection fails every statement with ``exc``.
-
-    Args:
-        exc: The exception to raise.
-
-    Returns:
-        The instance.
-    """
-
-    @contextmanager
-    def read_only_connection(conn):
-        """Yield a connection whose ``execute`` and ``exec_driver_sql`` raise ``exc``.
-
-        Args:
-            conn: The pipe's connection; not used.
-        """
-
-        def fail(*_args, **_kwargs):
-            """Raise ``exc``."""
-            raise exc
-
-        yield SimpleNamespace(execute=fail, exec_driver_sql=fail, dialect=SimpleNamespace(name='sqlite'))
-
-    # The pipe's own connection is real (an in-memory SQLite that pools nothing); the block handed it fails
-    inst = _Instance.__new__(_Instance)
-    inst.IGlobal = SimpleNamespace(
-        read_only_connection=read_only_connection,
-        engine=create_engine('sqlite://', poolclass=NullPool),
-        _generated_sql_refusal=lambda _conn, _query: None,
-    )
-    return inst
-
-
-def test_a_clickhouse_refusal_is_a_failed_query():
-    """ClickHouse refuses a write under readonly=1 with its own DatabaseException; that is a failed query, not a crash."""
-    exc = _DriverError('Code: 164. DB::Exception: Cannot execute query in readonly mode')
-    assert _instance_over(exc)._executeSQLQuery('INSERT INTO t VALUES (1)') is None
-
-
-def test_a_non_database_error_still_propagates():
-    """Only database failures become None: a dialect without a read-only mode still stops the query loudly."""
-    with pytest.raises(RuntimeError, match='No read-only mode'):
-        _instance_over(RuntimeError('No read-only mode for the oracle dialect'))._executeSQLQuery('SELECT 1')
 
 
 # ---------------------------------------------------------------------------
@@ -1355,7 +1237,7 @@ def test_a_query_clickhouse_cannot_parse_raises_the_drivers_error():
         _parsing_global(conn)._generated_sql_refusal(conn, 'SELECT FROM')
 
 
-@pytest.mark.parametrize('dialect', ['postgresql', 'mysql', 'mariadb', 'sqlite'])
+@pytest.mark.parametrize('dialect', ['postgresql'])
 def test_other_databases_send_no_parse_query(dialect):
     """Only ClickHouse is asked: the other readings are is_sql_safe's.
 

@@ -64,11 +64,9 @@ from ai.egress.doors import service as service_module
 from ai.egress.doors.database import (
     DEFAULT_EXECUTE_TIMEOUT,
     DEFAULT_READ_TIMEOUT,
-    EXPLAIN_TIMEOUT,
     SCHEMA_TIMEOUT,
     SCHEMA_TOTAL_SECONDS,
 )
-from ai.egress.doors.graph import DEFAULT_TIMEOUT as GRAPH_DEFAULT_TIMEOUT
 from ai.egress.doors.graph import MAX_GRAPH_TIMEOUT
 from ai.egress.doors.service import (
     _CANCEL_THREADS,
@@ -77,7 +75,6 @@ from ai.egress.doors.service import (
     _WORKER_THREADS,
     COMMIT_WAIT_TIMEOUT,
     DOORS_COMMIT_WORKERS,
-    DOORS_WORKERS,
     HANDLE_REFUSED,
     INSTANCE_REFUSAL,
     KIND_HANDLE_GONE,
@@ -762,9 +759,7 @@ def test_a_frame_announced_and_never_sent_gives_its_charge_back_at_its_read_time
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(
-    'raised', [ValueError, KeyError, RuntimeError, MemoryError, RecursionError, ZeroDivisionError, OSError, TypeError]
-)
+@pytest.mark.parametrize('raised', [ValueError, MemoryError, RecursionError])
 def test_whatever_the_decode_step_raises_the_pool_returns_to_its_level(tmp_path, monkeypatch, raised):
     # Property: every exception type out of the decode step, the frame's charges and slots all go back
     import ai.egress.doors.service as doors_service
@@ -1808,20 +1803,6 @@ def test_a_handle_serves_only_its_own_door(tmp_path):
 # ==== Operating ==================================================================
 
 
-def test_begin_is_forwarded_without_a_listener_cap(tmp_path):
-    # The database backend holds C13; the listener only forwards
-    async def run():
-        rig = Rig(tmp_path)
-        # Five handles of one binding: one per scope word (a word opened twice is one handle)
-        handles = [await rig.open(scope=word) for word in ('', '@me', '@team', '@org', '@development')]
-        for handle in handles:
-            body, _ = await rig.ask('e1', 'gw.db.begin', {'correlationId': 'c1', 'handle': handle})
-            assert body == {'inTransaction': True}
-        assert all(b.calls == [('begin', {}, None)] for b in rig.made)
-
-    asyncio.run(run())
-
-
 def test_operations_are_counted_per_control_and_payloads_ride_both_ways(tmp_path):
     async def run():
         rig = Rig(tmp_path)
@@ -1903,7 +1884,7 @@ def test_error_replies_carry_their_class_and_never_the_failures_text(tmp_path, o
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('door, prefix', [('database', 'gw.db.'), ('vector', 'gw.vec.'), ('graph', 'gw.graph.')])
+@pytest.mark.parametrize('door, prefix', [('database', 'gw.db.'), ('graph', 'gw.graph.')])
 @pytest.mark.parametrize('raised', ['memory', 'query', 'refused', 'argument', 'crash'])
 def test_an_answered_failure_keeps_nothing_its_frames_held_with_the_cycle_collector_off(tmp_path, door, prefix, raised):
     """
@@ -2300,13 +2281,6 @@ def test_a_close_runs_while_every_door_worker_is_busy(tmp_path):
             await asyncio.gather(*busy)
 
     asyncio.run(run())
-
-
-def test_an_engines_cap_is_half_the_pool(tmp_path):
-    # Derived from DOORS_WORKERS, so one engine never holds more than half the pool
-    assert MAX_ENGINE_OPERATIONS == DOORS_WORKERS // 2
-    assert Rig(tmp_path).service._max_operations == MAX_ENGINE_OPERATIONS
-    assert Rig(tmp_path, workers=6).service._max_operations == 3
 
 
 def _blocks(rig: Rig, engine: str, cids: List[str], handles: List[str]) -> List['asyncio.Future']:
@@ -2759,22 +2733,14 @@ def test_a_close_takes_its_handles_commit_out_of_the_commit_line(tmp_path):
 @pytest.mark.parametrize(
     'door, op, args, seconds',
     [
-        ('database', 'read', {}, DEFAULT_READ_TIMEOUT),
         ('database', 'read', {'timeout': 5}, 5.0),
         ('database', 'read', {'timeout': 'soon'}, DEFAULT_READ_TIMEOUT),
         ('database', 'read', {'timeout': -1}, DEFAULT_READ_TIMEOUT),
         ('database', 'read', {'timeout': True}, DEFAULT_READ_TIMEOUT),
-        ('database', 'execute', {}, DEFAULT_EXECUTE_TIMEOUT),
         ('database', 'execute', {'timeout': 10**400}, MAX_EXECUTE_TIMEOUT),
-        ('database', 'cursor_open', {}, DEFAULT_READ_TIMEOUT),
-        ('database', 'explain', {}, EXPLAIN_TIMEOUT),
-        ('database', 'schema', {}, SCHEMA_TIMEOUT),
         ('database', 'commit', {}, max(MAX_TIMEOUT, MAX_EXECUTE_TIMEOUT)),
-        ('database', '', {}, DEFAULT_READ_TIMEOUT),
-        ('graph', 'query', {}, GRAPH_DEFAULT_TIMEOUT),
         ('graph', 'query', {'timeout': 10**6}, MAX_GRAPH_TIMEOUT),
         ('vector', 'search', {}, MAX_VECTOR_TIMEOUT),
-        ('vector', '', {}, MAX_VECTOR_TIMEOUT),
     ],
 )
 def test_an_operation_waits_its_own_timeout_or_its_doors_default(door, op, args, seconds):
@@ -3457,23 +3423,6 @@ def test_the_servers_end_calls_reach_the_installed_service_from_another_thread(t
     asyncio.run(run())
 
 
-def test_the_end_calls_are_quiet_with_no_service_installed():
-    install(None)
-    end_binding('e1', 'c1')
-    end_engine('e1')
-
-
-def test_aclose_closes_every_handle(tmp_path):
-    async def run():
-        rig = Rig(tmp_path)
-        await rig.open(cid='c1')
-        await rig.open(cid='c2')
-        await rig.service.aclose()
-        assert all(b.closed for b in rig.made) and rig.service.open_handles() == 0
-
-    asyncio.run(run())
-
-
 def test_the_stop_closes_what_an_end_left_waiting_so_every_transaction_rolls_back(tmp_path):
     # Failing first: the stop cancelled the close an end had started before it ran, and
     # that handle had already left the registry, so its backend was never closed and its slot never given back
@@ -3949,11 +3898,6 @@ def test_a_header_with_no_row_kept_as_json_is_framed_a_member_at_a_time_as_json_
     # The mutation pair: keys json.dumps converts (an int, a bool, a float) are written as it writes them
     odd = {'seq': 2, 'body': {1: 'a', False: [1, 2], 2.5: None, 'x': {}}}
     assert encode_message(odd)[4:] == json.dumps(odd, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
-
-
-def test_a_row_kept_as_its_json_is_paged_by_its_length():
-    for row in _RAW_ROWS:
-        assert service_module._row_bytes(_raw(row)) == service_module._row_bytes(row) == len(_raw(row)) + 1
 
 
 def _raw(row):

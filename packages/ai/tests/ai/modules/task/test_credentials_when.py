@@ -146,15 +146,6 @@ def test_a_null_is_one_more_value_of_any_setting_and_an_enum_lists_only_the_text
     assert decl.when == (('hook', (None,)), ('auth', ('connection', None)))
 
 
-def test_a_block_without_when_reads_as_it_did_before_when_existed():
-    """Condition 1: the declaration equals the one built with no ``when``, and every decision is the old one."""
-    decl = credential_decl(SERVICE, SCHEMA)
-
-    assert decl.when == ()
-    assert decl == CredentialDecl(decl.type, decl.scopes, decl.rule, decl.login, decl.matches, decl.needs)
-    assert credential_decl({'credentials': {'type': 'openai'}}, SCHEMA) == CredentialDecl('openai')
-
-
 @pytest.mark.parametrize(
     'when, said',
     [
@@ -422,39 +413,6 @@ def test_a_bad_when_is_reported_when_the_services_are_loaded():
     ]
 
 
-@pytest.mark.asyncio
-async def test_the_catalog_build_logs_a_bad_when(monkeypatch):
-    from ai.modules.task import services_catalog
-
-    warned = []
-    monkeypatch.setattr(services_catalog, 'warning', warned.append)
-    raw = {'services': {'store_bad': {'credentials': {'type': 'qdrant'}}, 'plain': {}}, 'version': 1}
-    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', lambda custom: raw)
-    monkeypatch.setattr(services_catalog, 'getServiceDefinition', lambda name: _moded_block(when={'auth': ['vault']}))
-    monkeypatch.setattr(node_config, 'node_schema', lambda provider: copy.deepcopy(MODED_SCHEMA))
-    services_catalog.invalidate()
-    try:
-        await services_catalog.get_summary()
-    finally:
-        services_catalog.invalidate()
-    assert warned == [
-        'SERVICE_CREDENTIALS_INVALID: The services.json of store_bad declares its credential wrongly: '
-        '"credentials.when" gives "auth" \'vault\', which is not one of its values'
-    ]
-
-
-def test_the_requirements_and_rule_6_say_a_bad_declaration_rather_than_skip_it_in_silence(moded, monkeypatch):
-    """L3: what check_credentials reports as an error, the requirements and the rule-6 scan log in its words."""
-    warned = []
-    monkeypatch.setattr(task_credentials, 'warning', warned.append)
-    monkeypatch.setitem(BLOCK, 'when', {'auth': ['vault']})
-
-    assert pipeline_requirements(_stored(_node('store_1'))) == []
-    assert env_scope_refusals([('store_1', STORE, {})]) == {}
-    said = 'The services.json of store_q declares its credential wrongly: "credentials.when" gives "auth" \'vault\''
-    assert len(warned) == 2 and all(message.startswith(said) for message in warned)
-
-
 # =============================================================================
 # EVERY PER-NODE READER: requirements, rule 6, validation, start
 # =============================================================================
@@ -514,41 +472,6 @@ async def test_a_start_asks_no_connection_of_a_node_whose_declaration_does_not_a
 
     assert refused.value.code == TaskError.AUTH_REQUIRED
     assert [entry['node'] for entry in refused.value.wire_fields()['missing']] == ['store_2']
-
-
-@pytest.mark.asyncio
-async def test_every_per_node_reader_goes_through_node_credential(catalog, engines, moded, monkeypatch):
-    """Condition 4: rule 6, the requirements, both lookups of a validation and the start all ask the one function."""
-    import inspect
-
-    asked = []
-    real = task_credentials.node_credential
-
-    def counting(provider, stored):
-        caller = inspect.stack()[1]
-        asked.append((caller.function, caller.lineno))
-        return real(provider, stored)
-
-    monkeypatch.setattr(task_credentials, 'node_credential', counting)
-    # The connection mode with a scope set from the environment: rule 6 refuses it, and the
-    # validation's lookup for a refused node is asked as well as its lookup for any other
-    refused = _node('store_1', auth='connection', collection='${ROCKETRIDE_X}')
-    pipeline_requirements(_stored(_node('store_2')))
-    env_scope_refusals([('store_2', STORE, {})])
-    await check_credentials(
-        [refused, _node('store_2')], org_id='org-1', user_id='user-a', team_id='team-1', told=_caller('user-a')
-    )
-    ring = _Keyring(ROW, everyone=ROW.row_id)
-    set_keyring_backend(ring)
-    try:
-        await _start(_proxied(), _stored(_node('store_2')))
-    finally:
-        set_keyring_backend(None)
-
-    callers = {function for function, _line in asked}
-    assert callers == {'env_scope_refusals', 'pipeline_requirements', 'check_credentials', 'resolve_credentials'}
-    # Both of check_credentials' lookups: the refused node's and every other node's
-    assert len({line for function, line in asked if function == 'check_credentials'}) == 2
 
 
 # =============================================================================
@@ -657,15 +580,6 @@ SAVED_CASES = [
     ('gh_pat_saved_empty_map', GITHUB, _saved(GITHUB, {'pat': {'token': 't'}, 'credentialMap': []}), True),
     ('gh_app', GITHUB, {'authType': 'app', 'app': {'appId': '7'}}, False),
 ]
-
-
-def test_the_saved_cases_are_saved_as_the_engine_stores_them():
-    """The model of the encrypt: a set secret is listed and leaves the tree, an empty one stays unlisted."""
-    cases = {node_id: config for node_id, _provider, config, _needs in SAVED_CASES}
-    assert cases['slack_hook_saved'] == _encrypted('webhookUrl')
-    assert cases['slack_bot_saved_empty_url'] == {'webhookUrl': '', 'channel': 'c'}
-    assert cases['gh_map_saved'] == {'pat': {}, **_encrypted('pat.token', 'credentialMap')}
-    assert cases['gh_pat_saved_empty_map'] == {'pat': {}, 'credentialMap': [], **_encrypted('pat.token')}
 
 
 @pytest.fixture

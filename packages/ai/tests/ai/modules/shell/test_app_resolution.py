@@ -313,15 +313,6 @@ def test_unversioned_app_path_redirects_to_the_current_version(monkeypatch):
     assert resp.headers['cache-control'] == 'no-cache'
 
 
-def test_unversioned_pipe_path_redirects_to_the_current_version(monkeypatch):
-    client = _client(monkeypatch)
-    resp = client.get('/pipelines/acme.doc/images/flow.png', follow_redirects=False)
-
-    assert resp.status_code == 302
-    assert resp.headers['location'] == '/pipelines/acme.doc/v4/images/flow.png'
-    assert resp.headers['cache-control'] == 'no-cache'
-
-
 def test_unversioned_redirect_re_encodes_the_decoded_segments(monkeypatch):
     """The request path arrives decoded; the Location names the same file, encoded again (a space, a '#')."""
     client = _client(monkeypatch)
@@ -360,17 +351,6 @@ def test_artifacts_session_refuses_an_invalid_token(monkeypatch):
 
     assert client.post('/artifacts/session', headers={'Authorization': 'Bearer bad'}).status_code == 401
     assert client.post('/artifacts/session').json() == {'ok': False}
-
-
-def test_apps_session_is_gone(monkeypatch):
-    """The old mint point no longer exists: a POST finds no handler (the GET
-    catch-all owns the path, so the router answers 405) and a GET resolves
-    'session' as an id nobody can see.
-    """
-    client = _client(monkeypatch, apps=[])
-    assert client.post('/apps/session', headers={'Authorization': 'Bearer tok'}).status_code == 405
-    assert client.get('/apps/session').status_code == 404
-    assert not hasattr(shell_mod, 'apps_session') and not hasattr(shell_mod, 'apps_static')
 
 
 # =============================================================================

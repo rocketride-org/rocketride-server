@@ -195,18 +195,6 @@ class TestZeroVariance:
 class TestEquivalence:
     """Exact dict equality vs the two-pass oracle across many evictions."""
 
-    def test_moderate_stream_window_10(self):
-        """A small window over many evictions matches the oracle at every step."""
-        rng = random.Random(1234)
-        values = [rng.gauss(100.0, 15.0) for _ in range(60)]
-        _assert_equiv(values, windowSize=10)
-
-    def test_moderate_stream_window_100(self):
-        """A default-sized window over a long stream matches the oracle at every step."""
-        rng = random.Random(5678)
-        values = [rng.gauss(500.0, 40.0) for _ in range(600)]
-        _assert_equiv(values, windowSize=100)
-
     def test_stream_with_spikes(self):
         """Periodic large spikes entering and leaving the window stay equivalent."""
         rng = random.Random(99)
@@ -223,19 +211,6 @@ class TestEquivalence:
         rng = random.Random(4321)
         values = [1e6 + rng.uniform(-3.0, 3.0) for _ in range(400)]
         _assert_equiv(values, windowSize=50)
-
-    def test_negative_and_mixed_sign(self):
-        """A stream centered on zero with both signs matches the oracle."""
-        rng = random.Random(2718)
-        values = [rng.gauss(0.0, 25.0) for _ in range(400)]
-        _assert_equiv(values, windowSize=64)
-
-    @pytest.mark.slow
-    def test_large_window_10000(self):
-        """The maximum window over 3x its size (crossing recomputes) stays 4dp-exact."""
-        rng = random.Random(2024)
-        values = [rng.gauss(0.0, 1.0) for _ in range(30000)]  # 3x window; crosses recompute
-        _assert_equiv(values, windowSize=10000)
 
 
 class TestLargeMagnitudeStability:

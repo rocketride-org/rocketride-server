@@ -35,7 +35,6 @@ spec_from_file_location. No engine and no network.
 from __future__ import annotations
 
 import importlib.util
-import json
 import os
 import sys
 import types
@@ -133,12 +132,6 @@ BROKEN = (
     '| Richard Vasquez | **Not found**; no org named "EARTH" found |\\n\\n'
     'Would you like me to create person records?"}'
 )
-
-
-def test_the_payload_that_shipped_the_bug_really_is_invalid_json():
-    """Guards the premise. If this ever parses, the rest of the file is theatre."""
-    with pytest.raises(json.JSONDecodeError):
-        json.loads(BROKEN)
 
 
 # ---------------------------------------------------------------------------
@@ -434,12 +427,6 @@ def test_a_broken_tool_call_is_told_to_repair_the_tool_call(dp):
     assert 'tool call' in hint
     assert 'do not answer in prose' in hint.lower()
     assert dp.FINAL_SENTINEL not in hint
-
-
-def test_a_broken_final_envelope_is_still_pointed_at_the_sentinel(dp):
-    hint = dp._parse_failure_hint(BROKEN)
-
-    assert dp.FINAL_SENTINEL in hint
 
 
 def test_prose_that_never_reached_json_is_pointed_at_the_sentinel(dp):

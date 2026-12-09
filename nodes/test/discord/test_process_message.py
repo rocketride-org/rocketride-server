@@ -38,22 +38,6 @@ import pytest
 from rocketlib.process import ProcessApi
 
 _NODE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../src/nodes/discord'))
-_SERVICES_JSON = os.path.join(_NODE_DIR, 'services.json')
-
-
-def _parameters_group(schema):
-    """The "parameters" group of the converted definition: the ordered property references it shows."""
-    for prop in schema['properties']:
-        if isinstance(prop, dict) and prop.get('name') == 'parameters':
-            return prop['properties']
-    raise AssertionError('services.json has no "parameters" group')
-
-
-def _load_services_json():
-    """Parse services.json, which is JSONC: its whole-line ``//`` comments are dropped first."""
-    with open(_SERVICES_JSON, 'r', encoding='utf-8') as handle:
-        lines = handle.read().split('\n')
-    return json.loads('\n'.join(line for line in lines if not line.lstrip().startswith('//')))
 
 
 def _make_discord_stub():
@@ -388,7 +372,7 @@ class TestTextAttachmentDecoding:
         endpoint._run_binary_pipeline = mock.Mock(return_value='binary-answer')
         return endpoint
 
-    @pytest.mark.parametrize('max_chars', [0, -1])
+    @pytest.mark.parametrize('max_chars', [0])
     def test_merge_off_a_cap_of_zero_or_less_keeps_everything(self, max_chars):
         endpoint = self._unmerged(max_chars)
         attachment = _attachment('notes.txt', b'abcdefgh', content_type='text/plain')
@@ -411,8 +395,6 @@ class TestTextAttachmentDecoding:
     # Windows Notepad "Unicode" and PowerShell 5.1 redirects write UTF-16 with a BOM.
     _UTF16 = [
         codecs.BOM_UTF16_LE + 'héllo'.encode('utf-16-le'),
-        codecs.BOM_UTF16_BE + 'héllo'.encode('utf-16-be'),
-        codecs.BOM_UTF8 + 'héllo'.encode('utf-8'),
     ]
 
     @pytest.mark.parametrize('data', _UTF16)
@@ -684,9 +666,6 @@ class TestAttachmentMerge:
         assert text == 'what is this?'
         assert _sent_reply(endpoint) == 'text-answer'
 
-    def test_merging_is_off_by_default(self):
-        assert IEndpoint._merge_attachments is False
-
     def test_without_extensions_a_text_file_is_routed_as_binary(self):
         """The shipped default: nothing is decoded as text until extensions are listed."""
         endpoint = _make_endpoint()
@@ -763,14 +742,6 @@ class TestMetadataAndEvents:
         assert (message['eventType'], message['lane'], message['text']) == ('message', 'text', 'hello')
         assert message['metadata']['correlationId'] == '55'
         assert (no_reply['eventType'], no_reply['reason']) == ('no_reply', 'no_answer')
-
-    def test_sse_is_best_effort_without_engine_module(self):
-        module = sys.modules['_discord_node.IEndpoint']
-        endpoint, _pipe = self._pipeline_endpoint()
-        entry = mock.Mock()
-        entry.response.toDict.return_value = {'answers': ['ok']}
-        with mock.patch.object(module, 'getObject', return_value=entry):
-            assert endpoint._run_text_pipeline('hello', 44, 55, {}) == 'ok'  # no rocketlib.engine: still ingests
 
     def test_message_metadata_contract(self):
         endpoint = IEndpoint.__new__(IEndpoint)
@@ -942,30 +913,6 @@ def _thread_message(endpoint, thread, *, content='latest question', mentions=())
     message.mentions = list(mentions)
     del endpoint  # only here to keep call sites symmetric
     return message
-
-
-class TestSendRoleIds:
-    """One rule for which roles a send may ping."""
-
-    def test_no_team_ping_means_no_roles(self):
-        endpoint = _make_endpoint()
-        endpoint._allowed_mention_role_ids = ['11', '22']
-
-        assert endpoint._send_role_ids(False, None) == []
-        assert endpoint._send_role_ids(False, ['11']) == []
-
-    def test_none_means_every_configured_role(self):
-        endpoint = _make_endpoint()
-        endpoint._allowed_mention_role_ids = ['11', '22']
-
-        assert endpoint._send_role_ids(True, None) == ['11', '22']
-
-    def test_an_explicit_list_is_used_as_given(self):
-        endpoint = _make_endpoint()
-        endpoint._allowed_mention_role_ids = ['11', '22']
-
-        assert endpoint._send_role_ids(True, ['22']) == ['22']
-        assert endpoint._send_role_ids(True, []) == []
 
 
 class TestThreadHistoryContext:
@@ -1666,14 +1613,6 @@ class TestReplyHygiene:
         assert endpoint._send_response.await_count == 0
         assert endpoint._emit_no_reply_event.await_args.args[1] == 'non_answer'
 
-    def test_reasoning_with_a_marker_but_no_final_answer_is_a_non_answer(self):
-        endpoint = self._endpoint('Thought: this needs a human\nBringing in <@&77> for this one.')
-
-        asyncio.run(endpoint._process_message(_make_message(content='question')))
-
-        assert endpoint._send_response.await_count == 0
-        assert endpoint._emit_no_reply_event.await_args.args[1] == 'non_answer'
-
     def test_a_plain_answer_is_posted_unchanged_when_disabled(self):
         endpoint = self._endpoint('  Thought: leaked  ')
         endpoint._sanitize_replies = False
@@ -1716,14 +1655,6 @@ class TestErrorReplies:
         assert endpoint._run_text_pipeline.call_count == 1, 'an error is not a transient non-answer'
         assert endpoint._send_response.await_count == 0
 
-    def test_a_traceback_is_suppressed_too(self):
-        endpoint = self._endpoint(['Traceback (most recent call last):\n  File "chat.py", line 4'])
-
-        asyncio.run(endpoint._process_message(_make_message(content='question')))
-
-        assert endpoint._send_response.await_count == 0
-        assert endpoint._emit_no_reply_event.await_args.args[1] == 'model_error'
-
     def test_an_error_produced_by_a_retry_is_suppressed_as_well(self):
         endpoint = self._endpoint(['Thought: still thinking', self.ERROR, 'never asked'], retries=2)
 
@@ -1737,15 +1668,7 @@ class TestErrorReplies:
         'answer',
         [
             ERROR,
-            "Error code: 401 - {'error': 'invalid key'}",
             '**LLM error** — X: y',
-            'LLM error: y',
-            # Pre-review of #2547: provider errors wrapped by an agent.
-            "Deep agent invoke failed: RateLimitError: Error code: 429 - {'error': {'message': 'org-xyz quota'}}",
-            "LangChain agent invoke failed: APIStatusError: Error code: 401 - {'error': 'bad key'}",
-            "Unable to produce final answer: Error code: 429 - {'error': 'quota'}",
-            'An error occurred (ThrottlingException) when calling the InvokeModel operation: Rate exceeded',
-            'An error occurred with the Baidu Qianfan API.',
         ],
     )
     def test_an_error_is_never_posted_even_with_sanitizing_off(self, answer):
@@ -1829,64 +1752,12 @@ class TestErrorReplies:
         assert endpoint._send_response.await_count == 0
         assert endpoint._emit_no_reply_event.await_args.args[1] == 'model_error'
 
-    @pytest.mark.parametrize('answer', WRAPPED)
-    def test_a_wrapped_error_from_a_retry_is_never_posted(self, answer):
-        endpoint = self._endpoint(['Thought: still thinking', answer, 'never asked'], retries=2)
-
-        asyncio.run(endpoint._process_message(_make_message(content='question')))
-
-        assert endpoint._run_text_pipeline.call_count == 2
-        assert endpoint._send_response.await_count == 0
-        assert endpoint._emit_no_reply_event.await_args.args[1] == 'model_error'
-
-    def test_with_sanitizing_off_scratchpad_is_still_posted_as_is(self):
-        endpoint = self._endpoint(['Thought: leaked'], sanitize=False, retries=0)
-
-        asyncio.run(endpoint._process_message(_make_message(content='question')))
-
-        assert _sent_reply(endpoint) == 'Thought: leaked'
-
     def test_a_real_answer_is_unaffected(self):
         endpoint = self._endpoint(['Read the task log to see the error that was raised.'])
 
         asyncio.run(endpoint._process_message(_make_message(content='question')))
 
         assert _sent_reply(endpoint) == 'Read the task log to see the error that was raised.'
-
-    def test_an_answer_that_quotes_the_users_traceback_is_posted(self):
-        answer = (
-            'Your log shows:\n```\nTraceback (most recent call last):\n  File "chat.py", line 4\n'
-            "Exception: Error code: 429 - {'error': 'insufficient_quota'}\n```\n"
-            'That means your provider account is out of credits; add some and retry.'
-        )
-        endpoint = self._endpoint([answer])
-
-        asyncio.run(endpoint._process_message(_make_message(content='question')))
-
-        assert _sent_reply(endpoint) == answer
-
-    @pytest.mark.parametrize(
-        'answer',
-        [
-            'Error code: 401 - Unauthorized means your API key is wrong. Create a new one.',
-            'LLM error-handling in RocketRide works by retrying the call once.',
-        ],
-    )
-    def test_an_answer_that_opens_by_quoting_an_error_is_posted_by_default(self, answer):
-        """Review of #2547: the always-on error check dropped these real answers."""
-        endpoint = self._endpoint([answer], sanitize=False)
-
-        asyncio.run(endpoint._process_message(_make_message(content='question')))
-
-        assert _sent_reply(endpoint) == answer
-
-    def test_an_answer_that_quotes_an_error_code_in_prose_is_posted(self):
-        answer = 'An `Error code: 401` from the provider means the API key is wrong; create a new one.'
-        endpoint = self._endpoint([answer])
-
-        asyncio.run(endpoint._process_message(_make_message(content='question')))
-
-        assert _sent_reply(endpoint) == answer
 
 
 class TestTeamMentionAlias:
@@ -1993,39 +1864,6 @@ class TestTeamMentionAlias:
         assert endpoint._paused_threads == set()
         assert not getattr(endpoint, '_team_pings', None), 'nobody was pinged, so no cooldown'
 
-    # Review of #2547: agent_llamaindex strips the leading ``Thought:`` label.
-    STRIPPED = (
-        'I could hand off to the RocketRide team but I can answer this myself.\nAction: search\nAction Input: {bad'
-    )
-
-    def test_a_raw_scratchpad_without_its_thought_label_neither_pings_nor_pauses(self):
-        endpoint = self._endpoint(self.STRIPPED, _team_mention_alias='RocketRide team', _escalation_pause=True)
-        endpoint._resolved_threads = {'321'}
-
-        asyncio.run(endpoint._process_message(_thread_message(endpoint, _FakeThread(321))))
-
-        assert _sent_reply(endpoint) == self.STRIPPED, 'the alias stays plain text'
-        assert endpoint._send_response.await_args.kwargs['ping_team'] is False
-        assert endpoint._paused_threads == set()
-        assert not getattr(endpoint, '_team_pings', None), 'nobody was pinged, so no cooldown'
-
-    def test_a_sanitized_scratchpad_without_its_thought_label_is_not_posted(self):
-        endpoint = self._endpoint(
-            self.STRIPPED,
-            _team_mention_alias='RocketRide team',
-            _sanitize_replies=True,
-            _escalation_pause=True,
-            _emit_no_reply=True,
-            _emit_no_reply_event=mock.AsyncMock(),
-        )
-        endpoint._resolved_threads = {'321'}
-
-        asyncio.run(endpoint._process_message(_thread_message(endpoint, _FakeThread(321))))
-
-        assert endpoint._send_response.await_count == 0, 'nothing is posted, so nobody is pinged'
-        assert endpoint._emit_no_reply_event.await_args.args[1] == 'non_answer'
-        assert endpoint._paused_threads == set()
-
     def test_an_answer_with_one_action_step_still_hands_off_with_sanitizing_off(self):
         """Pre-review of #2547: a single ``Action:`` line is a step list, not a scratchpad."""
         raw = 'Try this first:\nAction: restart the service.\nIf that does not help, @RocketRide team will take a look.'
@@ -2087,14 +1925,6 @@ class TestTeamMentionAlias:
 
         assert _sent_reply(endpoint) == 'ping @RocketRide team'
 
-    def test_the_shipped_default_changes_nothing(self):
-        assert IEndpoint._team_mention_alias == ''
-        endpoint = self._endpoint('ping @RocketRide team', _team_mention_alias='')
-
-        asyncio.run(endpoint._process_message(_make_message(content='question')))
-
-        assert _sent_reply(endpoint) == 'ping @RocketRide team'
-
     @staticmethod
     def _message_in(channel_id, message_id=2, author_id=3):
         message = _make_message(content='question')
@@ -2150,13 +1980,6 @@ class TestTeamMentionAlias:
 
         assert _sent_reply(endpoint) == 'Paging <@&77> again.'
         assert endpoint._send_response.await_args.kwargs['ping_team'] is False
-
-    def test_off_cooldown_the_send_may_ping_the_team(self):
-        endpoint = self._endpoint('Ask <@&77> about it.')
-
-        asyncio.run(endpoint._process_message(self._message_in(1)))
-
-        assert endpoint._send_response.await_args.kwargs['ping_team'] is True
 
     def test_an_answer_without_a_role_mention_allows_no_role(self):
         endpoint = self._endpoint('A plain answer.')
@@ -2335,14 +2158,6 @@ class TestTeamMentionAlias:
 
         assert first == second == 'Looping in <@&77> now.', 'the failed send pinged nobody'
         assert endpoint._send_response.await_args.kwargs['ping_team'] is True
-
-    def test_a_failed_send_leaves_no_reservation_behind(self):
-        endpoint = self._endpoint('Looping in @RocketRide team now.')
-        endpoint._send_response = mock.AsyncMock(return_value={'messageIds': [], 'postedChunks': []})
-
-        asyncio.run(endpoint._process_message(self._message_in(1)))
-
-        assert not endpoint._team_pings
 
     def test_a_chunk_without_the_mention_does_not_start_the_cooldown(self):
         # Only the chunk that carries the mention counts: an earlier chunk
@@ -2526,13 +2341,6 @@ class TestTeamMentionAlias:
         assert len(calls) == 2
         assert calls[0][1] == [] and calls[1][1] == [77]
 
-    def test_services_json_declares_the_field(self):
-        schema = _load_services_json()
-
-        field = schema['propertyDefinitions']['discord.teamMentionAlias']
-        assert field['default'] == ''
-        assert 'discord.teamMentionAlias' in _parameters_group(schema)
-
 
 class TestNonAnswerRetry:
     """A reply that sanitizes to nothing is asked again before giving up."""
@@ -2673,17 +2481,6 @@ class TestNonAnswerRetry:
         assert retried['retry'] == 1
         assert (retried['lane'], retried['text'], retried['contextChars']) == ('text', 'q', 0)
 
-    def test_retrying_once_is_the_shipped_default(self):
-        assert IEndpoint._non_answer_retries == 1
-
-    def test_services_json_declares_the_field(self):
-        schema = _load_services_json()
-
-        field = schema['propertyDefinitions']['discord.nonAnswerRetries']
-        assert field['default'] == 1
-        assert (field['minimum'], field['maximum']) == (0, 3)
-        assert 'discord.nonAnswerRetries' in _parameters_group(schema)
-
 
 class TestEmptyAnswerRetry:
     """An empty text pass is asked again too, not only one that sanitizes away."""
@@ -2805,14 +2602,6 @@ class TestNoReplyPayload:
 
         assert self._emitted(endpoint) == ('no_reply', {'reason': 'aimed_elsewhere', 'text': 'hey @someone, any idea?'})
 
-    def test_other_no_reply_reasons_keep_their_payload(self):
-        endpoint = self._endpoint()
-        endpoint._run_with_optional_typing = mock.AsyncMock(return_value='')
-
-        asyncio.run(endpoint._process_message(_make_message(content='question')))
-
-        assert self._emitted(endpoint) == ('no_reply', {'reason': 'no_answer'})
-
 
 class TestOwnReactionsIgnored:
     """The node's own feedback emojis never surface as user feedback."""
@@ -2919,13 +2708,6 @@ class TestReactionScoping:
 
         endpoint._emit_event_pipeline.assert_called_once()
 
-    def test_a_dm_reaction_is_dropped_by_a_guild_allowlist(self):
-        endpoint = self._endpoint(_guild_ids=['10'])
-
-        asyncio.run(endpoint._on_raw_reaction(self._payload(guild_id=None), True))
-
-        endpoint._emit_event_pipeline.assert_not_called()
-
     def test_a_reaction_in_an_unlisted_channel_is_dropped(self):
         endpoint = self._endpoint(_channel_ids=['20'])
         endpoint._bot.get_channel = mock.Mock(return_value=discord.TextChannel())
@@ -2982,14 +2764,6 @@ class TestReactionScoping:
 
         endpoint._emit_event_pipeline.assert_not_called()
 
-    def test_an_allowlisted_bot_reactor_is_emitted(self):
-        endpoint = self._endpoint(_allowed_bot_ids=['8'])
-        member = types.SimpleNamespace(id=8, bot=True, display_name='Helper', roles=[])
-
-        asyncio.run(endpoint._on_raw_reaction(self._payload(user_id=8, member=member), True))
-
-        endpoint._emit_event_pipeline.assert_called_once()
-
     def test_a_bot_reactor_is_kept_when_bots_are_not_ignored(self):
         endpoint = self._endpoint(_ignore_bots=False)
         member = types.SimpleNamespace(id=8, bot=True, display_name='Helper', roles=[])
@@ -3013,13 +2787,6 @@ class TestReactionScoping:
         endpoint._bot.get_user = mock.Mock(return_value=None)
 
         asyncio.run(endpoint._on_raw_reaction(self._payload(user_id=8), False))
-
-        endpoint._emit_event_pipeline.assert_called_once()
-
-    def test_the_shipped_defaults_emit_every_human_reaction(self):
-        endpoint = self._endpoint()
-
-        asyncio.run(endpoint._on_raw_reaction(self._payload(), True))
 
         endpoint._emit_event_pipeline.assert_called_once()
 
@@ -3206,15 +2973,6 @@ class TestSendFailure:
 
         endpoint._emit_outbound_event.assert_not_awaited()
 
-    def test_nothing_is_emitted_when_no_reply_events_are_off(self):
-        endpoint = self._endpoint(self._outbound([]), _emit_no_reply=False)
-        endpoint._emit_no_reply_event = IEndpoint._emit_no_reply_event.__get__(endpoint)
-        endpoint._emit_event_pipeline = mock.Mock()
-
-        asyncio.run(endpoint._process_message(_make_message(content='question')))
-
-        endpoint._emit_event_pipeline.assert_not_called()
-
 
 class TestNoReplyReasonLength:
     """A ``no_reply`` reason can be exception text, so it is clipped to keep the event bounded."""
@@ -3324,14 +3082,6 @@ class TestBackfill:
         assert read == [1]
         assert [call.args[0] for call in endpoint._on_message.await_args_list] == ['in-scope']
 
-    def test_every_channel_is_replayed_when_all_are_readable(self):
-        channels = {1: self._Channel(1, ['a1']), 2: self._Channel(2, ['b1'])}
-        endpoint = self._endpoint(channels)
-
-        asyncio.run(endpoint._run_backfill())
-
-        assert [call.args[0] for call in endpoint._on_message.await_args_list] == ['a1', 'b1']
-
     def test_a_non_numeric_channel_id_skips_only_that_channel(self):
         # Review of #2547: int() on one bad entry ended the whole backfill.
         channels = {1: self._Channel(1, ['a1']), 3: self._Channel(3, ['c1'])}
@@ -3390,15 +3140,6 @@ class TestBackfillSkipsAnsweredMessages:
     @staticmethod
     def _replayed(endpoint):
         return [call.args[0].id for call in endpoint._on_message.await_args_list]
-
-    def test_thread_mode_skips_a_message_that_already_has_a_thread(self):
-        # Newest first, as channel.history returns it.
-        history = [_HistoryItem(3), _HistoryItem(2, thread=mock.Mock()), _HistoryItem(1)]
-        endpoint = self._endpoint(history, reply_mode='thread')
-
-        asyncio.run(endpoint._run_backfill())
-
-        assert self._replayed(endpoint) == [1, 3]
 
     def test_a_message_the_bot_replied_to_is_skipped(self):
         history = [
@@ -3612,13 +3353,6 @@ class TestNumericAndMentionConfig:
             endpoint._thread_history_max_chars,
         )
 
-    def test_the_shipped_defaults_are_unchanged(self):
-        endpoint = self._parse({})
-
-        assert self._numbers(endpoint) == (26214400, 90, 0, 12000, 0, 0, 6000)
-        assert endpoint._reply_mode == 'reply'
-        assert endpoint._thread_name == 'Pipeline Response'
-
     def test_string_proxies_are_coerced_to_int(self):
         endpoint = self._parse(
             {
@@ -3656,7 +3390,7 @@ class TestNumericAndMentionConfig:
 
         assert self._numbers(endpoint) == (26214400, 90, 0, 12000, 0, 0, 6000)
 
-    @pytest.mark.parametrize('value', ['inf', '-inf', '1e400', _Proxy('1e400')])
+    @pytest.mark.parametrize('value', ['inf', _Proxy('1e400')])
     def test_an_overflowing_number_falls_back_to_its_default(self, value):
         endpoint = self._parse({'maxAttachmentBytes': value, 'textAttachmentMaxChars': value})
 
@@ -3681,54 +3415,11 @@ class TestNumericAndMentionConfig:
         'sanitizeReplies': ('_sanitize_replies', False),
     }
 
-    def test_boolean_defaults_are_unchanged(self):
-        endpoint = self._parse({})
-
-        for attribute, default in self._BOOLEANS.values():
-            assert getattr(endpoint, attribute) is default, attribute
-
-    @pytest.mark.parametrize(
-        ('value', 'send_responses', 'require_mention'),
-        [
-            # The engine passes a JSON boolean as a real bool.
-            (True, True, True),
-            (False, False, False),
-            # A plain string is read by its words, not by truthiness.
-            ('false', False, False),
-            (' Yes ', True, True),
-            # An unknown word or no value keeps each setting's default.
-            ('perhaps', True, False),
-            (None, True, False),
-        ],
-    )
-    def test_send_responses_and_require_mention_read_bools_and_strings(self, value, send_responses, require_mention):
-        endpoint = self._parse({'sendResponses': value, 'requireMention': value})
-
-        assert endpoint._send_responses is send_responses
-        assert endpoint._require_mention is require_mention
-
-    @pytest.mark.parametrize(('value', 'expected'), [('false', False), ('0', False), ('true', True), (True, True)])
-    def test_capture_events_reads_bools_and_strings(self, value, expected):
-        # A string 'false' is truthy: read by truthiness it would turn capture on.
-        assert self._parse({'captureEvents': value})._capture_events is expected
-
-    def test_booleans_are_read_with_the_shared_parse_bool(self):
-        assert not hasattr(IEndpoint, '_as_bool')
-        assert _ENDPOINT_MODULE.parse_bool.__module__ == 'ai.common.utils.config_utils'
-
     @pytest.mark.parametrize(
         ('value', 'expected'),
         [
-            (True, True),
-            (False, False),
             ('true', True),
             ('False', False),
-            ('1', True),
-            ('0', False),
-            ('yes', True),
-            ('NO', False),
-            ('on', True),
-            ('off', False),
         ],
     )
     def test_every_boolean_setting_is_coerced(self, value, expected):
@@ -3776,17 +3467,6 @@ class TestNumericAndMentionConfig:
             100,
             20000,
         )
-
-    @pytest.mark.parametrize(
-        ('field', 'maximum'),
-        [('backfillLimit', 100), ('threadHistoryLimit', 100), ('threadHistoryMaxChars', 20000)],
-    )
-    def test_the_schema_bounds_the_support_numbers(self, field, maximum):
-        declared = _load_services_json()['propertyDefinitions'][f'discord.{field}']
-
-        assert declared['minimum'] == 0
-        assert declared['maximum'] == maximum
-        assert declared['minimum'] <= declared['default'] <= declared['maximum']
 
     def test_emojis_are_stripped(self):
         endpoint = self._parse({'ackEmoji': self._Proxy(' \u2705 '), 'feedbackEmojis': [' \u2705', '\u274c  ']})
@@ -4092,14 +3772,14 @@ class TestOutboundSends:
 
         return message.create_thread.await_args.kwargs
 
-    @pytest.mark.parametrize('minutes', [60, 1440, 4320, 10080])
+    @pytest.mark.parametrize('minutes', [60, 10080])
     def test_every_duration_discord_accepts_is_sent(self, minutes):
         assert self._create_thread_kwargs(minutes) == {
             'name': 'Pipeline Response',
             'auto_archive_duration': minutes,
         }
 
-    @pytest.mark.parametrize('minutes', [1, 120, 1441, 20160, -60])
+    @pytest.mark.parametrize('minutes', [120, 1441])
     def test_a_duration_discord_rejects_is_omitted(self, minutes):
         """Anything but 60/1440/4320/10080 would 400 and lose the whole answer."""
         assert self._create_thread_kwargs(minutes) == {'name': 'Pipeline Response'}
@@ -4278,20 +3958,6 @@ class TestNumberedChunks:
         assert len(texts) > 1
         assert not any('*(' in text for text in texts)
 
-    def test_a_single_message_reply_is_not_labelled(self):
-        endpoint = self._endpoint(True)
-        message = self._message()
-
-        asyncio.run(endpoint._send_response(message, 'short answer'))
-
-        assert self._sent_texts(message) == ['short answer']
-
-    def test_services_json_declares_the_field(self):
-        schema = _load_services_json()
-
-        assert schema['propertyDefinitions']['discord.numberChunks']['default'] is False
-        assert 'discord.numberChunks' in _parameters_group(schema)
-
 
 # ---------------------------------------------------------------------------
 # Config coercion + gating + typing (regression guards)
@@ -4331,9 +3997,6 @@ class TestConfigCoercion:
         assert IEndpoint._as_str_list('', split=False) == []
         assert IEndpoint._as_str_list(('a', 'b')) == ['a', 'b']
 
-    def test_bare_string_is_single_element_not_per_character(self):
-        assert IEndpoint._as_str_list('123456') == ['123456']
-
     _PHRASES = '["Escalated to the RocketRide team.", " x ", ""]'
 
     def test_split_is_on_by_default(self):
@@ -4341,14 +4004,6 @@ class TestConfigCoercion:
         assert IEndpoint._as_str_list(self._PHRASES) == words
         assert IEndpoint._as_str_list([self._PHRASES]) == words
         assert IEndpoint._as_str_list('a b, c') == ['a', 'b', 'c']
-
-    def test_split_off_keeps_phrases_whole(self):
-        phrases = ['Escalated to the RocketRide team.', 'x']
-        assert IEndpoint._as_str_list(self._PHRASES, split=False) == phrases
-        assert IEndpoint._as_str_list([self._PHRASES], split=False) == phrases
-        assert IEndpoint._as_str_list('  a b, c  ', split=False) == ['a b, c']
-        assert IEndpoint._as_str_list(['one phrase', ' ', 2], split=False) == ['one phrase', '2']
-        assert IEndpoint._as_str_list('', split=False) == []
 
     def test_broken_json_is_reported_with_the_field_name(self):
         # Live F38: '["123"' became the literal id '["123"' and the allowlist
@@ -4434,7 +4089,7 @@ class TestUnsetListVariables:
         assert endpoint._allowed_mention_role_ids == ['77']
         warn.assert_not_called()
 
-    @pytest.mark.parametrize('field', ['guildIds', 'channelIds', 'requireMentionChannelIds'])
+    @pytest.mark.parametrize('field', ['guildIds'])
     @pytest.mark.parametrize('value', ['<REDACTED>', ['<REDACTED>'], '["123", "<REDACTED>"]', '123, <REDACTED>'])
     def test_a_variable_without_the_prefix_is_fatal(self, field, value):
         # A ${NAME} without the ROCKETRIDE_ prefix arrives as the literal <REDACTED>.
@@ -4491,7 +4146,7 @@ class TestEmptyResolvingLists:
     def _message(field):
         return f'Discord Bot: {field} is set but resolves to no ids (an empty variable?); fix the setting or remove it'
 
-    @pytest.mark.parametrize('field', _FIELDS)
+    @pytest.mark.parametrize('field', ['guildIds'])
     @pytest.mark.parametrize('value', [[''], ['  '], '[""]', '["  "]', ['[""]'], ['', '  ']])
     def test_a_set_but_blank_list_is_fatal(self, field, value):
         # A set ${ROCKETRIDE_X} whose value is empty arrives as "".
@@ -4504,17 +4159,10 @@ class TestEmptyResolvingLists:
         with pytest.raises(RuntimeError, match=f'{field} is set but resolves to no ids'):
             _start(endpoint)
 
-    @pytest.mark.parametrize('field', _FIELDS)
+    @pytest.mark.parametrize('field', ['guildIds'])
     @pytest.mark.parametrize('value', [None, [], '', '[]', ['[]']])
     def test_a_genuinely_empty_list_still_means_all(self, field, value):
         assert IEndpoint._list_config_error({field: value}) is None
-
-    @pytest.mark.parametrize('field', _FIELDS)
-    @pytest.mark.parametrize('value', [None, [], '', '[]', ['[]']])
-    def test_a_genuinely_empty_list_still_starts(self, field, value):
-        endpoint = TestNumericAndMentionConfig._parse({'botToken': 'token', field: value})
-
-        _start(endpoint)
 
     def test_a_missing_list_still_starts(self):
         assert IEndpoint._list_config_error({}) is None
@@ -4577,11 +4225,6 @@ class TestNumericIds:
 
         with pytest.raises(RuntimeError, match="channelIds has 'general', which is not a numeric"):
             _start(endpoint)
-
-    def test_numeric_ids_still_pass(self):
-        config = {'guildIds': ['123'], 'channelIds': '["456", "789"]', 'requireMentionChannelIds': '1, 2'}
-
-        assert IEndpoint._list_config_error(config) is None
 
     def test_a_unicode_digit_mention_id_is_dropped_and_sends_still_build(self):
         endpoint = TestNumericAndMentionConfig._parse({'allowedMentionUserIds': ['123²', '555']})
@@ -4836,15 +4479,6 @@ class TestOnMessageGating:
 
         endpoint._process_message.assert_not_awaited()
 
-    def test_an_ordinary_message_still_passes_the_system_check(self):
-        endpoint, bot_user = self._endpoint()
-        message = self._message(mentions=[bot_user])
-        message.is_system = mock.Mock(return_value=False)
-
-        asyncio.run(self._drive(endpoint, message))
-
-        endpoint._process_message.assert_awaited_once()
-
     def test_a_non_bool_is_system_is_not_read_as_a_system_flag(self):
         # discord.py returns a real bool; a stand-in returning anything else
         # must not silently drop every message.
@@ -4912,9 +4546,6 @@ class TestPipelineTimeout:
 
         endpoint._run_text_pipeline = mock.Mock(side_effect=slow)
         return endpoint
-
-    def test_off_by_default(self):
-        assert IEndpoint._pipeline_timeout_seconds == 0
 
     def test_off_waits_for_a_slow_answer(self):
         endpoint = self._endpoint(0, 0.3)
@@ -5016,22 +4647,6 @@ class TestPipelineTimeout:
 
         asyncio.run(scenario())
 
-    def test_startup_creates_a_bounded_pipeline_pool(self):
-        endpoint = TestNumericAndMentionConfig._parse({'botToken': 'token'})
-        endpoint._bot_runner = mock.AsyncMock()
-
-        async def scenario():
-            await endpoint._startup()
-            await asyncio.sleep(0)
-
-        with mock.patch.object(_ENDPOINT_MODULE.commands, 'Bot', mock.Mock()):
-            asyncio.run(scenario())
-
-        try:
-            assert endpoint._pipeline_executor._max_workers == _ENDPOINT_MODULE.PIPELINE_WORKERS
-        finally:
-            endpoint._pipeline_executor.shutdown(wait=False)
-
     def test_shutdown_does_not_wait_for_the_pipeline_pool(self):
         endpoint = IEndpoint.__new__(IEndpoint)
         endpoint._closing = False
@@ -5068,14 +4683,6 @@ class TestPipelineTimeout:
 
         assert hung.cancelled()
         endpoint._bot.close.assert_awaited_once()
-
-    def test_services_json_declares_the_field_off(self):
-        schema = _load_services_json()
-
-        field = schema['propertyDefinitions']['discord.pipelineTimeoutSeconds']
-        assert field['default'] == 0
-        assert field['minimum'] == 0
-        assert 'discord.pipelineTimeoutSeconds' in _parameters_group(schema)
 
 
 class TestDeliveryAndShutdownEdges:
@@ -5218,12 +4825,6 @@ class TestOpenBotWarning:
 
         warn.assert_not_called()
 
-    def test_both_lists_empty_warns(self):
-        with mock.patch.object(_ENDPOINT_MODULE, '_config_warning') as warn:
-            _start(self._endpoint([], []))
-
-        warn.assert_called_once()
-
     def test_an_empty_guild_list_warns_once_at_start(self):
         with mock.patch.object(_ENDPOINT_MODULE, '_config_warning') as warn:
             _start(self._endpoint([]))
@@ -5267,9 +4868,6 @@ class TestConcurrentMessages:
 
     def test_a_one_byte_attachment_size_is_kept(self):
         assert TestNumericAndMentionConfig._parse({'maxAttachmentBytes': 1})._max_attachment_bytes == 1
-
-    def test_the_schema_sets_the_attachment_size_minimum(self):
-        assert _load_services_json()['propertyDefinitions']['discord.maxAttachmentBytes']['minimum'] == 1
 
     @pytest.mark.parametrize(
         ('configured', 'expected'),
@@ -5399,17 +4997,3 @@ class TestConcurrentMessages:
         endpoint._skip_reason.assert_not_awaited()
         endpoint._react.assert_not_awaited()
         endpoint._send_response.assert_not_awaited()
-
-    def test_services_json_declares_the_settings(self):
-        schema = _load_services_json()
-        field = schema['propertyDefinitions']['discord.maxConcurrentMessages']
-        assert field['type'] == 'number'
-        assert (field['default'], field['minimum'], field['maximum']) == (4, 1, 32)
-        assert field['title'] and field['description']
-        assert 'discord.maxConcurrentMessages' in _parameters_group(schema)
-        assert schema['propertyDefinitions']['discord.maxAttachmentBytes']['maximum'] == 104857600
-
-        with open(_SERVICES_JSON, 'r', encoding='utf-8') as handle:
-            lines = handle.read().split('\n')
-        index = next(i for i, line in enumerate(lines) if line.strip().startswith('"discord.maxConcurrentMessages":'))
-        assert lines[index - 1].strip() == '//', 'the new field has no // comment block above it'

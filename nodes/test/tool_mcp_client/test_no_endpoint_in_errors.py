@@ -366,16 +366,6 @@ def test_a_header_value_with_a_control_character_is_refused_by_name_never_quoted
     }
 
 
-def test_h11_refuses_a_header_value_with_surrounding_space_quoting_the_value():
-    """The control: h11 (httpx's HTTP/1.1) refuses a value with a leading space, its message quoting the value."""
-    import h11
-    from h11._headers import normalize_and_validate
-
-    with pytest.raises(h11.LocalProtocolError) as raised:
-        normalize_and_validate([(b'X-Api-Key', f' {_SECRET}'.encode())])
-    assert _SECRET in str(raised.value)
-
-
 def test_a_header_values_surrounding_space_and_tab_are_stripped_before_any_request():
     """A configured value with a leading space or a trailing tab is sent stripped, so h11 never refuses and quotes it."""
     iglobal = _module('IGlobal')

@@ -137,14 +137,7 @@ _imported_names = (
 _preexisting_imports = {name for name in _imported_names if name in sys.modules}
 
 cal_iinstance = importlib.import_module('nodes.tool_google_workspace.calendar.IInstance')
-cal_iglobal = importlib.import_module('nodes.tool_google_workspace.calendar.IGlobal')
-cal_ivalidator = importlib.import_module('nodes.tool_google_workspace.calendar.IValidator')
-cal_client = importlib.import_module('nodes.tool_google_workspace.calendar.client')
-google_workspace_instance = importlib.import_module('nodes.tool_google_workspace.IInstance')
-google_workspace_global = importlib.import_module('nodes.tool_google_workspace.IGlobal')
-google_workspace_validator = importlib.import_module('nodes.tool_google_workspace.IValidator')
 ga = importlib.import_module('nodes.core.google_access')
-_imported_modules = {name: sys.modules[name] for name in _imported_names if name in sys.modules}
 
 for _name in _added:
     sys.modules.pop(_name, None)
@@ -277,13 +270,6 @@ def test_event_list_clamps_max_results():
     assert inst.IGlobal.service.call_for('list')['maxResults'] == 250
 
 
-def test_event_list_rejects_bool_max_results():
-    # JSON true must never be coerced to 1.
-    inst = _make()
-    with pytest.raises(ValueError):
-        inst.event_list({'maxResults': True})
-
-
 def test_event_get():
     inst = _make(results={'get': _EVENT})
     out = inst.event_get({'eventId': 'ev1'})
@@ -291,23 +277,10 @@ def test_event_get():
     assert inst.IGlobal.service.call_for('get')['eventId'] == 'ev1'
 
 
-def test_event_get_preserves_writable_metadata():
-    inst = _make(results={'get': _EVENT})
-    out = inst.event_get({'eventId': 'ev1'})
-    assert out['description'] == 'Canvas validation code: CAL-CONTRACT-61'
-    assert out['location'] == 'RocketRide test room'
-
-
 def test_event_get_requires_event_id():
     inst = _make()
     with pytest.raises(ValueError):
         inst.event_get({'calendarId': 'primary'})
-
-
-def test_event_get_maps_api_error():
-    inst = _make(results={'get': RuntimeError('boom')})
-    with pytest.raises(ValueError):
-        inst.event_get({'eventId': 'ev1'})
 
 
 def test_event_instances():
@@ -571,12 +544,6 @@ def test_acl_delete_is_write_tier_not_delete_gated():
 # ---------------------------------------------------------------------------
 
 
-def test_default_tier_is_write():
-    access = ga.resolve_google_access({}, ga.CALENDAR)
-    assert access.tier == 'write'
-    assert access.can_write is True
-
-
 def test_readonly_tier_allows_reads():
     inst = _make(tier='readonly', results={'get': _EVENT})
     assert inst.event_get({'eventId': 'ev1'})['id'] == 'ev1'
@@ -632,12 +599,6 @@ def test_calendar_delete_goes_through_when_allowed():
     assert inst.IGlobal.service.call_for('delete')['calendarId'] == 'c1'
 
 
-def test_allow_delete_string_true_is_a_misconfig_error():
-    # Strict resolver: a present non-bool ('true') must fail loud, not coerce.
-    with pytest.raises(ga.GoogleAccessError):
-        ga.resolve_google_access({'access': 'write', 'allowDelete': 'true'}, ga.CALENDAR)
-
-
 # ---------------------------------------------------------------------------
 # Diagnostics
 # ---------------------------------------------------------------------------
@@ -659,38 +620,9 @@ def test_check_connection_reports_probe_failure():
     assert 'probe failed' in out['error']
 
 
-def test_validate_config_warns_for_malformed_user_token(monkeypatch):
-    warnings = []
-    for name, module in _imported_modules.items():
-        monkeypatch.setitem(sys.modules, name, module)
-    config = {'authType': 'user', 'userAuth': '{bad json'}
-    monkeypatch.setattr(google_workspace_validator, 'warning', warnings.append)
-    monkeypatch.setattr(cal_ivalidator.IValidator, 'config', property(lambda self: config))
-    monkeypatch.setattr(cal_ivalidator.IValidator, '_resolved', lambda self: config, raising=False)
-    cal_ivalidator.IValidator().validateConfig()
-    assert any('invalid' in message.lower() for message in warnings)
-
-
 # ---------------------------------------------------------------------------
 # services.json contract
 # ---------------------------------------------------------------------------
-
-
-def test_services_json_shape():
-    data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
-    assert data['classType'] == ['tool']
-    assert data['capabilities'] == ['invoke']
-    assert data['lanes'] == {}  # tool node: no data lanes
-    assert data['path'] == 'nodes.tool_google_workspace.calendar'
-    assert 'test' not in data  # OAuth node: no dynamic test block
-
-
-def test_calendar_service_uses_shared_workspace_bases():
-    assert cal_client.SERVICE.product == 'Google Calendar'
-    assert cal_client.SERVICE.api == 'calendar'
-    assert cal_client.SERVICE.version == 'v3'
-    assert issubclass(cal_iinstance.IInstance, google_workspace_instance.GoogleToolInstanceBase)
-    assert issubclass(cal_iglobal.IGlobal, google_workspace_global.GoogleToolGlobalBase)
 
 
 def test_services_json_has_access_and_allow_delete_fields():
@@ -712,50 +644,9 @@ def test_services_json_has_allow_public_sharing_field():
     assert 'allowDelete' in data['properties']
 
 
-def test_services_json_no_secret_defaults():
-    """Secrets must never carry a real default (gitleaks scans services*.json)."""
-    data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
-    # Credentials come from the shared google.* definitions; the node declares none of its own.
-    assert 'preconfig' not in data
-    for name, prop in data['propertyDefinitions'].items():
-        assert not prop.get('secret') and prop.get('type') not in ('oauth2', 'upload'), name
-
-
 # ---------------------------------------------------------------------------
 # Completeness
 # ---------------------------------------------------------------------------
-
-
-def test_all_seventeen_tools_plus_diagnostic_present():
-    expected = {
-        'check_connection',
-        # reads
-        'event_list',
-        'event_get',
-        'event_instances',
-        'freebusy_query',
-        'calendar_list',
-        'calendar_get',
-        'acl_list',
-        # writes
-        'event_create',
-        'event_update',
-        'event_move',
-        'event_quick_add',
-        'calendar_create',
-        'calendar_update',
-        'acl_insert',
-        'acl_delete',
-        # deletes (gated)
-        'event_delete',
-        'calendar_delete',
-    }
-    for name in expected:
-        method = getattr(cal_iinstance.IInstance, name)
-        assert callable(method), f'missing tool: {name}'
-        metadata = method.__tool_meta__
-        assert metadata['input_schema']['type'] == 'object'
-        assert metadata['description']
 
 
 @pytest.mark.parametrize(

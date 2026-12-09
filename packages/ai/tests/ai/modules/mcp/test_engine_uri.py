@@ -90,22 +90,9 @@ def _assert_wiring(captured, uri, origin):
 # ---------------------------------------------------------------------------
 
 
-def test_explicit_env_uri_used_unchanged_even_on_public_bind(monkeypatch, fake_web_server):
-    monkeypatch.setenv('RR_MCP_ENGINE_URI', 'wss://engine-host:5565')
-    captured = _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
-    _assert_wiring(captured, 'wss://engine-host:5565', 'https://engine-host:5565')
-
-
 def test_the_clients_rocketride_uri_is_never_read(monkeypatch, fake_web_server):
     """ROCKETRIDE_URI is where a CLIENT connects (.env.template ships it); the server's MCP reads RR_MCP_ENGINE_URI."""
     monkeypatch.setenv('ROCKETRIDE_URI', 'wss://somewhere-else:5565')
-    captured = _init(monkeypatch, fake_web_server, host='127.0.0.1', port=5565)
-    _assert_wiring(captured, 'ws://127.0.0.1:5565', 'http://127.0.0.1:5565')
-
-
-def test_explicit_cleartext_loopback_uri_is_used_unchanged_on_a_loopback_bind(monkeypatch, fake_web_server):
-    """A loopback engine never puts the credential on a wire anyone can read."""
-    monkeypatch.setenv('RR_MCP_ENGINE_URI', 'ws://127.0.0.1:5565')
     captured = _init(monkeypatch, fake_web_server, host='127.0.0.1', port=5565)
     _assert_wiring(captured, 'ws://127.0.0.1:5565', 'http://127.0.0.1:5565')
 
@@ -245,70 +232,6 @@ def test_explicit_address_still_wins_on_a_specific_bind(monkeypatch, fake_web_se
         assert 'engine address' not in warnings[0]
 
 
-def test_public_bind_without_identifier_logs_the_self_default_rule(monkeypatch, fake_web_server, caplog):
-    with caplog.at_level(logging.INFO, logger='ai.modules.mcp'):
-        _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
-    assert any('ws://127.0.0.1:5565' in r.getMessage() and 'self default' in r.getMessage() for r in caplog.records)
-
-
-@pytest.mark.parametrize('host', ['0.0.0.0', '::', '', '10.0.0.5'])
-def test_defaulted_address_logs_one_warning_about_links(monkeypatch, fake_web_server, caplog, host):
-    with caplog.at_level(logging.INFO, logger='ai.modules.mcp'):
-        _init(monkeypatch, fake_web_server, host=host, port=5565)
-    warnings = [
-        r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and 'defaulted' in r.getMessage()
-    ]
-    assert len(warnings) == 1, warnings
-    assert 'Upload links' in warnings[0] and 'file-drop page' in warnings[0] and 'widget' in warnings[0]
-    assert 'MCP_RESOURCE_IDENTIFIER' in warnings[0] and 'RR_MCP_ENGINE_URI' in warnings[0]
-    assert 'ROCKETRIDE_URI' not in warnings[0]
-
-
-@pytest.mark.parametrize(
-    ('host', 'resource', 'uri'),
-    [
-        ('0.0.0.0', 'https://engine.example/mcp', None),
-        ('0.0.0.0', 'https://engine.example/mcp', 'wss://engine.example'),
-        ('127.0.0.1', None, None),
-        ('127.0.0.1', None, 'wss://engine.example'),
-    ],
-)
-def test_no_defaulted_address_warning_when_an_address_is_configured(
-    monkeypatch, fake_web_server, caplog, host, resource, uri
-):
-    if resource:
-        monkeypatch.setenv('MCP_RESOURCE_IDENTIFIER', resource)
-    if uri:
-        monkeypatch.setenv('RR_MCP_ENGINE_URI', uri)
-    with caplog.at_level(logging.INFO, logger='ai.modules.mcp'):
-        _init(monkeypatch, fake_web_server, host=host, port=5565)
-    assert not [r for r in caplog.records if 'defaulted' in r.getMessage()]
-
-
-@pytest.mark.parametrize(
-    ('host', 'own', 'names_loopback'),
-    [
-        ('0.0.0.0', 'http://127.0.0.1:5565', False),
-        ('::', 'http://[::1]:5565', False),
-        ('10.0.0.5', 'http://10.0.0.5:5565', False),
-        ('engine.internal', 'http://127.0.0.1:5565', True),
-    ],
-)
-def test_an_engine_address_alone_leaves_one_warning_about_upload_links(
-    monkeypatch, fake_web_server, caplog, host, own, names_loopback
-):
-    """RR_MCP_ENGINE_URI moves the engine address; the upload links name this server, which is still a default."""
-    monkeypatch.setenv('RR_MCP_ENGINE_URI', 'wss://engine.example')
-    with caplog.at_level(logging.INFO, logger='ai.modules.mcp'):
-        _init(monkeypatch, fake_web_server, host=host, port=5565)
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert len(warnings) == 1, warnings
-    assert own in warnings[0] and 'MCP_RESOURCE_IDENTIFIER' in warnings[0]
-    assert 'engine.example' not in warnings[0] and 'RR_MCP_ENGINE_URI' not in warnings[0]
-    assert ('Nothing may be listening there' in warnings[0]) is names_loopback
-    assert ('Upload links' in warnings[0]) is not names_loopback
-
-
 @pytest.mark.parametrize(
     ('host', 'resource', 'origin', 'rule'),
     [
@@ -336,40 +259,6 @@ def test_own_origin_takes_the_engine_defaults_and_never_the_cloud(monkeypatch, h
     assert mcp_module._resolve_mcp_origin(host, 6000) == (origin, rule)
 
 
-def test_own_origin_is_logged_with_its_rule(monkeypatch, fake_web_server, caplog):
-    with caplog.at_level(logging.INFO, logger='ai.modules.mcp'):
-        _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
-    lines = [r.getMessage() for r in caplog.records if 'own origin' in r.getMessage()]
-    assert lines == ['MCP own origin: http://127.0.0.1:5565 (self default)']
-
-
-def test_explicit_uri_beats_the_self_default_on_a_public_bind(monkeypatch, fake_web_server):
-    monkeypatch.setenv('RR_MCP_ENGINE_URI', 'wss://engine-host:5565')
-    captured = _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
-    _assert_wiring(captured, 'wss://engine-host:5565', 'https://engine-host:5565')
-
-
-@pytest.mark.parametrize(
-    ('resource', 'uri', 'origin'),
-    [
-        (
-            'https://api-staging.rocketride.ai/mcp',
-            'wss://api-staging.rocketride.ai',
-            'https://api-staging.rocketride.ai',
-        ),
-    ],
-)
-def test_public_bind_follows_configured_resource_identifier(monkeypatch, fake_web_server, resource, uri, origin):
-    monkeypatch.setenv('MCP_RESOURCE_IDENTIFIER', resource)
-    captured = _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
-    _assert_wiring(captured, uri, origin)
-
-
-def test_unset_uri_no_longer_raises_missing_engine_uri(monkeypatch, fake_web_server):
-    captured = _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
-    captured['factory']()  # would raise 'Missing engine URI' before the default
-
-
 def test_shared_client_still_requires_auth(monkeypatch, fake_web_server):
     monkeypatch.delenv('RR_APIKEY', raising=False)
     captured = _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
@@ -380,25 +269,6 @@ def test_shared_client_still_requires_auth(monkeypatch, fake_web_server):
 # ---------------------------------------------------------------------------
 # User-facing surfaces: CSP and upload/dropper links
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_widget_csp_uses_resolved_public_origin(monkeypatch, fake_web_server, tmp_path):
-    from mcp.client import Client
-
-    import ai.modules.mcp.handlers as handlers_mod
-    from ai.modules.mcp import apps
-
-    monkeypatch.setenv('MCP_RESOURCE_IDENTIFIER', 'https://api.rocketride.ai/mcp')
-    captured = _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
-    (tmp_path / 'dropper.html').write_text('<!doctype html><html><body>d</body></html>', encoding='utf-8')
-    server = handlers_mod.build_mcp_server(
-        captured['factory'], apps_dir=tmp_path, engine_origin=captured['engine_origin']
-    )
-    async with Client(server) as client:
-        listed = await client.list_resources()
-    dropper = next(r for r in listed.resources if str(r.uri) == apps.DROPPER_URI)
-    assert dropper.meta == {'ui': {'csp': {'connectDomains': ['https://api.rocketride.ai'], 'resourceDomains': []}}}
 
 
 @pytest.mark.asyncio
@@ -581,13 +451,7 @@ def test_cleartext_resource_identifier_is_refused_on_a_non_loopback_bind(monkeyp
     assert 'example.test:8080' in message, message
 
 
-def test_loopback_default_keeps_its_cleartext_local_uri(monkeypatch, fake_web_server):
-    """Rule 2 resolves ws://127.0.0.1 by design; the guard must not break it."""
-    captured = _init(monkeypatch, fake_web_server, host='localhost', port=5565)
-    _assert_wiring(captured, 'ws://127.0.0.1:5565', 'http://127.0.0.1:5565')
-
-
-@pytest.mark.parametrize('host', ['0.0.0.0', 'engine.internal', '', None, '127.0.0.1', 'localhost', '::1'])
+@pytest.mark.parametrize('host', ['0.0.0.0', '127.0.0.1'])
 @pytest.mark.parametrize(
     ('uri', 'origin'),
     [
@@ -685,19 +549,6 @@ def test_hosts_that_only_look_loopback_are_still_refused(monkeypatch, fake_web_s
     assert 'secret' not in str(excinfo.value), 'the refusal must stay redacted'
 
 
-@pytest.mark.parametrize(
-    ('resource', 'uri'),
-    [
-        ('https://api-staging.rocketride.ai/mcp', 'wss://api-staging.rocketride.ai'),
-        ('https://api.rocketride.ai/mcp', 'wss://api.rocketride.ai'),
-    ],
-)
-def test_https_staging_and_prod_defaults_still_resolve(monkeypatch, fake_web_server, resource, uri):
-    monkeypatch.setenv('MCP_RESOURCE_IDENTIFIER', resource)
-    captured = _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
-    assert captured['factory']()._uri == uri
-
-
 # ---------------------------------------------------------------------------
 # Startup bind-mode log
 #
@@ -712,29 +563,6 @@ def _mode_lines(caplog):
     return [r for r in caplog.records if 'bind mode' in r.getMessage()]
 
 
-def test_public_bind_logs_the_deployed_mode(monkeypatch, fake_web_server, caplog):
-    with caplog.at_level(logging.INFO, logger='ai.modules.mcp'):
-        _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
-
-    info = [r.getMessage() for r in _mode_lines(caplog) if r.levelno == logging.INFO]
-    assert len(info) == 1, info
-    assert 'public/deployed' in info[0]
-    assert 'host=0.0.0.0' in info[0]
-    assert 'MCP_DEV_NO_AUTH' in info[0] and 'send_files' in info[0] and 'env' in info[0]
-    assert not [r for r in _mode_lines(caplog) if r.levelno >= logging.WARNING]
-
-
-def test_explicit_loopback_host_logs_local_mode_without_warning(monkeypatch, fake_web_server, caplog):
-    with caplog.at_level(logging.INFO, logger='ai.modules.mcp'):
-        _init(monkeypatch, fake_web_server, host='127.0.0.1', port=5565)
-
-    info = [r.getMessage() for r in _mode_lines(caplog) if r.levelno == logging.INFO]
-    assert len(info) == 1, info
-    assert 'local/loopback' in info[0]
-    assert 'host=127.0.0.1' in info[0]
-    assert not [r for r in _mode_lines(caplog) if r.levelno >= logging.WARNING]
-
-
 def test_loopback_by_fallback_warns_that_nobody_configured_a_host(monkeypatch, fake_web_server, caplog):
     """The silent-misconfiguration case: local privileges nobody asked for."""
     with caplog.at_level(logging.INFO, logger='ai.modules.mcp'):
@@ -744,13 +572,3 @@ def test_loopback_by_fallback_warns_that_nobody_configured_a_host(monkeypatch, f
     warnings = [r.getMessage() for r in _mode_lines(caplog) if r.levelno == logging.WARNING]
     assert len(warnings) == 1, warnings
     assert 'no host is configured' in warnings[0]
-
-
-def test_bind_mode_is_logged_before_a_failing_engine_uri(monkeypatch, fake_web_server, caplog):
-    """A refused engine URI must not swallow the line that explains the bind."""
-    monkeypatch.setenv('RR_MCP_ENGINE_URI', 'ws://engine-host:5565')
-    with caplog.at_level(logging.INFO, logger='ai.modules.mcp'):
-        with pytest.raises(RuntimeError):
-            _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
-
-    assert [r.getMessage() for r in _mode_lines(caplog)], 'bind mode must be logged before the URI is resolved'

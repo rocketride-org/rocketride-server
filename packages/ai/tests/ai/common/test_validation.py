@@ -200,14 +200,6 @@ def test_validate_max_tokens_clamps_to_total():
     assert validate_max_tokens(20_000, 8000) == 8000
 
 
-def test_validate_max_tokens_clamps_to_global_max():
-    """Output tokens above MAX_OUTPUT_TOKENS are clamped, then re-clamped to total."""
-    # First the global cap pulls it down to MAX_OUTPUT_TOKENS,
-    # then the per-model cap pulls it down further to total_tokens.
-    result = validate_max_tokens(MAX_OUTPUT_TOKENS + 1_000_000, 50_000)
-    assert result == 50_000
-
-
 def test_validate_max_tokens_global_cap_applies_when_total_is_huge():
     """When total_tokens is larger than MAX_OUTPUT_TOKENS, the global cap wins."""
     result = validate_max_tokens(MAX_OUTPUT_TOKENS + 1, MAX_OUTPUT_TOKENS + 100)

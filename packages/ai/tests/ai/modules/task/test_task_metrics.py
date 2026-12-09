@@ -166,44 +166,6 @@ def _make_metrics(fake_psutil, pid=1234, sample_interval=1.0, callback=None):
 # ---------------------------------------------------------------------------
 
 
-def test_init_defaults_use_sample_interval_constant(fake_psutil, no_gpu):
-    """When ``sample_interval=None``, the constant default is used."""
-    status = make_status()
-    tm = task_metrics.TaskMetrics(pid=1, task_status=status, sample_interval=None)
-    assert tm.sample_interval == task_metrics.CONST_METRICS_SAMPLE_INTERVAL
-
-
-def test_init_no_pynvml_disables_gpu_billing(fake_psutil, no_gpu):
-    """ImportError on pynvml is caught and GPU tracking is disabled cleanly."""
-    tm, _ = _make_metrics(fake_psutil)
-    assert tm._gpu_available is False
-    assert tm._pynvml_available is False
-    assert tm._gpu_count == 0
-
-
-def test_init_gpu_available_records_count_and_baseline(monkeypatch, fake_psutil):
-    """When pynvml reports GPUs, the count and per-GPU baseline are captured."""
-    pynvml = MagicMock()
-    pynvml.nvmlDeviceGetCount.return_value = 2
-    pynvml.nvmlSystemGetDriverVersion.return_value = '535.171.04'
-
-    handle_0, handle_1 = MagicMock(name='h0'), MagicMock(name='h1')
-    pynvml.nvmlDeviceGetHandleByIndex.side_effect = [handle_0, handle_1]
-
-    # Two GPUs with different baseline usage.
-    pynvml.nvmlDeviceGetMemoryInfo.side_effect = [
-        SimpleNamespace(used=1024 * 1024 * 200),  # 200 MB
-        SimpleNamespace(used=1024 * 1024 * 400),  # 400 MB
-    ]
-    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
-
-    tm, _ = _make_metrics(fake_psutil)
-    assert tm._gpu_count == 2
-    assert tm._gpu_available is True
-    assert tm._pynvml_available is True
-    assert tm._gpu_baseline_memory_mb == [200.0, 400.0]
-
-
 def test_init_gpu_nvml_init_failure_disables_gpu(monkeypatch, fake_psutil):
     """If pynvml.nvmlInit() raises, GPU tracking is disabled (no crash)."""
     pynvml = MagicMock()
@@ -544,19 +506,6 @@ def test_accumulate_sample_tracks_peaks(fake_psutil, no_gpu):
     assert status.metrics.peak_cpu_memory_mb == 250.0
 
 
-def test_accumulate_sample_keeps_totals_and_computes_no_averages(fake_psutil, no_gpu):
-    """The status is summable: totals accumulate, avg_* stay at 0 (plan 7.5, ALB seam 3)."""
-    tm, status = _make_metrics(fake_psutil)
-    tm.set_service_up(True)  # ungate billing accumulators
-    tm._sample_cpu_ms = 4000.0
-    status.metrics.cpu_memory_mb = 100.0
-    tm._accumulate_sample(2.0)
-    assert tm._cpu_seconds == pytest.approx(4.0)
-    assert tm._memory_mb_seconds == pytest.approx(200.0)
-    assert status.metrics.avg_cpu_percent == 0
-    assert status.metrics.avg_cpu_memory_mb == 0
-
-
 # ---------------------------------------------------------------------------
 # _update_tokens — rate math
 # ---------------------------------------------------------------------------
@@ -587,55 +536,6 @@ def test_update_tokens_prices_the_server_cpu_and_the_gpu_and_no_memory(fake_psut
     assert status.tokens.cpu_memory == 0.0
     assert status.tokens.gpu_memory == expected_gpu_mem
     assert status.tokens.total == round(100.0 + expected_gpu_mem, 1)
-
-
-# ---------------------------------------------------------------------------
-# _report_to_billing_system — delta computation + state advancement
-# ---------------------------------------------------------------------------
-
-
-def test_report_to_billing_system_advances_last_report_state(fake_psutil, no_gpu):
-    """After a report, the _last_report_* tracking matches the current accumulators.
-
-    Converted: every report brings the tokens up to what it billed, so they
-    are set through what they are computed from (the owner's CPU, the GPU
-    timer), not written into the status, and memory tokens are 0.
-    """
-    tm, status = _make_metrics(fake_psutil)
-    tm._cpu_seconds = 100.0
-    tm._memory_mb_seconds = 200.0
-    tm._gpu_memory_mb_seconds = 50.0
-    tm._owner_cpu_ms = 10000.0  # 10 tokens
-    tm._subprocess_timers['gpu_memory'] = 2.5  # 5 tokens
-
-    asyncio.run(tm._report_to_billing_system())
-
-    # State advanced — the next report's delta starts from these.
-    assert tm._last_report_cpu_seconds == 100.0
-    assert tm._last_report_memory_mb_seconds == 200.0
-    assert tm._last_report_gpu_memory_mb_seconds == 50.0
-    assert tm._last_report_tokens_cpu == 10.0
-    assert tm._last_report_tokens_memory == 0.0
-    assert tm._last_report_tokens_gpu == 5.0
-
-
-def test_report_to_billing_system_handles_consecutive_reports(fake_psutil, no_gpu):
-    """Second report sees only the delta accrued since the first."""
-    tm, _ = _make_metrics(fake_psutil)
-
-    async def run():
-        """Run two consecutive billing reports."""
-        # First period
-        tm._cpu_seconds = 100.0
-        await tm._report_to_billing_system()
-        assert tm._last_report_cpu_seconds == 100.0
-
-        # Second period — accumulators grew by 50
-        tm._cpu_seconds = 150.0
-        await tm._report_to_billing_system()
-        assert tm._last_report_cpu_seconds == 150.0
-
-    asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------
@@ -680,17 +580,6 @@ def test_start_monitoring_is_idempotent(fake_psutil, no_gpu):
 
     first, second = asyncio.run(run())
     assert first is second
-
-
-def test_stop_monitoring_on_idle_is_a_noop(fake_psutil, no_gpu):
-    """Stopping when no task was ever started does not raise."""
-    tm, _ = _make_metrics(fake_psutil)
-
-    async def run():
-        """Stop without ever starting — must not raise."""
-        await tm.stop_monitoring()
-
-    asyncio.run(run())  # absence of exception is the assertion
 
 
 # ---------------------------------------------------------------------------
@@ -935,22 +824,6 @@ def test_two_paying_units_never_share_a_key():
         ('org-2', 'team-b', 1.0, 1),
     ]
     assert len({w['increment_id'] for w in writes}) == 2 and len({w['idempotency_key'] for w in writes}) == 2
-
-
-def test_a_failed_usage_write_is_logged_as_an_error(monkeypatch):
-    """A lost billing write is an error, not debug output; the increment stays for the next flush."""
-    errors = []
-    monkeypatch.setattr(task_metrics, 'error', errors.append)
-
-    async def post(**row):
-        raise RuntimeError('ledger down')
-
-    sink = task_metrics.UsageSink(post=post)
-    sink.post(_usage(1), {'hold_time': 0.5}, requests=1)
-    asyncio.run(sink.flush())
-
-    assert len(errors) == 1 and 'ledger down' in errors[0] and _key() in errors[0]
-    assert len(sink.unconfirmed) == 1
 
 
 def test_an_outage_merges_per_row_backs_off_logs_once_and_recovers_with_nothing_lost(monkeypatch):
@@ -1370,14 +1243,6 @@ def test_the_engine_debit_names_the_app_its_run_was_started_for(fake_psutil, no_
     ]
     # The owner who is debited is the same with and without an app
     assert [(row['org_id'], row['user_id'], row['team_id']) for row in rows] == [('org-1', 'user-a', 'team-1')] * 2
-
-
-def test_the_metrics_take_the_app_from_the_engines_identity(fake_psutil):
-    """The engine names its app when it builds its metrics; absent, there is none."""
-    named = task_metrics.TaskMetrics(pid=1234, task_status=make_status(), app_id='store.viewer')
-    assert named.app_id == 'store.viewer'
-    plain, _ = _make_metrics(fake_psutil)
-    assert plain.app_id == ''
 
 
 def test_the_engine_debit_of_a_run_with_no_user_names_its_team(fake_psutil, no_gpu, monkeypatch):

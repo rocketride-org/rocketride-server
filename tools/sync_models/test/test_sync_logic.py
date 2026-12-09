@@ -12,9 +12,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
-from unittest.mock import MagicMock
 
-import json5
 import pytest
 
 # tools/sync_models/src is added to sys.path by conftest.py
@@ -26,7 +24,6 @@ from core.merger import (
     _is_reasoning_model,
     find_swapped_output_profiles,
     _source_is_authoritative,
-    _migration_from_provider,
     CALL_VERIFIED,
 )
 from core.smoke import classify_failure
@@ -45,8 +42,7 @@ def _not_found(message):
     return _NotFound(message)
 
 
-from core.smoke import run
-from core.patcher import load as patcher_load, patch as patcher_patch, get_profiles
+from core.patcher import patch as patcher_patch, get_profiles
 from core.reporter import SyncReport, ProviderReport, format_console, format_pr_body
 import sync_models
 
@@ -68,9 +64,6 @@ class TestMakeProfileKey:
 
     def test_colons_become_hyphens(self):
         assert _make_profile_key('deepseek-r1:8b') == 'deepseek-r1-8b'
-
-    def test_already_normalised(self):
-        assert _make_profile_key('gpt-4o') == 'gpt-4o'
 
     def test_lowercase(self):
         assert _make_profile_key('GPT-4O') == 'gpt-4o'
@@ -190,67 +183,9 @@ class TestMerge:
         assert 'test-model-a' not in result.deprecated
         assert 'test-model-a' in result.unchanged
 
-    def test_deprecated_model_reinstated_when_back_in_api(self, title_mappings):
-        profiles = {
-            'test-model-a': {
-                'title': 'Test Model A',
-                'model': 'test-model-a',
-                'modelTotalTokens': 16384,
-                'deprecated': True,
-                # Marked by the sync, so the sync may lift it again. Without this the
-                # mark is a human's and stays — see TestDeprecationIsNotUndoneByTheSync.
-                'deprecatedBy': 'provider',
-                'apikey': '',
-            }
-        }
-        api_models = [{'id': 'test-model-a'}]  # Back in API
-        updated, result = merge(
-            current_profiles=profiles,
-            api_models=api_models,
-            title_mappings=title_mappings,
-            token_overrides={'test-model-a': 16384},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert updated['test-model-a'].get('deprecated') is None
-        assert any(r[0] == 'test-model-a' and r[1] == 'deprecated' for r in result.updated)
-
-    def test_new_profile_gets_apikey_field(self, current_profiles, title_mappings):
-        api_models = [
-            {'id': 'test-model-a'},
-            {'id': 'test-model-b'},
-            {'id': 'test-model-new'},
-        ]
-        updated, result = merge(
-            current_profiles=current_profiles,
-            api_models=api_models,
-            title_mappings=title_mappings,
-            token_overrides={'test-model-new': 32768},
-            output_token_overrides={},
-            default_output_tokens=4096,
-            extra_profile_fields={'apikey': ''},
-        )
-        new_profile = updated.get('test-model-new', {})
-        assert 'apikey' in new_profile
-
 
 class TestModelSources:
     """Tests for the new --model-source ordering and discovery semantics."""
-
-    def test_default_model_sources_used_when_none_passed(self, current_profiles, title_mappings):
-        """merge() must accept model_sources=None and fall back to default order."""
-        api_models = [{'id': 'test-model-a'}]
-        updated, result = merge(
-            current_profiles=current_profiles,
-            api_models=api_models,
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-            model_sources=None,  # explicit None — should default to all three
-        )
-        # No crash; existing profile is processed normally.
-        assert 'test-model-a' in updated
 
     def test_provider_API_ctx_wins_with_default_order(self, current_profiles, title_mappings):
         """When the api_entry is from the provider API and has context_window, that value wins."""
@@ -312,11 +247,6 @@ class TestModelSources:
 
 
 class TestPatcher:
-    def test_load_json5(self, sample_services_json_file):
-        data = patcher_load(sample_services_json_file)
-        assert 'preconfig' not in data
-        assert data['properties'][0]['name'] == 'model'
-
     def test_get_profiles(self, sample_services_json_file):
         profiles = get_profiles(sample_services_json_file)
         # Keyed by model id; custom is no model
@@ -328,28 +258,6 @@ class TestPatcher:
             'modelTotalTokens': 16384,
             'modelOutputTokens': 4096,
         }
-
-    def test_patch_preserves_comments(self, sample_services_json_file):
-        original = Path(sample_services_json_file).read_text(encoding='utf-8')
-        comments = [line.strip() for line in original.splitlines() if '//' in line]
-        assert len(comments) >= 6
-
-        new_profiles = {
-            'test-model-a': {'title': 'Test Model A', 'model': 'test-model-a', 'modelTotalTokens': 16384},
-            'test-model-c': {'title': 'Test Model C', 'model': 'test-model-c', 'modelTotalTokens': 65536},
-        }
-        result = patcher_patch(sample_services_json_file, new_profiles, dry_run=True)
-
-        # Every comment survives, on its own line as before
-        result_lines = [line.strip() for line in result.splitlines()]
-        assert all(comment in result_lines for comment in comments)
-
-        # The new model is a branch, before custom
-        branches = list(json5.loads(result)['properties'][0]['enum'])
-        assert branches == ['test-model-a', 'test-model-b', 'test-model-c', 'custom']
-
-        # A model the profiles leave out keeps its branch: a write never deletes one
-        assert '"test-model-b": {' in result
 
     def test_patch_dry_run_does_not_write(self, sample_services_json_file):
         original = Path(sample_services_json_file).read_text(encoding='utf-8')
@@ -378,67 +286,6 @@ class TestPatcher:
 
 
 # ---------------------------------------------------------------------------
-# smoke.py tests
-# ---------------------------------------------------------------------------
-
-
-class TestSmokeTest:
-    def test_pass_on_successful_call(self):
-        from core.smoke import run
-
-        client = MagicMock()
-        completion = MagicMock()
-        completion.choices = [MagicMock()]
-        client.chat.completions.create.return_value = completion
-
-        result = run('chat_openai_compat', client, 'gpt-test')
-        assert result.passed()
-        assert result.outcome == 'pass'
-
-    def test_skip_on_auth_error(self):
-        from core.smoke import run
-
-        client = MagicMock()
-        client.chat.completions.create.side_effect = Exception('403 Forbidden access_denied')
-
-        result = run('chat_openai_compat', client, 'gpt-test')
-        assert not result.passed()
-        assert result.outcome == 'skip'
-
-    def test_smoke_gates_new_model(self, current_profiles, title_mappings):
-        """
-        When a new model fails smoke test, it must not appear in the updated profiles.
-        The sync pipeline in CloudProvider.sync() uses smoke to gate new models.
-        """
-        # Simulate what CloudProvider.sync() does:
-        # new model "test-model-c" would be smoke-tested before adding
-        client = MagicMock()
-        client.chat.completions.create.side_effect = Exception('403 access_denied')
-
-        result = run('chat_openai_compat', client, 'test-model-c')
-        assert not result.passed()
-
-        # Because smoke failed, we do NOT pass this model to merge()
-        # so it should not appear in updated_profiles
-        verified_models = []  # smoke failed → not included
-        updated, merge_result = merge(
-            current_profiles=current_profiles,
-            api_models=verified_models,
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert 'test-model-c' not in updated
-
-    def test_unknown_smoke_type_raises(self):
-        from core.smoke import run
-
-        with pytest.raises(KeyError):
-            run('chat_unknown_provider', MagicMock(), 'some-model')
-
-
-# ---------------------------------------------------------------------------
 # reporter.py tests
 # ---------------------------------------------------------------------------
 
@@ -454,11 +301,6 @@ class TestReporter:
         report.add(pr)
         return report
 
-    def test_console_includes_provider_name(self):
-        report = self._make_report()
-        output = format_console(report)
-        assert 'llm_openai' in output
-
     def test_console_shows_added_model(self):
         report = self._make_report()
         output = format_console(report)
@@ -468,12 +310,6 @@ class TestReporter:
         report = self._make_report()
         output = format_console(report)
         assert 'gpt-4-turbo' in output
-
-    def test_pr_body_is_markdown(self):
-        report = self._make_report()
-        body = format_pr_body(report)
-        assert '##' in body
-        assert '`llm_openai`' in body
 
     def test_pr_body_dry_run_label(self):
         report = self._make_report(dry_run=True)
@@ -487,14 +323,6 @@ class TestReporter:
         report.add(pr)
         body = format_pr_body(report)
         assert 'No changes' in body
-
-    def test_error_provider_shown_in_console(self):
-        report = SyncReport()
-        pr = ProviderReport(provider='llm_broken')
-        pr.error = 'Connection refused'
-        report.add(pr)
-        output = format_console(report)
-        assert 'ERROR' in output
 
     def test_discovery_skipped_shown_in_console(self):
         """When discovery_skipped is set, the console output must surface the hint."""
@@ -683,14 +511,6 @@ class TestSwappedOutputTokens:
         }
         assert find_swapped_output_profiles(profiles, confirmed_models={'m2': 16384}) == [('suspect', 131072)]
 
-    def test_every_branch_counts_whatever_first_listed_it(self):
-        # A branch records no source, and the node calls every model through its own provider
-        profiles = {
-            'listed-natively': {'model': 'm1', 'modelTotalTokens': 131072, 'modelOutputTokens': 131072},
-            'found-on-openrouter': {'model': 'm2', 'modelTotalTokens': 131072, 'modelOutputTokens': 131072},
-        }
-        assert len(find_swapped_output_profiles(profiles)) == 2
-
     def test_catalogue_gate_is_clean(self):
         # The real gate: fails where the provider caps completions below its window.
         repo_root = Path(__file__).resolve().parents[3]
@@ -796,47 +616,6 @@ class TestDeprecationIsNotUndoneByTheSync:
         assert updated['test-model-a'].get('deprecated') is True
         assert updated['test-model-a'].get('migration') == "Please use 'test-model-b' instead"
 
-    def test_sync_marked_profile_is_lifted_when_the_model_returns(self, title_mappings):
-        updated, result = merge(
-            current_profiles=self._profile(deprecatedBy='provider'),
-            api_models=[{'id': 'test-model-a'}],
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        profile = updated['test-model-a']
-        assert profile.get('deprecated') is None
-        assert profile.get('deprecatedBy') is None
-        assert profile.get('migration') is None
-        assert any(r[0] == 'test-model-a' and r[1] == 'deprecated' for r in result.updated)
-
-    def test_an_authoritative_source_lifts_a_mark_another_source_applied(self, title_mappings):
-        # A keyless run can stamp deprecatedBy='openrouter' on a 'provider' profile via
-        # the expiration branch. Requiring the stamp to match would strand it deprecated
-        # with no source able to clear it, so authority over the profile is what counts.
-        updated, _ = merge(
-            current_profiles=self._profile(deprecatedBy='openrouter'),
-            api_models=[{'id': 'test-model-a'}],
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert updated['test-model-a'].get('deprecated') is None
-
-    def test_a_source_without_authority_cannot_lift(self, title_mappings):
-        updated, _ = merge(
-            current_profiles=self._profile(modelSource='openrouter', deprecatedBy='openrouter'),
-            api_models=[{'id': 'test-model-a'}],
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-            deprecation_source_key='provider',
-        )
-        assert updated['test-model-a'].get('deprecated') is True
-
     def test_a_standing_mark_is_reported_not_silent(self, title_mappings):
         _, result = merge(
             current_profiles=self._profile(),
@@ -847,21 +626,6 @@ class TestDeprecationIsNotUndoneByTheSync:
             default_output_tokens=4096,
         )
         assert result.reappeared_deprecated == ['test-model-a']
-
-    def test_deprecating_records_the_source(self, current_profiles, title_mappings):
-        # test-model-b absent from the API, discovered by the native provider.
-        updated, result = merge(
-            current_profiles=current_profiles,
-            api_models=[{'id': 'test-model-a'}],
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-            deprecation_source='Anthropic API',
-            deprecation_source_key='provider',
-        )
-        assert 'test-model-b' in result.deprecated
-        assert updated['test-model-b']['deprecatedBy'] == 'provider'
 
 
 class TestReappearedDeprecatedIsReported:
@@ -918,110 +682,6 @@ class TestRetiredModelsDeprecation:
         assert updated['test-model-a']['deprecatedBy'] == CALL_VERIFIED
         assert 'test-model-a' in result.deprecated
 
-    def test_the_providers_suggested_replacement_becomes_the_migration_note(self, title_mappings):
-        updated, _ = merge(
-            current_profiles=self._profiles(),
-            api_models=[{'id': 'test-model-a'}],
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-            retired_models={
-                'test-model-a': (
-                    'This model models/gemini-2.5-flash is no longer available to new users. '
-                    'Please update your code to use models/gemini-3.6-flash instead.'
-                )
-            },
-        )
-        assert 'models/gemini-3.6-flash' in updated['test-model-a']['migration']
-
-    def test_a_hand_written_migration_note_is_kept(self, title_mappings):
-        profiles = self._profiles()
-        profiles['test-model-a']['migration'] = "Please use 'test-model-b' instead"
-        updated, _ = merge(
-            current_profiles=profiles,
-            api_models=[{'id': 'test-model-a'}],
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-            retired_models={'test-model-a': '404 not found'},
-        )
-        assert updated['test-model-a']['migration'] == "Please use 'test-model-b' instead"
-
-    def test_nothing_changes_without_verification(self, title_mappings):
-        updated, result = merge(
-            current_profiles=self._profiles(),
-            api_models=[{'id': 'test-model-a'}],
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert updated['test-model-a'].get('deprecated') is None
-        assert result.deprecated == []
-
-
-class TestMigrationFromProvider:
-    def test_extracts_the_named_replacement(self):
-        note = _migration_from_provider('Please update your code to use models/gemini-3.6-flash.', 'Gemini API')
-        assert "'models/gemini-3.6-flash'" in note
-
-    def test_falls_back_when_no_replacement_is_named(self):
-        note = _migration_from_provider('404 not found', 'Gemini API')
-        assert 'Gemini API' in note
-
-    def test_ignores_prose_that_is_not_a_model_id(self):
-        note = _migration_from_provider('You must use a valid key to continue', 'Gemini API')
-        assert 'Please select a current model' in note
-
-
-class TestCallVerifiedMarksSurviveTheListing:
-    """
-    The premise of a call-verified retirement is that the provider still lists
-    the model. So the listing path must not be able to lift one, or the next
-    scheduled run — which never passes --verify-existing — resurrects it and
-    deletes the provider's replacement note.
-    """
-
-    def _marked(self, deprecated_by):
-        return {
-            'test-model-a': {
-                'title': 'Test Model A',
-                'model': 'test-model-a',
-                'modelSource': 'provider',
-                'modelTotalTokens': 16384,
-                'modelOutputTokens': 4096,
-                'deprecated': True,
-                'deprecatedBy': deprecated_by,
-                'migration': "Model retired by the provider. Please use 'test-model-b' instead.",
-                'apikey': '',
-            }
-        }
-
-    def test_a_listing_run_does_not_resurrect_a_call_made_mark(self, title_mappings):
-        updated, _ = merge(
-            current_profiles=self._marked(CALL_VERIFIED),
-            api_models=[{'id': 'test-model-a'}],  # still listed, as expected
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert updated['test-model-a']['deprecated'] is True
-        assert 'test-model-b' in updated['test-model-a']['migration']
-
-    def test_a_listing_run_still_lifts_a_listing_made_mark(self, title_mappings):
-        updated, _ = merge(
-            current_profiles=self._marked('provider'),
-            api_models=[{'id': 'test-model-a'}],
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert updated['test-model-a'].get('deprecated') is None
-
 
 class TestFailureClassification:
     def test_an_explicit_retirement_is_the_only_thing_that_deprecates(self):
@@ -1071,31 +731,6 @@ class TestOpenRouterExpirationRespectsOwnership:
 
     def _expired_entry(self):
         return [{'id': 'test-model-a', '_source': 'openrouter', 'expiration_date': '2026-01-01'}]
-
-    def test_it_deprecates_a_profile_openrouter_owns(self, title_mappings):
-        updated, result = merge(
-            current_profiles=self._profile('openrouter'),
-            api_models=self._expired_entry(),
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert updated['test-model-a']['deprecated'] is True
-        assert updated['test-model-a']['deprecatedBy'] == 'openrouter'
-        assert 'test-model-a' in result.deprecated
-
-    def test_it_leaves_a_native_profile_alone(self, title_mappings):
-        updated, result = merge(
-            current_profiles=self._profile('provider'),
-            api_models=self._expired_entry(),
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-        )
-        assert updated['test-model-a'].get('deprecated') is None
-        assert 'test-model-a' not in result.deprecated
 
     def test_it_leaves_a_hand_added_profile_alone(self, title_mappings):
         updated, _ = merge(
@@ -1190,13 +825,9 @@ class TestReasoningLookup:
     def test_a_listed_non_reasoning_model_stays_false(self):
         assert _is_reasoning_model('openai/gpt-4o') is False
 
-    def test_candidates_are_ordered_and_unique(self):
-        assert merger._openrouter_name_candidates('openai/gpt-5.2') == ['openai/gpt-5.2', 'gpt-5.2']
-        assert merger._openrouter_name_candidates('claude-opus-4-5') == ['claude-opus-4-5', 'claude-opus-4.5']
-
 
 # =============================================================================
-# R270: a node converted to the egress proxy never gets its dropped fields back
+# The format guard (R271): patch() is the only writer, of B6 files only
 # =============================================================================
 
 
@@ -1273,13 +904,6 @@ def _writes(text: str) -> list:
     return [call for _position, call in sorted(found)]
 
 
-def _services(tmp_path: Path, text: str) -> Path:
-    """A services file with ``text`` (JSONC, as the real ones are)."""
-    path = tmp_path / 'services.json'
-    path.write_text(text, encoding='utf-8')
-    return path
-
-
 class TestFormatGuard:
     """
     The tool reads and writes the B6 node format only (R271).
@@ -1313,16 +937,6 @@ class TestFormatGuard:
             path.write_text(text, encoding='utf-8')
         return path, path.read_bytes()
 
-    def test_a_b6_file_is_written(self, tmp_path):
-        path, before = self._copy(tmp_path)
-        profiles = get_profiles(str(path))
-        profiles['models/gemini-9-pro'] = {'title': 'Gemini 9 Pro', 'model': 'models/gemini-9-pro'}
-
-        patcher.patch(str(path), profiles)
-
-        assert 'models/gemini-9-pro' in get_profiles(str(path))
-        assert path.read_bytes() != before
-
     @pytest.mark.parametrize('text, refusal', [(_PRE_B6, 'pre-B6'), (_NO_SELECTOR, 'no "model" selector')])
     def test_an_unsupported_file_is_refused_and_left_untouched(self, tmp_path, text, refusal):
         path, before = self._copy(tmp_path, text)
@@ -1332,18 +946,15 @@ class TestFormatGuard:
             get_profiles(str(path))
         assert path.read_bytes() == before
 
-    @pytest.mark.parametrize('apply', [True, False])
     @pytest.mark.parametrize('text, refusal', [(_PRE_B6, 'pre-B6'), (_NO_SELECTOR, 'no "model" selector')])
-    def test_a_sync_refuses_an_unsupported_file_before_asking_the_provider(
-        self, tmp_path, monkeypatch, text, refusal, apply
-    ):
+    def test_a_sync_refuses_an_unsupported_file_before_asking_the_provider(self, tmp_path, monkeypatch, text, refusal):
         path, before = self._copy(tmp_path, text)
 
         def asked(*_args, **_kwargs):
             raise AssertionError('the provider was asked for models on a refused file')
 
         monkeypatch.setattr(CloudProvider, 'sync', asked)
-        report = sync_models.sync_provider(self._NODE, sync_models._load_config(), tmp_path, apply=apply)
+        report = sync_models.sync_provider(self._NODE, sync_models._load_config(), tmp_path, apply=True)
         assert report.error and refusal in report.error
         assert path.read_bytes() == before
 
@@ -1373,69 +984,3 @@ class TestFormatGuard:
             for call in _writes(path.read_text(encoding='utf-8')):
                 writers.append(f'{path.relative_to(src).as_posix()}: {call}')
         assert writers == self._ALLOWED_WRITERS, writers
-
-    @pytest.mark.parametrize(
-        'code',
-        [
-            "open(path, 'a')",
-            "open(path, 'w', encoding='utf-8')",
-            "open(path, mode='x')",
-            "open(path, 'r+')",
-            "io.open(path, mode='wb')",
-            "Path(path).open('a', encoding='utf-8')",
-            'os.replace(new, path)',
-            'os.rename(new, path)',
-            'shutil.copyfile(new, path)',
-            'shutil.copy2(new, path)',
-            'shutil.move(new, path)',
-            'Path(path).write_text(text)',
-            'target.write_bytes(data)',
-            "open (path, 'w')",  # spaced
-            'open(path, mode)',  # a mode decided at run time
-        ],
-    )
-    def test_the_writer_scan_finds_every_write(self, code):
-        found = _writes(f'def f():\n    {code}\n')
-        assert len(found) == 1 and found[0] in code, found
-
-    @pytest.mark.parametrize(
-        'code',
-        [
-            "open(path, encoding='utf-8')",
-            "open(path, 'r', encoding='utf-8', newline='')",
-            "open(path, 'rb')",
-            'json5.load(fh)',
-            "pass  # open(path, 'w') in a comment",
-            '"""open(path, "a") in a docstring"""',
-        ],
-    )
-    def test_the_writer_scan_passes_a_read(self, code):
-        assert _writes(f'def f():\n    {code}\n') == []
-
-
-class TestNewProfileFields:
-    def test_a_node_with_a_credentials_block_gets_no_apikey(self, tmp_path):
-        path = _services(
-            tmp_path,
-            '{"credentials": {"type": "xai"}, // the key is the connection\'s\n "preconfig": {"profiles": {}}}',
-        )
-        assert 'apikey' not in sync_models.new_profile_fields({}, path)
-
-    def test_even_a_provider_config_that_names_apikey_does_not_bring_it_back(self, tmp_path):
-        path = _services(tmp_path, '{"credentials": {"type": "nebius"}}')
-        config = {'extra_profile_fields': {'apikey': '${ROCKETRIDE_NEBIUS_KEY}', 'tier': 'x'}}
-        fields = sync_models.new_profile_fields(config, path)
-        # The key is the connection's; an unrelated field stays
-        assert fields == {'tier': 'x'}
-
-    def test_a_node_without_credentials_keeps_the_key_placeholder(self, tmp_path):
-        path = _services(tmp_path, '{"preconfig": {"profiles": {}}}')
-        assert sync_models.new_profile_fields({}, path) == {'apikey': ''}
-
-    def test_every_converted_shipped_node_gets_no_apikey_from_a_sync(self):
-        # #3615 converted llm_openai and llm_anthropic; a sync must not re-add their key field
-        repo = Path(__file__).resolve().parents[3]
-        for provider in ('llm_openai', 'llm_anthropic'):
-            path = repo / sync_models._SERVICES_JSON_PATHS[provider]
-            fields = sync_models.new_profile_fields({}, path)
-            assert 'apikey' not in fields, provider

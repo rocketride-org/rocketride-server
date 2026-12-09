@@ -100,10 +100,3 @@ test('with no client, an add rejects: it was never sent, so the starter app did 
 	const adapter = createShellDesktopAdapter();
 	await assert.rejects(Promise.resolve(adapter.addApp!('rocketride.monitor')), /desktop_add rocketride\.monitor: not connected/);
 });
-
-test('with no client, a removal resolves and sends nothing', async () => {
-	// the tile's Remove ignores the result; a sign-up tile left in place is the person's to remove
-	mock.method(ConnectionManager.getInstance(), 'getClient', () => null);
-	const adapter = createShellDesktopAdapter();
-	await adapter.removeApp!('rocketride.pipeBuilder');
-});

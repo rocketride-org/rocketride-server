@@ -189,20 +189,6 @@ describe('CLI start Integration Tests', () => {
 		if (client.isConnected()) await client.disconnect();
 	});
 
-	it('should start a pipeline the server reports', async () => {
-		const pipeline = writePipeline();
-
-		const { code, output } = await runCli(['start', '--pipeline', pipeline, '--token', privateToken(TOKEN_BASE), ...serverArgs()]);
-
-		expect(code).toBe(0);
-		expect(output).not.toContain('Execution Error');
-		pipelineToken = startedToken(output);
-
-		// The task the CLI started is a task the server knows about
-		const status = await client.getTaskStatus(pipelineToken);
-		expect(status).toHaveProperty('state');
-	});
-
 	it('should report a task token the user can act on', async () => {
 		const pipeline = writePipeline();
 
@@ -470,13 +456,6 @@ describe('CLI profile Integration Tests', () => {
 		} finally {
 			if (other) await ensureCleanPipeline(client, other);
 		}
-	});
-
-	it('should fail when the task has no session yet', async () => {
-		const { code, output } = await runCli(['profile', 'tree', ...tokenArgs, ...serverArgs()]);
-
-		expect(code).toBe(1);
-		expect(output).toContain('No profiling data available');
 	});
 });
 

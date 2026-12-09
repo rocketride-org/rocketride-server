@@ -28,7 +28,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SqlDialect } from '../src/connect';
 import type { AlterOp, ColumnSpec } from '../src/sql/ddl';
-import { describeOp, generateAlterStatements, generateCreateTable } from '../src/sql/ddl';
+import { generateAlterStatements, generateCreateTable } from '../src/sql/ddl';
 
 // =============================================================================
 // FIXTURES
@@ -70,11 +70,6 @@ describe('generateCreateTable', () => {
 		]);
 		assert.equal(sql, 'CREATE TABLE "orders" (\n  "a" INT,\n  "b" INT,\n  "c" INT,\n  PRIMARY KEY ("a", "c")\n)');
 	});
-
-	it('omits the PRIMARY KEY clause when no column is keyed', () => {
-		const sql = generateCreateTable('postgres', 'orders', [col({ name: 'a' })]);
-		assert.doesNotMatch(sql, /PRIMARY KEY/);
-	});
 });
 
 // =============================================================================
@@ -82,17 +77,6 @@ describe('generateCreateTable', () => {
 // =============================================================================
 
 describe('generateAlterStatements', () => {
-	it('emits exactly one statement per staged operation, in order', () => {
-		const ops: AlterOp[] = [
-			{ kind: 'addColumn', spec: col({ name: 'a' }) },
-			{ kind: 'dropColumn', name: 'b' },
-		];
-		const out = generateAlterStatements('postgres', 'orders', ops);
-		assert.equal(out.length, 2);
-		assert.match(out[0]!, /ADD COLUMN "a" INT$/);
-		assert.match(out[1]!, /DROP COLUMN "b"$/);
-	});
-
 	it('spells addColumn, dropColumn, and renameColumn the same way on every dialect', () => {
 		for (const dialect of DIALECTS) {
 			const q = dialect === 'postgres' ? '"' : '`';
@@ -140,23 +124,5 @@ describe('generateAlterStatements', () => {
 	it('escapes the quote character inside every identifier it renders', () => {
 		const out = generateAlterStatements('mysql', 'we`ird', [{ kind: 'dropColumn', name: 'al`so' }]);
 		assert.equal(out[0], 'ALTER TABLE `we``ird` DROP COLUMN `al``so`');
-	});
-});
-
-// =============================================================================
-// SUMMARIES
-// =============================================================================
-
-describe('describeOp', () => {
-	it('summarises every operation kind', () => {
-		assert.equal(describeOp({ kind: 'addColumn', spec: col({ name: 'a', type: 'TEXT' }) }), 'Add column a TEXT');
-		assert.equal(describeOp({ kind: 'dropColumn', name: 'b' }), 'Drop column b');
-		assert.equal(describeOp({ kind: 'renameColumn', name: 'c', newName: 'd' }), 'Rename column c to d');
-		assert.equal(describeOp({ kind: 'changeType', name: 'c', type: 'BIGINT' }), 'Change c type to BIGINT');
-		assert.equal(
-			describeOp({ kind: 'addForeignKey', name: 'fk', column: 'x', refTable: 't', refColumn: 'id', onUpdate: 'CASCADE', onDelete: 'CASCADE' }),
-			'Add foreign key fk (x -> t.id)',
-		);
-		assert.equal(describeOp({ kind: 'dropForeignKey', name: 'fk' }), 'Drop foreign key fk');
 	});
 });

@@ -24,7 +24,6 @@ import socket
 import sys
 import threading
 import types
-from pathlib import Path
 from unittest.mock import MagicMock, create_autospec
 
 import httpx
@@ -112,13 +111,6 @@ def test_a_collection_that_is_not_text_is_a_warning_not_an_exception(warnings):
     pinecone_validator.check_collection({'collection': 7})
 
     assert warnings == ['Collection name must be text']
-
-
-def test_the_validator_imports_no_sdk_or_probe_helper():
-    """The probe's imports and helpers are gone with it."""
-    source = Path(pinecone_validator.__file__).read_text(encoding='utf-8')
-    for gone in ('from pinecone', 'import depends', 'list_indexes(', 'probe_connection', '_format_error'):
-        assert gone not in source, gone
 
 
 # =============================================================================
