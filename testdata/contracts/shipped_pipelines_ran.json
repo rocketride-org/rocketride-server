@@ -1,5 +1,5 @@
 {
-	"comment": "Every component the rewrite of the shipped pipelines into the current format changed: the values its old file ran with (the old node-config format read the way the old node read it, profiles applied) that are settings of its node now, which the new file must resolve to through the node schema, defaults filled in (test_bundled_pipe_scopes). \"equivalent\" names a member whose form changed while its meaning did not; \"notASettingNow\" names the old members its node no longer takes (moved to its connection, or removed). Taken from the files before the rewrite.",
+	"comment": "Every component the rewrite of the shipped pipelines into the current format changed: the values its old file ran with (the old node-config format read the way the old node read it, profiles applied) that are settings of its node now, which the new file must resolve to through the node schema, defaults filled in (test_bundled_pipe_scopes). \"equivalent\" names a member whose form changed while its meaning did not; \"notASettingNow\" names the old members its node no longer takes (moved to its connection, or removed). Taken from the files before the rewrite. A value an old file took from a ${ROCKETRIDE_...} placeholder, which no pipeline takes now, is the value the file writes in its place, or is left out where the node takes it from its connection.",
 	"cases": [
 		{
 			"file": "apps/aparavi-ui/src/aparavi.pipe",
@@ -51,10 +51,7 @@
 			"id": "aparavi_aql_1",
 			"provider": "aparavi_aql",
 			"ran": {
-				"db_description": "Enterprise file metadata — documents, emails, images, and other files from connected data sources.",
-				"password": "${ROCKETRIDE_APARAVI_PASSWORD}",
-				"url": "${ROCKETRIDE_APARAVI_URL}",
-				"user": "${ROCKETRIDE_APARAVI_USER}"
+				"db_description": "Enterprise file metadata — documents, emails, images, and other files from connected data sources."
 			}
 		},
 		{
@@ -938,17 +935,15 @@
 			"id": "tool_guild_1",
 			"provider": "tool_guild",
 			"ran": {
-				"agent": "${ROCKETRIDE_GUILD_AGENT}",
-				"apiKeyId": "${ROCKETRIDE_GUILD_KEY_ID}",
-				"apiKeySecret": "${ROCKETRIDE_GUILD_KEY_SECRET}",
+				"agent": "your-agent",
 				"baseUrl": "https://app.guild.ai",
 				"maxSessions": 10,
-				"owner": "${ROCKETRIDE_GUILD_OWNER}",
+				"owner": "your-guild-owner",
 				"resultMode": "wait",
 				"timeout": 300,
 				"type": "tool_guild",
 				"verifyTls": true,
-				"workspace": "${ROCKETRIDE_GUILD_WORKSPACE}"
+				"workspace": "your-workspace"
 			}
 		},
 		{
@@ -996,17 +991,15 @@
 			"id": "tool_guild_1",
 			"provider": "tool_guild",
 			"ran": {
-				"agent": "${ROCKETRIDE_GUILD_AGENT}",
-				"apiKeyId": "${ROCKETRIDE_GUILD_KEY_ID}",
-				"apiKeySecret": "${ROCKETRIDE_GUILD_KEY_SECRET}",
+				"agent": "your-agent",
 				"baseUrl": "https://app.guild.ai",
 				"maxSessions": 10,
-				"owner": "${ROCKETRIDE_GUILD_OWNER}",
+				"owner": "your-guild-owner",
 				"resultMode": "wait",
 				"timeout": 300,
 				"type": "tool_guild",
 				"verifyTls": true,
-				"workspace": "${ROCKETRIDE_GUILD_WORKSPACE}"
+				"workspace": "your-workspace"
 			}
 		},
 		{
@@ -1043,7 +1036,7 @@
 			"id": "agent_1_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1061,7 +1054,7 @@
 			"id": "sub_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1070,7 +1063,7 @@
 			"id": "agent_1_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1088,7 +1081,7 @@
 			"id": "sub_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1097,7 +1090,7 @@
 			"id": "agent_1_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1115,7 +1108,7 @@
 			"id": "sub_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1124,7 +1117,7 @@
 			"id": "agent_1_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1151,7 +1144,7 @@
 			"id": "sub_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1160,7 +1153,7 @@
 			"id": "agent_1_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1178,7 +1171,7 @@
 			"id": "main_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1661,7 +1654,7 @@
 			"id": "chroma_1",
 			"provider": "chroma",
 			"ran": {
-				"collection": "${ROCKETRIDE_COLLECTION_NAME}",
+				"collection": "documents",
 				"serverName": "chroma"
 			},
 			"notASettingNow": [
@@ -1694,7 +1687,7 @@
 			"id": "chroma_2",
 			"provider": "chroma",
 			"ran": {
-				"collection": "${ROCKETRIDE_COLLECTION_NAME}",
+				"collection": "documents",
 				"serverName": "chroma",
 				"top_k": 50
 			},
@@ -1856,7 +1849,7 @@
 			"id": "agent_llm_1",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1874,7 +1867,7 @@
 			"id": "sub_llm_1",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1883,7 +1876,7 @@
 			"id": "agent_1_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1901,7 +1894,7 @@
 			"id": "agent_2_llm",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -1919,7 +1912,7 @@
 			"id": "sub_llm2",
 			"provider": "llm_openai_api",
 			"ran": {
-				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			}
 		},
@@ -2506,13 +2499,11 @@
 			"id": "tool_git_1",
 			"provider": "tool_git",
 			"ran": {
-				"authType": "token",
+				"authType": "connection",
 				"readOnlyMode": true,
-				"repoPath": "${ROCKETRIDE_GIT_REPO_PATH}",
+				"repoPath": "/path/to/your/repository",
 				"safeMode": true,
-				"token": "${ROCKETRIDE_GITHUB_TOKEN}",
-				"type": "tool_git",
-				"username": "git"
+				"type": "tool_git"
 			},
 			"notASettingNow": [
 				"sshKey",
