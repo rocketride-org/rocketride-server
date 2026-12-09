@@ -70,10 +70,13 @@ HEAD = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED, NOT DEFERRABLE'
 
 def test_every_door_opening_states_its_isolation_before_anything_takes_a_snapshot(monkeypatch):
     assert transaction_head() == HEAD
-    # A unit: read-write first, then the isolation, before the reset, the pins and the clear
+    # A unit: the reset (headed by the isolation) and the clear committed, then the unit's own transaction:
+    # read-write first, then the isolation, before the pins
     conn = _Conn()
     _backend(conn)._set_pg_bounds(conn, 5)
-    assert conn.sent[0].startswith(f'{database._PG_READ_WRITE}; {HEAD}; RESET SESSION AUTHORIZATION; ')
+    reset, own = conn.sent[0].split('; COMMIT; BEGIN; ')
+    assert reset.startswith(f'{HEAD}; RESET SESSION AUTHORIZATION; ') and reset.endswith(SESSION_CLEAR)
+    assert own.startswith(f'{database._PG_READ_WRITE}; {HEAD}; ')
     # A read: the reset (headed by the isolation) committed, then the read's own transaction stated in full
     read = database._pg_read_only_statements(5)[0]
     reset, own = read.split('; COMMIT; BEGIN; ')
@@ -85,7 +88,9 @@ def test_every_door_opening_states_its_isolation_before_anything_takes_a_snapsho
     backend = _backend(conn)
     backend._begin({})
     backend._holds_slot = False
-    assert conn.sent[0].startswith(f'{database._PG_READ_WRITE}; {HEAD}; ')
+    reset, own = conn.sent[0].split('; COMMIT; BEGIN; ')
+    assert reset.startswith(HEAD) and reset.endswith(SESSION_CLEAR)
+    assert own.startswith(f'{database._PG_READ_WRITE}; {HEAD}; ')
 
 
 def test_the_defaults_a_begin_reads_are_bound_and_pinned():
@@ -201,6 +206,7 @@ _STATE = (
 
 @pytest.mark.parametrize('pooled', [False, True])
 @pytest.mark.parametrize('opening', ['unit', 'read'])
+@pytest.mark.live_pg
 def test_live_a_left_default_never_reaches_the_next_unit_or_read_and_a_read_clears_it_for_good(pooled, opening):
     """The door's exact opening on a session that left serializable, deferrable, read-only defaults."""
     conn = _connect(_dsn(pooled))
@@ -211,7 +217,10 @@ def test_live_a_left_default_never_reaches_the_next_unit_or_read_and_a_read_clea
             # psycopg2's BEGIN now opens SERIALIZABLE, DEFERRABLE, READ ONLY; the opening states its own
             reset = session_reset(conn.get_parameter_status)
             message = {
-                'unit': f'{database._PG_READ_WRITE}; {reset}; {database._pg_bounds(5)}; {SESSION_CLEAR}',
+                'unit': (
+                    f'{reset}; {SESSION_CLEAR}; {database._PG_RECOMMIT}; {database._PG_READ_WRITE}; {HEAD}; '
+                    f'{database._pg_bounds(5)}'
+                ),
                 'read': database._pg_read_only_statements(5, reset=reset)[0],
             }[opening]
             cur.execute(message)
@@ -240,6 +249,7 @@ def _rows(body):
     return [json.loads(row) if isinstance(row, (bytes, bytearray)) else row for row in body['rows']]
 
 
+@pytest.mark.live_pg
 def test_live_behind_pgbouncer_a_default_one_handle_leaves_never_reaches_another_handles_unit_or_read():
     """
     Handle A leaves the defaults (a function made on a direct connection: the rules refuse the SET itself, and the
@@ -298,6 +308,7 @@ def test_live_behind_pgbouncer_a_default_one_handle_leaves_never_reaches_another
 # ==== The hosted tenant role holds no way to the host =============================
 
 
+@pytest.mark.live_pg
 def test_live_the_tenant_role_is_no_superuser_and_holds_no_server_file_or_program_role():
     """
     COPY to or from a PROGRAM or a server file is the database role's own privilege, left to it: so the
@@ -355,6 +366,7 @@ def test_a_bc_date_or_a_huge_interval_is_refused_naming_its_column_and_type():
         ("SELECT ARRAY['0001-01-01 BC'::date] AS days", 'days', 'date[]'),
     ],
 )
+@pytest.mark.live_pg
 def test_live_a_bc_date_or_a_huge_interval_is_refused_in_the_doors_words(sql, column, sql_type):
     from ai.egress.doors.backend import DoorQueryFailure
 
@@ -395,6 +407,7 @@ def test_a_node_cannot_set_the_servers_memory_settings(name):
 
 
 @pytest.mark.parametrize('pooled', [False, True])
+@pytest.mark.live_pg
 def test_live_inside_the_nodes_transaction_the_memory_settings_are_put_back_before_every_statement(pooled):
     """
     A function made on a direct connection raises work_mem for the session; inside the node's transaction the next
@@ -430,6 +443,7 @@ def test_live_inside_the_nodes_transaction_the_memory_settings_are_put_back_befo
 
 
 @pytest.mark.parametrize('pooled', [False, True])
+@pytest.mark.live_pg
 def test_live_a_function_bodys_work_mem_never_reaches_the_next_unit(pooled):
     """
     The door refuses a DO block on PostgreSQL; a function's body, made on a direct connection, may set work_mem for
@@ -461,6 +475,7 @@ def test_live_a_function_bodys_work_mem_never_reaches_the_next_unit(pooled):
 
 
 @pytest.mark.parametrize('pooled', [False, True])
+@pytest.mark.live_pg
 def test_live_three_concurrent_hash_aggregates_asking_for_1gb_are_refused_before_they_run(pooled):
     """
     Three concurrent hash aggregates, with the bind in place: each of three node transactions asks for work_mem
@@ -514,6 +529,7 @@ def test_live_three_concurrent_hash_aggregates_asking_for_1gb_are_refused_before
 _ACCOUNT = "changes the tenant's account for every later session; the database's owner does that, not a node"
 
 
+@pytest.mark.live_pg
 def test_live_what_changes_the_tenants_account_is_refused_at_the_door_and_never_reaches_the_server():
     """
     Each statement the tenant role CAN run on itself (verified as doors_audit_t1_rw): refused in the door's words,
@@ -578,6 +594,7 @@ def test_live_what_changes_the_tenants_account_is_refused_at_the_door_and_never_
         ('DROP DATABASE doors_audit_t1', '25001'),
     ],
 )
+@pytest.mark.live_pg
 def test_live_the_neighbours_the_tenant_role_cannot_run_are_refused_by_the_server(sql, code):
     """No door rule is needed for these: the server refuses the tenant role (or the door refuses one of its family)."""
     from ai.egress.doors.backend import DoorQueryFailure
@@ -597,6 +614,7 @@ def test_live_the_neighbours_the_tenant_role_cannot_run_are_refused_by_the_serve
         assert isinstance(refused.value, StatementError), words
 
 
+@pytest.mark.live_pg
 def test_live_object_grants_on_the_tenants_own_table_stay_the_nodes():
     door = _door(_dsn(False), 'account:grant')
     table = f'rr_acct_{uuid4().hex[:6]}'
@@ -763,6 +781,7 @@ def test_the_account_forms_are_still_refused_in_the_account_words(sql):
         assert told is not None and _ACCOUNT in told, told
 
 
+@pytest.mark.live_pg
 def test_live_a_routines_set_of_a_bound_setting_never_reaches_the_server():
     """
     As the tenant role: CREATE FUNCTION ... SET work_mem (as every routine's creation
@@ -818,6 +837,7 @@ def test_live_a_routines_set_of_a_bound_setting_never_reaches_the_server():
         "'work_mem')",
     ],
 )
+@pytest.mark.live_pg
 def test_live_an_aggregate_over_set_config_never_reaches_the_server(sql):
     """As the tenant role: refused, nothing created, nothing to call."""
     door = _door(_dsn(False), 'routine:aggregate')
@@ -836,6 +856,7 @@ def test_live_an_aggregate_over_set_config_never_reaches_the_server(sql):
     assert _SUPPORT in str(refused.value) and created == [{'e': False}]
 
 
+@pytest.mark.live_pg
 def test_live_alter_user_mapping_reaches_the_server_again():
     """
     As the tenant role: ALTER USER MAPPING was refused at the door as ALTER USER; now it is the
@@ -879,6 +900,7 @@ def test_a_cancel_that_was_no_deadline_says_so_and_a_deadline_keeps_the_timeouts
     assert database._cancelled_words(other, True) is other
 
 
+@pytest.mark.live_pg
 def test_live_the_watchdogs_cancel_at_the_deadline_is_told_as_the_timeout():
     import threading
     import time
@@ -909,6 +931,7 @@ def test_live_the_watchdogs_cancel_at_the_deadline_is_told_as_the_timeout():
 
 
 @pytest.mark.timeout(400)
+@pytest.mark.live_pg
 def test_live_behind_pgbouncer_a_begin_past_the_databases_server_connections_is_busy_naming_the_limit():
     """
     The pooler gives the database 3 server connections (as the hosted one does, per instance): with all 3 held,

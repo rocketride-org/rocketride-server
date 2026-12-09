@@ -54,11 +54,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import ssl
 import uuid
 from typing import Any, Dict, Optional
 
-import certifi
 import httpx
 from rocketlib import IGlobalBase, debug
 
@@ -93,8 +91,10 @@ class IGlobal(IGlobalBase):
         gates, which are the node's settings: every other setting is a
         per-call parameter.
         """
-        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
+        # roots, the server's outbound CA and the connection's own CA
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         cfg = self.config
 
@@ -114,12 +114,9 @@ class IGlobal(IGlobalBase):
         # one of Hotdata's alternate environments its address and private CA
         creds = self.server.credentials('hotdata')
         fields = creds.fields
-        verify: Any = True
-        if fields.get('caCertificate'):
-            # The connection's CA is trusted beside the usual roots (certifi's, which httpx otherwise uses), never
-            # instead of them
-            verify = ssl.create_default_context(cafile=certifi.where())
-            verify.load_verify_locations(cadata=fields['caCertificate'])
+        # No environment, the operator's outbound proxy, and the usual roots (certifi's, which httpx otherwise
+        # uses) with the server's outbound CA and the connection's own CA beside them, never instead of them
+        ca = str(fields.get('caCertificate') or '')
 
         # Step 3: the clients. The API client sends the key and workspace to
         # the connection's Hotdata API; the upload client PUTs to the storage
@@ -128,16 +125,16 @@ class IGlobal(IGlobalBase):
         # budget (its job_timeout_secs) rides a per-call view
         self.client = HotdataClient(
             http=httpx.Client(
-                trust_env=False,
+                **httpx_kwargs(extra_pem=ca),
                 cookies=no_cookies(),
                 base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
                 headers={
                     'Authorization': f'Bearer {fields["apikey"].strip()}',
                     'X-Workspace-Id': fields['workspace'].strip(),
                 },
-                verify=verify,
             ),
-            uploads=httpx.Client(trust_env=False, cookies=no_cookies()),
+            # The storage URL an upload names goes out the same way: the operator's proxy and roots
+            uploads=httpx.Client(**httpx_kwargs(), cookies=no_cookies()),
         )
 
         # Step 4: the name a caller's scratch database of this configuration is

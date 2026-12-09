@@ -37,7 +37,7 @@ in `ROCKETRIDE_APPS.md`.
 
 ### Exact field order
 
-`components` **must be the first field**. `project_id`, `viewport`, and `version` go at the
+`components` **must be the first field**. `project_id`, `viewport`, `schema` and `version` go at the
 bottom. This is the canonical layout the editor tooling expects and every shipped example uses.
 
 > **Pitfall 2 — `project_id` at the top.** Files with `project_id` or `source` before
@@ -56,6 +56,7 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 	],
 	"project_id": "echo",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }
 ```
@@ -67,6 +68,7 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 | `components` | yes | FIRST | Array of pipeline component objects; every `id` unique |
 | `project_id` | yes | bottom | Literal short id, unique per file: one dot-free segment of letters, digits, `_` or `-`. Never a variable |
 | `viewport` | yes | bottom | Editor pan/zoom state; default `{ "x": 0, "y": 0, "zoom": 1 }` |
+| `schema` | yes | bottom | The pipeline format marker; write `2` |
 | `version` | yes | bottom | Pipeline format version; write `1` |
 | `source` | optional | — | ID of the entry-point component; see Source Nodes |
 | `name`, `description` | optional | — | Display name (the registry's `pipelineName`; the file stem when absent) and store description |
@@ -347,35 +349,17 @@ flows through.
 - Discover a component's schema with `get_service(provider)` / `getService(provider)`; the
   catalog summary carries no config schema.
 
-### Converting pipelines written against the old format
+### Pipelines written against the old format
 
 Pipelines saved before this format stored a `profile` key, a block named after the profile
-and flat keys, plus a per-node `"parameters": {}` stub:
-
-```json
-"config": {
-	"profile": "openai-5",
-	"openai-5": { "apikey": "" },
-	"parameters": {}
-}
-```
-
-(The `apikey` above is how such pipelines carried their key; never write one. A node that now takes a
-connection, as `llm_openai` does, drops it on conversion with a warning: its key is the
-connection's, chosen in Settings > Agent Connections.)
-
-The server converts that shape automatically wherever a pipeline arrives (validate, start,
-publish), from migration data each pre-existing node carries: the profile becomes the
-selector value, the block's keys land at their new paths, the old defaults and stubs are
-dropped, and a value for a leaf that is now a constant is removed with a warning. The
-converted text is returned (`validate()` → `converted` + `conversion`; `convert()` for a
-plain rewrite) and nothing is written back server-side: save the returned pipeline to make
-the file current. A component the converter cannot map (a key that was never declared, a
-profile that never existed, a credential the node now requires) is an error naming the
-component and the key; that component keeps its original config until you fix it. A
-converted pipeline with no `name` is named after the name hint `convert()` was given (the
-IDE passes the file name), else its `project_id`, never a GUID: an old GUID-id pipeline
-converted with no hint is named `Pipeline`.
+and flat keys, plus a per-node `"parameters": {}` stub, and carried no format marker.
+Nothing converts them any more: a whole pipeline without `"schema": 2` at its root is
+refused at validate, start and publish with `This pipeline was saved without its format
+marker: add "schema": 2 to the pipeline` (a deployed version: `... and publish it again`).
+Rewrite such a file in the current format: each setting at its schema path, the old
+`profile` replaced by the node's own selector value, and no `parameters` stub. Then add the
+marker. A setting the node no longer declares is refused by name, so the editor's node panel
+points at each leftover.
 
 ### LLM model selection (`llm_openai`)
 
@@ -929,7 +913,7 @@ webhook → llamaparse | landing_ai_parse | reducto → (text/table) → ...
 Three cloud parsers are drop-in alternatives to the built-in `parse` for the `tags →
 text/table` step. None of them holds a key: each one's key (and region) is its connection's,
 chosen in Settings > Agent Connections, and a `.pipe` names no connection and has no `api_key`
-field (one saved with a key converts, the key dropped with a warning):
+field (a pipeline saved with one is refused at validate, start and publish, naming it):
 
 | Provider | Strengths | Key config |
 | --- | --- | --- |
@@ -1242,7 +1226,8 @@ Neither node holds a host, user or password: each logs in with a
 `postgres` connection that holds the server's address and login and allows the write tier and
 the node's `database` (a scope field: a literal, never `${...}`, rule 5 of the substitution
 rules). A run with no connection chosen for the node is refused (`TASK_AUTH_REQUIRED`), and a
-pipeline's old `host`/`port`/`user`/`password` are dropped on conversion.
+pipeline that still writes the old `host`/`port`/`user`/`password` is refused at validate, start
+and publish, naming each as a setting the node does not declare.
 
 Wiring is identical to `qdrant` (Starter 2 / Pattern 3) — only the config block changes:
 `{ "database": "rocketride", "collection": "documents", "similarity": "cosine" }`. Both can also
@@ -1330,6 +1315,7 @@ through `ocr`, whose text merges into the same `ner` node.
 	],
 	"project_id": "6744c740-0cdb-4667-b471-6c31d17d92d2",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }
 ```
@@ -1364,6 +1350,7 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 	],
 	"project_id": "1327e7c0-8479-4ab7-a319-c4dc944daeb5",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }
 ```
@@ -1408,7 +1395,7 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
 ## Validation Checklist
 
 - [ ] File named with `.pipe` extension
-- [ ] `components` is the FIRST field; `project_id`, `viewport`, `version` at the bottom
+- [ ] `components` is the FIRST field; `project_id`, `viewport`, `schema: 2`, `version` at the bottom
 - [ ] `project_id` is a fresh literal short id, one dot-free segment (never a variable, never reused)
 - [ ] Every component `id` unique; every `provider` exists in the catalog (`getServices()`)
 - [ ] Every component has a `config` object (even `{}`)

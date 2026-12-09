@@ -62,14 +62,13 @@ attempting a network probe.
 
 **Collection** partitions memory operations inside the chosen database and
 defaults to `default`. Change it to isolate separate users or workspaces that
-share a HydraDB database. It is a per-call parameter: a pipeline may expose it
-in its `parameters` map, and each call may then send its own collection, so one
-node serves every user or workspace. It is not a tool argument: no tool takes a
-collection, and an agent cannot choose one through its tool calls, so it stays
-in the collection its caller picked. The call's collection applies to
-ingestion, recall, and relation inspection alike, so a memory stored in one
-collection is not retrieved by a call that names another. A collection that is
-blank after trimming fails the tool call rather than falling back to
+share a HydraDB database. It is the node's setting, not a per-call parameter:
+the node reads it once when the pipeline starts, a pipeline cannot expose it in
+its `parameters` map, and a call cannot name another collection. It is not a
+tool argument either: no tool takes a collection, so an agent cannot choose one.
+To serve several users or workspaces, give each its own node. The collection
+applies to ingestion, recall, and relation inspection alike. A collection that
+is blank after trimming fails the pipeline's start rather than falling back to
 `default`.
 
 ### Max results
@@ -165,7 +164,7 @@ list while still returning the raw response under `result`.
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `hydradb.api_key` | `string` | **API Key**<br/>HydraDB API key. Falls back to the HYDRA_DB_API_KEY environment variable if left blank. |  |
-| `hydradb.collection` | `string` | **Collection**<br/>Collection scope within the database (per-user/workspace partition for memories). | `"default"` |
+| `hydradb.collection` | `string` | **Collection**<br/>Collection scope within the database (per-user/workspace partition for memories). Every tool call stays in it: a call cannot name another. | `"default"` |
 | `hydradb.database` | `string` | **Database**<br/>HydraDB database - the space that stores your context. Create one in the HydraDB dashboard. |  |
 | `hydradb.max_results` | `integer` | **Max results**<br/>Default maximum number of results returned by recall_memory. | `10` |
 | `hydradb.profile` | `string` |  | `"default"` |

@@ -50,7 +50,9 @@
 	//
 	// Optional:
 	//		Local property definitions. Every field is stored flat; the
-	//		database is required. The API key and the endpoint are the
+	//		database is required. The database and the collection are the
+	//		node's own settings, never a call's, so a call cannot point the
+	//		node at another collection. The API key and the endpoint are the
 	//		connection's (see "credentials" below), never the node's.
 	//
 	"propertyDefinitions": {
@@ -85,9 +87,7 @@
 			"title": "Collection",
 			"default": "default",
 			"minLength": 1,
-			"description": "Collection scope within the database (per-user/workspace partition for memories).",
-			"param": true,
-			"tool": false
+			"description": "Collection scope within the database (per-user/workspace partition for memories). Every tool call stays in it: a call cannot name another."
 		},
 		"hydradb.max_results": {
 			"type": "integer",

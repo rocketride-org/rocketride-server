@@ -1819,6 +1819,53 @@ TEST_CASE("store::Services::credentialBlocks") {
     }
 }
 
+//-----------------------------------------------------------------------------
+// One services file per node type: the walk never lets a second file stand in
+// for the first by walk order
+//-----------------------------------------------------------------------------
+TEST_CASE("store::Services::oneFilePerType") {
+    // A node with no connection, of the given protocol and title
+    const auto plainNode = [](const char *protocol, const char *title) {
+        return _ts(R"js({ "protocol": ")js", protocol, R"js(://", "title": ")js", title,
+                   R"js(", "properties": [] })js");
+    };
+
+    SECTION("two files defining one type stop the load, naming both, and nothing registers") {
+        const auto root = writeFixture("one-file-per-type-twice",
+                                       {{"fx_first/services.json", plainNode("fxtwice", "Fx First")},
+                                        {"fx_other/services.json", plainNode("fxtwiceother", "Fx Other")},
+                                        {"fx_second/services.json", plainNode("fxtwice", "Fx Second")}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "The node type fxtwice is defined in");
+        CHECK(refusal(ccode).contains("fx_first"));
+        CHECK(refusal(ccode).contains("fx_second"));
+        CHECK(refusal(ccode).contains("one services file defines each node type"));
+        // A refused directory registers nothing: neither claimant, nor the type beside them
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxtwice"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxtwiceother"));
+    }
+
+    SECTION("a type is one type in any letter case") {
+        const auto root = writeFixture("one-file-per-type-case",
+                                       {{"fx_lower/services.json", plainNode("fxcased", "Fx Lower")},
+                                        {"fx_upper/services.json", plainNode("FxCased", "Fx Upper")}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "is defined in");
+        CHECK(refusal(ccode).contains("fx_lower"));
+        CHECK(refusal(ccode).contains("fx_upper"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxcased"));
+    }
+
+    SECTION("one file per type loads as before") {
+        const auto root = writeFixture("one-file-per-type-once",
+                                       {{"fx_a/services.json", plainNode("fxoncea", "Fx A")},
+                                        {"fx_b/services.json", plainNode("fxonceb", "Fx B")}});
+        loadFixture(root);
+        CHECK(IServices::getServiceDefinition((Text) "fxoncea"));
+        CHECK(IServices::getServiceDefinition((Text) "fxonceb"));
+    }
+}
+
 TEST_CASE("store::Services::aliasCycles") {
     SECTION("a self-referencing alias") {
         auto schema = resolveFixture(fixture(
@@ -2485,9 +2532,13 @@ except AssertionError:
 except Exception:
     pass
 
-# Validation encrypts what the definition marks secret: a user's node secret
-# stays in the clear unless validation sees the custom definition. The value
-# lives at its path from the config root
+# VALIDATION NO LONGER MOVES A SECRET OUT OF A CONFIG. It used to lift a
+# value the definition marks secret into an encrypted secureParameters block;
+# nothing opens such a block any more, so nothing writes one either and the
+# value is kept exactly as it was saved. The secret marking therefore changes
+# nothing about what validate echoes back, which is the whole point of the
+# removal being visible here: a definition that marks the field and one that
+# does not now give the same answer
 secret = dict(custom, propertyDefinitions={'custom_py.apikey': {'type': 'string', 'title': 'Key', 'secret': True}},
               properties=['custom_py.apikey'])
 def pipeline():
@@ -2495,15 +2546,18 @@ def pipeline():
         {'id': 'c1', 'provider': 'custom_py', 'config': {'apikey': 's3cret-key'}}]}}
 assert 's3cret-key' in json.dumps(rocketlib.validatePipeline(pipeline()))
 validated = json.dumps(rocketlib.validatePipeline(pipeline(), custom=[secret]))
-assert 's3cret-key' not in validated and 'secureParameters' in validated, validated
+assert 's3cret-key' in validated, validated
+assert 'secureParameters' not in validated, validated
 
 # The component form too: the node has no factory here, so only the schema
-# checks and the encryption apply
+# checks apply
 def component():
     return {'component': {'id': 'c1', 'provider': 'custom_py', 'config': {'apikey': 's3cret-key'}}}
 validated = rocketlib.validatePipeline(component(), custom=[secret])
 assert 'errors' not in validated, validated
-assert 's3cret-key' not in json.dumps(validated) and 'secureParameters' in json.dumps(validated), validated
+dumped = json.dumps(validated)
+assert 's3cret-key' in dumped, dumped
+assert 'secureParameters' not in dumped, dumped
 
 # ILoader.getPipeStack has no rocketlib wrapper; it is reached through engLib directly
 
@@ -2578,22 +2632,26 @@ Text registeredType() {
 }
 
 //-----------------------------------------------------------------------------
-// THE GATE for removing the secureParameters sealing: every live secret field
-// a shipped node still declares.
+// EVERY LIVE SECRET FIELD A SHIPPED NODE STILL DECLARES.
 //
-// This walks the REGISTERED map (def->secureParameters, SECURE entries), which
-// is the very thing encryptSection iterates when it lifts a value out of a
-// config. That matters: a walk of the service FILES misses a secret declared
-// in a differently-named file (services.sharepoint.json) and one inherited
-// through a base definition (llm_bedrock's aws.*, pinecone's and weaviate's
-// vector.apikey), and both are registered here all the same.
+// This was the gate on removing the sealing, and now that the sealing is gone
+// it is what keeps the ground it won. Nothing moves a declared secret out of
+// a config any more: a path listed below is saved as it is, echoed by
+// validate and written to the task file in plain text.
 //
-// Once the sealing is gone, nothing moves a declared secret out of a config:
-// every path below would be saved, echoed by validate and written to the task
-// file in plain text. So emptying `allowed` is the gate on that removal, and
-// with it empty this case asserts that no shipped node declares one. A path
-// that is NOT on the list fails now: either a node declared a new secret
-// field, or the list is stale.
+// WHAT THIS CASE ACTUALLY ASSERTS, since the list is not empty: that the
+// registered paths are EXACTLY the ones listed, 48 of them today. It is an
+// inventory, not a guarantee that no shipped node declares a secret - a new
+// path appearing fails it, which is the point, but a passing run means the
+// inventory matches and not that the inventory is empty. Emptying it is a
+// separate piece of work, node by node, as each one's key moves to a
+// connection.
+//
+// It walks the REGISTERED map (def->secureParameters, SECURE entries) rather
+// than the service FILES, which matters: a walk of the files misses a secret
+// declared in a differently-named file (services.sharepoint.json) and one
+// inherited through a base definition (llm_bedrock's aws.*, pinecone's and
+// weaviate's vector.apikey), and both are registered here all the same.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::Services::secretFieldsRemaining") {
     auto schemas = IServices::getServiceSchemas(true);

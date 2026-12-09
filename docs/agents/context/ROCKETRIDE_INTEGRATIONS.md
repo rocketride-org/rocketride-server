@@ -470,6 +470,7 @@ A complete minimal Q&A bot (`telegram -> question -> llm -> response_answers`; t
 	"source": "telegram_1",
 	"project_id": "REPLACE-WITH-A-FRESH-GUID",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }
 ```

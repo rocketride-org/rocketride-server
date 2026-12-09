@@ -268,7 +268,7 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 
 	it('validate() keeps the server code', async () => {
 		const caught = await refusingClient()
-			.validate({ pipeline: { components: [] } })
+			.validate({ pipeline: { schema: 2, components: [] } })
 			.catch((e: unknown) => e);
 
 		expect(caught).toBeInstanceOf(CommandException);
@@ -291,7 +291,7 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		const message = 'Task "acme.docBrain.webhook_1" is already running with other values of ROCKETRIDE_TONE: restart the task to apply the new ones, or pass useExisting to use it as it runs';
 		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message, code: 'TASK_ENV_CHANGED' });
 
-		const caught = await client.use({ pipeline: { project_id: 'docBrain', source: 'webhook_1', components: [] } }).catch((e: unknown) => e);
+		const caught = await client.use({ pipeline: { schema: 2, project_id: 'docBrain', source: 'webhook_1', components: [] } }).catch((e: unknown) => e);
 
 		expect(caught).toBeInstanceOf(CommandException);
 		expect((caught as CommandException).code).toBe('TASK_ENV_CHANGED');
@@ -305,7 +305,7 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		const message = 'Task "acme.docBrain.webhook_1" is already running with other values of ROCKETRIDE_TONE, ROCKETRIDE_MODEL: restart the task to apply the new ones, or pass useExisting to use it as it runs';
 		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message, code: 'TASK_ENV_CHANGED', names: ['ROCKETRIDE_MODEL', 'ROCKETRIDE_TONE'] });
 
-		const caught = await client.use({ pipeline: { project_id: 'docBrain', source: 'webhook_1', components: [] } }).catch((e: unknown) => e);
+		const caught = await client.use({ pipeline: { schema: 2, project_id: 'docBrain', source: 'webhook_1', components: [] } }).catch((e: unknown) => e);
 
 		expect(caught).toBeInstanceOf(CommandException);
 		expect((caught as CommandException).code).toBe('TASK_ENV_CHANGED');
@@ -316,7 +316,7 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		const client = new RocketRideClient({ env: {} });
 		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'refused', code: 'TASK_ENV_CHANGED', names: ['ROCKETRIDE_A'] });
 
-		const caught = await client.validate({ pipeline: { components: [] } }).catch((e: unknown) => e);
+		const caught = await client.validate({ pipeline: { schema: 2, components: [] } }).catch((e: unknown) => e);
 
 		expect((caught as CommandException).names).toEqual(['ROCKETRIDE_A']);
 	});
@@ -330,7 +330,7 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		const authUrl = 'https://app.example.com/?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagent%3Adev%253AdocBrain';
 		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'The pipeline needs a credential', code: 'TASK_AUTH_REQUIRED', missing, authUrl, pipelineKey: 'dev:docBrain' });
 
-		const caught = await client.use({ pipeline: { project_id: 'docBrain', source: 'webhook_1', components: [] } }).catch((e: unknown) => e);
+		const caught = await client.use({ pipeline: { schema: 2, project_id: 'docBrain', source: 'webhook_1', components: [] } }).catch((e: unknown) => e);
 
 		expect(caught).toBeInstanceOf(CommandException);
 		const e = caught as CommandException;
@@ -344,7 +344,7 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		const client = new RocketRideClient({ env: {} });
 		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'refused', code: 'TASK_AUTH_REQUIRED', missing: [{ node: 'q', type: 'qdrant', reason: 'no connection chosen' }], pipelineKey: 'dev:p' });
 
-		const caught = (await client.validate({ pipeline: { components: [] } }).catch((e: unknown) => e)) as CommandException;
+		const caught = (await client.validate({ pipeline: { schema: 2, components: [] } }).catch((e: unknown) => e)) as CommandException;
 
 		expect(caught.missing).toEqual([{ node: 'q', type: 'qdrant', reason: 'no connection chosen' }]);
 		expect(caught.pipelineKey).toBe('dev:p');

@@ -22,6 +22,7 @@
 # =============================================================================
 
 import os
+import threading
 import time
 from depends import depends  # type: ignore
 from typing import Any, Dict
@@ -35,7 +36,37 @@ from rocketlib import warning
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
+import httpx
 import openai as openai_sdk
+
+#: Seconds one attempt may take. The caller waits this long for the attempt's
+#: thread, and the attempt's request carries the same timeout, so a request the
+#: caller gave up on ends by itself at the same bound instead of the SDK's 600 s.
+HARD_TIMEOUT = 30.0
+
+#: Seconds a connection may take to open: the SDK's own default (``openai.DEFAULT_TIMEOUT``'s
+#: connect), kept so an unreachable API fails as fast as it did before the request carried a bound.
+CONNECT_TIMEOUT = 5.0
+
+#: Seconds ``close`` waits, in all, for the attempt threads still out once their
+#: clients are closed.
+CLOSE_JOIN_TIMEOUT = 5.0
+
+
+def _close_quietly(client: Any) -> None:
+    """
+    Close an attempt's client; a close that fails is logged by its type alone and never raised.
+
+    A failing close must not skip what follows it (the attempt's removal from the chat) nor
+    replace the error that ended the attempt (a timeout, a failed start).
+
+    Args:
+        client: The attempt's OpenAI client.
+    """
+    try:
+        client.close()
+    except Exception as e:
+        warning(f'OpenAI Vision: closing a client failed: {type(e).__name__}')
 
 
 class Chat(ChatBase):
@@ -45,7 +76,11 @@ class Chat(ChatBase):
     The model and its context window are the call's (``self.call``, which
     ``ChatBase.calling`` publishes for the request): one chat serves every
     call of its control. Each attempt builds its own OpenAI client from the
-    connection's key and closes it when its request ends.
+    connection's key and runs its request on a thread of its own, which
+    closes the client when the request ends. The chat keeps every attempt
+    still out: one its caller gave up on has its client closed at once, and
+    ``close`` closes the clients of the rest and waits for their threads, so
+    no request holding the key and the image runs on past the node.
     """
 
     _api_key: str = ''
@@ -67,6 +102,43 @@ class Chat(ChatBase):
         self._process = process
 
         self._api_key = apikey
+
+        # The attempts still out, each thread with the client its request is on; the
+        # lock also orders a new attempt against close, so none starts after it
+        self._attempts: Dict[Any, Any] = {}
+        self._attempts_lock = threading.Lock()
+        self._closed = False
+
+    def close(self) -> None:
+        """
+        Close the client of every attempt still out and wait for their threads.
+
+        Closing a client closes its connections, which ends a request in flight
+        on them; the threads are then waited for up to ``CLOSE_JOIN_TIMEOUT`` in
+        all. No attempt starts once this has run.
+        """
+        with self._attempts_lock:
+            self._closed = True
+            attempts = list(self._attempts.items())
+
+        for _thread, client in attempts:
+            try:
+                client.close()
+            except Exception:
+                # One client failing to close must not leave the others' requests running
+                pass
+
+        deadline = time.monotonic() + CLOSE_JOIN_TIMEOUT
+        for thread, _client in attempts:
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        left = sum(1 for thread, _client in attempts if thread.is_alive())
+        if left:
+            warning(
+                f'OpenAI Vision: {left} request(s) still ending after {CLOSE_JOIN_TIMEOUT}s; '
+                f'each step of a request ends within its own timeout of {HARD_TIMEOUT}s'
+            )
+
+        super().close()
 
     def getTokens(self, value: str) -> int:
         """Approximate token count (4 chars per token heuristic)."""
@@ -154,27 +226,32 @@ class Chat(ChatBase):
         except (ValueError, IndexError) as e:
             raise ValueError('Malformed image data URL. Expected format: data:<mime>;base64,<data>') from e
 
-        hard_timeout = 30
+        # Read once, so the caller's wait and the request's own timeout are the same bound
+        hard_timeout = HARD_TIMEOUT
 
         for attempt in range(max_retries + 1):
             try:
                 result = [None]
                 exc = [None]
 
-                def _invoke():
-                    # Fresh client per attempt — avoids exhausting a shared HTTP connection pool
-                    # when daemon threads from prior timed-out attempts are still running; the
-                    # thread closes it (and its HTTP client, which reads nothing from the environment)
-                    # when its request ends
-                    client = openai_sdk.OpenAI(
-                        api_key=self._api_key,
-                        base_url='https://api.openai.com/v1',
-                        max_retries=0,
-                        http_client=openai_sdk.DefaultHttpxClient(trust_env=False, cookies=no_cookies()),
-                    )
+                # Fresh client per attempt, so a request ended late never shares a connection
+                # pool with the next one; built here so the chat holds it and can close it
+                # while the request is in flight. Its HTTP client reads nothing from the environment
+                # deferred: an engine-path import (a test may stand in for ai while the node loads)
+                from ai.common.utils.outbound import httpx_kwargs
+
+                client = openai_sdk.OpenAI(
+                    api_key=self._api_key,
+                    base_url='https://api.openai.com/v1',
+                    max_retries=0,
+                    http_client=openai_sdk.DefaultHttpxClient(**httpx_kwargs(), cookies=no_cookies()),
+                )
+
+                def _invoke(client, result, exc):
+                    # The attempt's own client and slots come in as arguments: a closure would
+                    # read the loop's names, which a later attempt has rebound by the time a
+                    # request the caller gave up on ends
                     try:
-                        # No organization, project or extra header from the engine's environment rides on the key
-                        openai_ignores_the_environment(client)
                         content = [
                             {
                                 'type': 'image_url',
@@ -191,21 +268,43 @@ class Chat(ChatBase):
                             messages.append({'role': 'system', 'content': system_prompt})
                         messages.append({'role': 'user', 'content': content})
 
+                        # The request's own timeout is the caller's bound: the SDK's default
+                        # (600 s) would keep a request the caller gave up on running long after.
+                        # Opening the connection keeps the SDK's own connect bound
                         result[0] = client.chat.completions.create(
                             model=model,
                             messages=messages,
                             max_completion_tokens=max_tokens,
+                            timeout=httpx.Timeout(hard_timeout, connect=min(CONNECT_TIMEOUT, hard_timeout)),
                         )
                     except Exception as e:
                         exc[0] = e
                     finally:
-                        client.close()
+                        _close_quietly(client)
+                        with self._attempts_lock:
+                            self._attempts.pop(threading.current_thread(), None)
 
-                t = self._process.thread(_invoke, daemon=True)
+                try:
+                    # No organization, project or extra header from the engine's environment rides on the key
+                    openai_ignores_the_environment(client)
+                    # Under the lock, so close either sees this attempt or this attempt sees it closed
+                    with self._attempts_lock:
+                        if self._closed:
+                            raise RuntimeError('the node is ending; no request is sent')
+                        t = self._process.thread(_invoke, client, result, exc, daemon=True)
+                        self._attempts[t] = client
+                except BaseException:
+                    # No thread owns the client, so nothing else would close it
+                    _close_quietly(client)
+                    raise
+
                 t.join(timeout=hard_timeout)
                 if t.is_alive():
+                    # The caller gives up on this attempt: closing its client ends its request,
+                    # so the thread does not run on holding the key and the image
+                    _close_quietly(client)
                     warning(
-                        f'OpenAI Vision: inference timed out after {hard_timeout}s (attempt {attempt + 1}/{max_retries + 1}) — daemon thread still running'
+                        f'OpenAI Vision: inference timed out after {hard_timeout}s (attempt {attempt + 1}/{max_retries + 1}); its request was closed'
                     )
                     raise TimeoutError(f'Vision inference timed out after {hard_timeout}s (attempt {attempt + 1})')
                 if exc[0]:
@@ -220,6 +319,9 @@ class Chat(ChatBase):
                 return answer
             except Exception as e:
                 last_error = e
+                # A closed chat's node is ending: its request was ended on purpose, not to be retried
+                if self._closed:
+                    break
                 # Don't spin on repeated timeouts — a second 30s wait is enough.
                 if isinstance(e, TimeoutError) and attempt >= 1:
                     break

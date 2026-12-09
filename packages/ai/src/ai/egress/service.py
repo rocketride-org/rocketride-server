@@ -31,7 +31,9 @@ The egress service: the one object the server holds for its engines' tokens, and
   engine's per-launch token, and :meth:`~EgressService.task_file_block`, the
   task file's ``egress`` section carrying it (read in the engine by
   ``ProxyEndpoints.from_task_file``);
-- :meth:`~EgressService.revoke_engine` when the engine ends.
+- :meth:`~EgressService.revoke_engine` when the engine ends;
+- :meth:`~EgressService.retire_door_target` when the account retires an
+  owner's database, which ends the door handles open on it.
 
 It issues engine tokens and runs a :class:`~ai.egress.core.ProxyCore` (its
 own thread, loop and worker pool), the core the database doors' listener runs
@@ -107,6 +109,32 @@ def _engine_host(host: str) -> str:
     if not address.is_loopback:
         raise ValueError(f'The egress service binds a loopback or wildcard address under spawn, not {host!r}')
     return host
+
+
+def _raise_open_files() -> None:
+    """
+    Raise this process's soft open-file limit to its hard one, where there is one to raise (POSIX).
+
+    Every door handle holds its own backend connection (a PostgreSQL socket or
+    a SQLite file), up to :data:`~ai.egress.doors.service.MAX_BINDING_HANDLES`
+    a binding, beside up to
+    :data:`~ai.egress.doors.service.MAX_CONNECTIONS_PER_ENGINE` connections from
+    each engine, all in the server's process: a default soft limit of 1024 would
+    be met by about ten busy engines, long before the hard one. Best effort: a
+    limit that cannot be raised is left as it is, and Windows has none to raise.
+    """
+    try:
+        import resource
+    except ImportError:
+        return
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        # An unlimited hard limit is not a value setrlimit takes everywhere (macOS): a large finite one is
+        target = hard if hard != resource.RLIM_INFINITY else max(soft, 1 << 20)
+        if soft != resource.RLIM_INFINITY and soft < target:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    except (ValueError, OSError):
+        pass
 
 
 class EgressService:
@@ -209,6 +237,9 @@ class EgressService:
                     # they would decide on the core's thread instead, so they do not open
                     if server_loop is None:
                         raise ProxyCoreError(DOORS_NEED_THE_SERVER_LOOP)
+                    # Each door handle holds a backend connection in this process: the soft open-file limit
+                    # is raised to the hard one before the listener opens
+                    _raise_open_files()
                     doors = self._doors = DoorsService(
                         identity=self._tasks, engine_of=self._engine_of, server_loop=server_loop
                     )
@@ -312,6 +343,35 @@ class EgressService:
             except (ProxyCoreError, RuntimeError):
                 # The core's loop has stopped: its handles ended with it
                 pass
+
+    def retire_door_target(self, target_key: str) -> bool:
+        """
+        A database was retired (its team deleted, its user gone from the organization): the doors let go of it.
+
+        Its cached DSN is dropped at once, so its next open asks the
+        provisioner and is refused as retired; every door handle open on it
+        closes, rolling back, on the core's loop (``end_target_now``, posted
+        and not waited for). Safe from any thread: the server's loop (the
+        account's retirement) and the server bus's thread alike.
+
+        Args:
+            target_key: The retired database's key (``targets.provisioner_key``).
+
+        Returns:
+            True when the doors listener runs and the end was posted to it;
+            False when none runs, or its core's loop has stopped (its handles
+            ended with it).
+        """
+        core, doors = self._core, self._doors
+        if core is None or doors is None:
+            return False
+        doors.forget_target(target_key)
+        try:
+            core.call_soon(doors.end_target_now, target_key)
+        except (ProxyCoreError, RuntimeError):
+            # The core's loop has stopped: its handles ended with it
+            return False
+        return True
 
     def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:
         """

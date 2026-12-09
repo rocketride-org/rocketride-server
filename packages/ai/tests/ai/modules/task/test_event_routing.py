@@ -445,6 +445,33 @@ def test_project_status_expands_the_notes_placeholders_with_the_controls_own_add
     assert control.project_status({'notes': stored}, shared=True)['notes'] == []
 
 
+def test_two_controls_on_one_private_engine_each_see_their_own_pipelines_name():
+    """The private engine is named for the control that started it; each holder's status names its own pipeline.
+
+    Only the name is the holder's own: a private engine's counts pass through as they are.
+    """
+    engine = SimpleNamespace(dormant_reason=None, state=None, is_live=True)
+    status = {'name': 'acme.docBrain.webhook_1.webhook_1', 'completedCount': 7}
+    bodies = {}
+    for address, project_id, name in (
+        ('acme.docBrain.webhook_1', 'docBrain', 'Doc brain'),
+        ('acme.leadSync.webhook_1', 'leadSync', 'Lead sync'),
+    ):
+        control = TaskControl()
+        control.task = engine
+        control.engine_starting = False
+        control.address = address
+        control.project_id = project_id
+        control.pipeline = {'name': name}
+        bodies[address] = control.project_status(dict(status), shared=False)
+
+    assert bodies['acme.docBrain.webhook_1']['name'] == 'Doc brain'
+    assert bodies['acme.leadSync.webhook_1']['name'] == 'Lead sync'
+    assert {body['completedCount'] for body in bodies.values()} == {7}
+    # The engine's own body is not modified
+    assert status['name'] == 'acme.docBrain.webhook_1.webhook_1'
+
+
 def test_project_status_fills_the_open_tool_notes_node_id_with_the_controls_source():
     """A source's `open-tool` note (plan 3.6) names the node as `{source}`: the
     last segment of the control's address IS the source's component id, so

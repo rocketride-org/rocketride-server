@@ -192,12 +192,10 @@ or requesting signed entry URLs, it predates the current platform.
   yours alone. A published pipe (`@me`, `@<team>`, `@public`) runs on
   ONE engine per shape for every caller: each caller has their own control,
   configuration, environment and billing, and each control its own set of
-  node globals inside that process. One exception keeps an engine per owner
-  on every rung: a source that drives itself (a listener or poller such as
-  Discord, Telegram, a mailbox or a scan; any source that is not a webhook,
-  chat, dropper or tools door). A pipe using a RocketRide cloud database node
-  shares like any other: the server picks each request's database, so the
-  engine holds none. Nothing else decides sharing: there is no certification. On a shared
+  node globals inside that process. One exception: a source that drives
+  itself (a listener or poller such as Discord, Telegram, a mailbox or a
+  scan; any source that is not a webhook, chat, dropper or tools door) gets
+  an engine per running pipe. Nothing else decides sharing: there is no certification. On a shared
   engine, engine-level output (bare `print`, counts, exit codes) goes to the
   operators' ops stream, never to a caller: debug your node in your own
   `@spec` run and report to callers through `self.debug/warning/error`.

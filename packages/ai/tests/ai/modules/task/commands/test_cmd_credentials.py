@@ -2156,6 +2156,135 @@ async def test_update_takes_only_declared_fields_and_keeps_what_it_does_not_send
 
 
 # =============================================================================
+# SAVE WARNINGS: what a saved connection asks for that its node will not do, said beside it
+# =============================================================================
+
+
+def _regional_type(monkeypatch) -> None:
+    """Serve one type with a region (default "na") and a custom endpoint, as llamaparse's form has them."""
+    from ....egress.types_fixture import BEARER, field, kind
+
+    schemas = {
+        'regional': {
+            **kind(BEARER, origin='https://api.regional.example', names=('apikey',)),
+            'type': 'regional',
+            'properties': [field('apikey'), {**field('region'), 'default': 'na'}, field('customEndpoint')],
+        }
+    }
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+
+
+_ENDPOINT = 'https://parse.internal.example'
+_NOT_USED = (
+    'The custom endpoint is used and the region "eu" is not: requests go to the custom endpoint. '
+    'Clear the custom endpoint to use the region.'
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'fields, warnings',
+    [
+        # A region chosen beside an endpoint: the node sends to the endpoint, so the region is not used
+        ({'region': 'eu', 'customEndpoint': _ENDPOINT}, [_NOT_USED]),
+        # The form's default region: nothing was chosen, nothing to say
+        ({'region': 'na', 'customEndpoint': _ENDPOINT}, None),
+        # No endpoint: the region is used
+        ({'region': 'eu'}, None),
+        ({'region': 'eu', 'customEndpoint': ''}, None),
+    ],
+    ids=['region-and-endpoint', 'default-region', 'no-endpoint', 'empty-endpoint'],
+)
+async def test_a_create_warns_of_a_region_its_custom_endpoint_replaces_and_saves_it(
+    keyring, monkeypatch, fields, warnings
+):
+    _regional_type(monkeypatch)
+    body = await _call(
+        _conn(), 'create', **_create_args(type='regional', fields=fields, secretFields={'apikey': APIKEY})
+    )
+    # Said, never refused: the connection is saved as given
+    if warnings:
+        assert body['warnings'] == warnings
+    else:
+        assert 'warnings' not in body
+    assert keyring.created[-1]['fields'] == fields
+    _no_secret(str(body))
+
+
+@pytest.mark.asyncio
+async def test_an_update_warns_from_the_fields_the_save_leaves(keyring, monkeypatch):
+    """The warning reads the connection as this save left it: a rename says it again; clearing the endpoint ends it."""
+    _regional_type(monkeypatch)
+    _held(keyring, 'regional-1', 'regional', {'region': 'eu', 'customEndpoint': _ENDPOINT})
+    keyring.secrets['regional-1'] = json.dumps({'apikey': APIKEY})
+
+    renamed = await _call(_conn(), 'update', credentialId='regional-1', name='parse-eu')
+    assert renamed['warnings'] == [_NOT_USED]
+
+    cleared = {'region': 'eu', 'customEndpoint': ''}
+    stating = {name: value for name, value in cleared.items() if name in _sending('regional')}
+    body = await _call(
+        _conn(),
+        'update',
+        credentialId='regional-1',
+        fields=cleared,
+        secretFields={'apikey': ROTATED},
+        destination=stating,
+    )
+    assert 'warnings' not in body and keyring.rows['regional-1'].fields['region'] == 'eu'
+
+
+@pytest.mark.asyncio
+async def test_an_update_back_to_the_default_region_beside_an_endpoint_warns_of_nothing(keyring, monkeypatch):
+    """The default region was not chosen: an endpoint beside it says nothing, after an update as after a create."""
+    _regional_type(monkeypatch)
+    _held(keyring, 'regional-1', 'regional', {'region': 'eu', 'customEndpoint': _ENDPOINT})
+    keyring.secrets['regional-1'] = json.dumps({'apikey': APIKEY})
+
+    to_default = {'region': 'na', 'customEndpoint': _ENDPOINT}
+    stating = {name: value for name, value in to_default.items() if name in _sending('regional')}
+    body = await _call(
+        _conn(),
+        'update',
+        credentialId='regional-1',
+        fields=to_default,
+        secretFields={'apikey': ROTATED},
+        destination=stating,
+    )
+    assert 'warnings' not in body and keyring.rows['regional-1'].fields['region'] == 'na'
+
+
+def test_an_endpoint_or_region_of_spaces_alone_is_judged_as_the_node_reads_it(monkeypatch):
+    """The node strips the endpoint: one of spaces is none, so the region is used and nothing is said."""
+    _regional_type(monkeypatch)
+    ctype = cmd_credentials.credential_types().get('regional')
+    assert cmd_credentials._save_warnings(ctype, {'region': 'eu', 'customEndpoint': '   '}) == []
+    assert cmd_credentials._save_warnings(ctype, {'region': ' na ', 'customEndpoint': _ENDPOINT}) == []
+    # The region named in the words is the one the node would have used, without its spaces
+    assert cmd_credentials._save_warnings(ctype, {'region': ' eu ', 'customEndpoint': _ENDPOINT}) == [_NOT_USED]
+
+
+def test_a_type_without_both_fields_warns_of_nothing():
+    """S3's region is its own (it signs for it); a type with no custom endpoint has nothing its region yields to."""
+    from ....egress.types_fixture import BEARER, field, kind
+
+    schemas = {
+        'regionless': {**kind(BEARER, names=('apikey', 'customEndpoint')), 'type': 'regionless'},
+        'endpointless': {
+            **kind(BEARER, names=('apikey',)),
+            'type': 'endpointless',
+            'properties': [field('apikey'), {**field('region'), 'default': 'na'}],
+        },
+    }
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    for name in schemas:
+        assert cmd_credentials._save_warnings(table.get(name), {'region': 'eu', 'customEndpoint': _ENDPOINT}) == []
+    assert cmd_credentials._save_warnings(None, {'region': 'eu', 'customEndpoint': _ENDPOINT}) == []
+
+
+# =============================================================================
 # REGIONS AND HOST TEMPLATES (R269): kept as the proxy reads them, by both keyrings' one door
 # =============================================================================
 

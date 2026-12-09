@@ -73,6 +73,10 @@ class CredentialSummary(TypedDict):
         name: The name its owner gave it.
         origin: The upstream origin it names, or '' when the provider's fixed origin applies.
         status: Whether it can be used now.
+        warnings: On a ``create`` or ``update`` answer, what the saved
+            fields ask for that its node will not do, one sentence each (a
+            region a custom endpoint replaces); absent when there is none.
+            The save stands.
     """
 
     id: str
@@ -83,6 +87,7 @@ class CredentialSummary(TypedDict):
     name: str
     origin: str
     status: CredentialStatus
+    warnings: NotRequired[list[str]]
 
 
 class CredentialRecord(CredentialSummary):

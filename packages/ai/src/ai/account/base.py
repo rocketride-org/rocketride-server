@@ -36,7 +36,7 @@ import os
 import re
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from rocketlib import debug
 
@@ -299,6 +299,32 @@ class AccountBase(ABC):
             The owning org id, or ``None`` when no other org claims it.
         """
         return None
+
+    async def scopes_gone(self, scopes: Iterable[Tuple[str, str]]) -> Set[Tuple[str, str]]:
+        """
+        Which of these teams and orgs were deleted: the server's re-check after a server bus gap.
+
+        A server process releases the holds of a deleted team's or org's runs
+        when another process tells it on the server bus. A message sent while
+        the bus was away is lost, so after a gap the process asks here about
+        every team and org it holds a run of, and releases those named gone.
+        A release needs positive evidence of a deletion: whatever is not named
+        gone keeps its runs, so an answer that names too little costs nothing.
+
+        Args:
+            scopes: ``(org_id, team_id)`` pairs; ``team_id`` ``''`` names the
+                org itself. Order and duplicates do not matter.
+
+        Returns:
+            The pairs of ``scopes`` that were deleted. A team whose org was
+            deleted is deleted. A pair with an empty ``org_id`` is never gone.
+            This edition deletes neither a team nor an org, so: none.
+
+        Raises:
+            Exception: The edition could not read whether they exist; the
+                caller keeps every hold.
+        """
+        return set()
 
     async def credential_scope_refusal(self, conn, scope_kind: str, scope_id: str) -> Optional[str]:
         """

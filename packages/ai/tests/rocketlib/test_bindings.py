@@ -20,6 +20,7 @@ from rocketlib.filters import BindingLogger, IInstanceBase, freeze_caller  # noq
 
 PIPELINE = {
     'pipeline': {
+        'schema': 2,
         'source': 'prompt_1',
         'components': [
             {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},

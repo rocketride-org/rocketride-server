@@ -31,17 +31,19 @@ Pipeline agents address these functions as `<node id>.<function>`, where the nod
 
 Choose an Apify connection for the node first (see Authentication). The settings are guardrails for agent-selected Actors; start with their defaults and increase them only when a known Actor needs more capacity.
 
+Max Items, Run Timeout and Max Cost are the node's settings, not per-call parameters: they bound what a run may take or spend on the account of the node's connection, so a call cannot raise them, and a pipeline cannot expose them in its `parameters` map. The node reads them once when the pipeline starts; a value the node refuses fails the start, naming the setting.
+
 ### Max Items
 
-This is the upper bound for items returned by either tool and defaults to 100. A per-call `limit` can reduce the result set but can never exceed this value; invalid or omitted call limits use the cap. Raise it when the agent needs a larger complete result set, and keep it small when sending results into a limited agent context. Invalid or non-positive configuration falls back to 100.
+This is the upper bound for items returned by either tool and defaults to 100. A per-call `limit` can reduce the result set but can never exceed this value; invalid or omitted call limits use the cap. Raise it when the agent needs a larger complete result set, and keep it small when sending results into a limited agent context. A value below 1 fails the start; an empty value is 100.
 
 ### Run Timeout (seconds)
 
-This setting bounds both the Actor's run timeout and how long the client waits for it, defaulting to 120 seconds. Increase it for an Actor that legitimately takes longer to finish; leave it conservative for agent-chosen work so a stuck run cannot hold the pipeline indefinitely. Invalid or non-positive configuration falls back to 120.
+This setting bounds both the Actor's run timeout and how long the client waits for it, defaulting to 120 seconds. Increase it for an Actor that legitimately takes longer to finish; leave it conservative for agent-chosen work so a stuck run cannot hold the pipeline indefinitely. A value below 1 fails the start; an empty value is 120.
 
 ### Max Cost (USD)
 
-This value is passed as the per-run total-charge limit for pay-per-event Actors and defaults to 1. Increase it only after establishing the expected cost of the specific Actor; the limit applies to `run_actor`, not dataset reads. A value that cannot be parsed as a decimal falls back to 1.
+This value is passed as the per-run total-charge limit for pay-per-event Actors and defaults to 1. Increase it only after establishing the expected cost of the specific Actor; the limit applies to `run_actor`, not dataset reads. A negative or non-finite value fails the start; an empty value is 1.
 
 ## Authentication
 
@@ -64,7 +66,7 @@ connections existed still opens: the `apikey` it stored is dropped when it is co
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `max_items` | `integer` | **Max Items**<br/>Upper cap on items returned per call (agent requests are clamped to this). | `100` |
+| `max_items` | `integer` | **Max Items**<br/>Upper cap on the items one tool call returns (agent requests are clamped to this). | `100` |
 | `run_timeout_secs` | `integer` | **Run Timeout (seconds)**<br/>Max seconds an Actor run may take before it is stopped. | `120` |
 | `max_cost_usd` | `number` | **Max Cost (USD)**<br/>Spend limit per run for pay-per-event Actors. | `1` |
 

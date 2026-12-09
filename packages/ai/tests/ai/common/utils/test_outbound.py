@@ -26,12 +26,15 @@ from ai.common.utils.outbound import (
     CA_FILE_VARIABLE,
     PROXY_VARIABLE,
     Outbound,
+    aiohttp_kwargs,
     OutboundSettingError,
     from_section,
     httpx_kwargs,
     launch_members,
+    outbound_session,
     read_settings,
     requests_kwargs,
+    roots_pem,
     set_current,
     with_operator_roots,
 )
@@ -207,6 +210,33 @@ def test_set_the_proxy_and_roots_ride_every_client(ca):
     assert pem.strip() in Path(session['verify']).read_text(encoding='ascii')
 
 
+def test_a_session_another_library_built_reads_no_environment_and_is_left_as_it_was_when_unset():
+    import requests
+
+    session = requests.Session()
+    session.proxies = {'https': 'http://own.example:1'}
+    assert outbound_session(session) is session
+    assert session.trust_env is False
+    assert session.proxies == {'https': 'http://own.example:1'} and session.verify is True
+
+
+def test_a_session_another_library_built_takes_the_operators_proxy_and_roots(ca):
+    import requests
+
+    _cert, _key, pem = ca
+    set_current(Outbound(proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem))
+    session = outbound_session(requests.Session())
+    assert session.trust_env is False
+    assert session.proxies == {
+        'https': 'http://ops:pw@proxy.corp.example:3128',
+        'http': 'http://ops:pw@proxy.corp.example:3128',
+    }
+    assert pem.strip() in Path(session.verify).read_text(encoding='ascii')
+    # A proxy alone leaves the session's own verification as it was
+    set_current(Outbound(proxy='http://proxy.corp.example:3128'))
+    assert outbound_session(requests.Session()).verify is True
+
+
 def test_an_https_proxy_hop_trusts_the_operators_ca(ca):
     """The hop to an https proxy is verified with the proxy's own context, so it is given the operator's roots."""
     _cert, _key, pem = ca
@@ -263,3 +293,92 @@ def test_the_engines_setting_is_read_once_from_its_launch_line(monkeypatch):
     monkeypatch.setattr(outbound, '_current', outbound._UNREAD)
     assert outbound.current() == Outbound(proxy='http://p.example:8080')
     assert outbound.current() == Outbound(proxy='http://p.example:8080') and reads == [1]
+
+
+def test_roots_pem_is_certifis_roots_then_the_operators_then_the_connections():
+    # One file a client trusts INSTEAD of its own roots: the usual roots open it, the others follow
+    import certifi
+
+    with open(certifi.where(), encoding='ascii') as f:
+        usual = f.read().strip()
+    connection = '-----BEGIN CERTIFICATE-----\nMIIBconnection\n-----END CERTIFICATE-----'
+    operator = '-----BEGIN CERTIFICATE-----\nMIIBoperator\n-----END CERTIFICATE-----\n'
+
+    set_current(None)
+    assert roots_pem() == usual + '\n'
+    assert roots_pem(extra_pem=connection) == usual + '\n' + connection + '\n'
+    set_current(Outbound(ca_pem=operator))
+    assert roots_pem(extra_pem=connection) == '\n'.join([usual, operator.strip(), connection]) + '\n'
+    assert roots_pem(extra_pem='   ') == usual + '\n' + operator.strip() + '\n'
+    # A connection pinned to its own CA: that CA and the operator's, no public root
+    assert roots_pem(extra_pem=connection, public=False) == operator.strip() + '\n' + connection + '\n'
+    set_current(None)
+
+
+def test_unset_the_new_keywords_change_nothing_a_client_is_given():
+    # An SDK client built on httpx2, with its own system-store default, is given what it was given before
+    set_current(None)
+    assert httpx_kwargs(system_default=True, proxy_type=object) == {'trust_env': False}
+    assert aiohttp_kwargs().keys() == {'ssl'}
+
+
+def test_system_default_builds_a_needed_context_on_the_system_store(ca, monkeypatch):
+    _cert, _key, pem = ca
+    from ai.common.utils import outbound
+
+    asked = []
+    real = outbound.ssl_context
+    monkeypatch.setattr(outbound, 'ssl_context', lambda **kw: asked.append(kw) or real(**kw))
+    set_current(Outbound(ca_pem=pem))
+    assert isinstance(httpx_kwargs(system_default=True)['verify'], ssl.SSLContext)
+    assert isinstance(httpx_kwargs()['verify'], ssl.SSLContext)
+    assert asked == [{'system_store': True, 'extra_pem': ''}, {'system_store': False, 'extra_pem': ''}]
+
+
+def test_an_httpx_fork_gets_its_own_proxy_class_for_an_https_proxy_with_the_operators_ca(ca):
+    _cert, _key, pem = ca
+
+    class ForkProxy:
+        def __init__(self, url, ssl_context=None):
+            self.url, self.ssl_context = url, ssl_context
+
+    set_current(Outbound(proxy='https://proxy.corp.example:8443', proxy_auth='ops:pw', ca_pem=pem))
+    proxy = httpx_kwargs(proxy_type=ForkProxy)['proxy']
+    assert isinstance(proxy, ForkProxy) and isinstance(proxy.ssl_context, ssl.SSLContext)
+    assert proxy.url == 'https://ops:pw@proxy.corp.example:8443'
+
+
+def test_aiohttp_takes_the_same_settings_as_a_context_and_a_proxy_string(ca):
+    _cert, _key, pem = ca
+    import certifi
+
+    usual = len(ssl.create_default_context(cafile=certifi.where()).get_ca_certs())
+    set_current(None)
+    # Unset: certifi's roots, which a node gave aiohttp before, and no proxy
+    unset = aiohttp_kwargs()
+    assert len(unset['ssl'].get_ca_certs()) == usual and 'proxy' not in unset
+    set_current(Outbound(proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem))
+    kwargs = aiohttp_kwargs()
+    assert kwargs['proxy'] == 'http://ops:pw@proxy.corp.example:3128'
+    assert len(kwargs['ssl'].get_ca_certs()) == usual + 1
+
+
+def test_a_system_default_clients_https_proxy_hop_is_checked_on_the_system_store(ca, monkeypatch):
+    _cert, _key, pem = ca
+    from ai.common.utils import outbound
+
+    asked = []
+    real = outbound.ssl_context
+    monkeypatch.setattr(outbound, 'ssl_context', lambda **kw: asked.append(kw) or real(**kw))
+
+    class ForkProxy:
+        def __init__(self, url, ssl_context=None):
+            self.url, self.ssl_context = url, ssl_context
+
+    set_current(Outbound(proxy='https://proxy.corp.example:8443', ca_pem=pem))
+    httpx_kwargs(system_default=True, proxy_type=ForkProxy)
+    # The proxy's context first, then the client's: both on the system store
+    assert [kw['system_store'] for kw in asked] == [True, True]
+    asked.clear()
+    httpx_kwargs()
+    assert [kw['system_store'] for kw in asked] == [False, False]

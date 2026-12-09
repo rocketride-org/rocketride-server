@@ -112,6 +112,8 @@ Write, delete, and sharing calls can be refused by the configured access tier or
 
 Choose the authentication mode and the narrowest access tier for each service. The five services are independently configured, so setting a high tier for one does not broaden another service.
 
+The access tier and the safety flags (`allowHardDelete`, `allowPublicSharing`) are the node's configuration, read once when the pipeline starts, not per-call parameters: a call cannot raise the tier or turn a flag on, and a call that passes one is refused. Only a flag that is explicitly on enables its operation. A tier that was never set takes the service's default below; an empty one is `readonly`, and a tier the service does not offer fails the node's start.
+
 ### Microsoft authentication
 
 Every service exposes `microsoft.authType`, defaulting to `service`: an Entra app using the client-credentials flow, held by a **Microsoft 365 users connection** (see [Connection](#connection-app-mode) below), acting as `microsoft.userPrincipalName` (app-only calls target `/users/{upn}`). The node itself holds no tenant, client ID or secret. The `user` mode is OAuth via the RocketRide broker: the `microsoft.oAuthButton` sign-in populates `microsoft.userToken`, which the broker refreshes automatically, and needs no connection. Application (`service`) permissions always require admin consent.
@@ -171,7 +173,7 @@ In the `service` (app) mode the node takes its credential from a **Microsoft 365
 - `outlook_calendar_create_event` / `outlook_calendar_update_event` accept `start`/`end` as either a plain `'YYYY-MM-DDTHH:MM:SS'` string (wrapped as UTC) or an already-shaped `{dateTime, timeZone}` object.
 - `attendees` invites are sent by Graph itself as part of creating/updating the event — the `write` tier gates the Graph call, not a separate "send" step.
 - `outlook_calendar_find_meeting_times` needs a delegated (signed-in user) context on Microsoft's side and may not be supported under app-only (client-credentials) authentication.
-- `outlook_calendar_delta_sync` takes `start`/`end` on the first call; pass the returned `delta_link` back in on subsequent calls to fetch only what changed.
+- `outlook_calendar_delta_sync` takes `start`/`end` on the first call; pass the returned `delta_link` back in on subsequent calls to fetch only what changed. Only a link of the shape the first call returns is sent: https on `graph.microsoft.com`, path `/v1.0/me/calendarView/delta` when signed in as a user, or `/v1.0/users/<user>/calendarView/delta` in app mode for a user the Microsoft 365 users connection lists. Any other link is refused. One call follows Graph's pages up to 50; past that it returns `next_link` with `delta_link` null, and passing `next_link` back as `delta_link` fetches the rest.
 - Troubleshooting: scope/403 errors — call `outlook_calendar_check_connection`. `access` is `readonly` — every write tool raises `MicrosoftAccessError`; raise `outlook_calendar.access` to `write`. `outlook_calendar_find_meeting_times` fails under app-only auth — this endpoint needs a delegated (signed-in user) context; switch to user OAuth or use `outlook_calendar_get_schedule` instead.
 
 ### Outlook Mail

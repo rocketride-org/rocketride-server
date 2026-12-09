@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import itertools
 import errno
+import heapq
 import socket
 import sys
 import time
@@ -32,9 +33,11 @@ import pytest
 from rocketride import EVENT_TYPE
 
 from ai.modules.task import task_server as task_server_module
+from ai.modules.task.pipeline import FORMAT_MARKER_MISSING, FORMAT_MARKER_MISSING_VERSION
 from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
 from ai.modules.task.types import TaskError
+from tests.loop_sleep import break_after, patch_module_sleep
 from ai.modules.task.trace_owner import TraceOwners
 
 # A registry key: the control id start_task mints (=control/ and 32 hex characters).
@@ -775,17 +778,14 @@ async def test_cleanup_tasks_removes_completed_expired_task(monkeypatch):
     """
     A completed task whose endTime is older than the grace window is removed.
 
-    The loop normally runs forever; we patch ``asyncio.sleep`` to raise
-    ``StopAsyncIteration`` after one cycle so the test terminates.
+    The loop normally runs forever, so the wait between its passes raises instead: the body runs
+    once and the raise ends it. The fake reaches this module alone (see ``tests.loop_sleep``),
+    not every coroutine in the process.
     """
     from ai.modules.task import task_server as ts_mod
 
-    # End the loop after one iteration.
-    async def _stop_after_one(_delay):
-        """Sleep stub that raises to break the otherwise-infinite loop."""
-        raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _stop_after_one)
+    # End the loop at its first wait: one pass of the body, then out
+    patch_module_sleep(monkeypatch, ts_mod, break_after(0, _LoopBreak))
     monkeypatch.setattr(ts_mod.time, 'time', lambda: 10_000.0)
     monkeypatch.setattr(ts_mod, 'CONST_CLEANUP_DELAY_TIME', 60.0)
 
@@ -811,11 +811,8 @@ async def test_cleanup_tasks_skips_running_task(monkeypatch):
     """A still-running (incomplete) task is NOT removed by the cleanup loop."""
     from ai.modules.task import task_server as ts_mod
 
-    async def _stop_after_one(_delay):
-        """Stop the loop after the first iteration."""
-        raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _stop_after_one)
+    # One pass of the body, then the wait raises; this module's sleep only
+    patch_module_sleep(monkeypatch, ts_mod, break_after(0, _LoopBreak))
 
     ts = _make_server()
     ts.remove_task = AsyncMock()
@@ -837,7 +834,7 @@ async def test_cleanup_tasks_skips_running_task(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=0.0):
+def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=0.0, now=None):
     """
     Register a real TaskControl idle for ``idle`` seconds and schedule its expiry.
 
@@ -848,6 +845,7 @@ def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=0.0):
         idle: Seconds since the control's last activity.
         run_kind: ``'dev'`` counts the engine's pipeline events as activity.
         pipeline_event: The engine's last dev pipeline event (monotonic).
+        now: Monotonic time of the registration (default: the machine's clock).
 
     Returns:
         TaskControl: the registered control.
@@ -856,7 +854,7 @@ def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=0.0):
     task.is_task_complete = MagicMock(return_value=False)
     task.last_pipeline_event = pipeline_event
     control = TaskControl(id=key, key=key, run_kind=run_kind, ttl=ttl, task=task)
-    control.last_activity = time.monotonic() - idle
+    control.last_activity = (time.monotonic() if now is None else now) - idle
     ts._task_control[key] = control
     ts._schedule_control(control)
     return control
@@ -867,15 +865,9 @@ async def test_monitor_ttl_terminates_idle_task(monkeypatch):
     """A control whose OWN idle time reached its ttl is released by the TTL monitor."""
     from ai.modules.task import task_server as ts_mod
 
-    counter = {'n': 0}
-
-    async def _sleep_one_then_stop(_delay):
-        """Sleep once, then raise to break the loop on the next iteration."""
-        counter['n'] += 1
-        if counter['n'] > 1:
-            raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _sleep_one_then_stop)
+    # One completed wait, so the body runs twice and the second wait ends it. The count belongs to
+    # this fake, and the fake to this module: nothing else in the loop can spend the pass.
+    patch_module_sleep(monkeypatch, ts_mod, break_after(1, _LoopBreak))
     monkeypatch.setattr(ts_mod, 'CONST_TTL_CHECK', 60)
 
     ts = _make_server()
@@ -895,15 +887,8 @@ async def test_monitor_ttl_skips_task_with_zero_ttl(monkeypatch):
     """A control with ttl 0 has no timeout: it is never scheduled, never terminated."""
     from ai.modules.task import task_server as ts_mod
 
-    counter = {'n': 0}
-
-    async def _sleep_one_then_stop(_delay):
-        """Sleep once, then raise to break the loop."""
-        counter['n'] += 1
-        if counter['n'] > 1:
-            raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _sleep_one_then_stop)
+    # One completed wait, as above
+    patch_module_sleep(monkeypatch, ts_mod, break_after(1, _LoopBreak))
 
     ts = _make_server()
     ts.stop_task = AsyncMock()
@@ -1161,37 +1146,70 @@ async def test_push_org_update_notifies_every_connection_on_the_org(monkeypatch)
 
 
 async def _one_ttl_cycle(monkeypatch, ts, *, check=60):
-    """Drive exactly one iteration of ``_monitor_ttl`` and stop."""
+    """Drive exactly one iteration of ``_monitor_ttl`` and stop.
+
+    The fake wait is installed on ``task_server`` alone, through ``tests.loop_sleep``. It used to
+    be installed on the asyncio module itself, which made it the wait of every coroutine in the
+    process -- wider than the loop being driven, and a hazard shown in ``test_loop_sleep.py``.
+
+    This says nothing about why this file's ttl test has hung under load: that is unexplained, and
+    an earlier version of this comment claimed an explanation that does not hold.
+    """
     from ai.modules.task import task_server as ts_mod
 
-    counter = {'n': 0}
-
-    async def _sleep_one_then_stop(_delay):
-        counter['n'] += 1
-        if counter['n'] > 1:
-            raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _sleep_one_then_stop)
+    patch_module_sleep(monkeypatch, ts_mod, break_after(1, _LoopBreak))
     monkeypatch.setattr(ts_mod, 'CONST_TTL_CHECK', check)
 
     with pytest.raises(_LoopBreak):
         await TaskServer._monitor_ttl(ts)
 
 
+def _bound_ttl_pushes(monkeypatch, limit=100):
+    """
+    Make a TTL pass that never ends fail fast instead of hanging the run.
+
+    The pass pops while the heap's head is due: an entry pushed back at the
+    pass's own time is popped again for ever, with no await in between.
+    """
+    pushes = itertools.count(1)
+
+    def bounded(heap, item):
+        assert next(pushes) < limit, 'the pass re-pushed an entry due at its own time'
+        heapq.heappush(heap, item)
+
+    monkeypatch.setattr(task_server_module, 'heapq', SimpleNamespace(heappush=bounded, heappop=heapq.heappop))
+
+
 @pytest.mark.asyncio
-async def test_monitor_ttl_ages_a_silent_task(monkeypatch):
+async def test_monitor_ttl_ages_a_silent_task():
     """A control nothing has touched still ages, so the reaper is not disabled."""
     ts = _make_server()
     ts.stop_task = AsyncMock()
-    control = _ttl_control(ts, 'quiet', ttl=900, idle=0)
+    # A fixed clock: the machine's can put the deadline on a rounding edge (the next test)
+    _ttl_control(ts, 'quiet', ttl=900, idle=0, now=1000.0)
 
     # Not due yet: the pass pops nothing
-    await _one_ttl_cycle(monkeypatch, ts)
+    assert await ts._ttl_cycle(1000.0 + 899) == 0
     ts.stop_task.assert_not_awaited()
 
     # Its own clock runs on: at its ttl it is released
-    assert await ts._ttl_cycle(control.last_activity + 900) == 1
+    assert await ts._ttl_cycle(1000.0 + 900) == 1
     ts.stop_task.assert_awaited_once_with('quiet', reason='ttl')
+
+
+@pytest.mark.asyncio
+async def test_monitor_ttl_releases_a_control_whose_deadline_rounds_to_the_pass(monkeypatch):
+    """At its ttl a control is released even when its idle time rounds to just under it; never re-pushed for ever."""
+    ts = _make_server()
+    ts.stop_task = AsyncMock()
+    # Its + 900 rounds down to the float below: the pass reads 899.9999999997672 s idle
+    control = _ttl_control(ts, 'edge', ttl=900, idle=0, now=2096361.4739867852)
+    now = control.last_activity + 900
+    assert control.idle_seconds(now) < 900
+    _bound_ttl_pushes(monkeypatch)
+
+    assert await ts._ttl_cycle(now) == 1
+    ts.stop_task.assert_awaited_once_with('edge', reason='ttl')
 
 
 @pytest.mark.asyncio
@@ -1282,6 +1300,7 @@ async def test_monitor_ttl_drops_the_stale_entry_of_a_replaced_control(monkeypat
 def _launch_pipeline():
     """A runnable two-component pipeline whose source is ``src``."""
     return {
+        'schema': 2,
         'project_id': 'project-1',
         'source': 'src',
         'components': [
@@ -1480,7 +1499,11 @@ async def test_start_task_without_a_source_component_says_how_to_add_one():
     (the empty-config source node of pitfall 7): the refusal says how to fix the pipe.
     """
     ts = _make_server()
-    pipeline = {'project_id': 'project-1', 'components': [{'id': 'chat_1', 'provider': 'chat', 'config': {}}]}
+    pipeline = {
+        'schema': 2,
+        'project_id': 'project-1',
+        'components': [{'id': 'chat_1', 'provider': 'chat', 'config': {}}],
+    }
 
     with pytest.raises(ValueError) as excinfo:
         await ts.start_task(
@@ -1506,4 +1529,43 @@ async def test_start_task_refuses_a_spec_without_a_project_id_naming_the_field()
 
     assert excinfo.value.code == TaskError.INVALID_ARGUMENT
     assert excinfo.value.field == 'project_id'
+    assert ts._task_control == {}
+
+
+@pytest.mark.asyncio
+async def test_start_task_refuses_a_dev_spec_without_its_format_marker():
+    """A dev run of a pipeline with no root ``schema: 2`` is refused on ``pipeline``, and nothing is registered."""
+    ts = _make_server()
+    pipeline = _launch_pipeline()
+    del pipeline['schema']
+
+    with pytest.raises(TaskError) as excinfo:
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': pipeline}}, conn=MagicMock(), **LAUNCH_IDENTITY
+        )
+
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'pipeline'
+    assert str(excinfo.value) == FORMAT_MARKER_MISSING
+    assert ts._task_control == {}
+
+
+@pytest.mark.asyncio
+async def test_start_task_refuses_a_deployment_run_without_its_format_marker_saying_to_publish_again():
+    """A deployment run starts a registry version: its refusal says to add the marker and publish again."""
+    ts = _make_server()
+    pipeline = _launch_pipeline()
+    del pipeline['schema']
+
+    with pytest.raises(TaskError) as excinfo:
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+            conn=MagicMock(),
+            run_kind='deploy',
+            **LAUNCH_IDENTITY,
+        )
+
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'pipeline'
+    assert str(excinfo.value) == FORMAT_MARKER_MISSING_VERSION
     assert ts._task_control == {}

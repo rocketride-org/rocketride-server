@@ -54,9 +54,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import json
 import threading
 import time as _time
+import urllib.request
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -403,11 +405,53 @@ def _broker_opener() -> Any:
     credentials; urllib keeps no connection open between requests, so there
     is nothing to close.
     """
-    import ssl
     import urllib.request as _req
 
-    context = ssl.create_default_context()
-    return _req.build_opener(_req.ProxyHandler({}), _req.HTTPSHandler(context=context))
+    from ai.common.utils.outbound import requests_kwargs, ssl_context
+
+    # The system's store, as before, with the operator's outbound CA beside it. ProxyHandler({}) keeps the
+    # environment's proxies out; the operator's outbound proxy, when the install names one, is the only one added
+    context = ssl_context(system_store=True)
+    opener = _req.build_opener(_req.ProxyHandler({}), _req.HTTPSHandler(context=context))
+    proxies = requests_kwargs().get('proxies')
+    if not proxies:
+        return opener
+    if any(url.lower().startswith('https://') for url in proxies.values()):
+        # urllib opens no TLS to a proxy: it would send the CONNECT, and the proxy's credentials, in clear
+        # to a proxy that expects TLS. The refresh goes direct instead, and says so once
+        _warn_once(
+            'tool_google_workspace: the outbound proxy is an https:// proxy, which the token refresh (urllib) '
+            'cannot reach without sending its credentials in clear; the refresh goes direct'
+        )
+        return opener
+    opener.add_handler(_OperatorProxyHandler(proxies))
+    return opener
+
+
+class _OperatorProxyHandler(urllib.request.ProxyHandler):
+    """
+    The operator's outbound proxy for every request, whatever the environment's NO_PROXY names.
+
+    urllib's own handler skips the proxy for a host its environment lists in NO_PROXY (``proxy_bypass``);
+    a node reads nothing from the environment, so this one never does. Otherwise it is urllib's.
+    """
+
+    def proxy_open(self, req: Any, proxy: str, type: str) -> Any:  # noqa: A002 (urllib's own name)
+        """Send through the proxy, as urllib does, with no NO_PROXY check."""
+        import base64
+        from urllib.parse import unquote
+
+        orig_type = req.type
+        proxy_type, user, password, hostport = urllib.request._parse_proxy(proxy)
+        if proxy_type is None:
+            proxy_type = orig_type
+        if user and password:
+            creds = base64.b64encode(f'{unquote(user)}:{unquote(password)}'.encode()).decode('ascii')
+            req.add_header('Proxy-authorization', 'Basic ' + creds)
+        req.set_proxy(unquote(hostport), proxy_type)
+        if orig_type == proxy_type or orig_type == 'https':
+            return None
+        return self.parent.open(req, timeout=req.timeout)
 
 
 def build_service(svc: GoogleService, auth_type: str, cfg: dict, scopes: list[str]) -> Any:
@@ -557,11 +601,65 @@ def _ca_certs() -> str:
         return certs.BUILTIN_CA_CERTS
 
 
+@functools.lru_cache(maxsize=None)
+def _warn_once(message: str) -> None:
+    """Say a warning once per process, however many transports (one per thread and credential) run into it.
+
+    Memoised on the message, a fixed sentence that carries nothing of a caller's.
+    """
+    from rocketlib import warning
+
+    warning(message)
+
+
+def _proxy_info() -> Any:
+    """
+    The operator's outbound proxy as httplib2 takes one, or None.
+
+    httplib2 speaks to an http:// proxy only, through PySocks (in the node's requirements). It cannot
+    open TLS to the proxy itself, so an https:// proxy is not applied to this transport, nor any proxy
+    where PySocks is missing; it then goes direct, as before, and a warning says so once per process.
+    """
+    from urllib.parse import unquote, urlsplit
+
+    import httplib2
+    from ai.common.utils.outbound import current
+
+    outbound = current()
+    if outbound is None or not outbound.proxy:
+        return None
+    parts = urlsplit(outbound.proxy)
+    if parts.scheme != 'http':
+        _warn_once(
+            'tool_google_workspace: the outbound proxy is an https:// proxy, which the Google API transport '
+            '(httplib2) cannot reach; its requests go direct'
+        )
+        return None
+    if getattr(httplib2, 'socks', None) is None:
+        _warn_once(
+            'tool_google_workspace: the Google API transport (httplib2) takes a proxy only through PySocks, '
+            'which is not installed; its requests go direct'
+        )
+        return None
+    user, _, password = outbound.proxy_auth.partition(':')
+    return httplib2.ProxyInfo(
+        httplib2.socks.PROXY_TYPE_HTTP,
+        parts.hostname,
+        parts.port or 80,
+        proxy_user=unquote(user) or None,
+        proxy_pass=unquote(password) or None,
+    )
+
+
 def _new_http(timeout: float) -> Any:
-    """An httplib2 transport that reads nothing from the environment: no proxy, and its own trust roots."""
+    """An httplib2 transport that reads nothing from the environment: the operator's proxy and CA, or none."""
     import httplib2
 
-    return httplib2.Http(timeout=timeout, proxy_info=None, ca_certs=_ca_certs())
+    from ai.common.utils.outbound import requests_kwargs
+
+    # certifi's roots, as before, or a bundle of them with the operator's outbound CA
+    ca_certs = requests_kwargs().get('verify') or _ca_certs()
+    return httplib2.Http(timeout=timeout, proxy_info=_proxy_info(), ca_certs=ca_certs)
 
 
 class ThreadTransports:

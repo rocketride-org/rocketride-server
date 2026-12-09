@@ -61,6 +61,7 @@ class IGlobal(IGlobalBase):
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         # The resolved config, read first: a stored value off the schema stops the
         # node at start, as it did before the connection
@@ -79,7 +80,7 @@ class IGlobal(IGlobalBase):
         fields = creds.fields
         base_url = fields.get('customEndpoint') or XTRACE_REGIONS[fields.get('region') or 'production']
         self.client = httpx.Client(
-            trust_env=False,
+            **httpx_kwargs(),
             cookies=no_cookies(),
             base_url=base_url.rstrip('/'),
             headers={'x-api-key': fields['apikey'], 'X-Org-Id': fields['orgId']},

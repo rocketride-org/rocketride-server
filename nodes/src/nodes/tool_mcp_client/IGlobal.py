@@ -50,7 +50,6 @@ import hashlib
 import json
 import re
 import shlex
-import ssl
 import threading
 import time
 from http.cookiejar import CookieJar, DefaultCookiePolicy
@@ -59,6 +58,8 @@ from typing import Any, Callable, Dict, List, Optional
 import httpx
 
 from rocketlib import IGlobalBase, warning
+
+from ai.common.egress_chat import sanitize_provider_message
 
 from .mcp_stdio_client import McpStdioClient, McpToolDef
 from .mcp_sse_client import McpSseClient
@@ -100,11 +101,27 @@ def _headers(cfg, bearer: str) -> Optional[Dict[str, str]]:
     raw = cfg.get('headers') or None
     if raw is not None and not (hasattr(raw, 'get') and hasattr(raw, 'items')):
         raise Exception('mcp_client headers must be a dictionary of strings')
-    headers = {str(k): str(v) for k, v in raw.items()} if raw else None
+    # A value's leading or trailing space or tab is stripped, as HTTP itself ignores it: h11 (0.16.0,
+    # _headers.py:166) refuses such a value with the whole value in its message, which may be a key
+    headers = {str(k): str(v).strip(' \t') for k, v in raw.items()} if raw else None
     if bearer:
         headers = dict(headers or {})
         set_header(headers, 'Authorization', f'Bearer {bearer}')
+    # A control character in a value makes the HTTP library refuse the request with the whole
+    # value in its message, which may be a key: refused here, naming the header, never its value
+    for name, value in (headers or {}).items():
+        if _has_control_character(value) or _has_control_character(name):
+            raise Exception(
+                f'mcp_client header {name!r} holds a control character (a line break or similar); remove it'
+                if not _has_control_character(name)
+                else 'mcp_client: a header name holds a control character (a line break or similar); remove it'
+            )
     return headers
+
+
+def _has_control_character(text: str) -> bool:
+    """Whether ``text`` holds a character an HTTP header may not carry (an ASCII control other than tab, or DEL)."""
+    return any((ord(c) < 32 and c != '\t') or ord(c) == 127 for c in text)
 
 
 #: Headers the node itself adds to a request, beside the configured ones: never sent off the endpoint's origin
@@ -130,6 +147,9 @@ def _open_http(endpoint: str, headers: Optional[Dict[str, str]]) -> httpx.Client
     is refused), so a request to any other origin is a redirect's: it leaves
     without the configured headers, the bearer token and the session id.
     """
+    # deferred: an engine-path import (a test may stand in for ai while the node loads)
+    from ai.common.utils.outbound import httpx_kwargs
+
     origin = _origin(endpoint)
     private = (*(headers or {}), *_SESSION_HEADERS)
 
@@ -140,8 +160,8 @@ def _open_http(endpoint: str, headers: Optional[Dict[str, str]]) -> httpx.Client
                 request.headers.pop(name, None)
 
     return httpx.Client(
-        trust_env=False,
-        verify=ssl.create_default_context(),
+        # The system's store, as before, with the operator's outbound CA and proxy when the install names them
+        **httpx_kwargs(system_store=True),
         follow_redirects=True,
         headers={'Accept-Encoding': 'identity'},
         cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
@@ -207,9 +227,16 @@ class IGlobal(IGlobalBase):
             finally:
                 probe.stop()
         except Exception as e:
-            warning(str(e))
+            # The node's own errors name no URL; a library's (an httpx error naming the host it could not parse,
+            # an h11 error quoting a header value) may, so the log holds the text as the shared sanitizer leaves it
+            said = sanitize_provider_message(str(e))
+            warning(said)
             self._close_http()
-            raise
+            # An error whose text the sanitizer leaves as it was goes up unchanged; any other goes up as the
+            # sanitized sentence, unchained, so neither the task's error nor a traceback carries the raw text
+            if said == str(e):
+                raise
+            raise RuntimeError(f'MCP client could not start ({type(e).__name__}): {said}') from None
 
     def endGlobal(self) -> None:
         """Drop the catalog and close the pooled HTTP client; no session is held here."""
@@ -286,7 +313,9 @@ class IGlobal(IGlobalBase):
             try:
                 tools = session().list_tools()
             except Exception as e:
-                warning(f"mcp_client '{label}': tool catalog refresh ({reason}) failed: {e}")
+                # As at start: the failure's text as the shared sanitizer leaves it, so no URL or key reaches the log
+                why = sanitize_provider_message(str(e))
+                warning(f"mcp_client '{label}': tool catalog refresh ({reason}) failed: {why}")
                 return False
 
             # Step 3: swap the cache and say what changed, so a changed catalog is visible in the run

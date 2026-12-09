@@ -26,6 +26,34 @@ namespace py = pybind11;
 
 //-------------------------------------------------------------
 /// @details
+///     Builds an owning, snapshot-marked IJson for a CHILD of a snapshot.
+///     See the declaration in IJson.hpp for why a child needs one.
+///
+///     Built by the DEFAULT constructor, the one that owns its value
+///     (m_pjson points at m_value), and the json::Value is then copied into
+///     that storage directly. NOT py::cast of a C++ temporary: IJson's copy
+///     constructor keeps the same raw pointer, so the new instance would
+///     point into the dead temporary.
+///
+///     And not through the class's Python constructors either, because
+///     those convert. There is no IJson(py::list): py::init<py::list>()
+///     compiles only because py::list converts to py::dict, which runs
+///     dict(list) in Python - raising for a list of objects and turning an
+///     empty list into an empty OBJECT. Copying the json::Value converts
+///     nothing, so an array stays an array and every value keeps its exact
+///     json type
+//-------------------------------------------------------------
+py::object snapshotChild(const json::Value &val) noexcept(false) {
+    py::object copy = py::type::of<IJson>()();
+
+    IJson &snapshot = copy.cast<IJson &>();
+    snapshot.m_value = val;
+    snapshot.m_snapshot = true;
+    return copy;
+}
+
+//-------------------------------------------------------------
+/// @details
 ///     This will take a json::Value and return the correct
 ///     python value from it
 //-------------------------------------------------------------

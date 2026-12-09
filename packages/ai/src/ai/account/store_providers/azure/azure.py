@@ -836,8 +836,9 @@ class AzureBlobStore(IStore):
                 raise StorageNotFoundError(f'File not found: {filename}')
             raise StorageError(f'Failed to open {filename} for reading: {e}') from e
 
+    @_retried
     async def read_chunk(self, filename: str, context, offset: int, length: int = 4_194_304) -> bytes:
-        """Read a range of bytes from Azure Blob."""
+        """Read a range of bytes from Azure Blob, retried on a transient failure as read_file is (a ranged read is idempotent)."""
         try:
             client = self._get_client()
             blob_client = client.get_blob_client(
@@ -846,6 +847,9 @@ class AzureBlobStore(IStore):
             )
             data = await asyncio.to_thread(lambda: blob_client.download_blob(offset=offset, length=length).readall())
             return data
+        except _transient_errors():
+            # Let these bubble up for retry
+            raise
         except Exception as e:
             error_str = str(e)
             if 'InvalidRange' in error_str or '416' in error_str:

@@ -60,11 +60,12 @@ class IGlobal(IGlobalBase):
         """Fetch the node's DeepL connection and build the control's HTTP client from its key and region."""
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         creds = self.server.credentials('deepl')
         base_url = DEEPL_API_URLS.get(creds.fields.get('region'), DEEPL_API_URLS['pro'])
         self.client = httpx.Client(
-            trust_env=False,
+            **httpx_kwargs(),
             cookies=no_cookies(),
             base_url=base_url,
             headers={'Authorization': f'DeepL-Auth-Key {creds.fields["apikey"]}'},

@@ -653,8 +653,8 @@ static Error formsDiffer(const Text &name, const Text &difference,
 //			The connection's fields, written as any service's properties
 //			(names, {"base": ...} specifiers or inline objects; local or
 //			global definitions), expanded in a namespace of their own:
-//			none is the node's config, so none is registered for its
-//			encrypt/decrypt and none may be a parameter. A field's short
+//			none is the node's config, so none is registered as one of its
+//			secret leaves and none may be a parameter. A field's short
 //			name is what the node reads out of the fields the credential
 //			call hands it. "scopes" (in the list itself, not in a group or
 //			branch), when the form has it, is what the connection allows:
@@ -1590,13 +1590,19 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
                      context.def.definitionPath,
                      "may only be false: only \"trim\": false is meaningful");
 
-    // A "secret" or "readonly" leaf is registered by its path, so the
-    // stored config's encrypt/decrypt (endpoint.config.cpp) knows which
-    // values to protect. A hoisted leaf is expanded once, so it lands once
-    // at its hoisted path; "secret" wins when both flags are set. A leaf
-    // without a path (or an empty one) is never registered, and a secret
-    // inside an array item is a load error: the encrypt/decrypt walk has
-    // no "[]" semantics, so such a value could never be protected. A
+    // A "secret" or "readonly" leaf is registered by its path. Nothing
+    // encrypts or decrypts a stored config any more; the registration is
+    // what names a node's secret settings to the editor and the connection
+    // machinery, which read it through the RESOLVED schema rather than
+    // through this map. It is NOT what the sealed-only refusal reads: that
+    // one takes the paths from the stored block's own "secure" array, so a
+    // pipeline an older engine saved is judged by what it carries and not
+    // by what its node declares today. A hoisted leaf is expanded
+    // once, so it lands once at its hoisted path; "secret" wins when both
+    // flags are set. A leaf without a path (or an empty one) is never
+    // registered, and a secret inside an array item is a load error: a
+    // reader addressed by path has no "[]" semantics, so such a value
+    // could never be named. A
     // credential's field is kept in the keyring, not the node's config,
     // so it is never registered
     if (field.isMember("path") && !context.credential) {
@@ -2765,8 +2771,8 @@ Error IServices::settleCredentialTypes(Scan &scan) {
 ///		Walks one directory of service definitions, recursively, into
 ///		scan: a property definition file's property definitions
 ///		(readSharedFile), and every service definition,
-///		parsed and refused if still in the old format. Nothing is
-///		registered here
+///		parsed and refused if still in the old format, or if another
+///		file already defined its node type. Nothing is registered here
 ///	@param[in] path
 ///		The directory to walk
 ///	@param[in] mask
@@ -2857,7 +2863,18 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
         if (!def) return def.ccode();
         if (!*def) continue;
 
+        // One file per node type: a second file naming a type the walk
+        // already holds (in any letter case) stops the start, naming both,
+        // rather than standing in for the first by walk order and taking its
+        // name, its form and its code
         const auto logicalType = (*def)->logicalType;
+        if (auto held = scan.services.find(logicalType);
+            held != scan.services.end())
+            return APERR(Ec::InvalidParam, "The node type", logicalType,
+                         "is defined in", held->second.definitionPath, "and in",
+                         definitionPath,
+                         "- one services file defines each node type; remove "
+                         "or rename one of them");
         scan.services[logicalType] = _mv(**def);
     }
 
@@ -2904,7 +2921,10 @@ Error IServices::init() noexcept {
         // The exec path if the engine is running in the prod mode
         rootPath = application::execDir() / "nodes";
     if (!file::exists(rootPath) || !file::isDir(rootPath)) {
-        LOG(Services, "Loading skipped: the nodes directory not found");
+        // Said in the default log: an engine that serves no node at all is
+        // otherwise silent about why (the Services category is off)
+        LOG(Always, "Loading skipped: the nodes directory not found at",
+            rootPath);
         return {};
     }
 

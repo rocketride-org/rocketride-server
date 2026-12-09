@@ -437,8 +437,8 @@ def build_auth(svc: GraphService, auth_type: str, cfg: dict) -> GraphAuth:
 
     ``auth_type`` selects app-only (tenantId/clientId/clientSecret, client
     credentials) or delegated user OAuth (userAuth JSON, broker-refreshed).
-    The access tier is not part of the credential: each call checks its own
-    tier against a user grant with :func:`require_token_scopes`.
+    The access tier is not part of the credential: the control's tier is
+    checked against a user grant with :func:`require_token_scopes`.
     """
     if auth_type == 'user':
         info = json.loads(_decode_blob(str(cfg.get('userAuth') or '')))

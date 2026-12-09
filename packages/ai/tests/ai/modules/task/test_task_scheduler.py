@@ -43,6 +43,7 @@ import pytest
 import ai.modules.task.task_scheduler as sched_mod
 from ai.modules.task.task_scheduler import TaskScheduler
 from ai.modules.task.task_server import ControlRegistry
+from tests.loop_sleep import break_after, patch_module_sleep
 
 
 # ============================================================================
@@ -89,7 +90,9 @@ def account_stub(monkeypatch):
     stub = SimpleNamespace(
         deployments_get=AsyncMock(return_value=_dep()),
         deployments_versions=AsyncMock(return_value=[]),
-        deployments_artifact=AsyncMock(return_value={'project_id': 'proj-1', 'source': 'orig', 'components': []}),
+        deployments_artifact=AsyncMock(
+            return_value={'schema': 2, 'project_id': 'proj-1', 'source': 'orig', 'components': []}
+        ),
         deployments_set_state=AsyncMock(return_value=_dep(state='errored', schedules={})),
         deployments_mark_run=AsyncMock(),
         deployments_iter_enabled=MagicMock(),
@@ -383,7 +386,7 @@ def kinds(monkeypatch, account_stub):
 
 def _artifact(provider):
     """The version the pointer names now: its ``src-1`` component of ``provider``."""
-    return {'project_id': 'proj-1', 'components': [{'id': 'src-1', 'provider': provider}]}
+    return {'schema': 2, 'project_id': 'proj-1', 'components': [{'id': 'src-1', 'provider': provider}]}
 
 
 class TestUnfitSchedule:
@@ -585,11 +588,9 @@ class TestSkipVisibility:
         restructuring of _run(), no real elapsed time, nothing timing-
         dependent to flake.
         """
-
-        async def _stop(_delay):
-            raise asyncio.CancelledError
-
-        monkeypatch.setattr(sched_mod.asyncio, 'sleep', _stop)
+        # The scheduler's own wait, and nobody else's: installed on the scheduler module rather
+        # than on asyncio itself, so a coroutine elsewhere in the loop cannot take the cancel.
+        patch_module_sleep(monkeypatch, sched_mod, break_after(0, asyncio.CancelledError))
         with pytest.raises(asyncio.CancelledError):
             await scheduler._run()
 

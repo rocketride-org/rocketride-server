@@ -97,6 +97,8 @@ def _stand_in_session():
 
     session = IGlobalMod.requests.Session()
     session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+    # As the real helper does (ai.common.utils.no_env_http.no_cookie_session): the node no longer sets it twice
+    session.trust_env = False
     return session
 
 

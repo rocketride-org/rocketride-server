@@ -28,11 +28,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock
 
+from .._real_utils import real_utils
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _NODES_SRC = _REPO_ROOT / 'nodes' / 'src' / 'nodes'
 _FILE_UTILS = _REPO_ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'file_utils.py'
 _TOOL_ARGS = _REPO_ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'tool_args.py'
-_NO_ENV_HTTP = _REPO_ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'no_env_http.py'
 _TOOL_ARG_HELPERS = (
     'normalize_tool_input',
     'require_str',
@@ -129,7 +130,7 @@ def call_options(github_client, **overrides) -> types.SimpleNamespace:
     """
     A call's options as ``IInstance._options`` builds them from the schema defaults, with ``overrides``.
 
-    For the tests that wire a stand-in IGlobal: the options are the call's settings,
+    For the tests that wire a stand-in IGlobal: the options are what a call gathers from its control and its settings,
     so such a test sets them on the instance (``inst._call_options``).
 
     Args:
@@ -183,11 +184,8 @@ def _load_real_tool_args():
 
 
 def _load_real_no_env_http():
-    """Load the engine's HTTP helpers from source; the file imports nothing of the engine's."""
-    spec = importlib.util.spec_from_file_location('_tool_github_test_no_env_http', _NO_ENV_HTTP)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """Load the engine's HTTP helpers from source, with the utils module they import (``_real_utils``)."""
+    return real_utils('no_env_http')
 
 
 def install_stubs(node_config: dict | None = None) -> None:

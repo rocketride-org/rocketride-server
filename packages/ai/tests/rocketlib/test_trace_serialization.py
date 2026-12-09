@@ -51,6 +51,7 @@ from tests.rocketlib.test_frame_injection import _case, _frames, _server_lines  
 # A prompt-headed chain: one response node on the questions lane, one on the answers lane
 CHAIN = {
     'pipeline': {
+        'schema': 2,
         'source': 'prompt_1',
         'components': [
             {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},

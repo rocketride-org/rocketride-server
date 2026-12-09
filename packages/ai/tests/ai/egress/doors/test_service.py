@@ -245,6 +245,11 @@ class RecordingResolver(TargetResolver):
         self.forgotten.append(target_key)
         super().forget(target_key)
 
+    def retire(self, target_key: str) -> None:
+        # A retirement drops the DSN too
+        self.forgotten.append(target_key)
+        super().retire(target_key)
+
 
 class FakeAccount:
     """The account layer: a fixed decision, every target and audit entry recorded."""
@@ -2071,6 +2076,177 @@ def test_a_connect_failure_on_a_reopen_drops_the_dsn(tmp_path):
         assert rig.forgotten == ['user:org-1:alice']
         body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': 'c1', 'handle': handle})
         assert body == {'op': 'read'} and len(rig.account.dsn_calls) == 2
+
+    asyncio.run(run())
+
+
+# ==== A retired database =========================================================
+
+#: The provisioner's answer for a database whose team was deleted, as the account raises it.
+RETIRED_409 = 'this RocketRide cloud database has been retired and cannot be used (HTTP 409: dropping)'
+
+
+def _retire(rig: Rig, key: str) -> None:
+    """The team is deleted: the provisioner answers 409 from now on, and the DSN cached for ``key`` is gone."""
+
+    async def retired(client_id: str, scope: str = 'org', owner_id: str = '') -> str:
+        raise RuntimeError(RETIRED_409)
+
+    rig.account.resolve_db_dsn = retired
+    rig.resolver.forget(key)
+
+
+def test_a_retired_database_ends_every_handle_open_on_it_not_only_the_next_open(tmp_path):
+    # Failing first: the 409 refused only the open that met it; the handles already open on the team's database,
+    # in other bindings too, kept their connections and their transactions
+    async def run():
+        rig = Rig(tmp_path, environ=BROKER)
+        h1 = await rig.open(cid='c1', scope='=team/team-dev')
+        await rig.ask('e1', 'gw.db.begin', {'correlationId': 'c1', 'handle': h1})
+        h2 = await rig.open(cid='c2', scope='=team/team-dev')
+        mine = await rig.open(cid='c1', instance='i2')
+        team1, team2, own = rig.made
+        assert team1.target.key == team2.target.key == 'team:team-dev' != own.target.key
+        _retire(rig, 'team:team-dev')
+        # A new open on the team's database meets the 409, and is refused in its words
+        [cid] = rig.admit('e1', 1)
+        arguments = {'correlationId': cid, 'door': 'database', 'scope': '=team/team-dev', 'instance': 'i1'}
+        body, _ = await rig.ask('e1', 'gw.open', arguments)
+        assert 'has been retired' in _error(body)['message']
+        await rig.settle()
+        # Every handle on it is ended: its connection closed, the open transaction rolled back and named
+        assert team1.closed and team2.closed and not rig.service._handles.get(h1) and not rig.service._handles.get(h2)
+        body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': 'c1', 'handle': h1})
+        error = _error(body)
+        assert error['kind'] == KIND_HANDLE_GONE and 'retired' in error['message']
+        assert 'rolled the transaction back' in error['message']
+        body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': 'c2', 'handle': h2})
+        assert _error(body)['kind'] == KIND_HANDLE_GONE
+        # The mutation pair: a handle on another database stays open and works
+        assert not own.closed
+        body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': 'c1', 'handle': mine})
+        assert body == {'op': 'read'}
+
+    asyncio.run(run())
+
+
+def test_a_retirement_met_when_a_handle_is_decided_again_ends_the_other_handles_on_it(tmp_path):
+    # The other way the server meets the 409: a busy handle on a team scope decided again (REDECIDE_SECONDS)
+    async def run():
+        rig = Rig(tmp_path, environ=BROKER)
+        h1 = await rig.open(cid='c1', scope='=team/team-dev')
+        h2 = await rig.open(cid='c2', scope='=team/team-dev')
+        await rig.ask('e1', 'gw.db.begin', {'correlationId': 'c2', 'handle': h2})
+        _retire(rig, 'team:team-dev')
+        rig.clock.now += service_module.REDECIDE_SECONDS + 1
+        body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': 'c1', 'handle': h1})
+        assert 'has been retired' in _error(body)['message']
+        await rig.settle()
+        assert all(backend.closed for backend in rig.made)
+        body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': 'c2', 'handle': h2})
+        error = _error(body)
+        assert error['kind'] == KIND_HANDLE_GONE and 'retired' in error['message']
+
+    asyncio.run(run())
+
+
+def test_a_retirement_the_account_pushes_drops_the_dsn_and_ends_every_handle_on_the_database(tmp_path):
+    # The account says the team's database is retired before any open meets the 409: its cached DSN is dropped
+    # from the service's own resolver, and the end on the core's loop closes every handle on it, rolling back
+    async def run():
+        rig = Rig(tmp_path, environ=BROKER)
+        h1 = await rig.open(cid='c1', scope='=team/team-dev')
+        await rig.ask('e1', 'gw.db.begin', {'correlationId': 'c1', 'handle': h1})
+        mine = await rig.open(cid='c1', instance='i2')
+        team, own = rig.made
+
+        rig.service.forget_target('team:team-dev')
+        rig.service.end_target_now('team:team-dev')
+        await rig.settle()
+
+        assert rig.forgotten == ['team:team-dev']
+        assert team.closed and not own.closed
+        body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': 'c1', 'handle': h1})
+        error = _error(body)
+        assert error['kind'] == KIND_HANDLE_GONE and 'rolled the transaction back' in error['message']
+        body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': 'c1', 'handle': mine})
+        assert body == {'op': 'read'}
+
+    asyncio.run(run())
+
+
+def test_a_retirement_while_a_door_opens_on_the_database_refuses_that_open_as_retired(tmp_path):
+    # Failing first: an open past the resolver but not yet registered when the account retired its database was
+    # registered after the end had passed it by, and kept its connection to the retired database
+    async def run(key: str):
+        rig = Rig(tmp_path, environ=BROKER)
+        original = rig.service._decide
+
+        async def decide(*args):
+            decided = await original(*args)
+            rig.service.end_target_now(key)
+            return decided
+
+        rig.service._decide = decide
+        arguments = {'instance': 'i1', 'correlationId': 'c1', 'door': 'database', 'scope': '=team/team-dev'}
+        body, _ = await rig.ask('e1', 'gw.open', arguments)
+        return rig, body
+
+    rig, body = asyncio.run(run('team:team-dev'))
+    assert 'has been retired' in _error(body)['message']
+    assert rig.made[-1].closed and not rig.service._handles and rig.service._cut_targets == {}
+    # The mutation pair: another database's retirement leaves this open alone
+    rig, body = asyncio.run(run('team:another'))
+    assert 'handle' in body and not rig.made[-1].closed
+
+
+def test_a_handle_ended_while_its_decision_again_was_awaited_runs_nothing_more(tmp_path):
+    # Failing first: the decision again came back yes, but its database was retired while it was awaited; the
+    # handle was out of the registry with its close pending, and the COMMIT still ran before the close could roll
+    # the transaction back
+    async def run():
+        rig = Rig(tmp_path, environ=BROKER)
+        h1 = await rig.open(cid='c1', scope='=team/team-dev')
+        await rig.ask('e1', 'gw.db.begin', {'correlationId': 'c1', 'handle': h1})
+        backend = rig.made[-1]
+        original = rig.service._decide
+
+        async def decide(*args):
+            decided = await original(*args)
+            rig.service.end_target_now('team:team-dev')
+            return decided
+
+        rig.service._decide = decide
+        rig.clock.now += service_module.REDECIDE_SECONDS + 1
+        seen = len(backend.calls)
+        body, _ = await rig.ask('e1', 'gw.db.commit', {'correlationId': 'c1', 'handle': h1})
+        await rig.settle()
+        assert _error(body)['kind'] == KIND_HANDLE_GONE
+        # Nothing more reached the backend: no commit; its close rolled the transaction back
+        assert [op for op, _, _ in backend.calls[seen:]] == [] and backend.closed
+
+    asyncio.run(run())
+
+
+def test_the_handle_whose_own_decision_meets_the_retirement_names_it_as_its_neighbours_do(tmp_path):
+    # Failing first: the busy handle whose decision again met the 409 was remembered as "decided again and
+    # refused", while the other handles on the same database were told it was retired
+    async def run():
+        rig = Rig(tmp_path, environ=BROKER)
+        h1 = await rig.open(cid='c1', scope='=team/team-dev')
+        await rig.ask('e1', 'gw.db.begin', {'correlationId': 'c1', 'handle': h1})
+        h2 = await rig.open(cid='c2', scope='=team/team-dev')
+        await rig.ask('e1', 'gw.db.begin', {'correlationId': 'c2', 'handle': h2})
+        _retire(rig, 'team:team-dev')
+        rig.clock.now += service_module.REDECIDE_SECONDS + 1
+        body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': 'c1', 'handle': h1})
+        assert 'has been retired' in _error(body)['message']
+        await rig.settle()
+        for cid, handle in (('c1', h1), ('c2', h2)):
+            body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': cid, 'handle': handle})
+            error = _error(body)
+            assert error['kind'] == KIND_HANDLE_GONE and 'retired' in error['message'], (cid, error)
+            assert 'decided again' not in error['message']
 
     asyncio.run(run())
 

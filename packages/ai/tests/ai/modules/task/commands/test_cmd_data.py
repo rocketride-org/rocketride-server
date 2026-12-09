@@ -36,6 +36,8 @@ asked once per allow window. The engine is a recorded ``_send_data``.
 from __future__ import annotations
 
 import asyncio
+import copy
+import math
 import time
 from types import MethodType, SimpleNamespace
 from typing import Any, Dict, List
@@ -867,23 +869,55 @@ async def test_an_allow_is_trusted_for_the_window_and_a_refusal_never_is(catalog
 # =============================================================================
 
 
-def test_the_stamp_and_record_cost_microseconds():
-    """The per-frame additions (strip, stamp, record) stay well under a tenth of a millisecond each."""
-    ts = _server()
+#: A fixed piece of pure-Python work, timed beside the stamp in the same process. A frame's stamp is judged by how
+#: many of these it costs, so a slower machine moves both and only a change in the stamp's own work moves the ratio
+_REFERENCE = {f'key{i}': {'value': [i, str(i), {'nested': i}]} for i in range(12)}
+
+#: How many reference units one frame's stamp (strip, stamp, record) may cost: it reads about 0.4 on a developer
+#: machine, so 2.0 leaves five times that for a loaded runner; a frame doing two units more fails it
+STAMP_BUDGET = 2.0
+
+
+def _per_call(call, rounds: int = 500, repeats: int = 3) -> float:
+    """The fastest of ``repeats`` timings of ``rounds`` calls, per call: the least disturbed reading."""
+    best = None
+    for _ in range(repeats):
+        started = time.perf_counter()
+        for _ in range(rounds):
+            call()
+        elapsed = (time.perf_counter() - started) / rounds
+        best = elapsed if best is None else min(best, elapsed)
+    return best
+
+
+def _stamp_units(prepare) -> float:
+    """What one frame's stamp costs through ``prepare``, in reference units timed in this process just before it."""
     control = MagicMock(address='acme.docBrain.webhook_1', rung='spec', orgId='org-1', env={}, trace_level=None)
     control.control_id = '=control/' + 'a' * 32
     control.env_team = 'team-1'
     conn = MagicMock(_account_info=_caller(), request_context=None)
     arguments = {'subcommand': 'write', 'pipeId': 1, 'data': b'x' * 65536, '_caller': {'userId': 'x'}}
-    rounds = 2000
+    reference = _per_call(lambda: copy.deepcopy(_REFERENCE))
+    stamp = _per_call(lambda: prepare(conn, control, arguments, correlation_id='req', params=None))
+    return stamp / reference
 
-    started = time.perf_counter()
-    for i in range(rounds):
-        caller_stamp.prepare(conn, control, arguments, correlation_id='req', params=None)
-    per_frame = (time.perf_counter() - started) / rounds
 
-    assert per_frame < 100e-6, f'{per_frame * 1e6:.1f} us per frame'
-    assert ts is not None
+def test_the_stamp_and_record_cost_stays_within_its_budget():
+    """The per-frame additions (strip, stamp, record) cost at most STAMP_BUDGET units of reference work."""
+    assert _server() is not None
+    units = _stamp_units(caller_stamp.prepare)
+    assert units < STAMP_BUDGET, f'a frame costs {units:.1f} reference units (budget {STAMP_BUDGET})'
+
+
+def test_the_stamp_budget_fails_when_a_frame_does_that_much_more_work():
+    """The check is not vacuous: a stamp doing one budget's worth of reference work more per frame fails it."""
+
+    def heavier(*args, **kwargs):
+        for _ in range(math.ceil(STAMP_BUDGET)):
+            copy.deepcopy(_REFERENCE)
+        return caller_stamp.prepare(*args, **kwargs)
+
+    assert _stamp_units(heavier) >= STAMP_BUDGET
 
 
 # =============================================================================
@@ -1209,8 +1243,29 @@ async def test_a_replacing_auth_by_another_person_closes_the_sessions_pipes_and_
     assert owner.late and owner.control_key == control.key and owner.billing == control.billing
     assert ts.trace_owners.opened_by(1) == []
     assert [trace_id for trace_id, _ in ts.trace_owners.opened_by(2)] == [kept.trace_id]
-    # Closed on the server's side: nothing is sent to the engine, whose idle reaper takes the slot
-    assert [entry['subcommand'] for entry in engine_log] == ['open', 'open']
+    # The engine's slot is released at once, as its idle reaper would release it: a cancel, so a part-written
+    # object fails before any close hook commits it, then the close. Before this change nothing was sent, and the
+    # slot stayed held until the reaper took it. The other connection's pipe gets nothing
+    await _engine_releases()
+    _assert_released(engine_log[2:], record, my_slot)
+
+
+async def _engine_releases() -> None:
+    """Wait for the engine releases the session's end scheduled (cmd_data._release_engine_slot)."""
+    from ai.modules.task.commands import cmd_data
+
+    await asyncio.gather(*list(getattr(cmd_data, '_ENGINE_RELEASES', ())))
+
+
+def _assert_released(sent: List[Dict[str, Any]], record, slot) -> None:
+    """``sent`` is exactly a cancel then a close of ``record``'s pipe, to its engine, matched by its request id."""
+    assert [entry['subcommand'] for entry in sent] == ['cancel', 'close']
+    for entry in sent:
+        assert entry['engine'] is record.engine
+        assert entry['pipeId'] == slot and entry['traceId'] == record.trace_id
+        assert entry['_caller']['correlationId'] == record.correlation_id
+        # No session is left to stamp: no person rides the frame
+        assert entry['_caller']['userId'] == ''
 
 
 @pytest.mark.asyncio
@@ -1244,6 +1299,135 @@ async def test_a_deauth_closes_the_sessions_pipes(catalog, engines, engine_log, 
     assert mine._authenticated is False
     assert my_slot not in control.open_pipes and other_slot in control.open_pipes
     assert session_end == [record.correlation_id]
+    await _engine_releases()
+    _assert_released(engine_log[2:], record, my_slot)
+
+
+@pytest.mark.asyncio
+async def test_a_session_end_whose_engine_has_gone_logs_the_release_and_still_ends(
+    catalog, engines, engine_log, session_end, monkeypatch
+):
+    """The release is best effort: an engine that has gone refuses the cancel and the close, each refusal is logged,
+    and nothing reaches the session's end, which completes as before.
+    """
+    ts = _server()
+    control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
+
+    async def gone(self, request):
+        raise ConnectionError('the engine has gone')
+
+    monkeypatch.setattr(TaskEngine, '_send_data', gone)
+    logged: List[str] = []
+    monkeypatch.setattr(mine, 'debug_message', logged.append)
+
+    await TaskConn.on_receive(mine, {'type': 'request', 'command': 'deauth', 'seq': 9, 'arguments': {}})
+    await _engine_releases()
+
+    assert mine._authenticated is False
+    assert my_slot not in control.open_pipes and other_slot in control.open_pipes
+    released = [line for line in logged if f'Pipe {my_slot}, whose session ended' in line]
+    assert len(released) == 2
+    assert 'its cancel: the engine has gone' in released[0] and 'its close: the engine has gone' in released[1]
+
+
+@pytest.mark.asyncio
+async def test_a_release_for_a_slot_the_engine_reaped_and_gave_to_another_request_is_refused_and_ends_the_same_way(
+    catalog, engines, engine_log, session_end, monkeypatch
+):
+    """The engine reaped the session's pipe idle and handed its slot to another request. It matches a frame to its
+    binding by request id, so it refuses both frames of the release: each refusal is logged, the session ends, and the
+    slot's new holder is never cancelled or closed.
+    """
+    ts = _server()
+    control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
+    kept = control.open_pipes[other_slot][0]
+
+    # The engine's view: the slot now serves another request; a frame naming an older request id is refused
+    holders = {my_slot: 'the-new-holder', other_slot: kept.correlation_id}
+    reached: List[Dict[str, Any]] = []
+
+    async def engine(self, request):
+        arguments = request['arguments']
+        slot, request_id = arguments.get('pipeId'), arguments['_caller']['correlationId']
+        if holders.get(slot) != request_id:
+            raise ValueError(f'{arguments["subcommand"].capitalize()} pipe with id {slot} is open for another request')
+        reached.append(arguments)
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', engine)
+    logged: List[str] = []
+    monkeypatch.setattr(mine, 'debug_message', logged.append)
+
+    await TaskConn.on_receive(mine, {'type': 'request', 'command': 'deauth', 'seq': 9, 'arguments': {}})
+    await _engine_releases()
+
+    assert mine._authenticated is False
+    released = [line for line in logged if f'Pipe {my_slot}, whose session ended' in line]
+    assert len(released) == 2 and all('is open for another request' in line for line in released)
+    # Nothing reached the slot's new holder, and the other connection's pipe is still open
+    assert reached == []
+    assert control.open_pipes[other_slot] == [kept]
+
+
+async def _a_session_ends_on_an_engine_that_never_answers(monkeypatch, timeout: float):
+    """Deauth one connection whose engine takes every frame and never answers; (the connection, its log, its slot)."""
+    from ai.modules.task.commands import cmd_data
+
+    ts = _server()
+    control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
+
+    async def hung(self, request):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(TaskEngine, '_send_data', hung)
+    monkeypatch.setattr(cmd_data, 'CONST_DATA_SHUTDOWN_TIMEOUT', timeout)
+    logged: List[str] = []
+    monkeypatch.setattr(mine, 'debug_message', logged.append)
+    await TaskConn.on_receive(mine, {'type': 'request', 'command': 'deauth', 'seq': 9, 'arguments': {}})
+    assert mine._authenticated is False
+    return mine, logged, my_slot
+
+
+@pytest.mark.asyncio
+async def test_a_release_whose_engine_never_answers_gives_up_each_frame_in_its_bound_and_ends(
+    catalog, engines, engine_log, session_end, monkeypatch
+):
+    """The data client has no timeout of its own: each frame is bounded, so a hung engine (a node's close hook that
+    never returns) holds neither the release nor its record past the bound. Both frames are given up, logged as such,
+    and no release is left.
+    """
+    from ai.modules.task.commands import cmd_data
+
+    mine, logged, my_slot = await _a_session_ends_on_an_engine_that_never_answers(monkeypatch, 0.05)
+    await asyncio.wait_for(_engine_releases(), 5)
+
+    assert cmd_data._ENGINE_RELEASES == set()
+    released = [line for line in logged if f'Pipe {my_slot}, whose session ended' in line]
+    assert released == [
+        f'Pipe {my_slot}, whose session ended: the engine did not answer its cancel within 0.05s',
+        f'Pipe {my_slot}, whose session ended: the engine did not answer its close within 0.05s',
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_release_still_waiting_when_the_server_stops_ends_cancelled_and_is_forgotten(
+    catalog, engines, engine_log, session_end, monkeypatch
+):
+    """The server's loop ending cancels what is still pending: the release does not swallow the cancel, ends
+    cancelled (nothing is left pending to be destroyed), and leaves no release behind.
+    """
+    from ai.modules.task.commands import cmd_data
+
+    await _a_session_ends_on_an_engine_that_never_answers(monkeypatch, 3600)
+    pending = list(cmd_data._ENGINE_RELEASES)
+    assert len(pending) == 1
+    await asyncio.sleep(0)
+
+    pending[0].cancel()
+    outcome = await asyncio.gather(*pending, return_exceptions=True)
+
+    assert isinstance(outcome[0], asyncio.CancelledError) and pending[0].cancelled()
+    assert cmd_data._ENGINE_RELEASES == set()
 
 
 @pytest.mark.asyncio

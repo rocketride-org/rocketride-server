@@ -154,7 +154,9 @@ def test_a_client_that_fails_to_build_is_named_sanitized_and_unchained(monkeypat
 
     error = raised.value
     said = str(error)
-    assert said.startswith('Failed to initialize Google AI client: ') and 'Could not build a client' in said, said
+    assert (
+        said.startswith('Failed to initialize Google AI client (ValueError): ') and 'Could not build a client' in said
+    ), said
     assert _shown(said) == [], said
     assert error.__cause__ is None and error.__suppress_context__ is True
     assert _shown(_traceback(error)) == [], _traceback(error)

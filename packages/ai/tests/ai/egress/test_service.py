@@ -26,7 +26,8 @@ Tests of ai.egress.service: the engine-token service the server runs.
 
 It mints each engine launch's token, writes the task file's ``egress``
 section that carries it, and refuses a revoked token. Given the server's
-engines it opens the doors listener (R7), and none without them.
+engines it opens the doors listener (R7), and none without them; opening
+it raises the soft open-file limit to the hard one first, where there is one.
 """
 
 from __future__ import annotations
@@ -34,13 +35,15 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
+import types
 
 import pytest
 
 from ai.egress.client import ProxyEndpoints
-from ai.egress.core import ProxyCoreError
+from ai.egress.core import ProxyCore, ProxyCoreError
 from ai.egress.identity import IdentityError
-from ai.egress.service import EgressService
+from ai.egress.service import EgressService, _raise_open_files
 
 
 @pytest.fixture
@@ -297,6 +300,115 @@ def test_the_doors_do_not_open_when_the_service_is_started_from_no_loop():
         service.start()
     assert pg_gate._HOSTED is None and pg_gate.hosted_rule() is True
     service.stop()
+
+
+# ==== The open-file limit the doors need ==============================================
+
+#: The fake resource module's unlimited value, as POSIX spells it.
+_INFINITY = -1
+
+
+def _fake_resource(monkeypatch, soft, hard, fail=None):
+    """
+    Put a fake ``resource`` module in place of the real one, so the limit is tested on every platform.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        soft: The soft open-file limit getrlimit reports.
+        hard: The hard one.
+        fail: An exception setrlimit raises, or None to take the limit.
+
+    Returns:
+        The list each getrlimit and setrlimit call is appended to.
+    """
+    calls = []
+    fake = types.ModuleType('resource')
+    fake.RLIMIT_NOFILE = 7
+    fake.RLIM_INFINITY = _INFINITY
+
+    def getrlimit(which):
+        calls.append(('getrlimit', which))
+        return soft, hard
+
+    def setrlimit(which, limits):
+        calls.append(('setrlimit', which, limits))
+        if fail is not None:
+            raise fail
+
+    fake.getrlimit = getrlimit
+    fake.setrlimit = setrlimit
+    monkeypatch.setitem(sys.modules, 'resource', fake)
+    return calls
+
+
+def _start_with_doors(service, check=None):
+    """Start a service that names its engines from a running loop, as the server does, run ``check``, and stop it."""
+
+    async def run():
+        service.start()
+        try:
+            if check is not None:
+                check()
+        finally:
+            service.stop()
+
+    asyncio.run(run())
+
+
+def test_opening_the_doors_raises_the_soft_open_file_limit_to_the_hard_one_before_the_listener_opens(monkeypatch):
+    # Each door handle holds a backend connection in the server's process: 1024 is met by about ten busy engines
+    calls = _fake_resource(monkeypatch, 1024, 65536)
+    opened = ProxyCore.add_tcp_listener
+
+    def add_tcp_listener(self, name, *args, **kwargs):
+        calls.append(('listener', name))
+        return opened(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(ProxyCore, 'add_tcp_listener', add_tcp_listener)
+    _start_with_doors(EgressService(workers=1, engine_of=lambda engine: None))
+    assert calls == [('getrlimit', 7), ('setrlimit', 7, (65536, 65536)), ('listener', 'doors')]
+
+
+def test_a_service_that_opens_no_doors_leaves_the_open_file_limit_alone(monkeypatch):
+    calls = _fake_resource(monkeypatch, 1024, 65536)
+    service = EgressService(workers=1)
+    service.start()
+    service.stop()
+    assert calls == []
+
+
+def test_an_unlimited_hard_open_file_limit_raises_the_soft_one_to_a_large_finite_one(monkeypatch):
+    # setrlimit does not take an unlimited soft limit everywhere (macOS): the soft one goes to 2**20
+    calls = _fake_resource(monkeypatch, 1024, _INFINITY)
+    _raise_open_files()
+    assert calls == [('getrlimit', 7), ('setrlimit', 7, (1 << 20, _INFINITY))]
+
+
+@pytest.mark.parametrize('soft, hard', [(_INFINITY, _INFINITY), (65536, 65536), (2 << 20, _INFINITY)])
+def test_a_soft_open_file_limit_already_unlimited_or_at_its_target_is_left_as_it_is(monkeypatch, soft, hard):
+    calls = _fake_resource(monkeypatch, soft, hard)
+    _raise_open_files()
+    assert calls == [('getrlimit', 7)]
+
+
+@pytest.mark.parametrize('fail', [ValueError('not permitted'), OSError('not permitted')])
+def test_an_open_file_limit_that_cannot_be_raised_is_left_and_the_doors_still_open(monkeypatch, fail):
+    calls = _fake_resource(monkeypatch, 1024, 65536, fail=fail)
+    service = EgressService(workers=1, engine_of=lambda engine: None)
+    ports = []
+    _start_with_doors(service, lambda: ports.append(service.ports['doors']))
+    assert ports and ports[0] > 0
+    assert calls == [('getrlimit', 7), ('setrlimit', 7, (65536, 65536))]
+
+
+def test_without_a_resource_module_the_open_file_limit_is_a_no_op_and_the_doors_open(monkeypatch):
+    # Windows has no resource module, and no soft open-file limit to raise: a None entry makes the import fail
+    monkeypatch.setitem(sys.modules, 'resource', None)
+    _raise_open_files()
+    service = EgressService(workers=1, engine_of=lambda engine: None)
+    ports = []
+    _start_with_doors(service, lambda: ports.append(service.ports['doors']))
+    assert ports and ports[0] > 0
 
 
 @pytest.mark.parametrize('runtime', ['docker', 'k8s'])

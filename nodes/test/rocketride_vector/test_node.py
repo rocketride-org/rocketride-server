@@ -226,14 +226,18 @@ class FakeVector:
         # The table also holds the setup rows: count them, as COUNT(*) did
         return {**info, 'count': len(held['rows']) + setup} if count else info
 
-    def upsert(self, collection, chunks):
-        self._log('upsert', collection, chunks)
+    def upsert(self, collection, chunks, *, model=None):
+        self._log('upsert', collection, chunks, model=model)
         if len(chunks) > self.max_chunks:
             raise ValueError(f'chunks holds {len(chunks)}; one upsert takes at most {self.max_chunks}')
         if self.wire_bytes(chunks) > self.max_bytes:
             raise FrameTooLong(f'a frame of at most {self.max_bytes} bytes')
         if collection not in self.collections:
             raise RuntimeError(f'the collection {collection} does not exist; ensure it first')
+        # A named model is checked against the collection's, as the server checks it
+        have = self.collections[collection]['model']
+        if model is not None and model != have:
+            raise RuntimeError(f'The collection uses {have} but the document was encoded with {model}')
         rows = self._rows(collection)
         replaced = {chunk['objectId'] for chunk in chunks if chunk['chunkId'] == 0}
         rows[:] = [row for row in rows if row['objectId'] not in replaced]
@@ -397,10 +401,18 @@ class _Instance(IInstance):
 
 
 def _instance(door: FakeVector, **settings: Any) -> _Instance:
-    """An IInstance as the engine binds it: its IGlobal, its settings, its door."""
+    """An IInstance as the engine binds it: its IGlobal, its settings, its door.
+
+    The table and the tool switches are the control's configuration: ``beginGlobal``
+    holds them on the IGlobal, so they are set there; the rest are the call's settings.
+    """
     inst = object.__new__(_Instance)
     inst.IGlobal = object.__new__(IGlobal)
-    inst._settings = {**SETTINGS, **settings}
+    values = {**SETTINGS, **settings}
+    inst.IGlobal.collection = values['collection'].strip()
+    inst.IGlobal.expose_tools = values['expose_tools']
+    inst.IGlobal.allow_write = values['allow_write']
+    inst._settings = values
     inst.vector = door
     inst._objectIdsWritten = set()
     return inst
@@ -1047,6 +1059,42 @@ def test_a_sliced_batch_is_written_in_one_transaction(door, monkeypatch):
     assert sorted(_ids(door._rows('docs'))) == [('a', 0), ('a', 1), ('b', 0)]
 
 
+def test_every_upsert_names_the_batchs_model_so_the_server_checks_it(door, monkeypatch):
+    """Each upsert of a checked batch names the documents' embedding model, one upsert or every slice.
+
+    Fails before this change: the upserts named no model, so a collection that came to hold
+    another model after the node read it took the batch.
+    """
+    store = Store(door, SETTINGS)
+    vec = _unit(1, 0)
+
+    # One upsert
+    store.addChunks([_doc('a', vec)])
+    assert door.last('upsert')[1] == {'model': 'test-model'}
+
+    # Every slice of a sliced batch
+    monkeypatch.setattr(driver, 'UPSERT_MAX_CHUNKS', 2)
+    door.max_chunks = 2
+    door.calls.clear()
+    store.addChunks([_doc('a', vec), _doc('a', vec, chunk_id=1), _doc('b', vec)])
+    upserts = [kwargs for op, _, kwargs in door.calls if op == 'upsert']
+    assert upserts == [{'model': 'test-model'}, {'model': 'test-model'}]
+
+    # The collection read as the batch's model but holding another by the write: refused, nothing written
+    real_info = door.info
+
+    def info_before_the_change(collection, **kwargs):
+        answer = real_info(collection, **kwargs)
+        door.collections[collection]['model'] = 'other'
+        return answer
+
+    monkeypatch.setattr(door, 'info', info_before_the_change)
+    before = _ids(door._rows('docs'))
+    with pytest.raises(RuntimeError, match='uses other but the document was encoded with test-model'):
+        store.addChunks([_doc('c', vec)])
+    assert _ids(door._rows('docs')) == before
+
+
 def test_a_slice_that_fails_writes_none_of_the_batch(door, monkeypatch):
     """A later slice refused rolls back the earlier ones: the stored documents are as they were.
 
@@ -1060,12 +1108,12 @@ def test_a_slice_that_fails_writes_none_of_the_batch(door, monkeypatch):
     first = True
     real_upsert = door.upsert
 
-    def second_slice_refused(collection, chunks):
+    def second_slice_refused(collection, chunks, **kwargs):
         nonlocal first
         if not first:
             raise RuntimeError('the second slice is refused')
         first = False
-        return real_upsert(collection, chunks)
+        return real_upsert(collection, chunks, **kwargs)
 
     door.upsert = second_slice_refused
 
@@ -1093,12 +1141,12 @@ def test_a_rollback_that_fails_keeps_the_slice_error(door, monkeypatch, warnings
     first = True
     real_upsert = door.upsert
 
-    def second_slice_refused(collection, chunks):
+    def second_slice_refused(collection, chunks, **kwargs):
         nonlocal first
         if not first:
             raise RuntimeError('the second slice is refused')
         first = False
-        return real_upsert(collection, chunks)
+        return real_upsert(collection, chunks, **kwargs)
 
     def rollback_lost():
         door._log('rollback')
@@ -1500,30 +1548,169 @@ def test_refused_tools_never_reach_the_door(door):
 def test_the_iglobal_holds_configuration_only():
     own = {name for name in vars(IGlobal) if not name.startswith('__') and name != '_abc_impl'}
 
-    assert own == {'serverName', 'expose_tools', 'allow_write', 'beginGlobal'}
-    assert (IGlobal.serverName, IGlobal.expose_tools, IGlobal.allow_write) == ('rrvector', False, False)
+    assert own == {'serverName', 'collection', 'expose_tools', 'allow_write', 'beginGlobal'}
+    assert (IGlobal.serverName, IGlobal.collection, IGlobal.expose_tools, IGlobal.allow_write) == (
+        'rrvector',
+        '',
+        False,
+        False,
+    )
     # No store cache, no store hook: the store is the instance's
     for name in ('_stores', 'store_for', '_open_store'):
         assert not hasattr(IGlobal, name), name
 
 
-def test_the_iglobal_starts_on_a_scope_word_and_holds_nothing_after():
+def test_the_iglobal_starts_on_a_scope_word_and_holds_only_the_table_and_the_tool_switches_after():
     glb = object.__new__(IGlobal)
-    glb._config_restricted = {'scope': '@org'}
+    glb._config_restricted = {'scope': '@org', 'collection': ' docs ', 'expose_tools': True, 'allow_write': False}
     before = dict(vars(glb))
 
     glb.beginGlobal()
 
-    assert vars(glb) == before
+    assert vars(glb) == {**before, 'collection': 'docs', 'expose_tools': True, 'allow_write': False}
 
 
-@pytest.mark.parametrize('old, new', [('org', '@org'), ('team', '@team'), ('user', '@me')])
-def test_the_iglobal_refuses_an_old_scope_naming_the_new_word(old, new):
+def test_the_table_is_the_controls_config():
+    """The control's config holds the table (no longer a param), and a call cannot send it."""
+    config = _resolve({'collection': 'team_docs'}).restricted(refuse_params=True)
+    assert config.collection == 'team_docs'
+    assert 'param' not in _service()['propertyDefinitions']['rrvector.collection']
+    with pytest.raises(ConfigError):
+        _resolve({}).overlay({'collection': 'other_table'})
+
+    glb = object.__new__(IGlobal)
+    glb._config_restricted = config
+    glb.beginGlobal()
+    assert glb.collection == 'team_docs'
+
+
+@pytest.mark.parametrize('stored', ['absent', None, False, True], ids=['absent', 'none', 'false', 'true'])
+def test_each_tool_switch_reads_through_the_resolved_view(stored):
+    """As a control starts: absent and None take the schema's default, off; false and true are read as written."""
+    config = {} if stored == 'absent' else {'expose_tools': stored, 'allow_write': stored}
+    glb = object.__new__(IGlobal)
+    glb._config_restricted = _resolve(config).restricted(refuse_params=True)
+    glb.beginGlobal()
+    assert (glb.expose_tools, glb.allow_write) == ((stored is True), (stored is True))
+
+
+def test_an_absent_table_is_the_schemas_default():
+    glb = object.__new__(IGlobal)
+    glb._config_restricted = _resolve({}).restricted(refuse_params=True)
+    glb.beginGlobal()
+    assert glb.collection == 'rocketride'
+
+
+@pytest.mark.parametrize('collection', [None, '', '   ', 'bad-name', '1abc', 'a' * 64, 7])
+def test_an_absent_blank_or_invalid_table_fails_the_start(collection):
+    """A view that gives no valid table name stops the control, naming the setting and never the value."""
+    glb = object.__new__(IGlobal)
+    glb._config_restricted = {'scope': '@org', 'collection': collection}
+    with pytest.raises(ValueError, match='the Table setting') as raised:
+        glb.beginGlobal()
+    if isinstance(collection, str) and collection.strip():
+        assert collection not in str(raised.value)
+    assert glb.collection == ''
+
+
+def test_a_calls_settings_cannot_reach_another_table(door):
+    """The control's table decides: a call's settings naming another, as the old parameter did, reach nothing."""
+    inst = _instance(door, collection='docs')
+    # A call's settings that say otherwise
+    inst._settings = {**SETTINGS, 'collection': 'other_table'}
+
+    store = inst._store()
+    assert store.collection == 'docs'
+    inst.writeDocuments([_doc('a', _unit(1, 0))])
+    assert 'other_table' not in door.collections and [row['chunkId'] for row in door._rows('docs')] == [0]
+
+
+def test_the_tool_switches_are_the_controls_config():
+    """The control's config holds both switches (no longer params), and a call cannot send them."""
+    config = _resolve({'expose_tools': True, 'allow_write': True}).restricted(refuse_params=True)
+    assert (config.expose_tools, config.allow_write) == (True, True)
+    definitions = _service()['propertyDefinitions']
+    for key in ('expose_tools', 'allow_write'):
+        assert 'param' not in definitions[f'rrvector.{key}'], key
+        with pytest.raises(ConfigError):
+            _resolve({}).overlay({key: True})
+
+    glb = object.__new__(IGlobal)
+    glb._config_restricted = config
+    glb.beginGlobal()
+    assert (glb.expose_tools, glb.allow_write) == (True, True)
+
+
+@pytest.mark.parametrize(
+    'stored',
+    [
+        {'scope': '@org', 'collection': 'docs'},
+        {'scope': '@org', 'collection': 'docs', 'expose_tools': None, 'allow_write': None},
+        {'scope': '@org', 'collection': 'docs', 'expose_tools': False, 'allow_write': False},
+        {'scope': '@org', 'collection': 'docs', 'expose_tools': 'true', 'allow_write': 1},
+    ],
+)
+def test_the_tool_switches_are_off_unless_the_config_turns_them_on(stored):
+    """Only an explicit true turns a switch on; absent, None or a truthy non-boolean keeps it off."""
+    glb = object.__new__(IGlobal)
+    glb._config_restricted = stored
+    glb.beginGlobal()
+    assert (glb.expose_tools, glb.allow_write) == (False, False)
+
+
+def test_a_calls_settings_cannot_open_the_tools_or_turn_writes_on(door):
+    """The control's switches decide: a call's settings that turn them on reach nothing."""
+    inst = _instance(door, expose_tools=False, allow_write=False)
+    # A call's settings that say otherwise, as a caller sending the old parameters would
+    inst._settings = {**SETTINGS, 'expose_tools': True, 'allow_write': True}
+
+    assert inst._collect_tool_methods() == {}
+    assert 'expose_tools=true' in inst.stats({})['error']
+
+    reader = _instance(door, expose_tools=True, allow_write=False)
+    reader._settings = {**SETTINGS, 'expose_tools': True, 'allow_write': True}
+    write = {'documents': [{'content': 'x', 'object_id': 'a', 'embedding': [1.0], 'embedding_model': 'm'}]}
+    assert 'rrvector.upsert is disabled' in reader.upsert(write)['error']
+    offered = set(reader._collect_tool_methods())
+    assert 'search' in offered and not {'upsert', 'delete', 'soft_delete', 'restore'} & offered
+    assert door.calls == []
+
+
+@pytest.mark.parametrize('old', ['org', 'team', 'user'])
+def test_the_iglobal_refuses_a_value_from_before_the_doors(old):
+    """No rewriting and no advice of its own: refused, with every form the setting takes named.
+
+    These three used to be told which word replaced them. Nothing converts a stored value any
+    more, so they are simply not scope words -- and the sentence names @org, which is what the
+    commonest of them has to become.
+    """
     glb = object.__new__(IGlobal)
     glb._config_restricted = {'scope': old}
 
-    with pytest.raises(ValueError, match=re.escape(f'use {new}')):
+    with pytest.raises(ValueError, match='is not a scope word'):
         glb.beginGlobal()
+
+
+def test_the_team_name_length_rule_runs_for_this_node_too():
+    """The shared judge is this node's judge now, so its length rule is this node's rule.
+
+    This node kept a copy of ``scope_problem`` with its own wording, and the copy had no length
+    rule -- a name of any length was a scope word to it. The leaf's ``maxLength`` bounded the same
+    names through the resolver, so nothing was open, but the rule itself did not run here. It does
+    now: this is the path that does not go through the resolver, so the validator's own rule is the
+    only thing that can refuse it.
+    """
+    glb = object.__new__(IGlobal)
+    glb._config_restricted = {'scope': '@' + 'a' * 65, 'collection': 'docs'}
+
+    with pytest.raises(ValueError, match='at most 64 characters'):
+        glb.beginGlobal()
+
+    # And the longest name a team that exists can have is taken, so the rule is a limit and not a ban (the start
+    # also reads the table, which is the node's setting: a valid one, so only the scope is under test)
+    glb = object.__new__(IGlobal)
+    glb._config_restricted = {'scope': '@' + 'a' * 64, 'collection': 'docs'}
+    glb.beginGlobal()
 
 
 def test_the_instance_inherits_lanes_and_tools_from_the_store_base():
@@ -1550,12 +1737,13 @@ def test_no_driver_dsn_or_environment_in_the_node(name):
 # ---- the schema: per-call parameters and the scope ----------------------------------
 
 
-def test_the_store_settings_are_per_call_parameters_and_the_scope_is_not():
+def test_the_store_settings_are_per_call_parameters_and_the_scope_and_table_are_not():
     definitions = _service()['propertyDefinitions']
 
-    for key in ('collection', 'score', 'similarity', 'hnsw_m', 'hnsw_ef_construction'):
+    for key in ('score', 'similarity', 'hnsw_m', 'hnsw_ef_construction'):
         assert definitions[f'rrvector.{key}'].get('param') is True, key
-    assert 'param' not in definitions['rrvector.scope']
+    for key in ('scope', 'collection'):
+        assert 'param' not in definitions[f'rrvector.{key}'], key
     assert 'rrvector.target' not in definitions
     assert 'rrvector.target' not in _service()['properties']
 
@@ -1576,16 +1764,17 @@ def test_the_config_defaults_serve_a_call_that_sets_nothing():
     assert config['expose_tools'] is False and config['allow_write'] is False
 
 
-def test_a_call_overrides_the_store_settings_but_never_the_scope(door):
+def test_a_call_overrides_the_store_settings_but_never_the_scope_or_the_table(door):
     config = _resolve({'collection': 'base'})
 
-    call = config.overlay({'collection': 'calls', 'similarity': 'l2', 'hnsw_m': 32, 'score': 0.9})
+    call = config.overlay({'similarity': 'l2', 'hnsw_m': 32, 'score': 0.9})
     store = Store(door, call)
-    assert (store.collection, store.metric, store.hnsw_m, store.threshold_search) == ('calls', 'l2', 32, 0.9)
-    assert config['collection'] == 'base'
+    assert (store.collection, store.metric, store.hnsw_m, store.threshold_search) == ('base', 'l2', 32, 0.9)
 
     with pytest.raises(ConfigError, match='scope'):
         config.overlay({'scope': '@team'})
+    with pytest.raises(ConfigError, match='collection'):
+        config.overlay({'collection': 'calls'})
 
 
 def test_the_schema_bounds_the_hnsw_parameters():
@@ -1669,15 +1858,22 @@ def test_the_validator_reports_a_bad_table(monkeypatch, syntax_only):
     assert 'Table name' in warning
 
 
-@pytest.mark.parametrize('old, word', [('org', '@org'), ('team', '@team'), ('user', '@me')])
-def test_the_validator_names_the_new_word_for_an_old_scope(monkeypatch, old, word):
-    """The word the pipe conversion's doorScope rule writes for each old value."""
-    (warning,) = _validate({'scope': old}, monkeypatch)
-    assert 'old spelling' in warning and f'use {word}.' in warning
+@pytest.mark.parametrize('old', ['org', 'team', 'user'])
+def test_a_value_from_before_the_doors_is_refused_while_the_config_resolves(monkeypatch, old):
+    """These reach the person as the leaf's own sentence, from the resolver, before this validator.
+
+    The scope leaf carries the pattern in its schema, and the resolver holds a value to it while
+    resolving the config -- which is before a validator is asked anything. So an old value is no
+    longer a warning naming its replacement: it is a refusal naming every form the setting takes.
+    """
+    with pytest.raises(ConfigError, match=r'"scope" must be @org \(the default\)'):
+        _validate({'scope': old}, monkeypatch)
 
 
 def test_the_validator_takes_a_team_by_id_and_refuses_another_identity(monkeypatch):
     # =team/<tid> is a scope; before, it was refused here
     assert _validate({'scope': '=team/t-1'}, monkeypatch) == []
-    (warning,) = _validate({'scope': '=user/u-1'}, monkeypatch)
-    assert 'not database scopes' in warning
+    # And another identity is refused by the leaf's pattern as the config resolves, which is before
+    # this validator is reached -- so it is an error now rather than a warning
+    with pytest.raises(ConfigError, match=r'"scope" must be @org \(the default\)'):
+        _validate({'scope': '=user/u-1'}, monkeypatch)

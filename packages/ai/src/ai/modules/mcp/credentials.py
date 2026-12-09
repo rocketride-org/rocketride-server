@@ -233,16 +233,22 @@ def catalog_from_definitions(definitions: Any) -> Dict[str, Integration]:
 def nest_wiring(flat: Dict[str, str]) -> Dict[str, Any]:
     """Materialise ``{path: placeholder}`` into the nested config tree the path addresses.
 
-    A credential's ``path`` is where the resolver reads it AND where the
-    engine's encrypt walk (``findNested`` from the component ``config``
-    root, by resolved path, into ``secureParameters``) looks for it.
-    Neither walk accepts the dotted path as one flat key: the resolver
-    rejects it, and the encrypt walk descends object by object, so a flat
-    ``cloud.apikey`` would never be lifted and would ride back out of
-    ``rrext_validate`` - and into the stored pipeline - with its expanded
-    secret in plaintext. So the wiring handed to a caller is already the
+    A credential's ``path`` is where the resolver reads it, and the resolver
+    does not accept the dotted path as one flat key: it rejects it. So a
+    flat ``cloud.apikey`` is not a value the node ever sees - it is an
+    unknown key at the config root, and a node whose credential sits there
+    does not start. The wiring handed to a caller is therefore already the
     nested tree; copying it into the component ``config`` puts every value
-    where both walks find it. A top-level path is unchanged by this.
+    where the resolver finds it. A top-level path is unchanged by this.
+
+    This used to carry a second reason, now gone: the engine's encrypt walk
+    descended the same path to lift the value into ``secureParameters``, so
+    a flat key also escaped sealing and rode back out of ``rrext_validate``
+    in plaintext. The engine no longer seals a pipeline's parameters at all,
+    so there is nothing to escape - a secret a pipeline holds, it holds in
+    the open, and a secret that should not be in a pipeline belongs in a
+    connection. The nesting is still required, for the resolver's reason
+    alone.
 
     Raises:
         ValueError: Two paths claim the same key as both a leaf and a group.

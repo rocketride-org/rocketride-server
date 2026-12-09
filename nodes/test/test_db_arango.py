@@ -9,16 +9,18 @@ Loads the real utils / IGlobal / IInstance modules with the engine runtime and
 the python-arango driver stubbed, then exercises:
   - utils: the read-only AQL safety gate, isValid parsing, namespace stripping
   - IGlobal: collection-type/json-type helpers, the safety gate inside _run_query,
-    the EXECUTE row cap, EXPLAIN-based validation, and schema reflection
-  - IInstance: the three tool functions, the lane handlers (QUESTION/EXECUTE/
-    DIALECT), limit clamping, and markdown formatting
+    the raw-AQL row cap, EXPLAIN-based validation, and schema reflection
+  - IInstance: the natural-language tool functions, the questions lane handler,
+    limit clamping, and markdown formatting
 All driver interaction is faked at the instance level — nothing hits a network.
+``QuestionType`` is the real enum, never a stub, so no test can lean on a member
+the schema does not have. The ``dialect`` and ``execute`` tools, and every real
+question type on the lane, are tested in graph_arango/test_arango_tools.py.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import json
 import sys
 import types
 from pathlib import Path
@@ -26,6 +28,7 @@ from types import SimpleNamespace
 
 import pytest
 import rocketlib as _real_rocketlib
+from rocketride import QuestionType as _RealQuestionType
 
 # ---------------------------------------------------------------------------
 # Capture lists for the stubbed loggers.
@@ -95,7 +98,9 @@ class _StubQuestion:
         self.examples.append(args)
 
 
-_QTYPE = SimpleNamespace(QUESTION='QUESTION', DIALECT='DIALECT', EXECUTE='EXECUTE')
+# The real enum: a stub with DIALECT and EXECUTE members once hid that the node
+# compared against members the schema does not have, which failed every question.
+_QTYPE = _RealQuestionType
 
 
 class _StubTable:
@@ -133,6 +138,8 @@ def _build_import_stubs() -> dict:
     _ArangoError = type('ArangoError', (Exception,), {})
     arango_exc.ArangoError = _ArangoError
     arango_exc.ServerConnectionError = type('ServerConnectionError', (_ArangoError,), {})
+    arango_exc.JWTExpiredError = type('JWTExpiredError', (_ArangoError,), {})
+    arango_exc.JWTRefreshError = type('JWTRefreshError', (_ArangoError,), {})
     arango.exceptions = arango_exc
     # The node's HTTP client subclasses python-arango's; the stub client never builds a session from it
     arango_http = types.ModuleType('arango.http')
@@ -875,42 +882,6 @@ class TestWriteQuestions:
     def _question(self, qtype, text='show users'):
         return SimpleNamespace(type=qtype, questions=[SimpleNamespace(text=text)])
 
-    def test_dialect_emits_arango(self):
-        inst = _make_instance(ig=_fake_ig(), instance=_FakeInstance())
-        inst.writeQuestions(self._question(_QTYPE.DIALECT))
-        assert len(inst.instance.answers) == 1
-        assert json.loads(inst.instance.answers[0].value) == {'dialect': 'arango'}
-
-    def test_execute_disabled_warns_and_skips(self):
-        _reset_logs()
-        inst = _make_instance(ig=_fake_ig(allow_execute=False), instance=_FakeInstance())
-        inst.writeQuestions(self._question(_QTYPE.EXECUTE, text='FOR u IN users RETURN u'))
-        assert inst.instance.answers == []
-        assert any('EXECUTE is disabled' in w for w in _WARNING_CALLS)
-
-    def test_execute_enabled_runs_raw(self):
-        ig = _fake_ig(
-            allow_execute=True,
-            _run_query_raw=lambda aql, *a, **k: {'rows': [{'a': 1}], 'affected_rows': 0},
-        )
-        inst = _make_instance(ig=ig, instance=_FakeInstance())
-        inst.writeQuestions(self._question(_QTYPE.EXECUTE, text='FOR u IN users RETURN u'))
-        assert inst.instance.tables  # a markdown table was written
-        assert inst.instance.answers
-
-    def test_a_call_cannot_turn_execute_on(self):
-        """The gate is the control's: a call's settings that say allow_execute=true run nothing."""
-        _reset_logs()
-        ran = []
-        ig = _fake_ig(_run_query_raw=lambda aql, *a, **k: ran.append(aql) or {'rows': [], 'affected_rows': 0})
-        inst = _make_instance(ig=ig, instance=_FakeInstance())
-        # A call's settings that say otherwise
-        inst._settings = {**inst._settings, 'allow_execute': True}
-        inst.writeQuestions(self._question(_QTYPE.EXECUTE, text='REMOVE {_key: "1"} IN users'))
-        assert ran == []
-        assert inst.instance.answers == [] and inst.instance.texts == []
-        assert any('EXECUTE is disabled' in w for w in _WARNING_CALLS)
-
     def test_question_happy_path_writes_all_lanes(self):
         ig = _fake_ig(_run_query=lambda aql, *a, **k: [{'name': 'Alice'}])
         inst = _make_instance(
@@ -981,6 +952,13 @@ class TestFormatMarkdown:
         inst = _make_instance(ig=_fake_ig())
         out = inst._formatResultAsMarkdown([{'a': 1}, {'b': 2}])
         assert out == "MD|headers=['a', 'b']|rows=2"
+
+    @pytest.mark.parametrize('first', [{'city': 'Oslo'}, ['Oslo', 1]])
+    def test_a_null_row_keeps_the_result(self, first):
+        # RETURN u.address gives null for a document without the field
+        inst = _make_instance(ig=_fake_ig())
+        out = inst._formatResultAsMarkdown([first, None])
+        assert out == 'MD|headers=None|rows=2'
 
 
 # =============================================================================

@@ -203,6 +203,22 @@ def test_the_trim_returns_a_copy():
     assert trimmed_fields(ctype, values) is not values and values == {'url': ' x '}
 
 
+def test_a_type_keeps_the_default_each_field_declares_and_none_for_one_without():
+    """What the form fills in when nothing is entered: a saved value equal to it was not chosen."""
+    properties = [
+        {**field('region'), 'default': 'na'},
+        {**field('retries', 'number'), 'default': 0},
+        field('customEndpoint'),
+        field('apikey'),
+    ]
+    ctype = parse_type('regional', {'label': 'Regional', 'properties': properties})
+    assert dict(ctype.defaults) == {'region': 'na', 'retries': 0}
+    # Read-only, as the rest of the type is
+    with pytest.raises(TypeError):
+        ctype.defaults['region'] = 'eu'
+    assert dict(parse_type('plain', {'label': 'Plain', 'properties': [field('apikey')]}).defaults) == {}
+
+
 # ==== The sending fields ================================================================
 
 

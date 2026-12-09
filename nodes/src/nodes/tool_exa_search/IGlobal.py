@@ -50,10 +50,11 @@ class IGlobal(IGlobalBase):
         """Fetch the node's Exa connection and build the control's HTTP client from its key."""
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         creds = self.server.credentials('exa')
         self.client = httpx.Client(
-            trust_env=False, cookies=no_cookies(), base_url=EXA_API_URL, headers={'x-api-key': creds.fields['apikey']}
+            **httpx_kwargs(), cookies=no_cookies(), base_url=EXA_API_URL, headers={'x-api-key': creds.fields['apikey']}
         )
 
     def endGlobal(self) -> None:

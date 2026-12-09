@@ -1889,6 +1889,21 @@ class Gate:
         """The bytes this connection holds in the byte pool now."""
         return self._holder.held
 
+    def try_reserve(self, size: int) -> bool:
+        """
+        Reserve ``size`` more bytes for this connection only when the pool grants them at once; never waits (any thread).
+
+        Args:
+            size: Bytes.
+
+        Returns:
+            True when reserved; False when they do not fit now, or a waiter of its parties is ahead.
+        """
+        size = max(0, int(size))
+        # No limit note on a refusal: no caller sees it (the old path's own ask follows), so a later refusal on this
+        # connection never names the limit that held only this ask
+        return size == 0 or self._memory.try_reserve(self._holder, size, note=False)
+
     def reserve(self, size: int, deadline: Optional[float] = None) -> bool:
         """
         Reserve ``size`` more bytes for this connection, waiting in the pool's line; blocks the caller.
@@ -2193,6 +2208,9 @@ class Gate:
         except Exception as error:  # noqa: BLE001 - every failure is a fixed sentence to libpq
             sqlstate, words = _login_words(error)
             _log.info('A doors gate could not log in to its database (%s): %s', sqlstate, words)
+            # Dead before libpq can read the refusal: the send lets another thread run, and a caller woken by the
+            # error must find the gate gone, not still alive until _end below runs
+            self.alive = False
             try:
                 writer.write(_error_response(sqlstate, words))
             except (ConnectionError, OSError, RuntimeError):

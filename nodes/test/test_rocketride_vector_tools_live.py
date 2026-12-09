@@ -80,6 +80,7 @@ def _pipeline(
         The pipeline, with a project id of its own so no other run shares its control.
     """
     return {
+        'schema': 2,
         'project_id': f'pr_rrvector_door_{uuid.uuid4().hex[:8]}',
         'source': 'tools_1',
         'components': [
@@ -309,7 +310,7 @@ async def test_each_scope_is_its_own_database(rig):
     The config's scope reaches the door: a write through the caller's own scope (@me) is not in the org's.
 
     The caller's own is @me, never an empty scope: the three RocketRide database nodes read an empty scope as
-    @org, as the old nodes did (task_convert's DOOR_SCOPE_WORDS), so an empty scope is the org's database.
+    @org, which is the database every older pipeline meant by it, so an empty scope is the org's database.
     """
     start, empty = rig
     await empty(scope='@me')

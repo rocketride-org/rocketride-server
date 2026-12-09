@@ -42,25 +42,37 @@ from ai.common.utils import close_async_client
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-import ssl
 
-import certifi
 from google import genai
 from google.genai.types import Part, Content
 
-#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere,
-#: and the SDK's HTTP clients read no proxy, CA bundle or .netrc from it either. ``ssl`` is the CA context
-#: the SDK builds its websocket (and aiohttp) TLS from when it is given one; without it the SDK builds it
-#: from SSL_CERT_FILE / SSL_CERT_DIR, and a client cannot even be built when they name nothing
+#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere.
+#: The client arguments here are added to the ones :func:`_http_options` builds from the outbound setting
+#: (a test adds its transport here); a node never reads a proxy, CA bundle or .netrc from the environment
 HTTP_OPTIONS = {
     'base_url': 'https://generativelanguage.googleapis.com/',
-    'client_args': {'trust_env': False, 'verify': True},
-    'async_client_args': {
-        'trust_env': False,
-        'verify': True,
-        'ssl': ssl.create_default_context(cafile=certifi.where()),
-    },
+    'client_args': {},
+    'async_client_args': {},
 }
+
+
+def _http_options() -> dict:
+    """
+    The SDK's options for one client: the API by name, and both its clients' trust and proxy from the outbound setting.
+
+    The sync client is an httpx one: ``trust_env`` off and ``verify`` True, as before, with the operator's
+    CA as a context beside certifi's roots and the proxy when the install names them. The async path is the
+    SDK's aiohttp session when aiohttp is installed, else an httpx one: ``ssl`` is the CA context aiohttp
+    verifies with (certifi's roots, as before, with the operator's CA beside them; without one the SDK builds
+    it from SSL_CERT_FILE / SSL_CERT_DIR), and ``proxy`` the operator's proxy URL, a string both take.
+    """
+    # deferred: an engine-path import (a test may stand in for ai while the node loads)
+    from ai.common.utils.outbound import aiohttp_kwargs, httpx_kwargs
+
+    sync = {**httpx_kwargs(verify=True), **HTTP_OPTIONS['client_args']}
+    asynchronous = {**httpx_kwargs(verify=True), **aiohttp_kwargs(), **HTTP_OPTIONS['async_client_args']}
+    return {**HTTP_OPTIONS, 'client_args': sync, 'async_client_args': asynchronous}
+
 
 # Hazard priority prompt modifiers
 HAZARD_PROMPTS = {
@@ -122,11 +134,13 @@ class Chat(ChatBase):
         self._model = config.model
 
         try:
-            self._client = genai.Client(api_key=apikey, vertexai=False, http_options=HTTP_OPTIONS)
+            self._client = genai.Client(api_key=apikey, vertexai=False, http_options=_http_options())
         except Exception as e:
             # The SDK's text, sanitized: it is shown to the caller and logged. Not chained,
             # so no traceback shows the SDK's raw error
-            raise ValueError(f'Failed to initialize Google AI client: {sanitize_provider_message(str(e))}') from None
+            raise ValueError(
+                f'Failed to initialize Google AI client ({type(e).__name__}): {sanitize_provider_message(str(e))}'
+            ) from None
 
         self._modelTotalTokens = config.modelTotalTokens
 

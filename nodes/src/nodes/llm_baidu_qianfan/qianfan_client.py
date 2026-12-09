@@ -33,6 +33,7 @@ from typing import Any, Dict
 
 from ai.common.chat import ChatBase, UNBOUND_MODEL
 from ai.common.provider_errors import first_use_error
+from rocketlib import warning
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
 from openai import APIConnectionError, APIError, AuthenticationError, DefaultHttpxClient, RateLimitError
@@ -71,6 +72,7 @@ class Chat(ChatBase):
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         super().__init__(provider, connConfig, bag)
 
@@ -91,10 +93,10 @@ class Chat(ChatBase):
         try:
             # The chat's own HTTP client, closed by close(): without one LangChain hands every
             # chat on the same URL one shared client.
-            self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+            self._http_client = DefaultHttpxClient(**httpx_kwargs(), cookies=no_cookies())
             # Its own async client as well, for the SDK's async calls, which reads nothing from the
             # environment either; close() closes both clients
-            self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
+            self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(), cookies=no_cookies())
 
             # One client for every call: each request binds its model and max_tokens;
             # a stream asks for its usage, so its tokens are counted
@@ -116,10 +118,16 @@ class Chat(ChatBase):
 
     def close(self) -> None:
         """Close the chat's own HTTP clients, and nothing another chat shares."""
-        # A start that failed may have built neither client
-        if self._http_client is not None:
-            self._http_client.close()
-        close_async_client(self._http_async_client)
+        # A start that failed may have built neither client. A sync close that fails is logged by its
+        # type alone and the async client is still closed: close never raises, so the error that ended
+        # a failed start is the one that goes up
+        try:
+            if self._http_client is not None:
+                self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)
 
     def is_retryable_error(self, error):
         """

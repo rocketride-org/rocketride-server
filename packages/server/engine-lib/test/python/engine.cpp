@@ -47,6 +47,46 @@ TEST_CASE("python::config") {
     REQUIRE_NO_ERROR(callPython(python));
 }
 
+TEST_CASE("python::utf8_mode") {
+    // The engine's Python runs in UTF-8 mode on every platform: file names,
+    // an open() without an encoding, text pipes and the standard streams
+    const auto python = localfcn()->Error {
+        py::module_ sys = py::module_::import("sys");
+        py::module_ locale = py::module_::import("locale");
+        REQUIRE(sys.attr("flags").attr("utf8_mode").cast<int>() == 1);
+        REQUIRE(sys.attr("getfilesystemencoding")().cast<std::string>() ==
+                "utf-8");
+        REQUIRE(
+            locale.attr("getpreferredencoding")(false).cast<std::string>() ==
+            "utf-8");
+
+        // The behaviour that moves on Windows: an open() with no encoding
+        // writes and reads UTF-8, here under a non-ASCII file name too
+        py::exec(R"(
+import os
+import tempfile
+
+text = 'café 日本 \U0001f600'
+handle, path = tempfile.mkstemp(suffix='-café.txt')
+os.close(handle)
+try:
+    with open(path, 'w') as written:
+        written.write(text)
+    with open(path, 'rb') as raw:
+        on_disk = raw.read()
+    with open(path) as read:
+        back = read.read()
+finally:
+    os.unlink(path)
+assert on_disk == text.encode('utf-8'), on_disk
+assert back == text, back
+)");
+        return {};
+    };
+
+    REQUIRE_NO_ERROR(callPython(python));
+}
+
 TEST_CASE("python::webhook") {
     REQUIRE_NO_ERROR(engine::python::loadModule("nodes.webhook", true));
 }

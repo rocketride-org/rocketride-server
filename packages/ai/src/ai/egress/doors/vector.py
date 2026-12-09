@@ -678,11 +678,28 @@ def _number(args: Dict[str, Any], key: str) -> Optional[float]:
     return number
 
 
+def _refuse_setup_record_id(object_id: str, where: str) -> None:
+    """
+    Refuse a document id that is the setup record's.
+
+    The setup record holds the collection's dims and model, and only
+    ``ensure`` writes it. A document of its id could replace, remove or hide
+    it, and every later write would be checked against what that document said.
+
+    Raises:
+        ValueError: The id is the setup record's.
+    """
+    if object_id == CONTROL_OBJECT_ID:
+        raise ValueError(f"{where} {CONTROL_OBJECT_ID!r} is reserved for the collection's setup record")
+
+
 def _object_ids(args: Dict[str, Any], key: str = 'objectIds') -> List[str]:
-    """Return a list-of-strings argument."""
+    """Return a list-of-strings argument of document ids: never the setup record's (:func:`_refuse_setup_record_id`)."""
     value = args.get(key)
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise ValueError(f'{key} must be a list of strings')
+    for index, object_id in enumerate(value):
+        _refuse_setup_record_id(object_id, f'{key}[{index}]')
     return value
 
 
@@ -775,13 +792,16 @@ def _metric(value: Any, key: str = 'metric') -> str:
     return metric
 
 
-def _chunk_row(chunk: Any, index: int, dims: int) -> Dict[str, Any]:
+def _chunk_row(chunk: Any, index: int, dims: int, model: str) -> Dict[str, Any]:
     """
-    Turn one wire chunk into a row of :data:`CHUNK_COLUMNS`.
+    Turn one wire chunk into a row of :data:`CHUNK_COLUMNS`, for a collection of ``dims`` and ``model``.
 
     The fields a chunk leaves out are written as ``DocMetadata`` left them,
     NULL, except ``isDeleted`` (False: a chunk written is live), ``vectorSize``
     (the embedding's length) and ``modelName`` (``''``), as ``addChunks`` wrote them.
+    A ``vectorSize`` given must be the collection's dims, and a ``modelName``
+    given must be the collection's model when it has one (``''`` gives none). The objectId is
+    never the setup record's: only ``ensure`` writes that.
     An ``isDeleted`` sent as null is stored NULL, as the driver stored it
     before the door: only a missing key is False. No read's
     ``isDeleted = false`` matches NULL, so such a chunk is never read as
@@ -804,6 +824,7 @@ def _chunk_row(chunk: Any, index: int, dims: int) -> Dict[str, Any]:
         return value
 
     object_id = field('objectId', str, required=True)
+    _refuse_setup_record_id(object_id, f'{where}.objectId')
     chunk_id = field('chunkId', int, required=True)
     embedding = decode_embedding(chunk.get('embedding'), f'{where}.embedding')
     if len(embedding) != dims:
@@ -812,7 +833,12 @@ def _chunk_row(chunk: Any, index: int, dims: int) -> Dict[str, Any]:
         )
     is_deleted = field('isDeleted', bool)
     vector_size = field('vectorSize', int)
+    if vector_size is not None and vector_size != dims:
+        raise DoorRefusal(f"{where}.vectorSize is {vector_size}, but the collection's vectors have {dims} dimensions")
     model_name = field('modelName', str)
+    # '' names no model (what a chunk read back carries when it was written without one), as a missing one does
+    if model_name and model and model_name != model:
+        raise DoorRefusal(f'{where}.modelName is {model_name!r}, but the collection was embedded with {model!r}')
     return {
         'content': field('content', str),
         'objectId': object_id,
@@ -2837,8 +2863,8 @@ class _SetupCache:
     :meth:`VectorBackend._control`).
 
     Thread-safe: every handle's worker reads and writes it. An entry is
-    dropped when this process ensures or drops the collection or writes its
-    setup record (a chunk of objectId ``schema``); another server process's
+    dropped when this process ensures or drops the collection (no document
+    write can touch its setup record); another server process's
     change to them is seen once the entry is :data:`SETUP_TTL` seconds old.
     """
 
@@ -3044,6 +3070,10 @@ class VectorBackend:
                     charge = self._store.hand_reply(int(CHARGE_VECTOR * size), size >= _TOP_UP_BYTES)
                 except BaseException as exc:
                     failure = exc
+                    # Inside the handle's transaction a failed operation is rolled back to its savepoint, and with it
+                    # go the locks it took (its read of a setup record's among them): another process may now drop
+                    # and recreate the collection, so the next slice reads the setup record again
+                    self._txn_control.clear()
                 if self._store.in_transaction and self._store.received_large():
                     # Inside the handle's transaction the connection cannot go, answered or refused: its grown buffer
                     # stays counted until the transaction ends; a pool that cannot count it ends the
@@ -3152,7 +3182,7 @@ class VectorBackend:
     # ---- setup facts --------------------------------------------------------
 
     def _forget_setup(self, collection: str) -> None:
-        """This process changed the collection's setup (ensure, drop, a chunk of objectId ``schema``): forget it."""
+        """This process changed the collection's setup (ensure, drop): forget it."""
         SETUPS.drop((self._key, collection.lower()))
         self._txn_control.pop(collection.lower(), None)
 
@@ -3183,7 +3213,7 @@ class VectorBackend:
         first write reads it and the transaction's later slices reuse that:
         from its first write the transaction holds the table's lock, so no
         other process can drop or recreate the collection under it, and an
-        ensure, a drop or a write of the setup record in this process forgets it.
+        ensure or a drop in this process forgets it.
 
         Raises:
             DoorRefusal: There is not exactly one setup record.
@@ -3276,8 +3306,7 @@ class VectorBackend:
         ``count: true`` adds ``COUNT(*)`` of the table. A read
         never refuses a collection for having no setup record or several.
         A change by another server process shows within
-        :data:`SETUP_TTL` seconds; this process's own ensure, drop or write of
-        the setup record shows at once.
+        :data:`SETUP_TTL` seconds; this process's own ensure or drop shows at once.
         """
         collection = _collection(args)
         with_count = _bool(args, 'count', False)
@@ -3311,24 +3340,19 @@ class VectorBackend:
         if not chunks:
             return {'written': 0}
         store = self._store
-        setup_written = False
-        try:
-            with store.transaction(write=True) as cur:
-                if not store.exists(cur, collection):
-                    raise DoorRefusal(f'the collection {collection} does not exist; ensure it first')
-                # Read here every call, or once per handle transaction (_control): never from SETUPS
-                dims, have_model = self._control(cur, collection)
-                if model is not None and model != have_model:
-                    raise DoorRefusal(f'The collection uses {have_model} but the document was encoded with {model}')
-                rows = [_chunk_row(chunk, index, dims) for index, chunk in enumerate(chunks)]
-                setup_written = any(row['objectId'] == CONTROL_OBJECT_ID for row in rows)
-                replace = _object_ids_to_replace(rows)
-                if replace:
-                    store.delete_objects(cur, collection, replace)
-                store.insert(cur, collection, rows)
-        finally:
-            if setup_written:
-                self._forget_setup(collection)
+        with store.transaction(write=True) as cur:
+            if not store.exists(cur, collection):
+                raise DoorRefusal(f'the collection {collection} does not exist; ensure it first')
+            # Read here every call, or once per handle transaction (_control): never from SETUPS
+            dims, have_model = self._control(cur, collection)
+            if model is not None and model != have_model:
+                raise DoorRefusal(f'The collection uses {have_model} but the document was encoded with {model}')
+            # Every chunk is checked before anything is written; none is the setup record (_chunk_row)
+            rows = [_chunk_row(chunk, index, dims, have_model) for index, chunk in enumerate(chunks)]
+            replace = _object_ids_to_replace(rows)
+            if replace:
+                store.delete_objects(cur, collection, replace)
+            store.insert(cur, collection, rows)
         return {'written': len(rows)}
 
     def _search(self, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -3397,14 +3421,10 @@ class VectorBackend:
         if not object_ids:
             return {'deleted': 0}
         store = self._store
-        try:
-            with store.transaction(write=True) as cur:
-                if not store.exists(cur, collection):
-                    return {'deleted': 0}
-                return {'deleted': store.delete_objects(cur, collection, object_ids)}
-        finally:
-            if CONTROL_OBJECT_ID in object_ids:
-                self._forget_setup(collection)
+        with store.transaction(write=True) as cur:
+            if not store.exists(cur, collection):
+                return {'deleted': 0}
+            return {'deleted': store.delete_objects(cur, collection, object_ids)}
 
     def _set_deleted(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """Mark the objects named deleted (True) or active (False); the chunk rows matched."""
@@ -3416,14 +3436,10 @@ class VectorBackend:
         if not object_ids:
             return {'updated': 0}
         store = self._store
-        try:
-            with store.transaction(write=True) as cur:
-                if not store.exists(cur, collection):
-                    return {'updated': 0}
-                return {'updated': store.mark(cur, collection, object_ids, deleted)}
-        finally:
-            if CONTROL_OBJECT_ID in object_ids:
-                self._forget_setup(collection)
+        with store.transaction(write=True) as cur:
+            if not store.exists(cur, collection):
+                return {'updated': 0}
+            return {'updated': store.mark(cur, collection, object_ids, deleted)}
 
     def _list(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """One item per object, by objectId, in one state; and how many there are."""
