@@ -993,15 +993,13 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
     Whether a ``when`` holds on a node's config: the one place that decides one.
 
     A credentials block's ``when`` (:func:`applies`, whether the node needs
-    a connection) and a conditional ``legacy.dropped`` entry's (whether the
-    converter drops its key) are decided here alike. No ``when`` holds,
+    a connection) is decided here. No ``when`` holds,
     read from nothing, as before ``when`` existed. One holds when the
     node's resolved config (its defaults with the config's values, the
     environment not filled in) holds, for every key it lists, one of that
     key's values: a null among them (None) is held by a key absent from the
     resolved config or empty there (:func:`_empty`). A config that does not
-    resolve (a pipeline being edited, or an old one the converter reads as
-    the old node did) is read as stored: each key's root value, else its
+    resolve (a pipeline being edited) is read as stored: each key's root value, else its
     schema default. A value the config sets from the environment
     (``${ROCKETRIDE_X}``, kept unexpanded) is a set value like any other,
     compared as its text: never empty, so a null does not hold for it, and
@@ -1015,17 +1013,16 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
     a key that may be the connection's secret is dropped (fail closed).
 
     A key is set only by a value in the config's tree. A ``secureParameters``
-    block is not read: the converter removes one, unopened, before
-    anything reads a config, so a setting that lived only in it is empty here,
-    as it is to the node. :func:`read_when` lets a secret setting list only
+    block is not read: the resolver skips one, unopened, so a setting that
+    lived only in it is empty here, as it is to the node. :func:`read_when` lets a secret setting list only
     null.
 
     Args:
         when: The ``when`` pairs (:func:`read_when`).
         provider: The component's provider.
-        stored: The component's config: as the pipeline stores it, or as the converter reads an old one.
-        schema: The node's resolved schema to resolve against (the
-            converter's); the engine's for ``provider`` when None.
+        stored: The component's config as the pipeline stores it.
+        schema: The node's resolved schema to resolve against; the engine's
+            for ``provider`` when None.
 
     Returns:
         True when the ``when`` holds; always for none.
