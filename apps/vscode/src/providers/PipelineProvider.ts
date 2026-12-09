@@ -76,6 +76,26 @@ import { publishOutcomeOf, type PipelineHostOpMap, type PipelineLoadPayload } fr
 const UNTITLED_BACKUP_PREFIX = 'rocketride.untitledBackup:';
 
 /**
+ * A restored untitled backup with the format marker: a backup saved before
+ * new pipelines carried one gains `schema`, every other member as it was.
+ * Text that is not a JSON object, or that already names a `schema`, is
+ * returned as it is.
+ *
+ * @param text - The backup's text.
+ * @returns The text to seed the document with.
+ */
+function withFormatMarker(text: string): string {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		return text;
+	}
+	if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed) || 'schema' in parsed) return text;
+	return JSON.stringify({ ...(parsed as Record<string, unknown>), schema: PIPELINE_FORMAT_SCHEMA }, null, 2);
+}
+
+/**
  * Parses a readonly live-task doc (`task:<projectId>.<sourceId>`, with or
  * without the `#<controlId>` of the one run it shows), else null.
  *
@@ -942,7 +962,7 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 		// seed the empty-pipeline template so the starting-point wizard shows.
 		if (document.isUntitled && document.getText().trim() === '') {
 			const backup = this.context.workspaceState.get<string>(`${UNTITLED_BACKUP_PREFIX}${document.uri.toString()}`);
-			const seedText = backup && backup.trim() !== '' ? backup : JSON.stringify({ components: [], schema: PIPELINE_FORMAT_SCHEMA }, null, 2);
+			const seedText = backup && backup.trim() !== '' ? withFormatMarker(backup) : JSON.stringify({ components: [], schema: PIPELINE_FORMAT_SCHEMA }, null, 2);
 			const seed = new vscode.WorkspaceEdit();
 			seed.insert(document.uri, new vscode.Position(0, 0), seedText);
 			await vscode.workspace.applyEdit(seed);

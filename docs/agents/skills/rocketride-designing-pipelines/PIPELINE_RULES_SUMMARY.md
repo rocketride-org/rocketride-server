@@ -91,7 +91,8 @@ Always read the node's `invoke` cardinality in the index and satisfy min/max.
   "version": 1
 }
 ```
-`components` is the only required field. `project_id` (a literal GUID), `viewport`, `version`, and
+`components` is the only field the engine requires today; write `"schema": 2` too, the format
+marker every pipeline carries (a later release refuses a pipeline without it). `project_id` (a literal GUID), `viewport`, `version`, and
 `source` are **optional** in the current schema — keep `components` first and include a literal-GUID
 `project_id` as an editor convention, but they aren't hard requirements. The `source` field is
 managed by the editor; omit it when hand-writing.
