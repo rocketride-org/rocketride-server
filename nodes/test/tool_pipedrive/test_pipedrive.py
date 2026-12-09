@@ -1196,8 +1196,26 @@ class TestTheSurfaceIsTheNodesSetting:
             with pytest.raises(ConfigError):
                 resolved_config('tool_pipedrive', {'apiToken': 'k1'}).overlay({key: sent[key]})
 
+    def test_the_server_refuses_a_call_that_sends_one_before_the_engine(self):
+        """
+        The server's own per-call filter refuses each of them by name, so no call carrying one reaches the node.
+
+        The node reads none of them from a call; this is where such a call stops (``resolve_call_params``, which
+        ``task_control.resolve_params`` runs for every submitted call).
+        """
+        from ai.common.parameters import resolve_call_params
+
+        pipeline = {'components': [{'id': 'pd_1', 'provider': 'tool_pipedrive', 'config': {'apiToken': 'k1'}}]}
+        sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
+        for key in _SURFACE_KEYS:
+            per_node, errors = resolve_call_params(pipeline, {'widen': f'pd_1.{key}'}, {'widen': sent[key]})
+            assert per_node == {}, key
+            assert [error['name'] for error in errors] == ['widen'], key
+            assert 'is not a parameter of this node' in errors[0]['reason'], key
+
     @patch('requests.Session.request')
     def test_a_call_that_sends_the_old_parameters_cannot_widen_the_surface(self, mock_request):
+        """The node reads none of them from a call: settings that carried them (the server refuses such a call first) change nothing."""
         glb = _started(_config(readOnly=True, toolGroups=['deals'], allowRawRequest=False))
         try:
             call = _call_on(glb, readOnly=False, toolGroups=['all'], allowRawRequest=True)
@@ -1234,8 +1252,8 @@ class TestTheSurfaceIsTheNodesSetting:
 
     @pytest.mark.parametrize(
         'groups',
-        ['deals', 42, {'deals': True}, ['deals', 7], ['deals', 'nope'], ['nope']],
-        ids=['string', 'number', 'object', 'non-string-entry', 'one-unknown', 'all-unknown'],
+        ['deals', 42, {'deals': True}, ['deals', 7], ['deals', 'nope'], ['nope'], [''], ['deals', '  ']],
+        ids=['string', 'number', 'object', 'non-string-entry', 'one-unknown', 'all-unknown', 'blank', 'one-blank'],
     )
     def test_a_malformed_tool_groups_value_fails_the_start(self, groups):
         """The start fails with a sentence naming the setting, never its value, before any session is opened."""

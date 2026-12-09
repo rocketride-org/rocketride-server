@@ -2196,8 +2196,28 @@ class TestTheSurfaceIsTheNodesSetting:
             with pytest.raises(ConfigError):
                 resolved_config('tool_gohighlevel', {'locationId': LOCATION_ID}).overlay({key: sent[key]})
 
+    def test_the_server_refuses_a_call_that_sends_one_before_the_engine(self):
+        """
+        The server's own per-call filter refuses each of them by name, so no call carrying one reaches the node.
+
+        The node reads none of them from a call; this is where such a call stops (``resolve_call_params``, which
+        ``task_control.resolve_params`` runs for every submitted call).
+        """
+        from ai.common.parameters import resolve_call_params
+
+        pipeline = {
+            'components': [{'id': 'ghl_1', 'provider': 'tool_gohighlevel', 'config': {'locationId': LOCATION_ID}}]
+        }
+        sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
+        for key in _SURFACE_KEYS:
+            per_node, errors = resolve_call_params(pipeline, {'widen': f'ghl_1.{key}'}, {'widen': sent[key]})
+            assert per_node == {}, key
+            assert [error['name'] for error in errors] == ['widen'], key
+            assert 'is not a parameter of this node' in errors[0]['reason'], key
+
     @patch(_CLIENT)
     def test_a_call_that_sends_the_old_parameters_cannot_widen_the_surface(self, mock_request):
+        """The node reads none of them from a call: settings that carried them (the server refuses such a call first) change nothing."""
         stored = {'locationId': LOCATION_ID, 'readOnly': True, 'toolGroups': ['contacts'], 'allowRawRequest': False}
         with _iglobal_harness(stored) as glob:
             glob.beginGlobal()
@@ -2253,8 +2273,8 @@ class TestTheSurfaceIsTheNodesSetting:
 
     @pytest.mark.parametrize(
         'groups',
-        ['contacts', 42, {'contacts': True}, ['contacts', 7], ['contacts', 'nope'], ['nope']],
-        ids=['string', 'number', 'object', 'non-string-entry', 'one-unknown', 'all-unknown'],
+        ['contacts', 42, {'contacts': True}, ['contacts', 7], ['contacts', 'nope'], ['nope'], [''], ['contacts', '  ']],
+        ids=['string', 'number', 'object', 'non-string-entry', 'one-unknown', 'all-unknown', 'blank', 'one-blank'],
     )
     def test_a_malformed_tool_groups_value_fails_the_start(self, groups):
         """The start fails with a sentence naming the setting, never its value, before any session is built."""

@@ -65,8 +65,10 @@ class MicrosoftToolValidatorBase(IValidatorBase):
         try:
             from nodes.core import microsoft_access
 
-            # Surfaces tier/flag misconfig (unknown tier, non-bool flag) as a warning.
-            resolved = microsoft_access.resolve_microsoft_access(cfg, getattr(microsoft_access, self.SPEC_NAME))
+            # Resolved as the start resolves it (a blank tier is read-only, a tier that is not a string or
+            # names none the service offers is refused), so the save and the start never disagree; the
+            # refusal is a fixed sentence that never repeats the value
+            resolved = microsoft_access.resolve_control_access(cfg, getattr(microsoft_access, self.SPEC_NAME))
             if cfg['authType'] == 'user':
                 token_str = str(cfg.get('userAuth') or '').strip()
                 if not token_str:

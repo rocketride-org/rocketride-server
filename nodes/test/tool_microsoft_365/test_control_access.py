@@ -244,7 +244,33 @@ def test_a_tier_the_service_does_not_offer_fails_the_start_without_echoing_it(mo
     assert 'admin-tier' not in str(raised.value)
 
 
+@pytest.mark.parametrize('tier', [False, 0, [], {}], ids=['false', 'zero', 'list', 'object'])
+def test_a_tier_that_is_not_a_string_fails_the_start_rather_than_taking_the_widest(monkeypatch, tier):
+    """A falsy tier that is not a string is refused: read as absent it would reach the service's default, write."""
+
+    class _OddTier(_NoneView):
+        def get(self, key, default=None):
+            return tier if key == 'access' else self._view.get(key, default)
+
+    with pytest.raises(ValueError, match='access setting names no access level'):
+        _control(monkeypatch, 'tool_onedrive', {}, view=lambda config: _OddTier(config, ()))
+
+
 # ==== A call: held to the control's tier and gates ==================================
+
+
+@pytest.mark.parametrize(
+    ('logical_type', 'check'),
+    [('tool_onedrive', 'onedrive_check_connection'), ('tool_outlook_mail', 'outlook_mail_check_connection')],
+)
+def test_the_connection_check_refuses_a_call_that_sends_the_tier(monkeypatch, logical_type, check):
+    """The diagnostics' own catch-all never swallows the refusal: the call is refused, not answered at the control's tier."""
+    glb, instance_module, _server = _control(monkeypatch, logical_type, {'access': 'readonly'})
+
+    call = bind_call(instance_module.IInstance(), glb, {'access': 'write'})
+
+    with pytest.raises(ConfigError, match='is not a parameter of this node'):
+        getattr(call, check)({})
 
 
 def test_a_call_that_sends_the_old_parameters_is_refused(monkeypatch):

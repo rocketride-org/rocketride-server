@@ -124,7 +124,8 @@ class IGlobal(IGlobalBase):
         refused = 'tool_gohighlevel: toolGroups must list tool groups this node implements, or "all"'
         if raw is None:
             return normalize_groups(None)
-        if not isinstance(raw, (list, tuple)) or not all(isinstance(name, str) for name in raw):
+        # A blank entry is no group this node implements: refused, as Pipedrive refuses it, never read as absent
+        if not isinstance(raw, (list, tuple)) or not all(isinstance(name, str) and name.strip() for name in raw):
             raise Exception(refused)
         if unknown_groups(raw):
             raise Exception(refused)

@@ -108,6 +108,9 @@ class MicrosoftToolInstanceBase(IInstanceBase):
         being swallowed — this tool exists precisely for the broken cases.
         """
         access = self._access()
+        # The call's settings first, outside the diagnostics' catch-all below: a call that sends a setting the
+        # node does not take (the access tier, a gate) is refused here, never answered at the control's tier
+        cfg = self.settings
         # The diagnostic reports a missing scope below rather than refusing on it
         auth = self.IGlobal.auth
         out: dict = {
@@ -122,8 +125,7 @@ class MicrosoftToolInstanceBase(IInstanceBase):
                 out['connection_ok'] = False
                 out['error'] = str(exc)[:200]
         try:
-            # The resolved config for this call: the active authType branch flattened in
-            cfg = self.settings
+            # The resolved config for this call (read above): the active authType branch flattened in
             auth_type = cfg['authType']
             out['authType'] = auth_type
             if auth_type == 'user':

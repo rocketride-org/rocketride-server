@@ -53,9 +53,6 @@ from rocketlib import IGlobalBase
 
 from .graph_client import GraphService, acting_user, build_auth
 
-#: The tier an absent, None or blank access setting resolves to: every service offers it, and it writes nothing
-_FAIL_SAFE_TIER = 'readonly'
-
 
 class MicrosoftToolGlobalBase(IGlobalBase):
     """The control's Graph auth for one Microsoft 365 service, and its AccessSpec."""
@@ -67,11 +64,8 @@ class MicrosoftToolGlobalBase(IGlobalBase):
     spec: Any = None
     cfg: Any = None
     #: The access tier and gate flags every call of the control is held to (the node's settings), as
-    #: ``resolve_microsoft_access`` resolves them; None before the start, so no call is admitted by it
+    #: ``resolve_control_access`` resolves them; None before the start, so no call is admitted by it
     access: Any = None
-    #: The users the app mode's Microsoft 365 users connection lists (its scopes); empty in the user mode,
-    #: and before the start, so nothing a call names is admitted by it
-    users: tuple = ()
 
     def _spec(self):
         """Resolve this service's AccessSpec (deferred: engine-path import)."""
@@ -85,9 +79,9 @@ class MicrosoftToolGlobalBase(IGlobalBase):
     def _resolve_access(self, cfg: Mapping) -> Any:
         """Resolve the control's access tier and gate flags from its configuration.
 
-        Fail safe: a gate is on only when the configuration holds an explicit
-        true; an absent or None gate is off, whatever the schema's default says.
-        An absent, None or blank tier is the read-only one.
+        The save-time check resolves it the same way (``resolve_control_access``): a gate is on
+        only for an explicit true, an absent, None or blank tier is the read-only one, and a tier
+        that is not a string is refused.
 
         Args:
             cfg: The control's configuration.
@@ -96,20 +90,16 @@ class MicrosoftToolGlobalBase(IGlobalBase):
             The resolved ``MicrosoftAccess`` (tier, scopes, write capability, gate flags).
 
         Raises:
-            ValueError: The access setting names no tier this service offers; the message names
+            ValueError: The access setting is not a tier this service offers; the message names
                 the setting, not its value.
         """
         # deferred: an engine-path import
-        from nodes.core.microsoft_access import MicrosoftAccessError, resolve_microsoft_access
+        from nodes.core.microsoft_access import MicrosoftAccessError, resolve_control_access
 
-        tier = cfg.get('access')
-        if tier is None or (isinstance(tier, str) and not tier.strip()):
-            tier = _FAIL_SAFE_TIER
-        stored = {'access': tier, **{name: cfg.get(name) is True for name in self.spec.flags}}
         try:
-            return resolve_microsoft_access(stored, self.spec)
-        except MicrosoftAccessError:
-            raise ValueError('The access setting names no access level this service offers') from None
+            return resolve_control_access(cfg, self.spec)
+        except MicrosoftAccessError as error:
+            raise ValueError(str(error)) from None
 
     def beginGlobal(self) -> None:
         from depends import depends  # type: ignore

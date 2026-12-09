@@ -34,6 +34,7 @@ Sibling of google_access.py; scope names are Graph permission names
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 
 class MicrosoftAccessError(PermissionError):
@@ -143,6 +144,48 @@ def resolve_microsoft_access(config: dict, spec: AccessSpec) -> MicrosoftAccess:
         can_write=tier != 'readonly',
         flags=_resolve_flags(config, spec),
     )
+
+
+#: The tier a control's absent, None or blank access setting resolves to: every service offers it, and it writes nothing
+FAIL_SAFE_TIER = 'readonly'
+
+#: The one sentence a control's access setting is refused with: it names the setting, never its value
+CONTROL_ACCESS_REFUSED = 'The access setting names no access level this service offers'
+
+
+def resolve_control_access(config: Any, spec: AccessSpec) -> MicrosoftAccess:
+    """
+    Resolve a control's access tier and gate flags from its configuration, failing safe.
+
+    The one resolution the node's start and its save-time check share. A gate is on only when the
+    configuration holds exactly ``True``. An absent, None or blank tier is the read-only one. A tier
+    that is not a string (False, 0, a list, an object) is refused rather than read as absent, which
+    would fall through to the service's default tier, the widest one.
+
+    These rules guard a view the schema's resolver did not fill. A stored configuration the resolver
+    fills gets the schema's defaults for an absent value before this sees it.
+
+    Args:
+        config: The control's configuration (a mapping or the resolved view).
+        spec: The service's AccessSpec.
+
+    Returns:
+        The resolved ``MicrosoftAccess``.
+
+    Raises:
+        MicrosoftAccessError: The tier is not a string, or names no tier the service offers; the
+            message is ``CONTROL_ACCESS_REFUSED``, which never repeats the value.
+    """
+    tier = config.get('access')
+    if tier is None or (isinstance(tier, str) and not tier.strip()):
+        tier = FAIL_SAFE_TIER
+    elif not isinstance(tier, str):
+        raise MicrosoftAccessError(CONTROL_ACCESS_REFUSED)
+    stored = {'access': tier.strip(), **{name: config.get(name) is True for name in spec.flags}}
+    try:
+        return resolve_microsoft_access(stored, spec)
+    except MicrosoftAccessError:
+        raise MicrosoftAccessError(CONTROL_ACCESS_REFUSED) from None
 
 
 EXCEL = AccessSpec(
