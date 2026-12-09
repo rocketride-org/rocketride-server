@@ -246,6 +246,21 @@ export function readConfigField(config: Record<string, unknown>, name: string): 
 }
 
 /**
+ * Whether a record's node config is in the old profile form: a root
+ * `profile` key, the selector every database node's old config named its
+ * profile by (`{"profile": "default", "default": {...}}`). A server that
+ * does not convert that form refuses a node started with it. A current
+ * config is nested by the node's own groups (`postgresdb: {...}`) and has no
+ * `profile` key, so a group alone is not the old form.
+ *
+ * @param config - The record's node config.
+ * @returns True for the old profile form.
+ */
+export function isOldProfileForm(config: Record<string, unknown>): boolean {
+	return Object.prototype.hasOwnProperty.call(config, 'profile');
+}
+
+/**
  * A node config without its login fields, at the root and inside every old
  * profile block, so a rewritten record stores no secret in any shape.
  *
