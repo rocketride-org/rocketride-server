@@ -238,9 +238,8 @@ Two things worth knowing before you wire it up:
   action then diffs the base branch against itself, reports no changes and warns.
   To comment on fork PRs, compute on `pull_request` and post from a
   `workflow_run` workflow.
-- **Before the CLI release.** `rocketride diff` is not in a PyPI release yet
-  (1.4.0 and earlier lack it); until then pass `install-from: ./packages/client-python` so the action installs
-  the CLI from a checkout rather than PyPI.
+- **Which CLI.** `rocketride diff` is in the PyPI package `rocketride` 1.5.0
+  and later; earlier releases answer `invalid choice: 'diff'`.
 
 If you would rather not vendor the composite action, the same result can be
 assembled inline for a single file — check out with `fetch-depth: 0` so the base
@@ -254,14 +253,8 @@ branch is present for `--git`, then diff and post the Markdown yourself:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      # `rocketride diff` is not in a PyPI release yet (1.4.0 and earlier lack it): until then `pip install
-      # rocketride` installs a CLI without the subcommand and the next step fails
-      # with "invalid choice: 'diff'". Install the client package from a checkout
-      # of this repository instead -- the path below resolves only here, so from
-      # another repository use the pinned remote form instead: pip install
-      # "rocketride @ git+https://github.com/rocketride-org/rocketride-server@<full-commit-sha>#subdirectory=packages/client-python".
-      # Switch to `pip install "rocketride==<release>"` once a release provides `diff`.
-      - run: pip install ./packages/client-python
+      # `rocketride diff` is in rocketride 1.5.0 and later
+      - run: pip install "rocketride>=1.5.0"
       - name: Semantic diff of the pipeline
         run: |
           set -o pipefail  # keep an exit-2 input error from being masked by tee

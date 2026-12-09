@@ -76,10 +76,14 @@ itself. Widen it only behind TLS and with a strong key (see
 The engine reads configuration from its environment — pass variables with
 `-e`/`--env-file`:
 
-- **Provider credentials** for your pipelines (OpenAI, Anthropic, database
-  DSNs, …): set them in the engine's environment and reference them from
-  node config as `${VAR}` — see
-  [Self-hosting](/operate/self-hosting#provider-credentials).
+- **Provider credentials** for the nodes that still have a key field: set
+  them in the engine's environment and reference them from node config as
+  `${VAR}` — see
+  [Self-hosting](/operate/self-hosting#provider-credentials). Only names that
+  start with `ROCKETRIDE_` are filled. Most LLM nodes (OpenAI, Anthropic and
+  others) have no key field: they take their key from a connection (Settings >
+  Agent Connections); see
+  [the `llm_anthropic` node](/nodes/llm_anthropic#authentication).
 - **MCP OAuth settings** if AI assistants will connect to `/mcp` on this
   engine: `MCP_EXPECTED_AUDIENCE` and friends — see
   [MCP self-hosting](/connect/mcp/http/self-hosting).
@@ -113,9 +117,30 @@ Cloud, where they fail with `Invalid or revoked API key`. See
 ## Persistence
 
 The engine writes runtime data to `/opt/data` (declared as a volume). Mount a
-named volume or host path there — it's the only path that needs to survive
-container replacement, and the one to back up. It must be writable by uid 1000;
-the engine checks at startup and refuses to start, naming the fix, if it is not.
+named volume or host path there. It must be writable by uid 1000; the engine
+checks at startup and refuses to start, naming the fix, if it is not.
+
+Deploy versions, their history and schedules are not in `/opt/data`: they live
+in the engine's file store at `/home/rocketride/.rocketlib/store`, so a replaced
+container loses them unless that path is mounted too. The image has no folder
+at that path, so Docker creates a new volume there owned by root. Set its owner
+once, before the first start:
+
+```bash
+docker run --rm -v rocketride-store:/store alpine chown 1000:1000 /store
+```
+
+Then add `-v rocketride-store:/home/rocketride/.rocketlib/store` to the
+`docker run` command. The [Compose](#compose) file below has both mounts. Back
+up both volumes and restore them together.
+
+Connections (Settings > Agent Connections) are in neither volume: the engine
+keeps them in `credentials.json` and `credentials.key` in its own directory, so
+add them again after the container is recreated. The same file holds which
+connection each node uses, so validate each pipeline again and choose the new
+connection for each node that needs one. A deployed pipeline's choices are kept
+apart from the local file's, so choose its connections in Agent Connections
+too; it is listed there again after its next run, a refused one included.
 
 ## Health and upgrades
 
@@ -130,7 +155,10 @@ curl http://localhost:5565/version
 a key. Every unknown path, including `/ping`, `/health` and `/healthz`,
 answers 401.)
 
-Upgrading is pull-and-replace; state lives in the volume:
+Upgrading is pull-and-replace; state lives in the volumes (see [Persistence](#persistence)).
+If the container has no store volume, as with the quickstart command above,
+copy its store out first as [Upgrade the engine](/operate/upgrading#4-upgrade-the-engine)
+shows, or the removal deletes its deploy records:
 
 ```bash
 docker pull --platform linux/amd64 ghcr.io/rocketride-org/rocketride-engine:latest
@@ -176,11 +204,21 @@ services:
       - '127.0.0.1:5565:5565'
     volumes:
       - rocketride-data:/opt/data
+      - rocketride-store:/home/rocketride/.rocketlib/store
     env_file: .env # provider credentials
     restart: unless-stopped
 
 volumes:
   rocketride-data:
+  rocketride-store:
+```
+
+Before the first `docker compose up -d`, make the store volume writable by the
+engine's user. Compose names the volume after the project, so run the owner fix
+through the service:
+
+```bash
+docker compose run --rm --no-deps --user root --entrypoint chown engine 1000:1000 /home/rocketride/.rocketlib/store
 ```
 
 > The repository's own `docker/docker-compose.yml` is a **development stack**:
