@@ -26,7 +26,7 @@ Choose the bot's Telegram connection, then choose the delivery mode that your de
 
 ### Connection Mode
 
-`polling` is the default. It clears any previously registered webhook, repeatedly calls Telegram’s update endpoint with a 30-second server timeout and up to 100 updates, and retries after errors; use it where the pipeline process can make outbound requests but cannot expose a public route.
+`polling` is the default. It clears any previously registered webhook, repeatedly calls Telegram’s update endpoint with a 30-second server timeout and up to 100 updates, and retries after errors (a refused poll or a network error is warned of and shown in the status, `Telegram Bot: getUpdates refused (error <code>)` or `Telegram Bot: polling error (<kind>)`, until a poll succeeds); use it where the pipeline process can make outbound requests but cannot expose a public route.
 
 Choose `webhook` only when Telegram can POST to a public HTTPS URL that reaches this pipeline. The node registers that URL and derives its local POST route from its path (or `/telegram/webhook` when the URL has no path). In webhook mode, incoming requests without the generated secret header are rejected with HTTP 403; malformed request bodies return HTTP 500.
 
@@ -36,7 +36,7 @@ This value is used only in webhook mode. Provide the complete public URL, includ
 
 ## Authentication
 
-The node holds no bot token of its own: it uses the one a **Telegram bot** connection holds (Settings → Agent Connections → Add connection → Telegram bot, then name it in the node's settings, for yourself, your team or the workspace). The node fetches the connection as the pipeline starts and keeps it until the pipeline ends, and sends the token only to the Telegram Bot API (`api.telegram.org`); the monitor information says a token is set and shows nothing of it. Telegram lets one listener at a time take a bot's updates (one webhook, or one polling consumer), so give each listening pipeline its own bot. A pipeline whose node has no connection chosen, or whose connection's token is empty, fails to start with a sentence naming what to do.
+The node holds no bot token of its own: it uses the one a **Telegram bot** connection holds (Settings → Agent Connections → Add connection → Telegram bot, then name it in the node's settings, for yourself, your team or the workspace). The node fetches the connection as the pipeline starts and keeps it until the pipeline ends, and sends the token only to the Telegram Bot API (`api.telegram.org`); the monitor information says a token is set and shows nothing of it. Telegram lets one listener at a time take a bot's updates (one webhook, or one polling consumer), so give each listening pipeline its own bot. A pipeline whose node has no connection chosen, or whose connection's token is empty, fails to start with a sentence naming what to do. At startup the node checks the token with Telegram's `getMe`: a token Telegram rejects (401 wrong or revoked, 404 malformed) aborts startup with `Telegram Bot: bot token rejected (HTTP <status>, error <code>)`. If `getMe` cannot be reached within 10 seconds, answers with a rate limit or server error, or sends a reply that is not a Bot API answer, the node logs a warning and goes on: in polling mode the poll loop keeps retrying, in webhook mode the webhook registration decides the start.
 
 ## Notes
 
