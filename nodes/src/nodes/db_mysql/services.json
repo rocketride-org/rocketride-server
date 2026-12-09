@@ -138,7 +138,8 @@
 			"type": "string",
 			"title": "Root certificate",
 			"description": "The PEM certificate of the CA (issuer) the database's certificate must come from, such as a cloud provider's own (Amazon RDS, Cloud SQL, Supabase). With it, the connection trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots; leave it empty to trust the usual roots and the server's outbound CA. verify-ca and verify-full check the database's certificate against it, and require with a CA becomes verify-ca; prefer, allow and disable do not use it, except where a hosted server makes them verify-full. Only verify-full also checks the host name. At most 64 KB.",
-			"format": "textarea"
+			"format": "textarea",
+			"role": "ca"
 		},
 		"mysql.sslcert": {
 			"type": "string",

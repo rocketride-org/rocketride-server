@@ -177,7 +177,7 @@ def _root_certificates(fields: Mapping[str, Any], mode: str) -> str:
 
     own = str(fields.get('sslrootcert') or '').strip()
     if own:
-        return connection_roots_pem(own, base='certifi', pinned=True)
+        return connection_roots_pem(own, base='certifi', pinned=True, field='sslrootcert')
     operator = current()
     if mode in ('verify-ca', 'verify-full') and operator is not None and operator.ca_pem:
         return connection_roots_pem(base='certifi')

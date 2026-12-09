@@ -73,7 +73,8 @@
 			"type": "string",
 			"title": "CA certificate (optional)",
 			"description": "The PEM certificate of the CA that issued a private HydraDB deployment's certificate (its Custom endpoint's), as REQUESTS_CA_BUNDLE gave it before. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. A self-signed certificate is given here as its own CA. At most 64 KB.",
-			"format": "textarea"
+			"format": "textarea",
+			"role": "ca"
 		},
 		"hydradb.database": {
 			"type": "string",

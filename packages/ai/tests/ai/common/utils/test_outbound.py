@@ -27,11 +27,13 @@ import pytest
 from ai.common.utils import outbound
 from ai.common.utils.outbound import (
     CA_FILE_VARIABLE,
+    MAX_CONNECTION_CA,
     PROXY_VARIABLE,
     Outbound,
     PINNED_REFUSAL,
     aiohttp_kwargs,
     OutboundSettingError,
+    ca_problem,
     chain_untrusted,
     pinned_refusal,
     connection_aiohttp_kwargs,
@@ -736,3 +738,68 @@ def test_a_pinned_client_still_sends_through_the_operators_proxy(ca):
     kwargs = connection_httpx_kwargs(own, base='certifi', pinned=True)
     assert set(kwargs) == {'trust_env', 'transport'} and kwargs['trust_env'] is False
     assert kwargs['transport']._pool._proxy_url.host == b'proxy.corp.example'
+
+
+# ==== A connection's CA field: at most 64 KB, PEM that loads ==================
+
+_OVER_LIMIT = (
+    "caCertificate is over 64 KB: a connection's CA is its own server's certificate chain. A provider's public "
+    "bundle (Amazon RDS's, for example) goes in the server's RR_OUTBOUND_CA_FILE"
+)
+
+
+def test_a_ca_field_holding_a_certificate_is_no_problem_up_to_the_limit_exactly(ca):
+    _, _, own = ca
+    assert ca_problem(own, 'caCertificate') is None
+    padded = own + '\n' * (MAX_CONNECTION_CA - len(own))
+    assert len(padded) == MAX_CONNECTION_CA and ca_problem(padded, 'caCertificate') is None
+    assert ca_problem(padded + '\n', 'caCertificate') == _OVER_LIMIT
+
+
+@pytest.mark.parametrize(
+    'value, problem',
+    [
+        (None, 'sslrootcert is the PEM text of one or more certificates'),
+        ('not a certificate', 'sslrootcert is not the PEM text of a certificate'),
+        (
+            '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n',
+            'sslrootcert is not the PEM text of a certificate',
+        ),
+        ('café', 'sslrootcert is not the PEM text of a certificate'),
+    ],
+    ids=['not text', 'not pem', 'broken pem', 'not ascii'],
+)
+def test_a_ca_field_that_does_not_load_is_named_never_quoted(value, problem):
+    assert ca_problem(value, 'sslrootcert') == problem
+
+
+def test_the_over_limit_sentence_names_the_field_and_points_at_the_operators_file():
+    sentence = ca_problem('x' * (MAX_CONNECTION_CA + 1), 'sslrootcert')
+    assert sentence.startswith('sslrootcert is over 64 KB: ') and sentence.endswith(CA_FILE_VARIABLE)
+
+
+@pytest.mark.parametrize(
+    'build',
+    [
+        lambda ca, **kw: connection_context(ca, **kw),
+        lambda ca, **kw: connection_context(ca, pinned=True, **kw),
+        lambda ca, **kw: connection_httpx_kwargs(ca, base='certifi', **kw),
+        lambda ca, **kw: connection_httpx_kwargs(ca, base='certifi', pinned=True, **kw),
+        lambda ca, **kw: connection_aiohttp_kwargs(ca, **kw),
+        lambda ca, **kw: connection_roots_pem(ca, **kw),
+        lambda ca, **kw: connection_roots_pem(ca, pinned=True, **kw),
+    ],
+    ids=['context', 'context pinned', 'httpx', 'httpx pinned', 'aiohttp', 'roots pem', 'roots pem pinned'],
+)
+def test_every_connection_helper_refuses_a_ca_over_the_limit_in_the_same_words(ca, build):
+    # A row saved before the check: no client is built, and the sentence names the field it was given
+    _, _, own = ca
+    big = own + '\n' * (MAX_CONNECTION_CA + 1 - len(own))
+    with pytest.raises(ValueError) as refused:
+        build(big)
+    assert str(refused.value) == _OVER_LIMIT
+    with pytest.raises(ValueError) as refused:
+        build(big, field='sslrootcert')
+    assert str(refused.value).startswith('sslrootcert is over 64 KB: ')
+    # The same certificate within the limit builds
+    build(own)
