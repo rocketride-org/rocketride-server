@@ -242,8 +242,7 @@ with a 60-second statement timeout.
 
 Max execute rows caps what one execute call returns: 25,000 rows by default,
 and at most 25,000. A result with more rows fails rather than being cut. Lower
-it to keep a trusted caller's raw queries small. A pipeline saved with a larger
-value is converted to 25,000, with a warning naming the old value.
+it to keep a trusted caller's raw queries small.
 
 ### Database scope
 
@@ -287,13 +286,6 @@ it. Tables created in one database are not visible from the others. One
 database per scope backs all three managed database nodes: this node sees every
 table in it, including the tables rocketride_vector keeps its collections in,
 and rocketride_graph's graphs are Apache AGE graphs in the same database.
-
-A pipeline saved before this setting took scope words is rewritten when it is
-next validated, started or published, with a warning: org becomes @org, team
-becomes @team, user becomes @me and an empty scope becomes @org. A pipeline that
-named a team's database by id (the old hidden target) becomes =team/<that id>.
-One that named another person's database by id, which no pipeline may reach, is
-refused instead, with a sentence naming the fix: a scope of your own.
 
 The server checks access when the node first reaches the database in a run, not
 when the run starts: a scope that resolves to nothing (no default team, a team

@@ -59,8 +59,6 @@ The connection holds:
 
 The node fetches its connection when the pipeline starts and builds pymilvus's own client from it, which calls the cluster over gRPC with the key in each call's metadata. Milvus checks each call against the key's privileges: the node reaches every collection, and can do everything, the key can, so give the node a key limited to its collections.
 
-A pipe saved before the node took a connection converts when it is opened, validated, started or published: its API key is dropped, and its host type, host and port are dropped with a warning naming each, so you can make the connection for the server the pipe used.
-
 ### Collection
 
 The collection is the destination for stored chunks. The save-time probe accepts names from 1 to 255 characters that begin with a letter or underscore and then use only letters, digits, or underscores. A collection is created when the first documents are added, using their vector size. Change it to isolate a corpus or embedding space; changing it points this node at a different store, rather than partitioning data within the old one. A save warning about the name means the collection will not start successfully until it follows the identifier rule.

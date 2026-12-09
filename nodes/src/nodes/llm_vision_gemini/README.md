@@ -91,8 +91,7 @@ Google Gemini type: add one in Settings → Agent Connections with your Google A
 choose it for the node (for yourself, your team or the workspace). The node fetches its
 key when the pipeline starts. A pipeline
 started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED`
-naming the node ("no connection chosen"). A pipe saved before connections existed
-still opens: the `apikey` it stored is dropped when it is converted.
+naming the node ("no connection chosen").
 
 When the configuration is saved, it is checked against the node's schema. It no longer
 sends a probe request to Gemini: a connection's key is tested in Agent Connections.
