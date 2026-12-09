@@ -1864,15 +1864,16 @@ class TaskMetrics:
 
     def _headroom(self, control_key: str) -> float:
         """
-        How much more CPU (ms) a control may be charged on this engine over its life, for a share settled outside a window.
+        How much more CPU (ms) a control may be charged on this engine over its life.
 
         A tree's reserved share is posted when its claim lands
         (``_settle_claim``), after the window it was reserved in has been
         taken, so it is held to the control's cumulative bound: its
         cumulative in-flight wall time times the engine's logical CPU count,
         less what it has been charged here. A window's own shares are held to
-        the window's bound (``_window_room``), which keeps every control
-        within this one too.
+        the window's bound (``_window_room``) and to this one too: a reserved
+        share settled since the last split has used part of the control's
+        bound over its life, and the window's share may not use it again.
 
         Args:
             control_key: The control's registry key.
@@ -1892,10 +1893,10 @@ class TaskMetrics:
         """
         CPU shares held to the per-control bound, the excess moved to the controls with headroom.
 
-        Each control keeps what fits its room: the window's bound
-        (``_window_room``) for a window's split, given its in-flight time,
-        else the cumulative one (``_headroom``) for a share settled outside a
-        window. What is over goes to the other controls of the same split
+        Each control keeps what fits its room: for a window's split, the
+        window's bound (``_window_room``, given its in-flight time) held to
+        what is left of the cumulative one (``_headroom``); for a share
+        settled outside a window, the cumulative one alone. What is over goes to the other controls of the same split
         that still have room, in proportion to their weights, round after
         round until it is placed or no control has room left. What no
         control can take is charged to nobody.
@@ -1910,7 +1911,9 @@ class TaskMetrics:
             The bounded CPU ms per control key (the same keys).
         """
         if in_flight_ms is not None:
-            room = {key: self._window_room(key, in_flight_ms) for key in shares}
+            # The window's bound, and never more than what is left of the bound over the engine's life: a
+            # reserved share settled since the last split (_settle_claim) has used part of that already
+            room = {key: min(self._window_room(key, in_flight_ms), self._headroom(key)) for key in shares}
         else:
             room = {key: self._headroom(key) for key in shares}
         bounded: Dict[str, float] = {}

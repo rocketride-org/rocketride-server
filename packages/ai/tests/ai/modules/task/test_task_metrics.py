@@ -4644,6 +4644,43 @@ def test_a_reserved_share_settled_on_a_claim_is_held_to_the_claimers_bound(fake_
     assert _cpu_shares(posts) == pytest.approx({'x': 0.4})
 
 
+def test_a_claim_settled_before_the_next_split_leaves_that_window_only_what_remains_of_the_claimers_bound(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """X is in flight 100 ms in each of two windows (4 CPUs: 400 ms a window, 800 ms over both).
+
+    X's unclaimed tree holds 750 ms of the first window. X's claim lands after
+    X's second 100 ms in flight, so the 750 ms is posted against X's 800 ms.
+    The second window's split then leaves X only the 50 ms that remain of its
+    bound over the engine's life, not the window's own 400 ms. X pays 800 ms
+    in all, never more than its in-flight time times the cores. Held to the
+    window's bound alone, X paid 1150 ms.
+    """
+    clock = _monotonic(monkeypatch)
+    owners = {}
+    tm, _, posts = _engine_metrics(fake_psutil, owners, seeded=False)
+    tm.request_began('x')
+    clock.now += 0.1
+    tm.request_ended('x')
+    _busy_cpu(tm, 750.0)
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t2=(750.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert tm._reserved == pytest.approx({2: 750.0})
+    assert _cpu_shares(posts) == {}
+
+    # X's second request, then its claim of the first window's tree lands
+    tm.request_began('x')
+    clock.now += 0.1
+    tm.request_ended('x')
+    owners.update({2: 'x', 3: 'x'})
+    _busy_cpu(tm, 1000.0)
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t3=(1000.0, 0.0, 0.0, True)))
+    assert _cpu_shares(posts) == pytest.approx({'x': 0.75})
+
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'x': 0.8})
+
+
 # ---------------------------------------------------------------------------
 # Requests: one per binding the server admitted, posted with the control's CPU share
 # ---------------------------------------------------------------------------
