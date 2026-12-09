@@ -81,6 +81,12 @@ test('validateLeafValue mirrors the server rules', () => {
 	assert.equal(validateLeafValue({ type: 'number' }, 'x'), 'expects number');
 	assert.equal(validateLeafValue({ type: 'integer', minimum: 256 }, 10), 'must be >= 256');
 	assert.equal(validateLeafValue({ type: 'integer', maximum: 4096 }, 5000), 'must be <= 4096');
+	// The exclusive bounds. The value ON the bound is the case that matters: an inclusive bound
+	// accepts it and an exclusive one must not.
+	assert.equal(validateLeafValue({ type: 'number', exclusiveMinimum: 0 }, 0), 'must be > 0');
+	assert.equal(validateLeafValue({ type: 'number', exclusiveMaximum: 1 }, 1), 'must be < 1');
+	assert.equal(validateLeafValue({ type: 'number', exclusiveMinimum: 0, maximum: 120 }, 0.001), null);
+	assert.equal(validateLeafValue({ type: 'number', minimum: 0, exclusiveMaximum: 1 }, 0.999), null);
 	assert.equal(validateLeafValue({ type: 'string', minLength: 3 }, 'ab'), 'must be at least 3 characters');
 	assert.equal(validateLeafValue({ type: 'string', enum: [['a', 'A'], ['b', 'B']] }, 'c'), 'must be one of a, b');
 	assert.equal(validateLeafValue({ type: 'array', minItems: 1 }, []), 'must have at least 1 items');

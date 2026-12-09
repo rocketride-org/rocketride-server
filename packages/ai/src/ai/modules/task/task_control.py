@@ -1488,6 +1488,20 @@ class TaskControl:
         self._caller_keys.clear()
         return self.global_key
 
+    def caller_fingerprints(self) -> List[str]:
+        """
+        The fingerprints computed for callers' own values on the configuration the control holds now.
+
+        What a configuration change must release beside the control's own key
+        (``TaskServer.global_key_changed``): read before the change, since
+        replacing the configuration forgets them. At most
+        ``CONST_CALLER_KEYS_KEPT``; one computed earlier and forgotten is not among them.
+
+        Returns:
+            The fingerprints, oldest first, each once.
+        """
+        return list(dict.fromkeys(self._caller_keys.values()))
+
     def global_key_for(self, env: Optional[Mapping[str, str]]) -> str:
         """
         The fingerprint a request's frames carry: the control's own key, or one of a caller's own values.
@@ -1878,7 +1892,10 @@ class TaskControl:
         """
         The status body THIS control's holders may see (plan 7.5).
 
-        Every holder gets the engine's availability. On a private engine the
+        Every holder gets the engine's availability, and a body named for its
+        own pipeline (``display_name``), on a private engine too: two
+        controls of one owner may hold one private engine, whose own name is
+        only the first holder's. On a private engine the
         engine's counters are the owner's own work and pass through. On a
         shared engine they are every holder's work: the counts become this
         control's own, the tokens this control's own share (R107), rates and
@@ -1920,6 +1937,11 @@ class TaskControl:
         # addresses; each sees its own door, never the first holder's.
         if isinstance(body.get('notes'), list):
             body['notes'] = [expand_note(note, self.address, self.project_id) for note in body['notes']]
+        # Step 1d: the body names THIS control's pipeline on every engine. A
+        # private engine's own name is the control that started it, and
+        # another control of the owner may hold it under its own pipeline
+        if 'name' in body:
+            body['name'] = self.display_name
         if not shared:
             return body
         # Step 2: a shared engine's counters are replaced by this control's own
@@ -1938,8 +1960,7 @@ class TaskControl:
             currentSize=0,
         )
         # Step 2a: a shared engine names nobody; the body names this control
-        if 'name' in body:
-            body['name'] = self.display_name
+        # (its name already did, above)
         if 'project_id' in body:
             body['project_id'] = self.project_id or ''
         if 'source' in body:

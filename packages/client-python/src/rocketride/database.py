@@ -89,11 +89,14 @@ class DatabaseDialect(str, Enum):
     Returned by ``client.database.dialect(...)`` so applications can branch on
     dialect-specific behavior (e.g. SQL syntax differences, type coercion) and
     detect when they're talking to a graph DB instead of a relational one.
+    ``NEO4J`` and ``ARANGO`` (ArangoDB, a multi-model graph database queried
+    with AQL rather than Cypher) are graph databases.
     """
 
     POSTGRES = 'postgres'
     MYSQL = 'mysql'
     NEO4J = 'neo4j'
+    ARANGO = 'arango'
 
 
 async def _close_quietly(pipe: Any) -> None:

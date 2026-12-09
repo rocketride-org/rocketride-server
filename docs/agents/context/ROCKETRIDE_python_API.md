@@ -1136,7 +1136,7 @@ Account management: profile, API keys, organization, members, teams, and server-
 
 - `async list_teams(org_id: str) -> list[TeamRecord]`
 - `async get_team_detail(org_id: str, team_id: str) -> TeamDetail` — full detail including member list.
-- `async create_team(org_id: str, name: str) -> None` / `async delete_team(org_id: str, team_id: str) -> None`
+- `async create_team(org_id: str, name: str) -> None` / `async delete_team(org_id: str, team_id: str) -> None`. A new team's name is at most 32 characters, counted after trimming and Unicode NFC normalization, and may not match another team's name in the organization ignoring case (or how a character is encoded); the server stores the NFC form. Teams made before this rule keep their names, however long.
 - `async add_team_member(org_id: str, *, team_id: str, user_id: str, permissions: list[str]) -> None`
 - `async update_team_member_perms(org_id: str, *, team_id: str, user_id: str, permissions: list[str]) -> None`
 - `async remove_team_member(org_id: str, *, team_id: str, user_id: str) -> None`
@@ -1273,7 +1273,7 @@ A `query` is a standalone tool call: one statement, committed when it succeeds. 
   - **Idle reap:** the server reaps a pipe that receives no call for 60 seconds and rolls its transaction back; like `tx.rollback()`, that undoes only what the database itself can roll back. The SDK sends no keepalive: keep a transaction's statements together and never hold one open across a wait for a person. After a reap the next call fails with the server's error
   - **The insert lanes join it; a generated query is refused.** Nothing on the pipe waits for the transaction to end: the node's insert lanes run inside the open transaction and see its uncommitted writes, each batch in a savepoint released when the whole batch succeeds and rolled back to when it fails, which undoes what the database itself can roll back (as for `tx.rollback()`). The node's generated-query tools (`get_data`, `get_sql`) and its questions lane are refused while the transaction is open, on every database, before the LLM is asked: send the transaction's SQL with `tx.query()`, or commit or roll back first. After a failed statement has aborted the transaction, nothing more runs in it until you roll back
 - `async database.begin_transaction(...)`, `async database.commit(*, token, session_id, ...)`, `async database.rollback(*, token, session_id, ...)` — **removed**: kept so old calls get a clear answer; each raises `ValueError` naming `transaction()`, `tx.commit()` and `tx.rollback()`, and sends nothing.
-- `async database.dialect(*, token: str, node_id: str = '') -> DatabaseDialect` — discover the underlying engine: `POSTGRES` (`'postgres'`), `MYSQL` (`'mysql'`), or `NEO4J` (`'neo4j'`). Raises `ValueError` when the node reports no dialect (i.e. it is not a database node).
+- `async database.dialect(*, token: str, node_id: str = '') -> DatabaseDialect` — discover the underlying engine: `POSTGRES` (`'postgres'`), `MYSQL` (`'mysql'`), `NEO4J` (`'neo4j'`), or `ARANGO` (`'arango'`, ArangoDB, a graph database). Raises `ValueError` when the node reports no dialect (i.e. it is not a database node).
 
 ```python
 async with await client.database.transaction(token=token, node_id='db_postgres_1') as tx:
