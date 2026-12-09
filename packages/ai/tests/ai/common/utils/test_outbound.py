@@ -17,8 +17,8 @@ node passed before the setting existed.
 import base64
 import importlib.util
 import ssl
-import sys
 import types
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -467,23 +467,105 @@ def test_the_urllib_opener_is_the_setting_at_the_call_never_an_earlier_one():
     assert len(_proxy_handlers(urllib_opener())) == 1
 
 
-def test_an_https_operator_proxy_is_not_used_by_urllib_and_said_once(monkeypatch):
-    set_current(Outbound(proxy='https://proxy.corp.example:8443', proxy_auth='ops:pw'))
-    # In the caller's own words, through the caller's own once-only warning
-    said = []
-    assert _proxy_handlers(urllib_opener(https_proxy_warning='a node: direct', warn=said.append)) == []
-    assert said == ['a node: direct']
-    # By default, once per process, saying why
-    warned = []
-    rocketlib = types.ModuleType('rocketlib')
-    rocketlib.warning = warned.append
-    monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib)
-    outbound._warn_once.cache_clear()
+# ---- An https:// operator proxy: TLS to the proxy, CONNECT inside it, TLS to the target inside the tunnel ---------
+
+#: The proxy's login in these tests, and how it would show on the wire in clear
+_PROXY_LOGIN = 'ops:Prx-pw-77'
+_PROXY_LOGIN_B64 = base64.b64encode(_PROXY_LOGIN.encode()).decode()
+
+
+@pytest.fixture
+def tunnel(tmp_path):
+    """A TLS target and an https:// proxy in front of it (``tls_test_server.serve_tunnel``), stopped after the test."""
+    proxy, target_port, proxy_pem, target_pem, stop = tls_test_server.serve_tunnel(tmp_path)
     try:
-        assert _proxy_handlers(urllib_opener()) == [] and _proxy_handlers(urllib_opener()) == []
-        assert warned == [outbound.HTTPS_PROXY_WARNING] and 'clear' in warned[0]
+        yield types.SimpleNamespace(proxy=proxy, target_port=target_port, proxy_pem=proxy_pem, target_pem=target_pem)
     finally:
-        outbound._warn_once.cache_clear()
+        stop()
+
+
+def _through(tunnel, *, ca_pem):
+    """The operator's https:// proxy at the tunnel's relay, with a login and ``ca_pem`` as the operator's CA file."""
+    user, password = _PROXY_LOGIN.split(':')
+    set_current(
+        Outbound(proxy=f'https://127.0.0.1:{tunnel.proxy.port}', proxy_auth=f'{user}:{password}', ca_pem=ca_pem)
+    )
+
+
+def test_an_https_proxy_carries_the_tunnel_and_its_login_inside_tls(tunnel):
+    # Failing first: the opener went direct to the target with a warning, and the proxy saw nothing
+    _through(tunnel, ca_pem=tunnel.proxy_pem + tunnel.target_pem)
+    with urllib_opener().open(f'https://127.0.0.1:{tunnel.target_port}/', timeout=10) as response:
+        assert response.read() == b'target-ok'
+    [head] = tunnel.proxy.heads
+    assert head.startswith(f'CONNECT 127.0.0.1:{tunnel.target_port} ')
+    assert f'Proxy-Authorization: Basic {_PROXY_LOGIN_B64}'.lower() in head.lower()
+    # On the wire: TLS only. No byte of the login, the CONNECT or the request crossed in clear
+    wire = bytes(tunnel.proxy.wire)
+    assert wire and wire[0] == 0x16  # a TLS handshake record
+    for clear in (_PROXY_LOGIN.encode(), _PROXY_LOGIN_B64.encode(), b'CONNECT', b'Proxy-Authorization', b'target-ok'):
+        assert clear not in wire
+
+
+def test_an_https_proxy_trusted_only_through_the_operators_ca_is_used_and_an_untrusted_one_is_refused(tunnel):
+    # Trusted only through the operator's CA file: used (the test above). Not in it: refused before any CONNECT,
+    # naming the setting, never the proxy's login
+    _through(tunnel, ca_pem=tunnel.target_pem)
+    with pytest.raises(urllib.error.URLError) as refused:
+        urllib_opener().open(f'https://127.0.0.1:{tunnel.target_port}/', timeout=10)
+    assert 'RR_OUTBOUND_CA_FILE' in str(refused.value.reason)
+    assert _PROXY_LOGIN not in str(refused.value) and _PROXY_LOGIN_B64 not in str(refused.value)
+    assert tunnel.proxy.heads == []
+
+
+def test_the_targets_certificate_is_still_verified_inside_the_tunnel(tunnel):
+    # The proxy is trusted, the target is not: the tunnel opens, the target's TLS is refused
+    _through(tunnel, ca_pem=tunnel.proxy_pem)
+    with pytest.raises(urllib.error.URLError) as refused:
+        urllib_opener().open(f'https://127.0.0.1:{tunnel.target_port}/', timeout=10)
+    assert isinstance(refused.value.reason, ssl.SSLCertVerificationError)
+    assert len(tunnel.proxy.heads) == 1
+
+
+def test_no_proxy_in_the_environment_does_not_take_a_request_off_the_https_proxy(tunnel, monkeypatch):
+    monkeypatch.setenv('NO_PROXY', '*')
+    monkeypatch.setenv('no_proxy', '*')
+    _through(tunnel, ca_pem=tunnel.proxy_pem + tunnel.target_pem)
+    with urllib_opener().open(f'https://127.0.0.1:{tunnel.target_port}/', timeout=10) as response:
+        assert response.read() == b'target-ok'
+    assert len(tunnel.proxy.heads) == 1
+
+
+@pytest.mark.parametrize('status', [407, 403])
+def test_a_proxy_refusing_the_connect_says_so_without_the_login(tmp_path, status):
+    proxy, target_port, proxy_pem, target_pem, stop = tls_test_server.serve_tunnel(tmp_path, status=status)
+    try:
+        _through(types.SimpleNamespace(proxy=proxy), ca_pem=proxy_pem + target_pem)
+        with pytest.raises(urllib.error.URLError) as refused:
+            urllib_opener().open(f'https://127.0.0.1:{target_port}/', timeout=10)
+    finally:
+        stop()
+    said = str(refused.value)
+    assert str(status) in said
+    assert _PROXY_LOGIN not in said and _PROXY_LOGIN_B64 not in said
+
+
+def test_an_http_proxy_and_no_proxy_keep_the_plain_https_handler():
+    set_current(Outbound(proxy='http://proxy.corp.example:3128'))
+    handlers = urllib_opener().handlers
+    assert not any(isinstance(h, outbound._HttpsProxyTunnelHandler) for h in handlers)
+    set_current(None)
+    assert not any(isinstance(h, outbound._HttpsProxyTunnelHandler) for h in urllib_opener().handlers)
+    set_current(Outbound(proxy='https://proxy.corp.example:8443'))
+    assert any(isinstance(h, outbound._HttpsProxyTunnelHandler) for h in urllib_opener().handlers)
+
+
+def test_the_tunnel_rests_on_urllib3s_tls_in_tls_transport():
+    # Pinned: the transport is urllib3's own (``urllib3.util.ssltransport``). If a urllib3 upgrade moves it, this
+    # fails first, and the fallback is a hand-written SSLObject and MemoryBIO transport of the standard library
+    from urllib3.util.ssltransport import SSLTransport
+
+    assert callable(SSLTransport) and hasattr(SSLTransport, 'makefile') and hasattr(SSLTransport, 'sendall')
 
 
 def test_the_callers_own_handlers_join_the_urllib_opener():
