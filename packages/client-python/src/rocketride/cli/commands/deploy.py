@@ -137,6 +137,8 @@ async def run_deploy(args) -> int:
                     f"Unknown artifact kind '{args.kind}'",
                     "use 'pipe' or 'node' (apps deploy via 'rocketride app deploy')",
                 )
+            if not os.path.exists(args.file):
+                return out.fail(f'Artifact path not found: {args.file}')
             client = await _connect_deploy(args, out)
             if client is None:
                 return 1
