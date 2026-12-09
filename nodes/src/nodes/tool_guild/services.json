@@ -27,18 +27,44 @@
 		"tool_guild.apiKeyId": {
 			"type": "string",
 			"title": "API Key ID",
-			"description": "The id half of a Guild trigger API key. Guild authenticates with HTTP Basic: the key id is the username. Create a key on the trigger's page in the Guild app.",
+			"description": "The id half of a Guild trigger API key. Guild authenticates with HTTP Basic: the key id is the username. Create a key on the trigger's page in the Guild app. Leave both halves empty to use a Guild connection (Settings > Agent Connections) instead.",
 			"secret": true,
 			"env": "ROCKETRIDE_GUILD_KEY_ID",
-			"required": true
+			"optional": true
 		},
 		"tool_guild.apiKeySecret": {
 			"type": "string",
 			"title": "API Key Secret",
-			"description": "The secret half of the Guild trigger API key (the Basic auth password). Shown once when the key is created.",
+			"description": "The secret half of the Guild trigger API key (the Basic auth password). Shown once when the key is created. Leave both halves empty to use a Guild connection (Settings > Agent Connections) instead.",
 			"secret": true,
 			"env": "ROCKETRIDE_GUILD_KEY_SECRET",
+			"optional": true
+		},
+		"tool_guild_connection.keyId": {
+			"type": "string",
+			"title": "API Key ID",
+			"description": "The id half of a Guild trigger API key (the HTTP Basic username). Create a key on the trigger's page in the Guild app.",
+			"secret": true,
 			"required": true
+		},
+		"tool_guild_connection.keySecret": {
+			"type": "string",
+			"title": "API Key Secret",
+			"description": "The secret half of the Guild trigger API key (the HTTP Basic password). Shown once when the key is created.",
+			"secret": true,
+			"required": true
+		},
+		"tool_guild_connection.endpoint": {
+			"type": "string",
+			"title": "Custom endpoint (optional)",
+			"description": "An enterprise or self-hosted Guild: its base URL. Empty, Guild Cloud (https://app.guild.ai). The node sends the key only to this endpoint.",
+			"format": "url"
+		},
+		"tool_guild_connection.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the Guild server's own certificate, for a self-hosted Guild behind a private CA (its address set as the Custom endpoint). It is trusted beside the usual trusted roots, never instead of them.",
+			"format": "textarea"
 		},
 		"tool_guild.owner": {
 			"type": "string",
@@ -132,5 +158,12 @@
 			}
 		},
 		"dropped": []
+	},
+	"credentials": {
+		"type": "guild",
+		"label": "Guild",
+		"description": "The Guild API (Guild Cloud, or an enterprise or self-hosted Guild at the connection's custom endpoint), with a trigger API key: its id and secret, sent as HTTP Basic. The node sends the key only to that endpoint.",
+		"properties": ["tool_guild_connection.keyId", "tool_guild_connection.keySecret", "tool_guild_connection.endpoint", "tool_guild_connection.caCertificate"],
+		"when": { "apiKeyId": [null], "apiKeySecret": [null] }
 	}
 }

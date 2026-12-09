@@ -235,7 +235,8 @@ def test_services_marks_both_credential_halves_secret():
         ('tool_guild.apiKeySecret', 'ROCKETRIDE_GUILD_KEY_SECRET'),
     ):
         assert fields[key].get('secret') is True, f'{key} must be secret'
-        assert fields[key]['required'] is True, f'{key} is one half of the Basic credential'
+        # Optional: both halves left empty, the node runs on its Guild connection (one alone fails the start)
+        assert fields[key].get('optional') is True and 'required' not in fields[key], key
         assert fields[key]['env'] == env, f'{key} names the account variable that supplies it'
         assert 'default' not in fields[key], f'{key} must not ship a default'
 
@@ -1103,7 +1104,7 @@ def test_begin_global_reads_config():
 
 
 def test_begin_global_has_no_process_env_fallback(monkeypatch):
-    """The credentials arrive through the node config only (a ${ROCKETRIDE_GUILD_*} reference per call)."""
+    """The credentials arrive through the node config (a ${ROCKETRIDE_GUILD_*} reference per call) or a connection."""
     from rocketlib.config import ConfigError
 
     for name, val in [
@@ -1113,8 +1114,17 @@ def test_begin_global_has_no_process_env_fallback(monkeypatch):
         ('ROCKETRIDE_GUILD_WORKSPACE', 'envws'),
     ]:
         monkeypatch.setenv(name, val)
-    with pytest.raises(ConfigError, match='"apiKeyId" is required'):
+    with pytest.raises(ConfigError, match='"owner" is required'):
         _run_begin_global({})
+
+    # No key in the node: it asks for its Guild connection, never the environment's key
+    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
+        raise RuntimeError('this node has no connection chosen')
+
+    monkeypatch.setattr(_gmod.IGlobal, 'server', types.SimpleNamespace(credentials=credentials), raising=False)
+    with pytest.raises(ValueError, match='no Guild connection could be had') as refused:
+        _run_begin_global({'owner': 'acme', 'workspace': 'ws'})
+    assert 'envid' not in str(refused.value) and 'envsecret' not in str(refused.value)
 
 
 def test_begin_global_unset_numerics_mean_the_defaults():
@@ -1205,14 +1215,21 @@ def test_begin_global_refuses_a_blank_owner_or_workspace(field):
 
 
 def test_begin_global_requires_both_key_halves_owner_and_workspace():
-    """Guild authenticates with HTTP Basic and addresses /api/workspaces/<owner>/<workspace>: all four are required."""
+    """
+    Guild authenticates with HTTP Basic and addresses /api/workspaces/<owner>/<workspace>: owner and workspace are
+    required by the schema, and a key needs both halves (both empty is the connection mode; one alone fails the start).
+    """
     from rocketlib.config import ConfigError
 
     with pytest.raises(ConfigError) as raised:
         _run_begin_global({'apiKeyId': 'x'})
     message = str(raised.value)
-    for key in ('apiKeySecret', 'owner', 'workspace'):
+    for key in ('owner', 'workspace'):
         assert f'"{key}" is required' in message
+    for half in ({'apiKeyId': 'kid'}, {'apiKeySecret': 'ksec'}):
+        with pytest.raises(ValueError, match='set both the API Key ID and the API Key Secret') as refused:
+            _run_begin_global({'owner': 'acme', 'workspace': 'ws', **half})
+        assert 'ksec' not in str(refused.value)
 
 
 # ---------------------------------------------------------------------------
