@@ -10,7 +10,7 @@ description: How RocketRide numbers releases, where every change is recorded, an
 We aim to follow [Semantic Versioning](https://semver.org/)
 (MAJOR.MINOR.PATCH), as set out in
 [RELEASE.md](https://github.com/rocketride-org/rocketride-server/blob/develop/RELEASE.md);
-the CHANGELOG lists every breaking change. The numbers are meant as:
+the CHANGELOG lists breaking changes. The numbers are meant as:
 
 - MAJOR for breaking API changes.
 - MINOR for new features that are backward compatible.
