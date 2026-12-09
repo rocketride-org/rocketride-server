@@ -35,7 +35,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -565,7 +565,7 @@ async def test_a_bus_that_cannot_subscribe_is_an_error_and_not_a_stopped_boot(ca
 async def test_after_a_gap_the_held_deployments_are_read_again_and_those_revoked_meanwhile_released(
     catalog, engines, bus, monkeypatch
 ):
-    """Disabled or gone: released; enabled: kept; unreadable: kept, and said. A missed team or org deletion is said."""
+    """Disabled or gone: released; enabled: kept; unreadable: kept, and said. No team or org is named gone: kept."""
     gone = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='gone')
     disabled = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='disabled')
     live = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='live')
@@ -593,5 +593,132 @@ async def test_after_a_gap_the_held_deployments_are_read_again_and_those_revoked
     assert b._task_control[runs['live'].key] is runs['live']
     assert b._task_control[runs['unreadable'].key] is runs['unreadable']
     assert any('unreadable' in line and 'ConnectionError' in line for line in warned)
-    assert any(TOPIC_HOLDS_RELEASE_TEAM in line for line in warned)
-    assert any(TOPIC_HOLDS_RELEASE_ORG in line for line in warned)
+    # The team-and-org re-check ran with the account's default (nothing deleted): nothing more released, nothing said
+    assert not any('teams and orgs' in line for line in warned)
+
+
+def _scopes_gone(monkeypatch, gone=(), error: Optional[Exception] = None) -> List[List[Any]]:
+    """
+    ``account.scopes_gone`` answering ``gone`` (or raising ``error``); returns the list of what each call asked.
+    """
+    asked: List[List[Any]] = []
+
+    async def scopes_gone(scopes):
+        asked.append(sorted(scopes))
+        if error is not None:
+            raise error
+        return set(gone)
+
+    monkeypatch.setattr(ai.account.account, 'scopes_gone', scopes_gone, raising=False)
+    return asked
+
+
+async def _gap(bus, *servers: TaskServer) -> None:
+    """What a networked backend calls once it listens again, and the re-checks it starts, run to their end."""
+    bus._subscribers.gap()
+    for _ in range(3):
+        await _settle(*servers)
+
+
+async def test_after_a_gap_a_team_deleted_meanwhile_releases_that_teams_runs_only(catalog, engines, bus, monkeypatch):
+    """Failing first: a team deleted on another process while the bus was away kept its runs here for good."""
+    asked = _scopes_gone(monkeypatch, gone={('org-1', 'team-1')})
+    b = await _process()
+    team_1 = await _start(b, _pipeline(), user='user-a', team='team-1', org='org-1')
+    team_2 = await _start(b, _copy(), user='user-b', team='team-2', org='org-1')
+    other_org = await _start(b, _pipeline(project_id='other'), user='user-c', team='team-1', org='org-2')
+
+    await _gap(bus, b)
+
+    assert team_1.key not in b._task_control
+    assert b._task_control[team_2.key] is team_2
+    assert b._task_control[other_org.key] is other_org
+    # Asked once (the team and the org topics report one gap), about every team and org held, '' naming an org
+    assert len(asked) == 1
+    assert {('org-1', 'team-1'), ('org-1', 'team-2'), ('org-1', ''), ('org-2', 'team-1'), ('org-2', '')} <= set(
+        asked[0]
+    )
+    assert (task_server.SCOPE_TEAM, 'org-1', 'team-1') in b._scope_revoked
+
+
+async def test_a_gap_during_a_re_check_gets_a_pass_of_its_own_with_a_fresh_read(catalog, engines, bus, monkeypatch):
+    # Failing first: a second gap while the first re-check ran was dropped, and the first pass's answer (read before
+    # the second gap's lost messages) kept team-2's runs here, deleted during the second gap
+    calls: List[List[Any]] = []
+
+    async def scopes_gone(scopes):
+        calls.append(sorted(scopes))
+        if len(calls) == 1:
+            # Another gap, while this pass runs
+            bus._subscribers.gap()
+            await asyncio.sleep(0)
+            return {('org-1', 'team-1')}
+        return {('org-1', 'team-2')}
+
+    monkeypatch.setattr(ai.account.account, 'scopes_gone', scopes_gone, raising=False)
+    b = await _process()
+    team_1 = await _start(b, _pipeline(), user='user-a', team='team-1', org='org-1')
+    team_2 = await _start(b, _copy(), user='user-b', team='team-2', org='org-1')
+
+    await _gap(bus, b)
+
+    assert team_1.key not in b._task_control and team_2.key not in b._task_control
+    # Two passes, two reads: the first gap's team and org topics folded into one, the second gap its own
+    assert len(calls) == 2
+    assert not b._scope_recheck_running
+
+
+async def test_after_a_gap_an_org_deleted_meanwhile_releases_every_run_of_it(catalog, engines, bus, monkeypatch):
+    """The org's team runs and its deployment's run go; another org's run stays."""
+    _scopes_gone(monkeypatch, gone={('org-1', '')})
+    b = await _process()
+    spec_run = await _start(b, _pipeline(), user='user-a', team='team-1', org='org-1')
+    deployed = await _deployed(b)
+    other_org = await _start(b, _copy(), user='user-b', team='team-2', org='org-2')
+
+    await _gap(bus, b)
+
+    assert spec_run.key not in b._task_control
+    assert deployed.key not in b._task_control
+    assert b._task_control[other_org.key] is other_org
+    assert (task_server.SCOPE_ORG, 'org-1', '') in b._scope_revoked
+
+
+async def test_after_a_gap_the_default_account_releases_no_team_or_org(catalog, engines, bus):
+    """The account's own default (this edition deletes neither): every run stays."""
+    b = await _process()
+    run = await _start(b, _pipeline(), user='user-a', team='team-1', org='org-1')
+
+    assert await ai.account.account.scopes_gone([('org-1', 'team-1'), ('org-1', '')]) == set()
+    await _gap(bus, b)
+
+    assert b._task_control[run.key] is run
+
+
+async def test_after_a_gap_a_read_that_fails_releases_nothing_and_says_so(catalog, engines, bus, monkeypatch):
+    """The account cannot answer: every hold is kept, and the log names the failure by its type."""
+    _scopes_gone(monkeypatch, error=ConnectionError('the database is away'))
+    warned: List[str] = []
+    monkeypatch.setattr(task_server, 'warning', warned.append)
+    b = await _process()
+    run = await _start(b, _pipeline(), user='user-a', team='team-1', org='org-1')
+
+    await _gap(bus, b)
+
+    assert b._task_control[run.key] is run
+    assert any('teams and orgs could not be re-checked' in line and 'ConnectionError' in line for line in warned)
+    assert not any('the database is away' in line for line in warned)
+
+
+async def test_after_a_gap_an_answer_naming_a_scope_not_asked_about_releases_nothing_more(
+    catalog, engines, bus, monkeypatch
+):
+    """Only a pair this process asked about is released: an org it holds no run of, named gone, changes nothing."""
+    _scopes_gone(monkeypatch, gone={('org-9', ''), ('org-9', 'team-1')})
+    b = await _process()
+    run = await _start(b, _pipeline(), user='user-a', team='team-1', org='org-1')
+
+    await _gap(bus, b)
+
+    assert b._task_control[run.key] is run
+    assert not b._scope_revoked

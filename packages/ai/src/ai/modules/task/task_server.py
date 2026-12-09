@@ -765,6 +765,21 @@ class ControlRegistry(MutableMapping):
         """
         return list(self._by_deployment)
 
+    def scopes(self) -> Set[Scope]:
+        """
+        Every team and org some registered control's run belongs to (``control_scopes``): the gap re-check's list.
+
+        A walk of the registry, as :meth:`for_scope` is: it runs once per server bus gap, and an index kept for it
+        would cost every register and forget.
+
+        Returns:
+            Those scopes, a snapshot.
+        """
+        held: Set[Scope] = set()
+        for control in list(self._by_key.values()):
+            held |= control_scopes(control)
+        return held
+
     def for_scope(self, scope: Scope) -> List[TaskControl]:
         """
         The controls whose run belongs to a team or an org (``control_scopes``): a deletion's targets.
@@ -997,6 +1012,10 @@ class TaskServer(DAPBase):
     # process is applied, and the calls that end its subscriptions
     _bus_loop: Optional[asyncio.AbstractEventLoop] = None
     _bus_unsubscribes: Tuple[Callable[[], None], ...] = ()
+    # Whether a team-and-org re-check after a bus gap is under way: the team and the org topics report the same gap,
+    # and one re-check answers both; a gap during a pass asks for one more (_scope_recheck_again)
+    _scope_recheck_running: bool = False
+    _scope_recheck_again: bool = False
 
     def __init__(self, server: WebServer, **kwargs) -> None:
         """
@@ -4471,15 +4490,15 @@ class TaskServer(DAPBase):
         through, the way the trusted dispatch reads it, and releases each one
         disabled or removed meanwhile (``_recheck_deployments_after_gap``).
 
-        For a team or an org there is no such read: the account interface
-        the server holds (``AccountBase``) has no call that says whether a
-        team or an org still exists (``get_team`` and ``get_organization``
-        are the SaaS account's own, outside that interface). A deletion ends
-        the deletee's deployments too, so the deployment re-check releases
-        the runs that resolved through them; a run of a deleted team or org
-        that resolved through no deployment (a member's ``@spec`` run billed
-        to the team) keeps its hold here ``CONST_KEPT_HOLD``, and the log
-        says so. Runs on the bus's thread; never raises.
+        For a team or an org, this process asks the account once which of
+        the teams and orgs it holds a run of were deleted
+        (``account.scopes_gone``) and releases each one named, as a deletion
+        on this process releases it (``_recheck_scopes_after_gap``). The team
+        and the org topics report the same gap; one re-check answers both. A
+        read that fails releases nothing and says so: those runs keep their
+        holds here ``CONST_KEPT_HOLD``. The in-process bus has no gaps, so on
+        a single process none of this runs. Runs on the bus's thread; never
+        raises.
 
         A publish that failed is not a gap: no process is told of it, and
         nothing here re-checks for it.
@@ -4487,23 +4506,95 @@ class TaskServer(DAPBase):
         Args:
             topic: The subscription's topic.
         """
-        # Step 1: a team or org deletion missed: said, as nothing here can tell which
-        if topic != TOPIC_HOLDS_RELEASE_DEPLOYMENT:
-            warning(
-                f'The server bus reconnected after a gap: {topic} messages sent meanwhile may be lost, so a run of '
-                'a team or org deleted on another server process that resolved through no deployment keeps its '
-                f'hold here {CONST_KEPT_HOLD}'
-            )
+        # Step 1: which re-check the topic's lost messages call for, on the loop
+        if topic == TOPIC_HOLDS_RELEASE_DEPLOYMENT:
+            start, what = self._start_gap_recheck, 'no deployment is re-checked'
+        elif topic in (TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG):
+            start, what = self._start_scope_recheck, 'no team or org is re-checked'
+        else:
             return
-
-        # Step 2: an unpublish missed: the held deployments are read again, on the loop
         loop = self._bus_loop
         if loop is None:
             return
         try:
-            loop.call_soon_threadsafe(self._start_gap_recheck)
+            loop.call_soon_threadsafe(start)
         except RuntimeError as e:
-            warning(f'The server bus reconnected after the stop; no deployment is re-checked: {e}')
+            warning(f'The server bus reconnected after the stop; {what}: {e}')
+
+    def _start_scope_recheck(self) -> None:
+        """
+        Start, on the server's loop, the team-and-org re-check after a bus gap.
+
+        One pass at a time. A gap that comes while a pass runs is not covered by that pass's answer (it was read
+        before the messages the new gap lost), so it asks for one more pass, run with a fresh read once this one
+        ends; any number of gaps during a pass ask for one more, as the team and the org topics' one gap does.
+        """
+        self._scope_recheck_again = True
+        if self._scope_recheck_running:
+            return
+        self._scope_recheck_running = True
+
+        async def recheck() -> None:
+            """Passes until no gap came during the last one; the marker is cleared however it ends."""
+            try:
+                while self._scope_recheck_again:
+                    self._scope_recheck_again = False
+                    await self._recheck_scopes_after_gap()
+            finally:
+                self._scope_recheck_running = False
+
+        self._in_background(recheck(), 'Re-checking the held teams and orgs after a gap')
+
+    async def _recheck_scopes_after_gap(self) -> int:
+        """
+        Release the holds of every held team and org deleted while the bus was away.
+
+        The teams and orgs this process holds a run of (``control_scopes``)
+        are asked about in one call (``account.scopes_gone``). Each one named
+        gone is released as a deletion on this process releases it: an org's
+        every run, a team's runs. Only a pair this process asked about is
+        released, so an answer that names another releases nothing more. A
+        read that fails releases nothing, keeps every hold, and says so; a
+        release that fails is said, and its stamp still refuses the control
+        on its next request.
+
+        Returns:
+            The number of holds released.
+        """
+        # Deferred: the account singleton loads after this module
+        from ai.account import account
+
+        # Step 1: the teams and orgs held now, as the account names them: (org, team), '' for the org
+        asked: Dict[Tuple[str, str], Scope] = {}
+        for scope in self._task_control.scopes():
+            kind, org_id, team_id = scope
+            asked[(org_id, team_id if kind == SCOPE_TEAM else '')] = scope
+        if not asked:
+            return 0
+
+        # Step 2: which were deleted; an unreadable answer releases nothing
+        try:
+            gone = await account.scopes_gone(list(asked))
+        except Exception as e:  # noqa: BLE001 - an unreadable answer keeps every hold
+            warning(
+                f'After a server bus gap, the held teams and orgs could not be re-checked ({type(e).__name__}); '
+                f'their runs keep their holds here {CONST_KEPT_HOLD}'
+            )
+            return 0
+
+        # Step 3: each one gone and asked about, released as a deletion here would release it
+        released = 0
+        for pair in sorted(set(gone or ()) & set(asked)):
+            kind, org_id, team_id = asked[pair]
+            try:
+                if kind == SCOPE_ORG:
+                    released += await self.release_org_holds(org_id)
+                else:
+                    released += await self.release_team_holds(org_id, team_id)
+            except Exception as e:  # noqa: BLE001 - the stamp refuses what the release missed
+                what = f'org {org_id}' if kind == SCOPE_ORG else f'team {org_id}/{team_id}'
+                warning(f'After a server bus gap, releasing {what} failed: {e}')
+        return released
 
     def _start_gap_recheck(self) -> None:
         """Start, on the server's loop, the re-check of the held deployments after a bus gap, in the background."""
