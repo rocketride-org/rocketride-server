@@ -641,6 +641,33 @@ async def test_after_a_gap_a_team_deleted_meanwhile_releases_that_teams_runs_onl
     assert (task_server.SCOPE_TEAM, 'org-1', 'team-1') in b._scope_revoked
 
 
+async def test_a_gap_during_a_re_check_gets_a_pass_of_its_own_with_a_fresh_read(catalog, engines, bus, monkeypatch):
+    # Failing first: a second gap while the first re-check ran was dropped, and the first pass's answer (read before
+    # the second gap's lost messages) kept team-2's runs here, deleted during the second gap
+    calls: List[List[Any]] = []
+
+    async def scopes_gone(scopes):
+        calls.append(sorted(scopes))
+        if len(calls) == 1:
+            # Another gap, while this pass runs
+            bus._subscribers.gap()
+            await asyncio.sleep(0)
+            return {('org-1', 'team-1')}
+        return {('org-1', 'team-2')}
+
+    monkeypatch.setattr(ai.account.account, 'scopes_gone', scopes_gone, raising=False)
+    b = await _process()
+    team_1 = await _start(b, _pipeline(), user='user-a', team='team-1', org='org-1')
+    team_2 = await _start(b, _copy(), user='user-b', team='team-2', org='org-1')
+
+    await _gap(bus, b)
+
+    assert team_1.key not in b._task_control and team_2.key not in b._task_control
+    # Two passes, two reads: the first gap's team and org topics folded into one, the second gap its own
+    assert len(calls) == 2
+    assert not b._scope_recheck_running
+
+
 async def test_after_a_gap_an_org_deleted_meanwhile_releases_every_run_of_it(catalog, engines, bus, monkeypatch):
     """The org's team runs and its deployment's run go; another org's run stays."""
     _scopes_gone(monkeypatch, gone={('org-1', '')})

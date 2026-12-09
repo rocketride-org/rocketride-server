@@ -1013,8 +1013,9 @@ class TaskServer(DAPBase):
     _bus_loop: Optional[asyncio.AbstractEventLoop] = None
     _bus_unsubscribes: Tuple[Callable[[], None], ...] = ()
     # Whether a team-and-org re-check after a bus gap is under way: the team and the org topics report the same gap,
-    # and one re-check answers both
+    # and one re-check answers both; a gap during a pass asks for one more (_scope_recheck_again)
     _scope_recheck_running: bool = False
+    _scope_recheck_again: bool = False
 
     def __init__(self, server: WebServer, **kwargs) -> None:
         """
@@ -4521,15 +4522,24 @@ class TaskServer(DAPBase):
             warning(f'The server bus reconnected after the stop; {what}: {e}')
 
     def _start_scope_recheck(self) -> None:
-        """Start, on the server's loop, the team-and-org re-check after a bus gap, unless one is under way."""
+        """
+        Start, on the server's loop, the team-and-org re-check after a bus gap.
+
+        One pass at a time. A gap that comes while a pass runs is not covered by that pass's answer (it was read
+        before the messages the new gap lost), so it asks for one more pass, run with a fresh read once this one
+        ends; any number of gaps during a pass ask for one more, as the team and the org topics' one gap does.
+        """
+        self._scope_recheck_again = True
         if self._scope_recheck_running:
             return
         self._scope_recheck_running = True
 
         async def recheck() -> None:
-            """The re-check; the marker is cleared however it ends."""
+            """Passes until no gap came during the last one; the marker is cleared however it ends."""
             try:
-                await self._recheck_scopes_after_gap()
+                while self._scope_recheck_again:
+                    self._scope_recheck_again = False
+                    await self._recheck_scopes_after_gap()
             finally:
                 self._scope_recheck_running = False
 
