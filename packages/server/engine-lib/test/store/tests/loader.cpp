@@ -1118,3 +1118,57 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
         REQUIRE(empty.size() == 2u);
     }
 }
+
+//-----------------------------------------------------------------------------
+// AN ENDPOINT REACHED THROUGH THE HANDLE IS A HANDLE TOO.
+//
+// `loader.target` is protected; `loader.target.target` was not. An
+// endpoint-typed member came back as pybind's own view of IServiceEndpoint -
+// non-owning, because the class carries pybind11's default holder - so a
+// caller could keep it, read it after endLoad, and hold nothing that keeps it
+// alive.
+//
+// A loader's endpoint has no target of its own (only a pipeline task sets
+// one), so this case gives it one: a second loader's endpoint, kept alive here
+// for the whole case. That is deliberate - it makes the assertion about the
+// REFUSAL rather than about freed memory, so the old code fails it
+// deterministically by answering, with nothing undefined anywhere in the case
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::an endpoint reached through the handle refuses too") {
+    engine::python::LockPython lock;
+    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+
+    ILoader loader;
+    loader.beginLoad(pipes);
+    REQUIRE(loader.endpoint());
+
+    // The target read through the handle: another loader's endpoint, named
+    // apart from the first so the read below proves WHICH endpoint answered
+    ILoader other;
+    other.beginLoad(pipes);
+    REQUIRE(other.endpoint());
+    other.endpoint()->config.name = "nested-probe";
+    loader.endpoint()->target = other.endpoint();
+
+    py::object handle = py::cast(LoaderHandle{loader.handle()});
+
+    // Taken while the load is live, and kept
+    py::object nested = handle.attr("target");
+    REQUIRE_FALSE(nested.is_none());
+    REQUIRE(py::isinstance<LoaderHandle>(nested));
+    REQUIRE(py::cast<std::string>(nested.attr("name")) == "nested-probe");
+
+    // A callable taken off the nested handle before the end, as the plain
+    // handle's case does
+    py::object getPipe = nested.attr("getPipe");
+
+    loader.endLoad();
+
+    // The point of the case: the nested endpoint is refused through the handle
+    // that handed it out, although the endpoint itself is alive and well. The
+    // read must be forced, because attr() hands back a lazy accessor
+    REQUIRE_THROWS(py::cast<std::string>(nested.attr("name")));
+    REQUIRE_THROWS(getPipe());
+    REQUIRE(other.endpoint());
+    REQUIRE(other.endpoint()->config.name == "nested-probe");
+}
