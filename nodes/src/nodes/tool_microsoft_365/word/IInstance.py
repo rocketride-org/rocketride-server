@@ -84,8 +84,8 @@ def _replace_in_paragraph(paragraph, find: str, replace: str) -> int:
 
     - **Single run**: set that run's text directly — formatting is
       unaffected.
-    - **Multiple runs**: set the first run's text to the whole new
-      paragraph text and blank every other run. The first run's
+    - **Multiple runs**: write the new text into the first run that
+      holds text and blank the others. The first run's
       formatting wins for the entire merged text — a paragraph made of
       multiple runs (whether or not the match itself spans a run
       boundary) loses its intra-paragraph formatting (bold/italic/etc.
@@ -94,57 +94,71 @@ def _replace_in_paragraph(paragraph, find: str, replace: str) -> int:
       substitute for a real Word editing session.
 
     Each hyperlink's runs are replaced as their own group, apart from the
-    plain runs around it, so link text stays inside its link.
-    """
-    count = 0
-    for runs in _run_groups(paragraph):
-        original = ''.join(run.text for run in runs)
-        found = original.count(find)
-        if found == 0:
-            continue
-        count += found
-        _set_run_text(runs[0], original.replace(find, replace))
-        for run in runs[1:]:
-            _set_run_text(run, '')
-    return count
-
-
-def _set_run_text(run, text: str) -> None:
-    """Replace a run's text, keeping its pictures and page breaks.
-
-    ``Run.text = ...`` clears every child but ``w:rPr``; only the elements ``Run.text`` reads are removed here.
+    plain runs around it, so link text stays inside its link. A tracked
+    change, a simple field (`w:fldSimple`) or a content control between runs, in a
+    link too, ends a group and is left as it is; a complex field's shown result is
+    plain runs and is replaced. Within a group, a picture or page break splits the
+    text: each side is replaced on its own and stays on its side. A match
+    across any of these is not replaced.
     """
     from docx.oxml import OxmlElement
 
-    r = run._r
-    old = [e for e in r.xpath('w:br | w:cr | w:noBreakHyphen | w:ptab | w:t | w:tab') if str(e)]
-    # The new text goes where the old text started, so it stays on the same side of a break
-    at = r.index(old[0]) if old else len(r)
-    for e in old:
-        r.remove(e)
-    scratch = OxmlElement('w:r')
-    scratch.text = text
-    for i, e in enumerate(list(scratch)):
-        r.insert(at + i, e)
+    count = 0
+    for runs in _run_groups(paragraph):
+        for segment in _text_segments(runs):
+            original = ''.join(str(e) for e in segment)
+            found = original.count(find)
+            if found == 0:
+                continue
+            count += found
+            # The new text takes the place of the segment's first text element; the rest are dropped
+            scratch = OxmlElement('w:r')
+            scratch.text = original.replace(find, replace)
+            for e in list(scratch):
+                segment[0].addprevious(e)
+            for e in segment:
+                e.getparent().remove(e)
+    return count
 
 
-def _run_groups(paragraph) -> list[list]:
-    """Split a paragraph into runs of contiguous plain text and each hyperlink's runs, in order."""
-    groups: list[list] = []
-    plain: list = []
-    for item in paragraph.iter_inner_content():
-        # A Hyperlink has .runs; a Run does not
-        if hasattr(item, 'runs'):
-            if plain:
-                groups.append(plain)
-                plain = []
-            if item.runs:
-                groups.append(item.runs)
-        else:
-            plain.append(item)
-    if plain:
-        groups.append(plain)
-    return groups
+def _text_segments(runs) -> list[list]:
+    """Split the text elements ``Run.text`` reads across ``runs`` at anything else (a picture, a page break)."""
+    from docx.oxml.ns import qn
+
+    text_tags = {qn(f'w:{tag}') for tag in ('br', 'cr', 'noBreakHyphen', 'ptab', 't', 'tab')}
+    no_content_tags = {qn('w:rPr'), qn('w:lastRenderedPageBreak'), qn('w:commentReference')}
+    segments: list[list] = [[]]
+    for run in runs:
+        for e in run._r.iterchildren():
+            # An empty w:t holds no text and does not split it either
+            if e.tag in no_content_tags or (e.tag == qn('w:t') and not e.text):
+                continue
+            # A page break is a w:br that reads as ''
+            if e.tag in text_tags and str(e):
+                segments[-1].append(e)
+            elif segments[-1]:
+                segments.append([])
+    return [segment for segment in segments if segment]
+
+
+def _run_groups(paragraph, parent=None) -> list[list]:
+    """Split a paragraph (or ``parent``, a link in it) into runs of adjacent plain text, in order; a link is its own."""
+    from docx.oxml.ns import qn
+    from docx.text.run import Run
+
+    markers = ('proofErr', 'bookmarkStart', 'bookmarkEnd', 'commentRangeStart', 'commentRangeEnd', 'permStart')
+    markers += ('permEnd', 'moveFromRangeStart', 'moveFromRangeEnd', 'moveToRangeStart', 'moveToRangeEnd')
+    no_text_tags = {qn(f'w:{tag}') for tag in markers}
+    groups: list[list] = [[]]
+    for e in (paragraph._p if parent is None else parent).iterchildren():
+        if e.tag == qn('w:r'):
+            groups[-1].append(Run(e, paragraph))
+        elif e.tag == qn('w:hyperlink'):
+            groups += [*_run_groups(paragraph, e), []]
+        elif e.tag not in no_text_tags:
+            # A tracked insertion, a field or a content control holds text of its own
+            groups.append([])
+    return [group for group in groups if group]
 
 
 def _iter_cells(doc):
@@ -336,11 +350,12 @@ class IInstance(MicrosoftToolInstanceBase):
         },
         description=(
             'Find and replace text throughout a .docx: every body paragraph and every top-level table '
-            'cell. A paragraph is matched per run group: its contiguous plain text, and each hyperlink '
-            'on its own, so a match that crosses a hyperlink edge is not replaced (single pass over the '
-            "group's original text, so a replacement that itself contains the search text is never "
-            're-matched). Groups with no match are untouched; a group made of multiple text runs loses its '
-            'formatting boundaries when it does match. Re-uploads with an If-Match precondition. Returns '
+            'cell. A paragraph is matched per text segment: its adjacent plain text and each hyperlink on '
+            'its own, split again at a picture, a page break, a tracked change, a field or a content '
+            'control, so a match that crosses any of these is not replaced (single pass over the '
+            "segment's original text, so a replacement that itself contains the search text is never "
+            're-matched). Segments with no match are untouched; a matched segment made of multiple text runs '
+            'takes the formatting of its first run. Re-uploads with an If-Match precondition. Returns '
             '{replacements: <count>}. Requires the write tier.'
         ),
     )
