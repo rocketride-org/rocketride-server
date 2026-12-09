@@ -774,7 +774,7 @@ class TestDepends:
 _TREE_AI = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..', '..', 'ai', 'src', 'ai'))
 
 
-def _lock(exe_dir, requirements, overrides=(), python=None, body='pyjwt==2.13.0\n'):
+def _lock(exe_dir, requirements, overrides=(), python=None, body='pyjwt==2.13.0\n', bootstrap=None):
     """Write a lock beside depends (the fixture's lib dir) recording these lines."""
     header = [
         '# rocketride-constraints-lock: 1',
@@ -782,6 +782,7 @@ def _lock(exe_dir, requirements, overrides=(), python=None, body='pyjwt==2.13.0\
         '# uv: 0.11.25',
         *[f'# requirement: {line}' for line in requirements],
         *[f'# override: {line}' for line in overrides],
+        *[f'# bootstrap: {pin}' for pin in (depends._bootstrap_pins() if bootstrap is None else bootstrap)],
     ]
     return _write(
         exe_dir / 'lib' / 'constraints.lock', '\n'.join(header) + '\n--index-url https://pypi.org/simple\n' + body
@@ -1011,6 +1012,13 @@ class TestCheckAndRefreshLock:
         assert depends.check_lock(str(_lock(exe_dir, ['pyjwt'], python='2.7'))) == 1
         assert 'resolved for Python 2.7' in capsys.readouterr().out
 
+    def test_check_fails_when_the_bootstrap_pins_moved_since_the_refresh(self, exe_dir, no_index, capsys):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        lock = _lock(exe_dir, ['pyjwt'], bootstrap=['setuptools==1', 'uv==0.0.1', 'wheel==0.1'])
+
+        assert depends.check_lock(str(lock)) == 1
+        assert 'resolved within the bootstrap pins' in capsys.readouterr().out
+
     def test_refresh_resolves_the_set_universally_and_records_it(self, exe_dir, uv_runs):
         _write(exe_dir / 'ai' / 'requirements.txt', 'PyJWT\n')
         _write(exe_dir / 'ai' / 'overrides.txt', 'mcp>=2\n')
@@ -1024,7 +1032,9 @@ class TestCheckAndRefreshLock:
         args = uv_runs[0]
         assert '--universal' in args and args[args.index('--python-version') + 1] == depends._python_minor()
         assert '--no-header' in args and '--override' in args
+        assert args[args.index('-c') + 1] == 'bootstrap-pins.txt'
         lock = depends._read_lock(str(out))
         assert lock.requirements == {'pyjwt', 'httpx>=0.27'} and lock.overrides == {'mcp>=2'}
         assert lock.python == depends._python_minor() and lock.text.endswith('pyjwt==2.13.0\n')
+        assert lock.bootstrap == set(depends._bootstrap_pins())
         assert depends.check_lock(str(out)) == 0

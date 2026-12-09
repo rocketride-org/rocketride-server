@@ -795,6 +795,7 @@ _LOCK_PYTHON = '# python: '
 _LOCK_UV = '# uv: '
 _LOCK_REQUIREMENT = '# requirement: '
 _LOCK_OVERRIDE = '# override: '
+_LOCK_BOOTSTRAP = '# bootstrap: '
 
 #: A requirement's project name at the start of its line
 _PROJECT_NAME = re.compile(r'^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(.*)$')
@@ -910,15 +911,17 @@ class ConstraintsLock:
         uv: The uv version that resolved it.
         requirements: The normalized requirement lines it was resolved from.
         overrides: The normalized override lines it was resolved with.
+        bootstrap: The bootstrap tool pins it was resolved within (``name==version``).
         text: The whole file, header included: a constraints file uv reads as is.
     """
 
-    def __init__(self, path: str, python: str, uv: str, requirements: set, overrides: set, text: str):
+    def __init__(self, path: str, python: str, uv: str, requirements: set, overrides: set, text: str, bootstrap=None):
         self.path = path
         self.python = python
         self.uv = uv
         self.requirements = requirements
         self.overrides = overrides
+        self.bootstrap = set(bootstrap or ())
         self.text = text
 
 
@@ -943,6 +946,7 @@ def _read_lock(path: str) -> Optional[ConstraintsLock]:
     python = uv = ''
     requirements: set[str] = set()
     overrides: set[str] = set()
+    bootstrap: set[str] = set()
     for line in lines[1:]:
         if not line.startswith('#'):
             break
@@ -952,9 +956,11 @@ def _read_lock(path: str) -> Optional[ConstraintsLock]:
             uv = line[len(_LOCK_UV) :].strip()
         elif line.startswith(_LOCK_REQUIREMENT):
             requirements.add(line[len(_LOCK_REQUIREMENT) :].strip())
+        elif line.startswith(_LOCK_BOOTSTRAP):
+            bootstrap.add(line[len(_LOCK_BOOTSTRAP) :].strip())
         elif line.startswith(_LOCK_OVERRIDE):
             overrides.add(line[len(_LOCK_OVERRIDE) :].strip())
-    return ConstraintsLock(path, python, uv, requirements, overrides, text)
+    return ConstraintsLock(path, python, uv, requirements, overrides, text, bootstrap)
 
 
 def _shipped_lock_path() -> str:
@@ -1443,6 +1449,11 @@ def _constraints_for_uncovered(lock: ConstraintsLock, requirements: str, uncover
                 os.remove(leftover)
 
 
+def _bootstrap_pins() -> list[str]:
+    """The bootstrap tools as ``name==version`` lines, sorted: the pins the lock is resolved within."""
+    return sorted(f'{name}=={version}' for name, version in _BOOTSTRAP_TOOL_VERSIONS.items())
+
+
 def _lock_inputs() -> tuple[list[str], list[str]]:
     """
     The requirement and override files the lock is resolved from and checked against: the ones ensure_constraints() reads.
@@ -1484,11 +1495,17 @@ def refresh_lock(output_path: str) -> None:
     input_path = os.path.join(cache_dir, 'requirement-set.txt')
     overrides_path = os.path.join(cache_dir, 'override-set.txt')
     body_path = os.path.join(cache_dir, 'constraints-lock-body.txt')
+    # The bootstrap tools install outside any constraint at their pinned versions; a lock
+    # pinning others (uv through crewai-cli, setuptools through torch) would move them on
+    # the next install and back on the next bootstrap. Resolved within those pins instead
+    bootstrap_path = os.path.join(cache_dir, 'bootstrap-pins.txt')
     try:
         with open(input_path, 'w', encoding='utf-8') as f:
             f.write('\n'.join(requirement_lines) + '\n')
         with open(overrides_path, 'w', encoding='utf-8') as f:
             f.write('\n'.join(override_lines) + ('\n' if override_lines else ''))
+        with open(bootstrap_path, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(_bootstrap_pins()) + '\n')
         args = [
             _uv_abs_path(),
             'pip',
@@ -1506,6 +1523,8 @@ def refresh_lock(output_path: str) -> None:
             '--index-strategy',
             'unsafe-best-match',
             '--no-build-isolation',
+            '-c',
+            os.path.basename(bootstrap_path),
         ]
         args.extend(_override_args(cache_dir, overrides_path))
         print(f'Resolving {len(requirement_lines)} requirement lines into the constraints lock...')
@@ -1525,7 +1544,7 @@ def refresh_lock(output_path: str) -> None:
         with open(body_path, 'r', encoding='utf-8') as f:
             body = f.read()
     finally:
-        for leftover in (input_path, overrides_path, body_path):
+        for leftover in (input_path, overrides_path, body_path, bootstrap_path):
             if os.path.exists(leftover):
                 os.remove(leftover)
 
@@ -1537,6 +1556,7 @@ def refresh_lock(output_path: str) -> None:
         f'{_LOCK_UV}{_BOOTSTRAP_TOOL_VERSIONS["uv"]}',
         *[f'{_LOCK_REQUIREMENT}{line}' for line in requirement_lines],
         *[f'{_LOCK_OVERRIDE}{line}' for line in override_lines],
+        *[f'{_LOCK_BOOTSTRAP}{pin}' for pin in _bootstrap_pins()],
     ]
     _write_if_changed(output_path, '\n'.join(header) + '\n' + body)
     print(f'Wrote {output_path}: {len(requirement_lines)} requirement lines, {len(override_lines)} override lines.')
@@ -1564,6 +1584,11 @@ def check_lock(lock_path: str) -> int:
     problems = []
     if lock.python != _python_minor():
         problems.append(f'the lock was resolved for Python {lock.python}, and this engine runs {_python_minor()}')
+    if lock.bootstrap != set(_bootstrap_pins()):
+        problems.append(
+            f'the lock was resolved within the bootstrap pins {sorted(lock.bootstrap)}, '
+            f'and depends.py pins {_bootstrap_pins()}'
+        )
     counts = {}
     for kind, files, recorded in (
         ('requirement', req_files, lock.requirements),
