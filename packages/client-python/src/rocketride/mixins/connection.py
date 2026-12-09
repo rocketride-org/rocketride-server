@@ -94,6 +94,16 @@ _NO_AUTH_HINT = (
 #: attach that granted it, and an inherited mark matches nothing afterwards.
 ATTACH_IN_FLIGHT: ContextVar[Any] = ContextVar('rocketride_attach_in_flight', default=None)
 
+#: The reconnect task whose recovery callback is running, for this task or any it started.
+#: ``_do_reconnect`` awaits ``on_connect_error`` inline, and a callback that attaches or
+#: detaches must not cancel the retry it is running in. Excluding ``current_task()`` covers
+#: the callback itself and nothing it delegates: ``await asyncio.create_task(attach())``
+#: inside the callback is a task of its own, and it cancelled the parent -- which killed
+#: its own handshake with it, since the parent's cancellation reached the child it was
+#: awaiting, and left nothing scheduling another attempt. Identity by task is the wrong
+#: key for anything a caller may delegate; the context is.
+RECOVERY_SCOPE: ContextVar[Any] = ContextVar('rocketride_recovery_scope', default=None)
+
 
 class ConnectionMixin(DAPClient):
     """
@@ -139,6 +149,53 @@ class ConnectionMixin(DAPClient):
         self._reconnect_timer: Optional[asyncio.Task] = None
         self._current_reconnect_delay: float = 0.25  # seconds; +0.25 per failure, cap 15s
 
+    def _bind_transport(self, transport: Any) -> None:
+        """
+        Bind this client's handlers, with the disconnect callback carrying its own transport.
+
+        ``on_disconnected`` is a public, bound method, so a transport could not tell this
+        client WHICH socket had closed and the handler had to infer it from the state. That
+        inference is wrong in one window: a replacement that is still handshaking is not
+        connected yet, so when the old socket's drain finished during that handshake, the
+        event looked like the replacement's own disconnect and cleared a transport that was
+        about to be live -- leaving ``attach()`` to return holding nothing.
+
+        The transport that fires it is known at bind time, so it is passed instead of
+        guessed. The public handler still receives exactly what it always did.
+        """
+        super()._bind_transport(transport)
+
+        async def closed(reason: Optional[str] = None, has_error: bool = False) -> None:
+            await self._transport_closed(transport, reason, has_error)
+
+        transport.bind(on_disconnected=closed)
+
+    async def _transport_closed(self, source: Any, reason: Optional[str] = None, has_error: bool = False) -> None:
+        """
+        One transport reporting its own close, by name rather than by guesswork.
+
+        A socket this client no longer holds has nothing to say about the client's state:
+        its close must not clear the transport that replaced it, nor report a disconnect to
+        the application, which is not disconnected. What DOES belong to it is its requests:
+        they can never be answered, because a closing socket discards what it receives, so
+        with ``request_timeout`` unset -- the default -- their callers would wait for ever.
+
+        Args:
+            source: The transport whose close this is.
+            reason: Why it closed.
+            has_error: Whether it closed on an error.
+        """
+        if source is not self._transport:
+            stranded = self._fail_requests_not_on(
+                self._transport, 'Connection closed; the request was sent on a connection that has been replaced'
+            )
+            self.debug_message(
+                'Ignoring a disconnect from a transport this client has already replaced'
+                + (f'; failed {stranded} request(s) sent on it' if stranded else '')
+            )
+            return
+        await self.on_disconnected(reason, has_error)
+
     async def on_connected(self, connection_info: Optional[str] = None) -> None:
         """Handle transport-level connection event (before auth)."""
         await super().on_connected(connection_info)
@@ -150,12 +207,12 @@ class ConnectionMixin(DAPClient):
         Clears transport and auth state, chains to parent, then consults
         ``_desired_state`` to decide whether to reconnect.
 
-        An event from a transport this client no longer holds is ignored. The handler is a bound
-        method, so it cannot be told who fired it, but the state can: a transport that is connected
-        and not draining cannot be the one that just disconnected, so when that is what the client
-        holds, the event belongs to an older socket. It arrives when a message handler of a draining
-        transport attaches a replacement -- it does not wait for the drain, by design -- and the old
-        drain finishes afterwards. Clearing here would null a live transport and its authentication,
+        This is the handler for the transport the client HOLDS. Which transport a close belongs to
+        is answered by ``_transport_closed``, the callback each transport is bound to, so nothing
+        here has to infer it from the state -- an inference that was wrong while a replacement was
+        still handshaking. An older socket's close never reaches this method; its requests are
+        failed there, and the application is told nothing, because the client is not disconnected
+        and clearing here would null a live transport and its authentication,
         and with ``persist=False`` the client would lose the reference to a socket that is still
         open. It is not reported to the caller's handler either: the client is not disconnected, and
         saying so would be false.
@@ -166,23 +223,6 @@ class ConnectionMixin(DAPClient):
         callers waited for ever. They are failed by name, and only they: the replacement is
         working and its own requests are left alone (``_fail_requests_not_on``).
         """
-        held = self._transport
-        if held is not None and held.is_connected() and not transport_is_draining(held):
-            # The event belongs to an older socket, but that socket's REQUESTS do not belong to
-            # anyone else: returning here skips `DAPClient.on_disconnected` and its pending-request
-            # cleanup, and a request sent on a socket that is closing can never be answered -- it
-            # discards what it receives -- so with `request_timeout` unset, the default, the caller
-            # waited for ever. They are failed here, and only they: the replacement's own requests
-            # are untouched, which is why a request is recorded with the transport it was sent on.
-            stranded = self._fail_requests_not_on(
-                held, 'Connection closed; the request was sent on a connection that has been replaced'
-            )
-            self.debug_message(
-                'Ignoring a disconnect from a transport this client has already replaced'
-                + (f'; failed {stranded} request(s) sent on it' if stranded else '')
-            )
-            return
-
         self._transport = None
         self._connect_result = None
         self._authenticated = False
@@ -230,10 +270,19 @@ class ConnectionMixin(DAPClient):
         # and the answer there comes from whatever the constructor left behind. A DRAINING
         # transport answers False by design (is_attached), which is what brings a caller here at
         # all, so this returns early only for a connection that is genuinely live.
+        # What the caller asked for when this attach began. `attach()` sets the state before it
+        # calls, so a 'detached' found LATER means a detach arrived while this attach waited --
+        # and a detach that arrived later wins, or an attach would open a socket nobody holds
+        # (`is_attached()` then answers True after `detach()` has returned, and nothing closes
+        # it until the next detach or a server-side drop). A detach BEFORE this call is not that
+        # case: a first `login()` runs with the state still 'detached' and must connect.
+        wanted = self._desired_state
         if self.is_attached():
             return
         if transport_is_draining(self._transport):
             await wait_for_drain(self._transport)
+        if self._detached_since(wanted):
+            return
         # One attempt at a time from here on, and the gate is taken HERE -- after the drain wait,
         # never around it. Two independent callers that attach during one drain both get past the
         # check above, because a draining transport is not attached, and both wake from the shared
@@ -259,6 +308,9 @@ class ConnectionMixin(DAPClient):
         if self._attach_gate is None:
             self._attach_gate = asyncio.Lock()
         async with self._attach_gate:
+            # Asked again: the gate can be held for as long as another caller's handshake
+            if self._detached_since(wanted):
+                return
             mark = object()
             self._attach_scope = mark
             token = ATTACH_IN_FLIGHT.set(mark)
@@ -267,6 +319,18 @@ class ConnectionMixin(DAPClient):
             finally:
                 ATTACH_IN_FLIGHT.reset(token)
                 self._attach_scope = None
+
+    def _detached_since(self, wanted: str) -> bool:
+        """
+        Whether a detach arrived after an attach that began with ``wanted``.
+
+        Args:
+            wanted: The desired state when that attach began.
+
+        Returns:
+            True when the caller has asked to be detached since.
+        """
+        return self._desired_state == 'detached' and wanted != 'detached'
 
     async def _connect_a_transport(self, timeout: Optional[float] = None) -> None:
         """Open the socket, on a new transport when the one held is gone or closing.
@@ -389,7 +453,7 @@ class ConnectionMixin(DAPClient):
         # Dropped, the detach returned before the close it had just asked for, and a
         # transport whose ``disconnect`` is a plain coroutine would never have closed at all.
         pending = transport.disconnect()
-        await wait_for_drain(transport, pending)
+        await wait_for_drain(transport, pending, raise_failure=True)
 
     def _clear_reconnect_timer(self) -> None:
         """
@@ -404,9 +468,14 @@ class ConnectionMixin(DAPClient):
         independent sleeping retry is still cancelled, which is the case this exists for.
         """
         timer = self._reconnect_timer
-        if timer and not timer.done() and timer is not asyncio.current_task():
-            timer.cancel()
-            self._reconnect_timer = None
+        if timer is None or timer.done():
+            return
+        # The retry asking through its own recovery callback, or through a task that callback
+        # started: either way it must not be cancelled, and a child task is not `current_task()`
+        if timer is asyncio.current_task() or RECOVERY_SCOPE.get() is timer:
+            return
+        timer.cancel()
+        self._reconnect_timer = None
 
     def _schedule_reconnect(self) -> None:
         """Schedule a reconnect attempt, unless the caller has asked to be detached.
@@ -467,18 +536,35 @@ class ConnectionMixin(DAPClient):
                 return
             self._desired_state = 'attached'
             self._reconnect_timer = None
-            await self.on_connect_error(e)
+            await self._recover(e)
         except Exception as e:
             if self._desired_state == 'detached':
                 self._reconnect_timer = None
                 return
             # Transient failure — linear backoff, cap at 15s
             self._current_reconnect_delay = min(self._current_reconnect_delay + 0.25, 15.0)
-            await self.on_connect_error(e)
+            await self._recover(e)
             # A handler that detached is honoured by _schedule_reconnect, which asks before it
             # schedules: the handler no longer cancels the task it is running in, so this line
             # is reached after a detach rather than skipped by its cancellation.
             self._schedule_reconnect()  # replaces timer
+
+    async def _recover(self, error: BaseException) -> None:
+        """
+        Await the caller's recovery callback, inside this retry's own scope.
+
+        The scope is what keeps a callback -- or anything it starts -- from cancelling the retry
+        it is running in (``_clear_reconnect_timer``). It names the task rather than the client,
+        so a retry that has since been replaced is still cancellable by the next caller.
+
+        Args:
+            error: What to report.
+        """
+        token = RECOVERY_SCOPE.set(asyncio.current_task())
+        try:
+            await self.on_connect_error(error)
+        finally:
+            RECOVERY_SCOPE.reset(token)
 
     # =========================================================================
     # PUBLIC API — TRANSPORT

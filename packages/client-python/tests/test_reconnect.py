@@ -393,6 +393,9 @@ async def test_replacing_a_draining_transport_drops_the_old_authentication():
             self._uri = 'ws://127.0.0.1:9/task/service'
             self._authenticated = True
             self._connect_result = {'stale': True}
+            # Read by the attach now, to tell a detach that arrived while it waited from a
+            # client that was never attached in the first place
+            self._desired_state = 'attached'
 
         def is_attached(self) -> bool:
             return False
@@ -458,7 +461,9 @@ async def test_a_drain_that_finishes_after_a_replacement_does_not_clear_it():
     client = _Client()
     held = client._transport
 
-    await ConnectionMixin.on_disconnected(client, 'the old socket closed')
+    # Through the callback the transport is bound to, which is how a real close arrives:
+    # the OLD socket reports its own, and the client is holding another by then
+    await ConnectionMixin._transport_closed(client, _Live(), 'the old socket closed')
 
     assert client._transport is held, 'the old drain cleared the replacement transport'
     assert client._authenticated is True, 'it cleared the replacement authentication too'
@@ -721,3 +726,105 @@ async def test_a_task_born_inside_an_attach_does_not_inherit_the_gate_bypass():
     assert len(handshakes) == 2, f'{len(handshakes)} handshakes: a task born inside the first attach carried its bypass'
     assert len(made) == 2
     assert subject._transport is made[1]
+
+
+# ---------------------------------------------------------------------------
+# A DETACH THAT ARRIVES WHILE AN ATTACH WAITS, AND A CALLBACK THAT DELEGATES
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_attach_that_waited_out_a_drain_honours_a_detach_that_arrived_meanwhile():
+    """Two callers on one drain: one attaching, one detaching, the detach second.
+
+    The attach resumes after the drain and opened a socket the caller had just asked to be rid of --
+    `is_attached()` then answered True after `detach()` had returned, and nothing closed it until the
+    next detach or a server-side drop. `_do_reconnect` already checked the state after its attach;
+    the explicit path had no equivalent, and this is the window before a socket exists at all.
+    """
+    drained = asyncio.Event()
+
+    class _Draining(_Transport):
+        def __init__(self) -> None:
+            super().__init__(uri=None, connected=True, draining=True)
+            self._drain_task = asyncio.get_running_loop().create_task(self._drain())
+
+        async def _drain(self) -> None:
+            await asyncio.sleep(0.01)
+            self._connected = False
+            drained.set()
+
+    subject = _Subject()
+    subject._transport = _Draining()
+    made: List[Any] = []
+
+    def _make(uri: Any = None) -> Any:
+        transport = _Transport(uri=uri, connected=False)
+        made.append(transport)
+        return transport
+
+    async def _connect(client: Any, timeout: Any = None) -> None:
+        client._transport._connected = True
+
+    with patch('rocketride.core.dap_client.DAPClient.connect', _connect):
+        with patch('rocketride.mixins.connection.TransportWebSocket', _make):
+            # `attach()` sets the state and then calls, so the state is set here too: the
+            # double overrides `_internal_attach` with no timeout, so the real one is called
+            # by name rather than through `attach()`
+            subject._desired_state = 'attached'
+            attaching = asyncio.ensure_future(ConnectionMixin._internal_attach(subject))
+            await asyncio.sleep(0)
+            # The caller changes its mind while the attach waits for the drain
+            subject._desired_state = 'detached'
+            await asyncio.wait_for(attaching, timeout=5)
+
+    assert drained.is_set()
+    assert made == [], 'the attach opened a socket after the caller had detached'
+    assert subject.is_attached() is False
+
+    # A LATER attach still connects: the state is what the newest caller asked for
+    with patch('rocketride.core.dap_client.DAPClient.connect', _connect):
+        with patch('rocketride.mixins.connection.TransportWebSocket', _make):
+            subject._desired_state = 'attached'
+            await asyncio.wait_for(ConnectionMixin._internal_attach(subject), timeout=5)
+
+    assert len(made) == 1, 'an attach after the detach did not connect'
+    assert subject.is_attached() is True
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_callback_that_delegates_its_attach_does_not_cancel_the_retry():
+    """The inline callback was covered; a callback that delegates was not.
+
+    `await asyncio.create_task(client.attach())` inside `on_connect_error` runs in a child task,
+    which is not `current_task()`, so it cancelled the retry it was running in -- and that
+    cancellation reached the child the retry was awaiting, killing its own handshake, with nothing
+    left to schedule another attempt. The scope is a context variable for the same reason the drain
+    exemption and the attach gate are: identity by task is the wrong key for work a caller may hand
+    on.
+    """
+    attached = asyncio.Event()
+
+    class _Delegating(_Subject):
+        async def on_connect_error(self, error: BaseException) -> None:
+            self.errors.append(error)
+
+            async def child() -> None:
+                self._clear_reconnect_timer()
+                attached.set()
+
+            await asyncio.create_task(child())
+
+    subject = _Delegating(attach_error=ConnectionError('the server refused the socket'))
+
+    subject._schedule_reconnect()
+    timer = subject._reconnect_timer
+    await asyncio.wait_for(timer, timeout=5)
+
+    assert attached.is_set(), 'the delegated attach never finished'
+    assert timer.cancelled() is False, 'the retry was cancelled by a task its own callback started'
+    assert subject.errors, 'the recovery callback did not run'
+    # The retry reached its own line after the callback and scheduled the next attempt
+    assert subject._reconnect_timer is not None and subject._reconnect_timer is not timer
+    subject._reconnect_timer.cancel()
+    await asyncio.gather(subject._reconnect_timer, return_exceptions=True)

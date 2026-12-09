@@ -394,7 +394,7 @@ def handling_a_message_of(transport: Any) -> bool:
     )
 
 
-async def wait_for_drain(transport: Any, pending: Any = None) -> None:
+async def wait_for_drain(transport: Any, pending: Any = None, raise_failure: bool = False) -> None:
     """
     Wait for a transport's in-flight disconnect to finish, when there is one to wait for.
 
@@ -425,6 +425,12 @@ async def wait_for_drain(transport: Any, pending: Any = None) -> None:
 
     Args:
         transport: The transport to wait on, or None.
+        raise_failure: True for the caller that ASKED for the close. A teardown that fails
+            before the socket is closed leaves the transport connected and draining, and
+            the caller who asked for it is owed that failure -- the previous direct await
+            gave it to them. A caller that is only waiting out someone ELSE's drain is
+            not: that drain reports itself through ``on_disconnected``, and raising at a
+            waiter would turn another caller's problem into a failed attach.
         pending: What ``disconnect()`` has just handed back, when the caller has it.
             ``TransportBase.disconnect`` declares a task return, and a transport may give
             back its teardown without keeping it in ``_drain_task``, which makes the
@@ -436,6 +442,11 @@ async def wait_for_drain(transport: Any, pending: Any = None) -> None:
             the shared teardown every other caller is parked on.
     """
     task = getattr(transport, '_drain_task', None)
+    if task is not None and task.done():
+        # A FINISHED drain is not the teardown this caller asked for. A transport that
+        # keeps its last one and hands back a new one would otherwise have this return at
+        # once, and a detach would be over while its close was still running.
+        task = None
     if inspect.isawaitable(pending) and pending is not task:
         started = asyncio.ensure_future(pending)
         task = task if task is not None else started
@@ -445,5 +456,6 @@ async def wait_for_drain(transport: Any, pending: Any = None) -> None:
         return
     try:
         await asyncio.shield(task)
-    except Exception:  # noqa: BLE001 - the drain reports its own failure through on_disconnected
-        pass
+    except Exception:  # noqa: BLE001 - see raise_failure: a waiter is not owed this
+        if raise_failure:
+            raise

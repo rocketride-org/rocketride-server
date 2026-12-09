@@ -716,7 +716,7 @@ async def test_a_request_outstanding_on_a_replaced_transport_fails_rather_than_w
     assert b.sent, 'the second request did not go out on the replacement'
 
     # A's drain finishes and reports a disconnect the client has already moved past
-    await ConnectionMixin.on_disconnected(client, 'the old socket closed')
+    await ConnectionMixin._transport_closed(client, a, 'the old socket closed')
 
     with pytest.raises(ConnectionError, match='sent on a connection that has been replaced'):
         await asyncio.wait_for(on_a, timeout=5)
@@ -745,10 +745,230 @@ async def test_a_disconnect_with_no_replacement_still_fails_every_pending_reques
     on_a = await _outstanding(client, 1)
     a._draining = True  # the transport the client still holds is the one that closed
 
-    await ConnectionMixin.on_disconnected(client, 'the only socket closed')
+    await ConnectionMixin._transport_closed(client, a, 'the only socket closed')
 
     with pytest.raises(ConnectionError, match='the only socket closed'):
         await asyncio.wait_for(on_a, timeout=5)
 
     assert client._transport is None
     assert client._authenticated is False
+
+
+# ---------------------------------------------------------------------------
+# THE CLOSE A CALLER ASKED FOR IS THAT CALLER'S OWN
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_direct_disconnect_leaves_the_shared_teardown_running():
+    """`DAPClient.disconnect()` awaited the teardown task, so its caller was the task's canceller.
+
+    Awaiting a task makes the waiter its canceller -- asyncio cancels the future a cancelled
+    coroutine is parked on -- so a caller cancelled while the drain ran took the close down with it:
+    the socket was never closed, every other caller parked on that drain failed too, and the
+    transport stayed connected and draining for good. The shield keeps this caller cancellable while
+    the close runs on.
+    """
+    from rocketride.core.dap_client import DAPClient
+
+    closed = asyncio.Event()
+
+    class _Slow:
+        def __init__(self) -> None:
+            self._drain_task: Any = None
+            self.disconnects = 0
+
+        def bind(self, **handlers: Any) -> None:
+            """DAPClient's own constructor binds its transport; nothing here calls back."""
+
+        def is_connected(self) -> bool:
+            return True
+
+        def is_draining(self) -> bool:
+            return self._drain_task is not None
+
+        def disconnect(self) -> Any:
+            self.disconnects += 1
+            if self._drain_task is None:
+                self._drain_task = asyncio.ensure_future(self._teardown())
+            return self._drain_task
+
+        async def _teardown(self) -> None:
+            await asyncio.sleep(0.05)
+            closed.set()
+
+    transport = _Slow()
+    client = DAPClient(transport=transport)
+
+    closing = asyncio.ensure_future(DAPClient.disconnect(client))
+    await asyncio.sleep(0)
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+
+    await asyncio.wait_for(transport._drain_task, timeout=5)
+    assert closed.is_set(), 'the cancelled caller cancelled the close it had asked for'
+
+
+@pytest.mark.asyncio
+async def test_a_detach_waits_for_the_new_teardown_when_the_kept_one_has_finished():
+    """A transport may keep its LAST drain task and hand back a new one.
+
+    The wait preferred whatever was stored, so a finished one ended the wait at once and the detach
+    was over while the close it asked for was still running.
+    """
+    closed = asyncio.Event()
+
+    class _KeepsTheOldOne:
+        def __init__(self) -> None:
+            self._connected = True
+            # A teardown from an earlier close, long finished
+            self._drain_task = asyncio.ensure_future(asyncio.sleep(0))
+
+        def is_connected(self) -> bool:
+            return self._connected
+
+        def is_draining(self) -> bool:
+            return False
+
+        def disconnect(self) -> Any:
+            async def teardown() -> None:
+                await asyncio.sleep(0.02)
+                self._connected = False
+                closed.set()
+
+            return asyncio.ensure_future(teardown())
+
+    class _Client(ConnectionMixin):
+        def __init__(self, transport: Any) -> None:
+            self._transport = transport
+            self._desired_state = 'authenticated'
+            self._authenticated = True
+            self._connect_result = None
+            self._reconnect_timer = None
+            self._pending_requests: Dict[int, Any] = {}
+
+    transport = _KeepsTheOldOne()
+    # Finished before the detach begins, which is the whole premise: one `sleep(0)` only
+    # yields once, and the task needs its own turn to run and end
+    await transport._drain_task
+    assert transport._drain_task.done()
+
+    await asyncio.wait_for(ConnectionMixin.detach(_Client(transport)), timeout=5)
+
+    assert closed.is_set(), 'the detach returned on a drain task that had already finished'
+
+
+@pytest.mark.asyncio
+async def test_a_teardown_that_fails_is_the_closer_s_failure_and_not_a_waiter_s():
+    """Who is owed a teardown's failure: the caller who asked for the close, and only them.
+
+    The drain wait swallows the error, which is right for a caller that is only waiting out someone
+    else's close -- that drain reports itself through `on_disconnected`, and raising at a waiter
+    would turn another caller's problem into a failed attach. It is wrong for the caller who ASKED:
+    the previous direct await handed them the failure, and without it a detach returns reporting
+    success with the socket still connected and draining.
+    """
+    from rocketride.core.transport import wait_for_drain
+
+    class _Failing:
+        def __init__(self) -> None:
+            self._drain_task: Any = None
+
+        def is_connected(self) -> bool:
+            return True
+
+        def is_draining(self) -> bool:
+            return self._drain_task is not None
+
+        def disconnect(self) -> Any:
+            if self._drain_task is None:
+                self._drain_task = asyncio.ensure_future(self._teardown())
+            return self._drain_task
+
+        async def _teardown(self) -> None:
+            await asyncio.sleep(0)
+            raise RuntimeError('the debug callback raised before the socket was closed')
+
+    class _Client(ConnectionMixin):
+        def __init__(self, transport: Any) -> None:
+            self._transport = transport
+            self._desired_state = 'authenticated'
+            self._authenticated = True
+            self._connect_result = None
+            self._reconnect_timer = None
+            self._pending_requests: Dict[int, Any] = {}
+
+    transport = _Failing()
+
+    with pytest.raises(RuntimeError, match='before the socket was closed'):
+        await asyncio.wait_for(ConnectionMixin.detach(_Client(transport)), timeout=5)
+
+    # The same failure, reached as a WAITER rather than as the closer: swallowed
+    await asyncio.wait_for(wait_for_drain(transport), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_an_old_drain_does_not_clear_a_replacement_that_is_still_handshaking():
+    """The window the state could not answer, and the reason a close now names its own transport.
+
+    A handler of A starts an attach in the background and returns; B is created and its handshake is
+    still running, so B is NOT connected yet. A's drain finishes there and fires its disconnect. The
+    old guard asked the state -- "is the held transport connected and not draining?" -- and B
+    answered False, so the event looked like B's own close: `_transport` was cleared, and `attach()`
+    went on to finish opening a socket the client no longer held.
+    """
+
+    class _Socket:
+        def __init__(self, connected: bool) -> None:
+            self._connected = connected
+            self._draining = False
+            self.handlers: Dict[str, Any] = {}
+
+        def bind(self, **handlers: Any) -> None:
+            self.handlers.update(handlers)
+
+        def is_connected(self) -> bool:
+            return self._connected
+
+        def is_draining(self) -> bool:
+            return self._draining
+
+        def disconnect(self) -> Any:
+            self._draining = True
+            return None
+
+    class _Client(ConnectionMixin):
+        def __init__(self) -> None:
+            self._transport = None
+            self._desired_state = 'attached'
+            self._authenticated = False
+            self._connect_result = None
+            self._reconnect_timer = None
+            self._persist = False
+            self._pending_requests: Dict[int, Any] = {}
+            self.messages: list = []
+
+        def debug_message(self, text: str) -> None:
+            self.messages.append(text)
+
+    client = _Client()
+    a = _Socket(connected=True)
+    ConnectionMixin._bind_transport(client, a)
+    client._transport = a
+
+    # A closes, and the replacement is made and bound while its handshake is still in flight
+    b = _Socket(connected=False)
+    ConnectionMixin._bind_transport(client, b)
+    client._transport = b
+
+    # A reports its own close, through the callback A was bound to
+    await a.handlers['on_disconnected']('the old socket closed', False)
+
+    assert client._transport is b, 'the old socket cleared a replacement that was still handshaking'
+    assert any('already replaced' in line for line in client.messages)
+
+    # And B's own close is still B's: it clears, because B is what the client holds
+    b._connected = True
+    await b.handlers['on_disconnected']('the held socket closed', False)
+    assert client._transport is None

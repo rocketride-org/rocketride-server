@@ -43,7 +43,7 @@ import asyncio
 from typing import Dict, Any, Optional, TYPE_CHECKING
 from .dap_base import DAPBase
 from .redaction import traced
-from .transport import transport_is_draining
+from .transport import transport_is_draining, wait_for_drain
 
 if TYPE_CHECKING:
     from ..types.client import ConnectResult
@@ -379,6 +379,16 @@ class DAPClient(DAPBase):
 
         Gracefully closes the transport connection and cleans up any
         remaining connection state or pending operations.
+
+        Waited through ``wait_for_drain``, not by awaiting the teardown task directly:
+        awaiting a task makes the waiter its canceller, so a caller cancelled while the
+        drain ran took the shared teardown down with it -- the socket was never closed,
+        every other caller waiting on that drain failed too, and the transport stayed
+        connected and draining for good. The shield keeps this caller cancellable while
+        the close runs on. The failure of a close this caller asked for is still its own.
         """
-        # Close transport connection
-        await self._transport.disconnect()
+        transport = self._transport
+        if transport is None:
+            return
+        pending = transport.disconnect()
+        await wait_for_drain(transport, pending, raise_failure=True)
