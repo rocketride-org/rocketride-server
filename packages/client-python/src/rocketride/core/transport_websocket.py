@@ -75,7 +75,7 @@ except ImportError:
     WebSocketDisconnect = None
 
 from .redaction import traced
-from .transport import TransportBase
+from .transport import MESSAGE_HANDLER_TRANSPORT, TransportBase
 
 
 def _headers_keyword() -> str:
@@ -234,6 +234,12 @@ class TransportWebSocket(TransportBase):
         Args:
             data: Raw message data from WebSocket
         """
+        # This coroutine IS the message task, so setting the variable here puts it in that task's
+        # own context -- and any task a handler starts from here inherits it. That is what lets
+        # wait_for_drain tell a delegated attach (`await asyncio.create_task(client.attach())`
+        # inside an event handler) from an independent caller: the child is not in _message_tasks,
+        # so without this it would wait for a drain that is waiting for its parent.
+        MESSAGE_HANDLER_TRANSPORT.set(self)
         try:
             if not self._connected:
                 return

@@ -316,3 +316,75 @@ async def test_a_handler_the_drain_is_waiting_for_does_not_wait_for_the_drain():
 
     transport._drain_task.cancel()
     await asyncio.gather(transport._drain_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_task_a_handler_delegated_to_does_not_wait_for_the_drain_either():
+    """The handler's own task is not the only one that must not wait: its children must not either.
+
+    `await asyncio.create_task(client.attach())` inside an event handler runs in a CHILD task, which
+    is not in `_message_tasks` -- so a check on task identity alone sees an independent caller and
+    waits, for a drain that is waiting for the parent. The context variable is set in the message
+    task and a child inherits it, which is the whole reason it is a ContextVar and not a lookup.
+    """
+    from rocketride.core.transport import MESSAGE_HANDLER_TRANSPORT, wait_for_drain
+
+    class _Draining:
+        def __init__(self) -> None:
+            self._drain_task = None
+            self._message_tasks: list = []
+
+    transport = _Draining()
+    reached = asyncio.Event()
+
+    async def child() -> None:
+        # Not in _message_tasks, and never will be: it inherits the handler's context instead
+        await wait_for_drain(transport)
+        reached.set()
+
+    async def handler() -> None:
+        MESSAGE_HANDLER_TRANSPORT.set(transport)
+        await asyncio.create_task(child())
+
+    async def never() -> None:
+        await asyncio.sleep(30)
+
+    transport._drain_task = asyncio.ensure_future(never())
+    handler_task = asyncio.ensure_future(handler())
+    transport._message_tasks.append(handler_task)
+
+    await asyncio.wait_for(reached.wait(), timeout=1)
+    await asyncio.wait_for(handler_task, timeout=1)
+
+    transport._drain_task.cancel()
+    await asyncio.gather(transport._drain_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_an_independent_caller_still_waits_even_with_the_variable_set_for_another_transport():
+    """The variable names ONE transport, so a handler of transport A still waits for transport B.
+
+    Without that the fix would be a blanket "never wait inside a handler", which would skip the wait
+    in the case it exists for.
+    """
+    from rocketride.core.transport import MESSAGE_HANDLER_TRANSPORT, wait_for_drain
+
+    class _Draining:
+        def __init__(self) -> None:
+            self._drain_task = None
+            self._message_tasks: list = []
+
+    other = _Draining()
+    subject = _Draining()
+    finished = asyncio.Event()
+
+    async def drain() -> None:
+        await asyncio.sleep(0.02)
+        finished.set()
+
+    subject._drain_task = asyncio.ensure_future(drain())
+    MESSAGE_HANDLER_TRANSPORT.set(other)
+
+    await wait_for_drain(subject)
+
+    assert finished.is_set(), 'a handler of another transport skipped a drain it should have waited for'

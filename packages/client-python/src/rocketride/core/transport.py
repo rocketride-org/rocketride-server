@@ -47,6 +47,7 @@ Key Features:
 
 import asyncio
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from typing import Dict, Any, Callable, Awaitable, Optional
 
 from .redaction import traced
@@ -359,6 +360,39 @@ def transport_is_draining(transport: Any) -> bool:
     return bool(draining()) if callable(draining) else False
 
 
+#: The transport whose message this task, or a task descended from it, is handling. Set once at the
+#: top of a message handler; a context variable rather than a task lookup because a handler is free
+#: to delegate -- ``await asyncio.create_task(client.attach())`` runs in a CHILD task, which inherits
+#: the handler's context and would otherwise look like an independent caller. The drain's own
+#: dependency check has the matching blind spot by a different route: it chooses the tasks it will
+#: gather once, so nothing created after that moment is in its list.
+MESSAGE_HANDLER_TRANSPORT: ContextVar[Any] = ContextVar('rocketride_message_handler_transport', default=None)
+
+
+def handling_a_message_of(transport: Any) -> bool:
+    """
+    Whether this task is a message handler of ``transport``, or was started by one.
+
+    Two questions, because neither covers the other: the context variable follows delegation to
+    child tasks, and the task-identity check covers a handler that reached here without the
+    variable being set (an older transport, or a double that keeps ``_message_tasks`` of its own).
+
+    Args:
+        transport: The transport being asked about.
+
+    Returns:
+        True when waiting for this transport's drain would be waiting for ourselves.
+    """
+    if transport is None:
+        return False
+    if MESSAGE_HANDLER_TRANSPORT.get() is transport:
+        return True
+    current = asyncio.current_task()
+    return current is not None and any(
+        current is pending for pending in getattr(transport, '_message_tasks', None) or ()
+    )
+
+
 async def wait_for_drain(transport: Any) -> None:
     """
     Wait for a transport's in-flight disconnect to finish, when there is one to wait for.
@@ -394,8 +428,7 @@ async def wait_for_drain(transport: Any) -> None:
     task = getattr(transport, '_drain_task', None)
     if task is None or task.done():
         return
-    current = asyncio.current_task()
-    if current is not None and any(current is pending for pending in getattr(transport, '_message_tasks', None) or ()):
+    if handling_a_message_of(transport):
         return
     try:
         await asyncio.shield(task)

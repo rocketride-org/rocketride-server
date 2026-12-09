@@ -326,3 +326,120 @@ async def test_an_attach_on_a_transport_already_connected_connects_nothing_again
         monkey.connect = original
 
     assert connects == [], 'a second connect was opened on a transport that was already connected'
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_handler_that_attaches_does_not_cancel_the_retry_it_runs_in():
+    """`_do_reconnect` owns the timer while it awaits `on_connect_error` inline.
+
+    So a handler that calls `attach()` used to cancel the task running it: the cancellation landed at
+    the next suspension inside the new attempt, and the `_schedule_reconnect()` at the end of that
+    except branch never ran, leaving nothing retrying at all. The running task manages the field
+    itself and its own `_desired_state` checks honour a detach, so it is left alone.
+    """
+
+    class _Client(ConnectionMixin):
+        def __init__(self) -> None:
+            self._reconnect_timer = None
+
+    client = _Client()
+    cleared = asyncio.Event()
+
+    async def pretending_to_be_the_retry() -> None:
+        # What _do_reconnect's own task sees: the timer field is this very task
+        client._reconnect_timer = asyncio.current_task()
+        client._clear_reconnect_timer()
+        cleared.set()
+        await asyncio.sleep(0)
+
+    task = asyncio.ensure_future(pretending_to_be_the_retry())
+    await asyncio.wait_for(task, timeout=1)
+
+    assert cleared.is_set()
+    assert task.cancelled() is False, 'the retry cancelled itself from its own recovery callback'
+    assert client._reconnect_timer is task, 'the running task should keep owning the field'
+
+
+@pytest.mark.asyncio
+async def test_replacing_a_draining_transport_drops_the_old_authentication():
+    """A new socket carries no auth, and `login()` returns its cached result when it thinks it does.
+
+    `on_disconnected` normally clears these, but a message handler of the draining transport reaches
+    the replacement first -- it does not wait, by design -- so without this `login()` would hand back
+    the old `_connect_result` and never send `auth` on the new connection.
+    """
+
+    class _Client(ConnectionMixin):
+        def __init__(self, transport) -> None:
+            self._transport = transport
+            self._uri = 'ws://127.0.0.1:9/task/service'
+            self._authenticated = True
+            self._connect_result = {'stale': True}
+
+        def is_attached(self) -> bool:
+            return False
+
+    class _Drained:
+        def is_connected(self) -> bool:
+            return True
+
+        def is_draining(self) -> bool:
+            return True
+
+        def bind(self, **handlers) -> None:
+            """`_bind_transport` hands every handler to the transport; this double keeps none."""
+
+    client = _Client(_Drained())
+
+    async def _connect(subject, timeout=None) -> None:
+        pass
+
+    # No wait_for_drain patch: connection.py imported the name directly, so patching the source
+    # module would not reach it -- and a double with no `_drain_task` is nothing to wait for anyway.
+    with patch('rocketride.core.dap_client.DAPClient.connect', _connect):
+        with patch('rocketride.mixins.connection.TransportWebSocket', lambda uri=None: _Drained()):
+            await ConnectionMixin._internal_attach(client)
+
+    assert client._authenticated is False, 'the new socket kept the old authentication'
+    assert client._connect_result is None, 'login would have returned the old result'
+
+
+@pytest.mark.asyncio
+async def test_a_drain_that_finishes_after_a_replacement_does_not_clear_it():
+    """The old teardown used to null a transport that was open, and its authentication with it.
+
+    `on_disconnected` is a bound method and cannot be told which transport fired it, so it asks the
+    state instead: a transport that is connected and not draining cannot be the one that just
+    disconnected, so the event belongs to an older socket. With `persist=False` the client used to
+    lose the reference to a socket that was still open.
+    """
+
+    class _Live:
+        def is_connected(self) -> bool:
+            return True
+
+        def is_draining(self) -> bool:
+            return False
+
+    class _Client(ConnectionMixin):
+        def __init__(self) -> None:
+            self._transport = _Live()
+            self._connect_result = {'fresh': True}
+            self._authenticated = True
+            self._desired_state = 'authenticated'
+            self._persist = False
+            self._reconnect_timer = None
+            self.debugged: list = []
+
+        def debug_message(self, text: str) -> None:
+            self.debugged.append(text)
+
+    client = _Client()
+    held = client._transport
+
+    await ConnectionMixin.on_disconnected(client, 'the old socket closed')
+
+    assert client._transport is held, 'the old drain cleared the replacement transport'
+    assert client._authenticated is True, 'it cleared the replacement authentication too'
+    assert client._connect_result == {'fresh': True}
+    assert any('already replaced' in line for line in client.debugged), 'it passed silently'

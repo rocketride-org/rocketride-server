@@ -119,7 +119,22 @@ class ConnectionMixin(DAPClient):
 
         Clears transport and auth state, chains to parent, then consults
         ``_desired_state`` to decide whether to reconnect.
+
+        An event from a transport this client no longer holds is ignored. The handler is a bound
+        method, so it cannot be told who fired it, but the state can: a transport that is connected
+        and not draining cannot be the one that just disconnected, so when that is what the client
+        holds, the event belongs to an older socket. It arrives when a message handler of a draining
+        transport attaches a replacement -- it does not wait for the drain, by design -- and the old
+        drain finishes afterwards. Clearing here would null a live transport and its authentication,
+        and with ``persist=False`` the client would lose the reference to a socket that is still
+        open. It is not reported to the caller's handler either: the client is not disconnected, and
+        saying so would be false.
         """
+        held = self._transport
+        if held is not None and held.is_connected() and not transport_is_draining(held):
+            self.debug_message('Ignoring a disconnect from a transport this client has already replaced')
+            return
+
         self._transport = None
         self._connect_result = None
         self._authenticated = False
@@ -172,6 +187,13 @@ class ConnectionMixin(DAPClient):
         if transport_is_draining(self._transport):
             await wait_for_drain(self._transport)
         if self._transport is None or transport_is_draining(self._transport):
+            # A new socket carries no authentication. Normally `on_disconnected` clears these when
+            # the old transport finishes, but a message handler of the DRAINING transport gets here
+            # first -- it does not wait, by design -- so the old socket's `_authenticated` would
+            # still be set and `login()` would return its cached `_connect_result` without sending
+            # `auth` on the new connection at all.
+            self._authenticated = False
+            self._connect_result = None
             self._transport = TransportWebSocket(uri=self._uri)
             self._bind_transport(self._transport)
         await DAPClient.connect(self, timeout)
@@ -255,9 +277,20 @@ class ConnectionMixin(DAPClient):
         await self._transport.disconnect()
 
     def _clear_reconnect_timer(self) -> None:
-        """Cancel the reconnect task if active."""
-        if self._reconnect_timer and not self._reconnect_timer.done():
-            self._reconnect_timer.cancel()
+        """
+        Cancel the reconnect task if active, unless it is the task asking.
+
+        ``_do_reconnect`` owns ``_reconnect_timer`` while it runs, and it awaits the caller's
+        ``on_connect_error`` handler inline. A handler that calls ``attach()`` or ``detach()`` would
+        therefore cancel the very task it is running in: the cancellation lands at the next
+        suspension inside the new connection attempt, and ``_schedule_reconnect`` at the end of that
+        except branch never runs, so nothing is left retrying. The running task is left alone -- it
+        manages this field itself, and its own ``_desired_state`` checks honour a detach -- while an
+        independent sleeping retry is still cancelled, which is the case this exists for.
+        """
+        timer = self._reconnect_timer
+        if timer and not timer.done() and timer is not asyncio.current_task():
+            timer.cancel()
             self._reconnect_timer = None
 
     def _schedule_reconnect(self) -> None:
