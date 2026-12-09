@@ -167,8 +167,9 @@ The model tests also need an Anthropic connection for `llm_1`. Set it up once:
    The first validate reports that `llm_1` needs a connection and exits with
    `1`. That is expected.
 2. In Settings > Agent Connections (in the VS Code extension or the RocketRide
-   web app connected to the same engine, including one running in Docker),
-   add an Anthropic connection and choose it for `llm_1` of this pipeline.
+   web app connected to the same engine, including one running in Docker; the
+   engine serves the web app at its own address, http://localhost:5565 with the
+   Docker quickstart), add an Anthropic connection and choose it for `llm_1` of this pipeline.
 3. Validate again; it now reports `valid`.
 4. Set `RUN_MODEL_TESTS=1` and run the file.
 
