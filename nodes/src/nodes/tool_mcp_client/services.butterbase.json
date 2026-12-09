@@ -43,6 +43,12 @@
 			"description": "A Butterbase server at another address, such as a private deployment: its https URL. Empty, the production server (https://api.butterbase.ai). The node sends the key only to this server, and its endpoint must be there.",
 			"format": "url"
 		},
+		"butterbase.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your Butterbase server's own certificate, for a private deployment behind a private CA or with a self-signed certificate. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
+			"format": "textarea"
+		},
 		"butterbase.endpoint": {
 			"type": "string",
 			"title": "Endpoint",
@@ -81,7 +87,7 @@
 		"type": "butterbase",
 		"label": "Butterbase",
 		"description": "The Butterbase MCP server, with an API key: the production server, or a private deployment at the connection's custom endpoint. The node sends the key only to that server.",
-		"properties": ["butterbase.apikey", "butterbase.customEndpoint"],
+		"properties": ["butterbase.apikey", "butterbase.customEndpoint", "butterbase.caCertificate"],
 		"when": { "bearer": [null] }
 	}
 }

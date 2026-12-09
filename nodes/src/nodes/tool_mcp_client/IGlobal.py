@@ -139,10 +139,12 @@ BUTTERBASE_SERVER = 'https://api.butterbase.ai'
 
 
 class Connection(NamedTuple):
-    """The connection mode's token and the origin it may be sent to; held on the IGlobal of the caller."""
+    """The connection mode's token, the origin it may be sent to and its own CA; held on the IGlobal of the caller."""
 
     bearer: str
     origin: Any  # ai.common.utils.ConnectionOrigin
+    #: The connection's own CA (PEM), '' for none: with one, the client trusts it and the operator's only
+    ca: str = ''
 
 
 def _refuse_off_origin(origin: Any) -> Callable[[httpx.Request], None]:
@@ -154,7 +156,9 @@ def _refuse_off_origin(origin: Any) -> Callable[[httpx.Request], None]:
     return refuse
 
 
-def _open_http(endpoint: str, headers: Optional[Dict[str, str]], *, connection_origin: Any = None) -> httpx.Client:
+def _open_http(
+    endpoint: str, headers: Optional[Dict[str, str]], *, connection_origin: Any = None, connection_ca: str = ''
+) -> httpx.Client:
     """The pooled HTTP client every MCP session of one caller uses over HTTP, built once and closed by endGlobal.
 
     It behaves as the urllib requests it replaces did, except that it reuses
@@ -173,9 +177,19 @@ def _open_http(endpoint: str, headers: Optional[Dict[str, str]], *, connection_o
     In the connection mode (``connection_origin`` given) every request is
     held to the connection's origin before it is sent: a redirect, or a legacy
     message URL, off its server or outside its path is refused, not sent bare.
+    Its trust is the connection's (``connection_httpx_kwargs``): the system's
+    store and the operator's CA, or, when the connection gives its own CA
+    (``connection_ca``), that CA and the operator's only, a public certificate
+    refused in words.
     """
     # deferred: an engine-path import (a test may stand in for ai while the node loads)
-    from ai.common.utils.outbound import httpx_kwargs
+    from ai.common.utils.outbound import connection_httpx_kwargs, httpx_kwargs
+
+    if connection_origin is not None:
+        trust = connection_httpx_kwargs(connection_ca, base='system', pinned=True)
+    else:
+        # The system's store, as before, with the operator's outbound CA and proxy when the install names them
+        trust = httpx_kwargs(system_store=True)
 
     origin = _origin(endpoint)
     private = (*(headers or {}), *_SESSION_HEADERS)
@@ -187,8 +201,7 @@ def _open_http(endpoint: str, headers: Optional[Dict[str, str]], *, connection_o
                 request.headers.pop(name, None)
 
     return httpx.Client(
-        # The system's store, as before, with the operator's outbound CA and proxy when the install names them
-        **httpx_kwargs(system_store=True),
+        **trust,
         follow_redirects=True,
         headers={'Accept-Encoding': 'identity'},
         cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
@@ -249,7 +262,9 @@ class IGlobal(IGlobalBase):
                 # The one pooled HTTP client every session of this caller borrows; on a connection, every request it
                 # sends is held to the connection's origin
                 if connection is not None:
-                    self._http = _open_http(endpoint, headers, connection_origin=connection.origin)
+                    self._http = _open_http(
+                        endpoint, headers, connection_origin=connection.origin, connection_ca=connection.ca
+                    )
                 else:
                     self._http = _open_http(endpoint, headers)
 
@@ -338,7 +353,7 @@ class IGlobal(IGlobalBase):
         if not token:
             raise Exception(f"mcp_client: the {kind} connection's token is empty")
         try:
-            return Connection(token, ConnectionOrigin.of(url))
+            return Connection(token, ConnectionOrigin.of(url), str(fields.get('caCertificate') or ''))
         except ConnectionOriginError as e:
             raise Exception(f'mcp_client: the {kind} connection cannot be used: {e}') from None
 
