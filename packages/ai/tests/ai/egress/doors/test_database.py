@@ -3781,25 +3781,25 @@ def test_uuid_arrays_and_hstores_are_written_from_their_text_as_the_codec_writes
         database._uuid_json('A' * 36)
 
 
-@pytest.mark.parametrize('mib', [1, 4, pytest.param(60, marks=pytest.mark.slow)])
-def test_uuid_arrays_of_megabytes_are_answered_where_the_reply_fits(mib, monkeypatch):
-    # A uuid[] is written from its text with nothing kept per uuid (failing first, psycopg2's caster
-    # built an object a uuid, and a later list of strings held a copy of each). Its
-    # reply is the text and two quotes a uuid. Both rules are the same at every size: the peak is held to a ratio of
-    # the reply (three times; memory kept a uuid grows with the uuids, so its ratio does not shrink with size), and a
-    # reply one byte past its room is refused. So 1 and 4 MiB prove them in the quick step; 60 MiB, a reply near the
-    # 64 MiB cap, runs in the slow step (8, 32 and 60 MiB all in the quick step took minutes under tracemalloc on a
-    # small runner)
+def _assert_uuid_array_answered_where_it_fits(array_json, mib: int) -> None:
+    """
+    A uuid[] of ``mib`` MiB of text is answered within three times its reply at peak, and refused one byte short.
+
+    Args:
+        array_json: The writer (``database._array_json``, or a stand-in with its signature).
+        mib: The array's text size in MiB.
+    """
     size = mib * 1048576
     count = size // 37
     uuids = '{' + ','.join(_uuid_text(n) for n in range(count)) + '}'
     tracemalloc.start()
     try:
-        written = database._array_json(uuids, database.MAX_RESULT_BYTES, _UUID_ARRAY_PLAN, None)
+        written = array_json(uuids, database.MAX_RESULT_BYTES, _UUID_ARRAY_PLAN, None)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert written is not None and peak < 3 * len(written), (mib, peak / len(uuids))
+    assert written is not None
+    assert peak < 3 * len(written), f'{mib} MiB: peak {peak / len(written):.2f} times the reply'
     assert len(written) == len(uuids) + 2 * count <= database.MAX_RESULT_BYTES
     assert written.startswith(f'["{_uuid_text(0)}",') and written.endswith(f',"{_uuid_text(count - 1)}"]')
     # The mutation pair: a reply one byte past its room is refused as it is written, holding no more than it wrote
@@ -3807,11 +3807,38 @@ def test_uuid_arrays_of_megabytes_are_answered_where_the_reply_fits(mib, monkeyp
     del written
     tracemalloc.start()
     try:
-        refused = database._array_json(uuids, room, _UUID_ARRAY_PLAN, None)
+        refused = array_json(uuids, room, _UUID_ARRAY_PLAN, None)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert refused is None and peak < 3 * len(uuids), peak
+    assert refused is None
+    assert peak < 3 * len(uuids), f'{mib} MiB refused: peak {peak / len(uuids):.2f} times the text'
+
+
+@pytest.mark.parametrize(
+    'mib',
+    [1, 4, *(pytest.param(mib, marks=pytest.mark.slow) for mib in (8, 32, 60))],
+)
+def test_uuid_arrays_of_megabytes_are_answered_where_the_reply_fits(mib, monkeypatch):
+    # A uuid[] is written from its text with nothing kept per uuid (failing first, psycopg2's caster
+    # built an object a uuid, and a later list of strings held a copy of each). Its
+    # reply is the text and two quotes a uuid. Both rules are the same at every size: the peak is held to a ratio of
+    # the reply (three times; memory kept a uuid grows with the uuids, so its ratio does not shrink with size), and a
+    # reply one byte past its room is refused. So 1 and 4 MiB prove them in the quick step; 8, 32 and 60 MiB (a reply
+    # near the 64 MiB cap) run in the slow step, where each took minutes under tracemalloc on a small runner
+    _assert_uuid_array_answered_where_it_fits(database._array_json, mib)
+
+
+def test_a_uuid_array_writer_that_keeps_each_uuid_fails_the_peak_ratio():
+    # The check above, on a stand-in shaped like the old path: a string kept per uuid, then the reply built from them.
+    # Memory kept a uuid costs more than the uuid's own text, so the peak passes three times the reply
+    def keeping_each_uuid(text, room, plan, _context):
+        kept = text[1:-1].split(',')
+        written = '[' + ','.join([f'"{uuid}"' for uuid in kept]) + ']'
+        return written if len(written) <= room else None
+
+    with pytest.raises(AssertionError, match='times the reply'):
+        _assert_uuid_array_answered_where_it_fits(keeping_each_uuid, 1)
 
 
 def test_an_hstore_is_written_pair_by_pair_with_no_dict_and_no_four_times_bound():

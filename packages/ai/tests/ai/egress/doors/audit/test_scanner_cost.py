@@ -32,7 +32,9 @@ below is timed at two sizes; the larger one, four times the text, must cost at
 most about four times as much (a factor of 8 allowed for noise). The full size
 must also stay quick: within a fixed multiple of a plain Python pass over the
 same text, timed in the same test, so the bound scales with the machine. A wall
-time bound failed on a slow runner whose growth was linear.
+time bound failed on a slow runner whose growth was linear. Each check is also
+shown failing on a stand-in that breaks its rule: a quadratic scan fails the
+growth ratio, and a linear scan with too many passes fails the quick bound.
 
 Not live: the scanner only (``RR_AUDIT_SOURCE=1`` runs it from this tree's source).
 """
@@ -111,42 +113,116 @@ def _walk(text: str) -> None:
 _QUICK_PASSES = 600
 
 
+def _assert_linear(fn: Callable[[str], object], small: str, large: str, label: str, runs: int = 5) -> float:
+    """
+    Four times the text costs at most ~4x (8x allowed for noise): a growth ratio measured here, never a wall time.
+
+    Args:
+        fn: What is timed (the scanner, the wire check, or a stand-in).
+        small: The text at the smaller size.
+        large: The text at four times the smaller size.
+        label: What the failure names.
+        runs: The best of how many timings for each size.
+
+    Returns:
+        The large text's time, for the caller's own bound.
+    """
+    _time(fn, small[:1000])  # warm
+    t_small = max(_time(fn, small, runs), 1e-4)
+    t_large = _time(fn, large, runs)
+    print(f'\n{label}: {len(small)} chars {t_small:.4f}s; {len(large)} chars {t_large:.4f}s; x{t_large / t_small:.1f}')
+    assert t_large / t_small < 8.0, f'{label}: x{t_large / t_small:.1f} for 4x the text (not linear)'
+    return t_large
+
+
+def _assert_linear_and_quick(fn: Callable[[str], object], make: Callable[[int], str], label: str, size: int) -> None:
+    """
+    Linear (:func:`_assert_linear`) from a quarter of ``size`` to ``size``, and quick at ``size``: within
+    :data:`_QUICK_PASSES` plain passes over the same text (:func:`_walk`), timed here, so the bound is the machine's own.
+    """
+    small, large = make(size // 4), make(size)
+    t_large = _assert_linear(fn, small, large, label)
+    t_walk = _time(_walk, large)
+    print(f'{label}: {t_large / t_walk:.0f} plain passes over the text')
+    assert t_large < _QUICK_PASSES * t_walk, (
+        f'{label}: {t_large:.2f}s for {len(large)} characters, {t_large / t_walk:.0f} plain passes over the text'
+    )
+
+
+def _wire(text: str) -> object:
+    return _st.one_wire_statement(text, 'postgresql', 'select', rules=True)
+
+
+def _wire_sizes(base: int) -> tuple[int, int]:
+    """The wire check's two sizes: 1.25x and 5x ``base`` (the statement limit in the real case), four times apart."""
+    return base * 5 // 4, base * 5
+
+
 @pytest.mark.parametrize('shape', sorted(_SHAPES))
 def test_the_scanner_is_linear_and_quick_on_every_shape(shape):
     """Four times the text costs at most ~4x (8x allowed); the largest statement within _QUICK_PASSES plain passes."""
-    make = _SHAPES[shape]
-    small, large = make(_LIMIT // 4), make(_LIMIT - 64)
-    assert len(large) <= _LIMIT
-    _time(_parse, make(1000))  # warm
-    t_small = max(_time(_parse, small), 1e-4)
-    t_large = _time(_parse, large)
-    t_walk = _time(_walk, large)
-    print(
-        f'\n{shape}: {len(small)} chars {t_small:.3f}s; {len(large)} chars {t_large:.3f}s; x{t_large / t_small:.1f}; '
-        f'{t_large / t_walk:.0f} passes'
-    )
-    assert t_large < _QUICK_PASSES * t_walk, (
-        f'{shape}: {t_large:.2f}s for {len(large)} characters, {t_large / t_walk:.0f} plain passes over the text'
-    )
-    assert t_large / t_small < 8.0, f'{shape}: x{t_large / t_small:.1f} for 4x the text (not linear)'
+    assert len(_SHAPES[shape](_LIMIT - 64)) <= _LIMIT
+    _assert_linear_and_quick(_parse, _SHAPES[shape], shape, _LIMIT - 64)
 
 
 @pytest.mark.parametrize('shape', ['many tiny tokens', 'many placeholders', 'string continuations by newline'])
 def test_the_wire_check_is_linear_past_the_statement_limit(shape):
     """``one_wire_statement`` has no size limit (bound values lengthen the text): 5x the limit stays linear.
 
-    Both sizes are past the statement limit, the case the test is about (1.25x and 5x it); the large one is timed
-    best of 3, where a slow runner spent minutes on 2x and 8x, best of 5.
+    Both sizes are past the statement limit, the case the test is about (1.25x and 5x it), each timed best of 3,
+    where a slow runner spent minutes on 2x and 8x, best of 5.
     """
     make = _SHAPES[shape]
-    small, large = make(_LIMIT * 5 // 4), make(_LIMIT * 5)
+    small_size, large_size = _wire_sizes(_LIMIT)
+    small, large = make(small_size), make(large_size)
     assert len(small) > _LIMIT
+    _assert_linear(_wire, small, large, f'wire {shape}', runs=3)
 
-    def wire(text):
-        return _st.one_wire_statement(text, 'postgresql', 'select', rules=True)
 
-    _time(wire, make(1000))
-    t_small = max(_time(wire, small), 1e-4)
-    t_large = _time(wire, large, runs=3)
-    print(f'\nwire {shape}: {len(small)} {t_small:.3f}s; {len(large)} {t_large:.3f}s; x{t_large / t_small:.1f}')
-    assert t_large / t_small < 8.0, f'wire {shape}: x{t_large / t_small:.1f} for 4x the text'
+# -- the checks above, each shown failing on a stand-in that breaks its rule ------------------------------------------
+
+
+def _quadratic(stride: int) -> Callable[[str], object]:
+    """
+    A deliberately quadratic stand-in: a copy of the text's tail at every ``stride``-th character.
+
+    Its cost grows with the square of the length (n / stride copies of up to n characters), with a constant small
+    enough that it ends in well under a second at the sizes used here.
+    """
+
+    def scan(text: str) -> object:
+        tails = 0
+        for start in range(1, len(text), stride):
+            tails += len(text[start:])
+        return tails
+
+    return scan
+
+
+#: The stand-ins' size: big enough that the smaller text takes milliseconds, small enough that all four end in seconds
+_STAND_IN_SIZE = 250_000
+
+
+def test_a_quadratic_scanner_fails_the_linearity_check():
+    with pytest.raises(AssertionError, match='not linear'):
+        _assert_linear_and_quick(_quadratic(100), _SHAPES['many tiny tokens'], 'quadratic', _STAND_IN_SIZE)
+
+
+def test_a_linear_but_slow_scanner_fails_the_quick_bound():
+    # Linear (each pass is), but more plain passes than the bound allows
+    passes = 2 * _QUICK_PASSES
+
+    def slow(text: str) -> None:
+        for _ in range(passes):
+            _walk(text)
+
+    with pytest.raises(AssertionError, match='plain passes over the text'):
+        _assert_linear_and_quick(slow, _SHAPES['many tiny tokens'], 'slow', _STAND_IN_SIZE // 10)
+
+
+def test_a_quadratic_wire_check_fails_the_linearity_check():
+    # The wire case's own sizes and runs, scaled down from the statement limit
+    small_size, large_size = _wire_sizes(_STAND_IN_SIZE // 4)
+    make = _SHAPES['many tiny tokens']
+    with pytest.raises(AssertionError, match='not linear'):
+        _assert_linear(_quadratic(100), make(small_size), make(large_size), 'quadratic wire', runs=3)
