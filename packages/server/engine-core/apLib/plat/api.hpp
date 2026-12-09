@@ -83,7 +83,10 @@ enum class EnvRead {
 ///	@param[out]	value
 ///		Its value, assigned only when the answer is Set; untouched otherwise
 ///	@returns
-///		Whether the variable is set
+///		Whether the variable is set. A value rewritten longer by another
+///		thread on every one of the read's attempts is reported as NOT
+///		SET, there being no outcome for "set, and could not be read";
+///		nothing is ever truncated
 //-----------------------------------------------------------------------------
 inline EnvRead envValue(const Text &key, Text &value) noexcept {
 #if ROCKETRIDE_PLAT_WIN
@@ -93,7 +96,10 @@ inline EnvRead envValue(const Text &key, Text &value) noexcept {
     // Step 1: the size. With a null buffer the call answers with the
     // characters it needs INCLUDING the terminator, and with 0 when there
     // is no such variable
-    ::SetLastError(ERROR_SUCCESS);
+    // A 0 here is taken as unset without asking the error code, which the
+    // documented behaviour makes right: a variable whose value is empty
+    // answers 1, the terminator alone, so 0 means there is no variable.
+    // The read below DOES ask, because there a 0 is ambiguous
     const auto needed = ::GetEnvironmentVariableW(wide.c_str(), nullptr, 0);
     if (!needed) return EnvRead::NotSet;
 
@@ -106,8 +112,15 @@ inline EnvRead envValue(const Text &key, Text &value) noexcept {
     // as one. Returning NotSet there called a variable that is set unset,
     // and the expansion went on to say "has no value set" about it. The
     // bound is what keeps a variable rewritten in a loop by another thread
-    // from holding this one for ever; after it, the honest answer is that
-    // the value could not be read, and nothing is ever truncated
+    // from holding this one for ever.
+    //
+    // EXHAUSTION IS REPORTED AS NotSet, which is not quite the truth and
+    // is the best this answer can say: there is no outcome for "set, and
+    // could not be read", and inventing one would add a branch no case
+    // can reach - a race between two threads inside one read - to carry a
+    // distinction nothing acts on. So a caller is told the variable has
+    // no value, and the expansion says so; what it never does is
+    // truncate, which is the part that would matter
     static constexpr int Attempts = 4;
     auto size = needed;
     for (int attempt = 0; attempt < Attempts; ++attempt) {
