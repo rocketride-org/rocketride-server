@@ -252,12 +252,14 @@ def test_every_pipeline_written_in_python_carries_its_config_in_the_current_form
     for name, offset, source in _sources():
         lines = source.splitlines()
         for first, last, provider, config in _components(source):
-            # The marker: on the line above the literal, or on one of its own lines
-            if any(ON_PURPOSE in line for line in lines[max(first - 2, 0) : last]):
-                marked[name] = marked.get(name, 0) + 1
-                continue
             unknown = _unknown_keys(provider, config)
             if unknown is None:
+                continue
+            # The marker: on the line above the literal, or on one of its own lines. Counted only where it holds back
+            # a finding of this check, so a mark written for the format-marker check below is not counted here
+            if any(ON_PURPOSE in line for line in lines[max(first - 2, 0) : last]):
+                if unknown:
+                    marked[name] = marked.get(name, 0) + 1
                 continue
             read += 1
             if unknown:
