@@ -90,6 +90,7 @@ from ai.common.list_rows import paginate_rows
 
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
+from ..deployment_failures import FAILURE_ACTION
 from ..types import SessionChanged, require_standing, session_standing, standing_holds
 
 #: The history actions that set an audience's pointer (``deployments_deploy``): the only rows that say who
@@ -122,7 +123,7 @@ _DEPLOY_MAY_HAVE_CHANGED = (
 
 #: The subcommands, on either door, that only read: a refusal of one may say that nothing changed and to send it
 #: again. Every other subcommand may write, and an unknown one is treated as one that does
-_READ_SUBCOMMANDS = frozenset({'versions', 'artifact', 'history', 'list', 'get', 'preview', 'interfaces'})
+_READ_SUBCOMMANDS = frozenset({'versions', 'artifact', 'history', 'failures', 'list', 'get', 'preview', 'interfaces'})
 
 if TYPE_CHECKING:
     from ..task_scheduler import TaskScheduler
@@ -684,6 +685,7 @@ class DeployCommands(_DeployBase):
             'versions': self._deploy_versions,
             'artifact': self._deploy_artifact,
             'history': self._deploy_history,
+            'failures': self._deploy_failures,
         }
 
     # =========================================================================
@@ -1155,5 +1157,54 @@ class DeployCommands(_DeployBase):
         # publish row's own audience pair gets this reader's handle too
         if isinstance(body, dict) and isinstance(body.get('rows'), list):
             rows = [self._describe(r) if r.get('teamId') else r for r in body['rows']]
+            # A failure row says here that the version failed and when, never why: its record is read through
+            # `failures`, under the rule that guards the version's artifact, and the trail needs org membership only
+            rows = [_without_failure_data(r) for r in rows]
             body = {**body, 'rows': [self._with_audience_handle(r) for r in rows]}
         return self.build_response(request, body=body)
+
+    async def _deploy_failures(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        A deployment's failure record (deployment_failures): why its shared engine ended, or its schedule was refused.
+
+        Each row is readable by whoever may read that version's artifact (``_may_read_artifact``: an org admin, the
+        version's publisher, a member with task.monitor on a team its pointer serves): the record can carry the
+        engine's own text. With a ``version``, a caller who may not read it is answered as for a version that does not
+        exist; without one, the rows are those of every version the caller may read. Paged like ``history``.
+        """
+        project_id = self._registry_id(args.get('projectId'))
+        version = args.get('version')
+        if version is not None and not isinstance(version, int):
+            raise ValueError('version must be an integer')
+        org_id = self._org_id()
+        standing, _actor = self._session_snapshot()
+
+        # Step 1: the versions the caller may read
+        if version is not None:
+            if not await self._may_read_artifact(org_id, project_id, version):
+                raise StorageError(f'{project_id} v{version}: not in the registry')
+            readable = [version]
+        else:
+            readable = []
+            for entry in await account.deployments_versions(org_id, project_id):
+                number = entry.get('version')
+                if isinstance(number, int) and await self._may_read_artifact(org_id, project_id, number):
+                    readable.append(number)
+
+        # Step 2: those versions' failure rows, paged in the backend. A caller who may read none gets an empty page
+        filters = {**(args.get('filters') or {}), 'action': FAILURE_ACTION, 'version': readable}
+        if readable:
+            body = await account.deployments_history(org_id, project_id, None, {**args, 'filters': filters})
+        else:
+            body = {'rows': [], 'total': 0, 'page': 1, 'pageSize': args.get('page_size') or 0}
+        # The gate's answer is the session it read: a principal that took the connection meanwhile gets nothing
+        if not standing_holds(self, standing):
+            raise SessionChanged(_DEPLOY_READ_SESSION_CHANGED)
+        return self.build_response(request, body=body)
+
+
+def _without_failure_data(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A history row as the generic trail shows it: a failure row without its record (``data``)."""
+    if isinstance(row, dict) and row.get('action') == FAILURE_ACTION and 'data' in row:
+        return {key: value for key, value in row.items() if key != 'data'}
+    return row
