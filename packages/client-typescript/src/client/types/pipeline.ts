@@ -80,6 +80,12 @@ export interface PipelineComponent {
 }
 
 /**
+ * The pipeline format marker every pipeline document carries in its root
+ * `schema` field; 2 is the current format.
+ */
+export const PIPELINE_FORMAT_SCHEMA = 2;
+
+/**
  * Pipeline configuration for RocketRide data processing workflows.
  *
  * Defines a complete pipeline with components, data flow connections,
@@ -93,6 +99,9 @@ export interface PipelineConfig {
 
 	/** Pipeline description */
 	description?: string;
+
+	/** The pipeline format marker: {@link PIPELINE_FORMAT_SCHEMA} (2) for the current format. */
+	schema?: number;
 
 	/** Pipeline version number */
 	version?: number;

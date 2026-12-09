@@ -182,6 +182,64 @@ describe('packPipe', () => {
 		expect(Buffer.from(packPipe(path.join(folder, 'docBrain.pipe')).data).equals(Buffer.from(packed.data))).toBe(true);
 	});
 
+	it('refuses an integer it cannot read back exactly, rather than packing a rounded one', () => {
+		// The zip carries the pipe's own bytes while the dict beside it is parsed from those
+		// bytes, so a rounded literal would make the two describe different pipelines.
+		const folder = folderOf('bigId', {
+			'bigId.pipe': '{"components": [], "name": "Big", "revision": 9007199254740993}',
+			'README.md': '# Big\n',
+			'icon.svg': '<svg/>',
+		});
+
+		expect(() => packPipe(path.join(folder, 'bigId.pipe'))).toThrow(/9007199254740993/);
+		expect(() => packPipe(path.join(folder, 'bigId.pipe'))).toThrow(/bigId\.pipe/);
+
+		// The controls: a value just inside the range still packs, and digits carried as a
+		// string are untouched.
+		const ok = folderOf('okId', {
+			'okId.pipe': '{"components": [], "name": "Ok", "revision": 9007199254740991, "ratio": 1.5e300}',
+			'README.md': '# Ok\n',
+			'icon.svg': '<svg/>',
+		});
+		expect(packPipe(path.join(ok, 'okId.pipe')).pipeline.revision).toBe(9007199254740991);
+
+		const carried = folderOf('stringId', {
+			'stringId.pipe': '{"components": [], "name": "Str", "revision": "9007199254740993"}',
+			'README.md': '# Str\n',
+			'icon.svg': '<svg/>',
+		});
+		expect(packPipe(path.join(carried, 'stringId.pipe')).pipeline.revision).toBe('9007199254740993');
+	});
+
+	it('refuses a number it cannot read back, overflow and underflow alike', () => {
+		// JSON.parse turns 1e400 into Infinity, and JSON.stringify writes that as null -- so the
+		// dict beside the zip would say null where the pipe's bytes say 1e400. 1e-400 becomes 0
+		// the same way. The Python client refuses both, so one file reads the same in each.
+		for (const [name, literal] of [
+			['overflow', '1e400'],
+			['negative overflow', '-1e400'],
+			['underflow', '1e-400'],
+		] as const) {
+			const folder = folderOf(`num-${name.replace(/ /g, '-')}`, {
+				[`num-${name.replace(/ /g, '-')}.pipe`]: `{"components": [], "name": "N", "ratio": ${literal}}`,
+				'README.md': '# N\n',
+				'icon.svg': '<svg/>',
+			});
+			expect(() => packPipe(path.join(folder, `num-${name.replace(/ /g, '-')}.pipe`))).toThrow(
+				new RegExp(literal.replace(/[-]/g, '\-'))
+			);
+		}
+
+		// The controls: the smallest normal double and a plain zero still pack, so this refuses
+		// what it cannot read rather than everything with an exponent.
+		const ok = folderOf('num-ok', {
+			'num-ok.pipe': '{"components": [], "name": "N", "tiny": 5e-324, "zero": 0e-9999, "ratio": 1.5e300}',
+			'README.md': '# N\n',
+			'icon.svg': '<svg/>',
+		});
+		expect(packPipe(path.join(ok, 'num-ok.pipe')).pipeline.tiny).toBe(5e-324);
+	});
+
 	it('preserves the layout of a nested README whose references climb to a sibling folder', () => {
 		const folder = folderOf('docBrain', {
 			'docBrain.pipe': pipeJson({ readme: 'docs/README.md' }),
@@ -298,7 +356,7 @@ describe('scaffoldPipe', () => {
 		const created = scaffoldPipe(ws, 'ingest', { name: 'Document ingest' });
 		expect(created).toEqual({ folder: 'pipelines/ingest', pipePath: 'pipelines/ingest/ingest.pipe', files: ['pipelines/ingest/ingest.pipe', 'pipelines/ingest/README.md'] });
 		const pipe = JSON.parse(fs.readFileSync(path.join(ws, 'pipelines', 'ingest', 'ingest.pipe'), 'utf8'));
-		expect(pipe).toEqual({ components: [], project_id: 'ingest', name: 'Document ingest', description: '', store: defaultStoreBlock() });
+		expect(pipe).toEqual({ components: [], schema: 2, project_id: 'ingest', name: 'Document ingest', description: '', store: defaultStoreBlock() });
 		// No icon: the block names none and the folder holds none
 		expect('icon' in pipe.store).toBe(false);
 		expect(fs.readdirSync(path.join(ws, 'pipelines', 'ingest')).sort()).toEqual(['README.md', 'assets', 'ingest.pipe']);

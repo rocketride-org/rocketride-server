@@ -42,7 +42,7 @@ from ai.modules.data import data_conn, data_server
 from ai.modules.data.data_server import _node_gateway, task_file_path
 
 TOKEN = 'per-launch-token'
-SECTION = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7489}, 'token': TOKEN}
+SECTION = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'doors': 7480}, 'token': TOKEN}
 
 
 @pytest.fixture(autouse=True)

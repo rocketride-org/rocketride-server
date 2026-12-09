@@ -75,14 +75,14 @@ _PERCENT_ENCODED = re.compile(r'%[0-9A-Fa-f]{2}')
 
 #: The top-level domains a bare host is recognised by: the five converted providers' own (z.ai, bigmodel.cn,
 #: moonshot.ai/.cn, minimax.io/.chat, minimaxi.com, baidubce.com, baiduqianfan.ai, gmi-serving.com), the
-#: common ones, and the cluster-internal suffixes the egress proxy and its services are reached on.
+#: common ones, and the cluster-internal suffixes services are reached on.
 _TLDS = (
     'com|net|org|io|ai|cn|chat|cloud|dev|co|us|uk|de|jp|kr|hk|sg|tw|eu|info|biz|tech|xyz|gg|site|online|top|app'
     '|local|internal|svc|example'
 )
 
 #: A single-label host only counts with a port, and only when it is ``localhost`` or carries a hyphen
-#: (rr-egress-proxy:8443, the proxy's own address): "status:429" or "tokens:4096" is not a host.
+#: (rr-egress-proxy:8443, a cluster service's address): "status:429" or "tokens:4096" is not a host.
 _LABEL_HOST_PORT = r'(?:localhost|[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+):\d{2,5}'
 
 #: A user and password before a host with no scheme (user:pass@host, user:pass@10.0.0.1:8080), whole. It starts
@@ -90,8 +90,8 @@ _LABEL_HOST_PORT = r'(?:localhost|[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+):\d{2,5
 _USERINFO = re.compile(r'(?<![^\s\'"(<\[{,;])[^\s:@/\'"<>(\[{,;]+:[^\s@/\'"<>(\[{,;]+@[^\s\'"<>,;)]+')
 
 #: A URL: one with a scheme; a bare host (a dotted name, an IPv4 address, localhost, a bracketed IPv6 address, a
-#: port allowed, or a single hyphenated label with its port) followed by a path; or the egress proxy's own
-#: ``/h/<type>/`` path, which names the connection type it serves.
+#: port allowed, or a single hyphenated label with its port) followed by a path; or a
+#: ``/h/<type>/`` path (the removed egress proxy's form), which names a connection type.
 _URL = re.compile(
     r'(?:\b(?:https?|wss?)://[^\s\'"<>]*'
     r'|(?<![\w.\-@])(?:(?:[A-Za-z0-9\-]+\.)+[A-Za-z][A-Za-z0-9\-]*|(?:\d{1,3}\.){3}\d{1,3}|localhost'
@@ -216,7 +216,7 @@ _PATH_WORD = re.compile(r'[a-z]+|[A-Z][a-z]+|\d+')
 _URL_TAIL = '.,;:!?)]}'
 
 
-def sanitize_provider_message(text: str, keep_uuids: bool = False) -> str:
+def sanitize_provider_message(text: str, keep_uuids: bool = False, keep_end: bool = False) -> str:
     """
     Make a provider's error text safer to show a caller: the URLs, hosts and credentials it recognises removed.
 
@@ -254,7 +254,7 @@ def sanitize_provider_message(text: str, keep_uuids: bool = False) -> str:
     - a URL becomes ``<url>``: one with an http, https, ws or wss scheme; a
       bare host (a dotted name, an IPv4 address, localhost, a bracketed IPv6
       address, a port allowed, or a hyphenated single label with its port)
-      followed by a path; or the egress proxy's ``/h/<type>/`` path.
+      followed by a path; or a ``/h/<type>/`` path (the removed egress proxy's form).
       Sentence punctuation after it is kept;
     - a bare host with no path becomes ``<host>``: an IPv4 address, a dotted
       name ending in a top-level domain the providers or the cluster use
@@ -288,7 +288,10 @@ def sanitize_provider_message(text: str, keep_uuids: bool = False) -> str:
       redacted by the steps above either way;
     - whitespace runs collapse to one space, the ends stripped;
     - text longer than :data:`PROVIDER_MESSAGE_LIMIT` is cut to fit with
-      ``…`` as its last character, a placeholder the cut split dropped.
+      ``…`` as its last character, a placeholder the cut split dropped;
+      with ``keep_end``, both cuts keep the text's end instead (``…`` as its
+      first character, the word or placeholder the cut split dropped whole),
+      for text whose end says the most, such as a process's stderr.
 
     A dotted word ending otherwise (``messages.0.content``, ``config.json``,
     ``gpt-4.1``) is kept: a 400's message often names a parameter path the
@@ -304,11 +307,13 @@ def sanitize_provider_message(text: str, keep_uuids: bool = False) -> str:
         keep_uuids: Keep a bare canonical dashed UUID, for a provider that
             names its objects by UUID and issues no key of that shape
             (tool_notion). Off by default: some providers' keys are UUIDs.
+        keep_end: Keep the text's end where a cut is needed, not its start.
+            Off by default.
 
     Returns:
         The sanitized message; empty when nothing is left.
     """
-    text = _scan_window(text)
+    text = _scan_window(text, keep_end)
     if _PERCENT_ENCODED.search(text):
         text = unquote(text)
     text = _SCHEME.sub(_scheme_placeholder, text)
@@ -327,7 +332,15 @@ def sanitize_provider_message(text: str, keep_uuids: bool = False) -> str:
     text = _BASE64.sub(_base64_placeholder, text)
     text = _LONG_RUN.sub(lambda match: _long_run_placeholder(match, keep_uuids), text)
     text = ' '.join(text.split())
-    if len(text) > PROVIDER_MESSAGE_LIMIT:
+    if len(text) > PROVIDER_MESSAGE_LIMIT and keep_end:
+        start = len(text) - (PROVIDER_MESSAGE_LIMIT - 1)
+        cut = text[start:]
+        # A word or placeholder the cut split (``acted>``) is dropped whole: the text is one line of
+        # single spaces here, so the split word ends at the first space
+        if text[start - 1] != ' ':
+            cut = cut.partition(' ')[2]
+        text = f'…{cut.lstrip()}'  # the ellipsis
+    elif len(text) > PROVIDER_MESSAGE_LIMIT:
         cut = text[: PROVIDER_MESSAGE_LIMIT - 1]
         # A placeholder the cut split in two (``<redac``) would read as the provider's text
         cut = re.sub(r'<[a-z]*$', '', cut).rstrip()
@@ -335,7 +348,7 @@ def sanitize_provider_message(text: str, keep_uuids: bool = False) -> str:
     return text
 
 
-def _scan_window(text: str) -> str:
+def _scan_window(text: str, keep_end: bool = False) -> str:
     """
     Cut a provider's text to :data:`_RAW_SCAN_LIMIT`, dropping a word the cut split.
 
@@ -345,13 +358,22 @@ def _scan_window(text: str) -> str:
 
     Args:
         text: The provider's own message, any length.
+        keep_end: Keep the text's last characters, dropping the word the cut
+            split at their start, instead of its first.
 
     Returns:
-        The text itself when it fits, else its first :data:`_RAW_SCAN_LIMIT`
-        characters less the word the cut split.
+        The text itself when it fits, else its first (with ``keep_end``, its
+        last) :data:`_RAW_SCAN_LIMIT` characters less the word the cut split.
     """
     if len(text) <= _RAW_SCAN_LIMIT:
         return text
+    if keep_end:
+        start = len(text) - _RAW_SCAN_LIMIT
+        # Only a word that started before the cut was split; one that starts at it is whole
+        if text[start - 1] not in _CUT_BOUNDARY:
+            while start < len(text) and text[start] not in _CUT_BOUNDARY:
+                start += 1
+        return text[start:]
     end = _RAW_SCAN_LIMIT
     # Only a word that runs on past the cut was split; one that ends at it is whole
     if text[end] not in _CUT_BOUNDARY:

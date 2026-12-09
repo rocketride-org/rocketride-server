@@ -37,10 +37,11 @@
 //    stdin monitor or any node, so a child a node starts later inherits a
 //    stdin that holds nothing of it. The read is bounded in size (MaxBytes)
 //    and in time (TimeoutMs); the raw text is wiped once parsed.
-//  - merge(): when the task loads (executeTask), the line's egress section
-//    replaces the task's and its env becomes the task's config.env, in
-//    memory only. egress::install and the pipeline then read the task as
-//    before. A task that says a line is due is refused without one.
+//  - merge(): when the task loads (executeTask), the line's env becomes
+//    the task's config.env, in memory only, and the pipeline then reads
+//    the task as before. A task that says a line is due is refused
+//    without one. The egress section is not copied into the task: it
+//    stays held here for egress() below.
 //  - egress(): the section, for the Python data server (engLib.launchEgress).
 //
 // No error and no log line carries a value of the line: the errors name the

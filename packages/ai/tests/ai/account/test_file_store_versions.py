@@ -506,6 +506,8 @@ async def test_a_conditional_write_a_reader_holds_off_fails_and_leaves_the_file_
         monkeypatch.setattr(filesystem, '_A_READER_REFUSES_A_REPLACE', True)
         monkeypatch.setattr(filesystem, '_REPLACE_RETRIES', 1)
         monkeypatch.setattr(filesystem, '_REPLACE_RETRY_SECONDS', 0)
+        # A reader that does not share delete refuses the POSIX-semantics rename too (on Windows; elsewhere it is never tried)
+        monkeypatch.setattr(filesystem, '_replace_past_readers_sharing_delete', lambda *args: False)
         monkeypatch.setattr(os, 'replace', held_open)
 
         with pytest.raises(StorageError, match='unchanged'):

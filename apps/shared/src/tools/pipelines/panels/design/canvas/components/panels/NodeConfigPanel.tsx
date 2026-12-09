@@ -46,8 +46,9 @@
  *      (single-component payload).
  *   3. On success, the host is notified and the panel closes.
  * A value still stored under a credential's field (a config from before the
- * field moved to the connection) fails neither check: the node keeps it for
- * automatic conversion, and its red gear stays until that runs.
+ * field moved to the connection) fails neither check: the node keeps it, and
+ * its red gear stays, as the server's resolver refuses it, until the pipeline
+ * file no longer holds it.
  *
  * OAuth grants arrive out-of-band (page URL on the web, `pendingOAuthTokens`
  * in VS Code) and are written to the node's `oauth2` leaf by PATH.
@@ -77,6 +78,7 @@ import { getComponentFromNode } from '../../util/graph';
 
 import { applyGrantToConfig, buildGoogleGrant, nodeIdFromState, useOAuthCallbacks } from './useOAuthCallbacks';
 import { probeDisabled, probeTarget } from './probeTarget';
+import { formProblemsText } from './formProblemsText';
 import { Banner, Button, ConfirmDialog, ConnectionTestView, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, dottedNames, effectiveValue, flattenLeaves, getAtPath, hasConfigurableSchema, useClient, validateConfig, withoutCredentialFields, withoutStaleCredentialValues, validationProblemFromResponse } from 'shell';
 import type { IConfigProblem, IConfigTree, IConnectionTestResult, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shell';
 
@@ -397,7 +399,8 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	const onError = useCallback(
 		(problems: IConfigProblem[]) => {
 			updateNode(node.id, { formDataErrors: problems, formDataValid: false });
-			setValidationError(problems.length === 1 ? 'One field needs attention.' : `${problems.length} fields need attention.`);
+			// A key the schema does not declare has no field to show it, so the text names it
+			setValidationError(formProblemsText(problems));
 		},
 		[node.id, updateNode]
 	);
@@ -467,8 +470,8 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 				const next = schema ? { ...constantMarkers(schema), ...submitted } : submitted;
 
 				// Write to node. The flags take the canvas's own verdict: a value
-				// left under a credential's field passed the form but still
-				// waits for conversion, so its red gear stays
+				// left under a credential's field passed the form but the
+				// server's resolver still refuses it, so its red gear stays
 				const problems = schema ? validateConfig(schema, next) : [];
 				const updatedNode = updateNode(node.id, {
 					config: next,

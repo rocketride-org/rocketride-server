@@ -389,18 +389,18 @@ one call may do. These differ from the node before the doors:
   returns the session's settings to the role's and database's defaults
   (`RESET SESSION AUTHORIZATION`, `RESET ROLE`, `RESET ALL`) and clears its
   objects (`CLOSE ALL`, `DEALLOCATE ALL`, `UNLISTEN *`,
-  `pg_advisory_unlock_all()`, `DISCARD TEMP`, `DISCARD SEQUENCES`), and it
-  clears the objects again before a commit, so a later call never sees what
-  another call left. This is the same on a direct connection and behind a
-  pooler, so a pipe behaves the same when a pooler is added. On develop the
-  node's own connection kept all of it for the node's life; the change is
-  intended. Two limits remain (R498):
-  - `UNLISTEN *` takes effect only when a transaction commits, and a read is
-    rolled back. So until the next committed call on that server connection,
-    a read can see, in `pg_listening_channels()`, the names of channels an
-    earlier call LISTENed to from inside a function body (the door's own
-    LISTEN never survives its call). Only the names: no notification is ever
-    delivered to a read.
+  `pg_advisory_unlock_all()`, `DISCARD TEMP`, `DISCARD SEQUENCES`), commits
+  that reset and clear before the call's or transaction's own statements
+  begin (in the same round trip), and clears the objects again before a
+  commit, so a later call never sees what another call left: a call that
+  fails or is rolled back does not bring any of it back, and no statement
+  sees, in `pg_listening_channels()`, a channel an earlier call LISTENed to
+  (`UNLISTEN *` takes effect only when a transaction commits, which is why
+  the clear is committed first). This is the same on a direct connection
+  and behind a pooler in transaction mode (the round trip keeps the server
+  connection), so a pipe behaves the same when a pooler is added. On develop
+  the node's own connection kept all of it for the node's life; the change
+  is intended. One limit remains:
   - After `RESET ALL`, the settings a pooler tracks for the connection
     (`client_encoding`, `DateStyle`, `TimeZone`, `standard_conforming_strings`,
     `application_name`, `IntervalStyle`) are set back to the values the

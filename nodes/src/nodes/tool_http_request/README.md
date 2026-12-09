@@ -19,12 +19,11 @@ placeholders resolve on the engine so the secret never reaches the caller.
 
 ## As a tool
 
-The hidden server-name setting defaults to `http`, so the registered function is
-`http.http_request` by default.
+The node registers one function, `http_request`. Pipeline agents call it as `<node id>.http_request`, where the node id is this node's id in the pipeline (for example `tool_http_request_1.http_request` for a node with id `tool_http_request_1`).
 
 | Function | Description |
 | --- | --- |
-| `http.http_request` | Makes one guarded HTTP request and returns its completed response. |
+| `http_request` | Makes one guarded HTTP request and returns its completed response. |
 
 `url` and `method` are required. The method must be one of GET, POST, PUT, PATCH,
 DELETE, HEAD, or OPTIONS and must be enabled in configuration. Optional inputs include
@@ -45,8 +44,8 @@ or cannot be parsed; the raw text remains in `body`.
 ## Configuration
 
 Use the default method set for a broad but controlled API agent, then limit endpoints and
-throughput for the services it is allowed to reach. The server name changes the function
-namespace and should be stable once an agent prompt refers to it.
+throughput for the services it is allowed to reach. The server name is shown on the node's
+tile; it does not change the function's name, which comes from the node id.
 
 ### Allowed methods
 
@@ -60,6 +59,10 @@ An empty whitelist allows every public URL; non-public network destinations rema
 either way. Non-empty patterns are matched against the request URL, so anchor them when the
 endpoint scope must be exact, for example `^https://api\.example\.com/`. Path-parameter
 replacements are percent-encoded to remain a single URL path segment.
+
+The whitelist is the node's configuration, not a per-call parameter, so a call cannot
+change the hosts the node may reach; a call that passes it is refused. A missing
+whitelist is the empty one.
 
 While Authentication is set the whitelist must be non-empty, and every pattern must pin
 one exact `https://` host with escaped dots. Whole-authority forms such as
@@ -76,6 +79,9 @@ header name` and `API key value`, for example `X-API-Key`). Put a `${ROCKETRIDE_
 placeholder in the secret field, such as `${ROCKETRIDE_GITHUB_TOKEN}`, and set that
 variable in the org, team, or user environment; the engine substitutes it when the
 pipeline is resolved, so the value never reaches the browser or the agent.
+`Authentication` is the node's configuration, not a per-call parameter: a call cannot
+turn a credential on or switch its type, and a call that passes it is refused. A missing
+type is `none`.
 
 Three rules apply as soon as the type is not `none`. The selected fields must be complete:
 an empty token or a placeholder that did not resolve fails the node at startup, naming
@@ -152,8 +158,8 @@ the default.
 
 ### What it does
 
-Exposes a single agent-callable tool, `http_request`, registered as
-`<serverName>.http_request` (default: `http.http_request`). The agent provides the full
+Exposes a single agent-callable tool, `http_request`, which an agent calls as
+`<node id>.http_request`. The agent provides the full
 request (method, URL, headers, query/path parameters, auth, and body) and receives a
 structured response containing status, headers, body text, parsed JSON, and timing.
 
@@ -186,7 +192,7 @@ mandatory and turns per-call credentials into an error.
 
 | Field | Type | Description |
 |---|---|---|
-| `serverName` | string | Default "http". Namespace prefix for the tool: <serverName>.http_request |
+| `serverName` | string | Default "http". Shown on the node's tile; it does not change the tool's name, which an agent calls as `<node id>.http_request`. |
 | `allowGET` | boolean | Default true.  |
 | `allowPOST` | boolean | Default true.  |
 | `allowPUT` | boolean | Default true.  |

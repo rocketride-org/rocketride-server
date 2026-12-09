@@ -36,7 +36,7 @@
 import type { ServiceProperty } from 'rocketride';
 
 import { credentialFieldPaths, credentialsDeclOf, withoutCredentialFields } from './credentialFields';
-import { EDITOR_OWNED_KEYS, ENGINE_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, hasPlaceholder, isFlagged, isGroup, isReachable, isSelector, isStoredSecurely, splitPath } from './model';
+import { EDITOR_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, RETIRED_ROOT_KEYS, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, hasPlaceholder, isFlagged, isGroup, isReachable, isSelector, splitPath } from './model';
 
 // =============================================================================
 // Types
@@ -48,9 +48,8 @@ export interface IConfigProblem {
 	path: string;
 	/** The human-readable message, in the server's wording. */
 	message: string;
-	/** The stored key has no place in the schema at all — the shape a
-	 *  pre-format-switch config (plan B20) shows up in, which the editor
-	 *  hands to the server's converter (§5.6.8) rather than the author. */
+	/** The stored key has no place in the schema at all (the server's
+	 *  resolver refuses it the same way). */
 	unknownKey?: true;
 }
 
@@ -88,6 +87,14 @@ export function validateLeafValue(descriptor: Record<string, unknown>, value: un
 		const numeric = value as number;
 		if (typeof descriptor.minimum === 'number' && numeric < descriptor.minimum) return `must be >= ${descriptor.minimum}`;
 		if (typeof descriptor.maximum === 'number' && numeric > descriptor.maximum) return `must be <= ${descriptor.maximum}`;
+		// The exclusive bounds, in the same words the engine refuses them with, so this form
+		// cannot approve a value the save rejects.
+		if (typeof descriptor.exclusiveMinimum === 'number' && numeric <= descriptor.exclusiveMinimum) {
+			return `must be > ${descriptor.exclusiveMinimum}`;
+		}
+		if (typeof descriptor.exclusiveMaximum === 'number' && numeric >= descriptor.exclusiveMaximum) {
+			return `must be < ${descriptor.exclusiveMaximum}`;
+		}
 	} else if (kind === 'string') {
 		const text = value as string;
 		if (typeof descriptor.minLength === 'number' && text.length < descriptor.minLength) return `must be at least ${descriptor.minLength} characters`;
@@ -139,10 +146,12 @@ function typeMismatch(kind: string, value: unknown): string | null {
  * Step 0: a declared credential's fields are the credential's, typed in its
  * Add form and kept in the keyring, so they are not the node's to validate.
  * Step 1: every stored key must have a place in the schema (a leaf or a
- * group/branch prefix); root `name` and `secureParameters` are tolerated.
+ * group/branch prefix); root `name` and a retired root key an old pipe may
+ * still carry (`RETIRED_ROOT_KEYS`) are tolerated.
  * Step 2: a reachable selector must hold a declared branch.
  * Step 3: every reachable leaf validates against its descriptor. A secret
- * whose value is held encrypted by the engine satisfies its requirement.
+ * held securely elsewhere is the form's to excuse (its `heldSecrets`): the
+ * config alone never says a value is held.
  *
  * @param schema - The service's resolved schema (or the full service definition).
  * @param config - The node's stored config.
@@ -180,7 +189,6 @@ export function validateConfig(schema: Partial<INodeSchema> | undefined, config:
 	// Step 3: reachable leaves (a stale selector is already reported)
 	for (const entry of leaves) {
 		if (stale.has(entry.path) || !isReachable(config, entry, byPath, dotted)) continue;
-		if (isFlagged(entry.property, 'secret') && isStoredSecurely(config, entry.path)) continue;
 		const message = validateLeafValue(entry.property, effectiveValue(config, entry.property, dotted));
 		if (message) problems.push({ path: entry.path, message });
 	}
@@ -208,10 +216,9 @@ export function validateLeafAt(schema: Partial<INodeSchema> | undefined, config:
  * Whether a problem is a value still stored under one of the node's
  * credential's own fields, left by a config written before the field moved to
  * the connection (Qdrant's `url`). It stays an unknown key in
- * {@link validateConfig}, as the server's resolver sees it and as automatic
- * conversion reads it. Only a save passes over it: the node's form has no
- * field to clear it from, so it must not keep the node's own fields from
- * saving.
+ * {@link validateConfig}, as the server's resolver sees it. Only a save
+ * passes over it: the node's form has no field to clear it from, so it must
+ * not keep the node's own fields from saving.
  *
  * @param schema - The node's resolved schema (or the full service definition).
  * @param problem - A problem {@link validateConfig} reported.
@@ -226,8 +233,8 @@ export function isStaleCredentialValue(schema: Partial<INodeSchema> | undefined,
 /**
  * The config a save asks the server to validate: the stored config without
  * the values {@link isStaleCredentialValue} passes over, which the server's
- * resolver would refuse as unknown keys. The node keeps them for automatic
- * conversion; only the check leaves them out.
+ * resolver would refuse as unknown keys. The node keeps them (removing one
+ * is an edit of the pipeline file); only the check leaves them out.
  *
  * @param schema - The node's resolved schema (or the full service definition).
  * @param config - The node's config.
@@ -289,10 +296,13 @@ function walkStored(node: unknown, prefix: string, byPath: Map<string, ILeafEntr
 	}
 	for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
 		const path = `${prefix}${key}`;
-		// Several segments written as one flat dotted key would resolve like the
-		// nested tree, but the engine's encrypt walk descends object by object
-		// and would never find a secret beneath it - only the nested shape is
-		// accepted (a dotted key that IS a declared name is one segment)
+		// Several segments written as one flat dotted key are not what a reader
+		// addressed by path descends to: the value under a flat key is never
+		// reached, so the server's resolver refuses the flat form and only the
+		// nested shape is accepted (a dotted key that IS a declared name is one
+		// segment). The engine's sealing walk was the reader this rule was first
+		// written for, and a flat key left its secret unsealed; that walk is
+		// going, and the rule stands on the resolver.
 		if (key.includes('.') && !names.has(key)) {
 			problems.push({ path, message: `config key "${path}" must be written nested, not as one dotted key` });
 			continue;
@@ -302,7 +312,7 @@ function walkStored(node: unknown, prefix: string, byPath: Map<string, ILeafEntr
 			if (value !== null && value !== undefined) walkStored(value, `${path}.`, byPath, prefixes, names, problems);
 			continue;
 		}
-		if (!prefix && (EDITOR_OWNED_KEYS.has(key) || ENGINE_OWNED_KEYS.has(key))) continue;
+		if (!prefix && (EDITOR_OWNED_KEYS.has(key) || RETIRED_ROOT_KEYS.has(key))) continue;
 		problems.push({ path, message: `unknown config key "${path}"`, unknownKey: true });
 	}
 }

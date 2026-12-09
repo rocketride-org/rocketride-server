@@ -37,7 +37,6 @@ from rocketlib.config import ConfigError
 
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
-from ai.modules.task.task_convert import convert_pipeline
 
 from test.framework.discovery import _parse_service_json
 
@@ -313,50 +312,6 @@ def test_the_config_holds_neither_url_nor_key():
     for stored, name in (({'api_key': 'ck_REAL'}, 'api_key'), ({'base_url': 'https://cognee.example'}, 'base_url')):
         with pytest.raises(ConfigError, match=name):
             _configured_global(stored).beginGlobal()
-
-
-def _convert(config):
-    """Convert one tool_cognee component through the engine's schema: ``(result, its config as it stands)``."""
-    pipe = {
-        'name': 'T',
-        'project_id': 't',
-        'components': [{'id': 'c1', 'provider': _LOGICAL_TYPE, 'name': 'Cognee', 'config': config}],
-    }
-    result = convert_pipeline(pipe)
-    return result, result.pipeline['components'][0]['config']
-
-
-def test_a_pipe_saved_with_a_url_and_a_key_converts_naming_the_server():
-    result, kept = _convert(
-        {'api_key': '${ROCKETRIDE_COGNEE_APIKEY}', 'base_url': 'https://cognee.example/', 'dataset': 'team'}
-    )
-
-    assert not result.errors and result.touched
-    assert kept == {'dataset': 'team'}
-    assert [w['message'] for w in result.warnings] == [
-        f'removed api_key, base_url, which {_LOGICAL_TYPE} no longer takes; the rest of its config is kept as written',
-        'this pipe used the Cognee server https://cognee.example/: choose a Cognee connection with that '
-        "server's URL for this node in Settings > Agent Connections",
-    ]
-
-
-def test_a_pipe_on_the_default_local_server_converts_naming_it():
-    # The URL's user information is never named, nor a query
-    result, kept = _convert({'base_url': 'http://user:pw@localhost:8000?x=1', 'top_k': 7})
-
-    assert not result.errors
-    assert kept == {'top_k': 7}
-    assert any('used the Cognee server http://localhost:8000:' in w['message'] for w in result.warnings)
-    assert not any('pw' in w['message'] for w in result.warnings)
-
-
-def test_a_pipe_on_the_old_profile_keeps_neither_its_url_nor_its_key():
-    # The old profile's URL and key reach the converted config from no side: both are dropped
-    result, kept = _convert({'profile': 'default', 'dataset': 'team'})
-
-    assert not result.errors
-    assert 'base_url' not in json.dumps(kept) and 'api_key' not in json.dumps(kept)
-    assert kept.get('dataset') == 'team'
 
 
 # ---------------------------------------------------------------------------
@@ -1129,11 +1084,16 @@ def test_the_dataset_override_is_off_unless_the_config_turns_it_on(connection, s
     glb.endGlobal()
 
 
-@pytest.mark.parametrize(
-    ('tool_name', 'args'),
-    [('remember', {'text': 'memory'}), ('recall', {'query': 'question'}), ('memory_status', {})],
-)
-def test_a_config_view_that_gives_none_widens_nothing(connection, monkeypatch, tool_name, args):
+@pytest.mark.parametrize('dataset', ['   ', '\t \n'])
+def test_a_dataset_blank_once_trimmed_fails_the_start(connection, dataset):
+    """Whitespace passes the schema's minLength but is no dataset: the node does not start, and builds no client."""
+    glb = _configured_global({'dataset': dataset})
+    with pytest.raises(ValueError, match='tool_cognee: dataset is required'):
+        glb.beginGlobal()
+    assert glb.client is None, 'a client was built for a node that did not start'
+
+
+def test_a_config_view_that_gives_none_widens_nothing(connection, monkeypatch):
     """A view that hands back None, as one the schema's default never filled would: no override, and no dataset at all."""
 
     class _NoneScope:
@@ -1152,16 +1112,12 @@ def test_a_config_view_that_gives_none_widens_nothing(connection, monkeypatch, t
     real = IGlobal.config
     monkeypatch.setattr(IGlobal, 'config', property(lambda self: _NoneScope(real.fget(self))))
     glb = _configured_global({'dataset': 'team', 'allow_dataset_override': True})
-    glb.beginGlobal()
-    assert (glb.dataset, glb.allow_dataset_override) == ('', False)
 
-    # No configured dataset: every call is refused rather than widened to the server's default
-    inst = IInstance()
-    inst.IGlobal = glb
-    inst._settings = types.SimpleNamespace(**_CALL_DEFAULTS)
+    # No configured dataset: the node does not start rather than widen every call to the server's default
     with pytest.raises(ValueError, match='tool_cognee: dataset is required'):
-        getattr(inst, tool_name)(args)
-    glb.endGlobal()
+        glb.beginGlobal()
+    assert (glb.dataset, glb.allow_dataset_override) == ('', False)
+    assert glb.client is None
 
 
 def test_ending_the_control_closes_its_client(connection):

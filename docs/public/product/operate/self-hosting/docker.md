@@ -6,7 +6,9 @@ description: The RocketRide engine ships as a published container image, the sam
 
 # Run the Engine in Docker
 
-The engine ships as a published container image — the same one the
+RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale.
+
+The engine ships as a published container image, the same one the
 [VS Code extension's Docker mode](/clients/vscode) pulls:
 
 ```text
@@ -25,16 +27,19 @@ docker run -d --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 \
   -v rocketride-data:/opt/data \
   --restart unless-stopped \
+  -e RR_APIKEY=rr_local \
   ghcr.io/rocketride-org/rocketride-engine:latest
 ```
 
-This command is enough for the CLI and SDK. For the built-in MCP server use the
-command in [MCP on this engine](#mcp-on-this-engine) instead, which adds one `-e`
-setting. Both commands carry `--platform linux/amd64`, which Apple Silicon needs
-and Intel and AMD machines ignore (see [The image](#the-image)).
+This command serves the CLI, the SDK and the built-in MCP server (see
+[MCP on this engine](#mcp-on-this-engine)). It carries `--platform linux/amd64`,
+which Apple Silicon needs and Intel and AMD machines ignore (see
+[The image](#the-image)).
 
-Point any client at it and go. A client needs a non-empty key, and an engine
-started without one (no `RR_APIKEY`) accepts any value:
+Point any client at it and go. The client sends the key the engine was started
+with. The engine in the image listens on every interface inside the container, so
+it refuses to start without `RR_APIKEY`; pick your own value instead of
+`rr_local` if anything but this machine can reach the port:
 
 ```bash
 export ROCKETRIDE_URI=ws://localhost:5565
@@ -42,8 +47,7 @@ export ROCKETRIDE_APIKEY=rr_local
 ```
 
 The `127.0.0.1:` prefix keeps the engine reachable only from the machine
-itself — the right default, since an engine started without a key accepts any
-non-empty one. Widen it only behind TLS and authentication (see
+itself. Widen it only behind TLS and with a strong key (see
 [Security](/operate/security)).
 
 ## The image
@@ -79,24 +83,20 @@ The engine reads configuration from its environment — pass variables with
 - **MCP OAuth settings** if AI assistants will connect to `/mcp` on this
   engine: `MCP_EXPECTED_AUDIENCE` and friends — see
   [MCP self-hosting](/connect/mcp/http/self-hosting).
+- **`RR_SWITCH_INTERVAL_MS`** (default `1`, from `0.5` to `5`): how long the
+  server's Python interpreter aims to let one thread run before another may
+  take over. It is a target, not a limit: a long-running call into compiled
+  code can hold the interpreter longer, so other requests can still wait. The
+  shorter value reduces how much one pipeline's heavy work slows everyone
+  else's requests, at a little switching overhead; `5` is Python's own
+  default. Any other value stops the engine at start, naming the range.
 
 ## MCP on this engine
 
 The image binds all container interfaces, so the engine treats itself as a
 public bind. For the built-in MCP server at `http://localhost:5565/mcp` to work,
-start the container with a key that starts with `rr_`. The engine reads its own
-key from `RR_APIKEY`. If you already ran the quickstart command, remove that
-container first with `docker rm -f rocketride-engine`; the `rocketride-data`
-volume is kept.
-
-```bash
-docker run -d --name rocketride-engine --platform linux/amd64 \
-  -p 127.0.0.1:5565:5565 \
-  -v rocketride-data:/opt/data \
-  --restart unless-stopped \
-  -e RR_APIKEY=rr_local \
-  ghcr.io/rocketride-org/rocketride-engine:latest
-```
+the container needs a key that starts with `rr_`. The engine reads its own key
+from `RR_APIKEY`, and the [quickstart](#quickstart) command already sets one.
 
 MCP clients then send `Authorization: Bearer rr_local`. The key must start with
 `rr_`. The CLI and SDK must send the same key; they read it from

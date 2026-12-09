@@ -116,18 +116,20 @@ def test_the_sdk_sends_through_the_nodes_own_httpx2_client_to_the_mistral_api(mo
 
 
 def test_the_http_client_is_closed_even_when_the_sdk_fails_to_close(monkeypatch, sent):
-    """close() closes the node's own client even when leaving the SDK's context raises."""
+    """close() never raises: leaving the SDK's context fails, the failure is logged by its type, the client closed."""
     glb = _chat(monkeypatch)
     chat = glb._chat
     _kwargs, built = sent.clients[0]
+    logged = []
+    monkeypatch.setattr(sys.modules[type(chat).__module__], 'warning', lambda msg, *a, **kw: logged.append(str(msg)))
 
     def fail(*args):
-        raise RuntimeError('the SDK failed to close')
+        raise RuntimeError(f'the SDK failed to close with {KEY}')
 
     chat._client.__exit__ = fail
-    with pytest.raises(RuntimeError, match='failed to close'):
-        chat.close()
+    chat.close()
     assert built.is_closed
+    assert logged == ['Closing the Mistral client failed: RuntimeError']
 
 
 def test_the_environment_turns_on_no_telemetry_exporter(monkeypatch, sent):

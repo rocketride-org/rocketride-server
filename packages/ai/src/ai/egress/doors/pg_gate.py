@@ -161,6 +161,7 @@ import ssl
 import struct
 import sys
 import threading
+import urllib.parse
 import weakref
 from typing import Any, Callable, Deque, Dict, FrozenSet, List, Optional, Set, Tuple
 
@@ -461,6 +462,12 @@ def _refused(name: str, why: str) -> str:
     return f'the door connection parameter {name} is not supported: {why}'
 
 
+def _libpq_lacks(name: str, version: int) -> str:
+    """The sentence of an honoured parameter this server's libpq does not know (:data:`NEWER_LIBPQ`): never its value."""
+    library = f'libpq {version // 10000}' if version else 'libpq of an unknown version'
+    return f"this server's PostgreSQL client library ({library}) does not support {name}; remove it from the connection"
+
+
 #: The DSN's parameters, as the gate takes them (spec §2 as implemented). ``honoured``: the gate's upstream
 #: login does what libpq would do with it. ``passed``: sent on in the upstream StartupMessage (the libpq side's
 #: own values win). ``moot``: accepted, and changes nothing the gate does (GSS is never spoken; a Unix socket
@@ -581,6 +588,28 @@ LOOPBACK_PINS: Tuple[Tuple[str, str, int], ...] = (
     ('max_protocol_version', '3.0', 180000),
 )
 
+#: The honoured parameters only a newer libpq knows, each with the libpq version that first knows it. An older
+#: libpq cannot read a DSN that names one (it refuses a parameter it does not know as unreadable text), so there
+#: the gate refuses it by name (:func:`_libpq_lacks`), after its value is checked. Every other honoured parameter
+#: is known to libpq 17: sslnegotiation since 17; require_auth, load_balance_hosts and sslcertmode since 16;
+#: sslsni and sslcrldir since 14; channel_binding, sslpassword and ssl_min/max_protocol_version since 13;
+#: gssencmode and tcp_user_timeout since 12; the rest older.
+NEWER_LIBPQ: Dict[str, int] = {
+    'min_protocol_version': 180000,
+    'max_protocol_version': 180000,
+}
+
+#: The values some honoured parameters take; any other is refused in words (:func:`_check_value`).
+_TAKEN_VALUES: Dict[str, Tuple[str, ...]] = {
+    'gssencmode': ('disable', 'prefer'),
+    'sslnegotiation': ('postgres',),
+    'load_balance_hosts': ('disable',),
+    'sslcertmode': ('disable', 'allow'),
+    'min_protocol_version': ('3.0',),
+    'max_protocol_version': ('3.0', '3.2', 'latest'),
+    'sslsni': ('0', '1'),
+}
+
 
 # ==== Errors =====================================================================
 
@@ -655,6 +684,229 @@ def _read_dsn(dsn: str) -> Dict[str, str]:
         return dict(psycopg2.extensions.parse_dsn(_libpq_dsn(dsn)))
     except Exception:  # noqa: BLE001 - libpq's words quote the DSN: none of them reach anyone
         raise GateRefusal(DSN_UNREADABLE) from None
+
+
+# ---- The pre-scan: the names as written, before libpq reads them -------------------------------------------------
+#
+# libpq refuses a DSN naming a parameter it does not know as unreadable text, so on an older libpq a parameter
+# only a newer one knows (sslkeylogfile, the oauth_* and scram_* keys, min/max_protocol_version: libpq 18) would be
+# refused as DSN_UNREADABLE, while a newer libpq lets read_config refuse it by name. The pre-scan reads the names
+# and values with libpq's own grammar, so the gate's lists decide whatever libpq runs here. It may only ADD
+# refusals:
+#   (a) nothing the pre-scan reads is ever passed on, or used to build anything sent: it only names refusals;
+#   (b) the authoritative check stays where it was: Step 1 over libpq's own parse (parse_dsn). A name the
+#       pre-scan passes but libpq's parse holds is still refused there;
+#   (c) text the pre-scan cannot read refuses nothing by itself: it goes to parse_dsn as before (DSN_UNREADABLE
+#       stays the answer for text libpq cannot read either);
+#   (d) it names only a parameter of the gate's own closed lists (REFUSED, NEWER_LIBPQ). Any other word in a
+#       name's place may be a piece of a value (a password holding an unencoded '/' or '?', or a blank), unbounded
+#       and, decoded from a URI, holding a newline: it is never echoed, and goes to libpq as before (unreadable
+#       where libpq does not know it, Step 1's refusal by name where libpq knows it and the gate does not).
+
+#: libpq's blanks (``isspace`` in the C locale): they end a key=value name and an unquoted value.
+_BLANKS = frozenset(' \t\n\v\f\r')
+
+#: The prefixes that make libpq read a DSN as a URI (``uri_prefix_length``), matched exactly as it does.
+_URI_PREFIXES = ('postgresql://', 'postgres://')
+
+#: A percent sign libpq's URI decoding refuses: not followed by two hex digits.
+_BAD_PERCENT = re.compile(r'%(?![0-9A-Fa-f]{2})')
+
+
+def _uri_decode(text: str) -> Optional[str]:
+    """
+    One URI piece as libpq decodes it (``conninfo_uri_decode``): ``%XX`` decoded, ``+`` left as it is.
+
+    A literal space is left to libpq: libpq 18 drops one at either end and refuses one inside (``%20`` is kept as
+    part of the text), and an older libpq may not, so the pre-scan does not guess.
+
+    Returns:
+        The decoded text, or None where libpq refuses it (a malformed escape, ``%00``, or bytes that are not UTF-8)
+        or where the text holds a literal space.
+    """
+    if ' ' in text or _BAD_PERCENT.search(text) or '%00' in text:
+        return None
+    try:
+        return urllib.parse.unquote(text, encoding='utf-8', errors='strict')
+    except UnicodeDecodeError:
+        return None
+
+
+def _uri_query(rest: str) -> Optional[str]:
+    """
+    The query of a URI (after its ``postgresql://``), found as libpq walks it (``conninfo_uri_parse_options``).
+
+    The user information runs to an ``@`` met before any ``/``; then each host of the comma-separated list is a
+    bracketed IPv6 address or a name, with an optional port, up to ``/`` or ``?``; then the database name up to
+    ``?``. A ``?`` inside the user information or a bracketed address is not the query's start.
+
+    Returns:
+        The query's text (empty when there is none), or None for an unclosed bracket.
+    """
+    for index, char in enumerate(rest):
+        if char in '@/':
+            if char == '@':
+                rest = rest[index + 1 :]
+            break
+    at = 0
+    while True:
+        if rest.startswith('[', at):
+            close = rest.find(']', at)
+            if close < 0:
+                return None
+            at = close + 1
+        while at < len(rest) and rest[at] not in ',/?':
+            at += 1
+        if at < len(rest) and rest[at] == ',':
+            at += 1
+            continue
+        break
+    if at < len(rest) and rest[at] == '/':
+        mark = rest.find('?', at)
+        return rest[mark + 1 :] if mark >= 0 else ''
+    return rest[at + 1 :] if at < len(rest) else ''
+
+
+def _scan_uri(text: str) -> Optional[Dict[str, str]]:
+    """
+    A URI's query parameters as libpq reads them (``conninfo_uri_parse_params``), decoded; the last of a repeat wins.
+
+    Each ``&``-separated piece is one key, one ``=`` and a value (a trailing ``&`` is allowed); ``ssl=true`` is
+    libpq's own alias of ``sslmode=require``. The host, port, user, password and database the URI carries before
+    its query are parameters the gate always takes, so they are not scanned.
+
+    Returns:
+        The parameters, or None where libpq's grammar refuses the text.
+    """
+    prefix = next(prefix for prefix in _URI_PREFIXES if text.startswith(prefix))
+    query = _uri_query(text[len(prefix) :])
+    if query is None:
+        return None
+    params: Dict[str, str] = {}
+    if not query:
+        return params
+    pieces = query.split('&')
+    if len(pieces) > 1 and not pieces[-1]:
+        pieces.pop()
+    for piece in pieces:
+        if piece.count('=') != 1:
+            return None
+        raw_name, raw_value = piece.split('=')
+        name, value = _uri_decode(raw_name), _uri_decode(raw_value)
+        if name is None or value is None:
+            return None
+        if name == 'ssl' and value == 'true':
+            name, value = 'sslmode', 'require'
+        params[name] = value
+    return params
+
+
+def _scan_keywords(text: str) -> Optional[Dict[str, str]]:
+    """
+    Key=value text as libpq reads it (``conninfo_parse``); the last of a repeat wins.
+
+    Each parameter is a name, optional blanks, ``=``, optional blanks, then a value: one in single quotes (a
+    backslash takes the next character as it is, the closing quote ends it, and the next name may follow at once),
+    or an unquoted one that a blank ends (a backslash takes the next character as it is, a blank among them).
+
+    Returns:
+        The parameters, or None where libpq's grammar refuses the text (no ``=``, an empty name, an open quote).
+    """
+    params: Dict[str, str] = {}
+    at, end = 0, len(text)
+    while at < end:
+        if text[at] in _BLANKS:
+            at += 1
+            continue
+        start = at
+        while at < end and text[at] != '=' and text[at] not in _BLANKS:
+            at += 1
+        name = text[start:at]
+        while at < end and text[at] in _BLANKS:
+            at += 1
+        if not name or at >= end or text[at] != '=':
+            return None
+        at += 1
+        while at < end and text[at] in _BLANKS:
+            at += 1
+        value: List[str] = []
+        if at < end and text[at] == "'":
+            at += 1
+            while True:
+                if at >= end:
+                    return None
+                char = text[at]
+                if char == '\\':
+                    if at + 1 < end:
+                        value.append(text[at + 1])
+                    at += 2
+                    continue
+                at += 1
+                if char == "'":
+                    break
+                value.append(char)
+        else:
+            while at < end and text[at] not in _BLANKS:
+                if text[at] == '\\':
+                    if at + 1 < end:
+                        value.append(text[at + 1])
+                    at += 2
+                else:
+                    value.append(text[at])
+                    at += 1
+        params[name] = ''.join(value)
+    return params
+
+
+def _scan_dsn(dsn: str) -> Optional[Dict[str, str]]:
+    """
+    The pre-scan: a DSN's parameter names and values as libpq's grammar reads them, whatever libpq runs here.
+
+    A URI (``postgresql://`` or ``postgres://``, a SQLAlchemy driver dropped) gives its query's parameters;
+    any other text is read as key=value text. Only ever used to refuse (see the rules above).
+
+    Returns:
+        The parameters (the last of a repeat wins, as libpq), or None for text it cannot read (or no text at all:
+        libpq's parse then answers DSN_UNREADABLE, as it always has).
+    """
+    if not isinstance(dsn, str):
+        return None
+    text = _libpq_dsn(dsn)
+    if '\x00' in text:
+        return None
+    if text.startswith(_URI_PREFIXES):
+        return _scan_uri(text)
+    return _scan_keywords(text)
+
+
+def _check_names(params: Dict[str, str]) -> None:
+    """
+    Step 1 of :func:`read_config`: every parameter is one the gate takes, with a value it takes.
+
+    Raises:
+        GateRefusal: The first parameter refused (:data:`REFUSED`), one the doors do not know
+            (:data:`PARAMETERS`), or a refused value (:data:`REFUSED_VALUES`), named.
+    """
+    for name in params:
+        if name in REFUSED:
+            raise GateRefusal(_refused(name, REFUSED[name]))
+        if name not in PARAMETERS:
+            raise GateRefusal(_refused(name, 'it is not one the doors know'))
+    for (name, value), why in REFUSED_VALUES.items():
+        if params.get(name, '').strip().lower() == value:
+            raise GateRefusal(_refused(name, why))
+
+
+def _check_value(params: Dict[str, str], name: str) -> None:
+    """
+    A parameter of :data:`_TAKEN_VALUES`, when named, holds one of the values the gate takes.
+
+    Raises:
+        GateRefusal: Any other value, named by its parameter (never the value).
+    """
+    values = _TAKEN_VALUES[name]
+    if params.get(name) and params[name] not in values:
+        raise GateRefusal(_refused(name, f'it is not one of {", ".join(values)}'))
 
 
 def _whole(params: Dict[str, str], name: str, low: int, high: int) -> Optional[int]:
@@ -854,19 +1106,34 @@ def read_config(dsn: str, connect_timeout: Optional[float], *, hosted: bool = Fa
         The configuration.
 
     Raises:
-        GateRefusal: A parameter or value the gate does not take, named; never its value, the DSN or a host.
+        GateRefusal: A parameter or value the gate does not take, or an honoured parameter this server's libpq
+            does not know (:data:`NEWER_LIBPQ`), named; never its value, the DSN or a host.
     """
+    # Step 0: the pre-scan, before libpq reads the text. libpq refuses a whole DSN naming a parameter it does not
+    # know, so without it a parameter only a newer libpq knows would be refused by name on that libpq and as
+    # unreadable text on an older one. It only adds refusals, and names only a parameter of REFUSED or NEWER_LIBPQ
+    # (the rules at _scan_dsn); libpq's own reading below is what Step 1 checks and what the gate uses
+    scanned = _scan_dsn(dsn)
+    if scanned is not None:
+        for name in scanned:
+            if name in REFUSED:
+                raise GateRefusal(_refused(name, REFUSED[name]))
+        newer = [name for name in NEWER_LIBPQ if name in scanned]
+        version = _libpq_version() if newer else 0
+        for name in newer:
+            # Every value first: a bad one is refused for being bad, whatever libpq runs here
+            value = scanned[name].strip().lower()
+            for (refused, bad), why in REFUSED_VALUES.items():
+                if refused == name and value == bad:
+                    raise GateRefusal(_refused(name, why))
+            _check_value(scanned, name)
+        for name in newer:
+            if version < NEWER_LIBPQ[name]:
+                raise GateRefusal(_libpq_lacks(name, version))
     params = _read_dsn(dsn)
 
-    # Step 1: every parameter is one the gate takes, with a value it takes
-    for name in params:
-        if name in REFUSED:
-            raise GateRefusal(_refused(name, REFUSED[name]))
-        if name not in PARAMETERS:
-            raise GateRefusal(_refused(name, 'it is not one the doors know'))
-    for (name, value), why in REFUSED_VALUES.items():
-        if params.get(name, '').strip().lower() == value:
-            raise GateRefusal(_refused(name, why))
+    # Step 1: every parameter libpq read is one the gate takes, with a value it takes (whatever the pre-scan read)
+    _check_names(params)
 
     # Step 2: the hosts: names (no Unix socket), addresses and ports, as libpq pairs them
     names = [part.strip() for part in params.get('host', '').split(',')] if params.get('host') else []
@@ -911,17 +1178,8 @@ def read_config(dsn: str, connect_timeout: Optional[float], *, hosted: bool = Fa
     if binding not in CHANNEL_BINDINGS:
         raise GateRefusal(_refused('channel_binding', f'it is not one of {", ".join(CHANNEL_BINDINGS)}'))
     require = _require_auth(params['require_auth']) if params.get('require_auth') else None
-    for name, values in (
-        ('gssencmode', ('disable', 'prefer')),
-        ('sslnegotiation', ('postgres',)),
-        ('load_balance_hosts', ('disable',)),
-        ('sslcertmode', ('disable', 'allow')),
-        ('min_protocol_version', ('3.0',)),
-        ('max_protocol_version', ('3.0', '3.2', 'latest')),
-        ('sslsni', ('0', '1')),
-    ):
-        if params.get(name) and params[name] not in values:
-            raise GateRefusal(_refused(name, f'it is not one of {", ".join(values)}'))
+    for name in _TAKEN_VALUES:
+        _check_value(params, name)
 
     # Step 4: TLS as libpq reads sslmode (require with a root certificate file checks the CA)
     mode = params.get('sslmode', 'prefer') or 'prefer'
@@ -1075,10 +1333,20 @@ def _runner() -> _Runner:
 
 
 def _libpq_version() -> int:
-    """The libpq psycopg2 is built on (``psycopg2.__libpq_version__``), 0 when unknown."""
-    import psycopg2  # noqa: PLC0415 - only a PostgreSQL target needs the driver
+    """
+    The libpq this process loaded (``psycopg2.extensions.libpq_version()``), 0 when it cannot be told.
 
-    return int(getattr(psycopg2, '__libpq_version__', 0) or 0)
+    The library loaded, not the one psycopg2 was built against (``psycopg2.__libpq_version__``): a wheel built on
+    one libpq can load another, and what the loaded one parses is what counts. Unknown (no such call, or it
+    fails) is the conservative answer, 0: no parameter of :data:`NEWER_LIBPQ` is handed to it (each is refused by
+    name) and only the version-independent :data:`LOOPBACK_PINS` are passed, so nothing it may not know reaches it.
+    """
+    try:
+        import psycopg2.extensions  # noqa: PLC0415 - only a PostgreSQL target needs the driver
+
+        return int(psycopg2.extensions.libpq_version() or 0)
+    except Exception:  # noqa: BLE001 - any failure to tell is the same unknown version
+        return 0
 
 
 class _DaemonExecutor(concurrent.futures.Executor):
@@ -1620,6 +1888,21 @@ class Gate:
     def held(self) -> int:
         """The bytes this connection holds in the byte pool now."""
         return self._holder.held
+
+    def try_reserve(self, size: int) -> bool:
+        """
+        Reserve ``size`` more bytes for this connection only when the pool grants them at once; never waits (any thread).
+
+        Args:
+            size: Bytes.
+
+        Returns:
+            True when reserved; False when they do not fit now, or a waiter of its parties is ahead.
+        """
+        size = max(0, int(size))
+        # No limit note on a refusal: no caller sees it (the old path's own ask follows), so a later refusal on this
+        # connection never names the limit that held only this ask
+        return size == 0 or self._memory.try_reserve(self._holder, size, note=False)
 
     def reserve(self, size: int, deadline: Optional[float] = None) -> bool:
         """
@@ -2913,6 +3196,7 @@ __all__ = [
     'MAX_STRANGERS',
     'MAX_STRANGER_BYTES',
     'MODES',
+    'NEWER_LIBPQ',
     'PARAMETERS',
     'PASS_COLUMN',
     'REFUSED',

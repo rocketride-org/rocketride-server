@@ -144,8 +144,8 @@
 			"title": "Max result rows",
 			"default": 25000,
 			"minimum": 1,
-			"maximum": 1000000,
-			"description": "Maximum number of rows returned by a query. Also caps the raw EXECUTE path; a query that exceeds it fails rather than streaming unbounded results.",
+			"maximum": 25000,
+			"description": "Maximum number of rows returned by a query, at most 25,000. Also caps the execute tool's raw AQL; a statement that exceeds it fails rather than streaming unbounded results.",
 			"param": true,
 			"tool": false
 		},
@@ -153,7 +153,7 @@
 			"type": "boolean",
 			"title": "Allow direct query execution",
 			"default": false,
-			"description": "Permit QuestionType.EXECUTE callers to run raw AQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue AQL directly."
+			"description": "Permit the execute tool function to run raw AQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue AQL directly."
 		}
 	},
 	//
@@ -192,6 +192,13 @@
 				"database": "_system"
 			}
 		},
-		"dropped": []
+		"dropped": [],
+		//
+		// max_execute_rows allowed up to 1,000,000 before; the schema caps it at
+		// 25,000 now, as on the other graph nodes, so a stored value past it is
+		// clamped to 25,000 with a warning naming the old value, in either
+		// format, and the pipe still loads.
+		//
+		"clamped": ["max_execute_rows"]
 	}
 }

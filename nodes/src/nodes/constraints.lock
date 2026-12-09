@@ -1302,6 +1302,8 @@ pyproject-hooks==1.2.0
     # via build
 pyreadline3==3.5.6 ; sys_platform == 'win32'
     # via humanfriendly
+pysocks==1.7.1
+    # via -r nodes/src/nodes/tool_google_workspace/requirements.txt
 pyspnego==0.12.1
     # via
     #   -r nodes/src/nodes/text_output/requirements.txt

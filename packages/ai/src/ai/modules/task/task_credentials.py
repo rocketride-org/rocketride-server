@@ -23,8 +23,8 @@
 """
 A node's credential: what its service declares, which keyring row it runs on, and the value it reads.
 
-The format is the credentials add-on spec (``credentials-addon-spec.md``) on
-the egress proxy plan §4, as Appendix M.3.3 settles it. A node that reaches an
+The format is the credentials add-on spec (``credentials-addon-spec.md``),
+as Appendix M.3.3 settles it. A node that reaches an
 outside service with a key says so in its ``services.json``, in a top-level
 block beside ``properties``, which names a credential type and declares its form::
 
@@ -41,8 +41,10 @@ reads only the block's ``type``, which must be one the server knows
 (``ai.egress.credential_types``), and ``scopes``: fixed names, field values
 (a collection) and field maps (the names listed for an enum field's current
 value). Fixed names and map values are short names and travel in the label;
-a field value (a target) never does, it is kept on the control, where the
-proxy reads it for the type's rules. :func:`credential_decl` is the one place
+a field value (a target) never does, it is kept on the control, where a
+start checks it against the connection's list (a credential fetch checks it
+again only for a caller other than the control's own).
+:func:`credential_decl` is the one place
 that reads the block and enforces the spec's loader rules for scopes (§2),
 every fixed name and map value one the type's scopes field takes included.
 
@@ -127,6 +129,7 @@ from ai.egress.login.lane import LOGIN_TIER_REFUSAL, LOGIN_TIERS
 
 from .address import SEGMENT_PATTERN
 from .pipeline import PLACEHOLDER
+from .state_key import PIN_REFUSED, pin_store, store_holds, store_pattern
 from .types import TaskError
 
 if TYPE_CHECKING:
@@ -248,9 +251,9 @@ class ScopeField:
         per_call: Declared ``"perCall": true``: the field is a parameter
             the caller sets on each call (a bucket an agent chooses), so its
             value takes no part in the grant: the node is granted every
-            target its connection lists, and the egress proxy judges each
-            request's target against that list (D3 amended). Never a value
-            from the request widens the grant.
+            target its connection lists, and the credential fetch hands the
+            node that list (``scopes``). Never a value from the request widens
+            the grant.
     """
 
     field: str
@@ -493,7 +496,8 @@ def credential_decl(
     Raises:
         ValueError: The block breaks a rule: not one object (a node has at
             most one credential), a type the server does not know (with
-            the reason, for a declared type it cannot read), a name that
+            the reason, for a declared type it cannot read, and with the
+            node store's, while it serves no nodes), a name that
             cannot travel in a label, a fixed name or map value the type's
             scopes field does not take (rule 3), a scope field on a type
             with no scopes field (its targets could never be allowed), or a
@@ -520,7 +524,12 @@ def credential_decl(
         refusal = table.refusal(kind)
         if refusal is not None:
             raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which the server cannot read: {refusal}')
-        raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which is no credential type the server knows')
+        # A type only a served node declares is unknown while the node store serves nothing: say why
+        from . import node_store
+
+        unserved = node_store.unavailable()
+        why = f'; the node store serves no nodes in this process: {unserved}' if unserved else ''
+        raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which is no credential type the server knows{why}')
     rule = scope_rule((schemas if schemas is not None else load_credential_types()).get(kind), kind)
 
     # Step 3: the scopes, each a fixed name, a field value or a field map.
@@ -703,12 +712,11 @@ def read_when(
                     f'{where} names "{key}", which is a parameter: '
                     'a when setting must be configuration, which no call can set'
                 )
-            # A secret setting is lifted into the pipe's encrypted secureParameters once it is
-            # saved, and the server never decrypts: only whether it is set can be read
+            # A secret's text is never compared: only whether it is set can be read
             if leaf.descriptor.get('secret') is True and values != [None]:
                 raise ValueError(
-                    f'{where} gives "{key}" {values!r}, but "{key}" is a secret setting, which a saved pipe '
-                    'keeps encrypted: only [null] (whether it is set) can be listed'
+                    f'{where} gives "{key}" {values!r}, but "{key}" is a secret setting, whose text is never compared: '
+                    'only [null] (whether it is set) can be listed'
                 )
             # A setting that never holds text never equals one
             kind = leaf.descriptor.get('type')
@@ -738,7 +746,7 @@ def _read_matches(raw: Any, kind: str, ctype: Any, resolved: Any) -> Tuple[Tuple
     Args:
         raw: The block's ``matches`` as authored, or None.
         kind: The credential type.
-        ctype: The type as the proxy serves it, for its fields.
+        ctype: The type as the server's table holds it (``credential_types``), for its fields.
         resolved: The type as the engine resolved it, for which fields are secret.
 
     Returns:
@@ -981,53 +989,6 @@ def applies(decl: CredentialDecl, provider: str, stored: Any) -> bool:
     return when_holds(decl.when, provider, stored)
 
 
-def secured_paths(config: Any) -> FrozenSet[str]:
-    """
-    The paths a stored config holds encrypted: its ``secureParameters.secure`` list (plain text, never decrypted).
-
-    Args:
-        config: A component's config as stored.
-
-    Returns:
-        The dotted paths; none when the config holds no well-formed block.
-    """
-    block = config.get('secureParameters') if isinstance(config, Mapping) else None
-    listed = block.get('secure') if isinstance(block, Mapping) else None
-    return frozenset(path for path in listed if isinstance(path, str)) if isinstance(listed, list) else frozenset()
-
-
-def _secret_settings(provider: str, schema: Optional[Mapping[str, Any]], keys: Iterable[str]) -> FrozenSet[str]:
-    """
-    The keys among ``keys`` that the node's schema declares ``"secret": true`` at the root.
-
-    Only such a setting's path is listed in ``secureParameters.secure`` by the engine's
-    encrypt, so only its listing says the setting is set.
-
-    Args:
-        provider: The component's provider.
-        schema: The node's resolved schema; the engine's for ``provider`` when None.
-        keys: The ``when``'s keys.
-
-    Returns:
-        Those keys; none when no schema can be read (a listing then counts for nothing, so
-        the declaration applies: fail closed).
-    """
-    if schema is None:
-        try:
-            schema = node_config.node_schema(provider)
-        except Exception:
-            schema = None
-    if not isinstance(schema, Mapping):
-        return frozenset()
-    index = _index_schema(dict(schema))
-    found = set()
-    for key in keys:
-        leaf = index.leaves.get(key)
-        if leaf is not None and leaf.descriptor.get('secret') is True:
-            found.add(key)
-    return frozenset(found)
-
-
 def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[str, Any]] = None) -> bool:
     """
     Whether a ``when`` holds on a node's config: the one place that decides one.
@@ -1054,16 +1015,11 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
     rules it out, and a node that may need a connection is asked for one,
     a key that may be the connection's secret is dropped (fail closed).
 
-    A key a saved pipe holds encrypted (a ``"secret": true`` setting the
-    engine lifted into ``secureParameters``: named in its ``secure`` list,
-    absent from the tree) is PRESENT: an opaque set value, never null or
-    empty, equal to no text. The server never decrypts, and the node reads
-    the decrypted value, so a Slack pipe saved with its webhook URL stays in
-    webhook mode. :func:`read_when` lets a secret setting list only null. A
-    key the schema does not declare secret is never read so (the engine lists
-    none: a hand-edited list cannot turn a declaration off), and the engine
-    leaves an EMPTY secret in the tree unlisted, so the server reads it empty
-    as the node does.
+    A key is set only by a value in the config's tree. A ``secureParameters``
+    block is not read: the converter removes one, unopened, before
+    anything reads a config, so a setting that lived only in it is empty here,
+    as it is to the node. :func:`read_when` lets a secret setting list only
+    null.
 
     Args:
         when: The ``when`` pairs (:func:`read_when`).
@@ -1096,15 +1052,8 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
         # its default; a key with neither cannot be determined
         values, missing = _stored_when_values(when, provider, config, schema), _UNKNOWN
 
-    # Step 4: each key whose value is determined holds one of its values. A secret key
-    # the config holds encrypted (named in secureParameters.secure, its tree holding none,
-    # as the engine's decrypt restores it) is set: opaque, never empty, no text. Only a
-    # key the schema declares secret: the engine lists no other, so a list naming one
-    # was edited by hand, and never turns a declaration off
-    secured = secured_paths(config) & _secret_settings(provider, schema, [key for key, _listed in when])
+    # Step 4: each key whose value is determined holds one of its values
     for key, listed in when:
-        if key in secured and key not in config:
-            return False
         value = values.get(key, missing)
         if value is _UNKNOWN:
             continue
@@ -1156,8 +1105,9 @@ class NodeScopes:
         names: Short names (fixed names and map values): they travel in the
             label, and the node's credential value carries them.
         targets: Names read from the node's config (a collection): never in
-            the label; kept on the control, where the egress proxy reads them
-            for the type's rules (``$scopes``).
+            the label; kept on the control, where a start checks them against
+            the connection's list (a credential fetch checks them again only
+            for a caller other than the control's own).
         per_call: The node's target is chosen per call: it is granted every
             target its connection lists (``targets`` is empty).
     """
@@ -1331,12 +1281,12 @@ def node_scopes(
         TaskError: TASK_INVALID_ARGUMENT naming the node and the field, never
             its value: a scope field set from the environment
             (:data:`LITERAL_RULE`), one the node's config does not hold or
-            holds empty (V2), a target that is not text, that the egress
-            proxy could never match (``rules.target_refusal``: a "/", "\\",
+            holds empty (V2), a target that is not text, that is not one
+            plain name (``rules.target_refusal``: a "/", "\\",
             "%", a dot segment or a control character) or that the type's
             scopes field does not take (V3), or a mapped field's value the
             map lists nothing for. Fixed names and map values are short
-            names (``[a-z0-9_]``), which the proxy always matches.
+            names (``[a-z0-9_]``), which that rule always takes.
     """
     names: List[str] = []
     targets: List[str] = []
@@ -1381,10 +1331,10 @@ def node_scopes(
                     found = [name.strip() if isinstance(name, str) else name for name in found]
                 if not all(isinstance(name, str) and name for name in found):
                     raise refuse(f'{scope.field} holds a value that is not a name')
-                # A target the proxy would never match ("/", "\", "%", a dot
+                # A target that is not one plain name ("/", "\", "%", a dot
                 # segment, a control character: the service could read the
-                # path another way) refused here, with the proxy's and the
-                # keyring's one message, never later as access no connection gets
+                # path another way) refused here, with the keyring's one
+                # message, never later as access no connection gets
                 if not all(usable_target(name) for name in found):
                     raise refuse(target_refusal(scope.field))
                 # A login type's tiers and databases share one scopes list (E6
@@ -2495,8 +2445,8 @@ class NodeCredential:
     """
     One credentialed node's resolution, kept on its control as one unit (``TaskControl.credentials``).
 
-    The egress proxy reads it from its own thread. The row, its scopes and
-    the value are one record, replaced whole with the map that holds it, so a
+    The credential fetch (``node_credentials``) reads it. The row, its scopes
+    and the value are one record, replaced whole with the map that holds it, so a
     reader never pairs one spec's row with another spec's scopes.
 
     Attributes:
@@ -2514,12 +2464,12 @@ class NodeCredential:
     value: Dict[str, Any] = field(hash=False)
 
 
-#: A connection-field placeholder of a pinned endpoint key (``task_convert.STATE_KEY_FIELD``).
+#: A connection-field placeholder of a pinned endpoint key (``state_key.STATE_KEY_FIELD``).
 _STATE_FIELD = re.compile(r'\{=([^{}|]+)\}')
 
-#: The connection fields a pinned endpoint key may hold: the S3 access key ID, which the old key held and every
-#: object URL showed. A pin naming any other field gives no key: the pin is in the node's config, which a pipe's
-#: author can write, so it is held to the rule the conversion writes it by (``legacy.stateKey``)
+#: The connection fields a pinned endpoint key may hold: the S3 access key ID, which the key held and every object
+#: URL showed. A pin naming any other field gives no key: the pin is in the node's config, which a pipe's author can
+#: write, so it is held to the node's own rule (its services file's ``stateKeyRule``)
 _STATE_FIELDS = frozenset({'accessKeyId'})
 
 
@@ -2554,61 +2504,61 @@ def _plain_field(type_name: str, name: str) -> bool:
     return bool(found) and not any(prop.get('secret') is True for prop in found)
 
 
-#: The connection field a converted store node's connection keeps its store's address in.
+#: The connection field a store node's connection keeps its store's address in.
 _STORE_FIELD = 'endpoint'
 
 
 def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     """
-    The old endpoint key a converted store node runs with, from its pin and its run's connection (O14/A9).
+    The endpoint key a store node runs with, from its pin and its run's connection.
 
-    The conversion pinned the node's OLD endpoint key (``task_convert``
-    ``_Component.state_key``), which named the node's delta state and the
-    authority of every object URL it produced. The pin holds while the run's
-    connection is for the store the key belongs to: the host (and a port
-    other than 80 or 443, and a base path: ``task_convert.store_pattern``,
-    the one normalisation both sides use) of the connection's store (its
-    ``endpoint`` field, else its saved origin) matches one of the pin's
-    ``store`` patterns, exactly or as a ``.suffix``; on AWS's own domains a
-    suffix holds only for an S3 service endpoint (``task_convert.store_holds``).
-    A connection for another store gets no key, so the node keys by its
-    connection and scans in full once, as a change of the old url did.
+    A store node that keeps an endpoint key from before it keyed by its
+    connection holds it as a pin (``state_key``): the key named the node's
+    delta state and the authority of every object URL it produced, so with it
+    the node neither scans in full again nor makes new URLs. The pin holds
+    while the run's connection is for the store the key belongs to: the host
+    (and a port other than 80 or 443, and a base path:
+    ``state_key.store_pattern``, the one normalisation both sides use) of the
+    connection's store (its ``endpoint`` field, else its saved origin) matches
+    one of the pin's ``store`` patterns, exactly or as a ``.suffix``; on AWS's
+    own domains a suffix holds only for an S3 service endpoint
+    (``state_key.store_holds``). A connection for another store gets no key,
+    so the node keys by its connection and scans in full once.
 
     A ``{=field}`` placeholder is filled from the connection's fields. THE
     ONE EXCEPTION to "the engine never sees the connection": the S3 key held
     the pipe's access key ID, so the key the engine gets holds the
     connection's accessKeyId, a PLAIN field of the type, exactly what the
-    engine held and what every object URL showed before the conversion.
-    Nothing else of the connection goes with it: a placeholder naming any
-    other field (:data:`_STATE_FIELDS`), or a field the type declares
-    ``"secret": true``, is never filled, and the pin then gives no key.
+    engine held and what every object URL showed. Nothing else of the
+    connection goes with it: a placeholder naming any other field
+    (:data:`_STATE_FIELDS`), or a field the type declares ``"secret": true``,
+    is never filled, and the pin then gives no key.
 
-    The pin itself must be one the conversion makes (:func:`~.task_convert.converter_pin`
-    against the node's own ``legacy.stateKey`` rule): it sits in the node's
+    The pin itself must be one the node's rule makes (``state_key.pin_store``
+    against the services file's ``stateKeyRule``): it sits in the node's
     config, which a pipe's author can write, and the key it fills is the
     endpoint's subkey: the authority of every object URL the node makes and
-    the service's ``key`` (``IServiceEndpoint::getConfig``). The converted
-    store nodes (objstore, azure) declare no ``sync`` capability, so the
+    the service's ``key`` (``IServiceEndpoint::getConfig``). The store nodes
+    with a rule (objstore, azure) declare no ``sync`` capability, so the
     engine never opens its key store under that subkey (endpoint.cpp, only
     for SYNC endpoints): a key reaches no state another caller holds. A pin
     of the author's own making (another store's key, store patterns wider
     than the key's own store) still gives no key, and a log line says so.
 
-    A pin with no ``store`` was kept from a ``${ROCKETRIDE_*}`` variable
-    (``task_convert._Component.state_key_deferred``). It arrives filled by
-    the run's own substitution, as every node's config is, and its store is
-    the one the rule makes from that key (``task_convert.pin_store``): while
-    the variable holds the value the old node ran with, the key is the old
-    one; an unset variable gives no key.
+    A pin with no ``store`` holds a key set from a ``${ROCKETRIDE_*}``
+    variable. It arrives filled by the run's own substitution, as every
+    node's config is, and its store is the one the rule makes from that key
+    (``state_key.pin_store``): while the variable holds the value it had, the
+    key is the same; an unset variable gives no key.
 
     Args:
         pin: The node's pin as the run filled it: ``{"key": template, "store": [patterns]}``,
-            or ``{"key": template}`` for one kept from a variable.
+            or ``{"key": template}`` for one set from a variable.
         account: The keyring row the node runs on (its non-secret fields only).
-        rule: The node's ``legacy.stateKey`` rule (``task_convert.state_key_rule``).
+        rule: The node's ``stateKeyRule`` (``state_key.state_key_rule``).
 
     Returns:
-        The key, or None when the pin is malformed or not one the conversion
+        The key, or None when the pin is malformed or not one the rule
         makes, the connection is for another store, or a placeholder names a field that is not the access
         key ID, or is secret, unknown or empty.
     """
@@ -2622,17 +2572,13 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     if '${' in template:
         warning('A stored endpoint key pin names a variable this run does not set; the node keys by its connection')
         return None
-    from .task_convert import PIN_NOT_CONVERTERS, pin_store
-
     patterns = pin_store(rule, pin)
     if patterns is None:
-        warning(PIN_NOT_CONVERTERS)
+        warning(PIN_REFUSED)
         return None
 
-    # Step 1: the store the key belongs to: the connection's endpoint field (both converted
-    # store types, s3 and azure_blob, keep their address there), else its saved origin
-    from .task_convert import store_holds, store_pattern
-
+    # Step 1: the store the key belongs to: the connection's endpoint field (both store
+    # types with a rule, s3 and azure_blob, keep their address there), else its saved origin
     endpoint = (account.fields or {}).get(_STORE_FIELD)
     address = endpoint.strip() if isinstance(endpoint, str) and endpoint.strip() else (account.origin or '')
     store = store_pattern(address)
@@ -2682,7 +2628,7 @@ async def connection_id_of(row_id: str) -> Optional[str]:
     return await asyncio.get_running_loop().run_in_executor(None, method, row_id)
 
 
-async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
+async def resolve_credentials(control: 'TaskControl', told: Any = None, *, record: bool = True) -> None:
     """
     Resolve every node with a credential: its keyring row, its scopes and the value its config carries (spec §5).
 
@@ -2717,6 +2663,11 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
         told: The person the refusal goes to (``AccountInfo``): the caller
             on a start, the restarting person on a restart; None for a run
             no person is told of as it starts (a run-now, a schedule).
+        record: Whether the pipeline's needs are recorded as its requirements
+            (:func:`record_requirements`). False for another person's restart
+            of the run's own pipeline: its requirements cannot change, and a
+            restart refused later (the run's person restarted it meanwhile)
+            must leave the person's requirements as they are.
 
     Raises:
         TaskError: TASK_INVALID_ARGUMENT for a pipeline that writes the
@@ -2810,7 +2761,8 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
         publisher = control.by_reference.org_id
     else:
         publisher = ''
-    await record_requirements(control.orgId, key, needs, control.userId, served_org=publisher)
+    if record:
+        await record_requirements(control.orgId, key, needs, control.userId, served_org=publisher)
 
     async def shown_to_told(account: AccountRef) -> bool:
         """Whether the person told can view the row: their own list's reach, read once, and never on another's ladder."""

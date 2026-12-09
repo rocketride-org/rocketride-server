@@ -588,6 +588,37 @@ def test_each_request_sends_through_its_own_client_and_closes_it(parser_module):
     assert len(upstream.requests) == 6
 
 
+def test_each_request_client_takes_the_operators_outbound_proxy_and_ca(parser_module, monkeypatch):
+    """With the server's outbound setting, each request's client sends through its proxy and trusts its CA."""
+    from .._operator_ca import common_names, private_ca
+    from .._real_utils import real_utils
+
+    outbound = real_utils('outbound')
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+    ca = private_ca('LlamaParse test operator CA')
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(proxy='http://proxy.corp.example:3128', ca_pem=ca))
+
+    # The keywords each request's client is built with; it is then built without the proxy, so the stand-in
+    # upstream on this machine still answers
+    built = []
+    real = httpx.AsyncClient
+
+    def recording(**kwargs):
+        if 'cookies' in kwargs:
+            built.append(kwargs)
+            kwargs = {key: value for key, value in kwargs.items() if key not in ('proxy', 'verify')}
+        return real(**kwargs)
+
+    monkeypatch.setattr(httpx, 'AsyncClient', recording)
+    with _Upstream() as upstream:
+        parser = _parser(parser_module, _LlamaParse, upstream)
+        parser.parse(b'%PDF-1.7 a', 'a.pdf')
+
+    [kwargs] = built
+    assert kwargs['trust_env'] is False and kwargs['proxy'] == 'http://proxy.corp.example:3128'
+    assert 'LlamaParse test operator CA' in common_names(kwargs['verify'])
+
+
 def test_a_key_llamaparse_refuses_fails_the_parse_naming_the_connection(parser_module, sdk):
     with _Upstream() as upstream:
         upstream.answers['upload'] = (401, {}, {'detail': 'Invalid API key llx-...'})
@@ -916,3 +947,174 @@ def test_the_api_base_is_the_custom_endpoint_else_the_regions(parser_module, fie
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for source in NODE.glob('*.py'):
         assert 'ai.egress' not in source.read_text(encoding='utf-8'), source.name
+
+
+# =============================================================================
+# The log holds sizes and shapes, never the caller's document or instructions
+# =============================================================================
+
+#: A string placed in the document's text, its metadata, its structured items and the call's instructions.
+_SENTINEL = 'CALLER-DOCUMENT-SENTINEL-41d9'
+
+
+class _Answering:
+    """A LlamaParse client that answers every load with one document carrying the sentinel throughout."""
+
+    max_pages = None
+
+    def load_data(self, file_path: Any, extra_info: Any = None) -> Any:
+        """One parsed document: the sentinel in its text, a metadata value and a structured item."""
+        metadata = {
+            'file_name': 'a.pdf',
+            'note': _SENTINEL,
+            'structured_data': [{'type': 'text', 'value': _SENTINEL}],
+        }
+        return [SimpleNamespace(text=f'# Report\n\n{_SENTINEL} revenue grew.', metadata=metadata)]
+
+
+def test_no_log_line_holds_the_documents_text_metadata_or_the_calls_instructions(parser_module, monkeypatch):
+    """
+    A parse through the instance logs the text's length, the metadata's key names and the prompt's length only.
+
+    The text, the metadata values, the structured items and the prompt
+    fragment are the caller's; each holds the sentinel, and no line does.
+    """
+    instance_module = importlib.import_module('nodes.llamaparse.IInstance')
+    lines = _logged(monkeypatch, parser_module, instance_module)
+    settings = {'parse_mode': 'parse_page_with_lvm', 'system_prompt_append': f'Read {_SENTINEL} closely'}
+
+    codes: List[str] = []
+    instance = instance_module.IInstance()
+    instance.IGlobal = SimpleNamespace(_parserLock=threading.Lock())
+    instance._call_parser = parser_module.Parser('llamaparse', settings, _Answering(), _process())
+    instance.instance = _TextLanes()
+    instance.open(SimpleNamespace(fileName='a.pdf', size=10, objectFailed=False, completionCode=codes.append))
+    instance._process_document(document_data=b'%PDF-1.7 a', mime_type='application/pdf')
+
+    # The parse went through: its text reached the lane, which is where the document belongs
+    text = f'# Report\n\n{_SENTINEL} revenue grew.'
+    assert codes == [] and any(_SENTINEL in str(item) for item in instance.instance.written)
+    assert [line for line in lines if _SENTINEL in line] == []
+    assert f'Extracted text length: {len(text)} characters' in lines
+    assert 'Extracted 1 structured items' in lines
+    assert f'    system_prompt_append:           {len(settings["system_prompt_append"])} characters' in lines
+    assert any(line.startswith('First document metadata keys:') and "'note'" in line for line in lines)
+
+
+# =============================================================================
+# A parse that outlasts the node's wait is stopped, its client closed
+# =============================================================================
+
+
+class _StuckLlamaParse(_LlamaParse):
+    """
+    The stand-in, polling a job that never finishes and minding no timeout of its own: an SDK that hangs.
+
+    It handles no error either, so whatever the node does to stop it ends the parse.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        #: The SDK wait each load ran with, in order (shared with the request copies, as ``sent_through`` is)
+        self.max_timeouts: List[Any] = []
+
+    async def _aload_data(self, data: bytes, extra_info: Dict[str, Any]) -> Any:
+        client = self.custom_client
+        client.base_url = self.base_url
+        client.headers['Authorization'] = f'Bearer {self.api_key}'
+        self.sent_through.append(client)
+        self.max_timeouts.append(self.max_timeout)
+        await client.post('/api/parsing/upload', files={'file': (extra_info['file_name'], data, 'application/pdf')})
+        while True:
+            await client.get('/api/parsing/job/job-1')
+            await asyncio.sleep(0.01)
+
+
+class _RecordingProcess(ProcessApi):
+    """The process API, keeping each thread it starts, so a test can see whether the worker ended."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.threads: List[threading.Thread] = []
+
+    def thread(self, fn: Any, *args: Any, **kwargs: Any) -> threading.Thread:
+        started = super().thread(fn, *args, **kwargs)
+        self.threads.append(started)
+        return started
+
+
+def test_a_parse_that_outlasts_the_wait_is_stopped_and_its_client_closed(parser_module, monkeypatch):
+    """
+    The node stops waiting, then stops the parse: the worker ends within the grace, its client closed.
+
+    The SDK's own wait is held to the node's, the worker ends quietly (no
+    unhandled exception on its thread), and nothing is left for the IGlobal.
+    """
+    monkeypatch.setattr(parser_module, 'PARSE_WAIT_SECONDS', 0.5)
+    monkeypatch.setattr(parser_module, 'STOP_GRACE_SECONDS', 5)
+    unhandled: List[Any] = []
+    monkeypatch.setattr(threading, 'excepthook', unhandled.append)
+    process = _RecordingProcess()
+
+    with _Upstream() as upstream:
+        client = _StuckLlamaParse(**parser_module.llama_parse_args({}, _KEY, upstream.url(_BASE)))
+        parser = parser_module.Parser('llamaparse', {}, client, process)
+        started = time.monotonic()
+        result = parser.parse(b'%PDF-1.7 a', 'a.pdf')
+        elapsed = time.monotonic() - started
+        (worker,) = process.threads
+
+        # The worker ended inside the grace, so no poll goes out after the parse returned
+        assert not worker.is_alive()
+        polls = len(upstream.requests)
+        assert polls >= 2
+
+    assert result['text'] == '' and 'timeout' in result['parsing_metadata']['error']
+    assert elapsed < 0.5 + 5
+    (http,) = client.sent_through
+    assert http.is_closed
+    assert client.max_timeouts == [0.5]
+    assert unhandled == []
+    assert parser._abandoned == []
+
+
+def test_a_stopped_parse_sends_no_request_after_the_stop(parser_module):
+    """Once stopped, the request's client refuses to send: nothing more leaves with the key or the file."""
+    stop = parser_module.RequestStop()
+
+    async def send() -> None:
+        async with httpx.AsyncClient(trust_env=False, event_hooks={'request': [stop.on_request]}) as http:
+            await http.get(upstream.url('/before'))
+            stop.stop()
+            with pytest.raises(parser_module.RequestStopped):
+                await http.get(upstream.url('/after'))
+
+    with _Upstream() as upstream:
+        asyncio.run(send())
+
+    assert [request['path'] for request in upstream.requests] == ['/before']
+    assert stop.stopped
+
+
+def test_endglobal_stops_again_a_parse_the_node_gave_up_on(parser_module):
+    """A worker that outlived the grace is stopped again when the IGlobal drops its parser; the key goes too."""
+    global_module = importlib.import_module('nodes.llamaparse.IGlobal')
+    parser = parser_module.Parser('llamaparse', {}, _Answering(), _process())
+    stop = parser_module.RequestStop()
+    parser._abandoned.append((stop, SimpleNamespace(is_alive=lambda: True)))
+    owner = SimpleNamespace(_parsers=OrderedDict(key=parser), _apikey=_KEY, _base_url=_URL)
+
+    global_module.IGlobal.endGlobal(owner)
+
+    assert stop.stopped
+    assert parser._abandoned == []
+    assert owner._parsers is None and owner._apikey is None
+
+
+@pytest.mark.parametrize(
+    ('size_mb', 'wait'),
+    [(1, 300), (51, 600), (101, 600), (501, 900)],
+)
+def test_the_wait_is_never_shorter_than_a_large_files_raised_sdk_timeouts(parser_module, size_mb, wait):
+    """A file over LARGE_FILE_MB waits at least LARGE_FILE_TIMEOUT_SECONDS, so the node never gives up first."""
+    assert parser_module.parse_wait_seconds(size_mb) == wait

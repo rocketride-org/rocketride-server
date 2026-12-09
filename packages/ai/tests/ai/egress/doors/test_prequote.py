@@ -197,6 +197,7 @@ def test_the_chunk_is_ten_thousand_elements():
 DSN = os.environ.get('RR_TEST_PG_DSN')
 
 
+@pytest.mark.live_pg
 @pytest.mark.skipif(not DSN, reason='set RR_TEST_PG_DSN to a PostgreSQL to compare against the driver on it')
 def test_live_lists_of_strings_bytes_and_mixed_values_are_written_as_psycopg2_writes_them_on_the_connection():
     connection = psycopg2.connect(DSN)

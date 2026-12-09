@@ -49,6 +49,23 @@ _SCANS = ('album', 'detail', 'loose', 'textured')
 #: The File System tool's gates and whitelist, every one caller-only.
 _FILESYSTEM_GATES = ['allowRead', 'allowWrite', 'allowList', 'allowMkdir', 'allowStat', 'allowDelete', 'pathWhitelist']
 
+#: The HTTP Request tool's caller-only settings: the methods, the API key's header, the default headers and the
+#: limits. The URL whitelist and the authentication type are the node's configuration, never a call's.
+_HTTP_REQUEST_PARAMS = [
+    'allowGET',
+    'allowPOST',
+    'allowPUT',
+    'allowPATCH',
+    'allowDELETE',
+    'allowHEAD',
+    'allowOPTIONS',
+    'api_key.authHeaderName',
+    'defaultHeaders',
+    'rateLimitPerSecond',
+    'rateLimitPerMinute',
+    'maxConcurrentRequests',
+]
+
 #: The GitHub tool's caller-only options.
 _GITHUB_GATES = [
     'readOnly',
@@ -269,6 +286,7 @@ SCHEMAS = {
         {},
     ),
     'tool_git': (['safeMode', 'readOnlyMode'], ['safeMode', 'readOnlyMode'], {}),
+    'tool_http_request': (_HTTP_REQUEST_PARAMS, _HTTP_REQUEST_PARAMS, {}),
     'tool_github': (['defaultRepo', *_GITHUB_GATES], _GITHUB_GATES, {}),
     'tool_gohighlevel': (
         _CRM_GATES,
@@ -293,9 +311,8 @@ SCHEMAS = {
         {},
     ),
     'tool_xtrace_memory': (
-        ['user_id', 'group_ids', 'agent_id', 'app_id', 'wait', 'ingest_timeout']
-        + ['extract_artifacts', 'search_mode', 'search_limit'],
-        ['agent_id', 'app_id', 'wait', 'ingest_timeout'],
+        ['wait', 'ingest_timeout', 'extract_artifacts', 'search_mode', 'search_limit'],
+        ['wait', 'ingest_timeout'],
         {},
     ),
     'reducto': (

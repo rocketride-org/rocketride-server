@@ -187,7 +187,7 @@ class TaskError(RuntimeError):
       use it as it runs; a ``submit`` applies them in place instead
     - TASK_AUTH_REQUIRED: nodes whose services declare ``credentials`` have
       no keyring row the caller picked, and none could be picked for them
-      (egress proxy plan §4, credentials add-on spec §6); ``missing`` rides
+      (credentials add-on spec §6); ``missing`` rides
       the error packet, one ``{node, type, reason}`` per node, so a client
       asks for those nodes alone, all at once. ``pipelineKey`` names the
       agent whose choices the run read, and ``authUrl`` the page where they

@@ -35,40 +35,6 @@
 #include <mutex>
 
 namespace engine::store::filter::baseObjectStore {
-//-----------------------------------------------------------------
-/// @details
-///		Prepares a request for the proxy: the node's label and the
-///		engine's token in the proxy's headers, and the body's payload
-///		hash as the proxy takes it. Anything a signer would have
-///		written is removed, so no signature, session token or signing
-///		date leaves the node: the proxy writes them all
-///	@param[in]	request
-///		The request, as the SDK built it
-///	@returns
-///		true
-//-----------------------------------------------------------------
-bool ProxySigner::SignRequest(Aws::Http::HttpRequest &request) const {
-    request.DeleteHeader(Aws::Http::AUTHORIZATION_HEADER);
-    request.DeleteHeader(Aws::Http::AWS_SECURITY_TOKEN);
-    request.DeleteHeader(Aws::Http::AWS_DATE_HEADER);
-    request.SetHeaderValue(egress::CredentialHeader, m_label);
-    request.SetHeaderValue(egress::EngineHeader, m_token);
-
-    // The binding the request is made for, read as it is sent (R396): the
-    // one current on this thread, or the one a task carried from where it
-    // was submitted (BindingExecutor); NoBinding for engine-level work, so
-    // the request always names a binding part (it is hooked)
-    request.SetHeaderValue(egress::BindingHeader, egress::sentBinding());
-
-    // An aws-chunked body with a trailing checksum names its trailer; any
-    // other body is sent unhashed
-    request.SetHeaderValue(
-        "x-amz-content-sha256",
-        Text{request.HasHeader(Aws::Http::AWS_TRAILER_HEADER) ? UnsignedTrailer
-                                                              : UnsignedPayload});
-    return true;
-}
-
 
 
 //-----------------------------------------------------------------
@@ -294,13 +260,11 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
     // so parsing one would make a damaged certificate fail a start that the
     // off switch says should not care. Nothing is kept on this object, so
     // there is no slot for a stale bundle to sit in either
-    Opt<egress::TrustBundle> held;
-    if (const Text ca = fields->lookup<Text>("caCertificate", "");
-        !ca.empty() && egress::verifyCertificate(*fields)) {
-        auto bundle = egress::TrustBundle::make(ca);
-        if (!bundle) return bundle.ccode();
-        held = _mv(*bundle);
-    }
+    // The connection's CA and the server's outbound CA beside the engine's
+    // roots, or none for the SDK's own trust (egress::connectionTrust)
+    auto trusted = egress::connectionTrust(*fields);
+    if (!trusted) return trusted.ccode();
+    Opt<egress::TrustBundle> held = _mv(*trusted);
 
     // WHETHER caFile CAN BE APPLIED, decided here rather than inside the
     // lambda below: _call is a macro, so the whole lambda is one of its

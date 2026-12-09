@@ -120,6 +120,38 @@ def test_component_with_empty_mode_is_ignored():
     assert resolve_implied_source(pipeline) == 'src'
 
 
+def test_a_null_config_reads_as_empty():
+    """``"config": null`` passes the source search as an empty config instead of crashing it."""
+    pipeline = {'components': [{'id': 'blank', 'config': None}, {'id': 'src', 'config': {'mode': 'Source'}}]}
+    assert resolve_implied_source(pipeline) == 'src'
+
+
+@pytest.mark.parametrize(
+    ('config', 'kind'), [('text', 'a string'), ([1], 'an array'), (3, 'a number'), (True, 'a boolean')]
+)
+def test_a_config_that_is_not_an_object_is_refused_naming_its_component(config, kind):
+    """A config of another JSON kind is refused with a sentence naming the component and the kind, not its value."""
+    pipeline = {'components': [{'id': 'reader', 'config': config}]}
+    with pytest.raises(ValueError) as raised:
+        resolve_implied_source(pipeline)
+    assert str(raised.value) == f'Pipeline component "reader": its "config" must be an object, not {kind}'
+
+
+@pytest.mark.parametrize(('component', 'kind'), [(None, 'null'), ('reader', 'a string'), ([], 'an array')])
+def test_a_component_that_is_not_an_object_is_refused_naming_its_place(component, kind):
+    """A component of another JSON kind is refused naming its place in the list (it has no id to name)."""
+    pipeline = {'components': [{'id': 'src', 'config': {'mode': 'Source'}}, component]}
+    with pytest.raises(ValueError) as raised:
+        resolve_implied_source(pipeline)
+    assert str(raised.value) == f'Pipeline component 2 must be an object, not {kind}'
+
+
+def test_a_bad_config_without_an_id_is_named_by_its_place():
+    pipeline = {'components': [{'config': 'text'}]}
+    with pytest.raises(ValueError, match=r'^Pipeline component 1: its "config" must be an object, not a string$'):
+        resolve_implied_source(pipeline)
+
+
 @pytest.mark.parametrize('mode_value', ['source', 'SOURCE', 'src', 'Sink'])
 def test_mode_match_is_case_sensitive_and_exact(mode_value):
     """Only the literal string 'Source' counts; case / abbreviations do not."""

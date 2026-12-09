@@ -28,7 +28,9 @@ from depends import depends  # type: ignore
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
+import asyncio
 import copy
+import threading
 from typing import Any, Dict, List, Mapping, Optional
 import httpx
 from ai.common.egress_chat import sanitize_provider_message
@@ -42,6 +44,13 @@ LARGE_FILE_MB = 50
 
 #: The least job and poll timeout, in seconds, a large file's request runs with.
 LARGE_FILE_TIMEOUT_SECONDS = 600
+
+#: How long the node waits for the parse of a file of ``LARGE_FILE_MB`` or less, in seconds; a larger file
+#: waits longer (:func:`parse_wait_seconds`). The SDK's own wait for the job is held to the node's.
+PARSE_WAIT_SECONDS = 300
+
+#: How long, in seconds, the node waits for a parse it stopped waiting for to end once it is told to stop.
+STOP_GRACE_SECONDS = 10
 
 #: What a parse fails with when LlamaParse refused the connection's key. Fixed: the node has no key of
 #: its own, so the fix is the connection's, and the provider's own words stay in the log.
@@ -141,6 +150,94 @@ class RefusalWatch:
 
         # Step 3: stop the parse here: a refused request is refused again if retried
         raise RequestRefused(self.message)
+
+
+class RequestStopped(Exception):
+    """
+    Stops a parse the node no longer waits for at its next request: ``RequestStop`` raises it from the request itself.
+
+    Like ``RequestRefused`` it is neither an httpx error nor a ``RuntimeError``,
+    so none of the pinned SDK's handlers sends the request again: nothing more
+    leaves with the key or the caller's file.
+    """
+
+
+class RequestStop:
+    """
+    Ends one parse's work from the thread that waits for it, once that thread stops waiting.
+
+    The parse runs on a worker thread with an event loop of its own, and Python
+    cannot stop a thread, so the work is stopped instead. A request hook on
+    the request's httpx client refuses to send anything once stopped, and the
+    worker's loop is asked, thread-safely, to cancel its tasks, which ends the
+    await the parse is in (an upload, a status poll, the sleep between polls).
+    The worker then closes the request's client and its loop, as on any end.
+    """
+
+    def __init__(self) -> None:
+        """Start running, with no loop: the worker attaches its own."""
+        self._lock = threading.Lock()
+        self._stopped = False
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    @property
+    def stopped(self) -> bool:
+        """Whether the node has stopped waiting for this parse."""
+        return self._stopped
+
+    def attach(self, loop: asyncio.AbstractEventLoop) -> None:
+        """
+        Note the worker's event loop, whose tasks ``stop`` cancels.
+
+        Args:
+            loop: The loop the parse runs on.
+        """
+        with self._lock:
+            self._loop = loop
+
+    def detach(self) -> None:
+        """Forget the loop: the worker is closing its client on it, and a cancel now would cancel that close."""
+        with self._lock:
+            self._loop = None
+
+    def stop(self) -> None:
+        """Stop the parse: no request leaves after this, and the worker's tasks are cancelled. Safe to call again."""
+        with self._lock:
+            self._stopped = True
+            loop = self._loop
+        if loop is None:
+            return
+        try:
+            loop.call_soon_threadsafe(self._cancel_tasks, loop)
+        except RuntimeError:
+            # The loop is closed: the worker has ended and closed its client
+            pass
+
+    def _cancel_tasks(self, loop: asyncio.AbstractEventLoop) -> None:
+        """
+        Cancel every task of the worker's loop, run on that loop; nothing once the worker has begun closing.
+
+        Args:
+            loop: The loop this call was queued on.
+        """
+        with self._lock:
+            if self._loop is not loop:
+                return
+        for task in asyncio.all_tasks(loop):
+            task.cancel()
+
+    async def on_request(self, request: Any) -> None:
+        """
+        Refuse to send a request of a parse the node has stopped waiting for.
+
+        Args:
+            request: The request about to be sent.
+
+        Raises:
+            RequestStopped: The node stopped waiting for this parse.
+        """
+        if self._stopped:
+            raise RequestStopped('LlamaParse: the node stopped waiting for this parse')
 
 
 def sdk_print(*values: Any, **_options: Any) -> None:
@@ -328,12 +425,36 @@ def large_file_timeouts(client: Any) -> Dict[str, Any]:
     Returns:
         Attribute name to the raised value, for ``job_timeout_in_seconds`` and ``max_timeout`` where present.
     """
-    # Only the timeouts this client version defines are raised, and one already longer is kept
+    # Only the timeouts this client version defines are raised, and one already longer is kept. The
+    # SDK leaves job_timeout_in_seconds None unless a pipeline sets it: None counts as no timeout yet
     return {
-        name: max(LARGE_FILE_TIMEOUT_SECONDS, getattr(client, name))
+        name: max(LARGE_FILE_TIMEOUT_SECONDS, getattr(client, name) or 0)
         for name in ('job_timeout_in_seconds', 'max_timeout')
         if hasattr(client, name)
     }
+
+
+def parse_wait_seconds(file_size_mb: float) -> int:
+    """
+    How long the node waits for one parse, in seconds, by the file's size.
+
+    A file over ``LARGE_FILE_MB`` waits at least ``LARGE_FILE_TIMEOUT_SECONDS``,
+    the least its request's SDK timeouts are raised to (:func:`large_file_timeouts`),
+    so the node never stops waiting before the SDK would.
+
+    Args:
+        file_size_mb: The file's size in MiB.
+
+    Returns:
+        The wait.
+    """
+    if file_size_mb > 500:
+        return 900
+    if file_size_mb > 100:
+        return 600
+    if file_size_mb > LARGE_FILE_MB:
+        return LARGE_FILE_TIMEOUT_SECONDS
+    return PARSE_WAIT_SECONDS
 
 
 class Parser:
@@ -346,6 +467,7 @@ class Parser:
     # Instance variables
     _llama_parse: Any
     _process: Any
+    _abandoned: List[Any]
 
     def __init__(self, provider: str, connConfig: Dict[str, Any], llama_parse: Any, process: Any):
         """
@@ -363,6 +485,9 @@ class Parser:
         # The IGlobal's process API: each parse's thread and event loop are charged to its request
         self._process = process
 
+        # The parses this parser stopped waiting for whose worker outlived the grace: (stop, thread) each
+        self._abandoned = []
+
         # Log the provider and the chosen options below, never the raw config
         debug(f'LlamaParse Parser: Provider: {provider}')
 
@@ -373,11 +498,26 @@ class Parser:
         self._system_prompt_append = (config.get('system_prompt_append') or '').strip() or None
         self._spreadsheet_extract_sub_tables = bool(config.get('spreadsheet_extract_sub_tables'))
 
+        # The prompt fragment is the caller's instructions: its length is logged, never its text
         debug('LlamaParse Parser initialized with:')
         debug(f'    parse_mode:                     {self._parse_mode}')
         debug(f'    lvm_model:                      {self._lvm_model}')
-        debug(f'    system_prompt_append:           {self._system_prompt_append}')
+        # The call's own instructions: their size only, never their text
+        debug(f'    system_prompt_append:           {len(self._system_prompt_append or "")} characters')
         debug(f'    spreadsheet_extract_sub_tables: {self._spreadsheet_extract_sub_tables}')
+
+    def close(self) -> None:
+        """
+        Stop again each parse this parser stopped waiting for whose worker is still running.
+
+        The IGlobal calls it when it drops the parser (at ``endGlobal``, or when
+        its cache evicts it). Only parses already given up on are stopped, so a
+        parse another call is still waiting for is never touched.
+        """
+        for stop, thread in self._abandoned:
+            if thread.is_alive():
+                stop.stop()
+        self._abandoned = []
 
     def read(self, file) -> str:
         """
@@ -483,7 +623,7 @@ class Parser:
                 debug(f'First document type: {type(parsed_document[0])}')
                 debug(f'First document attributes: {dir(parsed_document[0])}')
                 if hasattr(parsed_document[0], 'metadata'):
-                    debug(f'First document metadata: {parsed_document[0].metadata}')
+                    debug(f'First document metadata keys: {sorted(parsed_document[0].metadata or {})}')
                 if hasattr(parsed_document[0], 'text'):
                     debug(f'First document text length: {len(parsed_document[0].text)}')
 
@@ -504,7 +644,6 @@ class Parser:
                     # Extract structured data if available
                     if hasattr(doc, 'metadata') and doc.metadata:
                         debug(f'Document metadata keys: {list(doc.metadata.keys())}')
-                        debug(f'Full document metadata: {doc.metadata}')
 
                         # Check if there's structured data in metadata
                         if 'structured_data' in doc.metadata:
@@ -529,7 +668,7 @@ class Parser:
                                     }
                                 )
                             except Exception as e:
-                                debug(f'Could not record metrics from metadata: \n \n {str(e)}')
+                                debug(f'Could not record metrics from metadata: {type(e).__name__}')
 
                             debug(
                                 f'counter llamaparse pages: {page_count}, mode: {self._parse_mode}, model: {self._lvm_model}'
@@ -564,15 +703,15 @@ class Parser:
                                 }
                             )
                         except Exception as e:
-                            debug(f'Could not record metrics from parsing output: \n \n {str(e)}')
+                            debug(f'Could not record metrics from parsing output: {type(e).__name__}')
 
                         debug(
                             f'counter llamaparse pages: {page_count}, mode: {self._parse_mode}, model: {self._lvm_model}'
                         )
 
-                # text_content = parsed_document[0].text
+                # The text, the structured items and the metadata are the caller's document:
+                # the log takes their sizes and the metadata's key names, never their content
                 debug(f'Extracted text length: {len(text_content)} characters')
-                debug(f'Text preview: {text_content[:200]}{"..." if len(text_content) > 200 else ""}')
                 debug(f'Extracted {len(structured_data)} structured items')
                 debug(f'Parsed {page_count} pages')
                 if project_id:
@@ -580,7 +719,10 @@ class Parser:
                 if file_id:
                     debug(f'File ID: {file_id}')
 
-                debug(f'parsing_metadata: {parsing_metadata}, structured_data: {structured_data}')
+                # The document's own values are never logged: key names and counts only
+                debug(
+                    f'parsing_metadata keys: {sorted(parsing_metadata or {})}, structured_data: {len(structured_data)} items'
+                )
 
                 # Preserve financial scale headers. A caption like "(in millions)"
                 # sets the magnitude of every figure in the table below it; if a
@@ -610,7 +752,7 @@ class Parser:
                         f'{len(scale_warnings)} table annotation(s)'
                     )
                 except Exception as e:
-                    debug(f'Scale-header annotation skipped: {str(e)}')
+                    debug(f'Scale-header annotation skipped: {type(e).__name__}')
 
                 parsing_metadata['detected_scales'] = detected_scales
                 parsing_metadata['scale_warnings'] = scale_warnings
@@ -639,7 +781,7 @@ class Parser:
             # A refusal names its cause and fails the object; it is never an empty result
             raise
         except ImportError as e:
-            debug(f'Import error: {str(e)}')
+            debug(f'Import error: {type(e).__name__}')
             debug('Please install llama-parse: pip install llama-parse==0.3.4')
             return {
                 'text': '',
@@ -671,6 +813,13 @@ class Parser:
         loop and closed on it: a pooled connection must never outlive the loop
         it was opened on.
 
+        The node waits ``parse_wait_seconds`` for the thread; the SDK's polling
+        (``max_timeout``) and the job's own timeout are held to that wait, though
+        neither bounds the parse by itself. A parse still
+        running when the wait ends is stopped (``RequestStop``): no request
+        leaves after it, its tasks are cancelled, and the worker closes its
+        client and loop; the node waits ``STOP_GRACE_SECONDS`` more for it.
+
         Args:
             parser: LlamaParse parser instance
             file_data: File data in bytes
@@ -683,8 +832,7 @@ class Parser:
             LlamaParseRefused: LlamaParse refused one of the
                 parse's requests, whatever else came back.
         """
-        # The isolation's tools: its own event loop and the queues it answers on
-        import asyncio
+        # The queues the isolated thread answers on
         import queue
 
         debug(f'Starting safe load_data for file size: {len(file_data)} bytes')
@@ -697,12 +845,19 @@ class Parser:
         result_queue = queue.Queue()
         error_queue = queue.Queue()
 
+        # How long the node waits, by the file's size, and the handle that stops the
+        # parse when that wait ends, so the worker never runs on with the key and the file
+        file_size_mb = len(file_data) / (1024 * 1024)
+        timeout_seconds = parse_wait_seconds(file_size_mb)
+        stop = RequestStop()
+
         def isolated_llamaparse_call():
             """
             Run LlamaParse in complete isolation.
             """
             # deferred: an engine-path import; a client one caller shares keeps no cookies
             from ai.common.utils import no_cookies
+            from ai.common.utils.outbound import httpx_kwargs
 
             try:
                 debug('Running LlamaParse in isolated thread')
@@ -711,14 +866,17 @@ class Parser:
                 # This ensures no conflicts with existing loops
                 loop = self._process.new_event_loop()
                 asyncio.set_event_loop(loop)
+                stop.attach(loop)
 
-                # This request's httpx client on the connection, watching for a refusal
+                # This request's httpx client on the connection, watching for a refusal and
+                # sending nothing once the node has stopped waiting
                 watch = RefusalWatch()
+                # No environment; the operator's outbound proxy and CA when the install names them
                 http = httpx.AsyncClient(
-                    trust_env=False,
+                    **httpx_kwargs(),
                     cookies=no_cookies(),
                     timeout=REQUEST_TIMEOUT,
-                    event_hooks={'response': [watch.on_response]},
+                    event_hooks={'request': [stop.on_request], 'response': [watch.on_response]},
                 )
 
                 def load(client):
@@ -754,10 +912,29 @@ class Parser:
                     # call (and every caller of the IGlobal), so a value this
                     # request needs must never be set on it
                     overrides: Dict[str, Any] = {'custom_client': http}
-                    file_size_mb = len(file_data) / (1024 * 1024)
                     if file_size_mb > LARGE_FILE_MB:
                         debug(f'Large file detected ({file_size_mb:.1f}MB), raising the timeouts for this request')
                         overrides.update(large_file_timeouts(parser))
+
+                    # The SDK polls the job up to its own max_timeout (2000 seconds by default),
+                    # held here to the node's wait. This does not bound the parse by itself: the
+                    # SDK's clock starts only after the upload and is read only while the job is
+                    # pending, so the stop (RequestStop) is what ends a parse at the node's wait
+                    if hasattr(parser, 'max_timeout'):
+                        sdk_wait = overrides.get('max_timeout', parser.max_timeout)
+                        if sdk_wait is None or sdk_wait > timeout_seconds:
+                            sdk_wait = timeout_seconds
+                        overrides['max_timeout'] = sdk_wait
+
+                    # LlamaParse has no call that cancels a job, so the job itself is told the
+                    # node's wait: unless the pipeline set its own job timeout, LlamaParse ends
+                    # the job when the node stops waiting, instead of after its 30 minutes
+                    if (
+                        hasattr(parser, 'job_timeout_in_seconds')
+                        and 'job_timeout_in_seconds' not in overrides
+                        and parser.job_timeout_in_seconds is None
+                    ):
+                        overrides['job_timeout_in_seconds'] = timeout_seconds
                     client = request_client(parser, overrides)
 
                     # Run the LlamaParse call
@@ -767,8 +944,9 @@ class Parser:
                     )
 
                     # A refused request already failed the parse in load(), so an
-                    # empty result here was refused nothing, and is retried once
-                    if hasattr(result, '__len__') and len(result) == 0:
+                    # empty result here was refused nothing, and is retried once,
+                    # unless the node has stopped waiting for it
+                    if hasattr(result, '__len__') and len(result) == 0 and not stop.stopped:
                         debug('Warning: LlamaParse returned empty result - trying alternative approach')
                         # Try with different configuration
                         try:
@@ -794,6 +972,9 @@ class Parser:
 
                     result_queue.put(result)
                     debug('LlamaParse completed successfully in isolated thread')
+                except asyncio.CancelledError:
+                    # The node stopped waiting and cancelled the parse's tasks: no one is left to answer
+                    debug('LlamaParse parse cancelled after the node stopped waiting for it')
                 except RuntimeError as e:
                     if 'Event loop is closed' in str(e):
                         debug(f'Event loop closed error in isolated thread: {sanitize_provider_message(str(e))}')
@@ -813,7 +994,9 @@ class Parser:
                         raise
                 finally:
                     # Close the request's httpx client on the loop its connections were
-                    # opened on, then the loop. A close that fails leaves nothing to keep
+                    # opened on, then the loop. A close that fails leaves nothing to keep.
+                    # A stop from here on must not cancel the close, so the loop is let go first
+                    stop.detach()
                     try:
                         loop.run_until_complete(http.aclose())
                     except Exception as close_e:
@@ -828,15 +1011,6 @@ class Parser:
         # Run in a separate thread with timeout
         thread = self._process.thread(isolated_llamaparse_call, daemon=True)
 
-        # Calculate timeout based on file size
-        file_size_mb = len(file_data) / (1024 * 1024)
-        if file_size_mb > 500:  # Very large files (>500MB)
-            timeout_seconds = 900  # 15 minutes
-        elif file_size_mb > 100:  # Medium-large files (>100MB)
-            timeout_seconds = 600  # 10 minutes
-        else:
-            timeout_seconds = 300  # 5 minutes for smaller files
-
         debug(f'Starting thread with timeout: {timeout_seconds} seconds for {file_size_mb:.1f}MB file')
 
         # Wait for completion with timeout
@@ -844,11 +1018,17 @@ class Parser:
 
         if thread.is_alive():
             debug(f'LlamaParse call timed out after {timeout_seconds} seconds for {file_size_mb:.1f}MB file')
-            debug('Thread is still alive - this may indicate LlamaParse is stuck or processing very slowly')
 
-            # Note: We can't force-kill the thread safely in Python, but we can log the issue
-            # The daemon=True ensures the thread won't prevent program exit
-            debug('Thread marked as daemon - will not prevent program exit')
+            # Python cannot stop a thread, so the parse is stopped instead: nothing is sent
+            # after this, its tasks are cancelled, and the worker closes its client and loop
+            stop.stop()
+            thread.join(timeout=STOP_GRACE_SECONDS)
+            if thread.is_alive():
+                # Left as a daemon thread; the IGlobal stops it again when it drops this parser
+                debug(f'LlamaParse worker still running {STOP_GRACE_SECONDS} seconds after it was stopped')
+                self._abandoned.append((stop, thread))
+            else:
+                debug('LlamaParse worker stopped after the timeout')
 
             return {
                 'text': '',

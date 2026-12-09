@@ -44,12 +44,10 @@ import json
 import re
 import threading
 from typing import Any, Dict, List
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import rocketlib
-from rocketride.types.task import TASK_STATE
 
 from ai.common import node_config
 from ai.egress.credential_types import CredentialTypes, load_credential_types
@@ -57,7 +55,6 @@ from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.common.scopes import target_refusal
 from ai.modules.task import task_engine
 from ai.modules.task.launcher.base import LaunchLine
-from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
     PER_CALL_SCOPE,
@@ -98,9 +95,6 @@ from . import test_global_key as global_key_tests
 from . import test_task_engine_sharing as sharing
 from .test_restart_in_place import _restart
 from .test_task_engine_sharing import _caller, _pipeline, _publish, _server, _start
-
-# The real start, captured before the engines fixture replaces it
-_REAL_START = TaskEngine.start_task
 
 # The runtime-model fixtures, under their own names
 catalog = sharing.catalog
@@ -490,6 +484,25 @@ def _breaking(**changes: Any) -> Dict[str, Any]:
 def test_a_block_that_breaks_a_loader_rule_is_refused(service, error):
     with pytest.raises(ValueError, match=error):
         credential_decl(service, SCHEMA)
+
+
+def test_an_unknown_type_names_why_the_node_store_serves_nothing_when_it_does(monkeypatch):
+    # A type only a served node declares is unknown while the store serves none: the refusal says why, so an
+    # operator reads the store's reason, not only a services.json that is right
+    from ai.modules.task import node_store
+
+    monkeypatch.setattr(node_store, '_unavailable', None)
+    with pytest.raises(ValueError, match='no credential type the server knows') as plain:
+        credential_decl(_breaking(type='nosuch'), SCHEMA)
+    assert 'node store' not in str(plain.value)
+
+    reason = node_store.VERSION_MISMATCH
+    monkeypatch.setattr(node_store, '_unavailable', reason)
+    with pytest.raises(ValueError) as named:
+        credential_decl(_breaking(type='nosuch'), SCHEMA)
+    assert str(named.value).endswith(
+        f'no credential type the server knows; the node store serves no nodes in this process: {reason}'
+    )
 
 
 def _collection(path: str) -> Dict[str, Any]:
@@ -1406,7 +1419,7 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
     from types import SimpleNamespace
 
     from ai.egress.keyring import AccountRef
-    from ai.modules.task import task_convert, task_credentials
+    from ai.modules.task import state_key, task_credentials
     from ai.modules.task.task_control import TaskControl
 
     monkeypatch.setattr(
@@ -1422,9 +1435,7 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
         },
     )
     # The pin is checked against the node's own rule, looked up by its provider
-    monkeypatch.setattr(
-        task_convert, 'state_key_rule', lambda provider: S3_STATE_RULE if provider == 'objstore' else None
-    )
+    monkeypatch.setattr(state_key, 'state_key_rule', lambda provider: S3_STATE_RULE if provider == 'objstore' else None)
     pin = {'key': 'http://127.0.0.1:9000/{=accessKeyId}', 'store': ['127.0.0.1:9000']}
 
     def connection(origin):
@@ -1498,7 +1509,7 @@ def test_a_pin_follows_the_endpoint_the_proxy_routes_to_and_fills_the_access_key
     # The same pin under a rule that names {=region} itself: the rule makes it, so only the access-key-only
     # allowlist stands between a plain region and the key (CodeRabbit #3745, T25)
     region_rule = {**S3_STATE_RULE, 'key': '{parameters.url}/{=region}'}
-    from ai.modules.task.task_convert import pin_store
+    from ai.modules.task.state_key import pin_store
 
     assert pin_store(region_rule, other) == ['127.0.0.1:9000']
     assert (
@@ -1801,61 +1812,6 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
 
 #: A secure parameter's value once the deployment secret decrypts it: what no task file may ever hold.
 PLAIN_SECRET = 'decrypted-api-key-5ec7e7-never-in-a-task-file'
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('decrypting', [True, False])
-async def test_a_restart_adding_secure_parameters_while_a_self_driven_engine_starts_writes_no_task_file(
-    catalog, engines, monkeypatch, tmp_path, decrypting
-):
-    """The race (R286 not built yet): a spec with secure parameters put on the control while its engine starts.
-
-    The request that builds an engine raises no restart barrier, so a
-    restart can put another spec on the control during the start's await of
-    its default values. The engine's own spec has no secure parameters, and
-    with the deployment secret set the control's config is decrypted and
-    keeps no secureParameters key; its stored spec always does. The writer
-    reads that spec and refuses: no file is written, decrypted or not.
-    """
-    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
-
-    # A listener's control on its engine, which is about to start for real
-    ts = _server()
-    control = await _start(ts, _pipeline(instructions=['dry']), source='prompt_1')
-    engine = control.task
-    assert engine.self_driven and not task_engine.secure_parameter_nodes(engine._pipeline)
-    engine._status.state = TASK_STATE.NONE.value
-    engine._launcher = SimpleNamespace(name='spawn', task_data_path=str(tmp_path), start=AsyncMock())
-    engine._terminated = AsyncMock()
-    engine._send_status_update = AsyncMock()
-
-    # The restart lands during the await of the default values: a new spec object with a secure block, and the
-    # control's config as put_spec leaves it (decrypted with the secret set, the block kept without it)
-    secured = copy.deepcopy(control.pipeline)
-    prompt = next(component for component in secured['components'] if component['id'] == 'prompt_1')
-    prompt['config'] = {'secureParameters': {'secure': ['instructions'], 'token': 'encrypted-blob'}}
-    index = control.index_map.to_index('prompt_1')
-
-    async def racing(_spec):
-        control.pipeline = secured
-        config = copy.deepcopy(control.config)
-        config[index] = {'instructions': [PLAIN_SECRET]} if decrypting else copy.deepcopy(prompt['config'])
-        control.config = config
-        control.param_views.clear()
-        return {}
-
-    engine._default_env = racing
-
-    with pytest.raises(RuntimeError) as refused:
-        await _REAL_START(engine)
-
-    # Refused with the fixed message; the runtime never got a task file, and nothing was kept as written
-    assert str(refused.value) == task_engine.CONST_SELF_DRIVEN_SECURE_PARAMETERS
-    engine._launcher.start.assert_not_awaited()
-    engine._terminated.assert_awaited_once()
-    assert engine.started_config is None
-    # The control's config is what would have been written: decrypted with the secret set
-    assert (PLAIN_SECRET in json.dumps(control.caller_config())) is decrypting
 
 
 @pytest.mark.asyncio
@@ -3627,3 +3583,38 @@ async def test_a_validation_through_a_dev_team_its_person_cannot_view_names_the_
     assert check.bindings == [
         _entry(status='unbound', level='team', reason='connection_mismatch', message=TEAM_CHOSE_ELSEWHERE)
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_publication_whose_scheduled_run_is_refused_for_credentials_still_serves_a_caller(
+    catalog, engines, stores, keyring, released, deployments
+):
+    """
+    R590: the scheduler pauses a schedule its unattended run cannot start for credentials, and leaves the
+    deployment serving, because a caller's run reads the caller's own connections.
+
+    The team chose no connection, so the run a schedule starts (no caller) is refused; the same publication,
+    called by name by a person whose own connection the node can use, starts.
+    """
+    from ai.modules.task.task_control import DeploymentRef, unattended_attribution
+    from ai.modules.task.task_server_facade import start_server_task_as_team
+
+    deployments.deploy('=team/team-1', pipeline=_stored())
+    pipeline = _stored()
+    pipeline['source'] = 'webhook_1'
+
+    # The scheduled run: no person, the team's ladder holds nothing
+    with pytest.raises(TaskError) as refused:
+        await start_server_task_as_team(
+            _proxied(),
+            pipeline,
+            attribution=unattended_attribution('=team/team-1', org_id='org-1', billing_stamp='team-1'),
+            deployment=DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='acme.docBrain'),
+            trigger='schedule',
+        )
+    assert refused.value.code == TaskError.AUTH_REQUIRED
+    assert 'row-1' not in str(refused.value)
+
+    # A caller of the same publication, with a connection of their own: it runs
+    control = await sharing._resolve(_proxied(), sharing.ADDRESS, _caller('user-a'), 'task.data')
+    assert control is not None and control.live

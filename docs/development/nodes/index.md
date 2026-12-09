@@ -551,7 +551,7 @@ standalone catalog nodes.
    |---|---|
    | `ensure(collection, *, dims, metric='cosine', model='', index=None)` | `{created, dims, metric, model}`. Creates the table and its index when absent (`index` = `{m, ef_construction}`); refuses an existing collection whose dims or model differ |
    | `info(collection, *, count=False)` | `{exists, dims, model, metric, setupRows}`, plus `count` (every row, by a scan) only when `count=True` |
-   | `upsert(collection, chunks)` | `{written}`. An object whose chunk 0 is in the batch is replaced whole: its old chunks are deleted first. Chunks of an object whose chunk 0 is not in the batch are added beside the ones it has, so send chunk 0 with any rewrite of an object, or the old chunks stay |
+   | `upsert(collection, chunks, *, model=None)` | `{written}`. An object whose chunk 0 is in the batch is replaced whole: its old chunks are deleted first. Chunks of an object whose chunk 0 is not in the batch are added beside the ones it has, so send chunk 0 with any rewrite of an object, or the old chunks stay. With `model`, refused when the collection holds another model |
    | `search(collection, embedding, *, limit=10, filter=None, min_score=None, ef_search=None)` | chunks, each with `score` |
    | `keyword(collection, text, *, limit=10, filter=None)` | chunks |
    | `get(collection, *, filter=None, limit=100, offset=0)` | chunks |
@@ -703,6 +703,21 @@ standalone catalog nodes.
    tool function starts ends inside the call or in `endInstance`: a tool call
    on a borrowed pipe opens no object, so it never reaches `close`.
 
+   **`beginInstance` must not wait for work that uses its own node.** While
+   your `beginInstance` runs, the node is being built, and any other thread
+   that touches it (through `self.instance`, or by writing into it) waits
+   until the build is done. If `beginInstance` starts a worker that uses the
+   node and then waits for that worker (a `join`, an event, a future's
+   result), the two wait for each other for ever: the engine cannot tell your
+   worker from another caller that must wait. Start such work in
+   `beginInstance` and wait for it later, in the call that needs it, or do it
+   directly in `beginInstance`, with no worker. When a thread that is
+   building nothing itself has waited longer than the bind wait for a node to
+   be built, the engine logs one line naming the node, then goes on waiting.
+   A thread that is itself building another node waits only for the bind wait,
+   then gets a timeout error instead. Time spent building the node's
+   `IGlobal` counts toward neither wait.
+
    Long-lived processes serving many requests (a pool of workers) live in a
    pool: `self.process.iglobal.define_pool(name, create, max_items)` in
    `beginGlobal` for items built from this IGlobal's configuration (IGlobals
@@ -772,14 +787,18 @@ standalone catalog nodes.
 A node written for a 1.x server does not load on 4.0 until it follows the
 contract above. In order:
 
-1. **Definition.** Run `rocketride node convert nodes/<node>/services*.json`
-   (no connection needed). It rewrites `preconfig` / `fields` / `shape` into
-   `propertyDefinitions` / `properties` and adds the node's `legacy` block,
-   from which the server converts pipelines saved against the old definition.
-   It prints a warning for everything it cannot carry over.
+1. **Definition.** Rewrite `preconfig` / `fields` / `shape` as
+   `propertyDefinitions` / `properties` by hand, following
+   [the services schema](services-schema.md). Nothing converts a node
+   definition: the `rocketride node convert` command is removed. Check the
+   configurations already saved against the old definition by hand as well. The
+   server's pipeline conversion reads a node's `legacy` block to know which old
+   key belongs under which branch of the new selector, and a definition you
+   write by hand has no such block, so a stored config may not line up with the
+   definition that replaced it.
 2. **Layout.** Move each class into its own file (`IGlobal.py`,
    `IInstance.py`, `IEndpoint.py`, `IValidator.py`) and leave `__init__.py`
-   with the license header only. The converter does not touch Python files.
+   with the license header only.
 3. **Configuration.** Replace `Config.getNodeConfig(...)` and
    `getMultiProviderConfig(...)` (both deleted) with `self.config` in
    `IGlobal` and `self.settings` in `IInstance`. A `param`-flagged key is read

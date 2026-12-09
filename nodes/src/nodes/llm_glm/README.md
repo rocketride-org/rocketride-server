@@ -4,7 +4,7 @@ A RocketRide LLM node that connects Zhipu AI's GLM family of open-weight hybrid-
 
 ## About Zhipu AI GLM
 
-GLM is Zhipu AI's family of open-weight models, served through the OpenAI-compatible Z.ai API ([z.ai](https://z.ai)) from two hosts, International (`api.z.ai`) and China mainland (`open.bigmodel.cn`), each with a general API and a GLM Coding Plan API. GLM weights are openly published on Hugging Face under MIT-style licenses (`zai-org/GLM-5.2`, `zai-org/GLM-4.5-Air`, and so on), so the same models can be served on a server of your own; such a server is reached through the OpenAI-compatible node (`llm_openai_api`) with an OpenAI-compatible connection, not through this node.
+GLM is Zhipu AI's family of open-weight models, served through the OpenAI-compatible Z.ai API ([z.ai](https://z.ai)) from two hosts, International (`api.z.ai`) and China mainland (`open.bigmodel.cn`), each with a general API and a GLM Coding Plan API. GLM weights are published on Hugging Face under MIT-style licenses (`zai-org/GLM-5.2`, `zai-org/GLM-4.5-Air`, etc.), so the same models can be served on a server of your own; such a server is reached through the OpenAI-compatible node (`llm_openai_api`) with an OpenAI-compatible connection, not through this node.
 
 ## What it does
 

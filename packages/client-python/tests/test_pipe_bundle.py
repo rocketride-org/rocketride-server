@@ -239,6 +239,34 @@ def test_pack_takes_the_pipe_declared_and_referenced_files_nothing_else_determin
     assert pack_pipe(os.path.join(folder, 'docBrain.pipe')).data == packed.data
 
 
+def test_pack_keeps_a_long_integer_exactly_where_the_typescript_client_cannot(tmp_path):
+    """Python reads the digits, so this packer needs no refusal where the TypeScript one has it.
+
+    The TypeScript packer refuses a literal beyond 2^53 - 1 because JSON.parse returns it rounded,
+    which would leave the zip's bytes and the dict beside it describing different pipelines. Here
+    the dict carries the exact integer, so the two agree and there is nothing to refuse.
+    """
+    big = 9007199254740993  # 2**53 + 1: the first integer a binary64 float cannot hold
+    folder = _folder(
+        tmp_path,
+        'bigId',
+        {
+            'bigId.pipe': json.dumps({'components': [], 'name': 'Big', 'revision': big, 'store': STORE}),
+            'README.md': '# Big\n',
+            'icon.svg': '<svg/>',
+        },
+    )
+
+    packed = pack_pipe(os.path.join(folder, 'bigId.pipe'))
+
+    assert packed.pipeline['revision'] == big
+    assert isinstance(packed.pipeline['revision'], int)
+    # And in the archive, read back as an entry rather than searched for in the zip's bytes:
+    # the entries are deflated, so the digits are not in `packed.data` at all.
+    with zipfile.ZipFile(io.BytesIO(packed.data)) as archive:
+        assert str(big) in archive.read('bigId.pipe').decode('utf-8')
+
+
 def test_pack_preserves_the_layout_of_a_nested_readme_climbing_to_a_sibling_folder(tmp_path):
     folder = _folder(
         tmp_path,
@@ -412,6 +440,7 @@ def test_scaffold_writes_the_pipe_with_the_default_block_a_readme_and_assets_and
     pipe = json.loads((tmp_path / 'pipelines' / 'ingest' / 'ingest.pipe').read_text(encoding='utf-8'))
     assert pipe == {
         'components': [],
+        'schema': 2,
         'project_id': 'ingest',
         'name': 'Document ingest',
         'description': '',

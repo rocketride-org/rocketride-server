@@ -6,14 +6,17 @@
 """
 HTTP Request tool node - the guardrails of one call.
 
-The control holds nothing: every guardrail is the call's (plan 4.1 rule 4).
-``IGlobal.guardrails`` turns one call's settings into its allowed methods,
-its URL whitelist, the configured credential, the default headers and the
-rate limits, which the instance counts in ``self.state`` so every replica
-serving the control shares them. The schema types and bounds every leaf and
-requires each auth branch's credential fields; this module keeps the semantic
-checks the schema cannot express (header grammar, placeholder residue, the
-pinned-https whitelist a configured credential demands).
+The control holds the two settings that decide where a configured credential
+may travel: the URL whitelist and the authentication type. They are the
+node's configuration, read once in ``beginGlobal``, so a call cannot widen the
+hosts it may reach or turn a credential on. ``IGlobal.guardrails`` adds one
+call's settings to them: its allowed methods, the configured credential's
+fields, the default headers and the rate limits, which the instance counts in
+``self.state`` so every replica serving the control shares them. The schema
+types and bounds every leaf and requires each auth branch's credential fields;
+this module keeps the semantic checks the schema cannot express (header
+grammar, placeholder residue, the pinned-https whitelist a configured
+credential demands).
 """
 
 from __future__ import annotations
@@ -47,11 +50,35 @@ _CREDENTIAL_HEADERS = frozenset({'authorization', 'proxy-authorization', 'cookie
 # Body-derived headers: a default would win over multipart/json boundaries.
 _BODY_HEADERS = frozenset({'content-type', 'content-length', 'transfer-encoding'})
 _RESERVED_DEFAULT_HEADERS = _CREDENTIAL_HEADERS | _BODY_HEADERS
+# The authentication types the schema offers; ``none`` sends no configured credential.
+_AUTH_TYPES = ('none', 'bearer', 'basic', 'api_key')
 
 
 def _config_text(cfg: Mapping, key: str) -> str:
     value = cfg.get(key)
     return value.strip() if isinstance(value, str) else ''
+
+
+def _auth_type(value: object) -> str:
+    """The configured authentication type, normalized; absent, None or blank is the schema's default ``none``.
+
+    Args:
+        value: The control's ``authType`` as its configuration holds it.
+
+    Returns:
+        One of ``none``, ``bearer``, ``basic`` or ``api_key``.
+
+    Raises:
+        ValueError: The value is not a string or names no type the node offers.
+    """
+    if value is None:
+        return 'none'
+    if not isinstance(value, str):
+        raise ValueError(f'authType must be a string, got {type(value).__name__}')
+    auth_type = value.strip().lower() or 'none'
+    if auth_type not in _AUTH_TYPES:
+        raise ValueError(f'authType must be one of {", ".join(_AUTH_TYPES)}')
+    return auth_type
 
 
 def _check_wire_value(label: str, value: str) -> None:
@@ -118,42 +145,71 @@ class Guardrails(NamedTuple):
 
 
 class IGlobal(IGlobalBase):
-    """The control of http_request holds nothing; its pure builders turn one call's settings into its guardrails."""
+    """The control of http_request holds its URL whitelist and authentication type; a call's settings add the rest."""
 
-    @classmethod
-    def guardrails(cls, cfg: Mapping) -> Guardrails:
+    #: The compiled URL whitelist every call of the control is held to (the node's setting); empty allows any public URL
+    url_patterns: tuple = ()
+    #: The credential type every call of the control sends (the node's setting); ``none`` sends no configured credential
+    auth_type: str = 'none'
+
+    def beginGlobal(self) -> None:
+        """Read the URL whitelist and the authentication type from the control's configuration.
+
+        Raises:
+            ValueError: A whitelist row or the authentication type is malformed, or a
+                credential is configured without a whitelist that pins exact https hosts.
         """
-        One call's guardrails from its settings.
+        config = self.config
+
+        # The whitelist and the authentication type are the node's settings, not params: a call
+        # cannot widen the hosts it may reach or turn a credential on. Fail safe: an absent or
+        # None whitelist is the empty one, which allows every public URL only while no
+        # credential or default header is configured; an absent or None type is the schema's
+        # default, none, which sends no configured credential
+        self.url_patterns = tuple(self._build_whitelist(config))
+        self.auth_type = _auth_type(config.get('authType'))
+
+        # A configured credential refuses the start without a pinned whitelist, before any call
+        self._require_pinned_whitelist(list(self.url_patterns), 'authType is set' if self.auth_type != 'none' else None)
+
+    def guardrails(self, cfg: Mapping) -> Guardrails:
+        """
+        One call's guardrails: the control's whitelist and authentication type, and the call's settings.
 
         Args:
-            cfg: The call's settings: the active authType branch flattened beside the
-                guardrails, the booleans and integers validated by the schema.
+            cfg: The call's settings: the control's authType branch flattened beside the
+                guardrails, the booleans and integers validated by the schema. Its
+                ``urlWhitelist`` and ``authType`` are never read: those are the control's.
 
         Returns:
-            The allowed methods, the compiled whitelist, the configured credential,
+            The allowed methods, the control's compiled whitelist, the configured credential,
             the default headers and the rate limits (None when rate limiting is off).
 
         Raises:
             ValueError: A setting the schema cannot check is malformed, or a credential or
                 default header would travel without a pinned https whitelist.
         """
-        enabled_methods, url_patterns = cls._build_guardrails(cfg)
-        config_auth = cls._build_config_auth(cfg)
-        default_headers = cls._build_default_headers(cfg)
-        cls._require_pinned_whitelist(url_patterns, cls._whitelist_reason(config_auth, default_headers))
-        return Guardrails(enabled_methods, url_patterns, config_auth, default_headers, cls._build_rate_limits(cfg))
+        enabled_methods = self._build_methods(cfg)
+        url_patterns = list(self.url_patterns)
+        config_auth = self._build_config_auth(cfg, self.auth_type)
+        default_headers = self._build_default_headers(cfg)
+        self._require_pinned_whitelist(url_patterns, self._whitelist_reason(config_auth, default_headers))
+        return Guardrails(enabled_methods, url_patterns, config_auth, default_headers, self._build_rate_limits(cfg))
 
     @staticmethod
-    def _build_config_auth(cfg: Mapping) -> dict | None:
+    def _build_config_auth(cfg: Mapping, auth_type: str) -> dict | None:
         """Read the configured credential into the same shape as a per-call ``auth`` object.
 
-        Returns ``None`` when ``authType`` is ``none``. Every other type must be
+        Returns ``None`` when ``auth_type`` is ``none``. Every other type must be
         complete and must not carry an unresolved ``${...}`` placeholder: a
         credential that is configured but silently dropped is the failure this
         node exists to avoid. The schema pins ``authType`` to its options and
         requires the branch's fields; the checks here cover the wire grammar.
+
+        Args:
+            cfg: The call's settings, flattened to the control's authType branch.
+            auth_type: The control's normalized authentication type (``_auth_type``).
         """
-        auth_type = _config_text(cfg, 'authType').lower() or 'none'
         if auth_type == 'none':
             return None
 
@@ -248,13 +304,17 @@ class IGlobal(IGlobalBase):
                 )
 
     @staticmethod
-    def _build_guardrails(cfg: Mapping) -> tuple[set[str], list[re.Pattern]]:
-        """Read allowed-methods checkboxes and URL whitelist from the config."""
+    def _build_methods(cfg: Mapping) -> set[str]:
+        """Read the allowed-methods checkboxes from one call's settings."""
         enabled: set[str] = set()
         for method, flag in _METHOD_FLAGS.items():
             if cfg.get(flag, method in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE')):
                 enabled.add(method)
+        return enabled
 
+    @staticmethod
+    def _build_whitelist(cfg: Mapping) -> list[re.Pattern]:
+        """Compile the URL whitelist rows of the control's configuration; unset or blank rows mean none."""
         patterns: list[re.Pattern] = []
         for index, row in enumerate(_rows(cfg, 'urlWhitelist')):
             if not hasattr(row, 'get'):
@@ -270,7 +330,7 @@ class IGlobal(IGlobalBase):
             except re.error as e:
                 raise ValueError(f'Invalid URL whitelist regex {pat_str!r}: {e}') from e
 
-        return enabled, patterns
+        return patterns
 
     @staticmethod
     def _build_rate_limits(cfg: Mapping) -> RateLimits | None:

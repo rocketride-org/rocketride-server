@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import importlib
-import importlib.util
 import sys
 import types
 from collections.abc import Iterator
@@ -67,6 +66,7 @@ def _scoped_stubs() -> Iterator[None]:
 with _scoped_stubs():
     _iglobal_module = importlib.import_module('authoritative_overlay.IGlobal')
     _iinstance_module = importlib.import_module('authoritative_overlay.IInstance')
+    _sec_module = importlib.import_module('authoritative_overlay.connectors.sec')
     from authoritative_overlay.IInstance import IInstance, _normalize_number
     from authoritative_overlay.connectors.sec import PERIOD_SCOPE_KEYS, query_sec, select_official_values
 
@@ -81,12 +81,17 @@ def _redirect_helper():
     real node packages under ``src/nodes`` for any later fresh import, which is what the comment in
     ``nodes/test/conftest.py`` forbids. Loading the one file by location reaches it without
     offering the directory to anything else.
+
+    It is loaded as a member of a private package whose path is ``nodes/test``, not as a lone
+    file: ``_redirect.py`` imports its sibling ``_real_utils`` relatively, which a file with no
+    package cannot do ("attempted relative import with no known parent package").
     """
-    path = Path(__file__).resolve().parents[1] / '_redirect.py'
-    spec = importlib.util.spec_from_file_location('_overlay_test_redirect', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    package = sys.modules.get('_overlay_test_helpers')
+    if package is None:
+        package = types.ModuleType('_overlay_test_helpers')
+        package.__path__ = [str(Path(__file__).resolve().parents[1])]
+        sys.modules['_overlay_test_helpers'] = package
+    return importlib.import_module('_overlay_test_helpers._redirect')
 
 
 def test_services_description_lists_every_supported_period_selector():
@@ -339,6 +344,68 @@ def test_query_sec_applies_filters_to_response():
     assert values == [69860000000.0]
     assert 'User-Agent' in get.call_args.kwargs['headers']
     assert 'support@rocketride.org' in get.call_args.kwargs['headers']['User-Agent']
+
+
+# The concept is one segment of the SEC URL's path, and it comes from the answer.
+
+_CONCEPT_BASE_URL = 'https://data.sec.gov/api/xbrl/companyconcept/CIK0000320193/us-gaap/'
+_SCOPED = {'form': '10-K', 'fy': 2025, 'end': '2025-09-27'}
+
+
+def _concept_answer():
+    """An SEC company-concept response that matches ``_SCOPED``."""
+    response = MagicMock()
+    response.status_code = 200
+    response.json.return_value = {'units': _UNITS}
+    response.raise_for_status.return_value = None
+    return response
+
+
+@contextmanager
+def _sec_log() -> Iterator[list]:
+    """The connector's warning and debug lines, recorded."""
+    lines = []
+    with (
+        patch.object(_sec_module, 'warning', side_effect=lambda message: lines.append(message)),
+        patch.object(_sec_module, 'debug', side_effect=lambda message: lines.append(message)),
+    ):
+        yield lines
+
+
+@pytest.mark.parametrize(
+    'concept',
+    [
+        '../../submissions/CIK0000320193',
+        'Revenues?QX7=1',
+        'Revenues/../QX7',
+        'Revenues#QX7',
+        'Revenues\nQX7',
+    ],
+)
+def test_query_sec_refuses_a_concept_that_is_not_one_path_segment(concept):
+    with _sec_log() as lines, patch.object(requests.Session, 'get', return_value=_concept_answer()) as get:
+        assert query_sec(concept, '0000320193', _SCOPED, session=_SESSION) is None
+
+    # No request at all: the concept reaches no other path and no query string
+    get.assert_not_called()
+    logged = ' '.join(lines)
+    assert f'a concept of {len(concept)} characters that is not a us-gaap concept name' in logged
+    assert 'QX7' not in logged and 'submissions' not in logged
+
+
+def test_query_sec_requests_a_us_gaap_name_as_its_own_segment():
+    with patch.object(requests.Session, 'get', return_value=_concept_answer()) as get:
+        assert query_sec('AccountsPayableCurrent', '0000320193', _SCOPED, session=_SESSION) == [69860000000.0]
+
+    assert get.call_args.args[0] == f'{_CONCEPT_BASE_URL}AccountsPayableCurrent.json'
+
+
+def test_a_failed_sec_request_is_logged_without_its_url():
+    failure = requests.ConnectionError(f'Max retries exceeded with url: {_CONCEPT_BASE_URL}Revenues.json')
+    with _sec_log() as lines, patch.object(requests.Session, 'get', side_effect=failure):
+        assert query_sec('Revenues', '0000320193', _SCOPED, session=_SESSION) is None
+
+    assert lines == ['US SEC API query for concept Revenues failed (ConnectionError)']
 
 
 def test_query_sec_uses_filing_report_date_to_exclude_comparative_fact():
@@ -1010,6 +1077,48 @@ def test_write_answers_historical_value_wrong_year_abstains():
     with patch.object(_iinstance_module, 'query_sec', return_value=[69860000000.0]):
         with pytest.raises(_PreventDefault):
             inst.writeAnswers(_answer(payload))
+
+
+# --- What the engine log carries ----------------------------------------------
+#
+# The value is the answer's content: a log line names the outcome, the regulator
+# and the concept, never the value.
+
+#: A value whose digits appear in no outcome line, and the number it reads as.
+_SENTINEL_VALUE, _SENTINEL_NUMBER = '$987,654,321', 987654321.0
+
+
+@pytest.mark.parametrize(
+    ('concept', 'value', 'official', 'outcome'),
+    [
+        ('AccountsPayableCurrent', 'SENTINEL-QX7-not-a-number', None, 'is not a number'),
+        ('AccountsPayableCurrent', _SENTINEL_VALUE, [], 'was found'),
+        ('AccountsPayableCurrent', _SENTINEL_VALUE, [1.0], 'value mismatch'),
+        ('AccountsPayableCurrent', _SENTINEL_VALUE, [_SENTINEL_NUMBER], 'Authoritative match'),
+        ('SENTINEL-QX7 the answer text', _SENTINEL_VALUE, [1.0], 'value mismatch'),
+    ],
+)
+def test_the_log_carries_the_outcome_and_never_the_value(concept, value, official, outcome):
+    inst = _make_instance()
+    lines = []
+    payload = {'concept': concept, 'value': value, 'form': '10-K', 'fy': 2025}
+    with (
+        patch.object(_iinstance_module, 'warning', side_effect=lambda message: lines.append(message)),
+        patch.object(_iinstance_module, 'debug', side_effect=lambda message: lines.append(message)),
+        patch.object(_iinstance_module, 'query_sec', return_value=official),
+    ):
+        try:
+            inst.writeAnswers(_answer(payload))
+        except _PreventDefault:
+            pass
+
+    logged = ' '.join(lines)
+    assert outcome in logged
+    assert '987' not in logged and 'QX7' not in logged
+    if concept == 'AccountsPayableCurrent':
+        assert 'concept AccountsPayableCurrent' in logged
+    else:
+        assert f'a concept of {len(concept)} characters' in logged
 
 
 # --- The call's CIK -----------------------------------------------------------

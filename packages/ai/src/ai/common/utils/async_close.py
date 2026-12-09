@@ -42,7 +42,9 @@ chat's ``close()``, an ``endGlobal``), and an async client closes only with
 
 A client nothing has sent on holds no connection, and its close only marks it
 closed. A failed close (a connection opened on an event loop that has since
-closed) is logged and not raised: the node's other clients still close.
+closed) is logged and not raised: the node's other clients still close. The
+log names the error's type only, never its text, which can carry a host or a
+key.
 """
 
 import asyncio
@@ -54,6 +56,24 @@ __all__ = ['close_async_client']
 
 #: The close tasks scheduled on a running loop, kept until they end (a loop keeps only a weak reference)
 _PENDING: Set['asyncio.Task[Any]'] = set()
+
+
+def _settled(task: 'asyncio.Task[Any]') -> None:
+    """
+    Let a close task scheduled on a running loop go, and log its failure by the error's type alone.
+
+    A task whose exception nobody retrieves is reported by asyncio, with the error's full text and traceback, when
+    it is collected; retrieving it here keeps that text, which can name a host or a key, out of the log.
+
+    Args:
+        task: The finished close task.
+    """
+    _PENDING.discard(task)
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        warning(f'Closing an async HTTP client failed: {type(error).__name__}')
 
 
 def close_async_client(client: Any) -> None:
@@ -75,14 +95,15 @@ def close_async_client(client: Any) -> None:
     if running is not None:
         task = running.create_task(client.aclose())
         _PENDING.add(task)
-        task.add_done_callback(_PENDING.discard)
+        task.add_done_callback(_settled)
         return
 
     loop = asyncio.new_event_loop()
     try:
         loop.run_until_complete(client.aclose())
     except Exception as e:
-        warning(f'Closing an async HTTP client failed: {type(e).__name__}: {e}')
+        # The type alone: the error's text can be a provider's, naming a host or a key
+        warning(f'Closing an async HTTP client failed: {type(e).__name__}')
     finally:
         try:
             loop.run_until_complete(loop.shutdown_asyncgens())

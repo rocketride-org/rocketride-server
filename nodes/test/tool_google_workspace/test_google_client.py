@@ -604,3 +604,101 @@ def test_request_http_preserves_the_service_transport_timeout(monkeypatch):
     assert rebuilt(12.5).http.timeout == 12.5
     # No inner transport to read from: fall back rather than block forever.
     assert rebuilt(None).http.timeout == google_client._DEFAULT_HTTP_TIMEOUT_SEC
+
+
+def _outbound_setting(monkeypatch, **setting):
+    """The server's outbound setting for this test, where google_client's deferred imports find it."""
+    from .._real_utils import real_utils
+
+    outbound = real_utils('outbound')
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(**setting) if setting else None)
+    return outbound
+
+
+def test_the_broker_opener_follows_the_operators_proxy_and_no_other(monkeypatch):
+    import urllib.request
+
+    def proxies(opener):
+        return [h.proxies for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)]
+
+    # No setting: no proxy handler at all (the empty one only keeps urllib's default, which reads the
+    # environment, out), whatever the environment names
+    monkeypatch.setenv('HTTPS_PROXY', 'http://env-proxy.example:3128')
+    _outbound_setting(monkeypatch)
+    assert proxies(google_client._broker_opener()) == []
+    _outbound_setting(monkeypatch, proxy='http://proxy.corp.example:3128')
+    assert {'http': 'http://proxy.corp.example:3128', 'https': 'http://proxy.corp.example:3128'} in proxies(
+        google_client._broker_opener()
+    )
+
+
+def test_the_api_transport_takes_the_operators_http_proxy_and_ca_and_says_an_https_proxy_goes_direct(monkeypatch):
+    from .._operator_ca import private_ca
+
+    _outbound_setting(monkeypatch)
+    http = google_client._new_http(5)
+    assert http.proxy_info is None and http.ca_certs == google_client._ca_certs()
+
+    import types as _types
+
+    import httplib2
+
+    # httplib2 reaches a proxy through PySocks; its constant stands in where PySocks is not installed
+    monkeypatch.setattr(httplib2, 'socks', _types.SimpleNamespace(PROXY_TYPE_HTTP=3), raising=False)
+    pem = private_ca('Workspace test operator CA')
+    _outbound_setting(monkeypatch, proxy='http://proxy.corp.example:3128', proxy_auth='ops:p%40ss', ca_pem=pem)
+    http = google_client._new_http(5)
+    assert (http.proxy_info.proxy_host, http.proxy_info.proxy_port) == ('proxy.corp.example', 3128)
+    assert (http.proxy_info.proxy_user, http.proxy_info.proxy_pass) == (b'ops', b'p@ss') or (
+        http.proxy_info.proxy_user,
+        http.proxy_info.proxy_pass,
+    ) == ('ops', 'p@ss')
+    assert pem.strip() in Path(http.ca_certs).read_text(encoding='ascii')
+
+    warned = []
+    rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
+    monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib)
+    monkeypatch.setattr(rocketlib, 'warning', warned.append, raising=False)
+    google_client._warn_once.cache_clear()
+    _outbound_setting(monkeypatch, proxy='https://proxy.corp.example:8443')
+    assert google_client._new_http(5).proxy_info is None
+    assert len(warned) == 1 and 'https://' in warned[-1]
+    # Once per process: another transport (another thread, another credential) says nothing more
+    assert google_client._new_http(5).proxy_info is None
+    assert len(warned) == 1
+
+    # Without PySocks, an http proxy cannot be applied either: no proxy, and it says so
+    monkeypatch.setattr(httplib2, 'socks', None, raising=False)
+    _outbound_setting(monkeypatch, proxy='http://proxy.corp.example:3128')
+    assert google_client._new_http(5).proxy_info is None
+    assert 'PySocks' in warned[-1]
+
+
+def test_the_broker_refresh_keeps_the_operators_proxy_whatever_no_proxy_says(monkeypatch):
+    import urllib.request
+
+    # urllib's own handler would skip the proxy for a host NO_PROXY names; the node reads nothing from it
+    monkeypatch.setenv('NO_PROXY', '*')
+    monkeypatch.setenv('no_proxy', '*')
+    _outbound_setting(monkeypatch, proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw')
+    opener = google_client._broker_opener()
+    [handler] = [h for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)]
+    request = urllib.request.Request('https://oauth2.rocketride.ai/refresh')
+    handler.proxy_open(request, 'http://ops:pw@proxy.corp.example:3128', 'https')
+    assert request.host == 'proxy.corp.example:3128' or request._tunnel_host == 'oauth2.rocketride.ai'
+    assert request.headers.get('Proxy-authorization', '').startswith('Basic ')
+
+
+def test_the_broker_refresh_never_sends_an_https_proxys_credentials_in_clear(monkeypatch):
+    import urllib.request
+
+    warned = []
+    rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
+    monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib)
+    monkeypatch.setattr(rocketlib, 'warning', warned.append, raising=False)
+    google_client._warn_once.cache_clear()
+    _outbound_setting(monkeypatch, proxy='https://proxy.corp.example:8443', proxy_auth='ops:pw')
+    opener = google_client._broker_opener()
+    assert [h for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)] == []
+    assert len(warned) == 1 and 'clear' in warned[0]

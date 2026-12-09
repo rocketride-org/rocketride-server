@@ -12,7 +12,7 @@ pytest<9.2
 pytest-asyncio
 pytest-timeout
 pytest-xdist
-# The sys.modules guard (_sys_modules_guard.py) uses @pytest.hookimpl(wrapper=True),
+# The sys.modules guard (packages/ai/tests/_sys_modules_guard.py) uses @pytest.hookimpl(wrapper=True),
 # which pluggy supports from 1.2; pytest<9.2 alone would also allow an older pluggy.
 # Same floor in packages/server/build-requirements.txt.
 pluggy>=1.2
@@ -43,4 +43,5 @@ pymilvus                    # store_milvus: test_store_milvus_live.py
 langchain-text-splitters    # summarization: test_summarization.py
 redis                       # tool_redis: real redis-py exceptions for unit tests
 luxor-ai                    # tool_tenki: test_tool_tenki_sdk.py; the engine constraints pin it
+imageio-ffmpeg              # video_composer: test_ffmpeg_lookup.py; media_inspect: test_review_regressions.py
 python-arango               # graph_arango: test_arango_no_environment.py (brings PyJWT, which it also imports)

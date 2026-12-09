@@ -126,7 +126,12 @@ class IGlobal(IGlobalBase):
         return _is_url(self.repo_path)
 
     def new_repo(self) -> GitRepo:
-        """A GitRepo wrapper with this configuration's credentials and no repository bound yet."""
+        """A GitRepo wrapper with this configuration's credentials and no repository bound yet.
+
+        The credentials are given only to the configured remote URL's scheme,
+        host and port (or a configured local repository's own remotes): a
+        clone URL from a tool call on any other host gets none.
+        """
         return GitRepo(
             repo_path='',
             auth_type=self.auth_type,
@@ -134,6 +139,7 @@ class IGlobal(IGlobalBase):
             token=self.token,
             ssh_key=self.ssh_key,
             ssh_passphrase=self.ssh_passphrase,
+            credential_url=self.repo_path if self.is_remote else '',
         )
 
     def bind_configured(self, git: GitRepo, clone_path: Callable[[], str]) -> None:

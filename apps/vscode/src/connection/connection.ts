@@ -45,13 +45,7 @@
 
 import * as vscode from 'vscode';
 import { EventEmitter } from 'events';
-import {
-	RocketRideClient,
-	DAPMessage,
-	TraceType,
-	AuthenticationException,
-	LoginAttemptCancelledError,
-} from 'rocketride';
+import { RocketRideClient, DAPMessage, TraceType, AuthenticationException, LoginAttemptCancelledError } from 'rocketride';
 import { ConfigManager, type ConnectionMode, type ConnectionGroup, type ConnectionGroupConfig } from '../config';
 import { EngineRegistry, EngineManager, type EngineStatusEvent } from '../engine';
 import { getUserConfigDir, getSystemInstallDir } from '../engine/config/config-migration';
@@ -62,11 +56,10 @@ import { connectionModeRequiresApiKey, connectionModeUsesOAuth } from '../shared
 import { applyManagedComments, envKeysForGroup, mergeEnvText, resolveConnectionEnv } from '../shared/util/envFile';
 import { getIdeName } from '../shared/util/ide';
 import { CloudAuthProvider } from '../auth/CloudAuthProvider';
+import { CONTAINER_APIKEY } from '../engine/docker/docker-manager';
 import { engineReadyWithoutAddressStatus, engineStartEndStatus } from './engineStartFailure';
-import {
-	ConnectionGenerationController,
-	GenerationOwnedOperationSlot,
-} from 'shared/utils/connectionGeneration';
+import { PresentedCredential } from './presentedCredential';
+import { ConnectionGenerationController, GenerationOwnedOperationSlot } from 'shared/utils/connectionGeneration';
 
 // =============================================================================
 // CONSTANTS
@@ -114,6 +107,8 @@ export class ConnectionManager extends EventEmitter {
 	private configChangeTimeout?: NodeJS.Timeout;
 	private engineStatusHandler?: (event: EngineStatusEvent & { mode?: ConnectionMode }) => void;
 	private connectionGeneration = new ConnectionGenerationController();
+	/** The credential the live connection presented, with its attempt (R495): what resolveAuthCredential answers. */
+	private readonly presentedCredential = new PresentedCredential();
 
 	// Resource cleanup tracking
 	protected disposables: vscode.Disposable[] = [];
@@ -147,7 +142,9 @@ export class ConnectionManager extends EventEmitter {
 	private setupCloudAuthListener(): void {
 		const cloudAuth = CloudAuthProvider.getInstance();
 		const handler = () => {
-			this.updateCredentialsStatus().catch(() => { /* best effort */ });
+			this.updateCredentialsStatus().catch(() => {
+				/* best effort */
+			});
 			void this.blankEnvOnSignOut();
 		};
 		cloudAuth.onDidChange.on('changed', handler);
@@ -218,7 +215,6 @@ export class ConnectionManager extends EventEmitter {
 		this.engineRegistry.on('status', this.engineStatusHandler);
 	}
 
-
 	/**
 	 * Tears down and disconnects. Called on extension deactivation.
 	 */
@@ -253,9 +249,7 @@ export class ConnectionManager extends EventEmitter {
 			case 'working': {
 				// Show engine progress (downloading, extracting, starting) in connection status.
 				// Only for events targeting this CM's configured mode.
-				const targetMode = this.getGroupConfig().connectionMode
-					?? this.configManager.getConfig().development.connectionMode
-					?? 'local';
+				const targetMode = this.getGroupConfig().connectionMode ?? this.configManager.getConfig().development.connectionMode ?? 'local';
 				if (event.mode === targetMode) {
 					this.updateConnectionStatus({
 						state: ConnectionState.CONNECTING,
@@ -272,10 +266,7 @@ export class ConnectionManager extends EventEmitter {
 				// without a connection (a FIRST start that failed) settles the status
 				// instead of leaving the start's 'connecting' for good (R567)
 				if (!this.connectedMode) {
-					const ended = engineStartEndStatus(
-						{ phase: event.phase === 'error' ? 'error' : 'idle', mode: event.mode, error: event.error, message: event.message },
-						{ targetMode: this.targetEngineMode(), state: this.connectionStatus.state }
-					);
+					const ended = engineStartEndStatus({ phase: event.phase === 'error' ? 'error' : 'idle', mode: event.mode, error: event.error, message: event.message }, { targetMode: this.targetEngineMode(), state: this.connectionStatus.state });
 					if (ended) this.updateConnectionStatus({ ...ended, state: ConnectionState.DISCONNECTED, progressMessage: undefined, progressLogLine: undefined });
 					return;
 				}
@@ -292,7 +283,9 @@ export class ConnectionManager extends EventEmitter {
 					this.cancelConnectRetry();
 					this.connectedMode = undefined;
 					this.engineUri = undefined;
-					this.client?.disconnect().catch(() => { /* best effort */ });
+					this.client?.disconnect().catch(() => {
+						/* best effort */
+					});
 					if (event.phase === 'error') {
 						this.updateConnectionStatus({
 							state: ConnectionState.DISCONNECTED,
@@ -316,9 +309,7 @@ export class ConnectionManager extends EventEmitter {
 				// configured to use. The registry may manage multiple engines but
 				// each CM only cares about its own group's active mode.
 				const rawMode = this.getGroupConfig().connectionMode;
-				const effectiveMode = rawMode
-					?? this.configManager.getConfig().development.connectionMode
-					?? 'local';
+				const effectiveMode = rawMode ?? this.configManager.getConfig().development.connectionMode ?? 'local';
 
 				if (event.mode !== effectiveMode) return;
 				if (!event.uri) {
@@ -363,7 +354,8 @@ export class ConnectionManager extends EventEmitter {
 	 * Auth resolution strategy (in priority order):
 	 *   1. Cloud mode -> OAuth token from CloudAuthProvider
 	 *   2. On-prem mode -> API key from secure storage
-	 *   3. Local/docker/service -> default key (self-hosted, no real auth)
+	 *   3. Docker -> always CONTAINER_APIKEY, the key the extension starts the container with (docker mode has no key setting)
+	 *   4. Local/service -> configured API key, else the default key MYAPIKEY (self-hosted, loopback only)
 	 *
 	 * @param uri - The WebSocket URI to connect to (from EngineManager 'ready' event).
 	 * @throws If cloud mode and no token is available (user must sign in).
@@ -373,13 +365,17 @@ export class ConnectionManager extends EventEmitter {
 		this.updateConnectionStatus({ state: ConnectionState.CONNECTING, progressMessage: 'Connecting...' });
 
 		const mode = this.getGroupConfig().connectionMode ?? 'local';
-		const auth = await this.resolveAuthCredential();
+		const auth = await this.credentialToPresent();
 		// Credential resolution awaited — a newer attempt may have started since.
 		if (!this.isCurrentConnectionAttempt(generation)) return;
 
 		// Hand callback publication rights to this attempt immediately before
 		// the SDK call so stale onConnected/onDisconnected callbacks go silent.
 		if (!this.connectionGeneration.activateAttemptCallbacks(generation)) return;
+		// Hold the credential with this attempt BEFORE the SDK call: the
+		// connected event fires inside it, and whoever answers on that event
+		// must get this connection's credential, not the store's (R495)
+		this.presentedCredential.present(generation, auth);
 		await this.client.connect(auth, { uri, timeout: CONNECT_TIMEOUT_MS });
 		if (!this.isCurrentConnectionAttempt(generation)) return;
 		// onConnected callback in createClient() handles state update
@@ -418,7 +414,9 @@ export class ConnectionManager extends EventEmitter {
 			if (this.isDisposing || !this.isCurrentConnectionGeneration(generation)) return;
 			// connect() publishes its own failure state and schedules the next
 			// retry, so a rejection here needs no additional handling.
-			this.connect().catch(() => { /* published by connect() */ });
+			this.connect().catch(() => {
+				/* published by connect() */
+			});
 		}, delay);
 	}
 
@@ -435,15 +433,15 @@ export class ConnectionManager extends EventEmitter {
 		return this.connectionGeneration.beginAttempt();
 	}
 
-	/** Invalidate ALL attempts (disconnect/dispose/config change paths). */
+	/** Invalidate ALL attempts (disconnect/dispose/config change paths); the presented credential goes with them. */
 	private invalidateConnectionAttempts(): number {
+		this.presentedCredential.clear();
 		return this.connectionGeneration.invalidateAttempts();
 	}
 
 	/** True while `generation` is still the active connection attempt. */
 	private isCurrentConnectionAttempt(generation: number | undefined): boolean {
-		return this.connectionGeneration.isCurrentAttempt(generation)
-			&& !this.isDisposing;
+		return this.connectionGeneration.isCurrentAttempt(generation) && !this.isDisposing;
 	}
 
 	/** True while `generation` is the newest lifecycle generation of any kind. */
@@ -452,16 +450,40 @@ export class ConnectionManager extends EventEmitter {
 	}
 
 	/**
-	 * Resolves this connection's auth credential — the OAuth token for cloud
+	 * The live connection's auth credential: the one this connection
+	 * presented at connect, held with the attempt that presented it. It
+	 * serves as the session handoff for embedded previews (the App Builder
+	 * passes it into the preview shell so apps that require authentication
+	 * render with a real signed-in session + live connection), the dev-tool
+	 * README fetch, and the shared-mode deploy mirror.
+	 *
+	 * Never read from the stored sign-in (R495): during an account switch the
+	 * store already holds the next account's token while this connection is
+	 * still the previous account's, and the identity every caller pairs this
+	 * with is the connection's. A reconnect presents, and so replaces, both.
+	 *
+	 * @throws When there is no live connection (none is answered, not the stored token).
+	 */
+	public async resolveAuthCredential(): Promise<string> {
+		const credential = this.presentedCredential.of({
+			attempt: this.isDisposing ? undefined : this.connectionGeneration.activeGeneration,
+			// This manager's OWN connection (isConnected() is proxied to the
+			// dev connection by a shared-mode DeployManager)
+			connected: this.connectionStatus.state === ConnectionState.CONNECTED && this.client?.isConnected() === true,
+		});
+		if (!credential) throw new Error('Not connected to RocketRide: there is no live connection credential.');
+		return credential;
+	}
+
+	/**
+	 * Resolves the credential a connect presents — the OAuth token for cloud
 	 * modes, the configured API key otherwise (default key for self-hosted).
-	 * This is the SAME credential connect() presents to the engine, so it
-	 * also serves as the session handoff for embedded previews: the App
-	 * Builder passes it into the preview shell so apps that require
-	 * authentication render with a real signed-in session + live connection.
+	 * Read from the stored sign-in and settings, so it is used only to
+	 * connect; answers go through {@link resolveAuthCredential}.
 	 *
 	 * @throws If cloud mode and no token is available (user must sign in).
 	 */
-	public async resolveAuthCredential(): Promise<string> {
+	private async credentialToPresent(): Promise<string> {
 		const groupConfig = this.getGroupConfig();
 		const mode = groupConfig.connectionMode ?? 'local';
 
@@ -475,7 +497,12 @@ export class ConnectionManager extends EventEmitter {
 		if (connectionModeRequiresApiKey(mode) && groupConfig.apiKey) {
 			return groupConfig.apiKey;
 		}
-		// Local, service, docker: use default key
+		// Docker: the extension creates the container with CONTAINER_APIKEY and owns it
+		// (docker-manager.ts publishes it on 127.0.0.1 only). Docker mode has no key
+		// setting, so a groupConfig.apiKey seen here is left over from onprem mode and
+		// would not match the container.
+		if (mode === 'docker') return CONTAINER_APIKEY;
+		// Local, service: use default key
 		return groupConfig.apiKey || 'MYAPIKEY';
 	}
 
@@ -493,12 +520,7 @@ export class ConnectionManager extends EventEmitter {
 	 * workspace is open; skips the write when the file already matches, so
 	 * reconnects don't churn `.env`.
 	 */
-	protected async syncEnvFile(
-		mode: ConnectionMode,
-		apiKey: string,
-		generation: number,
-		httpUrlOverride?: string,
-	): Promise<void> {
+	protected async syncEnvFile(mode: ConnectionMode, apiKey: string, generation: number, httpUrlOverride?: string): Promise<void> {
 		const updates = resolveConnectionEnv({
 			group: this.group,
 			mode,
@@ -605,7 +627,7 @@ export class ConnectionManager extends EventEmitter {
 		if (!this.isCurrentConnectionGeneration(generation)) return;
 
 		// Full cycle: disconnect old manager → validate config → reconcile
-		if (!await this.disconnectForGeneration(generation)) return;
+		if (!(await this.disconnectForGeneration(generation))) return;
 		await this.initializeForGeneration(generation);
 		if (!this.isCurrentConnectionGeneration(generation)) return;
 
@@ -764,7 +786,7 @@ export class ConnectionManager extends EventEmitter {
 				// Success ends the retry regime and re-arms the backoff.
 				this.cancelConnectRetry();
 				this.retryDelayMs = RETRY_BASE_DELAY_MS;
-		this.retrySaturatedLogged = false;
+				this.retrySaturatedLogged = false;
 				this.updateConnectionStatus({
 					state: ConnectionState.CONNECTED,
 					lastError: undefined,
@@ -793,11 +815,7 @@ export class ConnectionManager extends EventEmitter {
 			},
 			onConnectError: async (error: Error) => {
 				const generation = this.connectionGeneration.callbackGeneration;
-				if (
-					!this.connectionGeneration.isCurrentCallback(generation)
-					|| this.isDisposing
-					|| error instanceof LoginAttemptCancelledError
-				) return;
+				if (!this.connectionGeneration.isCurrentCallback(generation) || this.isDisposing || error instanceof LoginAttemptCancelledError) return;
 				// Auth rejection: stop retrying and open the auth page so the
 				// user can fix credentials.
 				if (error instanceof AuthenticationException) {
@@ -807,7 +825,9 @@ export class ConnectionManager extends EventEmitter {
 					// retrying with stale credentials. The reconcile path will
 					// call connectToEngine() with fresh credentials after the
 					// user fixes them in Settings and saves.
-					this.client.disconnect().catch(() => { /* best effort */ });
+					this.client.disconnect().catch(() => {
+						/* best effort */
+					});
 
 					// The stored cloud session is deliberately KEPT: a rejection
 					// can be transient (server restart, auth backend hiccup,
@@ -947,10 +967,14 @@ export class ConnectionManager extends EventEmitter {
 	 * @param hostUrl - Host URL for cloud/onprem probe (optional).
 	 */
 	static async getEngineStatus(mode: ConnectionMode, hostUrl?: string): Promise<import('../engine/engine-backend').EngineBackendStatus> {
-		return EngineManager.getEngineStatus(mode, {
-			localParentDir: getUserConfigDir(),
-			serviceInstallDir: getSystemInstallDir(),
-		}, hostUrl);
+		return EngineManager.getEngineStatus(
+			mode,
+			{
+				localParentDir: getUserConfigDir(),
+				serviceInstallDir: getSystemInstallDir(),
+			},
+			hostUrl
+		);
 	}
 
 	// Engine lifecycle operations (install, start, stop, remove) are managed
@@ -1043,13 +1067,10 @@ export class ConnectionManager extends EventEmitter {
 		return { services: this.cachedServices ?? {}, icons: this.cachedIcons ?? {} };
 	}
 
-	public async refreshServices(
-		generation = this.connectionGeneration.callbackGeneration,
-	): Promise<void> {
+	public async refreshServices(generation = this.connectionGeneration.callbackGeneration): Promise<void> {
 		// Ownership: publish only while `generation` still owns callbacks and
 		// the connection is live — a stale refresh never touches the cache.
-		const ownsGeneration = () => this.connectionGeneration.isCurrentCallback(generation)
-			&& !this.isDisposing;
+		const ownsGeneration = () => this.connectionGeneration.isCurrentCallback(generation) && !this.isDisposing;
 		const isCurrent = () => ownsGeneration() && this.isConnected();
 		if (!ownsGeneration()) return;
 		if (!this.isConnected() || !this.client) {
@@ -1072,14 +1093,12 @@ export class ConnectionManager extends EventEmitter {
 					this.emit('shell:servicesUpdated', { services, icons, servicesError: undefined });
 					return;
 				}
-				const msg = outcome.reason instanceof Error
-					? outcome.reason.message
-					: String(outcome.reason);
+				const msg = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
 				this.cachedServices = null;
 				this.cachedIcons = null;
 				this.cachedServicesError = msg;
 				this.emit('shell:servicesUpdated', { services: {}, icons: {}, servicesError: msg });
-			},
+			}
 		);
 	}
 
@@ -1234,15 +1253,11 @@ export async function disconnectCloudConnections(): Promise<void> {
 export async function commitStagedCloudCredentials(): Promise<void> {
 	const cloudAuth = CloudAuthProvider.getInstance();
 	const cfg = ConfigManager.getInstance().getConfig();
-	const cloudTargets = [cfg.development, cfg.deployment]
-		.filter((group) => group.connectionMode === 'cloud')
-		.map((group) => group.hostUrl);
+	const cloudTargets = [cfg.development, cfg.deployment].filter((group) => group.connectionMode === 'cloud').map((group) => group.hostUrl);
 
 	const result = await cloudAuth.commitPendingChanges(cloudTargets);
 	if (result.droppedMismatch) {
-		vscode.window.showWarningMessage(
-			`The signed-in session for ${result.droppedMismatch} was discarded because no saved connection targets that server. Sign in again from the Cloud panel.`
-		);
+		vscode.window.showWarningMessage(`The signed-in session for ${result.droppedMismatch} was discarded because no saved connection targets that server. Sign in again from the Cloud panel.`);
 	}
 	if (result.committed) {
 		await disconnectCloudConnections();

@@ -52,5 +52,6 @@
 	],
 	"project_id": "a1f0c0de-0002-4a02-8b02-0123456789ac",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }

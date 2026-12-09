@@ -26,7 +26,7 @@ import { commonStyles } from 'shell';
 import { ConnectionConfig } from '../components/ConnectionConfig';
 import { MessageDisplay } from '../settings/MessageDisplay';
 import type { SettingsData, ConnectionMode, EngineVersionItem, MessageData } from '../settings/SettingsWebview';
-import { appPartition } from 'shell/src/workspace/workspaceStore';
+import { appPartition } from 'shell';
 import { INTEGRATIONS_APP_ID } from '../../../shared/integrationsSettings';
 import type { SettingsPayload, CloudAuthStatus, EngineVersionsPayload, EngineStatusPayload, EngineControlResult, EngineProgress, ServerProbeResult } from 'shared/ops/settingsOps';
 import type { ServiceStatus, DockerStatus, VersionOption } from '../components/panels/shared';

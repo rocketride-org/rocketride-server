@@ -16,11 +16,11 @@ metadata and can include retrieved text.
 
 ## As a tool
 
-The tool server prefix is `exa` by default. It registers exactly one function:
+It registers exactly one function. Pipeline agents call it as `<node id>.exa_search`, where the node id is this node's id in the pipeline (for example `tool_exa_search_1.exa_search` for a node with id `tool_exa_search_1`).
 
 | Function | Description |
 | --- | --- |
-| `exa.exa_search` | Searches Exa for web pages matching a natural-language or keyword query. |
+| `exa_search` | Searches Exa for web pages matching a natural-language or keyword query. |
 
 `query` is required and must be non-empty. Optional `num_results` is clamped to 1–50;
 `type` accepts `auto`, `neural`, or `keyword`; `use_autoprompt` and `include_text`

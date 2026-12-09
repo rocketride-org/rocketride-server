@@ -62,6 +62,9 @@ class MicrosoftToolGlobalBase(IGlobalBase):
     auth: Any = None
     spec: Any = None
     cfg: Any = None
+    #: The users the app mode's Microsoft 365 users connection lists (its scopes); empty in the user mode,
+    #: and before the start, so nothing a call names is admitted by it
+    users: tuple = ()
 
     def _spec(self):
         """Resolve this service's AccessSpec (deferred: engine-path import)."""
@@ -102,7 +105,8 @@ class MicrosoftToolGlobalBase(IGlobalBase):
             # "victim@example-other.com#@example.com" and the path, cut at the "#", would reach a
             # user the list does not cover. A name the node does not give is refused here too.
             upn = acting_user(cfg)
-            if not upn or not scopes_admit(creds.fields.get('scopes') or (), upn):
+            users = tuple(creds.fields.get('scopes') or ())
+            if not upn or not scopes_admit(users, upn):
                 raise ValueError("The Microsoft 365 users connection does not list this node's acting user")
             # The connection's fields alone: unpacking the config would read every one of its keys,
             # and the engine's view of it refuses a per-call parameter ("access") to an IGlobal.

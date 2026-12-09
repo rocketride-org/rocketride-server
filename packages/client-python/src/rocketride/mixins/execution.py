@@ -443,8 +443,9 @@ class ExecutionMixin(DAPClient):
             ttl: Time-to-live in seconds for idle pipelines (optional, server default
                 if not provided; use 0 for no timeout)
             pipelineTraceLevel: Pipeline trace level ('none', 'metadata', 'summary',
-                'full'). When set, captures every lane write and invoke call in the
-                response under '_trace'.
+                'full'). When set to anything but 'none', the run emits flow events
+                and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log
+                trace calls. The result has no '_trace' field.
             app_id: The app this pipeline is run for: its registry name
                 ``developerId.slug`` (sent as ``appId``). Omit it outside an app
             app: An app's own pipe, by reference, in place of ``pipeline``/
@@ -493,6 +494,7 @@ class ExecutionMixin(DAPClient):
 
             # Start from a flat Python configuration
             config: PipelineConfig = {
+                'schema': 2,
                 'project_id': 'e30fee74-0f71-4af2-8dab-5d89deee8f84',
                 'source': 'webhook_1',
                 'components': [
@@ -507,6 +509,7 @@ class ExecutionMixin(DAPClient):
 
         Pipeline Configuration Format (PipelineConfig):
             {
+                "schema": 2,
                 "source": "entry_component_id",
                 "project_id": "unique-guid",
                 "components": [

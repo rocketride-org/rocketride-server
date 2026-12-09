@@ -36,14 +36,12 @@ import importlib.util
 import json
 import subprocess
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 import rocketlib
 from rocketlib import resolveConfig
 
-from ai.common import node_config
-from ai.modules.task import task_convert
+from ai.modules.task import state_key, task_convert
 from ai.modules.task.task_convert import PROFILE_METADATA, convert_pipeline
 
 # ============================================================================
@@ -381,9 +379,81 @@ def test_a_constant_marker_is_kept_and_a_stale_override_is_dropped_with_a_warnin
     assert 'type' not in config_of(stale) and any('fixed by the node' in w['message'] for w in stale.warnings)
 
 
-def test_empty_strings_are_omitted():
-    result = convert({'profile': 'token', 'token': {'encoding_name': ''}})
-    assert config_of(result) == {'strategy': 'token'}
+def _keeping_empty(*names):
+    """The chunker's lookup with ``legacy.keepEmpty`` naming ``names``."""
+    raw = {**RAW, 'legacy': {**LEGACY, 'keepEmpty': list(names)}}
+
+    def lookup_keeping(provider):
+        return (SCHEMA, raw) if provider == 'chunker' else lookup(provider)
+
+    return lookup_keeping
+
+
+def test_an_empty_string_is_kept_where_keep_empty_names_the_setting_and_the_default_is_not_empty():
+    """The old node ran on the empty string (the old merge kept it): omitted, the node would run the default."""
+    result = convert_pipeline(
+        pipe({'profile': 'token', 'token': {'encoding_name': ''}}), _keeping_empty('encoding_name')
+    )
+    assert not result.errors
+    assert config_of(result) == {'strategy': 'token', 'token': {'encoding_name': ''}}
+
+
+def test_an_empty_string_on_a_setting_keep_empty_does_not_name_is_omitted():
+    """A free-text setting with a non-empty default, not vouched for by the node: the empty string goes, as before."""
+    for stored in ({'profile': 'token', 'token': {'encoding_name': ''}}, {'profile': 'token', 'label': ''}):
+        result = convert(stored)
+        assert not result.errors
+        assert config_of(result) == {'strategy': 'token'}
+    # Naming another setting keeps only that one
+    kept = convert_pipeline(pipe({'profile': 'token', 'label': '', 'encoding_name': ''}), _keeping_empty('label'))
+    assert config_of(kept) == {'strategy': 'token', 'label': ''}
+
+
+def test_an_empty_string_of_a_branch_the_pipe_does_not_select_is_omitted():
+    """Nothing ran on it, so it goes as before, named by keepEmpty or not."""
+    result = convert_pipeline(pipe({'profile': 'sentence', 'encoding_name': ''}), _keeping_empty('encoding_name'))
+    assert not result.errors
+    assert config_of(result) == {}
+
+
+def test_a_keep_empty_rule_must_name_settings_that_take_an_empty_string():
+    plan = task_convert._index_schema(SCHEMA)
+
+    assert task_convert.keep_empty_rule_problems(['encoding_name', 'label'], plan) == []
+    assert task_convert.keep_empty_rule_problems({'encoding_name': True}, plan) == [
+        'not a non-empty list of setting names'
+    ]
+    assert task_convert.keep_empty_rule_problems([], plan) == ['not a non-empty list of setting names']
+    assert task_convert.keep_empty_rule_problems([7], plan) == ['7 is not a setting name']
+    assert len(task_convert.keep_empty_rule_problems(['nope'], plan)) == 1
+    # Not a free-text string with a non-empty default: a number, a constant, a selector, a list
+    for name in ('limit', 'type', 'strategy', 'tags', 'chunk_size'):
+        assert len(task_convert.keep_empty_rule_problems([name], plan)) == 1, name
+
+
+def test_the_well_formed_check_reads_a_keep_empty_rule_against_the_schema(tmp_path):
+    """The shipped check runs keep_empty_rule_problems on every services file that declares the rule."""
+    for node, rule in (('kept_good', ['encoding_name']), ('kept_number', ['limit']), ('kept_shape', 'label')):
+        _services(tmp_path, node, {'protocol': f'{node}://', 'legacy': {'keepEmpty': rule}})
+
+    report = _refuse_rule_problems(tmp_path, lambda provider: SCHEMA)
+
+    assert [line.split(' legacy.keepEmpty: ')[0] for line in report] == [
+        'nodes/src/nodes/kept_number/services.json',
+        'nodes/src/nodes/kept_shape/services.json',
+    ]
+    assert report[1].endswith('not a non-empty list of setting names')
+
+
+def test_a_malformed_keep_empty_rule_keeps_nothing():
+    """The converter skips what the CI check refuses: an entry that takes no empty string, or a rule not a list."""
+    for rule in ('encoding_name', {'encoding_name': True}, [['encoding_name']]):
+        raw = {**RAW, 'legacy': {**LEGACY, 'keepEmpty': rule}}
+        result = convert_pipeline(
+            pipe({'profile': 'token', 'token': {'encoding_name': ''}}),
+            lambda provider, raw=raw: (SCHEMA, raw) if provider == 'chunker' else lookup(provider),
+        )
+        assert config_of(result) == {'strategy': 'token'}, rule
 
 
 def test_values_are_clamped_with_a_warning_and_whole_floats_become_integers():
@@ -1338,69 +1408,6 @@ def _strip_jsonc():
 WARN_RULE_MEMBERS = {'key', 'message', 'secret'}
 
 
-def _state_key_rule_problems(where: str, legacy: dict, service: dict) -> list:
-    """
-    Every malformed ``legacy.stateKey`` rule of one services file (O14/A9).
-
-    The converter skips a malformed rule, which would bring back the full
-    rescan it exists to prevent, so CI names it: the known members only; a
-    ``key`` template; a ``store`` template; a ``storeWhenEmpty`` list of
-    ``.suffix`` patterns; ``requires`` a list of paths; and every ``{=field}``
-    a PLAIN field of the node's credential type, the only connection value
-    the server ever folds into a key the engine sees.
-
-    Args:
-        where: The file, as the problems name it.
-        legacy: Its ``legacy`` block.
-        service: The whole definition (its ``credentials`` block names the type).
-
-    Returns:
-        One line per problem.
-    """
-    if 'stateKey' not in legacy:
-        return []
-    rule = legacy['stateKey']
-    at = f'{where} legacy.stateKey'
-    if not isinstance(rule, dict):
-        return [f'{at}: not an object']
-    problems = []
-    # The pin carries a caller-typed accessKeyId into the endpoint subkey, which is
-    # harmless only because no pinned node opens the shared key store
-    # (kvsfile://data/keystore.json): the engine opens it for "sync" endpoints
-    # alone (endpoint.cpp, PROTOCOL_CAPS::SYNC). A pinned node that gains "sync"
-    # would let one caller read or reset another's delta state: that needs its
-    # own design first (prove the caller, then a namespaced key), never this rule
-    if 'sync' in (service.get('capabilities') or []):
-        problems.append(
-            f'{at}: the node declares "sync", so its pinned key would name an entry of the key store '
-            'every caller shares; a pin on a sync node needs its own design first (see '
-            '_state_key_rule_problems in test_task_convert.py)'
-        )
-    if set(rule) - task_convert.STATE_KEY_RULE_MEMBERS:
-        problems.append(f'{at}: unknown members {sorted(set(rule) - task_convert.STATE_KEY_RULE_MEMBERS)}')
-    for member in ('key', 'store'):
-        if not isinstance(rule.get(member), str) or not rule[member]:
-            problems.append(f'{at}: no {member} template')
-    fallback = rule.get('storeWhenEmpty', [])
-    if not isinstance(fallback, list) or not all(
-        isinstance(entry, str) and entry.startswith('.') for entry in fallback
-    ):
-        problems.append(f'{at}: storeWhenEmpty is not a list of .suffix patterns')
-    required = rule.get('requires', [])
-    if not isinstance(required, list) or not all(isinstance(path, str) and path for path in required):
-        problems.append(f'{at}: requires is not a list of paths')
-    fields = task_convert._STATE_PLACEHOLDER.findall(rule.get('key') or '')
-    ctype = (service.get('credentials') or {}).get('type')
-    for connection, name, _default in fields:
-        if not connection:
-            continue
-        from ai.modules.task.task_credentials import _plain_field
-
-        if not isinstance(ctype, str) or not _plain_field(ctype, name):
-            problems.append(f'{at}: {{={name}}} is no plain field of the {ctype!r} credential type')
-    return problems
-
-
 def _warn_rule_problems(where: str, legacy: dict) -> list:
     """
     Every malformed ``legacy.warn`` rule of one services file: a key and a message naming ``{value}``, nothing else.
@@ -1618,6 +1625,56 @@ def _clamped_rule_problems(where: str, legacy: dict, service: dict, schema_of) -
     ]
 
 
+def _selected_by_rule_problems(where: str, legacy: dict, service: dict, schema_of) -> list:
+    """
+    A malformed ``legacy.selectedBy`` rule, read against the node's schema as the converter reads it.
+
+    Args:
+        where: The file, as the problems name it.
+        legacy: Its ``legacy`` block.
+        service: The whole services file (its ``protocol`` names the node).
+        schema_of: ``provider -> resolved schema or None``.
+
+    Returns:
+        The problems, one line each.
+    """
+    if 'selectedBy' not in legacy:
+        return []
+    schema = _schema_for_service(service, schema_of)
+    if schema is None:
+        return [f'{where}: no schema for {service.get("protocol")!r} to check legacy.selectedBy against']
+    plan = task_convert._index_schema(schema)
+    return [
+        f'{where} legacy.selectedBy: {problem}'
+        for problem in task_convert.selected_by_rule_problems(legacy['selectedBy'], plan)
+    ]
+
+
+def _keep_empty_rule_problems(where: str, legacy: dict, service: dict, schema_of) -> list:
+    """
+    A malformed ``legacy.keepEmpty`` rule, read against the node's schema as the converter reads it.
+
+    Args:
+        where: The file, as the problems name it.
+        legacy: Its ``legacy`` block.
+        service: The whole services file (its ``protocol`` names the node).
+        schema_of: ``provider -> resolved schema or None``.
+
+    Returns:
+        The problems, one line each.
+    """
+    if 'keepEmpty' not in legacy:
+        return []
+    schema = _schema_for_service(service, schema_of)
+    if schema is None:
+        return [f'{where}: no schema for {service.get("protocol")!r} to check legacy.keepEmpty against']
+    plan = task_convert._index_schema(schema)
+    return [
+        f'{where} legacy.keepEmpty: {problem}'
+        for problem in task_convert.keep_empty_rule_problems(legacy['keepEmpty'], plan)
+    ]
+
+
 def _dropped_entry_problems(where: str, legacy: dict, service: dict, schema_of) -> list:
     """
     A malformed conditional ``legacy.dropped`` entry, read against the node's schema as the converter reads it (D15).
@@ -1712,11 +1769,12 @@ def _refuse_rule_problems(root: Path, schema_of=_engine_schema) -> list:
             continue
         where = path.relative_to(root).as_posix()
         problems.extend(_warn_rule_problems(where, legacy))
-        problems.extend(_state_key_rule_problems(where, legacy, service))
         problems.extend(_scope_rule_problems(where, legacy, service, schema_of))
         problems.extend(_dotted_key_problems(where, legacy, service, schema_of))
         problems.extend(_door_scope_rule_problems(where, legacy, service, schema_of))
         problems.extend(_clamped_rule_problems(where, legacy, service, schema_of))
+        problems.extend(_selected_by_rule_problems(where, legacy, service, schema_of))
+        problems.extend(_keep_empty_rule_problems(where, legacy, service, schema_of))
         problems.extend(_dropped_entry_problems(where, legacy, service, schema_of))
         if 'refuse' not in legacy:
             continue
@@ -1784,35 +1842,6 @@ def test_every_shipped_refuse_rule_is_well_formed():
     """
     problems = _refuse_rule_problems(REPO)
     assert not problems, '\n'.join(problems)
-
-
-def test_a_trailing_dot_names_the_same_store():
-    """A fully qualified host keeps its store: s3.us-east-1.amazonaws.com. is s3.us-east-1.amazonaws.com."""
-    assert task_convert.store_pattern('https://s3.us-east-1.amazonaws.com./') == 's3.us-east-1.amazonaws.com'
-    assert task_convert.store_pattern('minio.example.com.:9000') == 'minio.example.com:9000'
-    assert task_convert.store_pattern('.') == ''
-
-
-def test_a_sync_node_has_no_state_key_rule_at_run_time(monkeypatch):
-    """A deployed node outside the shipped files that declares sync gets no rule, so its pin fills nothing."""
-    rule = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}'}
-    raw = {'capabilities': ['internal', 'network', 'sync'], 'legacy': {'stateKey': rule}}
-    monkeypatch.setattr(task_convert, 'default_schema_lookup', lambda provider: ({}, raw))
-    assert task_convert.state_key_rule('custom_store') is None
-    raw['capabilities'] = ['internal', 'network']
-    assert task_convert.state_key_rule('custom_store') == rule
-
-
-def test_a_pinned_node_that_declares_sync_is_refused():
-    """A stateKey pin is safe only while no pinned node opens the shared key store ("sync"): CI says so."""
-    rule = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}'}
-    service = {'capabilities': ['internal', 'network', 'sync'], 'credentials': {'type': 's3'}}
-    problems = _state_key_rule_problems('objstore/services.aws.json', {'stateKey': rule}, service)
-    assert any('declares "sync"' in problem for problem in problems), problems
-    # Without sync, the same rule raises nothing of the kind
-    service['capabilities'] = ['internal', 'network']
-    problems = _state_key_rule_problems('objstore/services.aws.json', {'stateKey': rule}, service)
-    assert not any('sync' in problem for problem in problems), problems
 
 
 def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
@@ -2426,7 +2455,7 @@ def test_a_scope_rule_that_names_no_root_array_refuses_and_never_writes():
 
 
 # =============================================================================
-# legacy.stateKey: the old endpoint key a converted store node keeps (O14/A9)
+# The endpoint key a converted store node keeps (the rule itself: test_state_key.py)
 # =============================================================================
 
 S3_RULE = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}', 'storeWhenEmpty': ['.amazonaws.com']}
@@ -2437,90 +2466,6 @@ AZURE_RULE = {
 }
 
 
-def _pin(rule, config):
-    """What a node with ``rule`` pins for its stored ``config``."""
-    return task_convert._Component('n', 'n', {}, {'stateKey': rule}).state_key(config)
-
-
-def test_a_slash_suffixed_azure_pin_reads_back_as_the_values_it_was_made_from():
-    # The old schema took any endpointSuffix: one ending in a slash puts a slash inside the key's second value too
-    config = {'parameters': {'accountName': 'acme', 'endpointSuffix': 'blob.core.windows.net/'}}
-    pin = _pin(AZURE_RULE, config)
-    assert pin is not None and pin['key'] == 'acme/blob.core.windows.net/'
-    assert task_convert.pin_store(AZURE_RULE, pin) == pin['store']
-    # The variable form has no store to choose between the readings, and two of them make this key with
-    # different stores (acme + blob.core.windows.net/, acme/blob.core.windows.net + an empty suffix): refused
-    assert task_convert.pin_store(AZURE_RULE, {'key': pin['key']}) is None
-    # A slash-free suffix reads one way only, and the variable form takes its store
-    plain = _pin(AZURE_RULE, {'parameters': {'accountName': 'acme', 'endpointSuffix': 'blob.core.windows.net'}})
-    assert task_convert.pin_store(AZURE_RULE, {'key': plain['key']}) == plain['store']
-
-
-def test_a_crafted_pin_key_is_refused_quickly():
-    import time
-
-    started = time.perf_counter()
-    for key in ('a' + '/' * 2000 + '{', 'a' + '/' * 2000 + 'x}', '/' * 2040, 'a/' * 5000):
-        assert task_convert.pin_store(AZURE_RULE, {'key': key, 'store': ['a.b']}) is None
-        assert task_convert.pin_store(S3_RULE, {'key': key, 'store': ['a.b']}) is None
-    assert time.perf_counter() - started < 2.0
-
-
-def test_a_pin_key_longer_than_any_real_key_is_never_read():
-    long_name = 'a' * (task_convert._PIN_KEY_MAX + 1)
-    pin = _pin(AZURE_RULE, {'parameters': {'accountName': long_name}})
-    assert pin is not None
-    assert task_convert.pin_store(AZURE_RULE, pin) is None
-
-
-def test_a_one_capture_pin_longer_than_the_bound_still_reads_back():
-    # CodeRabbit T13 on #3745: an S3 url's base path has no length limit, and its one capture reads in one place,
-    # so the bound on a search between captures never drops the key the conversion made from it
-    pin = _pin(S3_RULE, {'parameters': {'url': 'https://minio.example.com/' + 'p' * 2100}})
-    assert pin is not None and len(pin['key']) > task_convert._PIN_KEY_MAX
-    assert task_convert.pin_store(S3_RULE, pin) == ['minio.example.com/' + 'p' * 2100]
-
-
-def test_a_key_only_pin_whose_readings_reach_the_cap_takes_no_store():
-    # CodeRabbit T22 on #3745: the walk stops at _PIN_DECODINGS_MAX readings, and the 65th of this key names
-    # another store; a key-only pin resolves only when every reading was read
-    rule = {'key': '{parameters.prefix}/{parameters.endpoint}', 'store': '{parameters.endpoint}'}
-    key = 'v/' + 'east.example/' * 64 + 'west.example'
-    assert len(key) <= task_convert._PIN_KEY_MAX
-    assert task_convert.pin_store(rule, {'key': key}) is None
-    # Fewer readings than the cap, all of one store: taken
-    assert task_convert.pin_store(rule, {'key': 'v/east.example'}) == ['east.example']
-
-
-def test_a_store_names_its_base_path_so_two_paths_on_one_host_are_two_stores():
-    # CodeRabbit T24 on #3745: an S3 store off AWS may sit at a path; the pattern keeps it (trailing slashes and a
-    # root path dropped, the host lower case), so /archive's pin never holds for /live
-    assert task_convert.store_pattern('https://MinIO.example:9000/archive/') == 'minio.example:9000/archive'
-    assert task_convert.store_pattern('https://minio.example:9000/') == 'minio.example:9000'
-    assert task_convert.store_pattern('https://s3.us-east-1.amazonaws.com') == 's3.us-east-1.amazonaws.com'
-    archive = _pin(S3_RULE, {'parameters': {'url': 'https://minio.example:9000/archive'}})
-    assert archive is not None and archive['store'] == ['minio.example:9000/archive']
-    assert task_convert.pin_store(S3_RULE, archive) == ['minio.example:9000/archive']
-    assert not task_convert.store_holds('minio.example:9000/live', 'minio.example:9000/archive')
-    assert task_convert.store_holds('minio.example:9000/archive', 'minio.example:9000/archive')
-
-
-def test_a_saved_pin_with_a_trailing_dot_host_reads_back_as_the_same_store():
-    # CodeRabbit T23 on #3745: a pin converted before store_pattern dropped a trailing dot saved the host with it;
-    # it reads back as the host without, a port kept, and a .suffix entry is never widened
-    for url, saved, now in (
-        ('https://minio.example.com./', 'minio.example.com.', ['minio.example.com']),
-        ('https://minio.example.com.:9000/', 'minio.example.com.:9000', ['minio.example.com:9000']),
-    ):
-        pin = _pin(S3_RULE, {'parameters': {'url': url}})
-        assert pin is not None and pin['store'] == now
-        assert task_convert.pin_store(S3_RULE, {'key': pin['key'], 'store': [saved]}) == now
-    aws = _pin(S3_RULE, {'parameters': {}})
-    assert aws is not None and aws['store'] == ['.amazonaws.com']
-    assert task_convert.pin_store(S3_RULE, aws) == aws['store']
-    assert task_convert.pin_store(S3_RULE, {'key': aws['key'], 'store': ['.amazonaws.com.']}) is None
-
-
 @pytest.mark.parametrize('requires', [[1], [None], ['parameters.accountName', 2]])
 def test_a_rule_whose_required_paths_are_not_text_makes_no_pin_and_raises_nothing(requires):
     rule = {**AZURE_RULE, 'requires': requires}
@@ -2529,62 +2474,6 @@ def test_a_rule_whose_required_paths_are_not_text_makes_no_pin_and_raises_nothin
     assert component.state_key(config) is None
     assert component.state_key_deferred(config) is None
     assert component.state_key_unread(config) is None
-
-
-@pytest.mark.parametrize(
-    ('address', 'pattern'),
-    [
-        ('https://S3.us-east-1.amazonaws.com/', 's3.us-east-1.amazonaws.com'),
-        ('http://127.0.0.1:9000', '127.0.0.1:9000'),
-        ('https://minio.lan:443', 'minio.lan'),
-        # A base path is part of the store (CodeRabbit T24 on #3745): the relay sends every request under it
-        ('http://minio.lan:80/bucket/', 'minio.lan/bucket'),
-        ('minio.internal:9000', 'minio.internal:9000'),
-        ('acct.blob.core.windows.net', 'acct.blob.core.windows.net'),
-        ('', ''),
-        ('http://', ''),
-        ('http://host:notaport', ''),
-        ('https://[broken', ''),
-        ('[broken', ''),
-    ],
-)
-def test_a_store_address_is_compared_by_its_host_and_an_explicit_port(address, pattern):
-    assert task_convert.store_pattern(address) == pattern
-
-
-def test_the_pin_reads_the_old_values_as_written_and_leaves_the_connection_field_for_the_server():
-    assert _pin(S3_RULE, {'parameters': {'url': 'https://minio.example.com/', 'accessKey': 'x'}}) == {
-        'key': 'https://minio.example.com//{=accessKeyId}',
-        'store': ['minio.example.com'],
-    }
-    # No url: the old node's default store, AWS
-    assert _pin(S3_RULE, {'parameters': {'accessKey': 'x'}}) == {'key': '/{=accessKeyId}', 'store': ['.amazonaws.com']}
-    # A default fills an absent value only; one written empty stays empty, as the old node read it
-    assert _pin(AZURE_RULE, {'parameters': {'accountName': 'acct'}})['key'] == 'acct/blob.core.windows.net'
-    assert _pin(AZURE_RULE, {'parameters': {'accountName': 'acct', 'endpointSuffix': 'x.cn'}})['key'] == 'acct/x.cn'
-
-
-@pytest.mark.parametrize(
-    ('rule', 'config'),
-    [
-        # A value the server could read as a placeholder (or an env reference) makes no key
-        (S3_RULE, {'parameters': {'url': 'https://{=secretAccessKey}'}}),
-        (S3_RULE, {'parameters': {'url': '${ROCKETRIDE_S3_URL}'}}),
-        # A value that is no string
-        (S3_RULE, {'parameters': {'url': 9000}}),
-        # The old node refused to run without its account name, so it never ran
-        (AZURE_RULE, {'parameters': {'accountKey': 'k'}}),
-        (AZURE_RULE, {'parameters': {'accountName': ''}}),
-        # Malformed rules
-        ({**S3_RULE, 'extra': 1}, {'parameters': {}}),
-        ({'key': '', 'store': ''}, {'parameters': {}}),
-        ({'key': '/{=accessKeyId}', 'store': '{parameters.url}'}, {'parameters': {}}),
-        ({**AZURE_RULE, 'requires': 'parameters.accountName'}, {'parameters': {'accountName': 'acct'}}),
-        ('not a rule', {'parameters': {}}),
-    ],
-)
-def test_no_pin_is_made_from_what_the_old_node_could_not_have_keyed_by(rule, config):
-    assert _pin(rule, config) is None
 
 
 def test_a_pin_the_old_values_cannot_make_is_noted_never_dropped_silently():
@@ -2605,7 +2494,7 @@ def test_a_pin_the_old_values_cannot_make_is_noted_never_dropped_silently():
 
 
 def test_a_converted_pipeline_says_which_node_lost_its_endpoint_key():
-    raw = {**RAW, 'legacy': {**LEGACY, 'stateKey': S3_RULE}}
+    raw = {**RAW, 'stateKeyRule': S3_RULE, 'legacy': LEGACY}
 
     def with_rule(provider):
         return (SCHEMA, raw) if provider == 'chunker' else lookup(provider)
@@ -2616,14 +2505,14 @@ def test_a_converted_pipeline_says_which_node_lost_its_endpoint_key():
     assert noted and noted[0]['id'] == 'chunker_1'
 
 
-def test_a_pin_note_and_a_secure_notice_both_come_through_the_pin_note_last():
+def test_a_sealed_block_notice_and_a_pin_note_both_come_through_the_pin_note_last():
     """
-    A conversion that strips an encrypted secret and keeps no endpoint key says both, in one order.
+    A conversion that removes a sealed block and keeps no endpoint key says both, in one order.
 
-    The secure block's dropped key goes with its "removed" line and notice (#3761), and the pin's note follows them
-    (#3745), as on every conversion path: the pin is read from the config once its secrets are settled.
+    The sealed block goes first, unopened, with its one notice, and the pin's note follows the conversion's
+    own messages (#3745), as on every conversion path.
     """
-    raw = {**RAW, 'legacy': {**LEGACY, 'dropped': [*LEGACY['dropped'], 'apikey'], 'stateKey': S3_RULE}}
+    raw = {**RAW, 'stateKeyRule': S3_RULE, 'legacy': LEGACY}
 
     def with_rule(provider):
         return (SCHEMA, raw) if provider == 'chunker' else lookup(provider)
@@ -2637,11 +2526,259 @@ def test_a_pin_note_and_a_secure_notice_both_come_through_the_pin_note_last():
     converted = config_of(result)
     assert 'secureParameters' not in converted and 'stateKey' not in converted
     messages = [w['message'] for w in result.warnings if w['id'] == 'chunker_1']
-    removed = next(i for i, m in enumerate(messages) if m.startswith('removed') and 'apikey' in m)
-    secure = next(i for i, m in enumerate(messages) if 'no longer holds apikey' in m)
+    sealed = messages.index(task_convert.SEALED_REMOVED.format(component='Chunker', settings='optional: apikey'))
     pin = next(i for i, m in enumerate(messages) if 'parameters.url' in m and 'scans its store in full once' in m)
-    assert removed < secure < pin
+    assert sealed < pin
     assert pin == len(messages) - 1
+
+
+#: An earlier version's token: the conversion never opens it, so any text stands for it.
+_SEALED_TOKEN = 'c2VhbGVkLWJ5LWFuLWVhcmxpZXItdmVyc2lvbg=='  # gitleaks:allow (not a secret: a fixture's ciphertext)
+
+
+def _sealed_block(*names: str) -> dict:
+    """A block as an earlier version's encrypt wrote it: the names it lists and its token."""
+    return {'secure': list(names), 'token': _SEALED_TOKEN}
+
+
+def _sealed_notices(result) -> list:
+    """The sealed-block notices of a conversion's warnings."""
+    return [w for w in result.warnings if 'sealed settings from an earlier version' in w['message']]
+
+
+@pytest.mark.parametrize(
+    ('provider', 'stored', 'lost', 'refused'),
+    [
+        # v3's encrypt: the block at the config root, on a current config (an optional setting: it converts)
+        ('tool_notion', {'secureParameters': _sealed_block('apikey')}, 'optional: apikey', None),
+        # develop's encrypt: the parameters group a C++ node reads (discord's parameters form; required)
+        (
+            'discord',
+            {'type': 'discord', 'parameters': {'guildIds': ['g1'], 'secureParameters': _sealed_block('botToken')}},
+            'required: parameters.botToken',
+            '"parameters.botToken" is required',
+        ),
+        # develop's encrypt: the selected profile's block (weaviate's cloud; its apikey is required there)
+        (
+            'weaviate',
+            {'profile': 'cloud', 'cloud': {'host': 'w.example.com', 'secureParameters': _sealed_block('apikey')}},
+            'required: cloud.apikey',
+            '"cloud.apikey" is required',
+        ),
+        # A node with no legacy block (the SharePoint C++ connector), which nothing else converts
+        (
+            'ms-sharepointcpp',
+            {'parameters': {'tenant': 't', 'clientId': 'c', 'secureParameters': _sealed_block('clientSecret')}},
+            'required: parameters.clientSecret',
+            None,
+        ),
+    ],
+)
+def test_a_sealed_block_is_removed_unopened_with_one_notice_naming_the_setting_lost(provider, stored, lost, refused):
+    """Wherever a version wrote it, the block goes unopened and the notice names the setting lost; a required one
+    also refuses the conversion with the node's own sentence, beside that notice.
+    """
+    original = copy.deepcopy(stored)
+
+    result, config = _converted(provider, stored)
+
+    if refused is None:
+        assert result.errors == []
+    else:
+        assert [refused in e['message'] for e in result.errors] == [True], result.errors
+    assert 'secureParameters' not in json.dumps(config)
+    assert [w['message'] for w in _sealed_notices(result)] == [
+        task_convert.SEALED_REMOVED.format(component='Chunker', settings=lost)
+    ]
+    assert _sealed_notices(result)[0]['id'] == 'chunker_1'
+    assert result.touched
+    assert _SEALED_TOKEN not in json.dumps(result.as_body())
+    assert stored == original, 'the stored config is never mutated'
+
+
+def test_a_required_setting_entered_again_beside_the_block_repairs_the_conversion():
+    """What the node form does for a refused one: the value typed in its place converts, with no notice."""
+    stored = {
+        'profile': 'cloud',
+        'cloud': {'host': 'w.example.com', 'apikey': 'k-typed', 'secureParameters': _sealed_block('apikey')},
+    }
+
+    result, config = _converted('weaviate', stored)
+
+    assert result.errors == []
+    assert _sealed_notices(result) == []
+    assert config == {'profile': 'cloud', 'cloud': {'host': 'w.example.com', 'apikey': 'k-typed'}}
+
+
+def test_a_config_without_a_block_gets_no_notice_and_is_not_touched_by_it():
+    result, config = _converted('tool_notion', {})
+
+    assert _sealed_notices(result) == []
+    assert 'secureParameters' not in config
+
+
+def test_a_component_whose_conversion_fails_still_loses_its_block():
+    """None survives: a refused conversion keeps the config as saved, less the block."""
+    stored = {'profile': 'no-such-profile', 'cloud': {'host': 'h'}, 'secureParameters': _sealed_block('apikey')}
+
+    result, _ = _converted('weaviate', stored)
+
+    assert result.errors
+    kept = result.pipeline['components'][0]['config']
+    assert 'secureParameters' not in kept and kept['profile'] == 'no-such-profile'
+    assert len(_sealed_notices(result)) == 1
+
+
+def test_an_unknown_nodes_sealed_block_goes_too_with_its_notice():
+    """Nothing else of an unknown node converts, but its block never survives into a start or a published artifact."""
+    stored = {'host': 'h', 'secureParameters': _sealed_block('apikey')}
+
+    result = convert_pipeline(pipe(stored, provider='no_such_node'), lambda provider: (None, None))
+
+    assert config_of(result) == {'host': 'h'}
+    assert [w['message'] for w in _sealed_notices(result)] == [
+        task_convert.SEALED_REMOVED.format(component='Chunker', settings='apikey')
+    ]
+
+
+def test_a_profile_named_like_the_block_is_not_read_as_a_block_holder():
+    """The root block is the root's: a profile that names it adds nothing, and the block goes once."""
+    block = _sealed_block('apikey')
+
+    assert task_convert._drop_sealed({'profile': 'secureParameters', 'secureParameters': block}) == (
+        {'profile': 'secureParameters'},
+        ['apikey'],
+    )
+
+
+def test_an_explicit_empty_value_beside_the_block_is_kept_not_lost():
+    """Only a non-empty value was ever sealed: an empty one beside the block is the pipe's own; None is no value."""
+    block = _sealed_block('apikey', 'region')
+
+    assert task_convert._drop_sealed({'secureParameters': block, 'apikey': ''}) == ({'apikey': ''}, ['region'])
+    assert task_convert._drop_sealed({'secureParameters': block, 'apikey': None}) == (
+        {'apikey': None},
+        ['apikey', 'region'],
+    )
+
+
+def test_the_lost_paths_a_notice_names_are_cleaned_and_bounded():
+    """A stored list is text anyone chose: control characters go, each path and the list are bounded."""
+    long = 'x' * (task_convert.CONST_SEALED_PATH_CHARS + 30)
+    many = [f'k{i}' for i in range(task_convert.CONST_SEALED_PATHS_NAMED + 5)]
+
+    _, lost = task_convert._drop_sealed({'secureParameters': _sealed_block('api\nkey\x1b[31m', long, '\x07')})
+    assert lost == ['apikey[31m', 'x' * task_convert.CONST_SEALED_PATH_CHARS + '…']
+    _, lost = task_convert._drop_sealed({'secureParameters': _sealed_block(*many)})
+    assert lost == many[: task_convert.CONST_SEALED_PATHS_NAMED] + ['and 5 more']
+
+
+def test_the_drop_reads_only_the_places_a_version_wrote_a_block():
+    """The unit: the root, the selected profile (or the legacy default), parameters; another profile is left."""
+    block = _sealed_block('apikey')
+
+    assert task_convert._drop_sealed({'secureParameters': block, 'host': 'h'}) == ({'host': 'h'}, ['apikey'])
+    assert task_convert._drop_sealed({'parameters': {'secureParameters': block}}) == ({}, ['parameters.apikey'])
+    assert task_convert._drop_sealed({'cloud': {'secureParameters': block, 'host': 'h'}}, 'profile', 'cloud') == (
+        {'cloud': {'host': 'h'}},
+        ['cloud.apikey'],
+    )
+    inactive = {'profile': 'local', 'cloud': {'secureParameters': block}}
+    assert task_convert._drop_sealed(inactive) == (inactive, [])
+
+
+def test_a_plain_value_beside_a_block_that_lists_its_path_is_kept_as_typed():
+    """The block goes, and the value in the tree is the setting's: nothing is lost, so no notice names one."""
+    # The cloud profile requires its apikey (a node setting of weaviate's), given plain so the config resolves
+    stored = {
+        'profile': 'cloud',
+        'cloud': {'host': 'w.example.com', 'apikey': 'k-plain', 'secureParameters': _sealed_block('host')},
+    }
+
+    result, config = _converted('weaviate', stored)
+
+    assert result.errors == []
+    assert 'secureParameters' not in json.dumps(config)
+    assert 'w.example.com' in json.dumps(config)
+    assert _sealed_notices(result) == []
+    assert result.touched, 'the block itself still goes'
+
+
+def test_a_mixed_block_names_only_the_settings_with_no_plain_value_beside_it():
+    """The list holds paths, never values: the ones the tree still holds are kept, the rest are named lost."""
+    stored = {
+        'profile': 'cloud',
+        'cloud': {'host': 'w.example.com', 'apikey': 'k-plain', 'secureParameters': _sealed_block('host', 'apikey')},
+    }
+    stored['cloud']['secureParameters']['secure'].append('timeout')
+
+    result, config = _converted('weaviate', stored)
+
+    assert result.errors == []
+    assert [w['message'] for w in _sealed_notices(result)] == [
+        task_convert.SEALED_REMOVED.format(component='Chunker', settings='optional: cloud.timeout')
+    ]
+    assert 'k-plain' not in json.dumps(result.warnings) and 'w.example.com' not in json.dumps(result.warnings)
+
+
+@pytest.mark.parametrize('listed', [None, 'apikey', ['apikey', 7], {'apikey': True}])
+def test_a_block_with_no_readable_list_names_the_component_only(listed):
+    """What such a block held cannot be named, so the notice names the component and no setting."""
+    block = {'token': _SEALED_TOKEN} if listed is None else {'secure': listed, 'token': _SEALED_TOKEN}
+
+    result, config = _converted('tool_notion', {'secureParameters': block})
+
+    assert 'secureParameters' not in config
+    assert [w['message'] for w in _sealed_notices(result)] == [
+        task_convert.SEALED_REMOVED_UNLISTED.format(component='Chunker')
+    ]
+
+
+def test_a_publish_says_the_sealed_notice_in_its_own_words():
+    """The published version is frozen without the settings: its notice says it will ask for them, and what to do."""
+    stored = {'profile': 'cloud', 'cloud': {'host': 'w.example.com', 'secureParameters': _sealed_block('apikey')}}
+
+    result, _ = _converted('weaviate', stored)
+    published = task_convert.published_notices(result)
+
+    sealed = [w for w in published if 'sealed settings from an earlier version' in w['message']]
+    assert sealed == [
+        {
+            'id': 'chunker_1',
+            'message': task_convert.SEALED_UNPUBLISHED.format(component='Chunker', settings='required: cloud.apikey'),
+        }
+    ]
+    assert 'Enter them again in the node, or choose a connection that holds them' in sealed[0]['message']
+    # Every other warning is the conversion's own, in its place; the conversion's list is unchanged
+    assert len(published) == len(result.warnings)
+    assert [w for w in published if w not in sealed] == [w for w in result.warnings if w not in _sealed_notices(result)]
+    assert _sealed_notices(result)[0]['message'].endswith(
+        'enter them again in the node, or choose a connection that holds them'
+    )
+
+
+@pytest.mark.parametrize('node', ['db_firestore', 'tool_gcs'])
+def test_a_config_whose_only_content_was_a_sealed_auth_type_is_not_refused_as_adc(node):
+    """
+    The block goes, leaving no config: not refused as ADC, and the setting it held is named lost.
+
+    The refuse rule judges an absent authType as ADC only for a config saved
+    before the conversion (an old shape, or one still holding a dropped key);
+    an empty config is neither, so the rule does not refuse it whether or not
+    it is asked. The node no longer reaches ADC at all: it runs on its
+    connection, so the setting lost is entered there.
+    """
+    schema, service = _shipped(node)
+    worker = task_convert._Component('chunker_1', node, schema, service['legacy'])
+    assert worker.refusal({}) is None, 'the rule, asked of the empty config, refuses nothing either'
+
+    result, config = _converted(node, {'secureParameters': _sealed_block('authType')})
+
+    assert result.errors == []
+    assert config == {}
+    assert [w['message'] for w in _sealed_notices(result)] == [
+        task_convert.SEALED_REMOVED.format(component='Chunker', settings='optional: authType')
+    ]
 
 
 def test_an_old_url_set_from_a_variable_keeps_its_key_for_a_run_to_derive():
@@ -2667,7 +2804,7 @@ def test_an_old_url_set_from_a_variable_keeps_its_key_for_a_run_to_derive():
     assert 'parameters.accountName' in notes[0]
 
     # Through the whole conversion
-    raw = {**RAW, 'legacy': {**LEGACY, 'stateKey': S3_RULE}}
+    raw = {**RAW, 'stateKeyRule': S3_RULE, 'legacy': LEGACY}
 
     def with_rule(provider):
         return (SCHEMA, raw) if provider == 'chunker' else lookup(provider)
@@ -2698,27 +2835,12 @@ def test_a_kept_azure_suffix_from_a_variable_says_a_slash_in_it_is_refused_at_ru
 
     # A slash-free suffix reads back one way: no refusal
     plain = {'key': converted['stateKey']['key'].replace('${ROCKETRIDE_AZURE_SUFFIX}', 'blob.core.windows.net')}
-    assert task_convert.pin_store(AZURE_RULE, plain) == ['acme.blob.core.windows.net']
+    assert state_key.pin_store(AZURE_RULE, plain) == ['acme.blob.core.windows.net']
 
     # One capture (S3's url) reads one way whatever it holds: its notice is as before
     worker = task_convert._Component('store_1', 'objstore', {}, {'stateKey': S3_RULE})
     _, notes = task_convert._pinned({}, worker, {'parameters': {'url': '${ROCKETRIDE_S3_URL}'}})
     assert "no '/'" not in notes[0]
-
-
-def test_the_well_formed_check_names_a_bad_state_key_rule():
-    service = {'credentials': {'type': 's3'}}
-    problems = _state_key_rule_problems(
-        'x.json',
-        {'stateKey': {'key': '{=secretAccessKey}', 'storeWhenEmpty': ['amazonaws.com'], 'requires': 'p', 'other': 1}},
-        service,
-    )
-    assert any('unknown members' in problem for problem in problems)
-    assert any('no store template' in problem for problem in problems)
-    assert any('.suffix patterns' in problem for problem in problems)
-    assert any('requires is not a list' in problem for problem in problems)
-    assert any('{=secretAccessKey} is no plain field' in problem for problem in problems)
-    assert _state_key_rule_problems('x.json', {'stateKey': S3_RULE}, service) == []
 
 
 # ============================================================================
@@ -2972,6 +3094,7 @@ def test_the_well_formed_check_reads_door_scope_rules_against_the_schema():
 _NODE_FILES = {
     'rocketride_sql': 'rocketride_sql/services.json',
     'rocketride_graph': 'rocketride_graph/services.json',
+    'db_arango': 'graph_arango/services.json',
 }
 
 
@@ -3042,7 +3165,7 @@ def test_the_develop_transaction_keys_are_dropped_with_a_warning_and_the_pipe_lo
 
 
 #: The nodes whose legacy.clamped names max_execute_rows.
-_CLAMPED_NODES = [*_SQL_NODES, 'rocketride_graph']
+_CLAMPED_NODES = [*_SQL_NODES, 'rocketride_graph', 'db_arango']
 
 
 @tree
@@ -3223,15 +3346,11 @@ def test_max_attempts_takes_11_to_20_again_unclamped(provider, attempts):
 
 
 # =============================================================================
-# A dropped key the pipe holds encrypted (secureParameters, D20/D22)
+# The shipped node definitions, compiled from this tree's own services files
 #
-# The engine's encrypt moves every "secret": true value into the config's
-# secureParameters block and its decrypt restores every path the block lists
-# before the node starts, so a key dropped while a pipe held it encrypted came
-# back at the run. These run the real engine round trip: the block is written
-# by validatePipeline (the encrypt) and read back by resolveSecureParameters
-# (the decrypt a start runs), over node schemas compiled from this tree's own
-# services files, so they hold whatever catalog the engine was started with.
+# What the conversion tests below run against: every shipped services file,
+# compiled under a name of its own, so they hold whatever catalog the engine
+# was started with.
 # =============================================================================
 
 #: What the shipped definitions are compiled under: a name of their own, so a catalog that
@@ -3293,207 +3412,11 @@ def _shipped(provider: str):
     return _compiled({provider: _service_files()[provider]})[provider]
 
 
-def _sealed(values: dict) -> dict:
-    """
-    The ``secureParameters`` block the engine's encrypt writes for ``values``, each a ``"secret": true`` setting.
-
-    The node before its conversion, as far as the encrypt reads it: every key
-    a secret at its own path, the path it is registered and listed by.
-    """
-    service = {
-        'title': 'Sealed',
-        'protocol': 'convert_sealed://',
-        'classType': ['data'],
-        'capabilities': [],
-        'register': 'filter',
-        'node': 'python',
-        'path': 'nodes.tool_notion',
-        'prefix': 'convert_sealed',
-        'lanes': {},
-        'propertyDefinitions': {
-            f'convert_sealed.{key}': {'type': 'string', 'title': key, 'secret': True} for key in values
-        },
-        'properties': [f'convert_sealed.{key}' for key in values],
-    }
-    component = {'id': 'c1', 'provider': 'convert_sealed', 'config': dict(values)}
-    validated = rocketlib.IJson.toDict(rocketlib.validatePipeline({'component': component}, [service]))
-    block = validated['component']['config']['secureParameters']
-    assert sorted(block['secure']) == sorted(values) and block['token'], 'the engine encrypted every key'
-    return block
-
-
-def _at_start(provider: str, config: dict) -> dict:
-    """The node's raw config at a run: the engine's decrypt, which restores every path the block lists."""
-    pipeline = {'components': [{'id': 'c1', 'provider': provider, 'config': copy.deepcopy(config)}]}
-    return rocketlib.IJson.toDict(rocketlib.resolveSecureParameters(pipeline))['components'][0]['config']
-
-
 def _converted(provider: str, config: dict):
     """The conversion of a one-component pipe of ``provider`` storing ``config``, by its shipped definition."""
     schema, service = _shipped(provider)
     result = convert_pipeline(pipe(config, provider=provider), lambda name: (schema, service))
     return result, config_of(result)
-
-
-#: What landing_ai_extract requires beside its key.
-SCHEMA_FILE = '{"type":"object","properties":{"total":{"type":"number"}}}'
-
-#: The notice a component gets when the whole block went.
-LANDING_NOTICE = (
-    'landing_ai_extract no longer holds api_key: make a landing_ai connection with that key and choose it for '
-    'this node (Settings > Agent Connections), and rotate the key if this pipe was shared'
-)
-
-
-def test_a_landing_ai_pipe_saved_with_its_key_encrypted_breaks_at_start_until_converted():
-    """landing_ai reads self.config: the restored key was an unknown config key, and the pipe failed to start."""
-    schema, _ = _shipped('landing_ai_extract')
-    stored = {'schema_file': SCHEMA_FILE, 'secureParameters': _sealed({'api_key': 'sk-landing-OLD'})}
-    # Before: the block resolves as written, so nothing dropped the key; the decrypt restores it
-    assert _resolves_as_written(schema, stored)
-    with pytest.raises(rocketlib.ConfigError, match='unknown config key "api_key"'):
-        resolveConfig(schema, _at_start('landing_ai_extract', stored))
-
-    result, config = _converted('landing_ai_extract', stored)
-
-    assert not result.errors and result.touched
-    assert config == {'schema_file': SCHEMA_FILE}, 'the whole block went: no other secret is left in it'
-    assert [w['message'] for w in result.warnings] == [
-        'removed api_key, which landing_ai_extract no longer takes; the rest of its config is kept as written',
-        LANDING_NOTICE,
-    ]
-    # After: nothing to restore, and the node's own resolve accepts it
-    assert _at_start('landing_ai_extract', config) == config
-    assert dict(resolveConfig(schema, _at_start('landing_ai_extract', config)))['schema_file'] == SCHEMA_FILE
-    assert 'sk-landing-OLD' not in json.dumps(result.as_body())
-
-
-def _resolves_as_written(schema, config) -> bool:
-    """Whether the resolver accepts ``config`` as stored (it skips the secureParameters block)."""
-    return task_convert._resolves(schema, config) is None
-
-
-def test_an_old_shape_landing_ai_pipe_loses_its_encrypted_key_too():
-    """The old profile shape converts the old way, and the block it carried is stripped as the current one is."""
-    stored = {'profile': 'default', 'secureParameters': _sealed({'api_key': 'sk-landing-OLD'})}
-    result, config = _converted('landing_ai_extract', stored)
-
-    assert not result.errors and result.touched
-    assert 'secureParameters' not in config and config['schema_file'].startswith('{"type":"object"')
-    messages = [w['message'] for w in result.warnings]
-    assert 'removed api_key, which landing_ai_extract no longer takes' in messages
-    assert messages[-1] == LANDING_NOTICE
-    assert _at_start('landing_ai_extract', config) == config
-
-
-def test_a_notion_pipe_saved_with_its_key_encrypted_no_longer_hands_it_to_the_node():
-    """tool_notion never reads self.config: the restored key sat in its raw config, unchecked, at every run."""
-    stored = {'secureParameters': _sealed({'apikey': 'secret_notion-OLD'})}
-    # Before: the decrypt puts the old secret into the config the node is handed
-    assert _at_start('tool_notion', stored) == {'apikey': 'secret_notion-OLD'}
-
-    result, config = _converted('tool_notion', stored)
-
-    assert not result.errors and result.touched
-    assert config == {}
-    assert [w['message'] for w in result.warnings] == [
-        'removed apikey, which tool_notion no longer takes; the rest of its config is kept as written',
-        'tool_notion no longer holds apikey: make a notion connection with that key and choose it for this node '
-        '(Settings > Agent Connections), and rotate the key if this pipe was shared',
-    ]
-    assert _at_start('tool_notion', config) == {}, 'nothing is decrypted into the node'
-    assert 'secret_notion-OLD' not in json.dumps(result.as_body())
-
-
-#: A node with two secrets, one of them dropped: its block must stay for the other.
-KEPT_SCHEMA = {
-    'capabilities': 0,
-    'params': [],
-    'properties': [
-        {'name': 'host', 'path': 'host', 'type': 'string'},
-        {'name': 'password', 'path': 'password', 'type': 'string', 'secret': True},
-    ],
-}
-KEPT_RAW = {'title': 'Kept', 'credentials': {'type': 'kept'}, 'legacy': {'dropped': ['apikey']}}
-
-
-def test_a_block_that_still_holds_a_secret_the_node_has_keeps_it_and_loses_only_the_dropped_path():
-    stored = {'host': 'h', 'secureParameters': _sealed({'apikey': 'sk-kept-OLD', 'password': 'pw-current'})}
-
-    result = convert_pipeline(pipe(stored, provider='kept'), lambda name: (KEPT_SCHEMA, KEPT_RAW))
-    config = config_of(result)
-
-    assert not result.errors and result.touched
-    assert config['secureParameters']['secure'] == ['password']
-    assert config['secureParameters']['token'] == stored['secureParameters']['token'], 'ciphertext is never rewritten'
-    assert [w['message'] for w in result.warnings] == [
-        'removed apikey, which kept no longer takes; the rest of its config is kept as written',
-        'kept no longer holds apikey: make a kept connection with that key and choose it for this node '
-        '(Settings > Agent Connections), and rotate the key if this pipe was shared. The old value stays, '
-        'encrypted and unused, in the stored pipe until the pipe is saved again',
-    ]
-    # Only the secret the node still has is restored, and the node's resolve accepts it
-    restored = _at_start('kept', config)
-    assert restored == {'host': 'h', 'password': 'pw-current'}
-    assert dict(resolveConfig(KEPT_SCHEMA, restored))['password'] == 'pw-current'
-    # Converting again changes nothing
-    again = convert_pipeline(result.pipeline, lambda name: (KEPT_SCHEMA, KEPT_RAW))
-    assert not again.touched and not again.warnings
-
-
-def test_a_listed_path_the_node_still_declares_secret_is_never_stripped():
-    # "password" is dropped by its short name elsewhere, yet the schema still declares it secret here
-    config = {'secureParameters': {'secure': ['password', 'old.apikey'], 'token': 't'}}
-    out, stripped = task_convert._strip_secure_paths(config, ['password', 'apikey'], {'password'})
-    assert stripped == ['old.apikey'] and out['secureParameters'] == {'secure': ['password'], 'token': 't'}
-    # A malformed block, or none, is left alone
-    for config in ({}, {'secureParameters': 'x'}, {'secureParameters': {'secure': 'apikey', 'token': 't'}}):
-        assert task_convert._strip_secure_paths(config, ['apikey'], set()) == (config, [])
-
-
-def test_a_formerly_secret_setting_the_node_still_declares_keeps_the_block_and_its_value():
-    """
-    A setting the node still declares but no longer marks secret keeps its encrypted value: the block stays.
-
-    Only the dropped key leaves the list; with no secret left, the block must still stay, or the
-    still-declared setting would lose its value silently.
-    """
-    config = {'secureParameters': {'secure': ['apikey', 'region'], 'token': 't'}}
-    out, stripped = task_convert._strip_secure_paths(config, ['apikey'], set(), {'region', 'host'})
-    assert stripped == ['apikey']
-    assert out['secureParameters'] == {'secure': ['region'], 'token': 't'}
-
-
-def test_a_formerly_encrypted_selector_keeps_its_value():
-    """
-    A selector is a setting the node declares: an encrypted stored mode (remote) stays listed, never stripped.
-
-    Stripping it would make the run use the selector's default (local) in place of the mode the pipe chose.
-    """
-    schema = {
-        'capabilities': 0,
-        'params': [],
-        'properties': [
-            {
-                'name': 'mode',
-                'path': 'mode',
-                'type': 'string',
-                'default': 'local',
-                'enum': {
-                    'local': {'properties': []},
-                    'remote': {'properties': [{'name': 'host', 'path': 'remote.host', 'type': 'string'}]},
-                },
-            }
-        ],
-    }
-    raw = {'title': 'Fixture', 'legacy': {'dropped': ['apikey']}}
-    stored = {'secureParameters': {'secure': ['mode', 'apikey'], 'token': 'dGVzdA=='}}  # gitleaks:allow
-    result = convert_pipeline(
-        pipe(stored, provider='fixture_mode'), lambda p: (schema, raw) if p == 'fixture_mode' else (None, None)
-    )
-
-    assert result.errors == []
-    assert config_of(result)['secureParameters'] == {'secure': ['mode'], 'token': 'dGVzdA=='}  # gitleaks:allow
 
 
 #: A node that dropped its apikey (a connection holds it) and renamed its endpoint to url, a secret setting.
@@ -3515,294 +3438,6 @@ def _carry(stored):
         lambda p: (CARRY_SCHEMA, CARRY_RAW) if p == 'fixture_carry' else (None, None),
     )
     return result, [entry['message'] for entry in result.warnings]
-
-
-def test_an_encrypted_setting_the_node_still_has_elsewhere_is_named_apart_from_the_dropped_key():
-    """
-    Only the dropped key is named with a connection; each listed path the schema no longer declares is its own.
-
-    endpoint went to url (legacy.renamed): its ciphertext cannot be moved there, so it is asked for again by its
-    new name; old.pass is mapped nowhere, so it is asked for only if the node still needs it. Neither is a key
-    a connection holds now.
-    """
-    stored = {'secureParameters': {'secure': ['apikey', 'endpoint', 'old.pass'], 'token': 'dGVzdA=='}}  # gitleaks:allow
-    result, messages = _carry(stored)
-
-    assert result.errors == []
-    assert 'secureParameters' not in config_of(result)
-    assert messages == [
-        'removed apikey, which fixture_carry no longer takes; the rest of its config is kept as written',
-        'fixture_carry no longer holds apikey: make a fixture_carry connection with that key and choose it for this '
-        'node (Settings > Agent Connections), and rotate the key if this pipe was shared',
-        'endpoint could not be carried over: enter url again',
-        'old.pass could not be carried over: if this node still needs it, enter it again',
-    ]
-
-
-def test_an_encrypted_setting_alone_gets_its_own_notice_and_no_connection_notice():
-    stored = {'region': 'eu', 'secureParameters': {'secure': ['endpoint'], 'token': 'dGVzdA=='}}  # gitleaks:allow
-    result, messages = _carry(stored)
-
-    assert result.errors == []
-    assert config_of(result) == {'region': 'eu'}
-    assert messages == ['endpoint could not be carried over: enter url again']
-
-
-@pytest.mark.parametrize(
-    'listed, declared',
-    [
-        # An object leaf, encrypted whole, that the schema now declares as a group of settings
-        (['auth'], {'auth.password', 'auth.user'}),
-        # A setting of a group the schema now declares as one object leaf
-        (['auth.password'], {'auth'}),
-    ],
-    ids=['now-a-group', 'now-inside-an-object'],
-)
-def test_a_listed_path_that_holds_or_sits_inside_a_declared_setting_keeps_its_value(listed, declared):
-    """
-    The engine restores a listed path whole, at its nesting: a value that holds, or sits in, a declared setting stays.
-
-    Stripping it would lose the saved value (the password) though the node still takes it there.
-    """
-    config = {'secureParameters': {'secure': listed, 'token': 't'}}
-    assert task_convert._strip_secure_paths(config, ['apikey'], set(), declared) == (config, [])
-
-
-def test_a_listed_path_that_only_shares_a_declared_settings_prefix_still_goes():
-    # authx is no container of auth.password, nor inside auth: it is an unknown key at a run
-    config = {'secureParameters': {'secure': ['authx', 'auth'], 'token': 't'}}
-    out, stripped = task_convert._strip_secure_paths(config, [], set(), {'auth.password'})
-    assert stripped == ['authx'] and out['secureParameters'] == {'secure': ['auth'], 'token': 't'}
-
-
-def test_only_a_drop_that_names_the_whole_path_removes_one_inside_a_declared_setting():
-    # objstore's legacy.dropped names include.path, the old object shape of today's include array: it goes
-    config = {'secureParameters': {'secure': ['include.path'], 'token': 't'}}
-    assert task_convert._strip_secure_paths(config, ['include.path'], set(), {'include'}) == ({}, ['include.path'])
-    # A drop by the last segment alone (an old flat password) leaves the object leaf's member with its value
-    config = {'secureParameters': {'secure': ['auth.password'], 'token': 't'}}
-    assert task_convert._strip_secure_paths(config, ['password'], set(), {'auth'}) == (config, [])
-
-
-def test_a_declared_path_stays_listed_even_when_legacy_dropped_names_it_whole():
-    """A path the schema declares exactly is never removed, whatever legacy.dropped says: it is a setting."""
-    config = {'secureParameters': {'secure': ['password'], 'token': 't'}}
-    assert task_convert._strip_secure_paths(config, ['password'], set(), {'password'}) == (config, [])
-
-
-def test_a_kept_container_keeps_a_retired_member_sealed_inside_it_for_the_engine_to_drop():
-    """
-    A listed ``auth`` that holds the declared ``auth.user`` is kept whole, a retired ``auth.password`` inside it too.
-
-    The converter cannot edit the ciphertext, and dropping ``auth`` would lose ``auth.user``, which the node still
-    takes, so it keeps the value recoverable. What the decrypt does with such a listed name is the engine's: until it
-    restores only the declared members (F47), F26 refuses it, naming the path. No shipped node has a secret object
-    leaf today; this pins the converter's half so a change of it is seen.
-    """
-    config = {'secureParameters': {'secure': ['auth'], 'token': 't'}}
-    assert task_convert._strip_secure_paths(config, ['auth.password'], set(), {'auth.user'}) == (config, [])
-
-
-@pytest.mark.parametrize(
-    'auth, listed',
-    [
-        (
-            {
-                'name': 'auth',
-                'properties': [{'name': 'password', 'path': 'auth.password', 'type': 'string', 'secret': True}],
-            },
-            'auth',
-        ),
-        ({'name': 'auth', 'path': 'auth', 'type': 'object', 'secret': True}, 'auth.password'),
-    ],
-    ids=['now-a-group', 'now-inside-an-object'],
-)
-def test_a_saved_pipe_whose_encrypted_setting_changed_shape_converts_with_its_value(auth, listed):
-    schema = {'capabilities': 0, 'params': [], 'properties': [auth]}
-    raw = {'title': 'Fixture', 'legacy': {'dropped': ['apikey']}}
-    stored = {'secureParameters': {'secure': [listed], 'token': 'dGVzdA=='}}  # gitleaks:allow
-    result = convert_pipeline(
-        pipe(stored, provider='fixture_auth'), lambda p: (schema, raw) if p == 'fixture_auth' else (None, None)
-    )
-
-    assert result.errors == [] and result.warnings == []
-    assert config_of(result) == stored
-
-
-@pytest.mark.parametrize('entry', [{}, None, 3, ''])
-def test_a_malformed_secure_list_is_left_as_stored(entry):
-    """A list with an entry that is no path is the engine's to diagnose: the converter neither raises nor rewrites."""
-    config = {'secureParameters': {'secure': ['apikey', entry], 'token': 't'}}
-    assert task_convert._strip_secure_paths(config, ['apikey'], set(), {'host'}) == (config, [])
-
-
-def test_a_listed_path_the_node_no_longer_declares_goes_and_is_named():
-    """A listed path neither declared nor dropped would be an unknown key at a run: it goes, named with the dropped."""
-    config = {'secureParameters': {'secure': ['apikey', 'ghost.key'], 'token': 't'}}
-    out, stripped = task_convert._strip_secure_paths(config, ['apikey'], set(), {'host'})
-    assert stripped == ['apikey', 'ghost.key']
-    assert 'secureParameters' not in out
-    # With a still-declared setting listed beside it, the block stays without the unknown path
-    config = {'secureParameters': {'secure': ['ghost.key', 'region'], 'token': 't'}}
-    out, stripped = task_convert._strip_secure_paths(config, [], set(), {'region'})
-    assert stripped == ['ghost.key'] and out['secureParameters'] == {'secure': ['region'], 'token': 't'}
-
-
-def test_every_shipped_dropped_key_held_encrypted_is_stripped():
-    """
-    Every key a shipped node drops may have been a secret before its conversion: none may stay listed.
-
-    For each services file with ``legacy.dropped``, each dropped key (bare, and
-    in the old default profile's block) is listed in a stored block the engine
-    sealed; the converted config lists none of them, unless the node still
-    declares that path secret.
-    """
-    services = {
-        name: service
-        for name, service in _service_files().items()
-        if isinstance(service.get('legacy'), dict) and service['legacy'].get('dropped')
-    }
-    compiled = _compiled(services)
-    problems = []
-    for name, (schema, service) in sorted(compiled.items()):
-        legacy = service['legacy']
-        kept = task_convert._Component(name, name, schema, legacy).secret_paths()
-        paths = set()
-        for key in legacy['dropped']:
-            if not isinstance(key, str):
-                continue
-            paths.add(key)
-            if '.' not in key and isinstance(legacy.get('default'), str):
-                paths.add(f'{legacy["default"]}.{key}')
-        paths -= kept
-        if not paths:
-            continue
-        stored = {'secureParameters': {'secure': sorted(paths), 'token': 'sealed'}}
-        result = convert_pipeline(pipe(stored, provider=name), lambda provider: (schema, service))
-        left = (config_of(result).get('secureParameters') or {}).get('secure') or []
-        if result.errors or set(left) & paths:
-            problems.append(f'{name}: errors {result.errors}, still listed {sorted(set(left) & paths)}')
-    assert len(compiled) > 50, 'the shipped nodes with dropped keys were read'
-    assert problems == []
-
-
-#: The key a landing_ai pipe stored before the node's conversion, which no reply may ever hold.
-LANDING_KEY = 'sk-landing-PLAINTEXT-7f3a'
-
-
-def _landing_doors(monkeypatch):
-    """
-    The server's doors reading landing_ai_extract by this tree's definition: converter, resolver, credentials, engine.
-
-    The engine is handed the definition as a custom service only when its own
-    catalog does not carry the node (a custom service may not repeat one).
-    """
-    from ai.modules.task import node_store
-    from ai.modules.task.commands import cmd_misc
-
-    schema, service = _shipped('landing_ai_extract')
-    carried = rocketlib.getServiceSchema('landing_ai_extract') is not None
-
-    def lookup(provider):
-        return (schema, service) if provider == 'landing_ai_extract' else (None, None)
-
-    base = rocketlib.getServiceDefinition
-    monkeypatch.setattr(task_convert, 'default_schema_lookup', lookup)
-    monkeypatch.setattr(cmd_misc, 'node_schema', lambda provider: lookup(provider)[0])
-    monkeypatch.setattr(node_config, 'node_schema', lambda provider: lookup(provider)[0])
-    monkeypatch.setattr(
-        rocketlib,
-        'getServiceDefinition',
-        lambda provider: copy.deepcopy(service) if provider == 'landing_ai_extract' else base(provider),
-    )
-    mirror = {key: value for key, value in service.items() if key not in ('icon', 'credentials')}
-    monkeypatch.setattr(node_store, 'custom', lambda: [] if carried else [copy.deepcopy(mirror)])
-
-
-def _landing_stored() -> dict:
-    """A landing_ai pipe as it was saved before the conversion: its key in the engine's sealed block."""
-    config = {'schema_file': SCHEMA_FILE, 'secureParameters': _sealed({'api_key': LANDING_KEY})}
-    return {
-        'name': 'Extract',
-        'project_id': 'extract',
-        'components': [{'id': 'extract_1', 'provider': 'landing_ai_extract', 'name': 'Extract', 'config': config}],
-    }
-
-
-async def _validated(pipeline: dict) -> dict:
-    """The body rrext_validate answers for ``pipeline``, through the handler itself (no session: no keyring)."""
-    from ai.modules.task.commands.cmd_misc import MiscCommands
-
-    conn = MiscCommands.__new__(MiscCommands)
-    conn._account_info = None
-    conn._server = MagicMock()
-    conn._connection_id = 1
-    conn.build_response = MagicMock(side_effect=lambda request, body=None: {'type': 'response', 'body': body})
-    conn.debug_message = MagicMock()
-    conn.verify_permission = MagicMock()
-    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': copy.deepcopy(pipeline)}})
-    return reply['body']
-
-
-@pytest.mark.asyncio
-async def test_validate_never_answers_a_stored_pipes_dropped_key_in_plaintext(monkeypatch):
-    """
-    The validate door converts before the engine's round trip (decrypt, validate, encrypt).
-
-    The decrypt restores every listed path and the encrypt seals only what the
-    node still marks secret, so a dropped key left in the block came back in
-    plain text in the reply; converted first, nothing of it is there.
-    """
-    _landing_doors(monkeypatch)
-    stored = _landing_stored()
-
-    body = await _validated(stored)
-
-    assert LANDING_KEY not in json.dumps(body), 'the stored key is nowhere in the reply'
-    # The engine's echo of what it validated: its encrypt may write a block of its own, never listing the key
-    converted = body['converted']['components'][0]['config']
-    assert 'api_key' not in converted and 'api_key' not in (converted.get('secureParameters') or {}).get('secure', [])
-    assert LANDING_NOTICE in [entry['message'] for entry in body['conversion']]
-    # Answered as a pipe saved after the conversion is: the same errors, none of them the key's
-    fresh = copy.deepcopy(stored)
-    fresh['components'][0]['config'] = {'schema_file': SCHEMA_FILE}
-    assert body.get('errors') == (await _validated(fresh)).get('errors')
-
-    # The same reply with the block carried as stored (the converter before this fix): the key in plain text
-    monkeypatch.setattr(task_convert, '_strip_secure_paths', lambda config, *rules: (dict(config), []))
-    assert LANDING_KEY in json.dumps(await _validated(stored)), 'the round trip this guards against'
-
-
-@pytest.mark.asyncio
-async def test_a_stored_pipe_with_its_dropped_key_encrypted_validates_and_starts(monkeypatch):
-    """The doors in a start's order: conversion, the config and credential checks, the decrypt, the node's resolve."""
-    from ai.modules.task.task_credentials import check_credentials
-    from ai.modules.task.task_server import _require_converted
-
-    from ai.modules.task.commands import cmd_misc
-
-    _landing_doors(monkeypatch)
-    stored = _landing_stored()
-    # As stored, the decrypt restores the key and the node's resolve refuses it: the start failed
-    raw = rocketlib.IJson.toDict(rocketlib.resolveSecureParameters(copy.deepcopy(stored)))
-    with pytest.raises(rocketlib.ConfigError, match='unknown config key "api_key"'):
-        node_config.resolve_node_config('landing_ai_extract', raw['components'][0]['config'])
-
-    # The start door's conversion; the validate door's config and credential checks on what it gives
-    started = _require_converted(copy.deepcopy(stored))
-    components = started.pipeline['components']
-    assert started.touched and components[0]['config'] == {'schema_file': SCHEMA_FILE}
-    assert cmd_misc._config_errors(components) == []
-    # The credential checks read the node's credentials block, never the config's: the converted
-    # pipe is checked exactly as one saved after the conversion (with no block) is
-    fresh = [{**components[0], 'config': {'schema_file': SCHEMA_FILE}}]
-    assert (await check_credentials(components)).errors == (await check_credentials(fresh)).errors
-
-    # What the engine runs: nothing to restore, and the node's own resolve accepts it
-    run = rocketlib.IJson.toDict(rocketlib.resolveSecureParameters(copy.deepcopy(started.pipeline)))
-    config = run['components'][0]['config']
-    assert config == {'schema_file': SCHEMA_FILE}
-    assert node_config.resolve_node_config('landing_ai_extract', config)['schema_file'] == SCHEMA_FILE
 
 
 # =============================================================================
@@ -4437,31 +4072,6 @@ def test_a_conditional_key_stays_in_an_unselected_block_another_settings_text_ha
     assert config_of(result) == config
 
 
-def test_a_refuse_rule_reads_a_key_dropped_on_its_condition_as_evidence_of_a_pipe_saved_before():
-    """
-    The conditional drops are settled before the refusal: a stored token the when drops shows a pre-conversion save.
-
-    A refuse rule's ``absent`` (the old default endpoint, never written) then counts for a pipe that stores no
-    endpoint; before, the refusal ran first, saw no dropped key, and the pipe converted on the refused default.
-    """
-    refuse = [{'key': 'serverbase', 'in': ['https://ghe.old.example'], 'absent': 'https://ghe.old.example'}]
-    refuse[0]['message'] = 'this pipe ran on the retired GitHub Enterprise host'
-    result, _ = _github({'pat': {'token': 'ghp_x'}}, refuse=refuse)
-    assert [entry['message'] for entry in result.errors] == ['this pipe ran on the retired GitHub Enterprise host']
-    # The same token held only ENCRYPTED (a listed pat.token) is the same sign of an earlier save
-    sealed = {'secureParameters': {'secure': ['pat.token'], 'token': 'ZW5j'}}
-    result, _ = _github(sealed, refuse=refuse)
-    assert [entry['message'] for entry in result.errors] == ['this pipe ran on the retired GitHub Enterprise host']
-    # No token, so no sign of an earlier save: the existing no-evidence path, no refusal
-    result, _ = _github({}, refuse=refuse)
-    assert result.errors == []
-    # The rule's own key held encrypted was stored, its value sealed: never read as absent, so the default
-    # does not stand in for it and nothing is refused (batch 5: db_firestore's and tool_gcs's sealed authType)
-    sealed_key = {'secureParameters': {'secure': ['pat.token', 'serverbase'], 'token': 'ZW5j'}}
-    result, _ = _github(sealed_key, refuse=refuse)
-    assert result.errors == []
-
-
 def test_a_current_config_never_reads_the_legacy_default_profile_as_a_block_to_drop_from():
     """
     A current chunker on strategy token keeps its sentence block's chunk_size, though sentence is the legacy default.
@@ -4538,96 +4148,79 @@ def test_l1_a_when_on_the_legacy_selector_reads_the_profile_an_old_pipe_selects(
     assert kept == {'self-managed': {'apikey': 'K'}, 'storeMode': True}
 
 
-# ==== H1: a conditional key the pipe holds encrypted (secureParameters) =================================
+# ==== A setting the old node ran on keeps taking effect: legacy.selectedBy and an empty string ==========
 
 
-def _decrypted(config):
-    """The config as the engine's decrypt hands it to the node: every path the secure list names restored."""
-    out = copy.deepcopy(config)
-    block = out.pop('secureParameters', None) or {}
-    for path in block.get('secure') or []:
-        task_convert._set_path(out, path, f'<decrypted {path}>')
-    return out
+def _runs_on(provider: str, config: dict) -> dict:
+    """The settings the node runs on: ``config`` resolved by the shipped definition, its chosen branches flat."""
+    return dict(resolveConfig(_shipped(provider)[0], config))
 
 
-def test_a_conditional_drop_of_an_encrypted_token_removes_the_whole_block_when_no_secret_remains():
-    saved = {'secureParameters': {'secure': ['pat.token'], 'token': 'ZW5j'}}
-    result, converted = _github(saved)
+def test_an_old_context_window_set_under_the_auto_profile_converts_to_manual_where_it_takes_effect():
+    """The old node read max_context_tokens under every profile: filed under the unselected manual mode, it was lost."""
+    stored = {'profile': 'auto', 'model_name': 'claude-sonnet', 'max_context_tokens': 64000}
+
+    result, config = _converted('context_optimizer', stored)
 
     assert result.errors == []
-    assert converted == {}
-    assert _messages(result.warnings) == [
-        'removed pat.token, which tool_github no longer takes in this configuration; '
-        'the rest of its config is kept as written',
-        'tool_github no longer holds pat.token: make a tool_github connection with that key and choose it for this '
-        'node (Settings > Agent Connections), and rotate the key if this pipe was shared',
-    ]
-    # Validates and starts: it resolves, and the decrypt restores nothing into it
-    assert resolveConfig(GITHUB_SCHEMA, _decrypted(converted)).to_dict()['credentialMap'] == []
+    assert config == {'mode': 'manual', 'manual': {'model_name': 'claude-sonnet', 'max_context_tokens': 64000}}
+    view = _runs_on('context_optimizer', config)
+    assert (view['mode'], view['model_name'], view['max_context_tokens']) == ('manual', 'claude-sonnet', 64000)
 
 
-def test_a_pat_pipe_saved_with_an_empty_map_loses_its_encrypted_token_as_one_with_no_map_does():
-    """
-    The engine leaves an empty map in the tree, unlisted: the map is empty here as in the node, so the token goes.
-
-    Listed (as an older engine saved it), the empty map read as one with rows and the token stayed,
-    while the node read it empty and asked for a connection the server never chose.
-    """
-    saved = {'pat': {}, 'credentialMap': [], 'secureParameters': {'secure': ['pat.token'], 'token': 'ZW5j'}}
-    result, converted = _github(saved)
+def test_an_old_auto_profile_keeps_the_model_name_it_ran_with_when_its_window_moves_to_manual():
+    """With no model name of its own, the auto profile's gpt-5 is written: manual's default (custom) is another."""
+    result, config = _converted('context_optimizer', {'profile': 'auto', 'max_context_tokens': 32000})
 
     assert result.errors == []
-    assert converted == {'pat': {}, 'credentialMap': []}
-    assert _messages(result.warnings) == [
-        'removed pat.token, which tool_github no longer takes in this configuration; '
-        'the rest of its config is kept as written',
-        'tool_github no longer holds pat.token: make a tool_github connection with that key and choose it for this '
-        'node (Settings > Agent Connections), and rotate the key if this pipe was shared',
-    ]
+    view = _runs_on('context_optimizer', config)
+    assert (view['mode'], view['model_name'], view['max_context_tokens']) == ('manual', 'gpt-5', 32000)
 
 
-def test_a_conditional_drop_of_an_encrypted_token_keeps_the_block_another_secret_needs():
-    saved = {'authType': 'pat', 'secureParameters': {'secure': ['pat.token', 'app.privateKey'], 'token': 'ZW5j'}}
-    result, converted = _github(saved)
+def test_an_old_context_window_wins_over_a_stale_manual_block_even_at_the_default():
+    """The old node ran on the root window under auto; a manual block saved earlier was never read, so it loses."""
+    stored = {'profile': 'auto', 'max_context_tokens': 128000, 'manual': {'max_context_tokens': 32000}}
+
+    result, config = _converted('context_optimizer', stored)
 
     assert result.errors == []
-    assert converted == {'authType': 'pat', 'secureParameters': {'secure': ['app.privateKey'], 'token': 'ZW5j'}}
-    assert _messages(result.warnings)[-1] == (
-        'tool_github no longer holds pat.token: make a tool_github connection with that key and choose it for this '
-        'node (Settings > Agent Connections), and rotate the key if this pipe was shared. The old value stays, '
-        'encrypted and unused, in the stored pipe until the pipe is saved again'
-    )
-    # The decrypt restores the private key alone: the token is never decrypted into the node again
-    restored = _decrypted(converted)
-    assert restored == {'authType': 'pat', 'app': {'privateKey': '<decrypted app.privateKey>'}}
-    resolveConfig(GITHUB_SCHEMA, restored)
+    view = _runs_on('context_optimizer', config)
+    assert (view['mode'], view['max_context_tokens']) == ('manual', 128000)
 
 
-def test_an_encrypted_map_keeps_the_token_as_a_plaintext_map_does():
-    """
-    A map the engine encrypted holds rows: the token's when is false, and nothing is stripped.
+def test_an_old_context_window_equal_to_the_auto_profiles_stays_auto():
+    """0 is the auto profile's own value (the model's window): nothing to keep, so the mode is not changed."""
+    result, config = _converted('context_optimizer', {'profile': 'auto', 'max_context_tokens': 0})
 
-    The engine lists a secret only when it holds a value (an empty one stays in
-    the tree, unlisted: PipelineConfig::encryptSection), so a listed map is a
-    map with rows, as a plaintext one is. A pipe an OLDER engine saved with an
-    empty map listed cannot be told from this here (the server never
-    decrypts): its token is kept, and the node's start says the map is saved
-    empty and to choose a connection or save the pipe again, which unlists it.
-    """
-    saved = {'secureParameters': {'secure': ['pat.token', 'credentialMap'], 'token': 'ZW5j'}}
-    result, converted = _github(saved)
+    assert result.errors == []
+    assert 'mode' not in config and _runs_on('context_optimizer', config)['mode'] == 'auto'
 
-    assert result.errors == [] and not result.touched and converted == saved
-    # An old pipe whose profile block's map is encrypted reads it as set too
-    old = {
-        'profile': 'default',
-        'default': {'token': 'ghp_x'},
-        'secureParameters': {'secure': ['default.credentialMap']},
-    }
-    result, kept = _github(old)
-    assert kept['pat'] == {'token': 'ghp_x'}
-    # Its encrypted map cannot be moved to the root credentialMap (the engine seals each value under its
-    # path): the notice names the setting to enter again, and never calls it a key the node no longer takes
-    messages = _messages(result.warnings)
-    assert 'default.credentialMap could not be carried over: enter credentialMap again' in messages
-    assert not any('no longer takes' in message and 'credentialMap' in message for message in messages)
+
+def test_a_selected_by_rule_must_name_the_one_branch_that_reads_its_key():
+    plan = task_convert._index_schema(SCHEMA)
+
+    assert task_convert.selected_by_rule_problems({'encoding_name': 'token'}, plan) == []
+    assert task_convert.selected_by_rule_problems([], plan) == ['not a non-empty map of key names to branches']
+    assert len(task_convert.selected_by_rule_problems({'encoding_name': 'nope'}, plan)) == 1
+    # Another branch reads it too, the named branch does not, or the root holds it
+    assert len(task_convert.selected_by_rule_problems({'chunk_size': 'token'}, plan)) == 1
+    assert len(task_convert.selected_by_rule_problems({'encoding_name': 'sentence'}, plan)) == 1
+    assert len(task_convert.selected_by_rule_problems({'limit': 'token'}, plan)) == 1
+
+
+@pytest.mark.parametrize(
+    'stored, separator',
+    [
+        # The old character profile's own empty separator: LangChain's default, never the new "\n"
+        ({'profile': 'character'}, ''),
+        ({'profile': 'character', 'separator': ''}, ''),
+        # A separator of the pipe's own is carried unchanged
+        ({'profile': 'character', 'separator': '"|"'}, '"|"'),
+    ],
+)
+def test_an_old_splitter_separator_is_the_one_the_node_runs_on(stored, separator):
+    result, config = _converted('preprocessor_langchain', stored)
+
+    assert result.errors == []
+    view = _runs_on('preprocessor_langchain', config)
+    assert (view['splitter'], view['separator']) == ('CharacterTextSplitter', separator)

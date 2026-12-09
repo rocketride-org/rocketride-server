@@ -67,7 +67,7 @@ from .task_identity import TaskIdentity
 #: listener (R7) opens only when the server names its engines.
 LISTENERS: Tuple[str, ...] = ('doors',)
 
-#: Seconds a call into the proxy's loop is waited for.
+#: Seconds a call into the core's loop is waited for.
 _CALL_WAIT = 10.0
 
 #: Why the doors do not open when the service is started from no running loop: they decide on the server's loop.
@@ -107,6 +107,32 @@ def _engine_host(host: str) -> str:
     if not address.is_loopback:
         raise ValueError(f'The egress service binds a loopback or wildcard address under spawn, not {host!r}')
     return host
+
+
+def _raise_open_files() -> None:
+    """
+    Raise this process's soft open-file limit to its hard one, where there is one to raise (POSIX).
+
+    Every door handle holds its own backend connection (a PostgreSQL socket or
+    a SQLite file), up to :data:`~ai.egress.doors.service.MAX_BINDING_HANDLES`
+    a binding, beside up to
+    :data:`~ai.egress.doors.service.MAX_CONNECTIONS_PER_ENGINE` connections from
+    each engine, all in the server's process: a default soft limit of 1024 would
+    be met by about ten busy engines, long before the hard one. Best effort: a
+    limit that cannot be raised is left as it is, and Windows has none to raise.
+    """
+    try:
+        import resource
+    except ImportError:
+        return
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        # An unlimited hard limit is not a value setrlimit takes everywhere (macOS): a large finite one is
+        target = hard if hard != resource.RLIM_INFINITY else max(soft, 1 << 20)
+        if soft != resource.RLIM_INFINITY and soft < target:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    except (ValueError, OSError):
+        pass
 
 
 class EgressService:
@@ -201,14 +227,17 @@ class EgressService:
 
                 # The doors listener (R7 §7.2), when the server names its engines: the token proven by the
                 # engines' identity, the handles decided on the server's loop, their backends on the worker
-                # pool; its idle sweep on the proxy's loop, and the server's end calls
+                # pool; its idle sweep on the core's loop, and the server's end calls
                 # (doors.service.end_binding / end_engine) reach it
                 doors_port: Dict[str, int] = {}
                 if self._engine_of is not None:
                     # The doors decide on bindings and ask the account on the server's loop: started from no loop,
-                    # they would decide on the proxy's thread instead, so they do not open
+                    # they would decide on the core's thread instead, so they do not open
                     if server_loop is None:
                         raise ProxyCoreError(DOORS_NEED_THE_SERVER_LOOP)
+                    # Each door handle holds a backend connection in this process: the soft open-file limit
+                    # is raised to the hard one before the listener opens
+                    _raise_open_files()
                     doors = self._doors = DoorsService(
                         identity=self._tasks, engine_of=self._engine_of, server_loop=server_loop
                     )
@@ -303,14 +332,14 @@ class EgressService:
             engine_id: The engine's id.
         """
         # The token first, so no new doors connection is proven by it; then a revoked engine's door handles close,
-        # rolling back, and its doors connections drop, on the proxy's loop (R7)
+        # rolling back, and its doors connections drop, on the core's loop (R7)
         self._tasks.revoke(engine_id)
         core, doors = self._core, self._doors
         if core is not None and doors is not None:
             try:
                 core.call_soon(doors.end_engine_now, engine_id)
             except (ProxyCoreError, RuntimeError):
-                # The proxy's loop has stopped: its handles ended with it
+                # The core's loop has stopped: its handles ended with it
                 pass
 
     def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:
