@@ -831,7 +831,7 @@ class DataMixin(DAPClient):
                 }
 
                 if self._caller_on_event:
-                    await self._caller_on_event(event_message)
+                    await self._call_user(self._caller_on_event, event_message)
 
             except Exception as e:
                 self.debug_message(f'Error sending upload event: {e}')

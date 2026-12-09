@@ -40,8 +40,9 @@ RocketRide Cloud and an empty `auth` stays `None`. The only constructor-time
 
 ## Callbacks
 
-All lifecycle callbacks are **awaited** — pass `async` functions (a plain `lambda`
-raises `TypeError` when the client awaits it).
+Lifecycle and event callbacks (`on_event`, `on_connected`, `on_disconnected`,
+`on_connect_error`) may be plain functions or `async` functions; the client awaits
+the result only when the callback returns an awaitable.
 
 | Argument | Called | Description |
 | --- | --- | --- |

@@ -60,6 +60,7 @@ import signal
 import sys
 from typing import Any, Callable, Dict, Optional
 
+from ..core.dap_base import DAPBase
 from .config import OtelConfig
 
 # Wildcard monitor subscription: all tasks visible to this API key
@@ -279,7 +280,7 @@ async def run_bridge(
         # Preserve any handler installed before the bridge (e.g. CLI forwarding)
         if previous_handler is not None:
             try:
-                await previous_handler(message)
+                await DAPBase._call_user(previous_handler, message)
             except Exception as exc:
                 _log(f'error in chained event handler for {event_name}: {exc}')
 
