@@ -22,7 +22,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""The resolver matrix for ``rocketlib.config.resolveConfig`` and ``ConfigView`` (plan Â§14 Step 2)."""
+"""The resolver matrix for ``rocketlib.config.resolveConfig`` and ``ConfigView`` (plan §14 Step 2)."""
 
 from __future__ import annotations
 
@@ -89,7 +89,7 @@ class TestDefaults:
 
     def test_the_servers_credential_key_is_tolerated_at_the_root_only(self):
         # The server writes a credentialed node's resolved value at the config
-        # root (egress proxy plan Â§4); it is no setting, so the view never
+        # root (egress proxy plan §4); it is no setting, so the view never
         # serves it, and the key anywhere else is an unknown key as before
         credential = {'node': 'store_1', 'control': '=control/' + '0' * 32, 'url': 'http://127.0.0.1:7480/h/qdrant'}
         view = resolveConfig(QDRANT, {'score': 0.25, CREDENTIAL_KEY: credential})
@@ -266,16 +266,10 @@ class TestHardErrors:
         assert '-0.1' not in str(raised.value)
 
     def test_an_exclusive_bound_is_enforced(self):
-        """`exclusiveMinimum` and `exclusiveMaximum` were read by nothing at all.
+        """A value ON an exclusive bound is refused; one just inside it resolves.
 
-        tool_redis declares `exclusiveMinimum: 0` on both of its timeouts. The validator honoured
-        `minimum` and `maximum` and ignored the exclusive pair outright, so a connect timeout of 0
-        resolved and reached the client as a timeout that cannot be waited for -- a value its own
-        schema forbids.
-
-        The value ON the bound is the case that matters: it is the one an inclusive bound accepts
-        and an exclusive one must not, so a fix that merely re-read `minimum` would pass everything
-        else here.
+        That is the case an inclusive bound accepts and an exclusive one must not, so a fix that
+        merely re-read `minimum` would pass every other case here.
         """
         # The bound is named, never the rejected value
         with pytest.raises(ConfigError, match='"timeout" must be > 0') as raised:
@@ -294,11 +288,9 @@ class TestHardErrors:
         assert view.tries == 1
 
     def test_a_number_that_is_not_finite_is_refused_before_any_bound(self):
-        """Every comparison with NaN is False, so `nan` satisfied every bound at once.
+        """A number that is not finite is refused before any bound is asked.
 
-        `nan` passed `minimum`, `maximum` and both exclusive bounds together, and `inf` passed any
-        minimum -- so the one value that can answer no question was accepted by all of them. It is
-        refused first, before the bounds are asked anything they cannot answer.
+        Every comparison with NaN is False, so it would otherwise satisfy all of them at once.
         """
         for bad in (float('nan'), float('inf'), float('-inf')):
             with pytest.raises(ConfigError, match='"timeout" must be a finite number'):
@@ -306,6 +298,17 @@ class TestHardErrors:
 
         # The control: an ordinary float in range is untouched by the new check
         assert resolveConfig(EXCLUSIVE, {'timeout': 1.5}).timeout == 1.5
+
+    def test_a_bool_is_refused_as_a_type_and_never_reaches_a_bound(self):
+        """``isinstance(True, int)`` is True in Python, so a bool could have satisfied a bound.
+
+        It cannot: the type check excludes bool for both numeric kinds and the value returns on a
+        type mismatch, so ``True`` is reported as the wrong type rather than compared with 0.
+        """
+        with pytest.raises(ConfigError, match='"timeout" expects number, got bool'):
+            resolveConfig(EXCLUSIVE, {'timeout': True})
+        with pytest.raises(ConfigError, match='"tries" expects integer, got bool'):
+            resolveConfig(EXCLUSIVE, {'tries': True})
 
     def test_type_mismatch(self):
         with pytest.raises(ConfigError, match='"maxEdge" expects integer, got str'):

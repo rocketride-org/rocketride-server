@@ -88,11 +88,8 @@ export function validateLeafValue(descriptor: Record<string, unknown>, value: un
 		const numeric = value as number;
 		if (typeof descriptor.minimum === 'number' && numeric < descriptor.minimum) return `must be >= ${descriptor.minimum}`;
 		if (typeof descriptor.maximum === 'number' && numeric > descriptor.maximum) return `must be <= ${descriptor.maximum}`;
-		// The exclusive bounds, in the same words the engine refuses them with. Reading only the
-		// inclusive pair let this form approve a value the save then rejects: tool_redis declares
-		// `exclusiveMinimum: 0` on both of its timeouts, so the form accepted a connect timeout of
-		// 0 and the engine was the one to say no — a form that gives a go-ahead the real check
-		// withdraws is worse than one that is merely strict.
+		// The exclusive bounds, in the same words the engine refuses them with, so this form
+		// cannot approve a value the save rejects.
 		if (typeof descriptor.exclusiveMinimum === 'number' && numeric <= descriptor.exclusiveMinimum) {
 			return `must be > ${descriptor.exclusiveMinimum}`;
 		}

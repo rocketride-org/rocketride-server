@@ -74,7 +74,7 @@ ENGINE_OWNED_KEYS = frozenset({'secureParameters'})
 
 #: Written by the server, never by a node author or a pipeline: the root key
 #: under which a node whose service declares ``credentials`` finds its
-#: credential's resolved value (egress proxy plan Â§4), read by ``self.server``.
+#: credential's resolved value (egress proxy plan §4), read by ``self.server``.
 #: The resolver skips it like the engine-owned section; it is no setting, and
 #: a services.json that declares a root setting, group or branch by this name
 #: is refused, since the server's value would land in it.

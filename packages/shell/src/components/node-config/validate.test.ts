@@ -81,10 +81,8 @@ test('validateLeafValue mirrors the server rules', () => {
 	assert.equal(validateLeafValue({ type: 'number' }, 'x'), 'expects number');
 	assert.equal(validateLeafValue({ type: 'integer', minimum: 256 }, 10), 'must be >= 256');
 	assert.equal(validateLeafValue({ type: 'integer', maximum: 4096 }, 5000), 'must be <= 4096');
-	// The exclusive bounds, which this form read not at all: tool_redis declares
-	// `exclusiveMinimum: 0` on both of its timeouts, so the form accepted a connect timeout of 0
-	// and left the engine to refuse it. The value ON the bound is the case that matters -- it is
-	// the one an inclusive bound accepts and an exclusive one must not.
+	// The exclusive bounds. The value ON the bound is the case that matters: an inclusive bound
+	// accepts it and an exclusive one must not.
 	assert.equal(validateLeafValue({ type: 'number', exclusiveMinimum: 0 }, 0), 'must be > 0');
 	assert.equal(validateLeafValue({ type: 'number', exclusiveMaximum: 1 }, 1), 'must be < 1');
 	assert.equal(validateLeafValue({ type: 'number', exclusiveMinimum: 0, maximum: 120 }, 0.001), null);

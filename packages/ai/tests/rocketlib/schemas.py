@@ -23,7 +23,7 @@
 # =============================================================================
 
 """
-Resolved-schema fixtures in the shape the engine emits (plan Â§5.6.1 / Â§5.1).
+Resolved-schema fixtures in the shape the engine emits (plan §5.6.1 / §5.1).
 
 Every leaf carries a dotted ``path``; a selector is an enum keyed by value whose
 branches resolve at the selector's own level; a leaf referenced by the identical
