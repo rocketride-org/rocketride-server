@@ -650,12 +650,17 @@ def test_the_scope_setting_takes_only_the_resolvers_words():
     assert scope['pattern'] == door_scope_words.SCOPE_PATTERN
 
 
-def test_target_is_gone_and_the_legacy_block_rewrites_old_scopes():
-    """No target setting; the doorScope rule names both keys for task_convert."""
+def test_target_is_gone():
+    """The node has no target setting: the scope names the database on its own.
+
+    The legacy `doorScope` assertion that was here went with the pipeline conversion, which is
+    removed: nothing rewrites a stored value, so what the rule named is no longer a thing to hold
+    the schema to. What the node itself promises -- that there is no target setting, in either the
+    definitions or the properties -- is still checked.
+    """
     services = _services()
     assert 'rocketridesql.target' not in services['propertyDefinitions']
     assert 'rocketridesql.target' not in services['properties']
-    assert services['legacy']['doorScope'] == {'scope': 'scope', 'target': 'target'}
 
 
 def test_the_resolver_defaults_the_scope_and_refuses_a_target():
@@ -704,10 +709,19 @@ def test_the_validator_names_what_is_no_scope_word(scope):
     assert 'is not a scope word' in validator.scope_problem(scope)
 
 
-@pytest.mark.parametrize('old, word', [('org', '@org'), (' Team ', '@team'), ('user', '@me')])
-def test_the_validator_names_the_new_spelling_of_an_old_value(old, word):
-    """An old value's sentence names the word that replaced it, so the fix is one edit."""
-    assert f'it is now written {word}' in validator.scope_problem(old)
+@pytest.mark.parametrize('old', ['org', ' Team ', 'user'])
+def test_a_value_from_before_the_doors_is_refused_like_any_other(old):
+    """No rewriting and no advice of its own: it is refused, and the sentence names every form.
+
+    These three used to be told which word replaced them. Nothing converts a stored value any more,
+    so they are simply not scope words -- and the sentence they get names @org, which is what the
+    commonest of them has to become.
+    """
+    problem = validator.scope_problem(old)
+
+    assert problem is not None and 'is not a scope word' in problem
+    assert '@org' in problem, 'the sentence must still name the word most of these have to become'
+    assert 'it is now written' not in problem
 
 
 @pytest.mark.parametrize('syntax_only', [False, True])
@@ -716,17 +730,44 @@ def test_a_scope_the_door_would_refuse_is_a_validation_error(syntax_only):
 
     Fails before this change: a bad word was only a warning, and the pipe saved. Checked in both modes, as the
     resolver's enum check was; nothing connects either way.
+
+    The sentence is the resolver's, not this validator's: the leaf's schema carries the pattern, and the
+    resolver holds a value to it while resolving the config -- which happens before a validator is asked
+    anything. So what the person reads is the leaf's ``patternDescription``, and the validator is reached only
+    by a value the pattern takes.
     """
     v = validator.IValidator()
     v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': 'nonsense'})
-    with pytest.raises(ConfigError, match="scope 'nonsense' is not a scope word"):
+    with pytest.raises(ConfigError, match=r'"scope" must be @org \(the default\)'):
         v.validateConfig(syntax_only)
 
     # A validator of its own: a control's config is resolved once and kept (IGlobalBase.config), so a second glb
     # on the same validator would be judged by the first one's view
     v = validator.IValidator()
     v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': 'org'})
-    with pytest.raises(ConfigError, match='it is now written @org'):
+    with pytest.raises(ConfigError, match=r'"scope" must be @org \(the default\)'):
+        v.validateConfig(syntax_only)
+
+    # A name one character too long is refused by the VALIDATOR's own rule, in its own words. The leaf
+    # carries no maxLength: a length on the leaf bounds the raw value, while the rule is about the
+    # trimmed name, so the two disagreed about a padded name (below) until the leaf's length was taken
+    # off. The resolver's own 1,024-character cap still bounds what a pattern is searched over.
+    v = validator.IValidator()
+    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': '@' + 'a' * 65})
+    with pytest.raises(ConfigError, match='at most 64 characters'):
+        v.validateConfig(syntax_only)
+
+    # And the value that regressed: a valid 64-character name padded with whitespace the server trims.
+    # 86 raw code points, so the leaf's old maxLength of 65 refused it before the name rule could trim
+    # it -- a configuration that resolved before this PR and must still resolve.
+    v = validator.IValidator()
+    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': '@' + ' ' * 20 + 'a' * 64 + '	'})
+    v.validateConfig(syntax_only)
+
+    # A value past the resolver's search cap is refused on its length, which is the only length left
+    v = validator.IValidator()
+    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': '@' + 'a' * 1100})
+    with pytest.raises(ConfigError, match='at most 1024 characters'):
         v.validateConfig(syntax_only)
 
 

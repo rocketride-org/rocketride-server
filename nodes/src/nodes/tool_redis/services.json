@@ -62,6 +62,7 @@
 			"description": "Required literal app/environment namespace ending in a colon, using letters, digits, colon, underscore or hyphen. Always prepended; not per-user authorization.",
 			"minLength": 1,
 			"maxLength": 128,
+			"patternDescription": "must be 1 to 128 literal ASCII characters (letters, digits, _, :, -), ending in :",
 			"pattern": "^[A-Za-z0-9:_-]{0,127}:$"
 		},
 		"tool_redis.allow_writes": {

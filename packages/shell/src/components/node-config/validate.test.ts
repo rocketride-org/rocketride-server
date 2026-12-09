@@ -133,3 +133,64 @@ test('a stale secureParameters block holds no secret: a required secret it lists
 	const config = { cloud: { host: 'x.qdrant.io' }, secureParameters: { secure: ['cloud.apikey'], token: 'abc' } };
 	assert.deepEqual(messages(config), ['cloud.apikey: is required']);
 });
+
+// =============================================================================
+// The form a schema asks for
+// =============================================================================
+
+test('a value its pattern refuses is refused, in the words the engine refuses it with', () => {
+	const leaf = { type: 'string', pattern: '^[A-Za-z0-9:_-]{0,127}:$' };
+	// The pattern is named and the value never: it comes from the schema and is safe to show,
+	// while a secret pasted into the wrong field must not be
+	assert.equal(validateLeafValue(leaf, 'no-colon-at-the-end'), 'must have the form ^[A-Za-z0-9:_-]{0,127}:$');
+	assert.equal(validateLeafValue(leaf, 'tenant:'), null);
+	// Empty is absence, and a placeholder is typed only once expanded: neither is a form problem
+	assert.equal(validateLeafValue(leaf, ''), null);
+	assert.equal(validateLeafValue(leaf, '${ROCKETRIDE_PREFIX}'), null);
+});
+
+test('the pattern is read with the u flag, so a character beyond the BMP is one character', () => {
+	// `\u{...}` is only valid with the u flag: without it this pattern means something else
+	// entirely and would not take the character it names
+	const spelled = '^\\u{1F600}$';
+	assert.equal(validateLeafValue({ type: 'string', pattern: spelled }, '\u{1F600}'), null);
+	// Without the flag, `\u{1F600}` is read as a quantifier on 'u' instead, and this would pass
+	assert.equal(validateLeafValue({ type: 'string', pattern: spelled }, 'u'), `must have the form ${spelled}`);
+});
+
+test('a length is counted in code points, as the engine counts it', () => {
+	// 64 characters beyond the BMP are 128 UTF-16 units: counting units would refuse a name here
+	// that the save takes, and the person would meet a form that will not submit a correct value
+	const leaf = { type: 'string', maxLength: 65 };
+	assert.equal(validateLeafValue(leaf, '@' + '\u{1F600}'.repeat(64)), null);
+	assert.equal(validateLeafValue(leaf, '@' + '\u{1F600}'.repeat(65)), 'must be at most 65 characters');
+	assert.equal(validateLeafValue(leaf, '@' + '中'.repeat(64)), null);
+	assert.equal(validateLeafValue(leaf, '@' + '中'.repeat(65)), 'must be at most 65 characters');
+});
+
+test('a patterned leaf that names no maxLength is bounded before the search', () => {
+	// A search costs time in the length of the value, and the value is whatever was typed. This
+	// pattern would take a printable value of any length, so the limit is the only thing bounding
+	// the work -- and the reason given is the length, which is the honest one.
+	const leaf = { type: 'string', pattern: '^[ -~]*$' };
+	assert.equal(validateLeafValue(leaf, 'a'.repeat(1024)), null);
+	assert.equal(validateLeafValue(leaf, 'a'.repeat(1025)), 'must be at most 1024 characters');
+	// With a maxLength of its own, that is the bound and the limit is never mentioned
+	assert.equal(validateLeafValue({ ...leaf, maxLength: 24 }, 'a'.repeat(25)), 'must be at most 24 characters');
+});
+
+test('a leaf that says its form in words shows those words, not its pattern', () => {
+	// A pattern is no answer to put under a field: the database nodes' is 737 characters. The
+	// sentence is the engine's, word for word, so the two halves say the same thing.
+	const leaf = { type: 'string', pattern: '^[a-z]+$', patternDescription: 'must be lower-case letters, nothing else' };
+	assert.equal(validateLeafValue(leaf, 'NotLowerCase'), 'must be lower-case letters, nothing else');
+	assert.equal(validateLeafValue(leaf, 'lowercase'), null);
+	// Without a sentence, the pattern is still the fallback for a form short enough to read
+	assert.equal(validateLeafValue({ type: 'string', pattern: '^[a-z]+$' }, 'X'), 'must have the form ^[a-z]+$');
+});
+
+test('a pattern that does not compile refuses nothing', () => {
+	// The schema's defect, not the value's. A test over every pattern every node ships catches it
+	// where it can be fixed, in both engines.
+	assert.equal(validateLeafValue({ type: 'string', pattern: '^[a-z$' }, 'anything at all'), null);
+});

@@ -40,8 +40,9 @@ from typing import Any, Mapping, Optional
 
 from rocketlib import IValidatorBase, warning
 
-from ai.common.door_scope_words import OLD_SCOPES as _OLD_SCOPES
-from ai.common.door_scope_words import SCOPE_WORD
+# The one judge of a scope word, shared with the other two database nodes: the grammar and the team-name
+# length rule live there, so all three refuse the same values with the same sentence.
+from ai.common.door_scope_words import scope_problem
 
 # Valid unquoted PostgreSQL identifier: letter/underscore start, alphanumeric/underscore body, max 63 chars.
 # The collection names a table in the scope's database (C10: the names it had before the doors, unchanged).
@@ -64,34 +65,6 @@ def table_problem(collection: Any) -> Optional[str]:
     return (
         'Table name must be <=63 chars; start with letter/underscore; only letters, digits, underscore; '
         'no spaces or special characters (- . / \\ \' " ` ( ) [ ] { } , ; : * + = | & # @ % ^ ! ? ~ $)'
-    )
-
-
-def scope_problem(scope: Any) -> Optional[str]:
-    """
-    Say what is wrong with a scope value, or None when it is one of the resolver's words.
-
-    Args:
-        scope: The configured ``scope`` (None is read as the empty word).
-
-    Returns:
-        The sentence to report, naming the new spelling for an old value, or None.
-    """
-    word = '' if scope is None else scope
-    if isinstance(word, str) and SCOPE_WORD.fullmatch(word):
-        return None
-    shown = word.strip().lower() if isinstance(word, str) else ''
-    if shown in _OLD_SCOPES:
-        return (
-            f'Database {word!r} is the old spelling, from before the vector door: use {_OLD_SCOPES[shown]}. '
-            'The words are @org (the organization), @team (your default team), @me (your own), @<team name> and '
-            '=team/<team id>; an empty scope is read as @org.'
-        )
-    return (
-        'Database must be @org (the organization), @team (your default team), @me (your own), '
-        '@<team name> (a team you are a member of) or =team/<team id> (a team by its id); an empty scope is '
-        'read as @org. Another identity (=user/..., =org/...), a path, @spec, @public and @user are not '
-        'database scopes.'
     )
 
 

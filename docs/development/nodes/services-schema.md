@@ -114,7 +114,45 @@ Each entry is one of:
 
 - **Plain field** — `type`, `title`, `description`, `default`, plus the flags
   `hidden`, `secret`, `readonly`, `required`. Standard constraints also apply:
-  `minLength`/`maxLength` for strings, `minimum`/`maximum` for numbers.
+  `minLength`/`maxLength` for strings, `minimum`/`maximum` and
+  `exclusiveMinimum`/`exclusiveMaximum` for numbers, and `pattern` for strings.
+- **`pattern` and `patternDescription`** — `pattern` is the form a string value
+  must have, and it is enforced: the engine refuses a value its leaf's pattern
+  refuses while the config resolves, and the node panel refuses it before the
+  save. One text is read by two engines — Python here, ECMAScript with the `u`
+  flag in the panel — so write it with neither inline flags nor `\s`, `\d` or
+  `\w`, whose meanings differ between them (spell the characters out as a class
+  instead), and anchor it with `^` and `$`: the check is a search, so an
+  unanchored pattern also takes any value that merely contains an acceptable
+  part. A test over every pattern every node ships holds all of this.
+
+  `patternDescription` says the same form in words, and it is what the person
+  reads when the value is refused; without it the refusal prints the pattern
+  itself. **A pattern longer than 80 characters must have one** — the database
+  nodes' scope pattern is 737 characters, and a wall of regex is a worse answer
+  than none — and `nodes/test/test_schema_patterns.py` fails a leaf that breaks
+  this rule. Write it to follow the field's name, as the message is built that
+  way: `"patternDescription": "must be @org (the default), @team, ..."` is read
+  as `"scope" must be @org (the default), @team, ...`.
+
+  The value is also bounded before it is searched, because a search costs time
+  in the length of the value: a leaf's own `maxLength` where it has one, else
+  1,024 characters, past which the value is refused on its length and never
+  searched.
+
+  **`maxLength` bounds the value as stored, so do not use it to express a limit
+  that is really about a trimmed or normalised form of the value.** The database
+  nodes' `scope` learned this: its names are limited to 64 characters of the
+  trimmed, composed name, a `maxLength` of 65 was added to say so, and it then
+  refused `@` followed by twenty spaces and a 64-character name — 86 characters
+  as stored, and a perfectly valid name. The leaf carries no length now; the
+  limit lives where the trimming happens, and the 1,024-character cap is left to
+  do what it is for, which is bounding the search.
+
+  A `pattern` is part of the shape the schema asks for, so a validator asked for
+  the shape only (`validateConfig(syntaxOnly=True)`) still holds a value to it,
+  as it holds the value to its type and its bounds. What shape-only mode leaves
+  out is a node's own judgements, not the schema's.
 - **Enum** — `"enum": [["value", "Label"], ...]`.
 - **Enum with property sets** — when different values expose different
   sub-properties, `"enum"` is an object keyed by value instead of an array:
