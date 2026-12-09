@@ -31,18 +31,29 @@ Set `tenant` to the directory (tenant) id the application belongs to.
 
 ### What a lasting failure costs
 
-The call that makes a Graph request asks up to 10 times, and each ask is up
-to 10 tries of its own. What a failure that lasts costs, before the object
-(or the scan) fails, depends on how it fails:
+A Graph request is tried up to 10 times, counted in ONE place: the call that
+knows which answers this caller accepts. An ask itself is a single attempt, so
+the tries are not multiplied as they were (10 asks of 10 tries each: about 25
+minutes with no answer, about 90 minutes throttled). What a failure that lasts
+costs now, before the object (or the scan) fails:
 
-- **No answer** (the network): each try waits 15 s, so 10 x 10 tries cost
-  about 25 minutes per request.
-- **Throttled** (HTTP 429): each try waits what Graph's `Retry-After` says,
-  or 60 s when it says nothing, so 10 x 9 waits cost about 90 minutes per
-  request without a `Retry-After`.
-- **Any other answer the call does not expect** (a 5xx, say): it is not
-  tried again within the ask; the call asks again 15 s later, so 10 asks
-  cost about 150 s.
+One request is **one attempt plus `MS_MAX_RETRIES` retries** — eleven attempts
+and ten waits with the limit at 10, which is what the cases assert:
+
+- **No answer** (the network): each wait is 15 s, so ten waits cost about
+  2.5 minutes per request.
+- **Throttled** (HTTP 429): each wait is what Graph's `Retry-After` says, or
+  60 s when it says nothing, so ten waits cost about 10 minutes per request
+  without a `Retry-After`. A `Retry-After` is always honoured as sent.
+- **Any other answer the call does not expect** (a 5xx, say): the same ten
+  waits, 15 s apart, about 2.5 minutes.
+
+Two paths count their own tries, because they do not go through that call:
+the sign-in (one attempt plus `MS_MAX_TOKEN_RETRIES` retries) and a
+download's parts (up to `SHAREPOINT_MAX_RETRIES`). Both retry a request that
+could not reach Graph, and both wait what a `Retry-After` asks when the
+answer is a 429 — the sign-in would otherwise give up inside the window a
+throttled tenant asked for, which is a tenant that cannot sign in at all.
 
 ### SharePoint stat
 

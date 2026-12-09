@@ -1,4 +1,5 @@
 # Plugin Ollama core
+openai
 langchain-openai
 
 # LangChain deps

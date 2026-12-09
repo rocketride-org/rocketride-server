@@ -35,9 +35,11 @@ depends(requirements)
 # Load what we need
 from typing import List, Callable, Dict, Any, Mapping
 import sys
+import threading
 from uuid import uuid4
 
-from pinecone.grpc import PineconeGRPC as Pinecone
+# The client class IGlobal._build_client builds, once the requirements above are installed
+from pinecone.grpc import PineconeGRPC as Pinecone  # noqa: F401
 from pinecone import ServerlessSpec, PodSpec
 
 from rocketlib import debug, warning
@@ -353,7 +355,6 @@ Note: a 'collection' as we know it is referred to as an index in pinecone
 
 
 class Store(DocumentStoreBase):
-    apikey: str | None = None
     node: str = 'pinecone'
     collection: str = ''
     host: str = ''
@@ -367,8 +368,10 @@ class Store(DocumentStoreBase):
     client = None
     # Whether the existing index's type was compared with the node's, which is done once per store
     _profile_checked: bool = False
+    # The store's index handle (its own data-plane connection), opened on first use and closed by close()
+    _opened_index: Any = None
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any):
         """
         Initialize the pinecone vector store. We use our own custom DocumentStoreBase.
 
@@ -376,15 +379,13 @@ class Store(DocumentStoreBase):
             provider: The node's logical type.
             config: The resolved node config (defaults applied, active branch flattened).
             bag: The endpoint's shared bag.
+            client: The caller's Pinecone client, built once by the IGlobal; the store keeps no key.
         """
         # Init the base
         super().__init__(provider, config, bag)
 
         # Save our parameters
         self.collection = config['collection']  # name of our pinecone index
-
-        # Strip API key also
-        self.apikey = (config['apikey'] or '').strip()
 
         self.profile = config['profile']  # either pod-based or serverless-dense
         self.threshold_search = config['score']
@@ -394,16 +395,27 @@ class Store(DocumentStoreBase):
         # own metric, which _indexMetric reads back for the score conversion
         self.similarity = 'cosine'
 
-        # Init the store
-        self.client = Pinecone(api_key=self.apikey)
+        # The caller's client
+        self.client = client
+
+        # Guards opening the index handle once, however many calls share the store
+        self._index_lock = threading.Lock()
         return
+
+    def close(self) -> None:
+        """
+        Close the store's index handle; the IGlobal closes every store it holds, then the client.
+        """
+        with self._index_lock:
+            index, self._opened_index = self._opened_index, None
+        if index is not None:
+            index.close()
 
     def __del__(self):
         """
-        Deinitialize the pinecone client.
+        Deinitialize the store; the client is the IGlobal's.
         """
         # Deinit everything we did
-        self.apikey = None
         self.collection = ''
         self.renderChunkSize = 0
         self.similarity = 'cosine'
@@ -441,10 +453,12 @@ class Store(DocumentStoreBase):
 
     def _index(self) -> _NamedIndex:
         """
-        Open the node's index for data-plane calls, every failure named as the first call names it.
+        Return the store's index for data-plane calls, every failure named as the first call names it.
 
-        Opening the index can itself ask Pinecone for the index's host, so
-        that call is named too.
+        The index is opened once per store and reused by every call (it holds
+        its own connection); ``close`` closes it. Opening it can itself ask
+        Pinecone for the index's host, so that call is named too, and a failed
+        open is tried again by the next call.
 
         Returns:
             The index, its calls' failures named.
@@ -452,11 +466,13 @@ class Store(DocumentStoreBase):
         Raises:
             RuntimeError: The call failed, named in one sentence (``_named_error``).
         """
-        try:
-            index = self.client.Index(self.collection)
-        except Exception as e:
-            raise _named_error(e) from e
-        return _NamedIndex(index)
+        with self._index_lock:
+            if self._opened_index is None:
+                try:
+                    self._opened_index = _NamedIndex(self.client.Index(self.collection))
+                except Exception as e:
+                    raise _named_error(e) from e
+            return self._opened_index
 
     def _warn_profile_mismatch(self) -> None:
         """

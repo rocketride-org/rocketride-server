@@ -90,6 +90,33 @@ Error checkStatus(::PyStatus status) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Pre-initializes Python in UTF-8 mode: file names, an open() without
+///     an encoding, text subprocess pipes and the standard streams are
+///     UTF-8 on every platform, whatever the process's locale. Without it,
+///     the isolated configuration leaves Python in the C locale on Linux,
+///     where the file system encoding is ASCII and no non-ASCII file name
+///     can be used, and on the ANSI code page for text on Windows.
+///
+///     It must be the first Python call in the process (Py_DecodeLocale
+///     already follows it) and runs once: init() is its only caller, and
+///     engine::init() calls init() once. A failure stops the start; Python
+///     is never left half configured.
+///------------------------------------------------------------------------
+Error preInitialize() {
+    ::PyPreConfig preconfig;
+    ::PyPreConfig_InitIsolatedConfig(&preconfig);
+    preconfig.utf8_mode = 1;
+
+    const auto status = ::Py_PreInitialize(&preconfig);
+    if (::PyStatus_Exception(status))
+        return APERRL(Python, Ec::Python,
+                      "Python could not be set up to use UTF-8:",
+                      status.err_msg ? status.err_msg : "no reason given");
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		After python has been initialized, add our search paths to the
 ///     beginning of the path list
 ///------------------------------------------------------------------------
@@ -513,6 +540,10 @@ bool isPython() noexcept {
 Error init() noexcept {
     // Initialize the JVM
     LOG(Python, "Python init");
+
+    // UTF-8 mode first: every later Python call, the argument decoding
+    // below included, follows the pre-initialization's encoding
+    if (auto ccode = preInitialize()) return ccode;
 
     // Get the original arguments
     auto args = application::args();

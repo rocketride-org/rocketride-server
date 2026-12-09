@@ -2,6 +2,7 @@
 title: CrewAI Manager
 date: 2026-03-02
 sidebar_position: 4
+description: "CrewAI Manager node: runs a hierarchical CrewAI crew over connected subagents and combines their outputs into one answer."
 ---
 
 <head>

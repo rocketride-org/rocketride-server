@@ -23,20 +23,20 @@
 
 """The Pinecone store pins its metric: new indexes use cosine, and scores follow the metric of the open index."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import rocketlib
 from rocketlib.config import resolveConfig
 
 
 def _store():
-    """A Store on the resolved default config with the Pinecone client stood in."""
-    with patch('nodes.store_pinecone.pinecone.Pinecone') as client:
-        from nodes.store_pinecone.pinecone import Store
+    """A Store on the resolved default config with the caller's Pinecone client stood in."""
+    from nodes.store_pinecone.pinecone import Store
 
-        config = resolveConfig(rocketlib.getServiceSchema('pinecone'), {'apikey': 'k'})
-        store = Store('pinecone', config, {})
-    return store, client.return_value
+    client = MagicMock(name='Pinecone()')
+    config = resolveConfig(rocketlib.getServiceSchema('pinecone'), {'apikey': 'k'})
+    store = Store('pinecone', config, {}, client)
+    return store, client
 
 
 def test_the_metric_is_cosine():

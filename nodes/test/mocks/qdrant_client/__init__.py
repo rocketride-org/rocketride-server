@@ -68,7 +68,7 @@ The mock is automatically loaded when running tests via:
     builder nodes:test --pytest="-k <node_name>"
 
 Or manually:
-    set RR_MOCK=C:\\Projects\\rocketride-server\\nodes\\test\\mocks
+    set RR_MOCK=<repo>\\nodes\\test\\mocks
     python -m pytest nodes/test/test_dynamic.py -k qdrant -s -v
 """
 

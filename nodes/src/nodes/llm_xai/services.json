@@ -47,14 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that integrates with xAI's Grok language models for intelligent text generation ",
-		"and analysis. Designed for advanced natural language understanding, it supports a wide range ",
-		"of use cases including question answering, summarization, and conversational AI. With a focus ",
-		"on reasoning and accuracy, this component provides access to cutting-edge capabilities from xAI, ",
-		"enabling rich, context-aware responses for enterprise and technical applications. Configuration ",
-		"options allow flexible deployment within secure and performance-optimized pipelines."
-	],
+	"description": ["A component that integrates with xAI's Grok language models for intelligent text generation ", "and analysis. Designed for advanced natural language understanding, it supports a wide range ", "of use cases including question answering, summarization, and conversational AI. With a focus ", "on reasoning and accuracy, this component provides access to cutting-edge capabilities from xAI, ", "enabling rich, context-aware responses for enterprise and technical applications. Configuration ", "options allow flexible deployment within secure and performance-optimized pipelines."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -84,6 +77,12 @@
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
+		"llm_xai.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"llm_xai.customModel": {
 			"param": true,
 			"tool": false,
@@ -238,13 +237,17 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches xAI with: a keyring connection
-	//		of the shared "xai" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its key into each request.
+	//		The field of this node's xAI connection: its API key, the node's own
+	//		field defined above on the shared LLM API key definition. The node
+	//		reads it with self.server.credentials('xai') when the pipeline
+	//		starts.
 	//
-	"credentials": { "type": "xai" },
+	"credentials": {
+		"type": "xai",
+		"label": "xAI",
+		"description": "The xAI API, with an API key.",
+		"properties": ["llm_xai.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
@@ -452,13 +455,7 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"deprecated",
-			"migration",
-			"modelSource"
-		],
+		"dropped": ["apikey", "capabilities", "deprecated", "migration", "modelSource"],
 		"renamed": {
 			"custom.model": "customModel"
 		}

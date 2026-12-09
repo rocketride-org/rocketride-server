@@ -12,14 +12,14 @@ The node has no data lanes and exposes explicit store and recall operations. `re
 
 ## As a tool
 
-The prefix defaults to `xtrace`.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_xtrace_memory_1.remember` for a node with id `tool_xtrace_memory_1`).
 
 | Function | Description |
 |---|---|
-| `xtrace.remember` | Ingest conversation turns into shared persistent memory. |
-| `xtrace.recall` | Search memory for context relevant to a required query. |
+| `remember` | Ingest conversation turns into shared persistent memory. |
+| `recall` | Search memory for context relevant to a required query. |
 
-`remember` accepts either `messages` (preferred: objects with `role` and `content`) or one `content` value, plus optional `user_id` and `conv_id`. It returns `success`, `status`, `job_id`, `memories_created`, and `error`; missing content or user scope returns a failed result. `recall` accepts `query`, optional `user_id`, `group_ids`, `mode`, and `limit`, and returns `context`, ranked `results`, `count`, and `error`. A recall with no user, group, agent, or app scope returns an error instead of searching the entire organization.
+`remember` accepts either `messages` (preferred: objects with `role` and `content`) or one `content` value, plus an optional `conv_id`. It returns `success`, `status`, `job_id`, `memories_created`, and `error`; missing content or user scope returns a failed result. `recall` accepts `query`, optional `mode`, and `limit`, and returns `context`, ranked `results`, `count`, and `error`. A recall always runs in the node's user or group scope, narrowed by its agent and app ids when set; it never searches the entire organization. The user id and the group ids are the node's settings: neither a call nor the agent can set them, and a tool call that names either is refused.
 
 ## Configuration
 
@@ -27,7 +27,7 @@ Choose an xTrace connection for the node first (see Authentication). The remaini
 
 ### User id and Group ids (shared memory)
 
-A configured user ID supplies the default owner for both tools. Group IDs are a comma-separated shared scope; use them only when memories should be visible across users or agents. A call can override these values, so keep the configured scope narrow when the same node serves different requests.
+The configured user ID is the owner of every memory both tools store and recall. Group IDs are a comma-separated shared scope; use them only when memories should be visible across users or agents. Both are the node's settings: neither a call's settings nor the agent's tool arguments can change them, and a tool call that names either is refused.
 
 ### Ingest behavior
 
@@ -39,7 +39,7 @@ Synchronous ingest is on by default, so `remember` waits for extraction to reach
 
 ### Agent and App scope
 
-Optional agent and app IDs are attached at ingest and both narrow recall. Use them to partition one organization memory pool; both values participate in the recall scope.
+Optional agent and app IDs are attached at ingest and both narrow recall. Use them to partition one organization memory pool within a user or group scope. Both are the node's settings, and neither is a scope by itself: without a User id or Group ids the node starts, but recall answers that one is needed and sends nothing.
 
 ## Authentication
 
@@ -51,57 +51,21 @@ of the xTrace type: add one in Settings → Agent Connections with your xTrace A
 (for yourself, your team or the workspace). The connection's **Region** picks the API:
 **Production** (`https://api.production.xtrace.ai`, the default) or **Staging**
 (`https://api.staging.xtrace.ai`); its **Custom endpoint**, when filled, names another
-deployment and is used in place of the region. The node reaches xTrace
-through the egress proxy, which writes the connection's key into the `x-api-key` header
-and its org id into `X-Org-Id`; the node's requests carry neither, and
-`ROCKETRIDE_XTRACE_APIKEY` is not read. A pipeline started with no connection chosen for
+deployment and is used in place of the region. The node fetches its key when the
+pipeline starts; `ROCKETRIDE_XTRACE_APIKEY` is not read. A pipeline started with no connection chosen for
 the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 A pipe saved before connections existed still opens: the `api_key` it stored is dropped
 when it is converted, and the `org_id` and `base_url` it stored are named in warnings so
 the connection chosen holds that org id and reaches that endpoint: the Production region
 for production, the Staging region for staging, and that endpoint as its custom endpoint
-for any other: an `https://` endpoint, or a plain `http://` one only at a private address
-on a RocketRide server whose `egress.allow_private` is on (see below).
-
-The node no longer honours `HTTPS_PROXY` or `NO_PROXY` in the engine's environment (its
-old `requests` calls did): its requests go to the egress proxy only. An operator's
-outbound proxy is the egress proxy's setting now, read from the RocketRide server's own
-environment.
-
-### What a custom endpoint can no longer reach
-
-The node's old `base_url` was any URL, which the engine reached itself. A custom endpoint
-on the connection is reached by the egress proxy instead, under the RocketRide server's
-network rules, so two xTrace deployments the node reached before are out of its reach
-now, and a third will be when engines run in containers:
-
-- **An xTrace on a public address over plain `http://`.** The egress proxy sends the
-  xTrace key across a public network over TLS only. Put TLS (`https://`) in front of the
-  xTrace server, or, on a RocketRide server of your own, reach it at its private address
-  with `egress.allow_private` on.
-- **An xTrace at a loopback or private address where `egress.allow_private` is off** (the
-  hosted server, or a server of your own with the setting off): the proxy reaches no
-  loopback or private address (`localhost`, `10.x`, `192.168.x`) there, where the old
-  engine request reached it. Every engine runs today as a subprocess of the RocketRide
-  server, on its machine, so `localhost` still means the machine it meant before; the
-  private-address rule applies to it all the same.
-- **An xTrace beside the engine, when engines run in containers** (a runtime not built
-  yet; today every engine is a subprocess of the server). `localhost` and `127.0.0.1` in
-  the custom endpoint will then mean the RocketRide server host, where the proxy runs, not
-  the engine's container, so an xTrace running as a sidecar in that container will not be
-  reachable at `localhost`: give the connection an address the RocketRide server can
-  reach.
-
-These are accepted as stated losses (Rod, 2026-12-05), as the same losses in
-`tool_cognee` are; a per-connection switch to reach them is plan row R481.
+for any other.
 
 ### Errors
 
 Failed HTTP requests are returned to the tool as failed result objects; idempotent retrieval retries rate limits, server errors, and timeouts, while ingestion avoids ambiguous retries that could duplicate memory. A redirect is not followed. The `error` field names what is wrong and where to fix it, never the key, the org id, a host or xTrace's own text, but for the one exception at the end:
 
 - a key (or org id) xTrace refuses (401 or 403): `xTrace Memory: xTrace refused the key: check the connection chosen for this node in Agent Connections`;
-- the egress proxy out of reach: `xTrace Memory: could not reach xTrace (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`;
-- a request the egress proxy refuses itself (no connection, a request its rules do not allow, xTrace out of its reach): `xTrace request refused by the egress proxy: <reason>`, the proxy's own sentence;
+- xTrace out of reach: `xTrace Memory: could not reach xTrace (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`;
 - any other status keeps its message, naming the status only: `xtrace_memory: request failed (HTTP <status>): HTTPError`;
 - an ingest job xTrace reports as failed (`remember`, `status: failed`): xTrace's own reason for it, sanitized: no URL, host or key, one line, bounded (an org id xTrace writes into it is not recognized as one).
 
@@ -116,15 +80,15 @@ Failed HTTP requests are returned to the tool as failed result objects; idempote
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `xtrace_memory.agent_id` | `string` | **Agent id**<br/>Optional agent scope stamped on ingested memories and AND-narrowed on recall. | `""` |
-| `xtrace_memory.app_id` | `string` | **App id**<br/>Optional app scope stamped on ingested memories and AND-narrowed on recall. | `""` |
+| `xtrace_memory.agent_id` | `string` | **Agent id**<br/>Optional agent scope stamped on ingested memories and AND-narrowed on recall. The node's setting; it narrows a user or group scope and is never a whole scope by itself. | `""` |
+| `xtrace_memory.app_id` | `string` | **App id**<br/>Optional app scope stamped on ingested memories and AND-narrowed on recall. The node's setting; it narrows a user or group scope and is never a whole scope by itself. | `""` |
 | `xtrace_memory.extract_artifacts` | `boolean` | **Extract artifacts**<br/>Opt into artifact extraction (the most expensive stage). Facts and episodes are always extracted. Leave off unless you need it. | `false` |
-| `xtrace_memory.group_ids` | `string` | **Group ids (shared memory)**<br/>Optional. Comma-separated group ids (grp_...) to share memory across users/agents. Leave empty for private memory. | `""` |
+| `xtrace_memory.group_ids` | `string` | **Group ids (shared memory)**<br/>Optional. Comma-separated group ids (grp_...) to share memory across users/agents. Leave empty for private memory. The node's setting: neither a call nor the agent can name another group. | `""` |
 | `xtrace_memory.ingest_timeout` | `integer` | **Ingest timeout (s)**<br/>Max seconds to wait/poll for an ingest job to reach a terminal state. | `30` |
 | `xtrace_memory.search_limit` | `integer` | **Recall limit**<br/>Maximum number of memory rows to retrieve per recall. | `10` |
 | `xtrace_memory.search_mode` | `string` | **Recall mode**<br/>'compose' returns a ready-to-inject markdown context block (LLM-selected); 'retrieve' returns ranked rows only. | `"compose"` |
 | `xtrace_memory.show_advanced` | `boolean` | **Advanced settings**<br/>Show advanced options. The defaults work for most cases, leave off for a simple setup. | `false` |
-| `xtrace_memory.user_id` | `string` | **User id**<br/>Who this memory belongs to (used to store and recall). Can be passed by the agent per call. | `""` |
+| `xtrace_memory.user_id` | `string` | **User id**<br/>Who this memory belongs to (used to store and recall). The node's setting: neither a call nor the agent can name another user. | `""` |
 | `xtrace_memory.wait` | `boolean` | **Synchronous ingest**<br/>When on, ingest waits (up to ~30s) for extraction to finish so the agent gets a terminal result. When off, ingest returns immediately and runs in the background. | `true` |
 
 ## Dependencies

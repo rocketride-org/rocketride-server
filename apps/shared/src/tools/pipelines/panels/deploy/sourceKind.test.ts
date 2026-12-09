@@ -35,6 +35,7 @@ describe('sourceKindOf', () => {
 describe('sourceKindIn', () => {
 	const services = { webhook: { sourceKind: 'request' }, telegram: { sourceKind: 'listener' }, filesys: {} };
 	const pipeline = {
+		schema: 2,
 		components: [
 			{ id: 'webhook_1', provider: 'webhook' },
 			{ id: 'telegram_1', provider: 'telegram' },

@@ -8,7 +8,7 @@ Accepts single image frames or streams of image documents and calls OpenAI's Cha
 
 Uses the official **`openai` Python SDK** (`>=2.38.0`). The **Prompt** field defaults to `"Describe this image in detail."`.
 
-Each API call runs in a daemon thread with a **30-second hard timeout** and is retried **once** on retryable errors (rate limits, connection errors, timeouts, 5xx responses). Rate-limit retries honor the `retry-after` response header (default 60 s); other retries use exponential backoff starting at 1 s. A fresh HTTP client is created per attempt (each with its own connection pool, aimed at the egress proxy) to avoid exhausting the connection pool from a prior timed-out attempt. API errors are translated to user-friendly messages covering authentication failure, rate limits, quota or billing issues, invalid input, model not found, timeout, and server unavailability.
+Each API call runs in a daemon thread with a **30-second hard timeout** and is retried **once** on retryable errors (rate limits, connection errors, timeouts, 5xx responses). The request itself carries the same 30-second timeout, and an attempt that times out has its HTTP client closed, so its request ends instead of running on. When the pipeline ends, the clients of any attempts still out are closed and their threads waited for (up to 5 s). Rate-limit retries honor the `retry-after` response header (default 60 s); other retries use exponential backoff starting at 1 s. A fresh HTTP client is created per attempt (each with its own connection pool) to avoid exhausting the connection pool from a prior timed-out attempt. API errors are translated to user-friendly messages covering authentication failure, rate limits, quota or billing issues, invalid input, model not found, timeout, and server unavailability.
 
 When both lanes carry the same frame, the node makes only **one** API call per frame: the first lane to process the frame caches the answer, and the second lane reuses it. The cache is cleared at the start of each new frame.
 
@@ -76,12 +76,12 @@ the system message. Use **Prompt** to describe the task for each image; it defau
 
 ## Authentication
 
-The node has no `apikey` field and holds no key. Its service declares an `openai`
+The node's configuration has no `apikey` field. Its service declares an `openai`
 credential, so the key is the one held by an **Agent Connections** connection of the
 OpenAI type: add one in Settings → Agent Connections with your OpenAI API key, then
-choose it for the node (for yourself, your team or the workspace). The node reaches
-OpenAI through the egress proxy, which writes the connection's key into each request;
-the node's clients carry only a placeholder key. A pipeline started with no connection
+choose it for the node (for yourself, your team or the workspace). The node fetches the
+key from its connection when the pipeline starts and keeps it in memory for the run.
+A pipeline started with no connection
 chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
 connection chosen"). A pipe saved before connections existed still opens: the
 `apikey` it stored is dropped when it is converted.

@@ -23,6 +23,8 @@ ONE object built from the environment and binds the call's values onto it per
 request (``ChatBase.bound_llm``).
 """
 
+import re
+import ssl
 import time
 import json
 import threading
@@ -36,6 +38,7 @@ from ai.common.schema import Answer, Question
 from ai.common.config import check_credential_resolved
 from ai.common.egress_chat import sanitize_provider_message
 from ai.common.util import EmptyResponseError, ThinkTruncatedError, parseJson
+from ai.common.utils import no_cookies
 from ai.common.validation import (
     validate_model_name,
     validate_max_tokens,
@@ -43,7 +46,7 @@ from ai.common.validation import (
     validate_prompt,
 )
 from ai.common.llm_native_stream import PROMPT_CACHE_PREFIX_VAR, STOP_SEQUENCES_VAR, dispatch_native_chat_stream
-from ai.common.llm_adapter import LangChainAdapter, NativeOpenAIResponsesAdapter, drive_adapter
+from ai.common.llm_adapter import LangChainAdapter, NativeOpenAIResponsesAdapter, drive_adapter, usage_provider_name
 from ai.common.llm_tools import (
     InvalidTurn,
     ToolNames,
@@ -163,6 +166,16 @@ def _stop_kwargs() -> dict:
     return {'stop': stop} if stop else {}
 
 
+#: 401 or 403 where a status is actually being reported: after "error code", "status",
+#: "status code", "http", "http status" or "code", with an optional separator, and as a WHOLE
+#: number. The lookarounds are the point: "port 4010" and "timed out after 4031 ms" contain the
+#: digits and are transient, and a refusal to retry them would be a worse defect than the one
+#: this check is for.
+_STATUS_REFUSAL = re.compile(
+    r'(?:error\s*code|status(?:\s*code)?|http(?:\s*status)?|code)\s*[:=]?\s*[\(\[]?(?<![0-9])(?:401|403)(?![0-9])'
+)
+
+
 class ChatBase:
     """
     Abstract base class for all chat drivers with configurable token allocation.
@@ -203,9 +216,18 @@ class ChatBase:
     # driver that talks to its provider's SDK directly
     _llm: Any = None
 
+    # The HTTP client the raw ``openai`` client sends through when the driver
+    # keeps no ``_http_client`` of its own; built on first use, closed by close()
+    _raw_http_client: Any = None
+
     # The call shape of a node that keeps its model leaves as config; None
     # when they are per-call parameters (the call then comes from LLMBase)
     _control_call: Optional[ChatCall] = None
+
+    # The node that makes this chat's calls, as its usage counters name it
+    # (R520; set from the provider name in __init__); '' names none, and the
+    # model's package names the call instead
+    usage_provider: str = ''
 
     def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
         """
@@ -226,6 +248,11 @@ class ChatBase:
         # (apikey, serverbase, region, ...) from here, never resolving again.
         config = connConfig
         self._config = config
+
+        # The node that makes this chat's calls, as its usage counters name it
+        # (R520): its provider name without the kind (llm_deepseek: deepseek),
+        # never the client library it calls through
+        self.usage_provider = usage_provider_name(provider)
 
         # The keyed cache of handles a driver builds per call value (an
         # endpoint, a model id); bounded, and shared by the control's bindings
@@ -406,6 +433,12 @@ class ChatBase:
         client gets ``KEYLESS_API_KEY``: never None, which the SDK would replace
         with OPENAI_API_KEY. None for a driver without a base URL (plain OpenAI,
         Anthropic) or without the ``openai`` SDK.
+
+        The client sends through the driver's own ``_http_client`` when it has
+        one, so the driver's close() closes it with everything else; otherwise
+        through one client of the chat's own, closed by ``ChatBase.close``,
+        that checks the server against the system's trust store. Either way it
+        reads no proxy, CA or ``.netrc`` from the environment.
         """
         llm = self._llm_for()
         base_url = getattr(llm, 'openai_api_base', None)
@@ -418,15 +451,42 @@ class ChatBase:
 
         def build() -> Any:
             try:
-                from openai import OpenAI
+                from openai import DefaultHttpxClient, OpenAI
 
-                return OpenAI(api_key=api_key, base_url=str(base_url))
+                from ai.common.utils import openai_ignores_the_environment
+
+                # Runs under the keyed cache lock, so the chat builds its own client once. A base
+                # URL can name the user's own server, so it is checked against the system's trust store
+                http_client = getattr(self, '_http_client', None)
+                if http_client is None:
+                    if self._raw_http_client is None:
+                        # Kept until close(), so it keeps no cookies either: a cookie the provider
+                        # set on one request would ride on every later one of this chat's
+                        self._raw_http_client = DefaultHttpxClient(
+                            trust_env=False, cookies=no_cookies(), verify=ssl.create_default_context()
+                        )
+                    http_client = self._raw_http_client
+                # No organization, project or extra header from the engine's environment rides on the key
+                return openai_ignores_the_environment(
+                    OpenAI(api_key=api_key, base_url=str(base_url), http_client=http_client)
+                )
             except Exception as e:  # openai SDK missing / bad client → fall back to generic stream
                 debug(f'    Native reasoning stream unavailable: {type(e).__name__}: {e}')
                 return False
 
         client = self._keyed_handle(('raw_openai', str(base_url)), build)
         return client or None
+
+    def close(self) -> None:
+        """
+        Close the HTTP client this chat built for its raw ``openai`` client, if any.
+
+        A driver with its own clients overrides this to close them; a driver
+        that keeps an ``_http_client`` never gets a client built here.
+        """
+        client, self._raw_http_client = self._raw_http_client, None
+        if client is not None:
+            client.close()
 
     def getTotalTokens(self) -> int:
         """
@@ -474,7 +534,9 @@ class ChatBase:
         """
         # Non-streaming: invoke through the adapter — same shared normalization as streaming,
         # but a genuinely different mechanism, so the streaming fallback can still recover.
-        text, _items = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs()).collect(prompt)
+        text, _items = LangChainAdapter(
+            self.bound_llm(), stream_kwargs=_stop_kwargs(), provider=self.usage_provider
+        ).collect(prompt)
         return text
 
     def getTokens(self, value: str) -> int:
@@ -528,6 +590,47 @@ class ChatBase:
         """
         error_str = str(error).lower()
         error_type = type(error).__name__.lower()
+
+        # A refusal of the CREDENTIAL is decided first, before any word below can make the error
+        # look transient. A provider's refusal names the provider -- "Error code: 401 ... openai"
+        # -- so the retryable words matched it and the call was retried, which sent the same
+        # rejected key again on every attempt. Six attempts, six sends of a key the provider has
+        # already refused. Nothing about an authentication failure improves by waiting, so there is
+        # no case on the other side of the trade.
+        #
+        # Deliberately narrow: only the verdicts where retrying re-sends a credential are moved
+        # ahead. The rest of the order below is untouched, so no other verdict changes.
+        # The status is read as a STATUS, from the exception where it carries one. Reading '401'
+        # as a substring of the message was wrong in the other direction: a connection reset on
+        # port 4010, "timed out after 4031 ms", or a 503 whose body quotes a request id with 401
+        # in it all contain those digits, and every one of them is transient. Before this check
+        # existed the retryable words won those cases, and a substring test took that away.
+        for attribute in ('status_code', 'code'):
+            value = getattr(error, attribute, None)
+            if isinstance(value, int) and value in (401, 403):
+                return False
+        response_status = getattr(getattr(error, 'response', None), 'status_code', None)
+        if isinstance(response_status, int) and response_status in (401, 403):
+            return False
+
+        # The worded refusals are unambiguous, so they are read as they were
+        credential_refusals = [
+            'unauthorized',
+            'forbidden',
+            'authentication',
+            'invalid api key',
+            'incorrect api key',
+            'permission denied',
+            'access denied',
+        ]
+        if any(pattern in error_str for pattern in credential_refusals):
+            return False
+
+        # And in the text, only in a status POSITION and only as a whole number: "error code:
+        # 401", "status 403", "HTTP 401". Never as digits that happen to sit inside another
+        # number, which is what the four examples above are.
+        if _STATUS_REFUSAL.search(error_str):
+            return False
 
         # Network-related errors (typically retryable)
         retryable_patterns = [
@@ -656,12 +759,12 @@ class ChatBase:
 
                 if not is_retryable or attempt == max_network_retries - 1:
                     # Non-retryable error or max retries reached
-                    debug(f'Chat failed after {attempt + 1} attempts: {str(e)}')
+                    debug(f'Chat failed after {attempt + 1} attempts: {sanitize_provider_message(str(e))}')
 
                     # Surface the provider's message in the UI Errors tab before map_exception()
                     # collapses it into a vaguer ValueError, sanitized as every sentence a caller sees
                     # is: the raw text can name a host or echo the key (a 401 body masks the real one).
-                    # The raw error stays in the log through the debug line above.
+                    # The debug line above is sanitized too: a log line carries no part of a key either.
                     warning(
                         f'Chat failed for model={self.call.model} ({type(e).__name__}): '
                         f'{sanitize_provider_message(str(e))}'
@@ -674,7 +777,8 @@ class ChatBase:
                 delay = min(base_delay * (2**attempt), max_delay)
 
                 debug(
-                    f'Network/API error on attempt {attempt + 1}/{max_network_retries}: {str(e)}. Retrying in {delay:.1f} seconds...'
+                    f'Network/API error on attempt {attempt + 1}/{max_network_retries}: '
+                    f'{sanitize_provider_message(str(e))}. Retrying in {delay:.1f} seconds...'
                 )
 
                 # Wait before retrying
@@ -713,11 +817,14 @@ class ChatBase:
                 on_finish(adapter.finish_reason)
             return text
         except Exception as e:
-            warning(f'Reasoning streaming disabled for model={self.call.model} ({type(e).__name__}): {e}.')
+            warning(
+                f'Reasoning streaming disabled for model={self.call.model} ({type(e).__name__}): '
+                f'{sanitize_provider_message(str(e))}.'
+            )
             # Only retry non-streaming if nothing reached the UI; otherwise the full
             # fallback would arrive on top of the partial we already streamed.
             if emitted is None or not emitted['any']:
-                adapter = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs())
+                adapter = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs(), provider=self.usage_provider)
                 content_text, _items = adapter.collect(prompt)
                 # Reasoning reaches its own lane; it must never land in the visible text.
                 if adapter.reasoning and on_reasoning_chunk is not None:
@@ -813,7 +920,7 @@ class ChatBase:
             try:
                 # Stream the LangChain path through the normalized adapter; drive_adapter
                 # fans text/thinking to the callbacks and returns the joined answer.
-                adapter = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs())
+                adapter = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs(), provider=self.usage_provider)
                 answer, _items = drive_adapter(adapter, prompt, on_chunk_w, on_reasoning_chunk_w)
                 if answer:
                     result = answer
@@ -822,7 +929,7 @@ class ChatBase:
             except Exception as e:
                 warning(
                     f'Streaming disabled for model={self.call.model} '
-                    f'({type(e).__name__}): {e}. Falling back to non-streaming response.'
+                    f'({type(e).__name__}): {sanitize_provider_message(str(e))}. Falling back to non-streaming response.'
                 )
         if result is None:
             # If anything already reached the UI we can't restart the request
@@ -908,7 +1015,9 @@ class ChatBase:
                 emitted = True
                 on_chunk(text)
 
-            adapter = LangChainAdapter(llm, history=list(history), stream_kwargs=_stop_kwargs())
+            adapter = LangChainAdapter(
+                llm, history=list(history), stream_kwargs=_stop_kwargs(), provider=self.usage_provider
+            )
             try:
                 drive_adapter(adapter, None, on_text, on_reasoning_chunk)
                 message = adapter.message
@@ -917,12 +1026,14 @@ class ChatBase:
                     raise
                 warning(
                     f'Streaming disabled for model={self.call.model} '
-                    f'({type(e).__name__}): {e}. Falling back to non-streaming response.'
+                    f'({type(e).__name__}): {sanitize_provider_message(str(e))}. Falling back to non-streaming response.'
                 )
         if message is None:
 
             def invoke() -> LangChainAdapter:
-                adapter = LangChainAdapter(llm, history=list(history), stream_kwargs=_stop_kwargs())
+                adapter = LangChainAdapter(
+                    llm, history=list(history), stream_kwargs=_stop_kwargs(), provider=self.usage_provider
+                )
                 adapter.collect(None)
                 return adapter
 
