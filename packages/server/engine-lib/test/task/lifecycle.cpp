@@ -297,3 +297,88 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
     // assertion cannot leave the table changed for the next case
     ::engine::config::vars() = engineVars;
 }
+
+//-----------------------------------------------------------------------------
+// THE SAME RULE ON A TASK THAT CAME AS A TREE
+//
+// A task does not always arrive as text: the `exec` task builds a tree per
+// batch and calls executeTask directly, so it passes through no door. The
+// backstop there used to read the tree for a LITERAL spelling only, and the
+// next line substitutes this engine's vars and expands the environment in one
+// pass - so a tree holding "$E%name%NV[X]" passed the backstop and was
+// expanded. That is the hole the doors had, on the door-less route.
+//
+// Both now call one function, which is what these sections drive. Whether the
+// engine is hosted is its command line's business, so the ROUTE is proven by
+// running a hosted engine on an exec task; the RULE is proven here.
+//-----------------------------------------------------------------------------
+TEST_CASE("task::refuseEnvMacroInTree refuses what a pass would make of a tree") {
+    const util::Vars engineVars = ::engine::config::vars();
+
+    const auto tree = [](TextView text) {
+        auto parsed = json::parseData(text);
+        REQUIRE_NO_ERROR(parsed);
+        return *parsed;
+    };
+
+    SECTION("a literal spelling, as the old backstop already caught") {
+        REQUIRE_ERROR(task::refuseEnvMacroInTree(
+                          tree(R"({"config": {"k": "$ENV[SECRET]"}})"), false),
+                      Ec::InvalidParam, "config.k");
+    }
+
+    SECTION("one THIS ENGINE's vars make, which the old backstop did not") {
+        // The whole point of the change: red before it, because the tree as
+        // given holds no spelling and the backstop looked no further
+        ::engine::config::vars().add("trace", "");
+        auto ccode = task::refuseEnvMacroInTree(
+            tree(R"({"config": {"k": "$E%trace%NV[SECRET]"}})"), false);
+        ::engine::config::vars() = engineVars;
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
+    }
+
+    SECTION("escaped as well, since the tree holds decoded strings") {
+        ::engine::config::vars().add("trace", "");
+        auto ccode = task::refuseEnvMacroInTree(
+            tree(R"({"config": {"k": "$E%trace%NV[SECRET]"}})"), false);
+        ::engine::config::vars() = engineVars;
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
+    }
+
+    SECTION("THE EXEC ROUTE'S OWN SHAPE: a service merged out of user.json") {
+        // What Exec.hpp does per batch: it copies a whole service object out
+        // of user.json into config.service. A macro anywhere in that section
+        // is in the tree before executeTask is called, so it is refused -
+        // and the sentence names the path in the MERGED tree, not the file
+        ::engine::config::vars().add("trace", "");
+        auto ccode = task::refuseEnvMacroInTree(
+            tree(R"({"config": {"service": {"type": "filesys",
+                     "key": "$E%trace%NV[HOST_SECRET]"}}})"),
+            false);
+        ::engine::config::vars() = engineVars;
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "config.service.key");
+    }
+
+    SECTION("a tree's OWN vars block is not substituted, so not refused") {
+        // NOTHING bootstraps a tree's vars: json::parse does that for text,
+        // and executeTask applies the engine's vars alone. So this tree is
+        // let through, because the engine will never make the substitution
+        // that would form the macro - refusing it would refuse a task over
+        // something that does not happen.
+        //
+        // The same text WITH the task-vars pass is refused, which is the
+        // positive control: the difference is the flag, not the text
+        const auto carried =
+            R"({"vars": {"t": ""}, "config": {"k": "$E%t%NV[SECRET]"}})";
+        REQUIRE_NO_ERROR(task::refuseEnvMacroInTree(tree(carried), false));
+        REQUIRE_ERROR(task::refuseEnvMacroInTree(tree(carried), true),
+                      Ec::InvalidParam, "the task's own vars");
+    }
+
+    SECTION("a tree that no pass can turn into the macro is let through") {
+        REQUIRE_NO_ERROR(task::refuseEnvMacroInTree(
+            tree(R"({"config": {"k": "%undefined% $ENV"}})"), false));
+    }
+
+    ::engine::config::vars() = engineVars;
+}

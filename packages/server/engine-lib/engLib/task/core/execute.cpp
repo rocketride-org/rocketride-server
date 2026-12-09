@@ -174,54 +174,71 @@ Error refuseEnvMacroInText(TextView config) noexcept {
                       "task it cannot read: the text does not parse as JSON -",
                       written.ccode().message());
 
+    return refuseEnvMacroInTree(*written, true);
+}
+
+Error refuseEnvMacroInTree(const json::Value &task,
+                           bool taskVarsBootstrapped) noexcept {
+    const auto refuse = [](TextView when, TextView where) {
+        return APERRL(Job, Ec::InvalidParam,
+                      "This engine serves hosted accounts and does not read "
+                      "its environment for a task: the $ENV[...] macro",
+                      when, "at", where);
+    };
+
     // PASS 1, AS WRITTEN. Catches every literal spelling however it was
     // written - escaped or not, since the tree holds decoded strings - and
     // in a member's NAME as well as its value. A name is the only place the
     // later passes cannot reach, because expandTree substitutes into values
     // only, so a name is covered here and nowhere else
     Text where;
-    if (envMacroAt(*written, where)) return refuse("sits", where);
+    if (envMacroAt(task, where)) return refuse("sits", where);
 
-    // PASSES 2 AND 3, THE TWO THE ENGINE MAKES, in its order: json::parse
-    // substitutes the task's own `vars` block over the tree, then
-    // executeTask substitutes the engine's command-line vars over it. Each
-    // of those calls substitutes %name% and reads $ENV[...] in one step, so
-    // a macro that only exists after a substitution has been read from the
-    // environment before anything could refuse it.
+    // THEN EACH SUBSTITUTION PASS THE ENGINE WILL MAKE, in its order, on a
+    // COPY. Each of the engine's calls substitutes %name% and reads
+    // $ENV[...] in one step, so a macro that only exists after a
+    // substitution has been read from the environment before anything could
+    // refuse it. expandVarsTree is expandTree's own walk without that
+    // environment step, so the copy ends each pass holding exactly what the
+    // engine will hold at that point and the same matcher reads it - no
+    // second idea of what the macro looks like, and no attempt to predict a
+    // substitution before it happens.
     //
-    // Done here on a COPY, with expandVarsTree, which is expandTree's walk
-    // without its environment step. So the copy ends each pass holding
-    // exactly what the engine will hold at that point, and the same matcher
-    // runs over it - no second idea of what the macro looks like, and no
-    // attempt to predict a substitution from the text before it happens.
-    //
-    // THE ORDER IS LOAD-BEARING: building a Vars from the `vars` block
-    // expands each value that starts with the macro as it is added
-    // (Vars::add -> expandEnvInplace), so the lookup below is itself a read
-    // of the environment. Pass 1 has already refused every literal
-    // spelling, which is the only spelling add can expand - it makes no
-    // %name% substitution of its own - so by here there is nothing left for
-    // it to read.
-    //
-    // TWO PASSES, NOT A LOOP: the engine makes exactly these two, and a
-    // third would refuse a task the engine never expands. A chain of
-    // substitutions across them is covered, because a `vars` value may hold
-    // a %name% of its own: pass 2 puts it into the string and pass 3
+    // NOT A LOOP: the engine makes these passes and no more, and a third
+    // would refuse a task the engine never expands. A chain across them is
+    // still covered, because a `vars` value may hold a %name% of its own:
+    // the task-vars pass puts it into the string and the engine-vars pass
     // substitutes it, which is what the engine does and all that it does
-    json::Value substituted = *written;
+    json::Value substituted = task;
 
-    // The `vars` block is read the way json::parse reads it, object test
-    // included: a task whose root is not an object has no vars block, and
-    // asking a non-object for a member is a throw inside a noexcept function
-    if (auto taskVars = substituted.isObject()
-                            ? substituted.lookup<util::Vars>("vars")
-                            : util::Vars{};
-        taskVars) {
-        substituted.expandVarsTree(taskVars);
-        if (envMacroAt(substituted, where))
-            return refuse("is spelled once the task's own vars are "
-                          "substituted,",
-                          where);
+    // THE TASK'S OWN VARS, only where something still bootstraps them. A
+    // task that arrived as TEXT has that pass ahead of it, inside
+    // json::parse. A task that arrived as a TREE does not: nothing
+    // bootstraps a tree's `vars` block, and executeTask applies the
+    // engine's vars alone - so running it here would refuse a task over a
+    // substitution the engine will never make.
+    //
+    // The block is read the way json::parse reads it, object test included:
+    // a task whose root is not an object has no vars block, and asking a
+    // non-object for a member is a throw inside a noexcept function.
+    //
+    // THE ORDER IS LOAD-BEARING: building a Vars from the block expands each
+    // value that STARTS with the macro as it is added (Vars::add ->
+    // expandEnvInplace), so the lookup below is itself a read of the
+    // environment. Pass 1 has already refused every literal spelling, which
+    // is the only spelling add can expand - it makes no %name%
+    // substitution of its own - so by here there is nothing left to read
+    if (taskVarsBootstrapped) {
+        if (auto taskVars = substituted.isObject()
+                                ? substituted.lookup<util::Vars>("vars")
+                                : util::Vars{};
+            taskVars) {
+            substituted.expandVarsTree(taskVars);
+            if (envMacroAt(substituted, where))
+                return refuse("is spelled once the task's own vars are "
+                              "substituted,",
+                              where);
+        }
     }
 
     substituted.expandVarsTree(config::vars());
@@ -256,24 +273,44 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     //
     // NOT REDUNDANT with refuseHostedEnvMacro at the entry points, which is
     // the check that runs before any expansion. This one catches a task that
-    // arrives as a TREE rather than as text - the python debug connection
-    // builds one - and so is reached by no entry point. A task that came from
-    // text has been refused already and reaches here holding nothing to find.
+    // arrives as a TREE rather than as text, and so through no entry point:
+    // the `exec` task builds one per batch and calls executeTask directly
+    // (task/tasks/Exec.hpp), after merging its service and general keys out
+    // of user.json. A task that came from text has been refused already and
+    // reaches here holding nothing to find.
+    //
+    // THE SAME RULE AND THE SAME FUNCTION as the doors use, not a weaker
+    // one. Reading the tree for a literal spelling alone was not enough: the
+    // line below substitutes this engine's vars and expands the environment
+    // in one pass, so a tree holding "$E%name%NV[X]" passed and was
+    // expanded - the hole the doors had, on the door-less route.
+    //
+    // taskVarsBootstrapped is FALSE here: nothing bootstraps a tree's own
+    // `vars` block, so the engine makes only the engine-vars pass on this
+    // route and a task-vars pass here would refuse over a substitution that
+    // never happens. A task that came as text had that pass in json::parse.
+    //
+    // AND AFTER launch::merge, deliberately. merge copies one thing into the
+    // tree - the launch line's `env` section, into config.env (launch.cpp) -
+    // and those are the values the server composed from the caller's org,
+    // team and user variables: tenant data, not text the engine wrote. The
+    // line below walks config.env like everything else, and expandEnvInplace
+    // reads the HOST's process environment, so a tenant env value holding
+    // the macro would put the host's secret into the task. Checking before
+    // the merge would exempt exactly the values most worth checking. The
+    // cost is that such a value refuses THIS task - merge is once per task -
+    // which is the right trade.
     //
     // ONLY a task's JSON, and only hosted. An operator's own config files go
     // through the same json::parse() expansion on every engine and are left
     // exactly as they were - including this engine's own, which may use it -
     // and a self-hosted engine expands a task's macros as it always has,
-    // because there the environment is the operator's own
-    if (application::hosted()) {
-        Text where;
-        if (envMacroAt(value, where))
-            return APERRL(Job, Ec::InvalidParam,
-                          "This engine serves hosted accounts and does not "
-                          "read its environment for a task: remove the "
-                          "$ENV[...] macro at",
-                          where);
-    }
+    // because there the environment is the operator's own. user.json is the
+    // one place that principle bends: as a FILE nothing reads or refuses it,
+    // but the moment the `exec` task merges its services section into a
+    // task, that text IS task text and is refused here
+    if (application::hosted())
+        if (auto ccode = refuseEnvMacroInTree(value, false)) return ccode;
 
     // Expand any macros
     value.expandTree(config::vars());

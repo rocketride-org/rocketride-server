@@ -115,6 +115,32 @@ ROCKETRIDE_CORE_API Error refuseEnvMacroInText(TextView config) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
+///		THE PASSES THEMSELVES, over a tree. `refuseEnvMacroInText` parses
+///		and calls this; `executeTask` calls it directly for a task that
+///		arrived as a tree through no door at all (the `exec` task builds
+///		one per batch). ONE function for both, so the door and the
+///		backstop cannot drift into different rules - which is how the
+///		backstop came to check a literal spelling only while the door
+///		checked every pass.
+///
+///		The passes: the tree as given, then the engine's substitution
+///		passes in its order over a copy, with the one matcher after each.
+///	@param[in]	task
+///		The task's JSON, already parsed and not yet expanded
+///	@param[in]	taskVarsBootstrapped
+///		True when something will still bootstrap the task's own `vars`
+///		block over this tree - which `json::parse` does for a task that
+///		came as TEXT, and nothing does for one that came as a tree. False
+///		leaves that pass out, so a task is never refused over a
+///		substitution the engine will not make
+///	@returns
+///		An error naming where the macro was found, never what it held
+//-------------------------------------------------------------------------
+ROCKETRIDE_CORE_API Error refuseEnvMacroInTree(
+    const json::Value &task, bool taskVarsBootstrapped) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Forward declare so that python dbgconn can see it
 //-------------------------------------------------------------------------
 extern Error executeArguments(std::vector<Text> args) noexcept;
