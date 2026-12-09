@@ -10,8 +10,8 @@ Pins the sync on the B6 node format: models are the branches of the ``model`` se
   sorted order, retired ones marked `` (deprecated)``, nothing deleted, ``custom``
   never touched, nothing but constants written into a branch.
 - The round trip: a sync applied to a copy of a real services file keeps its
-  comments and ``legacy`` block, still converts every old pipe the same way,
-  resolves the new branch, and a second run changes nothing.
+  comments and every byte outside the selector's branches, resolves the new
+  branch, and a second run changes nothing.
 - The holds: a node whose branches each need a leaf the sync does not write
   takes no new model from it.
 
@@ -158,8 +158,7 @@ _TWO_BRANCHES = """{
 \t\t\t\t}
 \t\t\t}
 \t\t}
-\t],
-\t"legacy": { "profiles": { "old": { "model": "m-a" } } }
+\t]
 }
 """
 
@@ -387,7 +386,7 @@ def _comment_lines(text: str) -> List[str]:
 
 @pytest.mark.parametrize('provider', sorted(_ROUND_TRIP))
 class TestRoundTrip:
-    def test_a_sync_keeps_comments_and_legacy_and_a_second_run_is_a_no_op(self, tmp_path, provider):
+    def test_a_sync_keeps_comments_and_a_second_run_is_a_no_op(self, tmp_path, provider):
         path = _copy(tmp_path, provider)
         original = path.read_text(encoding='utf-8')
         node = read_selector(str(path))
@@ -404,10 +403,9 @@ class TestRoundTrip:
         assert report.held == [] and report.error is None
 
         text = path.read_text(encoding='utf-8')
-        # Every byte outside the selector's branches is as it was: comments, legacy, everything
+        # Every byte outside the selector's branches is as it was: comments, everything
         assert _outside(text) == _outside(original)
         assert all(line in [x.strip() for x in text.splitlines()] for line in _comment_lines(original))
-        assert json5.loads(text)['legacy'] == json5.loads(original)['legacy']
         branches = _enum(path)
         assert branches[retired]['title'].endswith(' (deprecated)')
         assert set(branches) == set(_enum(_REPO_ROOT / path.relative_to(tmp_path))) | {new_id}
@@ -470,7 +468,7 @@ class TestHeldAndRecorded:
 
         assert [key for key, _profile in report.added] == ['vendor/new-model-9']
         assert report.held == []
-        assert 'serverbase' not in path.read_text(encoding='utf-8').split('"legacy"', 1)[0]
+        assert 'serverbase' not in path.read_text(encoding='utf-8')
 
     def test_a_change_the_branch_cannot_record_is_not_reported(self, tmp_path):
         # A vision node's branches pin no output limit, and no branch records its source
