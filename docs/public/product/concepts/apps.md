@@ -39,9 +39,10 @@ running; it does not start it.
 A `.pipe` file outside the app folder is not deployed with the app. If the
 app needs it, deploy it separately.
 
-Secrets never ship in either case: pipeline configs carry
-`${ROCKETRIDE_*}` placeholders that the server fills from the signed-in
-user's stored keys.
+Secrets never ship in either case: a node that needs a key runs on the
+connection chosen for it in Settings > Agent Connections, and every other
+setting is written in the pipeline. No pipeline takes a `${ROCKETRIDE_...}`
+placeholder; validate and every start refuse one.
 
 ## Next steps
 

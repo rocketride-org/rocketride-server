@@ -205,15 +205,16 @@ once a command is in flight.
 
 ### Validation (`rrext_validate`)
 
-Validation accepts a full pipeline or a `{version, component}` payload. It
-resolves `${ROCKETRIDE_*}` references for validation and returns the submitted
-template config in the response. The echoed config receives the usual
-structural normalization when its submitted field types permit it.
+Validation accepts a full pipeline or a `{version, component}` payload and
+returns the submitted template config in the response. The echoed config
+receives the usual structural normalization when its submitted field types
+permit it.
 
-When a reference was substituted, errors, warnings and validation exceptions
-use fixed messages listing the submitted references. Diagnostic counts and
-integer `ccode` values are retained. Component ids refer to the submitted
-components. With no substitution, diagnostic messages keep their usual text.
+A pipeline holding a `${ROCKETRIDE_...}` placeholder is refused, as it is at
+every start: "<component>: <field> holds ${ROCKETRIDE_<NAME>}, which would be
+read from the environment the run happens in; no pipeline takes one. Choose a
+connection for the node for a secret, or write the value in the node's
+setting." Nothing is rewritten.
 
 ### Events
 

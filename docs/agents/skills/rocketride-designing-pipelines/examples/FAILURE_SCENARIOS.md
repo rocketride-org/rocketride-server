@@ -45,7 +45,7 @@ quote it. Submitted ≠ succeeded.
 
 ## ❌ Hardcoding a secret
 > `"apikey": "sk-..."` (or `"apikey": "${ROCKETRIDE_OPENAI_KEY}"`)
-**Wrong:** a literal leaks the key into the pipe file; either way the node no longer takes an `apikey`, so conversion drops it with a warning.
+**Wrong:** a literal leaks the key into the pipe file, and validate and every start refuse the placeholder; either way the node no longer takes an `apikey`, so conversion drops it with a warning.
 **Right:** the key is a connection: the user adds it in Settings > Agent Connections and chooses it for the node (over MCP, `list_integrations` gives the setup steps to relay). The config names no key.
 
 ## ❌ Blocking the event loop when running

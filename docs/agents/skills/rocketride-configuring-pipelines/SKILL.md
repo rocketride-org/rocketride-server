@@ -24,8 +24,10 @@ For every node in the approved topology, in order:
    for LLM/embedding/store nodes. (Forcing function 10.)
 3. **Fill only fields the schema defines.** A node whose schema has no key field (LLM, embedding,
    store and the other connection-backed nodes) takes its key from the connection chosen for it in
-   Settings > Agent Connections: write no key at all. A node that still declares its own key field
-   takes a `${ROCKETRIDE_*}` env reference there — never a literal key. Secret **values** never travel through tools or the model: over MCP,
+   Settings > Agent Connections: write no key at all. A node that can also take its own key
+   (`telegram`'s `botToken` with `authMode: "connection"`, `tool_masky`'s `apikey` left empty)
+   runs on its connection too — never a literal key in a shared pipeline, never a
+   `${ROCKETRIDE_...}` placeholder (validate and every start refuse one). Every other value is written in the node's setting. Secret **values** never travel through tools or the model: over MCP,
    credentials are configured out-of-band — `list_integrations` reports per-integration readiness
    and (with a `name`) returns concrete setup steps to relay to the user. LLM/embedding/store nodes use a profile block:
    ```json
@@ -39,8 +41,8 @@ For every node in the approved topology, in order:
    ```json
    "config": { "model": "gpt-5", "apikey": "sk-...", "max_tokens": 4096 }
    ```
-   Three bugs in one line: an **`apikey` the LLM schema no longer has** (literal or
-   `${ROCKETRIDE_*}`, it is never used: remove it and choose a connection for the node),
+   Three bugs in one line: an **`apikey` the LLM schema no longer has** (a literal or a
+   placeholder, it is never used: remove it and choose a connection for the node),
    **no `profile` wrapper**, and **`max_tokens` is not a real field** (the schema calls it
    `modelTotalTokens`). Validate, start and publish refuse this line, naming `apikey` and
    `max_tokens` as settings the schema does not declare. Fetch the schema, then copy the `<Good>`
@@ -86,7 +88,7 @@ Hand the validated `.pipe` to `rocketride-running-pipelines`.
 | "I'll run the checklist once at the end" | Per node, as a gate, stated yes/no. A checklist skimmed once is a checklist skipped. |
 | "validate() erred but I fixed it in the text" | A fix you didn't re-validate is a guess. Re-call validate() until errors == []. |
 | "Zero errors but warnings — ship it" | Read each warning; fix or justify. Warnings are often the real bug. |
-| "Hardcode the key just for the test" | Never. `${ROCKETRIDE_*}` always; literal keys leak and break substitution. |
+| "Hardcode the key just for the test" | Never. The key is the connection chosen for the node; a literal key leaks, and a `${...}` placeholder is refused at validate. |
 | "Skip the cost gate, it's a small run" | Present Gate C.5 regardless; let the user decide. |
 
 ## Supporting files
