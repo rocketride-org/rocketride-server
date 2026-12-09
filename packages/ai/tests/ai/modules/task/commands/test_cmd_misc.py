@@ -275,7 +275,7 @@ async def test_on_rrext_validate_falls_back_to_implied_source(monkeypatch):
     )
 
     conn = _make_conn()
-    await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': {}}})
+    await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': {'schema': 2}}})
     assert captured['pipeline'].get('source') == 'implied'
 
 
@@ -533,7 +533,7 @@ async def test_on_rrext_validate_propagates_validate_pipeline_errors(monkeypatch
 
     conn = _make_conn()
     with pytest.raises(RuntimeError, match='invalid pipeline'):
-        await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': {}}})
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': {'schema': 2}}})
     conn.debug_message.assert_called()
 
 
@@ -1049,7 +1049,7 @@ async def test_on_rrext_validate_no_source_warning_follows_templated_diagnostics
 @pytest.mark.parametrize('value', [' configured-value-xyz ', 'Configured-Value-XYZ', 'configured\x07value'])
 async def test_on_rrext_validate_engine_formatted_messages_use_template_references(monkeypatch, value):
     """The native node validator may normalize or escape a configured setting."""
-    if not cmd_misc.node_schema('tool_git'):
+    if not node_config.node_schema('tool_git'):
         pytest.skip('tool_git service definition is not loaded')
     env = {'ROCKETRIDE_CUSTOM_MODEL': value}
     conn = _validate_conn(monkeypatch, env=env, schemas=True)
@@ -1142,7 +1142,7 @@ def _spy_validator(monkeypatch):
 @pytest.mark.asyncio
 async def test_on_rrext_validate_engine_returns_submitted_config(monkeypatch):
     """The engine's own validator: the reply is the submitted config, every key where it was written."""
-    if not cmd_misc.node_schema('llm_bedrock'):
+    if not node_config.node_schema('llm_bedrock'):
         pytest.skip('llm_bedrock service definition is not loaded')
     calls = _spy_validator(monkeypatch)
     conn = _validate_conn(monkeypatch, schemas=True)
@@ -1180,7 +1180,7 @@ async def test_on_rrext_validate_engine_returns_submitted_config(monkeypatch):
 @pytest.mark.asyncio
 async def test_on_rrext_validate_engine_single_component_returns_submitted_config(monkeypatch):
     """The engine's single-component validator, stopped by an unknown model id before any node code runs."""
-    if not cmd_misc.node_schema('llm_bedrock'):
+    if not node_config.node_schema('llm_bedrock'):
         pytest.skip('llm_bedrock service definition is not loaded')
     calls = _spy_validator(monkeypatch)
     conn = _validate_conn(monkeypatch, schemas=True)
@@ -3018,7 +3018,7 @@ async def test_on_rrext_validate_echoed_config_resolves_for_every_component(monk
 
     providers = ['webhook', 'chunker', 'response_text']
     for provider in providers:
-        if not cmd_misc.node_schema(provider):
+        if not node_config.node_schema(provider):
             pytest.skip(f'{provider} service definition is not loaded')
 
     conn = _validate_conn(monkeypatch, schemas=True)
@@ -3036,7 +3036,7 @@ async def test_on_rrext_validate_echoed_config_resolves_for_every_component(monk
     assert [component['id'] for component in echoed] == ['src_1', 'chunk_1', 'out_1']
 
     for component in echoed:
-        schema = cmd_misc.node_schema(component['provider'])
+        schema = node_config.node_schema(component['provider'])
         # resolveConfig RAISES with every problem joined, so the assertion is
         # about what the message does not say: a config may legitimately be
         # refused for a missing required value, but never for a key the
@@ -3080,7 +3080,7 @@ async def test_on_rrext_validate_echoed_config_resolves_for_the_whole_catalogue(
     """
     from rocketlib import getServiceDefinitions, resolveConfig
 
-    if not cmd_misc.node_schema('webhook'):
+    if not node_config.node_schema('webhook'):
         pytest.skip('webhook service definition is not loaded')
 
     listed = (getServiceDefinitions() or {}).get('services') or {}
@@ -3115,7 +3115,7 @@ async def test_on_rrext_validate_echoed_config_resolves_for_the_whole_catalogue(
     faults = []
 
     for provider in sorted(listed):
-        schema = cmd_misc.node_schema(provider)
+        schema = node_config.node_schema(provider)
         if schema is None:
             # Listed but with no resolved schema to resolve against: there is
             # nothing for this case to check, and it is named at the end
@@ -3140,7 +3140,7 @@ async def test_on_rrext_validate_echoed_config_resolves_for_the_whole_catalogue(
         for component in echoed:
             config = component.get('config') or {}
             try:
-                resolveConfig(cmd_misc.node_schema(component['provider']), config)
+                resolveConfig(node_config.node_schema(component['provider']), config)
             except Exception as error:
                 if 'unknown config key' in str(error):
                     faults.append(f'{provider} -> {component["provider"]}: {error}')
