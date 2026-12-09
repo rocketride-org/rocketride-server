@@ -45,6 +45,8 @@ from typing import Iterator
 import pytest
 import rocketlib as _real_rocketlib
 
+from ._operator_ca import private_ca
+
 _REPO = Path(__file__).resolve().parents[2]
 _GRAPH_PKG = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'graph'
 _UTILS_DIR = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils'
@@ -1192,6 +1194,29 @@ def test_password_field_fills_in_a_url_without_credentials(recording_client):
 
     assert recording_client.last_url == 'falkor://falkordb@host:53939'
     assert recording_client.last_kwargs == {'password': 'secret'}
+
+
+def test_a_tls_connection_trusts_the_operator_ca(monkeypatch, recording_client):
+    # Proves TLS host/port and rediss:// connections get the operator's CA (RR_OUTBOUND_CA_FILE) as ssl_ca_data
+    from ai.common.utils import outbound
+
+    # The node bound roots_pem from this module when it loaded, so the CA is set where that function reads it
+    pem = private_ca('FalkorDB test operator CA')
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(ca_pem=pem))
+
+    kwargs = _glb_mod.IGlobal._client_kwargs({'mode': 'manual', 'host': 'db.internal', 'tls': True})
+    assert kwargs['ssl'] is True
+    assert kwargs['ssl_ca_data'] == pem.strip()
+
+    _glb_mod.IGlobal._connect({'mode': 'url', 'url': 'rediss://falkordb@host:53939', 'password': 'secret'})
+    assert recording_client.last_kwargs == {'password': 'secret', 'ssl_ca_data': pem.strip()}
+    # falkors:// is falkordb's own spelling of TLS, as rediss:// is
+    _glb_mod.IGlobal._connect({'mode': 'url', 'url': 'falkors://falkordb@host:53939'})
+    assert recording_client.last_kwargs == {'ssl_ca_data': pem.strip()}
+
+    # A plain redis:// URL is not TLS: nothing is added
+    _glb_mod.IGlobal._connect({'mode': 'url', 'url': 'redis://falkordb@host:53939'})
+    assert recording_client.last_kwargs == {}
 
 
 @pytest.mark.parametrize(

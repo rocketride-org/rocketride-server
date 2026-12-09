@@ -22,6 +22,8 @@ from hosting import is_hosted, is_shared_host
 
 from rocketlib import IGlobalBase, warning
 
+from ai.common.utils.outbound import roots_pem
+
 from .host_policy import public_connection, validate_public_host
 from .IValidator import CONNECTION_KEYS, redis_settings
 from .redis_client import RedisNodeError, Settings, redis_call
@@ -63,6 +65,10 @@ def create_client(settings: Settings) -> tuple[Redis, ConnectionPool]:
     )
     if settings.use_tls:
         kwargs.update(connection_class=redis.SSLConnection, ssl_cert_reqs='required', ssl_check_hostname=True)
+        # The operator's CA (RR_OUTBOUND_CA_FILE) beside the system's roots, which redis-py loads first
+        operator_ca = roots_pem(public=False).strip()
+        if operator_ca:
+            kwargs['ssl_ca_data'] = operator_ca
     if is_hosted() or is_shared_host():
         if not settings.use_tls:
             raise RedisNodeError(
