@@ -397,10 +397,9 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     // asked for, never what the variable held
     if (Text where, key; unexpandedEnvAt(value, where, key)) {
         // WORDED BY THE REASON, not by a guess. A string reaches here
-        // because the expansion would not proceed, and there are three
-        // reasons for that: this engine has sealed its environment, the
-        // variable is not set, or it IS set and its value is longer than
-        // this engine will read. On a sealed engine the doors and the
+        // because the expansion would not proceed, and there are two
+        // reasons for that: the variable is not set, or this engine has
+        // sealed its environment. On a sealed engine the doors and the
         // backstop refuse a macro before the expansion runs, so this line
         // is not expected to be reached sealed at all - but "no value is
         // set" would be a false statement if it ever were, so the latch is
@@ -414,35 +413,6 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
                           "This engine does not read its environment after "
                           "start, so the $ENV[...] macro at",
                           where, "was not expanded");
-
-        // SET BUT TOO LONG IS NOT THE SAME AS NOT SET, and this is the one
-        // place a person reads about it. The keys are asked again here -
-        // the expansion itself is noexcept and shared by every caller, so
-        // it cannot carry a reason out - and one that answers TooLong gets
-        // its own sentence rather than being reported as a variable that
-        // was never set, which sent a person looking for something that is
-        // right there. The read is cheap and this path has already failed
-        for (const auto &named : key.split(',')) {
-            Text unused;
-            if (plat::envValue(named, unused) != plat::EnvRead::TooLong)
-                continue;
-            if (util::printableEnvKeys(named))
-                return APERRL(Job, Ec::InvalidParam,
-                              "This engine could not expand the $ENV[...] "
-                              "macro at",
-                              where, "- the value of", named,
-                              "is longer than this engine will read, which "
-                              "is at most",
-                              plat::EnvValueMax, "characters");
-            return APERRL(Job, Ec::InvalidParam,
-                          "This engine could not expand the $ENV[...] macro "
-                          "at",
-                          where,
-                          "- one of the variables it names holds a value "
-                          "longer than this engine will read, which is at "
-                          "most",
-                          plat::EnvValueMax, "characters");
-        }
 
         if (util::printableEnvKeys(key))
             return APERRL(Job, Ec::InvalidParam,

@@ -27,34 +27,27 @@ namespace ap::plat {
 
 //-----------------------------------------------------------------------------
 /// @details
-///		THE LARGEST ENVIRONMENT VALUE THIS ENGINE WILL READ, stated here
-///		rather than discovered by whatever buffer a reader happened to
-///		declare. 32,767 is Windows' own documented ceiling for a single
-///		variable, so on Windows nothing is lost by it, and the same number
-///		is used on POSIX so the two platforms answer alike.
+///		WHETHER A VARIABLE WAS READ, for the one caller that must tell a
+///		person apart from a caller that only wants a value or a default.
 ///
-///		It is far above anything a pipeline references: the longest value a
-///		real environment carries is a search path, and a long Windows PATH
-///		is a couple of thousand characters
-//-----------------------------------------------------------------------------
-_const size_t EnvValueMax = 32767;
-
-//-----------------------------------------------------------------------------
-/// @details
-///		WHAT HAPPENED WHEN A VARIABLE WAS READ, because "no value came
-///		back" used to mean three different things and the caller could not
-///		tell them apart.
+///		NO LENGTH OUTCOME, deliberately. An engine-stated ceiling was
+///		written here and taken out again: on Windows the system's own limit
+///		for one variable is below any ceiling worth stating, so the branch
+///		could never be reached or tested there, and on POSIX a read was
+///		never limited at all, so a ceiling would have been a new refusal
+///		for values that always worked - in a block this machine cannot
+///		build. A branch unreachable on one platform and unrunnable on the
+///		other is not a rule. The read is bounded by the system and by
+///		nothing of ours
 //-----------------------------------------------------------------------------
 enum class EnvRead {
-    Set,       ///< The variable is set and its value is in hand
-    NotSet,    ///< No variable of that name in this process
-    TooLong    ///< Set, and longer than EnvValueMax: no value is returned
+    Set,     ///< The variable is set and its value is in hand
+    NotSet   ///< No variable of that name in this process
 };
 
 //-----------------------------------------------------------------------------
 /// @details
-///		READS A VARIABLE AT THE SIZE THE SYSTEM REPORTS, and says which of
-///		the three things happened.
+///		READS A VARIABLE AT THE SIZE THE SYSTEM REPORTS.
 ///
 ///		THE FAULT THIS REPLACES: the Windows path read through a fixed
 ///		`char buffer[1024]` and took the value only when it fit -
@@ -75,12 +68,17 @@ enum class EnvRead {
 ///		non-ASCII value was mojibake even when it fit. The wide value
 ///		transcodes into Text correctly, which matters more now that the
 ///		engine's own Python runs in UTF-8 mode.
+///
+///		POSIX IS LEFT AS IT READ: `getenv` hands back a pointer into the
+///		environment block with no length limit of its own, so nothing there
+///		was ever truncated or lost and there is nothing to fix. It is
+///		wrapped by this function and no condition is added to it.
 ///	@param[in]	key
 ///		The variable's name
 ///	@param[out]	value
 ///		Its value, assigned only when the answer is Set; untouched otherwise
 ///	@returns
-///		Which of the three things happened
+///		Whether the variable is set
 //-----------------------------------------------------------------------------
 inline EnvRead envValue(const Text &key, Text &value) noexcept {
 #if ROCKETRIDE_PLAT_WIN
@@ -92,7 +90,6 @@ inline EnvRead envValue(const Text &key, Text &value) noexcept {
     // is no such variable
     const auto needed = ::GetEnvironmentVariableW(wide.c_str(), nullptr, 0);
     if (!needed) return EnvRead::NotSet;
-    if (needed - 1 > EnvValueMax) return EnvRead::TooLong;
 
     // Step 2: the value, into a buffer of exactly that size. The second
     // call answers with the characters written, EXCLUDING the terminator
@@ -108,10 +105,10 @@ inline EnvRead envValue(const Text &key, Text &value) noexcept {
     value = Text{buffer.data(), got};
     return EnvRead::Set;
 #else
-    // POSIX hands back a pointer into the environment block and has no
-    // length limit of its own, so nothing here was ever truncated or lost.
-    // The bound is applied anyway, so that a value is read or refused by
-    // the same rule on both platforms
+    // POSIX, exactly as it read before: a pointer into the environment
+    // block, with no length limit of its own, so nothing here was ever
+    // truncated or lost. No condition is added - this is the same two
+    // lines it always was, with the answer named
 #if ROCKETRIDE_PLAT_LIN
     const auto *val = ::secure_getenv(key);
 #else
@@ -119,26 +116,21 @@ inline EnvRead envValue(const Text &key, Text &value) noexcept {
 #endif
     if (!val) return EnvRead::NotSet;
 
-    const size_t length = ::strlen(val);
-    if (length > EnvValueMax) return EnvRead::TooLong;
-
-    value = Text{val, length};
+    value = Text{val};
     return EnvRead::Set;
 #endif
 }
 
 //-----------------------------------------------------------------------------
 /// @details
-///		A variable's value, or nothing. Kept for the callers that have no
-///		use for the distinction: every one of them wants a value or a
-///		default, and treats a variable it cannot read as absent. A caller
-///		that must TELL A PERSON why - the `$ENV[...]` expansion is the one -
-///		asks envValue instead, so that a value too long is not reported as
-///		one that was never set
+///		A variable's value, or nothing. This is what every caller but one
+///		wants: a value or a default, treating a variable it cannot read as
+///		absent. The `$ENV[...]` expansion asks envValue instead, because it
+///		is the one caller that reports the reason to a person
 ///	@param[in]	key
 ///		The variable's name
 ///	@returns
-///		Its value, or an empty Text when it is not set or is too long
+///		Its value, or an empty Text when it is not set
 //-----------------------------------------------------------------------------
 inline Text env(const Text &key) noexcept {
     Text value;

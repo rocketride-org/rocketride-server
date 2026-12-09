@@ -39,8 +39,7 @@ TEST_CASE("plat::env") {
 }
 
 //-----------------------------------------------------------------------------
-// A VALUE IS READ AT WHATEVER LENGTH IT IS, AND THE THREE OUTCOMES ARE TOLD
-// APART.
+// A VALUE IS READ AT WHATEVER LENGTH IT IS.
 //
 // The Windows read used a fixed `char buffer[1024]` and took the value only
 // when it fit. GetEnvironmentVariableA answers with the size it NEEDS when it
@@ -55,7 +54,7 @@ TEST_CASE("plat::env") {
 // the narrow call returned its value in the ANSI code page, which this
 // engine's Text is not.
 //-----------------------------------------------------------------------------
-TEST_CASE("plat::envValue reads a value of any length, and says which") {
+TEST_CASE("plat::envValue reads a value of any length") {
     const Text key = _ts("APLIB_ENV_LEN_", Uuid::create());
 
     SECTION("the lengths around the old 1024-byte buffer") {
@@ -93,32 +92,6 @@ TEST_CASE("plat::envValue reads a value of any length, and says which") {
                 == plat::EnvRead::NotSet);
         REQUIRE(read == "untouched");
         REQUIRE_FALSE(plat::env(_ts("APLIB_ENV_NONE_", Uuid::create())));
-    }
-
-    SECTION("past the stated bound is TooLong, which is not NotSet") {
-        // The bound is Windows' own documented ceiling for one variable, so
-        // this cannot be set through the platform's own API on Windows -
-        // which is the point: the refusal is stated, not discovered, and a
-        // caller can tell it from a variable that was never set. The read
-        // is driven here through a name that cannot be set that long rather
-        // than by setting one, so the section is the same on both platforms
-        REQUIRE(plat::EnvValueMax == 32767);
-
-        // A value exactly at the bound still reads, so the bound is not off
-        // by one against the thing it is meant to allow
-        const Text atBound(plat::EnvValueMax, 'y');
-        plat::setEnv(key, atBound);
-        Text read;
-        const auto answer = plat::envValue(key, read);
-        if (answer == plat::EnvRead::Set) {
-            REQUIRE(read.size() == plat::EnvValueMax);
-        } else {
-            // A platform that refuses to store it at all says NotSet, never
-            // a truncated value
-            INFO("the platform would not store a value at the bound");
-            REQUIRE(answer == plat::EnvRead::NotSet);
-            REQUIRE(read.empty());
-        }
     }
 }
 
