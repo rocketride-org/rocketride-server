@@ -821,6 +821,92 @@ def mask_errors(body: Any, control_keys: Iterable[str]) -> Any:
     return masked
 
 
+#: The code of an answer that could not be masked: it is refused, never sent as it was
+MASKING_FAILED = 'masking_failed'
+
+
+class MaskingFailed(Exception):
+    """An answer (or a member of it) could not be masked; the caller refuses it with :data:`MASKING_FAILED`."""
+
+
+def held_forms(control_keys: Iterable[str]) -> List[str]:
+    """
+    The forms held for the named controls, longest first: one lock and one merge (``[]`` when none holds any).
+
+    Args:
+        control_keys: The controls whose values apply.
+
+    Returns:
+        The forms.
+    """
+    keys = _keys(control_keys)
+    return _snapshot(keys) if _holds_any(keys) else []
+
+
+def _mask_json_text(text: str, forms: Sequence[str]) -> str:
+    """
+    A member that holds JSON text, masked so it stays JSON: as text when that still parses, else parsed and walked.
+
+    Every held form is a value's content without its quotes, so masking the text leaves it JSON almost always. The
+    one way it does not: a form matching from the second character of an escape the value is not part of (a value
+    starting ``n`` right after an escaped newline), leaving ``\\***``. Then the parsed value is walked and written
+    again, which cannot break it.
+    """
+    masked = _mask_with(text, forms)
+    if masked is text:
+        return text
+    try:
+        json.loads(masked)
+        return masked
+    except ValueError:
+        return json.dumps(_walk(json.loads(text), forms), separators=(',', ':'), ensure_ascii=False)
+
+
+def mask_answer(body: Any, control_keys: Iterable[str]) -> Any:
+    """
+    A data request's whole answer as the client is served it: every held value of the frame's control ``***``.
+
+    The answer is pipeline output and is never stored; masking it here is the server-to-client boundary for it.
+    Mappings' values and lists are walked, keys untouched, numbers and flags as they are. A string member that held
+    JSON text before masking holds JSON after (:func:`_mask_json_text`).
+
+    Args:
+        body: The engine's answer body.
+        control_keys: The frame's own control (as :func:`mask_errors`).
+
+    Returns:
+        The masked copy (the body itself when the control holds nothing).
+
+    Raises:
+        MaskingFailed: Any member could not be masked: the answer must not go out as it was.
+    """
+    forms = held_forms(control_keys)
+    if not forms:
+        return body
+
+    def walk(value: Any) -> Any:
+        if isinstance(value, str):
+            if not value:
+                return value
+            if value[:1] in '{[':
+                try:
+                    json.loads(value)
+                except ValueError:
+                    return _mask_with(value, forms)
+                return _mask_json_text(value, forms)
+            return _mask_with(value, forms)
+        if isinstance(value, Mapping):
+            return {name: walk(item) for name, item in value.items()}
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        return value
+
+    try:
+        return walk(body)
+    except Exception as e:
+        raise MaskingFailed(type(e).__name__) from None
+
+
 def mask_event(event_type: str, body: Any, control_keys: Iterable[str]) -> None:
     """
     Mask, in place, the text members of an engine event that is a log, a trace, an error or an exit (:data:`TEXT_MEMBERS`).

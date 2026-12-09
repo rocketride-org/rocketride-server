@@ -913,10 +913,13 @@ async def test_a_trees_event_is_masked_with_its_owners_values_only_never_another
 
 
 @pytest.mark.asyncio
-async def test_a_data_reply_masks_its_error_text_with_the_frames_own_controls_values_and_never_its_answer(
+async def test_a_data_reply_masks_its_error_text_and_its_whole_answer_with_the_frames_own_controls_values(
     catalog, engines
 ):
-    """The error a caller receives is masked; the answer a request returns is pipeline data and is not."""
+    """
+    The error a caller receives is masked, and so is the answer a request returns: it is never stored, so the
+    server-to-client boundary for it is here, and every held value of the frame's control reads ``***``.
+    """
     from ai.modules.task import credential_scrub
 
     ts = _server()
@@ -924,7 +927,7 @@ async def test_a_data_reply_masks_its_error_text_with_the_frames_own_controls_va
     engine = control.task
     credential_scrub.register_values(control.key, [HANDED_OUT])
     stamp = {'_caller': {'controlId': control.key}}
-    # The answer holds a field named "error" as data: it is the pipeline's output and arrives as written
+    # The answer holds the value as data too, under a field named "error": it is masked like the rest
     answers = [
         {
             'success': True,
@@ -946,7 +949,7 @@ async def test_a_data_reply_masks_its_error_text_with_the_frames_own_controls_va
     finally:
         credential_scrub.release_control(control.key)
 
-    assert ok['body'] == {'answer': {'error': HANDED_OUT}, 'error': 'tool said ***'}
+    assert ok['body'] == {'answer': {'error': '***'}, 'error': 'tool said ***'}
     assert str(failed.value) == 'the API refused ***'
 
 

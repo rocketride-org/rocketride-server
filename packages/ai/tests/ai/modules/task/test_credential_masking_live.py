@@ -345,9 +345,10 @@ async def test_a_value_a_node_fetched_reaches_no_reader_and_its_data_arrives_as_
     assert leaks == {}, leaks
     assert any(name.startswith(('store', 'spool')) for name in places), 'no run log was written'
 
-    # The negative control: the node's output text is pipeline data and arrives exactly as written, on both engines
+    # The node's output text is pipeline data: its answer reaches the caller masked, on both engines (the stored
+    # run log keeps it sealed for replay, which the search above proves holds no value in the open)
     outputs = [text for reply in replies for text in (reply.get('text') or [])]
-    assert sum(f'test_credentials data {SECRET}' in text for text in outputs) == 3, replies
+    assert sum('test_credentials data ***' in text for text in outputs) == 3, replies
 
     # The node's text reached the readers, masked: the search above looked at text that was there
     assert len(errors) == 2 and all('test_credentials raise ***' in error for error in errors), errors
