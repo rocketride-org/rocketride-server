@@ -73,7 +73,7 @@ This field holds a JSON array of sources. Each source becomes one pipeline objec
 | `url` / `urls` | all | One URL, or a list of URLs. Each entry may be a string or `{url, name, extra}`. |
 | `platform` | all | Value for the `platform` column. |
 | `maxItems` | all | Item cap for the source, split evenly across its URLs (default: **Max items per source**). |
-| `headers` | all | Request headers. Put secrets in `${ROCKETRIDE_*}` variables here. |
+| `headers` | all | Request headers, sent as written. A key a source needs is written here; the Sources setting is not kept as a secret. |
 | `extra` | all | Static columns added to every row (for example `{"category": "ai-lab"}`); reserved column names are rejected. |
 | `enabled` | all | `false` skips the source. |
 | `method`, `body` | json | Use `POST` with a JSON `body`, for example a GraphQL query. |
