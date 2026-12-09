@@ -62,6 +62,8 @@ The clients built on Python's `urllib` (the Microsoft 365 nodes, the Google Work
 - A library that reads the environment itself can still follow them. Examples are the AWS SDK, gRPC's default roots, and Python's `urllib`.
 - To steer the nodes' own clients, use `RR_OUTBOUND_PROXY` and `RR_OUTBOUND_CA_FILE`.
 
+**The database doors.** The server's managed database tools (and an agent's database login) verify the database's certificate against the system's roots plus `RR_OUTBOUND_CA_FILE`'s certificates, the same file the nodes' clients trust. No other variable adds to that trust: `RR_EGRESS_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE` and `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH` are not read there. Put the certificates any of them named in `RR_OUTBOUND_CA_FILE`'s file.
+
 **What stops the start.** The server checks both variables when it starts, and refuses to start, naming the variable, when:
 
 - the proxy is not an `http` or `https` URL with a host and a port from 1 to 65535, or has a path;
