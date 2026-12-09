@@ -1102,6 +1102,23 @@ def _md5(data: bytes) -> Any:
     return hashlib.md5(data, usedforsecurity=False)
 
 
+def _place_text(chunk_id: Any) -> str:
+    """
+    A row's chunkId as the row hash writes it: an integer in decimal, as Postgres's ``chunkId::text`` gives it.
+
+    SQLite keeps whatever a write stored in its INTEGER column, a fraction too (0.25), so a value that is not a
+    whole number is written in full (``repr``), never cut to an integer: two rows that swap 0.25 and 0.75 would
+    otherwise hash alike. NULL is ``''``.
+    """
+    if chunk_id is None:
+        return ''
+    if isinstance(chunk_id, float):
+        return str(int(chunk_id)) if chunk_id.is_integer() else repr(chunk_id)
+    if isinstance(chunk_id, int):
+        return str(chunk_id)
+    return str(chunk_id)
+
+
 def _row_digest(row_id: int, chunk_id: Any, content: Any) -> bytes:
     """
     One row's hash in ``render_page``'s version: md5 of ``"<id>:<chunkId>:<md5 hex of content>"``, as Postgres makes it.
@@ -1117,7 +1134,7 @@ def _row_digest(row_id: int, chunk_id: Any, content: Any) -> bytes:
         data = content
     else:
         data = str(content).encode('utf-8')
-    place = '' if chunk_id is None else str(int(chunk_id))
+    place = _place_text(chunk_id)
     return _md5(f'{row_id}:{place}:{_md5(data).hexdigest()}'.encode('ascii')).digest()
 
 

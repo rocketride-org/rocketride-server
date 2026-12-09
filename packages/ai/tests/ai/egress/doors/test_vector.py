@@ -1821,21 +1821,67 @@ def test_render_version_changes_when_two_rows_swap_their_content(lite, db_path):
     _check_swapped_content_changes_the_version(lite, 'docs', _sqlite_stored(db_path))
 
 
-def test_a_stale_version_is_refused_as_changed_even_where_the_page_passes_the_byte_cap(lite, db_path, monkeypatch):
+def _check_stale_version_over_the_byte_cap_is_refused_as_changed(backend, collection, stored, monkeypatch, *, capped):
     # Failing first: a chunk grown past the byte cap after page one made page two an overflow, so the reader got the
-    # cap, not document_changed, and never took its restart. The version asked is checked first, read alone
-    _version_seed(lite, 'docs')
-    version = _page(lite, 'docs', 0)['version']
-    _sqlite_stored(db_path)("UPDATE docs SET content = '" + 'x' * 2000 + "' WHERE objectId = 'a' AND chunkId = 1")
+    # cap, not document_changed, and never took its restart. On an overflow, a request with a version reads the
+    # version alone (render_version) and is refused as changed when it differs
+    _version_seed(backend, collection)
+    version = _page(backend, collection, 0)['version']
+    stored(f"UPDATE {collection} SET content = '" + 'x' * 2000 + "' WHERE objectId = 'a' AND chunkId = 1")
     monkeypatch.setattr(vector, 'MAX_RESULT_BYTES', 500)
-    _refused_as_changed(lite, 'docs', 3, version)
+    read_alone: list = []
+    # On the store's class: an operation may run on a store object other than the one the backend shows
+    store_class = type(backend._store)
+    real = store_class.render_version
+
+    def counted(self, cur, coll, object_id):
+        read_alone.append(object_id)
+        return real(self, cur, coll, object_id)
+
+    monkeypatch.setattr(store_class, 'render_version', counted)
+    _refused_as_changed(backend, collection, 3, version)
+    if not capped:
+        # No reply cap reads the page here: the ordinary version check refused it, and nothing was read alone
+        assert read_alone == []
+        return
+    assert read_alone == ['a']
     # The mutation pair: the current version, or none, still meets the cap, which stands for what is there now
-    current = _call(lite, 'render', collection='docs', objectId='a', offset=0, length=3)['version']
+    current = _call(backend, 'render', collection=collection, objectId='a', offset=0, length=3)['version']
     assert current != version
     for asked in ({'version': current}, {}):
+        read_alone.clear()
         with pytest.raises(DoorQueryFailure) as failure:
-            _page(lite, 'docs', 3, **asked)
+            _page(backend, collection, 3, **asked)
         assert failure.value.kind == KIND_OVERFLOW
+        # Read alone only for a version that could be stale; none asked reads nothing more
+        assert read_alone == (['a'] if asked else [])
+
+
+def test_a_stale_version_is_refused_as_changed_where_a_chunk_grew_past_the_byte_cap_on_sqlite(
+    lite, db_path, monkeypatch
+):
+    # SQLite reads a render page with no reply byte cap (its bound is the connection's length limit, fixed when it
+    # opens), so the stale page is refused by the ordinary version check; the cap's case is the PostgreSQL test's
+    _check_stale_version_over_the_byte_cap_is_refused_as_changed(
+        lite, 'docs', _sqlite_stored(db_path), monkeypatch, capped=False
+    )
+
+
+def test_render_version_changes_when_two_rows_swap_fractional_sqlite_chunk_ids(lite, db_path):
+    # Failing first: SQLite keeps 0.25 and 0.75 in the INTEGER chunkId column, and the row hash cut both to 0, so
+    # swapping them between pages kept the version and the reader joined 'A' to the new order's rest
+    _call(lite, 'ensure', collection='docs', dims=2)
+    _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', i, [1, 0], content=t) for i, t in enumerate('AB')])
+    stored = _sqlite_stored(db_path)
+    stored("UPDATE docs SET chunkId = CASE chunkId WHEN 0 THEN 0.25 WHEN 1 THEN 0.75 END WHERE objectId = 'a'")
+    first = _call(lite, 'render', collection='docs', objectId='a', offset=0, length=1)
+    assert first['text'] == 'A'
+    stored("UPDATE docs SET chunkId = CASE chunkId WHEN 0.25 THEN 0.75 WHEN 0.75 THEN 0.25 END WHERE objectId = 'a'")
+    with pytest.raises(DoorRefusal) as refused:
+        _call(lite, 'render', collection='docs', objectId='a', offset=1, length=1, version=first['version'])
+    assert getattr(refused.value, 'kind', None) == 'document_changed'
+    # A whole-number position is still written as Postgres writes it
+    assert vector._place_text(3) == vector._place_text(3.0) == '3' and vector._place_text(0.25) == '0.25'
 
 
 def test_render_version_changes_when_two_rows_swap_their_chunk_ids(lite, db_path):
@@ -4497,6 +4543,14 @@ def test_live_pgvector_render_version_changes_when_two_rows_swap_their_content(l
     backend, admin, collection = live_pgvector
     _version_seed(backend, collection)
     _check_swapped_content_changes_the_version(backend, collection, _pg_stored(admin))
+
+
+def test_live_pgvector_a_stale_version_over_the_byte_cap_is_refused_as_changed(live_pgvector, monkeypatch):
+    # The same case on PostgreSQL, where the byte cap is the server's guard around the page statement
+    backend, admin, collection = live_pgvector
+    _check_stale_version_over_the_byte_cap_is_refused_as_changed(
+        backend, collection, _pg_stored(admin), monkeypatch, capped=True
+    )
 
 
 def test_live_pgvector_render_version_changes_when_two_rows_swap_their_chunk_ids(live_pgvector):
