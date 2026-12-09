@@ -53,7 +53,7 @@ export async function validatedOrRefusal<T>(call: () => Promise<T>): Promise<T |
 
 /** The one client method the editor's validate uses. */
 export interface IValidateClient {
-	validate(args: { pipeline: unknown }): Promise<unknown>;
+	validate(args: { pipeline: Record<string, unknown> }): Promise<unknown>;
 }
 
 /**
@@ -64,7 +64,7 @@ export interface IValidateClient {
  * @param pipeline - The pipeline (or single-component payload) to validate.
  * @returns The reply, a clean result, or the refusal's result.
  */
-export function validateOnClient(client: IValidateClient | null | undefined, pipeline: unknown): Promise<unknown> {
+export function validateOnClient(client: IValidateClient | null | undefined, pipeline: Record<string, unknown>): Promise<unknown> {
 	if (!client) return Promise.resolve({ errors: [], warnings: [] });
 	return validatedOrRefusal(() => client.validate({ pipeline }));
 }

@@ -60,7 +60,6 @@ import { useFlowPreferences } from './FlowPreferencesContext';
 import { useFlowProject } from './FlowProjectContext';
 import { deepEquals, hasConfigurableSchema } from '../util/helpers';
 import { PIPELINE_SCHEMA_VERSION, constantMarkers, validateConfig } from 'shell';
-import type { INodeSchema } from 'shell';
 
 // =============================================================================
 // Quick-add state (click handle → popup → create + connect)

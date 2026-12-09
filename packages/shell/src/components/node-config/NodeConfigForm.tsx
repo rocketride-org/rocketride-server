@@ -61,7 +61,7 @@ import { Button } from '../button/Button';
 import { commonStyles } from '../../themes/styles';
 
 import { withoutCredentialFields } from './credentialFields';
-import { INodeSchema, clearSecure, deleteAtPath, dottedNames, effectiveValue, enumOptions, getAtPath, isFlagged, isGroup, isStoredSecurely, leafKind, paramDescriptor, selectorBranches, setAtPath, withoutRetiredKeys } from './model';
+import { IConfigTree, INodeSchema, clearSecure, deleteAtPath, dottedNames, effectiveValue, enumOptions, getAtPath, isFlagged, isGroup, isStoredSecurely, leafKind, paramDescriptor, selectorBranches, setAtPath, withoutRetiredKeys } from './model';
 import { IConfigProblem, isStaleCredentialValue, validateConfig } from './validate';
 import ArrayWidget from './widgets/ArrayWidget';
 import BooleanWidget from './widgets/BooleanWidget';
