@@ -117,7 +117,7 @@ from ai.egress.credential_types import (
     credential_types,
     load_credential_types,
 )
-from ai.egress.keyring import AccountRef, keyring_backend
+from ai.egress.keyring import AccountRef, is_internal_type, keyring_backend
 from ai.common.scopes import (
     RuleError,
     compile_pattern,
@@ -1084,7 +1084,9 @@ def node_credential(provider: str, stored: Any) -> Optional[CredentialDecl]:
         ValueError: The service's block breaks a loader rule.
     """
     decl = service_credential(provider)
-    if decl is None or not applies(decl, provider, stored):
+    # A declaration of the server's own internal type (an org's run-log key) is no node's: the node reads as one
+    # that declares nothing, so no requirement, choice, start or fetch ever names that type for it
+    if decl is None or is_internal_type(decl.type) or not applies(decl, provider, stored):
         return None
     return decl
 
@@ -1924,7 +1926,8 @@ async def ladder_account(
             if ref is None:
                 # Gone or no longer active: one text for the run, the code says which kind
                 raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE, code='disabled')
-            if ref.scope != kind or ref.provider != decl.type:
+            # A row of the server's own internal type is never a node's (node_credential never declares one)
+            if ref.scope != kind or ref.provider != decl.type or is_internal_type(ref.provider):
                 raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE)
             return ref
 

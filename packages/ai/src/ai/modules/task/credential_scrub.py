@@ -600,8 +600,46 @@ def _mask_with(text: str, forms: Sequence[str]) -> str:
     ``text`` with every occurrence of every form masked, in one pass over the original text.
 
     Each form's occurrences are found as spans of the ORIGINAL text, overlapping and adjacent spans are merged, and
-    the text is cut once. Replacing form by form would let the first replacement destroy an overlapping (not
-    containing) occurrence of another, leaving part of it showing.
+    the text is cut once (:func:`held_spans`). Replacing form by form would let the first replacement destroy an
+    overlapping (not containing) occurrence of another, leaving part of it showing.
+    """
+    spans = held_spans(text, forms)
+    if not spans:
+        return text
+    return replace_spans(text, spans, lambda _held: MASK)
+
+
+def replace_spans(
+    text: str, spans: Sequence[Tuple[int, int]], held: Callable[[str], str], between: Callable[[str], str] = str
+) -> str:
+    """
+    ``text`` with each of ``spans`` (merged, in order) replaced by ``held(its text)`` and the rest by ``between``.
+
+    The one cut both the client's copy (``held`` gives :data:`MASK`) and the stored copy (``held`` seals, ``between``
+    escapes: ``run_log_seal``) are made with, from one scan (:func:`held_spans`).
+
+    Args:
+        text: The original text.
+        spans: Merged, sorted ``(start, end)`` spans of it.
+        held: What a span's text becomes.
+        between: What the text between spans becomes (as it is, by default).
+
+    Returns:
+        The new text.
+    """
+    pieces: List[str] = []
+    cursor = 0
+    for start, end in spans:
+        pieces.append(between(text[cursor:start]))
+        pieces.append(held(text[start:end]))
+        cursor = end
+    pieces.append(between(text[cursor:]))
+    return ''.join(pieces)
+
+
+def held_spans(text: str, forms: Sequence[str]) -> List[Tuple[int, int]]:
+    """
+    Where held forms occur in ``text``: merged ``(start, end)`` spans of the original text, in order; none is empty.
 
     The scan of one form is linear in the text, however its occurrences overlap. A run of occurrences one period
     apart (a value that repeats itself, in a line that repeats it) grows by the form's period, comparing only the
@@ -633,23 +671,18 @@ def _mask_with(text: str, forms: Sequence[str]) -> str:
             spans.append((start, end))
             start = text.find(form, max(start + 1, end - size + 1))
     if not spans:
-        return text
+        return spans
     spans.sort()
-    pieces: List[str] = []
-    cursor = 0
+    merged: List[Tuple[int, int]] = []
     span_start, span_end = spans[0]
     for start, end in spans[1:]:
         if start <= span_end:
             span_end = max(span_end, end)
             continue
-        pieces.append(text[cursor:span_start])
-        pieces.append(MASK)
-        cursor = span_end
+        merged.append((span_start, span_end))
         span_start, span_end = start, end
-    pieces.append(text[cursor:span_start])
-    pieces.append(MASK)
-    pieces.append(text[span_end:])
-    return ''.join(pieces)
+    merged.append((span_start, span_end))
+    return merged
 
 
 #: How many characters :func:`_mask_with` compares at once while a run of occurrences one period apart continues
