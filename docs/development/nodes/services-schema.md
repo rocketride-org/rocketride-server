@@ -349,6 +349,18 @@ Change a type, or convert a node onto a new one, in one pass over:
    walks every shipped services file and fails on a `when` the server would
    refuse.
 
+A field that holds the connection's own CA (the PEM certificate its server's
+chain ends in, such as `caCertificate` or `sslrootcert`) carries
+`"role": "ca"` beside its `"format": "textarea"`. The server finds a
+type's CA fields by that marker, not by name: when a connection is saved it
+refuses a CA field over 64 KB, or one that is not PEM that loads, naming the
+field; the connection helpers in `ai.common.utils.outbound` refuse one over
+64 KB again when a client is built from a row saved before the check. A
+provider's public bundle (Amazon RDS's global one is about 170 KB) is the
+operator's `RR_OUTBOUND_CA_FILE`, not a connection's field. The forms lint's
+`ca-role` rule fails a `caCertificate` or `sslrootcert` field without the
+marker, a marker on anything but a plain text field, and any other role.
+
 ## `credentials.when`: one auth mode on a connection
 
 A node's `credentials` block may carry `when`, which makes the declaration

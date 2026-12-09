@@ -487,9 +487,63 @@ def roots_pem(*, extra_pem: str = '', public: bool = True) -> str:
 #
 # A type keeps its base and its pinning here exactly as it built them by hand before; which types pin is a
 # product decision made per type, one argument at each call.
+#
+# A connection's CA field holds its own server's chain, at most 64 KB, as every form says. A provider's public
+# bundle (Amazon RDS's global one is about 170 KB) is the operator's to set, in RR_OUTBOUND_CA_FILE. The same
+# check refuses a larger one when the connection is saved and again when a client is built from it.
+
+#: The most certificate text a connection's CA field holds: its own server's chain, as its form promises
+MAX_CONNECTION_CA = 64 * 1024
 
 
-def connection_context(ca_pem: str = '', *, base: str = 'system', pinned: bool = False) -> ssl.SSLContext:
+def ca_problem(value: Any, field: str) -> Optional[str]:
+    """
+    What is wrong with a connection's CA field, or None when it loads.
+
+    The one check, made when a connection is saved (so the form refuses a bad one) and when a client is built
+    from it (a row saved before the check). It reads a field the type marks ``"role": "ca"``.
+
+    Args:
+        value: The field's value, not empty.
+        field: The field's name, which the sentence names (never its value).
+
+    Returns:
+        A sentence naming the field; None for PEM text of at most :data:`MAX_CONNECTION_CA` characters holding
+        at least one certificate.
+    """
+    if not isinstance(value, str):
+        return f'{field} is the PEM text of one or more certificates'
+    if len(value) > MAX_CONNECTION_CA:
+        return (
+            f"{field} is over {MAX_CONNECTION_CA // 1024} KB: a connection's CA is its own server's certificate "
+            f"chain. A provider's public bundle (Amazon RDS's, for example) goes in the server's {CA_FILE_VARIABLE}"
+        )
+    # Text holding a non-ASCII character is refused by the loader with a TypeError
+    try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=value)
+    except (ssl.SSLError, ValueError, TypeError):
+        return f'{field} is not the PEM text of a certificate'
+    return None
+
+
+def _within_limit(ca_pem: str, field: str) -> None:
+    """
+    Refuse a connection's CA over :data:`MAX_CONNECTION_CA`, in :func:`ca_problem`'s words.
+
+    Args:
+        ca_pem: The connection's CA, as the client is about to load it.
+        field: The field's name.
+
+    Raises:
+        ValueError: The CA is over the limit.
+    """
+    if len(ca_pem) > MAX_CONNECTION_CA:
+        raise ValueError(ca_problem(ca_pem, field))
+
+
+def connection_context(
+    ca_pem: str = '', *, base: str = 'system', pinned: bool = False, field: str = 'caCertificate'
+) -> ssl.SSLContext:
     """
     A TLS context for a connection's server: the base, the operator's certificates and the connection's own CA.
 
@@ -497,15 +551,17 @@ def connection_context(ca_pem: str = '', *, base: str = 'system', pinned: bool =
         ca_pem: The connection's own CA certificates (PEM text); '' for none.
         base: ``'system'`` (the machine's store) or ``'certifi'`` (certifi's bundle).
         pinned: Trust only the connection's CA and the operator's certificates when the connection gives one.
+        field: The CA field's name, which a refusal names.
 
     Returns:
         The context.
 
     Raises:
-        ValueError: An unknown base.
+        ValueError: An unknown base, or a CA over :data:`MAX_CONNECTION_CA`.
     """
     if base not in ('system', 'certifi'):
         raise ValueError(f'a connection trust base is system or certifi, not {base!r}')
+    _within_limit(ca_pem, field)
     if pinned and ca_pem.strip():
         # The connection's authority and the operator's, nothing else: no public root is loaded
         return ssl.create_default_context(cadata=roots_pem(extra_pem=ca_pem, public=False))
@@ -601,6 +657,7 @@ def connection_httpx_kwargs(
     pinned: bool = False,
     verify: Optional[bool] = None,
     proxy_type: Any = None,
+    field: str = 'caCertificate',
 ) -> Dict[str, Any]:
     """
     :func:`httpx_kwargs` for a connection's server, its trust built as :func:`connection_context` builds it.
@@ -612,20 +669,27 @@ def connection_httpx_kwargs(
         verify: As :func:`httpx_kwargs`: False turns checking off (the connection's own switch), True a client
             that always passed it.
         proxy_type: As :func:`httpx_kwargs`.
+        field: As :func:`connection_context`.
 
     Returns:
         ``trust_env``, and ``proxy`` and ``verify`` when they are set.
+
+    Raises:
+        ValueError: As :func:`connection_context`.
     """
+    _within_limit(ca_pem, field)
     kwargs = httpx_kwargs(system_store=base == 'system', extra_pem=ca_pem, verify=verify, proxy_type=proxy_type)
     if pinned and ca_pem.strip() and kwargs.get('verify') is not False:
         # One transport carries the pinned context and the operator's proxy (a client given a transport takes
         # neither from its own keywords), and says PINNED_REFUSAL for a server its CA does not sign
-        context = connection_context(ca_pem, base=base, pinned=True)
+        context = connection_context(ca_pem, base=base, pinned=True, field=field)
         return {'trust_env': False, 'transport': _pinned_transport(context, kwargs.get('proxy'))}
     return kwargs
 
 
-def connection_aiohttp_kwargs(ca_pem: str = '', *, base: str = 'system', pinned: bool = False) -> Dict[str, Any]:
+def connection_aiohttp_kwargs(
+    ca_pem: str = '', *, base: str = 'system', pinned: bool = False, field: str = 'caCertificate'
+) -> Dict[str, Any]:
     """
     :func:`aiohttp_kwargs` for a connection's server, its ``ssl`` built as :func:`connection_context` builds it.
 
@@ -633,16 +697,23 @@ def connection_aiohttp_kwargs(ca_pem: str = '', *, base: str = 'system', pinned:
         ca_pem: As :func:`connection_context`.
         base: As :func:`connection_context`.
         pinned: As :func:`connection_context`.
+        field: As :func:`connection_context`.
 
     Returns:
         ``ssl``, and ``proxy`` when the operator names one.
+
+    Raises:
+        ValueError: As :func:`connection_context`.
     """
+    _within_limit(ca_pem, field)
     kwargs = aiohttp_kwargs(system_store=base == 'system', extra_pem=ca_pem)
-    kwargs['ssl'] = connection_context(ca_pem, base=base, pinned=pinned)
+    kwargs['ssl'] = connection_context(ca_pem, base=base, pinned=pinned, field=field)
     return kwargs
 
 
-def connection_roots_pem(ca_pem: str = '', *, base: str = 'certifi', pinned: bool = False) -> str:
+def connection_roots_pem(
+    ca_pem: str = '', *, base: str = 'certifi', pinned: bool = False, field: str = 'caCertificate'
+) -> str:
     """
     The PEM text a file-only client trusts (libpq's ``sslrootcert``, gRPC's root certificates): the base's
     roots, the operator's certificates and the connection's own CA, or, pinned with a CA given, the
@@ -656,15 +727,17 @@ def connection_roots_pem(ca_pem: str = '', *, base: str = 'certifi', pinned: boo
         ca_pem: As :func:`connection_context`.
         base: As :func:`connection_context`.
         pinned: As :func:`connection_context`.
+        field: As :func:`connection_context`.
 
     Returns:
         The text, each part from a line of its own.
 
     Raises:
-        ValueError: An unknown base.
+        ValueError: An unknown base, or a CA over :data:`MAX_CONNECTION_CA`.
     """
     if base not in ('system', 'certifi'):
         raise ValueError(f'a connection trust base is system or certifi, not {base!r}')
+    _within_limit(ca_pem, field)
     if pinned and ca_pem.strip():
         return roots_pem(extra_pem=ca_pem, public=False)
     if base == 'certifi':

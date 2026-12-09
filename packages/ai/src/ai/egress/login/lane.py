@@ -46,6 +46,8 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 
+from ai.common.utils.outbound import MAX_CONNECTION_CA, ca_problem
+
 from ..trust import OperatorRoots, verified_context
 
 #: An address an upstream host resolved to
@@ -77,7 +79,7 @@ LOGIN_TIER_REFUSAL = (
 )
 
 #: The largest root certificate a connection may carry (PEM text); a client certificate chain too
-MAX_ROOTCERT = 64 * 1024
+MAX_ROOTCERT = MAX_CONNECTION_CA
 
 #: The largest client key a connection may carry (PEM text, a secret field): RSA-4096 is about 3.3 KB, and
 #: the whole sealed secret must fit every keyring (the hosted one keeps 49,120 bytes, the OSS file 65,536)
@@ -565,18 +567,11 @@ def rootcert_problem(value: Any) -> Optional[str]:
 
     Returns:
         A sentence naming the field, never its value; None for PEM text of at
-        most :data:`MAX_ROOTCERT` bytes holding at least one certificate.
+        most :data:`MAX_ROOTCERT` bytes holding at least one certificate. It is
+        every connection CA field's check (``ca_problem``), so an oversized one
+        is pointed at the operator's CA file.
     """
-    if not isinstance(value, str):
-        return 'sslrootcert is the PEM text of one or more certificates'
-    if len(value) > MAX_ROOTCERT:
-        return f'sslrootcert is over {MAX_ROOTCERT // 1024} KB'
-    # Text holding a non-ASCII character is refused by the loader with a TypeError
-    try:
-        ssl.create_default_context().load_verify_locations(cadata=value)
-    except (ssl.SSLError, ValueError, TypeError):
-        return 'sslrootcert is not the PEM text of a certificate'
-    return None
+    return ca_problem(value, 'sslrootcert')
 
 
 def _option_words(text: str) -> List[str]:
