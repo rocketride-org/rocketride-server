@@ -1585,7 +1585,7 @@ def test_the_trace_levels_are_the_engines():
 )
 async def test_a_hosted_engine_refuses_a_start_whose_args_could_read_its_environment(monkeypatch, user, words):
     """5: after the shell split, before any token is dropped or refused for another reason; nothing is spawned. A
-    self-hosted engine runs it.
+    self-hosted engine refuses the macro in the same words, and runs an argument that is only no trace level.
     """
     with pytest.raises(ValueError) as refused:
         await _start_argv(monkeypatch, saas=True, user=user)
@@ -1593,7 +1593,12 @@ async def test_a_hosted_engine_refuses_a_start_whose_args_could_read_its_environ
     assert words in message
     assert 'OPENAI' not in message and 'PATH]' not in message and 'id)' not in message
 
-    await _start_argv(monkeypatch, saas=False, user=user)
+    if words == _HOLDS_MACRO:
+        with pytest.raises(ValueError) as self_hosted:
+            await _start_argv(monkeypatch, saas=False, user=user)
+        assert str(self_hosted.value) == message and 'no engine takes one' in message
+    else:
+        await _start_argv(monkeypatch, saas=False, user=user)
 
 
 @pytest.mark.parametrize('saas', [True, False])

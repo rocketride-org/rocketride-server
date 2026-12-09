@@ -193,6 +193,7 @@ from .task_engine import (
     provider_source_kind,
     hosted_pipeline_args_refusal,
     hosted_refusal,
+    pipeline_args_macro_refusal,
 )
 from .node_credentials import _speaks_for_control
 from .launcher import Launcher, create_launcher
@@ -5584,14 +5585,18 @@ class TaskServer(DAPBase):
         if refusal:
             raise ValueError(refusal)
 
-        # Step 7a: on a hosted engine, the pipeline's own arguments by the policy its launch applies
-        # (hosted_pipeline_args_refusal, which TaskEngine.start_task asks again): refused here, before a
-        # restart or a submit puts the spec on the control and lets go of the engine it runs on, never first
-        # by the start of the engine the next request would launch
+        # Step 7a: the pipeline's own arguments by the policy its launch applies (TaskEngine.start_task asks
+        # again): on a hosted engine the whole of it (hosted_pipeline_args_refusal), on every other the
+        # $ENV[...] part (pipeline_args_macro_refusal). Refused here, before a restart or a submit puts the spec
+        # on the control and lets go of the engine it runs on, never first by the start of the engine the next
+        # request would launch
+        pipeline_args = list(launch_args.get('args') or [])
         if _is_saas_engine():
-            refusal = hosted_pipeline_args_refusal(list(launch_args.get('args') or []))
-            if refusal:
-                raise ValueError(refusal)
+            refusal = hosted_pipeline_args_refusal(pipeline_args)
+        else:
+            refusal = pipeline_args_macro_refusal(pipeline_args)
+        if refusal:
+            raise ValueError(refusal)
 
         # Step 8: the engine it runs on. A bare key is a SHARED engine (plan
         # 7.2): nobody's, started with no user environment, every value

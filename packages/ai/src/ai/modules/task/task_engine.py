@@ -866,7 +866,7 @@ CONST_HF_IMPLICIT_TOKEN_ENV = 'HF_HUB_DISABLE_IMPLICIT_TOKEN'
 
 def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
     """
-    The first place ``pipeline`` holds the engine's ``$ENV[...]`` macro, as the hosted refusal words it, or None.
+    The first place ``pipeline`` holds the engine's ``$ENV[...]`` macro, as its refusal words it, or None.
 
     Args:
         pipeline: The spec as it will run.
@@ -1137,6 +1137,50 @@ def _is_trace_levels(value: str) -> bool:
     return value == '' or all(item.lower() in _TRACE_LEVELS_LOWER for item in value.split(','))
 
 
+def _arg_macro_refusal(arg: str) -> Optional[str]:
+    """
+    Why one pipeline argument that could spell the engine's ``$ENV[...]`` macro refuses the start, or None.
+
+    The engine's macro expansion reads its own environment for a ``$ENV[...]`` in a variable's value, and an
+    option becomes such a variable (``--trace`` is ``%trace%``). No engine takes one, hosted or not.
+
+    Args:
+        arg: One token.
+
+    Returns:
+        The refusal, naming the option, never the token's text; or None.
+    """
+    if not _holds_engine_env_macro(arg):
+        return None
+    option, equals, _ = arg.partition('=')
+    named = f'The pipeline argument {option}' if arg.startswith('-') and equals else 'A pipeline argument'
+    return (
+        f'{named} holds $ENV[...], which the engine would read from its own environment; no engine takes one. '
+        'Remove it from the arguments.'
+    )
+
+
+def pipeline_args_macro_refusal(args: Iterable[str]) -> Optional[str]:
+    """
+    On EVERY engine, the first of a pipeline's own arguments that could spell ``$ENV[...]``, as its refusal, or None.
+
+    A self-hosted engine's part of the arguments policy (a hosted or shared-host engine applies the whole of it,
+    ``hosted_pipeline_args_refusal``, which begins with the same question). Each token after the shell split
+    (``pipeline_arg_tokens``), as the launch reads them.
+
+    Args:
+        args: The pipeline's arguments, as its launch carries them.
+
+    Returns:
+        The first refusal (``_arg_macro_refusal``), or None.
+    """
+    for token in pipeline_arg_tokens(args):
+        refusal = _arg_macro_refusal(token)
+        if refusal:
+            return refusal
+    return None
+
+
 def pipeline_arg_refusal(arg: str) -> Optional[str]:
     """
     On a hosted or shared-host engine, why one of a pipeline's own arguments refuses the task's start, or None.
@@ -1156,13 +1200,10 @@ def pipeline_arg_refusal(arg: str) -> Optional[str]:
     Returns:
         The refusal, naming the option, never the token's text; or None.
     """
+    refusal = _arg_macro_refusal(arg)
+    if refusal:
+        return refusal
     option, equals, value = arg.partition('=')
-    named = f'The pipeline argument {option}' if arg.startswith('-') and equals else 'A pipeline argument'
-    if _holds_engine_env_macro(arg):
-        return (
-            f'{named} holds $ENV[...], which the engine would read from its own environment; a hosted engine '
-            'never takes one. Remove it from the arguments.'
-        )
     if equals and option.lower() == CONST_TRACE_ARG and not _is_trace_levels(value):
         return (
             "The pipeline argument --trace names something that is not one of the engine's trace levels: a "
@@ -1488,10 +1529,11 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
 
     Four checks. On EVERY engine, hosted or not: a node whose engine
     environment still sets a variable it once read (``engine_env_violation``),
-    and a test node outside a development layout (``refused_test_node``).
-    On a hosted engine only: no string holds the engine's ``$ENV[...]``
-    macro (``pipeline.engine_env_macro_errors``, R468 (b)), and the hosted
-    policy (nosaas nodes, the stdio MCP transport;
+    a test node outside a development layout (``refused_test_node``), and a
+    string that holds the engine's ``$ENV[...]`` macro
+    (``pipeline.engine_env_macro_errors``): a pipeline reads no engine's
+    environment, a self-hosted one's included. On a hosted engine only: the
+    hosted policy (nosaas nodes, the stdio MCP transport;
     ``saas_pipeline_violation``). The name is the hosted policy's, which came
     first; the server calls it on every control either way.
 
@@ -1518,17 +1560,15 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     # Step 1: the engine's own environment, and a test node outside a development layout, on every engine
     refusal = engine_env_violation(pipeline, get_service, os.environ if environ is None else environ)
     refusal = refusal or refused_test_node(pipeline, get_service)
+
+    # Step 2: on every engine, no string may hold the engine's $ENV[...] macro, which the engine would expand
+    # from the task's own environment; the pipeline as it will run, its ${ROCKETRIDE_*} values resolved, so a
+    # variable cannot carry one in either
+    refusal = refusal or _env_macro_refusal(pipeline)
     if refusal or not _is_saas_engine():
         return refusal
 
-    # Step 2: on a hosted engine (whose tasks all share its host), no string may hold the engine's $ENV[...]
-    # macro, which the engine would expand from the task's own environment (R468 (b)); the pipeline as it
-    # will run, its ${ROCKETRIDE_*} values resolved, so a variable cannot carry one in either
-    refusal = _env_macro_refusal(pipeline)
-    if refusal:
-        return refusal
-
-    # Step 3: the hosted policy
+    # Step 3: on a hosted engine, the hosted policy
     return saas_pipeline_violation(pipeline, get_service, resolve_node_config, shared_host=True)
 
 
@@ -6152,11 +6192,14 @@ class TaskEngine(DAPBase):
             user_args = self._launch_args.get('args', [])
 
             # Step 0: on a hosted or shared-host engine the whole policy (hosted_pipeline_args_refusal) refuses
-            # the start in words; past it, every token is an option a pipeline may set there
+            # the start in words; past it, every token is an option a pipeline may set there. On every other
+            # engine its $ENV[...] part does (pipeline_args_macro_refusal)
             if hosted_or_shared_host:
                 refusal = hosted_pipeline_args_refusal(user_args)
-                if refusal:
-                    raise ValueError(refusal)
+            else:
+                refusal = pipeline_args_macro_refusal(user_args)
+            if refusal:
+                raise ValueError(refusal)
 
             engine_modelserver = self._server._config.get('modelserver')
             skipped = (
