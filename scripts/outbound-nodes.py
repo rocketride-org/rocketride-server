@@ -188,7 +188,8 @@ def main() -> None:
         return
     if mode == '--check':
         print(
-            f"{PAGE}: the outbound node list is not the tree's: run scripts/outbound-nodes.py --write", file=sys.stderr
+            f"{PAGE}: the outbound node list is not the tree's: run python scripts/outbound-nodes.py --write",
+            file=sys.stderr,
         )
         sys.exit(1)
     page_path.write_text(page.replace(present, block), encoding='utf-8', newline='\n')
