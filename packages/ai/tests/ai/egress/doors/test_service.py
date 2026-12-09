@@ -2075,7 +2075,7 @@ def test_a_connect_failure_on_a_reopen_drops_the_dsn(tmp_path):
     asyncio.run(run())
 
 
-# ==== A retired database (R387) ==================================================
+# ==== A retired database =========================================================
 
 #: The provisioner's answer for a database whose team was deleted, as the account raises it.
 RETIRED_409 = 'this RocketRide cloud database has been retired and cannot be used (HTTP 409: dropping)'

@@ -158,7 +158,7 @@ binding's end (:func:`end_binding`; ``''`` ends the engine-level handles, as
 does a change of the engine's holds), its engine's end or revocation
 (:func:`end_engine`), its database's retirement, seen as the provisioner's
 409 on any open or decision on that database (its team deleted, its user
-gone from the organization: every handle open on it, R387), and
+gone from the organization: every handle open on it), and
 :data:`IDLE_SECONDS` with no operation (C14). One
 closed idle with no transaction reopens on its next operation. One closed
 with a transaction open by anything but the node's own ``gw.close`` is gone,
@@ -592,7 +592,7 @@ _WHY_UNREACHABLE = 'when its database could not be reached'
 #: Why a handle closed with a transaction open when its scope, decided again, was refused.
 _WHY_REDECIDED = 'when its scope was decided again and refused'
 
-#: Why a handle closed with a transaction open when its database was retired (R387).
+#: Why a handle closed with a transaction open when its database was retired.
 _WHY_RETIRED = 'when its database was retired (its team was deleted, or its user left the organization)'
 
 #: Seconds of use after which a handle on a scope the caller may lose (a named team, ``@team``, ``@org``) is
@@ -1743,7 +1743,7 @@ class DoorsService:
 
     async def _decided(self, engine_id: str, correlation_id: str, door: str, word: str) -> Tuple[str, Target]:
         """
-        :meth:`_decide` on the server's loop; a retired target ends every handle open on it first (R387).
+        :meth:`_decide` on the server's loop; a retired target ends every handle open on it first.
 
         Args:
             engine_id: The engine.
@@ -2589,7 +2589,7 @@ class DoorsService:
         a 409 refuses only the open that met it, so without this the handles
         already open on the database, of every engine and binding, would keep
         their connections and transactions until their own next decision or
-        their idle close (R387). Each leaves the registry: its backend's
+        their idle close. Each leaves the registry: its backend's
         connection is closed, rolling back, and its next request is answered
         ``handle_gone``, naming the rollback when a transaction was open.
 

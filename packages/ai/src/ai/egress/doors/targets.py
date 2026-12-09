@@ -108,7 +108,7 @@ class TargetRetired(DoorRefusal):
     The provisioner answered 409 for a target: it is retired (its team was deleted, or its user left the organization).
 
     Refused in :data:`RETIRED_REFUSAL`'s words. The doors' listener ends every
-    handle still open on the target when it sees one (R387), so a team's
+    handle still open on the target when it sees one, so a team's
     retirement reaches the handles already open on its database, not only
     the next open.
 
