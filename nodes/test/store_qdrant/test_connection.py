@@ -26,7 +26,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from .._operator_ca import certifi_names, common_names, no_operator_ca, operator_ca, private_ca
+from .._operator_ca import certifi_names, client_context, common_names, no_operator_ca, operator_ca, private_ca
 from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_qdrant'
@@ -272,15 +272,15 @@ def test_the_client_goes_through_the_servers_outbound_proxy_trusting_its_ca():
         assert common_names(kwargs['verify']) == [*certifi_names(), 'Qdrant test operator CA']
 
 
-def test_the_servers_outbound_ca_and_the_connections_own_are_trusted_beside_the_usual_roots():
-    """The server's CA (its outbound setting) and the connection's are added to the usual roots, never in their place."""
+def test_a_connection_naming_its_ca_trusts_it_and_the_servers_outbound_ca_only():
+    """A connection that names its CA is pinned to it: that CA and the server's (its outbound setting), no public root."""
     with pytest.MonkeyPatch.context() as monkeypatch:
         operator_ca(monkeypatch, 'Qdrant test operator CA')
         fields = {**FIELDS, 'caCertificate': private_ca('Qdrant test connection CA')}
         _iglobal, driver, _server = _begun(monkeypatch, fields=fields)
 
-        trusted = common_names(driver.QdrantClient.call_args.kwargs['verify'])
-        assert trusted == [*certifi_names(), 'Qdrant test operator CA', 'Qdrant test connection CA']
+        trusted = common_names(client_context(driver.QdrantClient.call_args.kwargs))
+        assert trusted == ['Qdrant test operator CA', 'Qdrant test connection CA']
 
 
 def test_the_servers_outbound_ca_is_trusted_for_a_connection_naming_none():

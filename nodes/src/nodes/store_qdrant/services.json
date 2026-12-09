@@ -149,7 +149,7 @@
 		"qdrant.caCertificate": {
 			"type": "string",
 			"title": "CA certificate (optional)",
-			"description": "The PEM certificate of the CA that issued your Qdrant's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
+			"description": "The PEM certificate of the CA that issued your Qdrant's own certificate, for a server behind a private CA or with a self-signed certificate. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
 			"format": "textarea"
 		},
 		"qdrant.serverName": {

@@ -1109,16 +1109,16 @@ def _private_ca() -> str:
     return certificate.public_bytes(serialization.Encoding.PEM).decode('ascii')
 
 
-def test_a_connections_ca_is_trusted_beside_the_usual_roots_never_instead_of_them(monkeypatch):
-    # The usual roots, the server's outbound CA and the connection's own for the API client; the uploads client,
-    # which reaches the storage URL an upload names, the usual roots and the server's CA
+def test_a_connections_ca_pins_the_api_client_and_leaves_the_uploads_client_on_the_usual_roots(monkeypatch):
+    # The API client trusts the connection's CA and the server's outbound CA only; the uploads client, which
+    # reaches the storage URL an upload names, the usual roots and the server's CA
     operator_ca(monkeypatch, 'Hotdata test operator CA')
-    built = built_contexts(monkeypatch)
 
     g = _begun(server=_server(customEndpoint='https://hd.internal.example/', caCertificate=_private_ca()))
     try:
-        api, uploads = built
-        assert common_names(api) == [*certifi_names(), 'Hotdata test operator CA', 'Hotdata test private CA']
+        api = g.client.http._transport._pool._ssl_context
+        uploads = g.client.uploads._transport._pool._ssl_context
+        assert common_names(api) == ['Hotdata test operator CA', 'Hotdata test private CA']
         assert common_names(uploads) == [*certifi_names(), 'Hotdata test operator CA']
     finally:
         g.endGlobal()

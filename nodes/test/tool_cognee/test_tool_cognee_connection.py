@@ -15,6 +15,8 @@ import httpx
 import pytest
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
+from .._operator_ca import client_context
+
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_cognee'
 
 #: The connection's server and key, as the stand-in server serves them
@@ -58,8 +60,8 @@ def test_the_connection_is_fetched_once_reaches_the_client_and_the_client_is_clo
     assert server.fetches == [('cognee', ())]
     assert client.kwargs['base_url'] == URL
     assert client.kwargs['headers'] == {'X-Api-Key': KEY}
-    # The private CA is trusted beside the usual roots
-    assert isinstance(client.kwargs['verify'], ssl.SSLContext)
+    # A connection naming its private CA is pinned to it: the client checks the server against a context of its own
+    assert isinstance(client_context(client.kwargs), ssl.SSLContext) and 'verify' not in client.kwargs
     assert client.closed and iglobal.client is None
 
 

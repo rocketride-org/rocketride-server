@@ -92,8 +92,8 @@ class IGlobal(IGlobalBase):
         # The connection's key, and its private deployment and that deployment's CA when it names them
         creds = self.server.credentials('hydradb')
         fields = creds.fields
-        # The deployment's CA and the server's outbound CA are trusted beside the usual roots, never instead of
-        # them: the machine's store for a private deployment that names its CA (as before), certifi's otherwise
+        # A deployment that names its CA is trusted through it and the server's outbound CA only; one naming none
+        # through certifi's roots and the server's outbound CA
         ca = str(fields.get('caCertificate') or '')
 
         # One httpx client, its base URL the connection's endpoint and the key on every request, shared by every
