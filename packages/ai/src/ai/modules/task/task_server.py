@@ -2258,6 +2258,16 @@ class TaskServer(DAPBase):
             if isinstance(candidate, TaskError):
                 raise candidate
             if isinstance(candidate, TaskControl):
+                # The caller's run of a publication whose rung now publishes another version is moved to it here
+                # (plan 7.2's lazy repoint, _start_from_pin): its own rung's publication is read as it is now
+                promoted = await self._promoted_pin(candidate, candidates, account_info)
+                if promoted is not None:
+                    control, started = await self._start_from_pin(
+                        promoted, target.address, account_info, require, state_epoch=state_epoch
+                    )
+                    if control is not None:
+                        return Resolution(target, control, promoted, started)
+                    continue
                 control = self._check_engine_available(candidate)
                 await store_gate.require_access(control, account_info)
                 return Resolution(target, control, None, False)
@@ -2267,6 +2277,45 @@ class TaskServer(DAPBase):
             if control is not None:
                 return Resolution(target, control, candidate, started)
         raise self._not_registered(target.dotted, rungs, plan)
+
+    async def _promoted_pin(
+        self,
+        control: TaskControl,
+        candidates: List[Union[TaskControl, Pin, TaskError]],
+        account_info: AccountInfo,
+    ) -> Optional[Pin]:
+        """
+        The publication a caller's live run should now be moved to, or None when it runs the published version.
+
+        Only a run of a publication's published version is moved: a dev run has no publication, and a run of a
+        named ``:N`` version keeps that version by name. The rung's publication is the one among ``candidates``
+        on the run's own rung and deployment (the ladder already read it); ``@me`` answers with its control
+        alone, so its publication is read here.
+
+        Args:
+            control: The caller's live control the ladder chose.
+            candidates: The ladder's candidates, publications among them.
+            account_info: The request's account.
+
+        Returns:
+            The rung's publication when it publishes another version than ``control`` runs, else None.
+        """
+        deployment = getattr(control, 'deployment', None)
+        if deployment is None or control.pinned or control.version is None:
+            return None
+        pins = [c for c in candidates if isinstance(c, Pin)]
+        if control.rung == 'me' and not pins:
+            pins = list(
+                (
+                    await resolve_pins(
+                        'pipe', account_info, build_address(control.developer_id, control.project_id), rungs=('me',)
+                    )
+                ).pins
+            )
+        pin = next((p for p in pins if p.rung == control.rung and p.deployment == deployment), None)
+        if pin is None or pin.version == control.version:
+            return None
+        return pin
 
     async def _candidates(
         self,

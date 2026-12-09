@@ -615,7 +615,12 @@ async def test_a_promotion_repoints_the_callers_run_on_its_next_call(catalog, en
     assert list(ts._task_control) == [first.key]
     # Recorded as a restart is: who, which control, from and to which version
     lines = [call.args[0] for call in ts.debug_message.call_args_list]
-    assert f'Task "{first.id}" repointed from version 1 to version 2 by user-a (globals)' in lines
+    # (the move is "globals" on the same engine or "engine" when the new version's shape is another one)
+    said = f'Task "{first.id}" repointed from version 1 to version 2 by user-a ('
+    assert [line for line in lines if line.startswith(said)] in (
+        [said + 'globals)'],
+        [said + 'engine)'],
+    )
 
 
 async def test_a_repointed_runs_usage_follows_the_version_that_answered(catalog, engines, deployments):
@@ -639,6 +644,7 @@ async def test_a_repointed_runs_usage_follows_the_version_that_answered(catalog,
 
 async def test_a_call_that_read_the_pointer_before_it_moved_again_repoints_nothing(catalog, engines, deployments):
     """The rung is read again under the start lock: a stale version is refused as superseded, never run backwards."""
+    from ai.account.pipe_deploy import resolve_pins
     from ai.modules.task.address import Address
 
     _promote(deployments, 1, 'v1')
@@ -646,7 +652,9 @@ async def test_a_call_that_read_the_pointer_before_it_moved_again_repoints_nothi
     reader = _team_reader(['task.data'])
     control = await _resolve(ts, ADDRESS, reader, 'task.data')
     _promote(deployments, 2, 'v2')
-    stale = (await ts.resolve_target(reader, ADDRESS, 'task.data', mode=RESOLVE_READ)).pin
+    # The rung's publication as a call read it, before the pointer moved again
+    [stale] = (await resolve_pins('pipe', reader, 'acme.docBrain', rungs=('team',), teams=('team-1',))).pins
+    assert stale.version == 2
     _promote(deployments, 3, 'v3')
 
     with pytest.raises(TaskError) as excinfo:
