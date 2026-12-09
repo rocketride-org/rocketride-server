@@ -656,8 +656,15 @@ class TestSelectorParams:
         # what decides that, and a re-resolve without it refused the parameter
         # as an unknown config key on a node whose own resolution takes the
         # same config and the same value
+        # DETECTOR itself DECLARES a root "type" (a constant), and a declared
+        # name is read as the node's own setting and never as the engine's
+        # echo - so the schema here is DETECTOR without that leaf, which is
+        # the shape every node that meets the echo has
+        echoed = copy.deepcopy(DETECTOR)
+        echoed['properties'] = [prop for prop in echoed['properties'] if prop.get('name') != 'type']
+
         stored = {**self.STORED, 'type': 'anomaly_detect'}
-        view = resolveConfig(DETECTOR, stored, provider='anomaly_detect').restricted(refuse_params=True)
+        view = resolveConfig(echoed, stored, provider='anomaly_detect').restricted(refuse_params=True)
         settings = view.overlay({'method': 'iqr'})
         assert (settings.method, settings.quantiles) == ('iqr', 4)
 
@@ -667,16 +674,16 @@ class TestSelectorParams:
         node = NodeInfo(
             id='d_1', name='d_1', provider='anomaly_detect', physicalType='python', capabilities=0, controlId=''
         )
-        by_node = resolveConfig(DETECTOR, stored, node=node).restricted(refuse_params=True)
+        by_node = resolveConfig(echoed, stored, node=node).restricted(refuse_params=True)
         assert by_node.overlay({'method': 'iqr'}).method == 'iqr'
 
         # AND THE ECHO IS STILL THE ONLY THING SKIPPED: a root "type" that is
         # not the provider is an unknown key on the way back as it is on the
         # way in, so this is not a hole the fix opened
-        other = resolveConfig(DETECTOR, {**self.STORED, 'type': None}, provider='anomaly_detect')
+        other = resolveConfig(echoed, {**self.STORED, 'type': None}, provider='anomaly_detect')
         assert other.overlay({'method': 'iqr'}).method == 'iqr'
         with pytest.raises(ConfigError, match='unknown config key "type"'):
-            resolveConfig(DETECTOR, {**self.STORED, 'type': 'another_node'}, provider='anomaly_detect')
+            resolveConfig(echoed, {**self.STORED, 'type': 'another_node'}, provider='anomaly_detect')
 
     def test_every_problem_is_named(self, view):
         with pytest.raises(ConfigError) as info:
