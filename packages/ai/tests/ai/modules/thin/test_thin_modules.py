@@ -41,7 +41,7 @@ async def test_pipe_validate_uses_explicit_source_param(monkeypatch):
 
     monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', fake_validate)
 
-    pipeline = {'components': [{'id': 'a', 'config': {'mode': 'Source'}}], 'source': 'field-src'}
+    pipeline = {'schema': 2, 'components': [{'id': 'a', 'config': {'mode': 'Source'}}], 'source': 'field-src'}
     result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline, source='explicit-src')
 
     body = result.body.decode() if hasattr(result, 'body') else str(result)
@@ -90,7 +90,9 @@ async def test_pipe_validate_answers_what_was_sent_never_the_engines_sealed_echo
     monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', _sealing_validate)
     component = {'id': 'f1', 'provider': 'fixture', 'name': 'F', 'config': {'apikey': 'sk-plain', 'region': 'eu'}}
     pipeline = (
-        {'name': 'P', 'components': [component]} if form == 'pipeline' else {'version': 1, 'component': component}
+        {'schema': 2, 'name': 'P', 'components': [component]}
+        if form == 'pipeline'
+        else {'version': 1, 'component': component}
     )
 
     result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
@@ -179,7 +181,7 @@ async def test_pipe_validate_uses_pipeline_field_source(monkeypatch):
         lambda payload, custom: captured.setdefault('payload', payload) or {'ok': True},
     )
 
-    pipeline = {'source': 'field-src', 'components': []}
+    pipeline = {'schema': 2, 'source': 'field-src', 'components': []}
     await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
     assert captured['payload']['pipeline']['source'] == 'field-src'
 
@@ -195,10 +197,11 @@ async def test_pipe_validate_resolves_implied_source(monkeypatch):
     )
 
     pipeline = {
+        'schema': 2,
         'components': [
             {'id': 'src', 'config': {'mode': 'Source'}},
             {'id': 'sink', 'config': {'mode': 'Sink'}},
-        ]
+        ],
     }
     await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
     assert captured['payload']['pipeline']['source'] == 'src'
@@ -210,10 +213,11 @@ async def test_pipe_validate_rejects_multiple_implied_sources(monkeypatch):
     monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: {'ok': True})
 
     pipeline = {
+        'schema': 2,
         'components': [
             {'id': 'src1', 'config': {'mode': 'Source'}},
             {'id': 'src2', 'config': {'mode': 'Source'}},
-        ]
+        ],
     }
     result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
     body = result.body.decode() if hasattr(result, 'body') else str(result)
@@ -232,7 +236,10 @@ async def test_pipe_validate_reads_a_null_config_as_empty(monkeypatch):
         lambda payload, custom: captured.setdefault('payload', payload) or {'ok': True},
     )
 
-    pipeline = {'components': [{'id': 'blank', 'config': None}, {'id': 'src', 'config': {'mode': 'Source'}}]}
+    pipeline = {
+        'schema': 2,
+        'components': [{'id': 'blank', 'config': None}, {'id': 'src', 'config': {'mode': 'Source'}}],
+    }
     result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
     body = result.body.decode() if hasattr(result, 'body') else str(result)
     assert 'OK' in body and 'AttributeError' not in body
@@ -244,7 +251,7 @@ async def test_pipe_validate_refuses_a_component_that_is_not_an_object_naming_it
     """A component that is a string is refused with the resolver's sentence, never a raw AttributeError."""
     monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: {'ok': True})
 
-    result = await pipe_validate_mod.pipe_Validate(MagicMock(), {'components': ['reader']})
+    result = await pipe_validate_mod.pipe_Validate(MagicMock(), {'schema': 2, 'components': ['reader']})
     body = result.body.decode() if hasattr(result, 'body') else str(result)
     assert 'Pipeline component 1 must be an object, not a string' in body
     assert 'AttributeError' not in body
@@ -260,7 +267,7 @@ async def test_pipe_validate_preserves_explicit_version(monkeypatch):
         lambda payload, custom: captured.setdefault('payload', payload) or {'ok': True},
     )
 
-    pipeline = {'version': 3, 'components': [], 'source': 'src'}
+    pipeline = {'schema': 2, 'version': 3, 'components': [], 'source': 'src'}
     await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
     assert captured['payload']['pipeline']['version'] == 3
 
@@ -296,7 +303,7 @@ async def test_pipe_validate_wraps_validate_pipeline_errors(monkeypatch):
         raise RuntimeError('bad config')
 
     monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', boom)
-    pipeline = {'components': [], 'source': 'x'}
+    pipeline = {'schema': 2, 'components': [], 'source': 'x'}
     result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
     body = result.body.decode() if hasattr(result, 'body') else str(result)
     assert 'Error' in body

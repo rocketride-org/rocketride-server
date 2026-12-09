@@ -186,8 +186,8 @@ def test_the_index_map_translates_stack_members_and_passes_everything_else_throu
 def test_the_binding_is_looked_up_never_imported(monkeypatch):
     """No engine module, or one without the binding: no stack; with it, its answer as given."""
     monkeypatch.setitem(sys.modules, engine_key.CONST_ENGINE_MODULE, SimpleNamespace())
-    assert pipeline_stack({'components': []}, 'a') is None
-    assert index_map_of({'components': [{'id': 'b'}, {'id': 'a'}]}, 'a').ids == ['a', 'b']
+    assert pipeline_stack({'schema': 2, 'components': []}, 'a') is None
+    assert index_map_of({'schema': 2, 'components': [{'id': 'b'}, {'id': 'a'}]}, 'a').ids == ['a', 'b']
 
     seen = []
 
@@ -196,7 +196,7 @@ def test_the_binding_is_looked_up_never_imported(monkeypatch):
         return {'components': [{'index': 0, 'id': 'b'}], 'hash': 'h'}
 
     monkeypatch.setitem(sys.modules, engine_key.CONST_ENGINE_MODULE, SimpleNamespace(pipelineStack=binding))
-    spec = {'components': [{'id': 'b'}, {'id': 'a'}]}
+    spec = {'schema': 2, 'components': [{'id': 'b'}, {'id': 'a'}]}
     names = index_map_of(spec, 'b')
     assert seen == [(spec, 'b')]
     assert (names.ids, names.stacked, names.engine_indexes, names.shape_hash) == (['b', 'a'], 1, True, 'h')
@@ -221,7 +221,7 @@ def test_a_stack_row_without_a_component_keeps_its_slot(monkeypatch):
         }
 
     monkeypatch.setitem(sys.modules, engine_key.CONST_ENGINE_MODULE, SimpleNamespace(pipelineStack=binding))
-    names = index_map_of({'components': [{'id': 'orphan'}, {'id': 'ask'}]}, 'src')
+    names = index_map_of({'schema': 2, 'components': [{'id': 'orphan'}, {'id': 'ask'}]}, 'src')
 
     assert names.ids == ['src', 'ask', 'orphan'] and names.stacked == 2
     assert (names.author('0'), names.author('1'), names.author('2')) == ('src', 'ask', '2')
@@ -364,6 +364,7 @@ async def test_the_task_file_and_the_open_config_share_the_engines_order(
 
 #: webhook -> parse -> (embed -> store, llm), the ids and listing of a first author
 CHAIN = {
+    'schema': 2,
     'source': 'hook',
     'components': [
         {'id': 'hook', 'provider': 'webhook', 'config': {'port': 1}},
@@ -380,6 +381,7 @@ CHAIN = {
 
 #: The same shape: ids renamed, components and edges listed otherwise, config and UI data changed
 CHAIN_SHUFFLED = {
+    'schema': 2,
     'source': 'src_9',
     'components': [
         {
@@ -399,6 +401,7 @@ CHAIN_SHUFFLED = {
 
 #: Two identical branches; the swapped twin renames them across the branches
 SYMMETRIC = {
+    'schema': 2,
     'source': 'chat',
     'components': [
         {'id': 'chat', 'provider': 'chat'},
@@ -409,6 +412,7 @@ SYMMETRIC = {
     ],
 }
 SYMMETRIC_SWAPPED = {
+    'schema': 2,
     'source': 'c',
     'components': [
         {'id': 'b2', 'provider': 'response_answers', 'input': [{'lane': 'answers', 'from': 'a2'}]},

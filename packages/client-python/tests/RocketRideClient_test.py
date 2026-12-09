@@ -1519,6 +1519,7 @@ class TestValidationOperations:
 
             # Pipeline with no explicit source field — webhook_1 has config.mode == 'Source'
             pipeline = {
+                'schema': 2,
                 'components': [
                     {
                         'id': 'webhook_1',
@@ -1555,6 +1556,7 @@ class TestValidationOperations:
             # 'response_1' takes input from a component id that does not exist
             # (Rule 9, 'input references unknown component id').
             invalid_pipeline = {
+                'schema': 2,
                 'components': [
                     {
                         'id': 'webhook_1',
@@ -1622,6 +1624,7 @@ class TestErrorHandling:
             await client.connect()
 
             invalid_pipeline = {
+                'schema': 2,
                 'components': [{'id': 'invalid_1', 'provider': 'nonexistent_provider', 'config': {}}],
                 'source': 'invalid_1',
                 'project_id': 'e612b741-748c-4b35-a8b7-186797a8ea42',

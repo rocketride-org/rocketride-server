@@ -31,7 +31,7 @@ _MACRO = '$ENV[ROCKETRIDE_OPENAI_KEY]'
 
 def _pipeline(config):
     """One component holding ``config``."""
-    return {'components': [{'id': 'llm_1', 'provider': 'llm_openai', 'config': config}]}
+    return {'schema': 2, 'components': [{'id': 'llm_1', 'provider': 'llm_openai', 'config': config}]}
 
 
 @pytest.mark.parametrize(
@@ -78,7 +78,7 @@ def test_a_value_under_a_key_holding_the_macro_is_named_by_the_keys_position_nev
 
 
 def test_the_pipelines_own_fields_are_read_too():
-    errors = engine_env_macro_errors({'name': _MACRO, 'components': []})
+    errors = engine_env_macro_errors({'schema': 2, 'name': _MACRO, 'components': []})
 
     assert [error['id'] for error in errors] == ['pipeline']
 

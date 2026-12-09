@@ -80,6 +80,7 @@ def _pipeline(
         The pipeline, with a project id of its own so no other run shares its control.
     """
     return {
+        'schema': 2,
         'project_id': f'pr_rrvector_door_{uuid.uuid4().hex[:8]}',
         'source': 'tools_1',
         'components': [

@@ -65,7 +65,7 @@ def pipeline(request, output):
                 'input': [{'from': 'media', 'lane': lane}],
             }
         )
-    return {'version': 1, 'project_id': str(uuid.uuid4()), 'components': components}
+    return {'schema': 2, 'version': 1, 'project_id': str(uuid.uuid4()), 'components': components}
 
 
 def requests():

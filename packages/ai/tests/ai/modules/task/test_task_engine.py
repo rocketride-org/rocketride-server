@@ -210,7 +210,7 @@ async def _reach_or_join(reached: asyncio.Event, call: asyncio.Future) -> None:
 def test_check_pipeline_raises_when_source_missing():
     """A pipeline whose ``source`` id is absent from components raises ValueError."""
     t = _task(source='not-there')
-    pipeline = {'components': [{'id': 'other', 'config': {}}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'other', 'config': {}}]}
     with pytest.raises(ValueError, match='source component "not-there"'):
         TaskEngine._check_pipeline(t, pipeline)
 
@@ -219,7 +219,7 @@ def test_check_pipeline_creates_config_dict_if_missing():
     """A source component without ``config`` gets an empty dict inserted."""
     t = _task(source='src')
     component = {'id': 'src'}
-    pipeline = {'components': [component]}
+    pipeline = {'schema': 2, 'components': [component]}
     TaskEngine._check_pipeline(t, pipeline)
     assert component['config'] == {'mode': 'Source', 'type': 'Unknown'}
 
@@ -228,7 +228,7 @@ def test_check_pipeline_fills_mode_and_type_defaults():
     """Missing mode defaults to 'Source'; missing type defaults to the component's provider."""
     t = _task(source='src')
     component = {'id': 'src', 'provider': 'kafka', 'config': {}}
-    TaskEngine._check_pipeline(t, {'components': [component]})
+    TaskEngine._check_pipeline(t, {'schema': 2, 'components': [component]})
     assert component['config']['mode'] == 'Source'
     assert component['config']['type'] == 'kafka'
 
@@ -241,7 +241,7 @@ def test_check_pipeline_preserves_existing_mode_and_type():
         'provider': 'kafka',
         'config': {'mode': 'Custom', 'type': 'overridden'},
     }
-    TaskEngine._check_pipeline(t, {'components': [component]})
+    TaskEngine._check_pipeline(t, {'schema': 2, 'components': [component]})
     assert component['config']['mode'] == 'Custom'
     assert component['config']['type'] == 'overridden'
 
@@ -250,14 +250,14 @@ def test_check_pipeline_composes_status_name_from_task_name():
     """status.name = f'{task_name}.{component_name | source_id}'."""
     t = _task(source='src', task_name='daily-ingest')
     component = {'id': 'src', 'name': 'reader'}
-    TaskEngine._check_pipeline(t, {'components': [component]})
+    TaskEngine._check_pipeline(t, {'schema': 2, 'components': [component]})
     assert t._status.name == 'daily-ingest.reader'
 
 
 def test_check_pipeline_falls_back_to_task_id_and_source_id():
     """When neither task_name nor component.name are set, ids are used."""
     t = _task(source='src')
-    TaskEngine._check_pipeline(t, {'components': [{'id': 'src'}]})
+    TaskEngine._check_pipeline(t, {'schema': 2, 'components': [{'id': 'src'}]})
     assert t._status.name == 'task-test.src'
 
 
@@ -265,7 +265,7 @@ def test_check_pipeline_uses_config_name_when_component_name_missing():
     """If the component has no top-level name, fall back to config.name."""
     t = _task(source='src')
     component = {'id': 'src', 'config': {'name': 'from-config'}}
-    TaskEngine._check_pipeline(t, {'components': [component]})
+    TaskEngine._check_pipeline(t, {'schema': 2, 'components': [component]})
     assert t._status.name == 'task-test.from-config'
 
 
@@ -279,6 +279,7 @@ def test_build_task_returns_subprocess_config_shape(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, 'executable', str(tmp_path / 'bin' / 'engine.exe'))
 
     pipeline = {
+        'schema': 2,
         'version': 2,
         'source': 'src',
         'project_id': 'proj-1',
@@ -318,7 +319,7 @@ def test_build_task_supplies_pipeline_version_default(monkeypatch, tmp_path):
     """An absent ``version`` field defaults to 1."""
     monkeypatch.setattr(sys, 'executable', str(tmp_path / 'engine.exe'))
 
-    pipeline = {'source': 'src', 'components': []}
+    pipeline = {'schema': 2, 'source': 'src', 'components': []}
     t = _task(pipeline=pipeline)
     config = TaskEngine._build_task(t, pipeline)
     assert config['config']['pipeline']['version'] == 1
@@ -903,7 +904,7 @@ async def test_a_private_engines_environment_never_holds_a_database_connection_s
     for name in _RETIRED_DB_NAMES:
         monkeypatch.setenv(name, 'postgresql://stale@parent/db')
     monkeypatch.setenv('RR_SUBPROCESS_ENV', '*')
-    t = _env_task(pipeline={'components': [{'id': 'db', 'provider': provider}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'db', 'provider': provider}]})
     # A private engine: its key names its owner
     assert not t.shared and t.engine_key.endswith(':user-1')
 
@@ -931,7 +932,7 @@ async def test_every_task_subprocess_loads_no_dotenv_whatever_the_parent_or_an_o
         monkeypatch.setenv('RR_SUBPROCESS_ENV', opt_in)
 
     # a task with no database and one with one: both build their env here
-    for pipeline in ({}, {'components': [{'id': 'db', 'provider': 'rocketride_sql'}]}):
+    for pipeline in ({}, {'schema': 2, 'components': [{'id': 'db', 'provider': 'rocketride_sql'}]}):
         env = await _build_env(_env_task(pipeline=pipeline))
         assert CONST_DOTENV_DISABLED_ENV == 'PYTHON_DOTENV_DISABLED'
         assert env[CONST_DOTENV_DISABLED_ENV] == '1'
@@ -967,7 +968,7 @@ async def test_a_start_asks_the_account_nothing_about_databases(monkeypatch, com
     import ai.modules.task.task_engine as engine
 
     asked = _database_questions(monkeypatch)
-    t = _env_task(pipeline={'components': components})
+    t = _env_task(pipeline={'schema': 2, 'components': components})
     t.source = 'src'
     t._env_source = AsyncMock(return_value=env)
     t._restart_env = None
@@ -1088,7 +1089,7 @@ async def test_start_passes_only_the_operators_options(monkeypatch, saas, startu
     # And no runner variable makes the hosted start refuse before the spawn
     _without_credentialed_urls(monkeypatch)
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
-    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
     t._env_source = AsyncMock(return_value={})
     t._restart_env = None
@@ -1156,7 +1157,7 @@ async def test_a_hosted_engine_takes_only_trace_from_a_pipelines_own_options(mon
     # No runner variable makes the hosted start refuse for another reason first
     _without_credentialed_urls(monkeypatch)
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
-    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
     t._env_source = AsyncMock(return_value={})
     t._restart_env = None
@@ -1192,7 +1193,7 @@ def _flag_task(engine, monkeypatch):
     """A private engine with one tools component, ready for start_task up to the spawn."""
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
     monkeypatch.setattr(engine, 'startup_args', lambda: [])
-    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
     t._env_source = AsyncMock(return_value={})
     t._restart_env = None
@@ -1284,7 +1285,7 @@ async def _start_argv(monkeypatch, *, saas, user, modelserver='localhost:5590', 
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
     # A controlled environment: no runner variable (a credentialed PIP_INDEX_URL) refuses a hosted start first
     _without_credentialed_urls(monkeypatch)
-    t = _env_task(pipeline=pipeline or {'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline=pipeline or {'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
     t._env_source = AsyncMock(return_value={})
     t._restart_env = None
@@ -1600,7 +1601,7 @@ def test_hosted_refusal_asks_the_gate_for_the_shared_host_on_a_hosted_engine_onl
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
     checked = []
     monkeypatch.setattr(engine, 'saas_pipeline_violation', lambda *a, **k: checked.append(k['shared_host']) or 'no')
-    assert engine.hosted_refusal({'components': []}) == ('no' if saas else None)
+    assert engine.hosted_refusal({'schema': 2, 'components': []}) == ('no' if saas else None)
     assert checked == ([True] if saas else [])
 
 
@@ -1622,7 +1623,7 @@ async def test_start_puts_the_pipelines_nodes_on_disk_before_the_spawn(monkeypat
             raise FileNotFoundError('llm_x.rrnode is not in releases server-v1')
 
     monkeypatch.setattr(engine.node_store, 'place', place)
-    t = _task(source='src', pipeline={'components': [{'id': 'src', 'provider': 'llm_x'}]})
+    t = _task(source='src', pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'llm_x'}]})
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._server = MagicMock(_config={})
     t._launch_args = {}
@@ -2911,7 +2912,9 @@ async def test_a_stop_during_the_first_start_load_ends_the_start(monkeypatch):
     """
     import ai.modules.task.task_engine as engine
 
-    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools', 'config': {'k': '${ROCKETRIDE_KEY}'}}]})
+    t = _env_task(
+        pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools', 'config': {'k': '${ROCKETRIDE_KEY}'}}]}
+    )
     t.source = 'src'
 
     async def load_while_stopping():
@@ -2942,7 +2945,7 @@ async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch):
     """
     import ai.modules.task.task_engine as engine
 
-    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
     t._env_source = AsyncMock(return_value={})
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
@@ -2977,7 +2980,7 @@ async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(
     import ai.modules.task.task_engine as engine
 
     # A start whose runtime never comes back with the task
-    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
     t._env_source = AsyncMock(return_value={})
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
@@ -3386,7 +3389,7 @@ def _mcp_node_config(provider, config):
 
 
 def _violation(*components):
-    return saas_pipeline_violation({'components': list(components)}, _get_service, _mcp_node_config)
+    return saas_pipeline_violation({'schema': 2, 'components': list(components)}, _get_service, _mcp_node_config)
 
 
 def test_saas_gate_allows_ordinary_nodes_and_http_mcp():
@@ -3441,7 +3444,7 @@ def test_saas_gate_sees_a_nosaas_node_that_only_eaas_serves(monkeypatch):
 
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: None)
-    pipeline = {'components': [{'id': 'src', 'provider': 'text_output'}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'src', 'provider': 'text_output'}]}
 
     # Unknown to both: refused, the gate fails closed (whether the node is nosaas cannot be read)
     monkeypatch.setattr(engine.node_store, '_definitions', {})
@@ -3461,7 +3464,10 @@ def test_saas_gate_refuses_a_node_with_no_definition(provider, shared_host):
     refused (failing first: it passed, safe only because component_facts refused unknown providers first).
     """
     problem = saas_pipeline_violation(
-        {'components': [{'id': 'a', 'provider': 'llm_openai'}, {'id': 'x', 'name': 'Mystery', 'provider': provider}]},
+        {
+            'schema': 2,
+            'components': [{'id': 'a', 'provider': 'llm_openai'}, {'id': 'x', 'name': 'Mystery', 'provider': provider}],
+        },
         _get_service,
         _mcp_node_config,
         shared_host=shared_host,
@@ -3496,7 +3502,9 @@ def test_is_saas_engine_treats_a_failure_to_tell_as_hosted(monkeypatch):
 
 def test_saas_gate_off_the_engine_host_allows_stdio_mcp_but_not_nosaas():
     def violation(component):
-        return saas_pipeline_violation({'components': [component]}, _get_service, _mcp_node_config, shared_host=False)
+        return saas_pipeline_violation(
+            {'schema': 2, 'components': [component]}, _get_service, _mcp_node_config, shared_host=False
+        )
 
     assert violation({'id': 'm', 'provider': 'mcp_client', 'config': {'transport': 'stdio'}}) is None
     assert 'not available on RocketRide Cloud' in violation({'id': 'f', 'provider': 'filesys'})
@@ -3528,7 +3536,7 @@ def _env_service(provider):
 
 
 def _env_violation(environ, *components):
-    return engine_env_violation({'components': list(components)}, _env_service, environ)
+    return engine_env_violation({'schema': 2, 'components': list(components)}, _env_service, environ)
 
 
 def _sentence(variable):
@@ -3633,7 +3641,7 @@ def test_hosted_refusal_runs_the_env_table_on_every_engine(monkeypatch, saas):
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', _env_service)
     asked = []
     monkeypatch.setattr(engine, 'saas_pipeline_violation', lambda *a, **k: asked.append(True))
-    pipeline = {'components': [{'id': 'h', 'provider': 'graph_hydradb', 'config': {}}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'h', 'provider': 'graph_hydradb', 'config': {}}]}
 
     refusal = engine.hosted_refusal(pipeline, environ={'HYDRA_DB_BASE_URL': _HYDRADB_ELSEWHERE})
     assert refusal == f'Node "h" (graph_hydradb): {_sentence("HYDRA_DB_BASE_URL")}'
@@ -3651,7 +3659,7 @@ def test_hosted_refusal_reads_the_engine_process_environment_by_default(monkeypa
 
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', _env_service)
-    pipeline = {'components': [{'id': 'r', 'provider': 'reducto'}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'r', 'provider': 'reducto'}]}
 
     monkeypatch.delenv('REDUCTO_BASE_URL', raising=False)
     assert engine.hosted_refusal(pipeline) is None
@@ -3669,7 +3677,7 @@ async def test_a_self_hosted_engine_start_refuses_a_node_whose_variable_is_set(m
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', _env_service)
     monkeypatch.setenv('TWELVELABS_BASE_URL', 'https://elsewhere.example')
     t = _flag_task(engine, monkeypatch)
-    t._pipeline = {'components': [{'id': 'src', 'provider': 'twelvelabs'}]}
+    t._pipeline = {'schema': 2, 'components': [{'id': 'src', 'provider': 'twelvelabs'}]}
     spawn = AsyncMock()
     monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', spawn)
 
@@ -4131,7 +4139,7 @@ def _startable_task(monkeypatch):
     t = _task()
     t._status = SimpleNamespace(state=TASK_STATE.NONE.value, completed=False, startTime=None)
     t._launch_args = {}
-    t._resolve_pipeline = AsyncMock(return_value={'components': []})
+    t._resolve_pipeline = AsyncMock(return_value={'schema': 2, 'components': []})
     t._check_pipeline = MagicMock()
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._is_debugging = MagicMock(return_value=False)
@@ -4411,7 +4419,7 @@ async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypat
     t, _ = _startable_task(monkeypatch)
     t._status.name = ''
     t.shared, t.self_driven, t.app_id = False, True, ''
-    t._pipeline = {'source': 'src-id', 'components': [{'id': 'src-id', 'provider': provider}]}
+    t._pipeline = {'schema': 2, 'source': 'src-id', 'components': [{'id': 'src-id', 'provider': provider}]}
     # The owner's values for the run: what ${ROCKETRIDE_SOURCE} names
     t._default_env = AsyncMock(return_value={'ROCKETRIDE_SOURCE': 'discord'})
     control = SimpleNamespace(

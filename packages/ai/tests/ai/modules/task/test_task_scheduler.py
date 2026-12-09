@@ -90,7 +90,9 @@ def account_stub(monkeypatch):
     stub = SimpleNamespace(
         deployments_get=AsyncMock(return_value=_dep()),
         deployments_versions=AsyncMock(return_value=[]),
-        deployments_artifact=AsyncMock(return_value={'project_id': 'proj-1', 'source': 'orig', 'components': []}),
+        deployments_artifact=AsyncMock(
+            return_value={'schema': 2, 'project_id': 'proj-1', 'source': 'orig', 'components': []}
+        ),
         deployments_set_state=AsyncMock(return_value=_dep(state='errored', schedules={})),
         deployments_mark_run=AsyncMock(),
         deployments_iter_enabled=MagicMock(),
@@ -384,7 +386,7 @@ def kinds(monkeypatch, account_stub):
 
 def _artifact(provider):
     """The version the pointer names now: its ``src-1`` component of ``provider``."""
-    return {'project_id': 'proj-1', 'components': [{'id': 'src-1', 'provider': provider}]}
+    return {'schema': 2, 'project_id': 'proj-1', 'components': [{'id': 'src-1', 'provider': provider}]}
 
 
 class TestUnfitSchedule:

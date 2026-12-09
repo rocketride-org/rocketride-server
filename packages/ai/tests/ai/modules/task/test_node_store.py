@@ -118,7 +118,9 @@ def test_an_index_it_cannot_use_serves_nothing(server, monkeypatch, broken):
 
     node_store.start()
 
-    assert node_store.custom() == [] and node_store.place({'components': [{'provider': 'provider_x'}]}) == []
+    assert (
+        node_store.custom() == [] and node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == []
+    )
     assert len(server['warnings']) == 1
 
 
@@ -242,7 +244,7 @@ def test_a_node_the_engine_refuses_is_left_out_named_and_the_others_are_served(s
 def test_a_run_gets_on_disk_only_the_nodes_its_pipeline_names_that_the_server_lacks(server):
     node_store.start()
 
-    placed = node_store.place({'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]})
+    placed = node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]})
 
     assert placed == ['llm_x']
     assert server['unpacked'] == [('llm_x', b'llm_x:x', 'x', server['nodes'])]
@@ -259,7 +261,7 @@ def test_a_node_already_unpacked_is_placed_without_reading_its_package(server, m
     monkeypatch.setattr(node_store.account, 'node_package', offline)
     node_store.start()
 
-    assert node_store.place({'components': [{'provider': 'provider_x'}]}) == ['llm_x']
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == ['llm_x']
     assert server['unpacked'] == []
 
 
@@ -267,10 +269,13 @@ def test_a_served_node_is_found_whatever_the_case_of_its_name(server):
     node_store.start()
 
     assert node_store.served('Provider_X') == {**PACKAGED, 'icon': X_ICON}
-    assert node_store.place({'components': [{'provider': 'Provider_X'}]}) == ['llm_x']
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'Provider_X'}]}) == ['llm_x']
     # A provider is read where a component names it, nowhere else: no node inserts another
     assert (
-        node_store.place({'components': [{'provider': 'webhook', 'config': {'llm': {'provider': 'provider_x'}}}]}) == []
+        node_store.place(
+            {'schema': 2, 'components': [{'provider': 'webhook', 'config': {'llm': {'provider': 'provider_x'}}}]}
+        )
+        == []
     )
 
 
@@ -282,7 +287,7 @@ def test_a_served_node_the_index_names_in_capitals_is_found_in_lower_case(server
     node_store.start()
 
     assert node_store.served('provider_x') is not None
-    assert node_store.place({'components': [{'provider': 'provider_x'}]}) == ['llm_x']
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == ['llm_x']
 
 
 def test_a_served_node_comes_with_the_served_nodes_it_imports(server, monkeypatch):
@@ -300,7 +305,11 @@ def test_a_served_node_comes_with_the_served_nodes_it_imports(server, monkeypatc
     node_store.start()
 
     # Each after the nodes it imports
-    assert node_store.place({'components': [{'provider': 'provider_x'}]}) == ['embed_z', 'embed_y', 'llm_x']
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == [
+        'embed_z',
+        'embed_y',
+        'llm_x',
+    ]
     assert [args[0] for args in server['unpacked']] == ['embed_z', 'embed_y', 'llm_x']
 
 
@@ -324,7 +333,7 @@ def test_a_node_whose_import_fails_to_unpack_is_not_unpacked(server, monkeypatch
     monkeypatch.setattr(node_store.node_packages, 'unpack', unpack)
 
     with pytest.raises(OSError):
-        node_store.place({'components': [{'provider': 'provider_x'}]})
+        node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]})
     assert [args[0] for args in server['unpacked']] == ['zeta_y']
 
 
@@ -335,14 +344,14 @@ def test_a_served_library_with_no_service_is_placed_with_the_node_that_imports_i
     monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
     node_store.start()
 
-    assert node_store.place({'components': [{'provider': 'provider_x'}]}) == ['helper_x', 'llm_x']
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == ['helper_x', 'llm_x']
     assert [args[0] for args in server['unpacked']] == ['helper_x', 'llm_x']
 
 
 def test_a_pipeline_that_names_no_served_node_unpacks_nothing(server):
     node_store.start()
 
-    assert node_store.place({'components': [{'provider': 'webhook'}, {'provider': 'filesys'}]}) == []
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'filesys'}]}) == []
     assert server['unpacked'] == []
 
 
@@ -355,7 +364,7 @@ def test_a_package_that_cannot_be_read_fails_the_launch(server, monkeypatch):
     monkeypatch.setattr(node_store.account, 'node_package', offline)
 
     with pytest.raises(FileNotFoundError):
-        node_store.place({'components': [{'provider': 'provider_x'}]})
+        node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]})
 
 
 def test_a_provider_two_nodes_claim_is_served_by_the_first_and_warned_about(server, monkeypatch):
@@ -379,7 +388,9 @@ def test_a_read_only_install_serves_nothing_and_says_so_once(server, monkeypatch
 
     node_store.start()
 
-    assert node_store.custom() == [] and node_store.place({'components': [{'provider': 'provider_x'}]}) == []
+    assert (
+        node_store.custom() == [] and node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == []
+    )
     assert len(server['warnings']) == 1
     assert 'not writable' in server['warnings'][0] and 'llm_x' in server['warnings'][0]
     assert node_store.unavailable() == node_store.NODES_READ_ONLY
@@ -415,7 +426,7 @@ def test_a_pipeline_naming_a_node_whose_folder_is_another_releases_gets_this_rel
     node_store.start()
     _unpacked_before(server, 'llm_x', 'older')
 
-    placed = node_store.place({'components': [{'provider': 'provider_x'}]})
+    placed = node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]})
 
     assert placed == ['llm_x']
     assert server['unpacked'] == [('llm_x', b'llm_x:x', 'x', server['nodes'])]
@@ -526,7 +537,7 @@ def test_a_copy_replaced_at_start_comes_with_the_nodes_it_now_imports(server, mo
 
     # What it imports first; a pipeline naming llm_x places nothing, as the engine has it
     assert [args[0] for args in server['unpacked']] == ['embed_y', 'llm_x']
-    assert node_store.place({'components': [{'provider': 'provider_x'}]}) == []
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == []
 
 
 def test_a_copy_with_this_releases_digest_is_left_alone(server):

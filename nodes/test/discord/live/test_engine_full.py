@@ -204,6 +204,7 @@ def _discord_component(params: Dict[str, Any]) -> Dict[str, Any]:
 def _echo(params: Dict[str, Any]) -> Dict[str, Any]:
     """Discord -> response_text keyed ``answers``: the answer is the text the node sent."""
     return {
+        'schema': 2,
         'project_id': PROJECT_ID,
         'version': 1,
         'components': [
@@ -232,6 +233,7 @@ def _fake(params: Dict[str, Any], fake: FakeLLM) -> Dict[str, Any]:
     the connection is in place whenever the pipeline runs.
     """
     return {
+        'schema': 2,
         'project_id': PROJECT_ID,
         'version': 1,
         'components': [

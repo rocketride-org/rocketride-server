@@ -1377,7 +1377,7 @@ def test_a_validated_pipelines_requirements_are_read_from_its_components_as_subm
     ]
     # A pipeline with no credentialed node, or one that is no pipeline yet, needs nothing
     assert pipeline_requirements(_pipeline()) == []
-    assert pipeline_requirements({'components': [None, {'id': 7}, {'id': 'x'}]}) == []
+    assert pipeline_requirements({'schema': 2, 'components': [None, {'id': 7}, {'id': 'x'}]}) == []
 
 
 def test_a_validated_scope_field_set_from_the_environment_never_reaches_the_requirement(stores):
