@@ -4255,6 +4255,105 @@ def build():
     assert found == marked
 
 
+def named_node(tmp_path, name, sources):
+    """A fixture node package under its own folder name (write_node always names it fixture_node)."""
+    node = tmp_path / name
+    node.mkdir(parents=True)
+    (node / '__init__.py').write_text('', encoding='utf-8')
+    for file_name, source in sources.items():
+        (node / file_name).write_text(textwrap.dedent(source), encoding='utf-8')
+    (node / 'services.json').write_text(
+        json.dumps({'title': 'Fixture', 'protocol': 'fixture://', 'properties': []}), encoding='utf-8'
+    )
+    return node
+
+
+def outbound_found(node):
+    """The outbound-client warnings for one node, as (file, line, text before ' in node code')."""
+    warnings = []
+    LINT.lint_node(node, warnings)
+    return [
+        (f.path.split('/')[-1], f.line, f.message.split(' in node code')[0])
+        for f in warnings
+        if f.rule == 'outbound-client'
+    ]
+
+
+_ARANGO = """
+import requests
+
+
+def open_database(client, config, verify):
+    return client.db(config['database'], username=config['user'], password=config['password'], verify=verify)
+
+
+class IGlobal:
+    def beginGlobal(self):
+        # python-arango's verify= pings and authenticates now
+        self.db = open_database(self.client, self.config, verify=True)
+        self.raw = self.client.db('other', user_token=self.token, verify=False)
+        # Not python-arango's db(): still warns
+        self.page = requests.get(self.url, verify=False)
+"""
+
+
+def test_python_arangos_db_verify_is_a_named_exception_in_graph_arango_only(tmp_path):
+    # In graph_arango, db(..., verify=) and the node's open_database(..., verify=) are not certificate checking
+    found = outbound_found(named_node(tmp_path / 'a', 'graph_arango', {'IGlobal.py': _ARANGO}))
+    assert found == [('IGlobal.py', 15, 'verify=')]
+    # The same code in any other node is not excepted
+    other = outbound_found(named_node(tmp_path / 'b', 'graph_neo4j', {'IGlobal.py': _ARANGO}))
+    assert [line for _, line, _ in other] == [6, 12, 13, 15]
+
+
+_GOOGLE = """
+import certifi
+
+
+def _ca_certs():
+    try:
+        import certifi
+
+        return certifi.where()
+    except ImportError:
+        return ''
+
+
+def _other_roots():
+    return certifi.where()
+"""
+
+
+def test_google_workspaces_certifi_roots_are_a_named_exception_in_that_function_only(tmp_path):
+    # tool_google_workspace's _ca_certs in google_client.py: Google's own public hosts, certifi's roots
+    found = outbound_found(named_node(tmp_path / 'a', 'tool_google_workspace', {'google_client.py': _GOOGLE}))
+    assert found == [('google_client.py', 15, 'certifi.where()')]
+    # Another file of the same node, and the same file in another node, are not excepted
+    other_file = outbound_found(named_node(tmp_path / 'b', 'tool_google_workspace', {'client.py': _GOOGLE}))
+    assert [line for _, line, _ in other_file] == [9, 15]
+    other_node = outbound_found(named_node(tmp_path / 'c', 'tool_n8n', {'google_client.py': _GOOGLE}))
+    assert [line for _, line, _ in other_node] == [9, 15]
+
+
+_GOOGLE_HEADERS = """
+import certifi
+
+
+def _ca_certs(roots=certifi.where()):
+    def inner(fallback=certifi.where()):
+        return fallback
+
+    return certifi.where()
+"""
+
+
+def test_the_google_exception_holds_where_the_call_runs_not_where_it_is_written(tmp_path):
+    # A default of _ca_certs runs at module scope: it warns. A default of a function nested in _ca_certs runs in
+    # _ca_certs's body, as does the return: both are excepted
+    found = outbound_found(named_node(tmp_path, 'tool_google_workspace', {'google_client.py': _GOOGLE_HEADERS}))
+    assert found == [('google_client.py', 5, 'certifi.where()')]
+
+
 def test_a_client_given_the_outbound_helpers_settings_reads_no_environment(tmp_path):
     """httpx_kwargs() always carries trust_env=False: a client built with it passes http-client and warns of nothing."""
     source = """
