@@ -46,7 +46,7 @@ from rocketlib.config import ConfigError, resolveConfig
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 
-from test._operator_ca import certifi_names, common_names, no_operator_ca, operator_ca, private_ca
+from test._operator_ca import common_names, no_operator_ca, operator_ca, private_ca
 from test.framework.controls import control_config
 from test.framework.discovery import _parse_service_json
 
@@ -145,8 +145,8 @@ def test_the_key_is_fetched_once_and_reaches_the_client_and_endglobal_closes_it(
     # The shared cookie store every node client is given; what it keeps is proved in ai.common.utils
     # The store the node is given keeps none: its policy admits no domain
     assert kwargs.pop('cookies')._policy.allowed_domains() == ()
-    # With no CA anywhere, certifi's roots, as httpx's own default
-    assert common_names(kwargs.pop('verify')) == certifi_names()
+    # With no CA anywhere no context is needed: none is passed, and httpx verifies against certifi's roots
+    assert 'verify' not in kwargs and 'proxy' not in kwargs
     assert kwargs == {
         'trust_env': False,
         'base_url': 'https://api.hydradb.com',

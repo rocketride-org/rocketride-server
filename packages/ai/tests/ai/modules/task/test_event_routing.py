@@ -685,3 +685,437 @@ async def test_a_claim_names_the_publication_that_answered(catalog, engines, eng
     ts.trace_owners.release('1.1.7')
     late = ts.trace_owners.owner('1.1.7')
     assert late.late is True and (late.team, late.version) == ('=team/team-staging', 5)
+
+
+# =============================================================================
+# CREDENTIAL MASKING: through the engine's real ingest (on_event)
+# =============================================================================
+
+#: A credential a fetch handed out for the control's run
+HANDED_OUT = 'placeholder-HANDED-OUT-0123456789'
+
+#: Another holder's credential on the same shared engine
+OTHER_HOLDERS = 'placeholder-OTHER-holders-987654'
+
+
+def _everything_sent(*mocks):
+    """Every call the captured mocks were awaited or called with, as one text."""
+    return '\n'.join(repr(call) for mock in mocks for call in (*mock.await_args_list, *mock.call_args_list))
+
+
+def _forms(value):
+    """Every form the value is masked in: what a search for the value in a reader's text must look for."""
+    from ai.modules.task import credential_scrub
+
+    return sorted(credential_scrub.forms_of(value))
+
+
+def _logged(engine):
+    """A run-log writer stand-in per holder, recording each appended record (the run log is no store here)."""
+    engine._run_log_failed = set()
+    engine._run_logs = {
+        key: MagicMock(name=f'run-log {key}', last_offered_seq=0, chapter_begin_seq=0) for key in engine.holds
+    }
+    return list(engine._run_logs.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('event', 'body'),
+    [
+        ('apaevt_status_error', {'message': f'connect failed with key {HANDED_OUT}'}),
+        ('apaevt_status_warning', {'message': f'retrying with key {HANDED_OUT}'}),
+        ('apaevt_status_message', {'message': f'using key {HANDED_OUT}'}),
+        ('apaevt_status_object', {'object': f'https://store.example/a.pdf?key={HANDED_OUT}', 'size': 1}),
+        ('apaevt_status_download', {'info': {'name': f'model?token={HANDED_OUT}'}}),
+        ('apaevt_status_user', {'notes': [{'nodeId': 'local_1', 'text': f'key {HANDED_OUT}'}]}),
+        ('apaevt_trace', {'op': 'enter', 'pipeId': 1, 'componentId': 0, 'trace': {'data': f'key {HANDED_OUT}'}}),
+        ('output', {'output': f'Traceback: AuthError({HANDED_OUT!r})'}),
+    ],
+    ids=['error', 'warning', 'message', 'object', 'download', 'notes', 'trace', 'engine-output'],
+)
+async def test_a_log_trace_or_error_from_the_engine_is_masked_before_anything_keeps_or_sends_it(
+    catalog, engines, event, body
+):
+    """The private engine's text reaches its holder, its run log and its status masked, in every form of the value."""
+    from ai.modules.task import credential_scrub
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    task_events, server_events = _capture(ts)
+    logs = _logged(control.task)
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+    try:
+        await control.task.on_event({'event': event, 'body': dict(body)})
+    finally:
+        credential_scrub.release_control(control.key)
+
+    sent = _everything_sent(task_events, server_events, *logs)
+    kept = repr((control.task._status.errors, control.task._status.warnings, control.task._status.status))
+    kept += repr((control.task._status.currentObject, control.task._status.notes, control.task._status_trace))
+    for form in _forms(HANDED_OUT):
+        assert form not in sent and form not in kept, form
+    assert '***' in sent + kept
+
+
+@pytest.mark.asyncio
+async def test_a_trace_over_its_cap_is_capped_before_it_is_masked(catalog, engines, monkeypatch):
+    """The scan never walks more than a reader can be shown: a 3 MB trace reaches the mask already capped."""
+    import json
+
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.task_engine import CONST_TRACE_PAYLOAD_CAP
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    task_events, server_events = _capture(ts)
+    _unlogged(control.task)
+    seen = []
+    real = credential_scrub.mask_event
+
+    def recording(event_type, body, keys):
+        if event_type == 'apaevt_trace':
+            seen.append(len(json.dumps(body.get('trace'))))
+        return real(event_type, body, keys)
+
+    monkeypatch.setattr(credential_scrub, 'mask_event', recording)
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+    trace = {'data': f'key {HANDED_OUT} ' + 'x' * 3_000_000}
+    try:
+        await control.task.on_event(
+            {'event': 'apaevt_trace', 'body': {'op': 'enter', 'pipeId': 1, 'componentId': 0, 'trace': trace}}
+        )
+    finally:
+        credential_scrub.release_control(control.key)
+
+    assert seen and seen[0] <= CONST_TRACE_PAYLOAD_CAP, seen
+    assert HANDED_OUT not in _everything_sent(task_events, server_events)
+
+
+@pytest.mark.asyncio
+async def test_status_info_is_consumed_not_shown_and_is_delivered_unaltered(catalog, engines):
+    """Info values are read by what consumes them (a port, an address); masking could change them."""
+    from ai.modules.task import credential_scrub
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    task_events, server_events = _capture(ts)
+    _unlogged(control.task)
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+    try:
+        await control.task.on_event({'event': 'apaevt_status_info', 'body': {'info': {'value': HANDED_OUT}}})
+    finally:
+        credential_scrub.release_control(control.key)
+
+    assert control.task.info == {'value': HANDED_OUT}
+    assert HANDED_OUT in _everything_sent(task_events, server_events)
+
+
+@pytest.mark.asyncio
+async def test_a_data_event_holding_a_handed_out_credential_is_delivered_unaltered(catalog, engines):
+    """The negative control: masking never alters pipeline data, where a value equal to a secret may be legitimate."""
+    from ai.modules.task import credential_scrub
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    task_events, server_events = _capture(ts)
+    _unlogged(control.task)
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+    try:
+        await control.task.on_event({'event': 'apaevt_sse', 'body': {'type': 'text', 'data': {'text': HANDED_OUT}}})
+    finally:
+        credential_scrub.release_control(control.key)
+
+    assert HANDED_OUT in _everything_sent(task_events, server_events)
+
+
+@pytest.mark.asyncio
+async def test_an_exit_message_is_masked_where_it_is_kept(catalog, engines):
+    """The exit text feeds the status, the run log's end, a waiting request's error and the dashboard."""
+    from ai.modules.task import credential_scrub
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    _capture(ts)
+    _unlogged(control.task)
+    control.task._stop_reason = None
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+    try:
+        await control.task.on_event({'event': 'apaevt_exit', 'body': {'exitCode': 1, 'message': f'auth {HANDED_OUT}'}})
+    finally:
+        credential_scrub.release_control(control.key)
+
+    assert control.task._status.exitMessage == 'auth ***'
+
+
+@pytest.mark.asyncio
+async def test_on_a_shared_engine_with_two_holders_no_value_reaches_a_holder_a_run_log_or_the_operations_stream(
+    catalog, engines
+):
+    """
+    Two callers on one shared engine, each with a value fetched: engine-level text goes to the operations stream
+    masked with both holders' values; each holder's status, run log and events carry neither value in any form.
+    """
+    from ai.modules.task import credential_scrub
+
+    ts = _server()
+    a, b = await _two_holders(ts, shared=True)
+    task_events, server_events = _capture(ts)
+    logs = _logged(a.task)
+    credential_scrub.register_values(a.key, [HANDED_OUT])
+    credential_scrub.register_values(b.key, [OTHER_HOLDERS])
+    text = f'{OTHER_HOLDERS} / {HANDED_OUT}'
+    try:
+        for event, body in (
+            ('apaevt_status_error', {'message': text}),
+            ('apaevt_status_warning', {'message': text}),
+            ('apaevt_status_message', {'message': text}),
+            ('output', {'output': text}),
+            ('apaevt_trace', {'op': 'enter', 'pipeId': 1, 'componentId': 0, 'trace': {'data': text}}),
+        ):
+            await a.task.on_event({'event': event, 'body': dict(body)})
+        statuses = [a.task._project_status(key, a.task._status.model_dump()) for key in (a.key, b.key)]
+    finally:
+        credential_scrub.release_control(a.key)
+        credential_scrub.release_control(b.key)
+
+    ops = [call for call in server_events.await_args_list if call.args and call.args[0] & EVENT_TYPE.OPS]
+    assert ops, 'the engine-level text went to the operations stream'
+    seen = _everything_sent(task_events, server_events, *logs) + repr(statuses) + repr(a.task._status)
+    for form in (*_forms(HANDED_OUT), *_forms(OTHER_HOLDERS)):
+        assert form not in seen, form
+    assert '***' in seen
+
+
+@pytest.mark.asyncio
+async def test_a_trees_event_is_masked_with_its_owners_values_only_never_another_holders(catalog, engines):
+    """A tree's event goes to its owner alone, so only the owner's values mask it: A's input reaches A as sent."""
+    from ai.modules.task import credential_scrub
+
+    ts = _server()
+    a, b = await _two_holders(ts, shared=True)
+    task_events, server_events = _capture(ts)
+    _unlogged(a.task)
+    ts.trace_owners.claim(a.task.trace_ref(7), a.key, 11)
+    credential_scrub.register_values(a.key, [HANDED_OUT])
+    credential_scrub.register_values(b.key, [OTHER_HOLDERS])
+    try:
+        await a.task.on_event(
+            {'event': 'apaevt_status_error', 'body': {'traceId': 7, 'message': f'{OTHER_HOLDERS} / {HANDED_OUT}'}}
+        )
+        to_a = '\n'.join(repr(call) for call in task_events.await_args_list if call.kwargs.get('key') == a.key)
+        assert to_a, 'the tree event reached its owner'
+        assert OTHER_HOLDERS in to_a, "B's value is never tried against A's text"
+        assert HANDED_OUT not in to_a and '***' in to_a
+    finally:
+        credential_scrub.release_control(a.key)
+        credential_scrub.release_control(b.key)
+
+
+@pytest.mark.asyncio
+async def test_a_data_reply_masks_its_error_text_with_the_frames_own_controls_values_and_never_its_answer(
+    catalog, engines
+):
+    """The error a caller receives is masked; the answer a request returns is pipeline data and is not."""
+    from ai.modules.task import credential_scrub
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    engine = control.task
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+    stamp = {'_caller': {'controlId': control.key}}
+    # The answer holds a field named "error" as data: it is the pipeline's output and arrives as written
+    answers = [
+        {
+            'success': True,
+            'body': {'answer': {'error': HANDED_OUT}, 'error': f'tool said {HANDED_OUT}'},
+        },
+        {'success': False, 'message': f'the API refused {HANDED_OUT}'},
+    ]
+    client = SimpleNamespace(
+        dap_request=AsyncMock(side_effect=answers), did_fail=lambda response: not response.get('success')
+    )
+    engine._data_client = client
+    engine._data_connected = asyncio.Event()
+    engine._data_connected.set()
+    engine.trace_ref = lambda trace_id: f'1.1.{trace_id}'
+    try:
+        ok = await engine._send_data({'command': 'apaevt_data', 'arguments': dict(stamp)})
+        with pytest.raises(RuntimeError) as failed:
+            await engine._send_data({'command': 'apaevt_data', 'arguments': dict(stamp)})
+    finally:
+        credential_scrub.release_control(control.key)
+
+    assert ok['body'] == {'answer': {'error': HANDED_OUT}, 'error': 'tool said ***'}
+    assert str(failed.value) == 'the API refused ***'
+
+
+@pytest.mark.asyncio
+async def test_a_released_controls_values_mask_its_engines_last_lines_until_the_engine_ends(catalog, engines):
+    """The exit message of an engine the control let go of still masks its values, until the end."""
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import EngineState
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    engine = control.task
+    _capture(ts)
+    _unlogged(engine)
+    engine._stop_reason = None
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+
+    # The control ends while its engine stops: its values stay, and still mask that engine's lines
+    engine.state = EngineState.STOPPING
+    ts._unregister_control(control)
+    assert credential_scrub.held_count(control.key) > 0
+    await engine.on_event({'event': 'apaevt_exit', 'body': {'exitCode': 1, 'message': f'auth {HANDED_OUT}'}})
+    assert engine._status.exitMessage == 'auth ***'
+
+    # The engine's end is the last of its output: the ended control's values go
+    engine._end_output()
+    assert credential_scrub.held_count(control.key) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_released_hold_on_a_stopped_engine_drops_the_ended_controls_values_at_once(catalog, engines):
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import EngineState
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+    control.task.state = EngineState.STOPPED
+
+    ts._unregister_control(control)
+
+    assert credential_scrub.held_count(control.key) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_running_engine_keeps_an_ended_controls_values_past_the_answer_to_its_release(
+    catalog, engines, monkeypatch
+):
+    """
+    The IGlobals' teardown may print the control's credentials, on stdout, while the answer to their release comes on
+    the data channel: a teardown line can still be unread when the answer lands. Neither a full release's answer nor
+    a scoped one (a configuration it retires) ends the masking; the engine's end does.
+    """
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import EngineState
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    engine = control.task
+    engine.state = EngineState.RUNNING
+    answered = asyncio.Event()
+
+    async def release_globals(control_id, global_key=None):
+        await answered.wait()
+        return True
+
+    monkeypatch.setattr(engine, 'release_globals', release_globals)
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+
+    ts._unregister_control(control)
+    await asyncio.sleep(0)
+    assert credential_scrub.held_count(control.key) > 0, 'kept while the release is out'
+
+    answered.set()
+    ts._release_control_globals(engine, control, 'retired-configuration')
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert credential_scrub.held_count(control.key) > 0, 'kept past both answers'
+
+    engine._end_output()
+    assert credential_scrub.held_count(control.key) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_slot_a_request_still_holds_masks_its_teardown_after_the_release_is_answered(
+    catalog, engines, monkeypatch
+):
+    """
+    The engine answers a release before a slot a binding still holds has ended: that slot's endGlobal runs at the
+    binding's own release and may print the key. The control has ended meanwhile; its values keep masking the
+    engine's text past its last request here, and go when the engine's output ends.
+    """
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import EngineState
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    engine = control.task
+    engine.state = EngineState.RUNNING
+    _capture(ts)
+    _unlogged(engine)
+
+    async def release_globals(control_id, global_key=None):
+        return True
+
+    monkeypatch.setattr(engine, 'release_globals', release_globals)
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+
+    # A request of the control is in flight on the engine, holding its slot, when the control ends
+    with engine.request_in_flight(control.key):
+        ts._unregister_control(control)
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert credential_scrub.held_count(control.key) > 0, 'the release was answered; the held slot has not ended'
+
+        # The held slot's teardown prints the key as the request ends: masked
+        teardown = {'output': f'endGlobal closing session with {HANDED_OUT}'}
+        await engine.on_event({'event': 'output', 'body': teardown})
+        # The body is masked in place; the engine also stamps its routing members on it, so the output alone is compared
+        assert teardown['output'] == 'endGlobal closing session with ***'
+
+    # The last request ended, and a teardown line may still be on its way: the values stay until the output ends
+    assert credential_scrub.held_count(control.key) > 0
+    late = {'output': f'endGlobal closed session {HANDED_OUT}'}
+    await engine.on_event({'event': 'output', 'body': late})
+    assert late['output'] == 'endGlobal closed session ***'
+
+    engine._end_output()
+    assert credential_scrub.held_count(control.key) == 0
+
+
+@pytest.mark.asyncio
+async def test_what_a_fetch_hands_out_comes_back_masked_in_that_controls_engine_events(catalog, engines, monkeypatch):
+    """
+    A fetch answered by the real handler registers what it handed out: the password, and the user and password as an
+    HTTP Basic header, then come back masked in that control's engine events. The plain user is not masked.
+    """
+    import base64
+
+    from ai.modules.task import credential_scrub, node_credentials
+
+    password = 'placeholder-write-password-42'
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    engine = control.task
+    task_events, server_events = _capture(ts)
+    logs = _logged(engine)
+    control.credentials = {
+        'local_1': SimpleNamespace(account=SimpleNamespace(row_id='row-1', provider='postgres'), scopes=None)
+    }
+    monkeypatch.setattr(node_credentials, '_control_of', lambda task, arguments: (control, None))
+    monkeypatch.setattr(node_credentials, '_declaration', lambda control, node_id, type_name: (None, {}))
+    monkeypatch.setattr(
+        node_credentials,
+        '_read_row',
+        lambda row_id, type_name, hosted=False: ({'user': 'svc-writer', 'password': password}, frozenset({'password'})),
+    )
+    try:
+        reply = await node_credentials._answer(engine, {'node': 'local_1', 'type': 'postgres', 'correlationId': 'c1'})
+        assert reply.body['fields']['password'] == password, 'the node is handed the value itself'
+
+        basic = base64.b64encode(f'svc-writer:{password}'.encode()).decode()
+        printed = f'user svc-writer; login {password}; Authorization: Basic {basic}'
+        await engine.on_event({'event': 'output', 'body': {'category': 'console', 'output': printed}})
+        await engine.on_event({'event': 'apaevt_status_error', 'body': {'message': printed}})
+    finally:
+        credential_scrub.release_control(control.key)
+
+    seen = _everything_sent(task_events, server_events, *logs) + repr(engine._status.errors)
+    for value in (password, basic):
+        assert value not in seen
+    assert 'svc-writer' in seen and seen.count('***') >= 4

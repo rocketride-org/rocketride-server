@@ -440,6 +440,21 @@
 		"description": "The Mistral AI API, with an API key.",
 		"properties": ["llm_mistral.apikey"]
 	},
+	"test": {
+		"profiles": ["mistral-large-2512"],
+		// A dummy key: the mocked SDK sends nothing
+		"connection": { "secretFields": { "apikey": "mistral-mock-placeholder-for-tests" } }, // gitleaks:allow
+		"outputs": ["answers"],
+		"cases": [
+			{
+				"name": "LLM returns mock response",
+				"text": "What is 2+2?",
+				"expect": {
+					"answers": { "contains": "Mock LLM response" }
+				}
+			}
+		]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "mistral-large",
