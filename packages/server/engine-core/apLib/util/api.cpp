@@ -37,7 +37,7 @@ namespace ap::util {
 ///		short. Anything else is reported by its LENGTH, which is enough to
 ///		find the value without carrying it
 //-----------------------------------------------------------------------------
-static bool printableKeys(TextView keys) noexcept {
+bool printableEnvKeys(TextView keys) noexcept {
     static constexpr size_t Longest = 128;
     if (!keys || keys.size() > Longest) return false;
     for (const auto chr : keys) {
@@ -95,7 +95,7 @@ bool refuseEnvRead(const char *text, size_t length,
                          ? "does not read its environment after start"
                          : "has no value set for that environment variable";
 
-    if (printableKeys(keys))
+    if (printableEnvKeys(keys))
         LOG(Error, "This engine", why, "- left unexpanded:", keys);
     else
         LOG(Error, "This engine", why,

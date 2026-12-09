@@ -27,6 +27,26 @@ namespace ap::util {
 
 //-----------------------------------------------------------------------------
 /// @details
+///		WHETHER THE TEXT BETWEEN A `$ENV[...]`'s BRACKETS MAY BE PRINTED.
+///
+///		True only when it has the shape of a variable list - name characters
+///		and commas, nothing else, and short. On a hosted engine that text is
+///		a TENANT's, of any length and any content, so anything else is
+///		reported by its length instead of carried into a log line or an
+///		error sentence.
+///
+///		Shared rather than copied: the log line in this layer and the task's
+///		own failure sentence in the engine both ask it, so the two cannot
+///		drift into different ideas of what is safe to print
+///	@param[in]	keys
+///		The text between the brackets
+///	@returns
+///		True when it is safe and useful to print as written
+//-----------------------------------------------------------------------------
+ROCKETRIDE_CORE_API bool printableEnvKeys(TextView keys) noexcept;
+
+//-----------------------------------------------------------------------------
+/// @details
 ///		WHETHER AN ENVIRONMENT READ MAY NOT PROCEED, and the one place that
 ///		question is asked. True means the text must be left exactly as
 ///		written and nothing read.

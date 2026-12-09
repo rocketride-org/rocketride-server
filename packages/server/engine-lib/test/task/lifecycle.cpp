@@ -369,6 +369,25 @@ TEST_CASE("task::a macro the expansion could not read fails that task") {
         }
     }
 
+    SECTION("the key text is BOUNDED, because a sentence travels further") {
+        // On a hosted engine the text between the brackets is a tenant's,
+        // of any length and any content, and an error sentence goes further
+        // than a log line. The same helper bounds both, so the two cannot
+        // drift into different ideas of what is safe to print
+        REQUIRE(util::printableEnvKeys("RR_ONE,RR_TWO"));
+        REQUIRE_FALSE(util::printableEnvKeys("a secret sentence with spaces"));
+        REQUIRE_FALSE(util::printableEnvKeys(Text(200, 'A')));
+        REQUIRE_FALSE(util::printableEnvKeys(""));
+
+        // And the names the check hands back are still the names, so a
+        // bounded sentence is the only thing that changes
+        auto tree = failure(
+            R"({"config": {"apikey": "$ENV[RR_NOT_SET_7f3a1c00]"}})");
+        Text where, key;
+        REQUIRE(task::unexpandedEnvAt(tree, where, key));
+        REQUIRE(util::printableEnvKeys(key));
+    }
+
     SECTION("a task whose macros all expanded is not failed") {
         auto tree = failure(R"({"config": {"k": "plain", "n": 7}})");
         Text where, key;

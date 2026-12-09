@@ -390,10 +390,37 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     // misspelled variable name in one task's configuration took the whole
     // process down. The NAMES are safe to print - they are what the task
     // asked for, never what the variable held
-    if (Text where, key; unexpandedEnvAt(value, where, key))
+    if (Text where, key; unexpandedEnvAt(value, where, key)) {
+        // WORDED BY THE REASON, not by a guess. A string reaches here
+        // because the expansion would not proceed, and there are two
+        // reasons for that: the variable is not set, or this engine has
+        // sealed its environment. On a sealed engine the doors and the
+        // backstop refuse a macro before the expansion runs, so this line
+        // is not expected to be reached sealed at all - but "no value is
+        // set" would be a false statement if it ever were, so the latch is
+        // asked rather than assumed.
+        //
+        // And the key text is bounded by the SAME helper the log line uses:
+        // on a hosted engine it is a tenant's, of any length and any
+        // content, and an error sentence travels further than a log line
+        if (application::environmentSealed())
+            return APERRL(Job, Ec::InvalidParam,
+                          "This engine does not read its environment after "
+                          "start, so the $ENV[...] macro at",
+                          where, "was not expanded");
+
+        if (util::printableEnvKeys(key))
+            return APERRL(Job, Ec::InvalidParam,
+                          "This engine could not expand the $ENV[...] macro "
+                          "at",
+                          where, "- no value is set for", key);
+
         return APERRL(Job, Ec::InvalidParam,
                       "This engine could not expand the $ENV[...] macro at",
-                      where, "- no value is set for", key);
+                      where, "- the variable it names could not be read, and "
+                             "its text is of length",
+                      key.size());
+    }
 
     // At this point we need setup some global state from the top level options
     if (auto paths = value.lookup<config::Paths>("paths"))
