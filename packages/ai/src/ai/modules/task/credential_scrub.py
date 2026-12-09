@@ -499,8 +499,11 @@ def _mask_with(text: str, forms: Sequence[str]) -> str:
     """
     spans: List[Tuple[int, int]] = []
     for form in forms:
-        size = len(form)
         start = text.find(form)
+        if start == -1:
+            # Most lines hold none of the forms: one search each, and nothing more per form
+            continue
+        size = len(form)
         period = 0
         while start != -1:
             end = start + size

@@ -329,21 +329,11 @@ async def test_a_value_a_node_fetched_reaches_no_reader_and_its_data_arrives_as_
 
     replies = [value for kind, value in seen if kind == 'reply']
     statuses = [value for kind, value in seen if kind == 'status']
-
-    # The negative control: the node's output text is pipeline data and arrives exactly as written, on both engines
-    outputs = [text for reply in replies for text in (reply.get('text') or [])]
-    assert sum(f'test_credentials data {SECRET}' in text for text in outputs) == 3, replies
-
-    # The node's text reached the readers, masked: the search below looks at text that was there
     errors = [reply['error'] for reply in replies if 'error' in reply]
-    assert len(errors) == 2 and all('test_credentials raise ***' in error for error in errors), errors
     texts = [json.dumps(event, default=str) for event in events]
-    assert any('***' in text for text in texts), 'no masked text reached the client'
-    # Each shared publication's own events reached the client masked too, not only the private run's
-    for project in [value for kind, value in seen if kind == 'shared project']:
-        assert any(project in text and '***' in text for text in texts), f'no masked event of {project}'
 
-    # No reader's text holds the secret in any form: replies other than the output, statuses, events, files, log
+    # No reader's text holds the secret in any form: replies other than the output, statuses, events, files, log.
+    # Searched first, so it runs whatever the checks below find
     places = {'error replies': '\n'.join(errors), 'statuses': json.dumps(statuses, default=str)}
     places['events'] = json.dumps(events, default=str)
     places['server log'] = server['log'].read_bytes().decode('utf-8', 'replace')
@@ -351,6 +341,23 @@ async def test_a_value_a_node_fetched_reaches_no_reader_and_its_data_arrives_as_
         places[f'store {path}'] = text
     for path, text in _files_text(server['root'] / 'spool').items():
         places[f'spool {path}'] = text
-    assert any(name.startswith(('store', 'spool')) for name in places), 'no run log was written'
     leaks = {name: _holding(text) for name, text in places.items() if _holding(text)}
     assert leaks == {}, leaks
+    assert any(name.startswith(('store', 'spool')) for name in places), 'no run log was written'
+
+    # The negative control: the node's output text is pipeline data and arrives exactly as written, on both engines
+    outputs = [text for reply in replies for text in (reply.get('text') or [])]
+    assert sum(f'test_credentials data {SECRET}' in text for text in outputs) == 3, replies
+
+    # The node's text reached the readers, masked: the search above looked at text that was there
+    assert len(errors) == 2 and all('test_credentials raise ***' in error for error in errors), errors
+    assert any('***' in text for text in texts), 'no masked text reached the client'
+
+    # Each shared publication's holder was sent what a shared engine routes a holder: its own status and its task's
+    # lifecycle (TaskEngine._route). The node's own lines on a shared engine carry no request tree, so they go to
+    # the operations stream, so the search above covered every stream this holder is sent. The operations stream is
+    # not visible to this test (its person is no platform operator); its masking is proven in process by
+    # test_event_routing.test_on_a_shared_engine_with_two_holders_no_value_reaches_a_holder_a_run_log_or_the_operations_stream
+    for project in [value for kind, value in seen if kind == 'shared project']:
+        routed = {event.get('event') for event, text in zip(events, texts) if project in text}
+        assert {'apaevt_status_update', 'apaevt_task'} <= routed, (project, routed)
