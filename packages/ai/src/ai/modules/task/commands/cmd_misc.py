@@ -691,7 +691,9 @@ class MiscCommands(DAPConn):
                     'components': [submitted.get('component') or {}],
                 }
             )
-            placeholder_errors = validate_placeholders(as_pipeline)
+            # No pipeline takes a ${...} placeholder: one entry per field holding one, as written (an app's pipe
+            # is a registry version, whose entry says to publish it again)
+            placeholder_errors = validate_placeholders(as_pipeline, version=bool(by_reference))
             # Every engine refuses the engine's $ENV[...] macro at every start (task_engine.hosted_refusal), so
             # validate says so first: in the text as written, and in what its references resolve to (the start
             # checks the resolved pipeline), each named as submitted, never by the resolved text

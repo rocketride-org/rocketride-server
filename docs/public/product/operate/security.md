@@ -27,12 +27,12 @@ more than one provider. The pipeline names no key:
 }
 ```
 
-A few nodes still declare their own key field (such as `tool_n8n`'s `apiKey`
-or `telegram`'s `botToken`). That field holds a `${ROCKETRIDE_...}` reference,
-never the key, and the value comes from the environment the run is started
-from. Otherwise `${ENV_VAR}` substitution is for non-secret configuration. Only
-`ROCKETRIDE_`-prefixed variables are substituted — a reference to any other
-variable is replaced with `<REDACTED>`. See [Best Practices: Credential management](/guides/best-practices#credential-management).
+A node's key belongs in its connection. A node that still declares its own
+key field holds what is written in that field, in the pipeline itself, so
+treat such a pipeline file as a secret (see [Pipeline file security](#pipeline-file-security)).
+No pipeline holds a `${...}` placeholder: a value is never filled in from an
+environment at run time (see the placeholder rule under
+[Pipeline process isolation](#pipeline-process-isolation)). See [Best Practices: Credential management](/guides/best-practices#credential-management).
 
 ## Pipeline process isolation
 
@@ -56,15 +56,11 @@ inherit the engine's full environment, only an allowlist:
 No `ROCKETRIDE_` variable reaches a task, on any engine, whatever
 `RR_SUBPROCESS_ENV` names (a bare `*` included). `ROCKETRIDE_` is the clients'
 namespace: the address and key an SDK, the CLI or the extension reads, and
-values a client may write (a request's `env`, the account's environment). A
-pipeline still uses those values: a `${ROCKETRIDE_OPENAI_KEY}` in a node's
-configuration is filled in by the server, before the task reads its
-configuration, from the run's environment chain (your organisation's, team's
-and user's values, or the server's own `ROCKETRIDE_` environment on a
-self-hosted install); values sent with a single call fill it only on the
-caller's own dev run. The value reaches the node as configuration, never as a
-variable of the task's process (and a pipeline may not read the engine's
-environment itself: see the `$ENV[...]` rule below). A program a
+values a client may write (a request's `env`, the account's environment).
+Those values do not reach a pipeline either: no pipeline holds a `${...}`
+placeholder (the placeholder rule below), and a pipeline may not read the
+engine's environment itself (the `$ENV[...]` rule below). A node's value is
+its connection, or what its setting holds. A program a
 node starts (a stdio MCP server, say) gets no `ROCKETRIDE_` variable from the
 engine either; one it needs goes in that node's own environment setting. The
 engine's own settings are `RR_` names, which a task does not get unless listed
@@ -195,19 +191,39 @@ the platform left in a task's environment on a hosted engine, the operator's
 on a self-hosted one. The check is wider than the engine's own trigger: any
 case, with each `%name%` able to stand for any text, anywhere in a key or a
 value, at any depth, in the components, their configuration and the
-pipeline's own fields, as written and once its `${ROCKETRIDE_*}` references
-are filled in (so a stored setting whose value holds `$ENV[`, or fills a
-placeholder whose value does, counts like any other value; nothing is
-decrypted first). Validate reports each place, and every start refuses the
-run before an engine starts, with:
+pipeline's own fields (a stored setting's value counts like any other value;
+nothing is decrypted first). Validate reports each place, and every start
+refuses the run before an engine starts, with:
 
-> `<component>: <field> holds $ENV[...], which the engine would read from its own environment; no engine takes one. Put the value in the node’s settings or its connection, or name a ROCKETRIDE_ variable of your org, team or user as ${ROCKETRIDE_NAME}.`
+> `<component>: <field> holds $ENV[...], which the engine would read from its own environment; no engine takes one. Put the value in the node’s settings or its connection.`
 
 It names the component and the field, never the value. A pipeline's own
 argument that could spell `$ENV[`, and the `trace` parameter of `POST /task`,
 refuse the run in the same way: `The pipeline argument <option> holds $ENV[...],
 which the engine would read from its own environment; no engine takes one.
 Remove it from the arguments.`
+
+On every engine, hosted or self-hosted, a pipeline may not hold a `${...}`
+placeholder either, whatever its name (`${ROCKETRIDE_OPENAI_KEY}`, `${HOME}`)
+and wherever it sits: in any key or value of the components, their
+configuration or the pipeline's own fields, alone or inside a longer string.
+A placeholder would be read from the environment the run happens in, so the
+same pipeline would do one thing for one caller and another for the next. A
+secret belongs in the node's connection, and any other value is written in
+the node's setting. Validate reports each field that holds one, and every
+start refuses the run before an engine starts, with:
+
+> `<component>: <field> holds ${ROCKETRIDE_<NAME>}, which would be read from the environment the run happens in; no pipeline takes one. Choose a connection for the node for a secret, or write the value in the node's setting.`
+
+A published version holding one is refused at its start with the same
+sentence, ending `..., and publish it again.`: write the value, publish the
+pipeline again, and the new version starts. Nothing is rewritten for you. A
+pipeline's own argument holding one, and the `trace` parameter of
+`POST /task`, refuse the run too: `The pipeline argument <option> holds
+${<NAME>}, which would be read from the environment the run happens in; no
+pipeline takes one. Remove it from the arguments.` The values kept as your
+organisation's, team's or user's variables stay where they are; no pipeline
+reads them.
 
 On every engine, a pipeline's own copy of an option the engine sets on a
 task's command line is not passed to the task: `--autoterm`, `--monitor`,
@@ -391,10 +407,12 @@ tokens until `MCP_EXPECTED_AUDIENCE` is set; see
 
 ## Pipeline file security
 
-A `.pipe` file is plain JSON. When you use `${ENV_VAR}` substitution, the key
-stays in the environment and never touches disk in the pipeline file. When you
-embed a key directly (for quick local testing), it is stored in plain text —
-treat the file as a secret.
+A `.pipe` file is plain JSON, and what a node's setting holds is stored in it
+in plain text. Keep keys out of it: choose a connection for the node, and the
+pipeline names no key at all. A key written into a node's own setting (for
+quick local testing) is stored in plain text — treat that file as a secret.
+A pipeline holds no `${...}` placeholder, so nothing in it is filled in from an
+environment at run time.
 
 Do not commit `.pipe` files containing embedded credentials to version control.
 Add them to `.gitignore`:
@@ -403,9 +421,8 @@ Add them to `.gitignore`:
 *.pipe
 ```
 
-In CI/CD, pass the pipeline file through a secrets-expansion step before
-passing it to `rocketride start`, or inject keys via environment variables and
-use `${...}` references.
+In CI/CD, keep keys in connections on the server the pipeline runs on; the
+pipeline file then holds none.
 
 ## Dependency scanning
 

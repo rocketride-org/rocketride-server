@@ -39,7 +39,6 @@ import pytest
 
 from ai.modules.task import caller_stamp
 from ai.modules.task.launcher.base import LaunchLine
-from ai.modules.task.pipeline import validate_placeholders
 from ai.modules.task.task_control import DeploymentRef, typed_caller_config
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_server_facade import _InProcessConn
@@ -52,54 +51,6 @@ catalog = sharing.catalog
 engines = sharing.engines
 deployments = sharing.deployments
 serving = sharing.serving
-
-# =============================================================================
-# PLACEHOLDER VALIDATION
-# =============================================================================
-
-
-def test_a_placeholder_in_a_config_value_naming_a_rocketride_variable_is_legal():
-    pipeline = _pipeline(instructions=['${ROCKETRIDE_TONE}'])
-    assert validate_placeholders(pipeline) == []
-
-
-@pytest.mark.parametrize(
-    ('mutate', 'where'),
-    [
-        # A placeholder id is reported under the id as written
-        (lambda p: p['components'][1].update(id='${ROCKETRIDE_ID}'), '${ROCKETRIDE_ID}'),
-        (lambda p: p['components'][1].update(provider='${ROCKETRIDE_PROVIDER}'), 'prompt_1'),
-        (
-            lambda p: p['components'][1]['input'].__setitem__(0, {'lane': 'questions', 'from': '${ROCKETRIDE_FROM}'}),
-            'prompt_1',
-        ),
-        (lambda p: p.update(source='${ROCKETRIDE_SOURCE}'), 'pipeline'),
-    ],
-)
-def test_a_placeholder_outside_a_config_value_is_an_error(mutate, where):
-    """Ids, providers, connections and the source cannot vary per caller: they are what the pipeline IS."""
-    pipeline = _pipeline()
-    mutate(pipeline)
-    errors = validate_placeholders(pipeline)
-    assert [e['id'] for e in errors] == [where]
-    assert 'only allowed in a component config value' in errors[0]['message']
-
-
-def test_a_placeholder_outside_the_rocketride_prefix_is_an_error():
-    """${HOME} in a config value would reach into the server's own environment (plan 0 S5)."""
-    errors = validate_placeholders(_pipeline(instructions=['${HOME}']))
-    assert errors == [{'id': 'prompt_1', 'message': 'placeholder ${HOME} must name a ROCKETRIDE_* variable'}]
-
-
-@pytest.mark.asyncio
-async def test_start_refuses_a_pipeline_with_a_placeholder_outside_a_config_value(catalog, engines):
-    """A provider that varies per caller is refused at start (a placeholder id fails the address grammar first)."""
-    ts = _server()
-    pipeline = _pipeline()
-    pipeline['components'][1]['provider'] = '${ROCKETRIDE_PROVIDER}'
-    with pytest.raises(TaskError) as err:
-        await _start(ts, pipeline)
-    assert err.value.code == TaskError.INVALID_ARGUMENT and err.value.field == 'pipeline'
 
 
 # =============================================================================

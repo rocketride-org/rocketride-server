@@ -160,11 +160,13 @@ from .engine_key import (
 )
 from .interfaces import source_kind
 from .pipeline import (
+    PLACEHOLDER,
     _holds_engine_env_macro,
     engine_env_macro_errors,
     references_env,
     resolve_pipeline_env,
     substituted_env,
+    validate_placeholders,
 )
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
@@ -999,6 +1001,23 @@ def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
     return macros[0]['message'] if macros else None
 
 
+def _placeholder_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
+    """
+    The first place ``pipeline`` holds a ``${...}`` placeholder, as its refusal words it, or None.
+
+    No pipeline takes one, on any engine (``pipeline.validate_placeholders``). Asked of the spec as written:
+    a placeholder the server fills would no longer show once filled.
+
+    Args:
+        pipeline: The spec as written.
+
+    Returns:
+        The refusal, or None.
+    """
+    placeholders = validate_placeholders(pipeline)
+    return placeholders[0]['message'] if placeholders else None
+
+
 # Nodes a hosted (SaaS) engine refuses to launch. The canvas already hides
 # `nosaas` services, but a pipeline can reach the engine without the canvas,
 # so the engine enforces the same rule itself. Any service built on the MCP
@@ -1260,30 +1279,40 @@ def _is_trace_levels(value: str) -> bool:
 
 def _arg_macro_refusal(arg: str) -> Optional[str]:
     """
-    Why one pipeline argument that could spell the engine's ``$ENV[...]`` macro refuses the start, or None.
+    Why one pipeline argument that reads an environment refuses the start, or None.
 
-    The engine's macro expansion reads its own environment for a ``$ENV[...]`` in a variable's value, and an
-    option becomes such a variable (``--trace`` is ``%trace%``). No engine takes one, hosted or not.
+    Two ways, each refused on every engine, hosted or not. The engine's macro expansion reads its own
+    environment for a ``$ENV[...]`` in a variable's value, and an option becomes such a variable (``--trace``
+    is ``%trace%``). A ``${...}`` placeholder would be read from the environment the run happens in, which no
+    pipeline takes (``pipeline.validate_placeholders``), its arguments included.
 
     Args:
         arg: One token.
 
     Returns:
-        The refusal, naming the option, never the token's text; or None.
+        The refusal, naming the option (and a placeholder as written), never the token's value; or None.
     """
-    if not _holds_engine_env_macro(arg):
-        return None
     option, equals, _ = arg.partition('=')
     named = f'The pipeline argument {option}' if arg.startswith('-') and equals else 'A pipeline argument'
-    return (
-        f'{named} holds $ENV[...], which the engine would read from its own environment; no engine takes one. '
-        'Remove it from the arguments.'
-    )
+    if _holds_engine_env_macro(arg):
+        return (
+            f'{named} holds $ENV[...], which the engine would read from its own environment; no engine takes one. '
+            'Remove it from the arguments.'
+        )
+    placeholder = PLACEHOLDER.search(arg)
+    if placeholder:
+        return (
+            f'{named} holds ${{{placeholder.group(1)}}}, which would be read from the environment the run happens '
+            'in; no pipeline takes one. Remove it from the arguments.'
+        )
+    return None
 
 
 def pipeline_args_macro_refusal(args: Iterable[str]) -> Optional[str]:
     """
-    On EVERY engine, the first of a pipeline's own arguments that could spell ``$ENV[...]``, as its refusal, or None.
+    On EVERY engine, the first pipeline argument that reads an environment, as its refusal, or None.
+
+    One that could spell ``$ENV[...]``, or that holds a ``${...}`` placeholder (``_arg_macro_refusal``).
 
     A self-hosted engine's part of the arguments policy (a hosted or shared-host engine applies the whole of it,
     ``hosted_pipeline_args_refusal``, which begins with the same question). Each token after the shell split
@@ -1651,8 +1680,9 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     environment still sets a variable it once read (``engine_env_violation``),
     a test node outside a development layout (``refused_test_node``), and a
     string that holds the engine's ``$ENV[...]`` macro
-    (``pipeline.engine_env_macro_errors``): a pipeline reads no engine's
-    environment, a self-hosted one's included. On a hosted engine only: the
+    (``pipeline.engine_env_macro_errors``) or a ``${...}`` placeholder
+    (``pipeline.validate_placeholders``): a pipeline reads no environment, a
+    self-hosted engine's included. On a hosted engine only: the
     hosted policy (nosaas nodes, the stdio MCP transport;
     ``saas_pipeline_violation``). The name is the hosted policy's, which came
     first; the server calls it on every control either way.
@@ -1682,9 +1712,9 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     refusal = refusal or refused_test_node(pipeline, get_service)
 
     # Step 2: on every engine, no string may hold the engine's $ENV[...] macro, which the engine would expand
-    # from the task's own environment; the pipeline as it will run, its ${ROCKETRIDE_*} values resolved, so a
-    # variable cannot carry one in either
-    refusal = refusal or _env_macro_refusal(pipeline)
+    # from the task's own environment, nor a ${...} placeholder, which would be read from the environment the
+    # run happens in (a caller passes the spec as written for this; see _placeholder_refusal)
+    refusal = refusal or _env_macro_refusal(pipeline) or _placeholder_refusal(pipeline)
     if refusal or not _is_saas_engine():
         return refusal
 
@@ -6473,7 +6503,8 @@ class TaskEngine(DAPBase):
             # the MCP transport or the HydraDB endpoint; the server checks every
             # control's own config before it holds it
             if not self.shared:
-                refusal = hosted_refusal(resolved)
+                # A placeholder first, on the spec as written: once filled it would no longer show
+                refusal = _placeholder_refusal(self._pipeline) or hosted_refusal(resolved)
                 if refusal:
                     raise ValueError(refusal)
 
