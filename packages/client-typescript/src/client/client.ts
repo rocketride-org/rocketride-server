@@ -925,6 +925,22 @@ export class RocketRideClient extends DAPClient {
 			}
 
 			const body = (response.body ?? {}) as unknown as ServerInfoResult;
+			// `version` is a string in every released type, and the server sends an OBJECT there:
+			// rocketlib.getVersion() returns { version, hash, stamp }. So the string is taken out
+			// of it and the object is kept whole under `build`. A server that sends a plain string
+			// is left alone and gets no `build`, which is what an older one does. Nothing invents a
+			// version: a probe without one stays without one, rather than reporting an empty string
+			// as though the server had answered.
+			const reported: unknown = body.version;
+			if (reported !== null && typeof reported === 'object') {
+				body.build = reported as ServerInfoResult['build'];
+				const inner = (reported as { version?: unknown }).version;
+				if (typeof inner === 'string') {
+					body.version = inner;
+				} else {
+					delete (body as { version?: unknown }).version;
+				}
+			}
 			// Resolve the endpoints HERE, where the probed URI is known, so
 			// consumers always receive absolute URLs and never branch on
 			// presence — a pre-endpoints server or an 'origin' sentinel both
