@@ -3,7 +3,7 @@
 		{
 			"id": "webhook_1",
 			"provider": "webhook",
-			"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "webhook" },
+			"config": { "hideForm": true, "mode": "Source", "type": "webhook" },
 			"ui": { "position": { "x": 20, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
