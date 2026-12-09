@@ -465,17 +465,30 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
 }
 
 //-----------------------------------------------------------------------------
-// AN OLD PROVIDER NAME IS NOW AN UNKNOWN PROVIDER
+// AN OLD PROVIDER NAME IS LEFT ALONE: NOT RENAMED, AND NOT JUDGED HERE.
 //
 // upgradeComponent renamed a few providers as a pipeline ran - tool_falkordb
 // to graph_falkordb and db_neo4j to graph_neo4j, when those nodes moved onto
 // the graph base class - and refused the three removed Outlook services by
-// name. Nothing converts now, so a pipeline still naming one of them is
-// refused as any unknown provider is.
+// name. Both are gone with it, and what this function does with such a name
+// now is NOTHING: it passes it through untouched.
 //
-// This case exists so the change is visible as the person experiences it
-// rather than only as a deletion in a diff: what they get is an unknown
-// provider, and the answer is to re-save the pipeline from the editor.
+// THIS CASE SAID THE WRONG THING FIRST, and the correction is the point of
+// the comment. It asserted that an old name is "refused as any unknown
+// provider is", and the first build of it showed that assertion failing on
+// tool_falkordb - which does not exist as a node here, only graph_falkordb
+// does. The reason is that `PipelineConfig::validate` NEVER looked a
+// provider up: its Rule 2 asks only that `provider` is a non-empty string
+// (pipeline_config.cpp), and the resolution against the catalogue happens
+// where a component is actually built. The refusal an old name used to meet
+// AT THIS CALL came from upgradeComponent itself, which this change
+// removes - so removing it does not move that refusal elsewhere, it takes
+// it away from this function, and a name's existence is judged by whoever
+// resolves it.
+//
+// So the assertions are what is true: the name is unchanged, and this form
+// of validate accepts it. Whoever reads a failure of this case should
+// suspect a rename coming back, not an unknown provider going unnoticed.
 //-----------------------------------------------------------------------------
 TEST_CASE("PipelineConfig::an old provider name is not renamed any more") {
     // Parsed, for the reason the marker case gives: the constructor takes a
@@ -491,19 +504,34 @@ TEST_CASE("PipelineConfig::an old provider name is not renamed any more") {
         return root;
     };
 
-    // The rename is gone: this is not turned into graph_falkordb
+    // THE RENAME IS GONE: this is not turned into graph_falkordb, which is
+    // the whole of what this function's removal changed about the name
     PipelineConfig renamed(pipelineNaming("tool_falkordb"));
-    auto ccode = renamed.validate(false);
-    REQUIRE(ccode);
+    REQUIRE_NO_ERROR(renamed.validate(false));
     REQUIRE(renamed.root()["pipeline"]["components"][0u]["provider"].asString()
             == "tool_falkordb");
 
-    // And a removed service is refused the same ordinary way, with no
-    // special sentence of its own any more
-    PipelineConfig removed(pipelineNaming("outlook-personal"));
-    REQUIRE(removed.validate(false));
+    // db_neo4j the same, and it is worth naming both: they were the two
+    // renames, and a single case over one of them would not notice the
+    // other coming back
+    PipelineConfig alsoRenamed(pipelineNaming("db_neo4j"));
+    REQUIRE_NO_ERROR(alsoRenamed.validate(false));
+    REQUIRE(alsoRenamed.root()["pipeline"]["components"][0u]["provider"]
+                .asString()
+            == "db_neo4j");
 
-    // The control: a provider the engine has still validates
+    // AND A REMOVED SERVICE NO LONGER HAS A SENTENCE OF ITS OWN HERE. It
+    // used to be refused by this call, by name, with an explanation; that
+    // refusal lived in upgradeComponent and went with it. The name passes
+    // through, and the component's existence is somebody else's question
+    PipelineConfig removed(pipelineNaming("outlook-personal"));
+    const auto ccode = removed.validate(false);
+    REQUIRE_NO_ERROR(ccode);
+    REQUIRE(removed.root()["pipeline"]["components"][0u]["provider"].asString()
+            == "outlook-personal");
+
+    // The control: a provider the engine really has validates the same way,
+    // so the three above are not passing because validate stopped working
     PipelineConfig known(pipelineNaming("webhook"));
     REQUIRE_NO_ERROR(known.validate(false));
 }
