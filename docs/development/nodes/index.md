@@ -789,11 +789,8 @@ contract above. In order:
 
 1. **Definition.** Rewrite `preconfig` / `fields` / `shape` as
    `propertyDefinitions` / `properties` by hand, following
-   [the services schema](services-schema.md). There is no converter: the
-   `rocketride node convert` command and the server-side pipeline conversion
-   were both removed, so nothing rewrites a definition or a saved pipeline for
-   you. A pipeline saved against the old definition has to be opened and saved
-   against the new one.
+   [the services schema](services-schema.md). Nothing converts a node
+   definition: the `rocketride node convert` command is removed.
 2. **Layout.** Move each class into its own file (`IGlobal.py`,
    `IInstance.py`, `IEndpoint.py`, `IValidator.py`) and leave `__init__.py`
    with the license header only.
