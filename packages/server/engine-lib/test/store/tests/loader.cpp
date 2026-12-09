@@ -492,6 +492,119 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
 }
 
 //-----------------------------------------------------------------------------
+// MUTATING A CONFIG UNDER A LIVE ITERATOR RAISES, AND THE PROCESS LIVES
+//
+// IJsonIterator holds `current` and `end` as iterators into the json value's
+// own storage. Any mutator that erases a member or moves that storage leaves
+// them pointing at freed memory, and next() then compares and dereferences
+// them - undefined behaviour, not an error, so the likely outcome is the
+// engine process and every task in it.
+//
+// THE HOLE IS OLDER THAN THE DELETE FIX BESIDE IT. clear, remove, append and
+// an inserting setitem all reassign or reallocate the value (each does
+// m_pjson->operator=(...) or grows the array), so each could already invalidate
+// a live iterator before this change. What the delete adds is one more way in,
+// and the most likely one a node author reaches: deleting a key while looping
+// over the config. One mutation counter closes all of them at once.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
+    engine::python::LockPython lock;
+
+    json::Value value;
+    value["a"] = 1;
+    value["b"] = 2;
+    value["c"] = 3;
+
+    py::object live = py::cast(engine::python::IJson(&value));
+
+    // One step in, so the iterator is genuinely mid-iteration and holds a
+    // position that a mutation can invalidate
+    const auto midIteration = [&live]() {
+        py::object iterator = live.attr("__iter__")();
+        iterator.attr("__next__")();
+        return iterator;
+    };
+
+    const auto said = [](py::object &iterator) {
+        try {
+            iterator.attr("__next__")();
+        } catch (const py::error_already_set &raised) {
+            return std::string(py::str(raised.value()));
+        }
+        return std::string{};
+    };
+
+    SECTION("a delete under it") {
+        py::object iterator = midIteration();
+        live.attr("__delitem__")("c");
+        auto message = said(iterator);
+        REQUIRE(message.find("changed size during iteration")
+                != std::string::npos);
+    }
+
+    SECTION("a clear under it") {
+        py::object iterator = midIteration();
+        live.attr("clear")();
+        auto message = said(iterator);
+        REQUIRE(message.find("changed size during iteration")
+                != std::string::npos);
+    }
+
+    SECTION("a setitem that ADDS a key under it") {
+        py::object iterator = midIteration();
+        live.attr("__setitem__")("d", 4);
+        auto message = said(iterator);
+        REQUIRE(message.find("changed size during iteration")
+                != std::string::npos);
+    }
+
+    SECTION("but a setitem that REPLACES a value does not, as in Python") {
+        py::object iterator = midIteration();
+        live.attr("__setitem__")("a", 99);
+        REQUIRE(said(iterator).empty());
+    }
+
+    SECTION("and an iterator made AFTER the mutation works") {
+        live.attr("__delitem__")("c");
+
+        std::vector<std::string> keys;
+        for (auto key : live) keys.push_back(py::cast<std::string>(py::str(key)));
+        REQUIRE(keys == std::vector<std::string>{"a", "b"});
+    }
+
+    SECTION("an array: insert, append and remove under a live iterator") {
+        json::Value list(json::arrayValue);
+        list[0] = 1;
+        list[1] = 2;
+        py::object array = py::cast(engine::python::IJson(&list));
+
+        const char *which = nullptr;
+        SECTION("insert") { which = "insert"; }
+        SECTION("append") { which = "append"; }
+        SECTION("remove") { which = "remove"; }
+
+        py::object iterator = array.attr("__iter__")();
+        iterator.attr("__next__")();
+
+        if (std::string(which) == "insert")
+            array.attr("insert")(0, 9);
+        else if (std::string(which) == "append")
+            array.attr("append")(9);
+        else
+            array.attr("remove")(0);
+
+        std::string message;
+        try {
+            iterator.attr("__next__")();
+        } catch (const py::error_already_set &raised) {
+            message = py::str(raised.value());
+        }
+        REQUIRE(message.find("changed size during iteration")
+                != std::string::npos);
+    }
+}
+
+//-----------------------------------------------------------------------------
 // A DELETE THROUGH A LIVE CONFIG ACTUALLY DELETES
 //
 // Both shape tests in delitem were negated, so an object fell through to the
