@@ -96,6 +96,7 @@ const rows = pgTable(TEST_TABLE, {
 
 function getPostgresPipeline(projectId = PROJECT_ID) {
 	return {
+		schema: 2,
 		components: [
 			{
 				id: 'webhook_1',

@@ -289,7 +289,7 @@ class MaskyDriver(ToolsBase):
             server_name: The tool namespace (``masky`` when blank).
             client: The Masky client built from the configuration's key and base URL.
             include_media_urls: Whether tool results keep signed media URLs (a call view takes the call's).
-            settings: The default settings (a call view takes the call's ``read_settings``).
+            settings: The default settings (a call view takes the call's settings with its control's gates).
             is_cancelled: Tells a wait that the pipeline was cancelled.
         """
         # The configuration's tool namespace, client and cancellation check, and
@@ -781,7 +781,7 @@ class MaskyDriver(ToolsBase):
         driver, so no caller sees another's.
 
         Args:
-            settings: The call's ``read_settings`` mapping.
+            settings: The call's settings mapping (``IInstance._call_settings``), its control's gates included.
 
         Returns:
             The call's view of the driver.

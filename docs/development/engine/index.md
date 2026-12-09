@@ -351,14 +351,17 @@ an engine of your own or one shared by a published pipeline, is covered in
 
 ---
 
-## Egress proxy TLS
+## Outbound proxy and TLS trust
 
-What the egress proxy trusts when it reaches a service over TLS, and how to
-make it trust a private CA, for the whole deployment or one connection, is
-covered in [Egress proxy: what it trusts over TLS](egress-tls.md). A
-deployment that reaches the internet through its own proxy (HTTPS_PROXY,
-NO_PROXY) is covered in
-[Egress proxy: your own outbound proxy](egress-outbound-proxy.md).
+Each node now reaches its provider itself, so the two egress proxy pages are
+gone:
+
+- Your own outbound proxy (`HTTPS_PROXY`, `NO_PROXY`): a server that reaches
+  providers only through a corporate proxy or a TLS-inspecting gateway is not
+  supported until an operator setting for it exists.
+- What the proxy trusted over TLS: `RR_EGRESS_CA_BUNDLE` now applies only to
+  the database doors' TLS, and the corporate proxy or TLS-inspecting gateway
+  case is not supported until an operator setting for it exists.
 
 ---
 

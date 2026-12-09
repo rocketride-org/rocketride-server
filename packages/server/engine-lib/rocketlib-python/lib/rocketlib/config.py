@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 import threading
 from collections import OrderedDict
@@ -66,10 +67,17 @@ ENV_PLACEHOLDER = re.compile(r'\$\{(ROCKETRIDE_[A-Za-z0-9_]*)\}')
 #: Root-level keys the editor owns that are not node configuration.
 EDITOR_OWNED_KEYS = frozenset({'name'})
 
-# Written by the engine, never by a node author: the encrypted-secret
-# section a stored pipeline carries at the config root. The engine decrypts
-# it before a node runs, so the resolver skips it rather than reporting it
-ENGINE_OWNED_KEYS = frozenset({'secureParameters'})
+# A block AN OLDER ENGINE WROTE, ignored. The engine once sealed a pipeline's
+# secret settings into a `secureParameters` section at the config root and
+# opened it again before a node ran. It no longer seals or opens one - a secret
+# a pipeline holds, it holds in the open, and one that should not be in a
+# pipeline belongs in a connection - but a STORED pipeline may still carry the
+# section beside its plain values, and such a pipeline must still load.
+#
+# So the resolver skips the key rather than reporting it. Without this a node
+# would refuse to start on `unknown config key "secureParameters"`, which is a
+# node that worked yesterday refusing today over something no one reads.
+LEGACY_ENGINE_KEYS = frozenset({'secureParameters'})
 
 #: Written by the server, never by a node author or a pipeline: the root key
 #: under which a node whose service declares ``credentials`` finds its
@@ -88,6 +96,14 @@ UNCHECKED_TYPES = frozenset({'constant', 'oauth2', 'upload', 'secret', 'env', 'n
 #: 5.1: settings is re-resolved per distinct params map and cached on the
 #: control). A call whose map is not cached resolves it again; nothing is lost.
 OVERLAY_CACHE_SIZE = 64
+
+#: The longest value a schema's `pattern` is searched over when the leaf names
+#: no maxLength of its own. A search costs time in the length of the value, so
+#: an unbounded value is time a saved config can take from the resolver; past
+#: this the value is refused on its length and never searched. The longest
+#: patterned setting this tree ships is 65 characters, so nothing real is near
+#: it. A leaf that wants a different bound says so with maxLength.
+_PATTERN_SEARCH_LIMIT = 1024
 
 
 # ==== Errors =================================================================
@@ -261,10 +277,16 @@ def _index_schema(schema: Dict[str, Any]) -> _Schema:
     """Flatten a resolved schema into leaves, selectors and the prefixes that lead to them."""
     indexed = _Schema()
     _walk(schema.get('properties'), '', indexed)
-    for path in indexed.leaves:
-        parts = path.split('.')
-        for depth in range(1, len(parts)):
-            indexed.prefixes.add('.'.join(parts[:depth]))
+    # Each ancestor of a leaf, split the way the stored tree is (:func:`_segments`): a declared name holding a dot
+    # ("gpt-5.2") is one key, so the text before its dot is no prefix. Each level also knows every key it holds,
+    # the levels a leaf's path implies included, so the stored walk can refuse a key its level does not hold even
+    # where the dot-joined path happens to spell a declared one ("gpt-5" > "2" beside a branch "gpt-5.2")
+    for path in list(indexed.leaves):
+        parts = _segments(path, indexed)
+        for depth in range(1, len(parts) + 1):
+            indexed.children.setdefault('.'.join(parts[: depth - 1]), set()).add(parts[depth - 1])
+            if depth < len(parts):
+                indexed.prefixes.add('.'.join(parts[:depth]))
     return indexed
 
 
@@ -405,16 +427,60 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
         problems.append(f'"{key}" must be one of {allowed}')
 
     if kind in ('number', 'integer'):
+        # A number that is not finite defeats every bound below it: every comparison with NaN is
+        # False, so nan satisfies all of them at once and inf satisfies any minimum. Refused first,
+        # so the bounds are only asked of a number they can answer for.
+        if isinstance(value, float) and not math.isfinite(value):
+            problems.append(f'"{key}" must be a finite number')
+            return
         # The bound is named, never the value: a numeric secret (a PIN) in the wrong field must not print
         if 'minimum' in descriptor and value < descriptor['minimum']:
             problems.append(f'"{key}" must be >= {descriptor["minimum"]}')
         if 'maximum' in descriptor and value > descriptor['maximum']:
             problems.append(f'"{key}" must be <= {descriptor["maximum"]}')
+        # The exclusive bounds, written in the draft-6 form the schemas use (a number, not the
+        # draft-4 boolean beside `minimum`). tool_redis declares exclusiveMinimum 0 on both of its
+        # timeouts, so a connect timeout of 0 reached the client until these were read.
+        if 'exclusiveMinimum' in descriptor and value <= descriptor['exclusiveMinimum']:
+            problems.append(f'"{key}" must be > {descriptor["exclusiveMinimum"]}')
+        if 'exclusiveMaximum' in descriptor and value >= descriptor['exclusiveMaximum']:
+            problems.append(f'"{key}" must be < {descriptor["exclusiveMaximum"]}')
     elif kind == 'string':
         if 'minLength' in descriptor and len(value) < descriptor['minLength']:
             problems.append(f'"{key}" must be at least {descriptor["minLength"]} characters')
         if 'maxLength' in descriptor and len(value) > descriptor['maxLength']:
             problems.append(f'"{key}" must be at most {descriptor["maxLength"]} characters')
+        # The form the schema asks for. A search, not a full match, because that is what `pattern`
+        # means in JSON Schema; the patterns in this tree anchor themselves with ^ and $ where they
+        # mean to. The pattern is named, never the value, as the bounds above name theirs.
+        pattern = descriptor.get('pattern')
+        if isinstance(pattern, str) and pattern:
+            # The length is bounded BEFORE the search, because a search costs time in the length of
+            # the value and the value arrives from whoever saved the config. The bound is the leaf's
+            # own maxLength where it names one, else a limit no patterned setting here comes near;
+            # over it the length is the answer, which the line above has already given when the leaf
+            # names one.
+            limit = descriptor.get('maxLength', _PATTERN_SEARCH_LIMIT)
+            if len(value) > limit:
+                if 'maxLength' not in descriptor:
+                    problems.append(f'"{key}" must be at most {limit} characters')
+            else:
+                try:
+                    matched = re.search(pattern, value) is not None
+                except re.error:
+                    # A pattern that does not compile is the schema's defect, not this value's, and
+                    # refusing every save over it would be worse than checking nothing. It is caught
+                    # where it can be fixed instead: a test compiles every pattern every node ships.
+                    matched = True
+                if not matched:
+                    # A leaf says its form in words with `patternDescription`, and that is what the
+                    # person is told; the pattern is the fallback, for a form short enough to read.
+                    # The scope pattern is 737 characters, which is why the words come first.
+                    says = descriptor.get('patternDescription')
+                    if isinstance(says, str) and says:
+                        problems.append(f'"{key}" {says}')
+                    else:
+                        problems.append(f'"{key}" must have the form {pattern}')
     elif kind == 'array':
         if 'minItems' in descriptor and len(value) < descriptor['minItems']:
             problems.append(f'"{key}" must have at least {descriptor["minItems"]} items')
@@ -651,6 +717,8 @@ class ConfigView(Mapping):
         param_paths = _param_paths(params)
         object.__setattr__(self, '_values', dict(values))
         object.__setattr__(self, '_descriptors', dict(descriptors))
+        # Short name -> its dot-joined path. A declared name may hold a dot ("gpt-5.2"): split a path with
+        # _segments, never at every dot, or a value lands under a key no reader finds
         object.__setattr__(self, '_paths', dict(paths))
         object.__setattr__(self, '_params', list(params))
         object.__setattr__(self, '_capabilities', int(capabilities))
@@ -994,13 +1062,27 @@ def _flatten_conn_config(
         path = f'{prefix}{key}'
         if '.' in key and key not in indexed.children.get(prefix.rstrip('.'), ()):
             # Several segments written as one flat dotted key ("cloud.apikey":
-            # ..., or "cloud.auth": {...}) would resolve like the nested tree,
-            # but the engine's encrypt walk descends object by object and
-            # would never find a secret beneath it, so it would stay plaintext.
+            # ..., or "cloud.auth": {...}) are not what any reader addressed by
+            # path descends to: each walks object by object, so the value under
+            # a flat key is never reached and the setting reads as missing.
             # Only the nested shape is accepted; a dotted key that IS a declared
             # child name (a branch block such as "gpt-5.2") is a single segment
             # and passes.
+            #
+            # The sealing walk was the reader this rule was first written for,
+            # and a flat key left its secret unsealed in the saved pipeline.
+            # That walk is gone; the rule stays, because the resolver below is
+            # addressed by path in exactly the same way.
             problems.append(f'config key "{path}" must be written nested, not as one dotted key')
+            continue
+        if (
+            prefix
+            and key not in indexed.children.get(prefix.rstrip('.'), ())
+            and (path in indexed.leaves or path in indexed.prefixes)
+        ):
+            # The dot-joined path spells a declared one, but this level holds no such key: the tree is split at a
+            # dot inside a declared name ("gpt-5" > "2" for the branch "gpt-5.2"), which no reader by key finds
+            problems.append(f'unknown config key "{path}"')
             continue
         if path in indexed.leaves:
             out[path] = value
@@ -1013,7 +1095,7 @@ def _flatten_conn_config(
             if value is None:
                 continue
             _flatten_conn_config(value, f'{path}.', indexed, out, problems)
-        elif not prefix and (key in EDITOR_OWNED_KEYS or key in ENGINE_OWNED_KEYS):
+        elif not prefix and (key in EDITOR_OWNED_KEYS or key in LEGACY_ENGINE_KEYS):
             continue
         else:
             problems.append(f'unknown config key "{path}"')

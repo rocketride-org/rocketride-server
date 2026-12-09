@@ -42,6 +42,7 @@ Key Features:
 import asyncio
 from typing import Dict, Any, Optional, TYPE_CHECKING
 from .dap_base import DAPBase
+from .redaction import traced
 
 if TYPE_CHECKING:
     from ..types.client import ConnectResult
@@ -171,7 +172,7 @@ class DAPClient(DAPBase):
                 if not future.done():
                     future.set_result(message)
                 else:
-                    self.debug_message(f'Response received for already completed request: {message}')
+                    self.debug_message(traced('Response received for already completed request', message))
 
         elif message_type == 'event':
             # Forward events to event handler
@@ -179,7 +180,7 @@ class DAPClient(DAPBase):
 
         else:
             # Unknown message type
-            self.debug_message(f'Unhandled message type: {message}')
+            self.debug_message(traced('Unhandled message type', message))
 
     async def request(self, message: Dict[str, Any], timeout: Optional[float] = None) -> Dict[str, Any]:
         """

@@ -49,7 +49,7 @@ interface Page {
 	listeners: Array<(e: unknown) => void>;
 	/** The window the shell believes is its parent embedder (the page itself when top-level). */
 	parent: object;
-	/** The window that opened this one (an attacker's page, in the hostile cases). */
+	/** The window that opened this one (a page of another site, in the cross-origin cases). */
 	opener: object;
 	/** A window that is NEITHER the parent nor the opener (a sibling/child frame). */
 	stranger: object;
@@ -219,11 +219,11 @@ test('messages from an unexpected origin are ignored, even from the parent windo
 	assert.deepEqual(calls, NOTHING);
 });
 
-test('a hostile window.opener is ignored (the attacker window.open()s the shell)', () => {
+test('a cross-origin window.opener is ignored (another site window.open()s the shell)', () => {
 	const page = stagePage({ nodeEnv: 'development', framed: false });
 	const { deps, calls } = recordingDeps('user-token');
 	mock.method(console, 'warn', () => {});
-	// The attacker opened this tab (window.open): it is the opener, and its origin is its own.
+	// Another site opened this tab (window.open): it is the opener, and its origin is its own.
 	for (const origin of ['https://attacker.example', 'null', '', 'http://localhost:5173', 'vscode-webview://abc']) {
 		send(deps, AUTH, origin, page.opener);
 		send(deps, { type: 'rrdev:auth', token: '' }, origin, page.opener);

@@ -92,6 +92,7 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 	"components": [],
 	"project_id": "<unique-uuid>",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }
 ```
@@ -99,6 +100,7 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 - `components`: array of component objects. **Must be the first field.**
 - `project_id`: unique GUID per pipeline file. Must be a literal UUID, not a variable. Goes at the bottom.
 - `viewport`: editor pan/zoom state. Goes at the bottom. Use `{ "x": 0, "y": 0, "zoom": 1 }` as default.
+- `schema`: the pipeline format marker. Always `2`. Goes at the bottom.
 - `version`: pipeline format version. Always `1`. Goes at the bottom.
 - `source`: optional. ID of the entry-point component. Managed automatically by the VS Code extension.
 
@@ -397,6 +399,47 @@ holds the collection only, written in (a credential scope is never `${...}`):
 keep their server settings in config, several of them profile-based (`chroma`, `pinecone`,
 `weaviate`); their schemas (`.rocketride/schema/<provider>.json`) give each one's fields.
 
+### RocketRide Cloud Database Nodes
+
+`rocketride_sql` (relational, SQL), `rocketride_vector` (vector store) and `rocketride_graph`
+(Apache AGE graph, Cypher) use the managed database RocketRide keeps for each organization,
+team and person. Their config has no host, user, password, database name or connection: the
+node names only a `scope`, and the server picks the database, holds the connection and runs
+every statement. No connection string reaches the task.
+
+```json
+"config": { "scope": "@org", "table": "orders" }
+```
+
+| `scope` | A request with a caller (webhook, chat, dropper, tool call; any rung) | A run with no caller (listener, scan; on demand or scheduled) |
+| --- | --- | --- |
+| `@org` (default; also what an absent or `""` `scope` means) | the caller's organization | the run's organization |
+| `@team` | the caller's default team (first in their team order); refused with no team | a person's run: the run's team; a team deployment: that team; an org deployment: refused |
+| `@me` | the caller's own database in the caller's organization | a person's run: that person; a team or org deployment: refused |
+| `@<team name>` | that team of the caller's organization, any case, members only | refused |
+| `=team/<team id>` | that team of the caller's organization by id: a team the caller is a member of (any team for an org admin) | a person's run: one of that person's teams (any team for an org admin); a team deployment: its own team only; an org deployment: refused |
+
+- One database per scope backs all three nodes: `rocketride_sql` sees `rocketride_vector`'s
+  collection tables, and graphs live in the same database. Each scope is a separate database,
+  created empty on first use; switching scope moves no data.
+- Nothing crosses an organization: a caller from another organization reaches their own
+  organization's databases, never the publisher's. A named team needs membership only.
+- `""` (or no `scope`) is read as `@org`, the organization's database shared by every caller,
+  never a database per caller. Only `@me` gives every caller a database of their own; use it
+  only when callers' data must stay apart. Keep `@org` for shared data.
+- A pipeline saved with the old values (`org`, `team`, `user`) is refused when it is
+  validated, started or published, with a message naming the scope word to write instead: `@org`
+  for `org`, `@team` for `team`, `@me` for `user`. An empty scope is still taken, as `@org`. The old hidden `target` (another
+  team's or person's database by id) is no setting any more and is refused by name; write
+  `=team/<id>` for a team's database. Write the scope words; never write the old values or
+  `target`.
+- A self-hosted server without a database broker serves `rocketride_sql` and `rocketride_vector`
+  from a SQLite file per scope and refuses `rocketride_graph` ("the graph door needs Postgres
+  with Apache AGE; set RR_DB_BROKER_URL and RR_DB_BROKER_TOKEN"). For a database of your own,
+  use `db_postgres`, `postgres` (pgvector), `graph_neo4j` or `graph_falkordb` instead.
+- The other fields (`table`, `collection`, `graph`, `db_description`, `allow_execute`, ...) are in
+  `.rocketride/schema/<provider>.json`.
+
 ### Response Nodes
 
 The `laneName` identifies the key in the JSON response returned to the client:
@@ -449,7 +492,7 @@ A node that takes its credentials from a connection (its schema has no key field
 
 Only variables prefixed with `ROCKETRIDE_` are substituted; any other `${VAR}` reference becomes `<REDACTED>`. A `${ROCKETRIDE_*}` reference with no value stays as literal text.
 
-**A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by the config fields its `services.json` `credentials` block names, such as Azure Blob Storage's `containers`. Write the value in: start, restart and validate refuse `${...}` there (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"). A scope chosen per call (`"perCall": true`) is the exception: Qdrant's `collection` reads no value at start, since the node is granted every collection its connection lists, so it may be a per-call parameter and the proxy judges each request's collection instead. Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
+**A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by the config fields its `services.json` `credentials` block names, such as Azure Blob Storage's `containers`. Write the value in: start, restart and validate refuse `${...}` there (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"). A scope chosen per call (`"perCall": true`) is the exception: Qdrant's `collection` reads no value at start, since the node is granted every collection its connection lists, so it may be a per-call parameter and the node checks each call's collection against that list instead. Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
 
 **For MCP callers**: the `list_integrations` tool reports per-integration
 credential readiness (`configured`/`unconfirmed`/`available`) plus which
@@ -567,6 +610,7 @@ Space each parallel agent 160px apart on the y-axis. The response node sits at t
 | Existing Postgres | `postgres`                  |
 | Hybrid search     | `weaviate`, `elasticsearch` |
 | Large scale       | `milvus`                    |
+| No setup, managed | `rocketride_vector`         |
 
 ---
 

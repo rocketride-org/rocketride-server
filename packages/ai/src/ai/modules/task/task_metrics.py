@@ -20,13 +20,15 @@ Classes:
 
 import asyncio
 import hashlib
+import math
 import time
 import uuid
 import psutil
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple
 from rocketlib import debug, error, warning
+from ai.llm_usage import llm_model_name_within
 from ai.constants import (
     CONST_METRICS_SAMPLE_INTERVAL,
     CONST_BILLING_REPORT_INTERVAL,
@@ -115,15 +117,14 @@ class BillableMetrics:
 
 
 #: The allow-list (billing design, section 2): the only metric names a token
-#: is ever billed for (Rod, 2026-12-05): CPU time (``cpu_compute``), the task
+#: is ever billed for: CPU time (``cpu_compute``), the task
 #: server's own reading of the engine's process tree, and GPU time and memory
 #: (``gpu_compute``, ``gpu_memory``) from ``ai.common.models`` on the calling
 #: request's context. CPU memory (``cpu_memory``) is MONITORING only, shown and
 #: never priced: off the list, so a rate row for it prices nothing. No prefix is
-#: billable: the egress proxy's LLM and egress counts (``llm.*``,
-#: ``egress.*``, ``TaskMetrics.add_control_usage``) are ADVISORY, shown to the
-#: user and never priced or debited (Rod, 2026-12-05, item 18: "THIS IS ALL
-#: ADVISORY"), so no rate row can ever price them. Every other figure a node
+#: billable: LLM and egress counts (``llm.*``, ``egress.*``) are ADVISORY,
+#: never priced or debited, so no rate row can ever price them; a request's own LLM token
+#: counts are shown to its caller (``CONST_ADVISORY_PREFIXES``, R520). Every other figure a node
 #: reports is recorded and shown, never billed. The saas imports this
 #: constant (its rates loader and rates admin), so its shape is stable
 CONST_BILLABLE_METRICS = BillableMetrics(
@@ -135,6 +136,109 @@ CONST_BILLABLE_METRICS = BillableMetrics(
 #: engine: the GPU time and memory ``ai.common.models`` books on the calling
 #: request's context. Everything else a tree carries is recorded, never priced
 CONST_TREE_PRICED = ('gpu_compute', 'gpu_memory')
+
+#: The counter names a request tree carries that its control's status shows
+#: as usage not charged (``advisoryUsage``, R520): the LLM tokens the engine's
+#: ``report_llm_tokens`` books per provider and model
+#: (``llm.<kind>:<provider>:<model>``). The engine alone books ``llm.`` names
+#: (``ai.web.metrics.CONST_ENGINE_PREFIXES``); none is on the billable list
+CONST_ADVISORY_PREFIXES = ('llm.',)
+
+#: How many pruned controls' shown figures an engine keeps aside, so a control
+#: that holds the engine again shows what it showed before (F75, display
+#: only); the oldest go first
+CONST_CARRIED_CONTROLS_MAX = 1024
+
+
+def _finite(value: Any) -> Optional[float]:
+    """
+    A figure of an engine snapshot as a finite, non-negative number, or None (R530).
+
+    A snapshot is JSON, so a figure can be anything JSON carries; only a JSON
+    number (an int or a float) that is finite and not negative is a figure
+    (the engine writes no other: ``ai.web.metrics`` books milliseconds and
+    counts that are non-negative). NaN, infinity, a negative number, a number
+    too large for a float, text (numeric text included: ``"7e2"`` is not
+    700), null, a boolean or a container is None, never raised.
+
+    Args:
+        value: The figure as the snapshot carries it.
+
+    Returns:
+        The figure, or None.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def _finite_figures(figures: Any) -> Dict[str, float]:
+    """
+    A snapshot's figures by name, the ones that are not a finite number left out (R530).
+
+    Left out, never raised: a raise while one figure is read would leave the
+    rest of the snapshot untaken, every later tree's copy with it.
+
+    Args:
+        figures: A ``{name: figure}`` map from a snapshot (anything else is no figures).
+
+    Returns:
+        Finite figures by name.
+    """
+    if not isinstance(figures, dict):
+        return {}
+    taken: Dict[str, float] = {}
+    for name, value in figures.items():
+        number = _finite(value)
+        if number is not None:
+            taken[str(name)] = number
+    return taken
+
+
+def _keep_last_valid(previous: Dict[str, float], figures: Any) -> Dict[str, float]:
+    """
+    A running figure set replaced by a snapshot's, an invalid figure leaving the last valid one in place (R530).
+
+    A snapshot is absolute: each valid figure replaces the one kept (it never
+    adds to it), and a name the snapshot does not carry is no longer kept. A
+    figure the snapshot carries that is not a figure (``_finite``) keeps the
+    last valid value of that name, so a figure that turns invalid never takes
+    back what it already measured. A figure map that is not a map at all
+    (null included) is no figures: everything kept stays.
+
+    Args:
+        previous: The figures kept so far.
+        figures: The snapshot's ``{name: figure}`` map (a caller passes ``{}``
+            for a snapshot that carries none).
+
+    Returns:
+        The figures to keep now.
+    """
+    if not isinstance(figures, dict):
+        return dict(previous)
+    kept = _finite_figures(figures)
+    for name in figures:
+        name = str(name)
+        if name not in kept and name in previous:
+            kept[name] = previous[name]
+    return kept
+
+
+def _whole_counts(counters: Any) -> Dict[str, int]:
+    """
+    A tree copy's counters as whole counts, the ones that are not a finite number left out (R530).
+
+    Args:
+        counters: The copy's counters.
+
+    Returns:
+        Counts by name.
+    """
+    return {name: int(number) for name, number in _finite_figures(counters).items()}
 
 
 def is_billable(name: str) -> bool:
@@ -205,13 +309,10 @@ class ControlUsage:
     Attributes:
         attribution: The paying unit, address, rung and publication its
             shares are posted under (its first tree's, or the control's own
-            when usage was added for it, or a binding admitted, before any
-            of its trees reached a snapshot).
+            when a binding was admitted before any of its trees reached a
+            snapshot).
         closed: ``cpu_thread`` / ``cpu_child`` ms of its closed trees.
         seen: The same figures as the last report split them.
-        timers: Usage added for the control from outside the engine's
-            snapshot (``add_control_usage``), not yet posted.
-        counters: The same, for counters.
         shown: The tokens posted under it, by status token field
             (``CONST_STATUS_TOKEN_FIELDS``): what its own status shows on a
             shared engine. Each post's amounts are added as they were
@@ -219,6 +320,13 @@ class ControlUsage:
             request's own figures post its GPU alone
             (``TaskMetrics._trace_priced``).
         shown_custom: The same, for every other metered name.
+        advisory: The LLM tokens its requests' trees reported, by counter
+            name (``llm.<kind>:<provider>:<model>``, booked by the engine's
+            own ``report_llm_tokens``), for as long as the entry lives: what
+            its own status shows as ``advisoryUsage`` (R520). Added when a
+            tree is final (``_finalize_tree``) and when a late copy of it
+            carries more (``_top_up``). Counts, never tokens: they only grow,
+            and pricing never reads them.
         ended: Its control released this engine: the entry is dropped once
             everything it used is posted.
     """
@@ -226,10 +334,9 @@ class ControlUsage:
     attribution: TraceUsage
     closed: Dict[str, float] = field(default_factory=dict)
     seen: Dict[str, float] = field(default_factory=dict)
-    timers: Dict[str, float] = field(default_factory=dict)
-    counters: Dict[str, float] = field(default_factory=dict)
     shown: Dict[str, float] = field(default_factory=dict)
     shown_custom: Dict[str, float] = field(default_factory=dict)
+    advisory: Dict[str, int] = field(default_factory=dict)
     ended: bool = False
 
 
@@ -353,8 +460,8 @@ class UsageSink:
 
     Every post is an INCREMENT to one ledger row per resource, written with
     the account's additive ``apply_usage``: a closed tree's GPU tokens
-    (``TaskMetrics._trace_priced``), a control's share of a shared engine's
-    CPU, and the usage the egress proxy added for a control. Requests are
+    (``TaskMetrics._trace_priced``) and a control's share of a shared
+    engine's CPU. Requests are
     counted by the server, one per binding it admitted, and ride a control's
     CPU share at each report (``request_count`` n); a post that counts
     requests writes its row even with no tokens, so a request that used
@@ -421,7 +528,7 @@ class UsageSink:
                 binding. ``TaskMetrics`` passes the bindings admitted for the
                 control since the last report with its CPU share (or alone,
                 with no tokens), and 0 for usage that counts no request (a
-                closed tree's GPU, the egress proxy's usage). A resource
+                closed tree's GPU). A resource
                 whose amount is not positive still writes its row when this
                 is positive, with amount 0.
         """
@@ -832,9 +939,9 @@ class TaskMetrics:
                      (a container); the GPU half then reads zero
             ops: Puts a line on the engine's ops stream (``kind``, body): the
                 health line, when a report measured too little of the engine's CPU
-            attribute_control: Who pays for usage added to a control that has
-                no request on this engine yet (``add_control_usage``): the
-                control's own attribution, or None when it is not known
+            attribute_control: Who a control that has no entry on this engine
+                yet is (``_known_control``, when its requests are counted):
+                the control's own attribution, or None when it is not known
             own_pipes: The engine takes pipes of its own (a listener's
                 bindings, a scan's items), so busy CPU while no request holds a
                 pipe is its own work, not a pipe nobody put back: no
@@ -882,8 +989,8 @@ class TaskMetrics:
         # arrives: the engine answers from the server's trace owners (a tree
         # nobody claimed is the engine's own work, metered engine-wide only)
         self._attribute = attribute
-        # Who a control is, for usage added to one with no request here yet
-        # (a listener's own-loop provider calls through the egress proxy)
+        # Who a control is, for one none of whose trees has reached a snapshot
+        # yet: its admitted requests are counted under it (_known_control)
         self._attribute_control = attribute_control
         self._own_pipes = own_pipes
         self._own_source = own_source
@@ -912,6 +1019,18 @@ class TaskMetrics:
         # was not the engine's last (node code can forge one, R327), and what
         # it adds is booked then (_top_up), never dropped
         self._final_usage: Dict[int, TraceUsage] = {}
+        # The shown figures of the controls a report pruned (F75): (shown, shown_custom, advisory) by key, the
+        # most recent last, taken back when the control's entry is made again (_control). Keyed by the control's
+        # key alone because that key is minted once per control, at random (mint_control_id, at its creation in
+        # TaskServer), and never made again for another holder
+        self._carried_shown: 'OrderedDict[str, Tuple[Dict[str, float], Dict[str, float], Dict[str, int]]]' = (
+            OrderedDict()
+        )
+        # The LLM counts a tree whose pricing failed already showed on its
+        # control, with when (R520): its late copy is claimed as a new tree, and
+        # shows only what it adds (_finalize_advisory). Forgotten after the
+        # closed-tree window, as _final_usage is
+        self._advisory_shown: Dict[int, Tuple[float, Dict[str, int]]] = {}
         # What the sink has already posted per resource, so the engine owner's
         # cumulative debit never charges a caller's request a second time
         self._attributed: Dict[str, float] = {}
@@ -1402,8 +1521,7 @@ class TaskMetrics:
           shared engine's callers' shares as posted
         - The snapshot's GPU inference time (ms) and GPU memory (GB-sec) on a
           private engine; what was posted on a shared one
-        - The usage posted under a metered name of its own (the egress
-          proxy's), as posted
+        - The usage posted under a metered name of its own, as posted
 
         No other figure in the snapshot makes tokens: a timer or counter a
         node reports is recorded (the dashboard reads the snapshot), never
@@ -1436,9 +1554,8 @@ class TaskMetrics:
         gpu_memory_gb_sec = self._subprocess_timers.get('gpu_memory', 0.0)
         gpu_memory_tokens = gpu_memory_gb_sec * rates.get('gpu_memory', 0.0)
 
-        # Every other metered name shows what was posted under it (the egress
-        # proxy's usage, add_control_usage), each amount rounded, on every
-        # engine: a snapshot figure is never priced
+        # Every other metered name shows what was posted under it, each
+        # amount rounded, on every engine: a snapshot figure is never priced
         custom_tokens = {name: round(tokens, 1) for name, tokens in self._posted_custom.items()}
 
         # A shared engine's GPU figures above are every holder's work: it
@@ -1482,16 +1599,17 @@ class TaskMetrics:
         Args:
             metrics_dict: ``{"timers": {name: ms, ...}, "counters": {name: value, ...}, ...}``
         """
-        self._subprocess_timers = {str(k): float(v) for k, v in metrics_dict.get('timers', {}).items()}
-        self._subprocess_counters = {str(k): float(v) for k, v in metrics_dict.get('counters', {}).items()}
-        engine = metrics_dict.get('engine')
+        # Only finite figures are taken (R530): one that is not a number is never raised, and leaves the last
+        # valid figure of its name in place (a GPU timer that turns invalid never takes back the debit it made)
+        self._subprocess_timers = _keep_last_valid(self._subprocess_timers, metrics_dict.get('timers', {}))
+        self._subprocess_counters = _keep_last_valid(self._subprocess_counters, metrics_dict.get('counters', {}))
+        engine = _finite_figures(metrics_dict.get('engine'))
         if engine:
             # Snapshots can arrive out of order: an older one never takes the
             # engine's CPU back down, or a report in between would judge the
             # requests' figures (kept at their highest) against CPU the block
             # no longer shows
             for name, value in engine.items():
-                name, value = str(name), float(value)
                 self._engine_block[name] = max(value, self._engine_block.get(name, value))
             # The first figures once the pipeline is up are where the health
             # lines start: all it used before was starting up (node globals
@@ -1503,50 +1621,14 @@ class TaskMetrics:
                 self._seen_busy_ms = max(self._seen_busy_ms, self._engine_block.get('busy_cpu_ms', 0.0))
                 self._seen_children_ms = max(self._seen_children_ms, self._engine_block.get('children_cpu_ms', 0.0))
                 self._seen_unheld_ms = max(self._seen_unheld_ms, self._engine_block.get('unheld_busy_ms', 0.0))
-        self._merge_traces(metrics_dict.get('traces') or {})
+        traces = metrics_dict.get('traces')
+        self._merge_traces(traces if isinstance(traces, dict) else {})
         # After the trees: what they posted is what a shared engine's tokens show
         self._update_tokens()
 
         # Notify that metrics were updated
         if self._on_update_callback:
             self._on_update_callback()
-
-    def add_control_usage(
-        self,
-        control_key: str,
-        timers: Optional[Dict[str, float]] = None,
-        counters: Optional[Dict[str, float]] = None,
-    ) -> bool:
-        """
-        Add usage that does not arrive in the node engine's snapshot to a control (the egress proxy's).
-
-        The next billing report converts it at the rates (allow-listed names
-        only, ``_priced``) and posts it under the control's paying unit with
-        ``requests=0``. A control this engine has not yet
-        seen a request of (a listener whose own loop calls its provider, R90)
-        is booked under the control's own attribution (``attribute_control``);
-        the usage is dropped only when nobody can say who the control is.
-
-        Args:
-            control_key: The control's registry key.
-            timers: Milliseconds (or GB-s) per metric name.
-            counters: Counts per metric name.
-
-        Returns:
-            True when booked; False when dropped (the control is not known).
-        """
-        control = self._controls.get(control_key)
-        if control is None:
-            usage = self._attribute_control(control_key) if self._attribute_control is not None else None
-            if usage is None:
-                debug(f'[TaskMetrics] Usage for control {control_key} dropped: the control is not known')
-                return False
-            control = self._control(usage)
-        for name, value in (timers or {}).items():
-            control.timers[name] = control.timers.get(name, 0.0) + float(value)
-        for name, value in (counters or {}).items():
-            control.counters[name] = control.counters.get(name, 0.0) + float(value)
-        return True
 
     def _control(self, usage: TraceUsage) -> ControlUsage:
         """The control a tree belongs to, recorded with the tree's attribution on its first tree."""
@@ -1555,6 +1637,11 @@ class TaskMetrics:
             control = self._controls[usage.control_key] = ControlUsage(
                 attribution=usage, ended=usage.control_key in self._ended
             )
+            # A control a report pruned after it released this engine shows, when it comes back, the figures it
+            # showed before (display only: nothing here is charged), so what it sees never goes down (F75)
+            carried = self._carried_shown.pop(usage.control_key, None)
+            if carried is not None:
+                control.shown, control.shown_custom, control.advisory = carried
         return control
 
     def release_control(self, control_key: str) -> None:
@@ -1783,11 +1870,13 @@ class TaskMetrics:
         and not yet posted, stays. The end of a control is remembered while a
         late claim of one of its trees can still land (an orphaned bucket's
         grace, then the closed-tree window), so an entry that claim makes
-        again is dropped in turn. Two consequences, both display-only: a
-        pruned control that holds the engine again starts its "so far"
-        tokens at 0 (everything before was posted), and an entry a claim
-        rebuilds after that window is not marked ended, so it stays until the
-        engine ends (one small entry; nothing in it is charged twice).
+        again is dropped in turn. A pruned control's shown figures (its "so
+        far" tokens and its usage not charged) are kept aside, so if it holds
+        the engine again it shows them, never less (F75; display only, the
+        most recent ``CONST_CARRIED_CONTROLS_MAX`` controls). An entry a
+        claim rebuilds after that window is not marked ended, so it stays
+        until the engine ends (one small entry; nothing in it is charged
+        twice).
         """
         now = time.time()
         window = CONST_ORPHAN_BUCKET_SECONDS + CONST_CLOSED_TREE_SECONDS
@@ -1798,13 +1887,14 @@ class TaskMetrics:
         for key in [
             key
             for key, control in self._controls.items()
-            if control.ended
-            and key not in self._open_controls
-            and key not in busy
-            and not control.timers
-            and not control.counters
+            if control.ended and key not in self._open_controls and key not in busy
         ]:
-            del self._controls[key]
+            pruned = self._controls.pop(key)
+            # What it showed, for if it holds the engine again (F75): the most recent ones only
+            self._carried_shown[key] = (pruned.shown, pruned.shown_custom, pruned.advisory)
+            self._carried_shown.move_to_end(key)
+            while len(self._carried_shown) > CONST_CARRIED_CONTROLS_MAX:
+                self._carried_shown.popitem(last=False)
         # In-flight figures go once nothing can read them again: no entry, nothing in flight or left to post, and
         # no late claim of one of the control's trees still to land (its end is remembered, _ended): a share
         # reserved for such a tree is held to the control's bound when the claim lands (_settle_claim), so the
@@ -1963,6 +2053,77 @@ class TaskMetrics:
         )
         return body
 
+    @staticmethod
+    def _add_advisory(control: ControlUsage, counts: Dict[str, int]) -> None:
+        """
+        Add a tree's LLM token counts to what its control shows as usage not charged (R520).
+
+        Only names under ``CONST_ADVISORY_PREFIXES``, and only positive
+        counts: the figures only grow. A control holds at most
+        ``CONST_LLM_MODEL_NAMES_MAX`` per-model names; past that a model counts
+        under its provider's overflow (``ai.llm_usage``). Nothing here is
+        priced or posted.
+
+        Args:
+            control: The tree's control.
+            counts: Counts by counter name.
+        """
+        for name, count in TaskMetrics._advisory_counts(counts).items():
+            # A model past the control's bound counts under its provider's overflow
+            booked = llm_model_name_within(control.advisory, name)
+            control.advisory[booked] = control.advisory.get(booked, 0) + count
+
+    @staticmethod
+    def _advisory_counts(counters: Dict[str, Any]) -> Dict[str, int]:
+        """
+        The LLM token counts among a tree's counters: names under ``CONST_ADVISORY_PREFIXES``, positive whole counts.
+
+        A figure that is not a finite number is skipped, never raised: these
+        counts are shown, and must never stop what is billed.
+
+        Args:
+            counters: A tree's counters.
+
+        Returns:
+            Counts by name.
+        """
+        # Only a JSON number is a count (R530): text, numeric text included, is skipped
+        return {
+            name: int(number)
+            for name, number in _finite_figures(counters).items()
+            if name.startswith(CONST_ADVISORY_PREFIXES) and number >= 1
+        }
+
+    def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
+        """
+        The counts measured for one control on this engine so far, by counter name (R520).
+
+        The LLM tokens its requests' trees reported, per provider and model
+        (``ControlUsage.advisory``): shown, never charged. Each holder sees its
+        own control's counts only, the engine's owner included, so nothing
+        crosses an org.
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            A copy of the counts, or None when the control has no entry here.
+        """
+        control = self._controls.get(control_key)
+        return dict(control.advisory) if control is not None else None
+
+    def all_control_advisory(self) -> Dict[str, Dict[str, int]]:
+        """
+        The counts of every control still on this engine, as ``control_advisory`` shows each.
+
+        Read with ``all_control_tokens`` once the final report is through, so a
+        control's status keeps its counts after the metrics are gone.
+
+        Returns:
+            ``{control_key: {counter name: count}}``.
+        """
+        return {key: dict(control.advisory) for key, control in self._controls.items()}
+
     def all_control_tokens(self) -> Dict[str, Dict[str, Any]]:
         """
         What every control still on this engine was charged here, as ``control_tokens`` shows each.
@@ -2059,8 +2220,7 @@ class TaskMetrics:
         The bindings the server admitted for each control in the window are
         its requests, posted with its CPU share (``requests=n``), or alone
         with no tokens when it has no share (every control of a private
-        engine). Usage added with ``add_control_usage`` is posted here too,
-        and the health lines (plan 4.4, and the busy window of R106) are noted
+        engine). The health lines (plan 4.4, and the busy window of R106) are noted
         for the report to send.
 
         The window (its busy CPU, in-flight time and admitted bindings) and
@@ -2101,26 +2261,7 @@ class TaskMetrics:
             for key, now in control_seen.items():
                 self._controls[key].seen = now
 
-        # Step 2: usage added from outside the snapshot, at the rates. What is
-        # posted here comes off the owner's lines of a private engine, so no
-        # metered name is charged twice (_less_attributed)
-        for control in self._controls.values():
-            if control.timers or control.counters:
-                extra = TraceUsage(
-                    control_key=control.attribution.control_key,
-                    timers=control.timers,
-                    counters={name: int(value) for name, value in control.counters.items()},
-                    billing=control.attribution.billing,
-                )
-                priced = self._priced(extra)
-                tokens = self._by_resource(priced)
-                if tokens:
-                    self.usage_sink.post(control.attribution, tokens, requests=0)
-                    self._show(control, extra, priced)
-                    self._attribute_posted(control.attribution, tokens)
-                control.timers, control.counters = {}, {}
-
-        # Step 3: the window's billable CPU (the busy samples'), and the
+        # Step 2: the window's billable CPU (the busy samples'), and the
         # controls' in-flight time and admitted bindings in it, all from the
         # server's own records: read now, taken below once the charges are
         # worked out
@@ -2133,10 +2274,10 @@ class TaskMetrics:
             if key not in deltas and self._known_control(key) is not None:
                 deltas[key] = {name: 0.0 for name in CONST_SPLIT_TIMERS}
 
-        # Step 4: the health lines, diagnostics only, from the engine block
+        # Step 3: the health lines, diagnostics only, from the engine block
         self._note_health(deltas)
 
-        # Step 5: one payer (a @spec run, a listener, a scan) takes all of the
+        # Step 4: one payer (a @spec run, a listener, a scan) takes all of the
         # window's billable CPU; its requests are counted with no tokens
         if self.debit_remainder:
             commit_window()
@@ -2145,7 +2286,7 @@ class TaskMetrics:
                 self._post_requests(key, count)
             return
 
-        # Step 6: a shared engine: S split by thread CPU (the controls' and
+        # Step 5: a shared engine: S split by thread CPU (the controls' and
         # the unclaimed trees'). A tree nobody has claimed yet weighs in by
         # what it measured since it was last weighed: its share is reserved,
         # posted to its control when the claim lands (_settle_claim), or
@@ -2176,7 +2317,7 @@ class TaskMetrics:
         }
         shares = self._bounded(shares, weights)
 
-        # Step 7: the charges are worked out: the window is taken, then posted
+        # Step 6: the charges are worked out: the window is taken, then posted
         commit_window()
         for trace_id, cpu_thread in tree_weighed.items():
             self._weighed.setdefault(trace_id, {})['cpu_thread'] = cpu_thread
@@ -2343,8 +2484,8 @@ class TaskMetrics:
         # All values are already converted to tokens by _update_tokens().
         # Each entry is (resource_bucket, description, amount).
         # Infrastructure metrics (cpu, gpu) bill against 'tokens'; a metered
-        # name of its own (the egress proxy's) against its own resource
-        # bucket. Memory is not charged.
+        # name of its own against its own resource bucket. Memory is not
+        # charged.
         from ai.account import account
 
         # Rates that cannot be read price no owner line: the rows keep what
@@ -2367,7 +2508,7 @@ class TaskMetrics:
         for counter_name, counter_tokens in self._posted_custom.items():
             token_totals.append((counter_name, counter_name, counter_tokens))
         # A caller's request is charged once: what the usage sink posted to the
-        # callers' usage rows (the trees' GPU time, the egress proxy's usage)
+        # callers' usage rows (the trees' GPU time, a metered name's usage)
         # comes off the engine owner's cumulative debit, per resource
         # (dashboard totals above stay engine-wide). A metered name's line is
         # what was posted under it, so it always comes to zero. The CPU line
@@ -2628,6 +2769,9 @@ class TaskMetrics:
                 trace_id = int(raw_id)
             except (TypeError, ValueError):
                 continue
+            # A copy that is not a map carries no figures (R530)
+            if not isinstance(bucket, dict):
+                continue
             if self._take_bucket(trace_id, bucket):
                 self._unclaimed.pop(trace_id, None)
             elif bucket.get('closed'):
@@ -2636,16 +2780,27 @@ class TaskMetrics:
                 # response). Forged on a tree a claim is still to come for,
                 # the mark only starts that wait early (a claim later than
                 # the grace then finds the tree given up: its reserved share
-                # is charged to nobody, never to another caller)
+                # is charged to nobody, never to another caller). A figure of
+                # the copy that is not a figure leaves the tree's last valid
+                # one in place: an earlier closed copy's, else its open
+                # figures held so far
+                earlier = self._orphans.get(trace_id)
+                held = _finite_figures(earlier[0].get('timers')) if earlier else self._unclaimed.get(trace_id, {})
+                held_counts = _finite_figures(earlier[0].get('counters')) if earlier else {}
+                bucket = {
+                    **bucket,
+                    'timers': _keep_last_valid(held, bucket.get('timers', {})),
+                    'counters': _keep_last_valid(held_counts, bucket.get('counters', {})),
+                }
                 self._orphans[trace_id] = (bucket, time.time())
                 self._unclaimed.pop(trace_id, None)
             elif trace_id not in self._orphans:
                 # An open one comes again with the next snapshot; until then
                 # its figures so far are kept, at their highest
-                timers = bucket.get('timers') or {}
+                timers = _finite_figures(bucket.get('timers'))
                 held = self._unclaimed.setdefault(trace_id, {})
                 for name in CONST_SPLIT_TIMERS:
-                    held[name] = max(float(timers.get(name, 0.0)), held.get(name, 0.0))
+                    held[name] = max(timers.get(name, 0.0), held.get(name, 0.0))
         # The trees the server ended whose final copy is in now
         self._settle_trees()
 
@@ -2724,19 +2879,89 @@ class TaskMetrics:
         if usage is None:
             return
         control = self._control(usage)
-        priced = self._trace_priced(usage)
-        tokens = self._by_resource(priced)
-        self.usage_sink.post(usage, tokens, requests=0)
-        self._show(control, usage, priced)
-        self._attribute_posted(usage, tokens)
-        # Its final split figures stay with its control for the reports to come
-        for name in CONST_SPLIT_TIMERS:
-            control.closed[name] = control.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
-        self._remember_closed(trace_id)
-        # A copy of its own, so nothing else that holds the accumulator moves it
-        self._final_usage[trace_id] = replace(usage, timers=dict(usage.timers), counters=dict(usage.counters))
+        try:
+            priced = self._trace_priced(usage)
+            tokens = self._by_resource(priced)
+            self.usage_sink.post(usage, tokens, requests=0)
+            self._show(control, usage, priced)
+            self._attribute_posted(usage, tokens)
+            # Its final split figures stay with its control for the reports to come
+            for name in CONST_SPLIT_TIMERS:
+                control.closed[name] = control.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
+            self._remember_closed(trace_id)
+            # A copy of its own, so nothing else that holds the accumulator moves it
+            self._final_usage[trace_id] = replace(usage, timers=dict(usage.timers), counters=dict(usage.counters))
+        finally:
+            # Last, after everything billable, and whether or not pricing could run (the rates can fail to
+            # read): the LLM tokens it reported, shown on its control as usage not charged (R520). It skips
+            # what it cannot read and never raises
+            self._finalize_advisory(trace_id, control, usage)
+
+    def _finalize_advisory(self, trace_id: int, control: ControlUsage, usage: TraceUsage) -> None:
+        """
+        Show a final tree's LLM counts on its control, once (R520), whether or not its pricing ran.
+
+        When pricing ran, the tree is remembered with its figures
+        (``_final_usage``) and a late copy adds only its increase (``_top_up``).
+        When pricing failed, nothing of the billable bookkeeping is changed
+        here: the tree is not remembered, so a late copy of it is claimed as a
+        new tree, as it always was. Only for the counts shown, what this tree
+        showed is kept (``_advisory_shown``, for the closed-tree window) so
+        that new claim shows only its increase, never the counts twice.
+
+        Args:
+            trace_id: The engine's bare traceId.
+            control: The tree's control.
+            usage: The tree as it was made final.
+        """
+        now = time.time()
+        # A late copy can arrive only within the closed-tree window: older baselines are forgotten
+        for forgotten in [
+            key for key, (at, _counts) in self._advisory_shown.items() if now - at >= CONST_CLOSED_TREE_SECONDS
+        ]:
+            del self._advisory_shown[forgotten]
+        counts = self._advisory_counts(usage.counters)
+        _at, shown = self._advisory_shown.pop(trace_id, (now, {}))
+        self._add_advisory(control, {name: count - shown.get(name, 0) for name, count in counts.items()})
+        if trace_id not in self._final_usage:
+            # Pricing failed: no figures were remembered for a late copy to top up from
+            self._advisory_shown[trace_id] = (now, {**shown, **{n: max(c, shown.get(n, 0)) for n, c in counts.items()}})
 
     def _top_up(self, trace_id: int, bucket: Dict[str, Any]) -> None:
+        """
+        A copy of a tree already final: book what it adds to the billable figures, then to the counts shown (R327, R520).
+
+        The counts shown come second and cannot stop the billable top-up: a
+        figure they cannot read is skipped (``_advisory_counts``).
+
+        Args:
+            trace_id: The engine's bare traceId of a tree already final.
+            bucket: The late copy (``{'timers', 'counters', 'closed'}``).
+        """
+        try:
+            self._top_up_figures(trace_id, bucket)
+        finally:
+            self._top_up_advisory(trace_id, bucket)
+
+    def _top_up_advisory(self, trace_id: int, bucket: Dict[str, Any]) -> None:
+        """
+        The LLM tokens a late copy carries beyond what its control already shows, once (R520): a count only rises.
+
+        Args:
+            trace_id: The engine's bare traceId of a tree already final.
+            bucket: The late copy.
+        """
+        final = self._final_usage.get(trace_id)
+        if final is None:
+            return
+        counts = self._advisory_counts(bucket.get('counters') or {})
+        shown = self._advisory_counts(final.counters)
+        rises = {name: count - shown.get(name, 0) for name, count in counts.items() if count > shown.get(name, 0)}
+        if rises:
+            self._add_advisory(self._control(final), rises)
+            self._final_usage[trace_id] = replace(final, counters={**final.counters, **{n: counts[n] for n in rises}})
+
+    def _top_up_figures(self, trace_id: int, bucket: Dict[str, Any]) -> None:
         """
         A copy of a tree already final: book what it carries beyond the figures posted, once (R327).
 
@@ -2762,7 +2987,7 @@ class TaskMetrics:
         if final is None:
             # Given up, or past the window: nothing of it is booked again
             return
-        timers = {str(k): float(v) for k, v in (bucket.get('timers') or {}).items()}
+        timers = _finite_figures(bucket.get('timers'))
         risen = {name: ms for name, ms in timers.items() if ms > float(final.timers.get(name, 0.0))}
         if not risen:
             return
@@ -2798,8 +3023,8 @@ class TaskMetrics:
         """
         trees = {trace_id: dict(held) for trace_id, held in self._unclaimed.items()}
         for trace_id, (bucket, _arrived) in self._orphans.items():
-            timers = bucket.get('timers') or {}
-            trees[trace_id] = {name: float(timers.get(name, 0.0)) for name in CONST_SPLIT_TIMERS}
+            timers = _finite_figures(bucket.get('timers'))
+            trees[trace_id] = {name: timers.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
         return trees
 
     def _settle_claim(self, trace_id: int, control: ControlUsage, key: str) -> None:
@@ -2895,8 +3120,8 @@ class TaskMetrics:
         # Running totals: snapshots can arrive out of order (several writers
         # send them), so an older one never takes a figure back down, which
         # the next report's CPU split would count again
-        timers = {str(k): float(v) for k, v in (bucket.get('timers') or {}).items()}
-        counters = {str(k): int(v) for k, v in (bucket.get('counters') or {}).items()}
+        timers = _finite_figures(bucket.get('timers'))
+        counters = _whole_counts(bucket.get('counters'))
         usage.timers = {k: max(timers.get(k, 0.0), float(usage.timers.get(k, 0.0))) for k in {*timers, *usage.timers}}
         usage.counters = {
             k: max(counters.get(k, 0), int(usage.counters.get(k, 0))) for k in {*counters, *usage.counters}
@@ -2970,12 +3195,11 @@ class TaskMetrics:
         named tree, only the engine binds a context to a tree, and the
         engine writes each snapshot itself (R389), so no node can name a
         neighbour's tree for it. Every
-        other figure (its hold, its bytes, a custom timer or counter, a
-        name the egress proxy also uses) is recorded in the accumulator and
-        never priced. On a private engine what a request posts comes off
-        the owner's GPU lines (``_less_attributed``). Neither the CPU
-        (``_bill_cpu``) nor the usage the egress proxy adds for a control
-        (``add_control_usage``) is a tree's figure.
+        other figure (its hold, its bytes, a custom timer or counter) is
+        recorded in the accumulator and never priced. On a private engine
+        what a request posts comes off the owner's GPU lines
+        (``_less_attributed``). The CPU (``_bill_cpu``) is not a tree's
+        figure.
 
         Args:
             usage: The tree's accumulator.

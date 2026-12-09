@@ -60,6 +60,7 @@ function parseArgs(args) {
 		buildVersion: null,
 		buildHash: null,
 		buildStamp: null,
+		except: [], // --except=<task>: tasks left out of the global commands' expansion
 	};
 	const globalCommands = []; // Commands without module (e.g., just "build")
 
@@ -208,6 +209,8 @@ function parseArgs(args) {
 			options.buildHash = arg.substring('--hash='.length);
 		} else if (arg.startsWith('--stamp=')) {
 			options.buildStamp = arg.substring('--stamp='.length);
+		} else if (arg.startsWith('--except=')) {
+			options.except.push(arg.substring('--except='.length));
 		} else if (arg.includes(':')) {
 			// Unified model: action names like "server:build", "nodes:sync"
 			// Extract module from action name (first part before colon)
@@ -287,6 +290,8 @@ Options:
                       splits them on whitespace, so name a test with spaces by wildcard or tag
   --cmake-config=TYPE C++ build type (default: Release); repeat it on every call
                       (TYPE: Release|RelWithDebInfo|Sanitize; Sanitize = ASan + UBSan, Linux only)
+  --except=TASK       Leave TASK out of a global command (repeatable): test --except=ai:test
+                      runs every module's test but ai's; a name not in the expansion is an error
   --force, -f         Force rebuild (ignore cache/state)
   --hash=HASH         Set build hash
   --help, -h          Show this help message
@@ -303,7 +308,8 @@ Options:
   --nodownload        Force compile from source (skip prebuilt download)
   --overlay-root=DIR  Set overlay root directory
   --pytest="args"     Pass arguments to pytest (can be repeated)
-  --pytest-parallel=N|auto|off  Run pytest with N xdist workers; default: min(cpus, 8). Use 'off' or '0' to disable.
+  --pytest-parallel=N|auto|off  Run pytest with N xdist workers, held to 8 (scripts/lib/test-workers.js);
+                      default: auto. Use 'off' or '0' to disable.
   --pattern="SUBSTR"  Generic substring filter (check-externals:run)
   --pytest-pattern="EXPR"  Filter pytest tests by name expression (pytest -k)
   --pytest-preinstall="DEPS" Pre-install pip packages before tests (comma-separated)
@@ -423,7 +429,13 @@ async function main() {
 	}
 
 	// Expand global commands (e.g., "build" -> "build:server", "build:playground-ui", etc.)
-	const expandedRequests = expandGlobalCommands(globalCommands, registry, options);
+	let expandedRequests = expandGlobalCommands(globalCommands, registry, options);
+	try {
+		expandedRequests = require('./lib/except').applyExcept(expandedRequests, options.except, globalCommands);
+	} catch (err) {
+		console.error(`Error: ${err.message}`);
+		process.exit(1);
+	}
 	const requests = [...explicitRequests, ...expandedRequests];
 
 	// Handle --list-actions - show ALL registered actions across all modules

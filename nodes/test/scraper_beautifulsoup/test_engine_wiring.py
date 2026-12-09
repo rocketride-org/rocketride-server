@@ -564,12 +564,12 @@ def test_build_fetcher_rejects_an_unpinned_allow_list_row():
 
 
 def refusals(pattern):
-    """The messages of the save-time check, the source's fetcher and a tool call for one allow-list pattern."""
+    """The messages of the save-time check, the source's fetcher and the tool control's start for one pattern."""
     messages = []
     for check in (
         scraper_validator.allow_patterns,
         build_fetcher,
-        started_global().fetcher,
+        started_global,
     ):
         try:
             check({'urlAllowList': [{'allowPattern': pattern}]})
@@ -594,17 +594,20 @@ def test_the_documented_allow_list_grammar_is_accepted_at_all_three_checks(patte
 
 @pytest.mark.parametrize('pattern', [r'news\.example', r'^https://news\.example', '^[^/]+://news\\.example/'])
 def test_a_pattern_that_does_not_pin_scheme_and_host_is_refused_at_all_three_checks(pattern):
-    # The same rule, with the same message, when the node is saved, for the source and for a tool call
-    messages = refusals(pattern)
-    assert len(messages) == 3 and len(set(messages)) == 1
+    # The same rule, with the same message, when the node is saved and for the source; the tool
+    # control's start fails too, naming the setting and never the pattern
+    saved, source, start = refusals(pattern)
+    assert saved == source
+    assert 'URL allow-list setting' in start and pattern not in start
 
 
 # -- IGlobal: one fetcher per distinct set of network settings -------------
 
 
-def started_global():
-    """An IGlobal after beginGlobal, built without the engine."""
+def started_global(config=None):
+    """An IGlobal after beginGlobal, built without the engine; ``config`` is the view ``self.config`` serves."""
     control = IGlobal.__new__(IGlobal)
+    control._config_restricted = dict(config or {})
     control.beginGlobal()
     return control
 
@@ -624,10 +627,38 @@ def test_the_fetcher_cache_is_bounded():
     assert control.fetcher({'timeout': 1}) is not first, 'the oldest fetcher was dropped'
 
 
-def test_a_call_with_an_unpinned_allow_list_fails():
-    control = started_global()
-    with pytest.raises(ValueError):
-        control.fetcher({'urlAllowList': [{'allowPattern': 'news\\.example'}]})
+def test_an_unpinned_allow_list_fails_the_start():
+    """A list the node's check refuses stops the control before any fetcher exists, naming the setting only."""
+    control = IGlobal.__new__(IGlobal)
+    control._config_restricted = {'urlAllowList': [{'allowPattern': 'news\\.example'}]}
+    with pytest.raises(ValueError, match='URL allow-list setting') as raised:
+        control.beginGlobal()
+    assert 'news' not in str(raised.value)
+    assert control._fetchers is None
+
+
+@pytest.mark.parametrize('stored', [{}, {'urlAllowList': None}, {'urlAllowList': []}])
+def test_an_absent_none_or_empty_allow_list_allows_every_public_url(stored):
+    assert started_global(stored).url_allow_patterns == ()
+
+
+@pytest.mark.parametrize('value', [7, {'allowPattern': '^https://news\\.example/'}, [{'allowPattern': '('}]])
+def test_a_malformed_allow_list_fails_the_start(value):
+    """A value that is not a list of valid patterns fails the start rather than allowing every URL."""
+    control = IGlobal.__new__(IGlobal)
+    control._config_restricted = {'urlAllowList': value}
+    with pytest.raises(ValueError, match='URL allow-list setting'):
+        control.beginGlobal()
+
+
+def test_a_calls_allow_list_is_never_read():
+    """The control's allow-list holds whatever list a call's settings carry, empty or wider."""
+    control = started_global({'urlAllowList': [{'allowPattern': '^https://news\\.example/'}]})
+    for call in ({'urlAllowList': []}, {'urlAllowList': [{'allowPattern': '^https://[^/]+/'}]}, {}):
+        fetcher = control.fetcher(call)
+        assert [p.pattern for p in fetcher.allow_patterns] == ['^https://news\\.example/']
+        with pytest.raises(FetchError, match='not in the allow-list'):
+            fetcher.check_url('https://elsewhere.example/')
 
 
 def test_end_global_drops_the_fetchers():
@@ -678,6 +709,26 @@ def test_the_control_config_refuses_a_parameter():
         control_for({}).config.maxToolChars
 
 
+def test_the_allow_list_comes_from_the_controls_config_and_a_call_cannot_send_it():
+    """The control's config serves the allow-list (no longer a param); a call sending it is refused by the engine."""
+    control = control_for({'urlAllowList': [{'allowPattern': '^https://news\\.example/'}]})
+    assert [p.pattern for p in control.url_allow_patterns] == ['^https://news\\.example/']
+
+    # A call's params that would empty the list: the engine refuses a key that is not a param
+    with pytest.raises(ConfigError):
+        call_on(control, {'urlAllowList': []}).settings
+
+    # A call's own params leave the control's list in place
+    fetcher = control.fetcher(call_on(control, {'timeout': 5}).settings)
+    assert fetcher.timeout == 5.0
+    assert [p.pattern for p in fetcher.allow_patterns] == ['^https://news\\.example/']
+
+
+def test_an_unpinned_allow_list_in_the_config_fails_the_start():
+    with pytest.raises(ValueError, match='URL allow-list setting'):
+        control_for({'urlAllowList': [{'allowPattern': 'news\\.example'}]})
+
+
 # -- the definitions ---------------------------------------------------------
 
 
@@ -696,9 +747,12 @@ def test_tool_settings_are_parameters_an_agent_cannot_set():
     definition = load_definition('services.tool.json')
     leaves = definition['propertyDefinitions']
     for name in definition['properties'][1:]:
+        if name == 'scraper.urlAllowList':
+            continue
         assert leaves[name]['param'] is True and leaves[name]['tool'] is False, name
-    # A member of an array item may not be a parameter; the whole array is one
-    assert 'param' not in leaves['scraper.allowPattern']
+    # The allow-list is the node's setting, never a call's, and so is its item
+    for name in ('scraper.urlAllowList', 'scraper.allowPattern'):
+        assert 'param' not in leaves[name] and 'tool' not in leaves[name], name
 
 
 def test_source_settings_are_configuration_in_the_parameters_group():

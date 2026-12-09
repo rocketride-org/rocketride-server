@@ -289,6 +289,9 @@ class SubmitCommands(DAPConn):
         reads the connection's account.
         """
         caller, epoch = session if session is not None else (self._account_info, 0)
+        # The request's environment values, one set for all its frames: the
+        # run's for its own person, else the caller's own chain
+        env = await self._server.binding_env(control, caller)
         # Step 1: the engine (started again if it stopped, after the team
         # re-check), ready; the request is in flight through this control
         # until it returns, so its ttl cannot expire it mid-flight, the wait
@@ -311,7 +314,7 @@ class SubmitCommands(DAPConn):
         def _stamped(arguments: Dict[str, Any]) -> Dict[str, Any]:
             """One data request carrying the server's _caller (plan 5.3, one mint point)."""
             prepared = caller_stamp.prepare(
-                self, control, arguments, correlation_id=correlation_id, params=params, caller=caller
+                self, control, arguments, correlation_id=correlation_id, params=params, caller=caller, env=env
             )
             return self._data_request(prepared)
 
@@ -387,7 +390,10 @@ class SubmitCommands(DAPConn):
             # refused admission is, before the binding or any frame (R314)
             if session is not None:
                 require_session(self, epoch, _SESSION_CHANGED)
-            self._server.admit_binding(control, task, correlation_id, caller)
+            # The deploy dispatch is known by its connection (TaskConn.deploy_dispatch),
+            # never by the credential; a connection that does not say so is not it
+            dispatch = getattr(self, 'deploy_dispatch', False) is True
+            self._server.admit_binding(control, task, correlation_id, caller, dispatch=dispatch)
             # In flight from the open's send to the close's answer: the
             # engine's CPU meanwhile is billable work (R190), as a streamed
             # pipe's frames are (cmd_data's forward)

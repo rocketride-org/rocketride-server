@@ -117,4 +117,98 @@ TEST_CASE("util::Vars") {
         REQUIRE(vars.expand("%foo%bar%var%cat%dog%mouse%") ==
                 "rock bar%var stone dog%mouse%");
     }
+
+    // The note that used to sit here warned against expanding a $ENV[...]
+    // whose key is not set, because that aborted the test binary through an
+    // always-on assertion. That is what this change removes, and the
+    // sections below now drive it on purpose
+    SECTION("the %name% step alone does not read the environment") {
+        // expandVarsInplace is the substitution without the environment
+        // expansion that normally follows it in the same call. A caller that
+        // has to see what a substitution WOULD produce - the hosted engine's
+        // refusal of $ENV[...] - needs the text one step before it is read,
+        // and this is that step.
+        //
+        // So the macro is FORMED here and deliberately not expanded: the
+        // result is the macro as text, not the value of SOME_KEY, and that
+        // is true whether or not SOME_KEY exists
+        util::Vars vars;
+        vars.add("part", "ENV");
+
+        Text text{"$%part%[SOME_KEY]"};
+        vars.expandVarsInplace(text);
+        REQUIRE(text == "$ENV[SOME_KEY]");
+    }
+
+    SECTION("an UNSET key leaves the text and does not abort") {
+        // This section could not exist before: expandEnvInplace guarded an
+        // unset key with the always-on ASSERTD_MSG, so running it aborted
+        // the process - the test binary here, and a release engine with
+        // every task in it in production.
+        //
+        // The name is chosen to be absent rather than trusted to be: a
+        // random suffix no environment carries
+        util::Vars vars;
+        vars.add("anything", "1");
+
+        const Text reference{"$ENV[RR_NOT_SET_7f3a1c00]"};
+        REQUIRE(vars.expand(reference) == reference);
+    }
+
+    SECTION("a multi-key form expands only when EVERY key is set") {
+        // THE SET KEY IS ONE THIS SECTION SETS. It used to name PATH, on
+        // the reasoning that every environment carries one - and the
+        // section failed, because plat::env reads a variable through a
+        // 1024-byte buffer and returns NOTHING when the value is longer
+        // (plat/api.hpp: `res && res < sizeof(buffer)` is false when
+        // GetEnvironmentVariableA answers with the size it needs). A
+        // Windows PATH is routinely longer than that - 1451 characters on
+        // the machine this first ran on - so PATH read as unset, every key
+        // counted as missing, and the rule under test fired correctly on a
+        // variable that was simply not readable.
+        //
+        // That truncation is worth knowing about beyond this case, and it
+        // is not this change's to fix. What the section needs is a variable
+        // whose value it chose, which is also what makes it independent of
+        // whatever the machine's environment happens to hold
+        util::Vars vars;
+        vars.add("anything", "1");
+
+        plat::setEnv("RR_TEST_MULTIKEY_SET", "set-value");
+        REQUIRE(plat::env("RR_TEST_MULTIKEY_SET") == "set-value");
+
+        // One set, one not: nothing is expanded, so the form never yields a
+        // partial concatenation. The text is left exactly as written
+        const Text partly{"$ENV[RR_TEST_MULTIKEY_SET,RR_NOT_SET_7f3a1c00]"};
+        REQUIRE(vars.expand(partly) == partly);
+
+        // And a single key that IS set still expands, so this section cannot
+        // pass by the expansion having stopped working altogether
+        const Text whole{"$ENV[RR_TEST_MULTIKEY_SET]"};
+        REQUIRE(vars.expand(whole) == "set-value");
+    }
+
+    SECTION("the trailing items of the list survive a refusal") {
+        // `$ENV[KEY]tail` keeps its tail when the expansion proceeds, so a
+        // refusal must not eat it either
+        util::Vars vars;
+        vars.add("anything", "1");
+
+        const Text withTail{"$ENV[RR_NOT_SET_7f3a1c00]/models"};
+        REQUIRE(vars.expand(withTail) == withTail);
+    }
+
+    SECTION("an empty table expands nothing, the environment included") {
+        // The guard inside expandInplace, which is NOT redundant with the one
+        // inside expandVarsInplace: an empty var set has always meant that
+        // nothing at all is expanded here. Were the full call to run its
+        // environment step on an empty table, it would read $ENV[...] where
+        // it never has - a widening of exactly the behaviour a hosted engine
+        // refuses, and reachable by any config that carries no vars block
+        util::Vars none;
+        REQUIRE_FALSE(bool(none));
+
+        REQUIRE(none.expand("$ENV[SOME_KEY]") == "$ENV[SOME_KEY]");
+        REQUIRE(none.expand("%anything%") == "%anything%");
+    }
 }
