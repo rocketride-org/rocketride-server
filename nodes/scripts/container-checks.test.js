@@ -231,7 +231,7 @@ test('container:test runs the nodes in the image it built, on the daemon it buil
 	assert.match(named.fix[0], /unset RR_DOCKER_IMAGE/);
 	const elsewhere = diagnoseTestTarget({ built, here: id('A'), engine: id('B') });
 	assert.match(elsewhere.problem, /another docker daemon than the one rocketride\/node:3\.4\.0 was built on/);
-	assert.match(elsewhere.fix[0], /DOCKER_HOST or DOCKER_CONTEXT in dist\/server\/\.env/);
+	assert.match(elsewhere.fix[0], /DOCKER_HOST or DOCKER_CONTEXT in the project \.env or in dist\/server\/\.env/);
 	const remote = diagnoseTestTarget({ built, here: id('A'), engine: id('A'), taskserver: '5565' });
 	assert.match(remote.problem, /tests would run on the server at 5565/);
 	assert.match(remote.fix[0], /container:build, then nodes:test --runtime=docker --taskserver=5565/);
@@ -488,7 +488,9 @@ test("a proxy of kubectl's environment is refused, except where kubectl goes dir
 	}
 	const login = 'https://admin:s3cret@kubernetes.docker.internal:6443';
 	const d = cluster({ server: login, env: secure, platform: 'linux', found: null });
-	const fix = 'Add kubernetes.docker.internal to NO_PROXY, or unset HTTPS_PROXY: here or in dist/server/.env';
+	const fix =
+		'Add kubernetes.docker.internal to NO_PROXY, or unset HTTPS_PROXY: ' +
+		'here, in the project .env or in dist/server/.env';
 	assert.strictEqual(d.fix[0], fix);
 	assert.ok(!/admin|s3cret/.test(formatDiagnosis('nodes:test --runtime=k8s', d)));
 });

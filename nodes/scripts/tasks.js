@@ -791,11 +791,11 @@ function makeTestAction(options = {}) {
 
 	// A local daemon and its image, before anything is built, installed or started
 	if (options.runtime === 'docker' && !options.taskserver) {
-		steps.unshift({ name: 'nodes:docker-preflight', action: makeDockerPreflightAction(warmup) });
+		steps.unshift({ name: 'nodes:docker-preflight', action: makeDockerPreflightAction() });
 	}
 	// A local cluster, its namespace and the image, the same way
 	if (options.runtime === 'k8s' && !options.taskserver) {
-		steps.unshift({ name: 'nodes:k8s-preflight', action: makeK8sPreflightAction(warmup) });
+		steps.unshift({ name: 'nodes:k8s-preflight', action: makeK8sPreflightAction() });
 	}
 
 	// The collect-only modes above report the environment as it is; test runs complete it.
@@ -821,15 +821,15 @@ function makeTestAction(options = {}) {
 }
 
 // nodes:test --runtime=docker needs a daemon and the node image of this engine
-// version; without them every test would fail on its own. A warmup ahead loads the project
-// .env before the server starts: it is loaded here first, so the image checked is the one
-// the server is given. docker is asked with the environment the engine's docker gets, a
+// version; without them every test would fail on its own. The test server's start loads the
+// project .env (makeStartTestServerAction): it is loaded here first, so the image checked is
+// the one the server is given. docker is asked with the environment the engine's docker gets, a
 // DOCKER_HOST of its .env included.
-function makeDockerPreflightAction(warmup) {
+function makeDockerPreflightAction() {
 	return {
 		run: async (ctx, task) => {
 			const name = 'nodes:test --runtime=docker';
-			if (warmup) require('dotenv').config({ path: path.join(PROJECT_ROOT, '.env') });
+			require('dotenv').config({ path: path.join(PROJECT_ROOT, '.env') });
 			const env = engineEnvironment();
 			await checkLocalDocker(name, env);
 			const named = engineVariable('RR_DOCKER_IMAGE');
@@ -849,12 +849,12 @@ function makeDockerPreflightAction(warmup) {
 // and is not seen.
 // Docker Desktop's cluster takes its images from the docker daemon, so there the node image
 // is checked as the docker runtime checks it; any other cluster has to be given the image.
-// A warmup ahead loads the project .env first here too, as the docker preflight does.
-function makeK8sPreflightAction(warmup) {
+// The project .env is loaded here first too, as the docker preflight does.
+function makeK8sPreflightAction() {
 	return {
 		run: async (ctx, task) => {
 			const name = 'nodes:test --runtime=k8s';
-			if (warmup) require('dotenv').config({ path: path.join(PROJECT_ROOT, '.env') });
+			require('dotenv').config({ path: path.join(PROJECT_ROOT, '.env') });
 			const { current, context, namespace, scope, kubectlEnv } = await k8sTarget();
 			let problem = diagnoseKubernetes({ context, current, namespace });
 			if (!problem) {
@@ -1374,10 +1374,15 @@ function makeContainerRuntimeTestAction(options = {}) {
 							run: async (ctx, task) => {
 								const { node } = await imageNames();
 								const info = (env) => capture('docker', ['info', '--format', '{{.ID}}'], { env });
+								// The daemon the image was built on is asked before the project .env is
+								// loaded; the engine's image and daemon are judged with it, as the test
+								// server's start loads it
+								const here = await info(process.env);
+								require('dotenv').config({ path: path.join(PROJECT_ROOT, '.env') });
 								const problem = diagnoseTestTarget({
 									built: node,
 									image: engineVariable('RR_DOCKER_IMAGE'),
-									here: await info(process.env),
+									here,
 									engine: await info(engineEnvironment()),
 									taskserver: options.taskserver,
 								});

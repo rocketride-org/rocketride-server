@@ -350,14 +350,20 @@ function diagnoseTestTarget({ built, image = '', here, engine, taskserver = '' }
 			problem:
 				`the engine would run the tasks in ${image} (RR_DOCKER_IMAGE), ` +
 				`not in ${built}, the image built here`,
-			fix: ['container:test tests the image it builds: unset RR_DOCKER_IMAGE, here or in dist/server/.env'],
+			fix: [
+				'container:test tests the image it builds: unset RR_DOCKER_IMAGE ' +
+					'(here, in the project .env or in dist/server/.env)',
+			],
 		};
 	}
 	// A daemon that does not answer the engine is for the preflight after this to diagnose
 	if (here.code !== 0 || engine.code !== 0 || here.stdout.trim() === engine.stdout.trim()) return null;
 	return {
 		problem: `the engine would run the tasks on another docker daemon than the one ${built} was built on`,
-		fix: ['DOCKER_HOST or DOCKER_CONTEXT in dist/server/.env: set the same here, or remove it there'],
+		fix: [
+			'DOCKER_HOST or DOCKER_CONTEXT in the project .env or in dist/server/.env: ' +
+				'set the same here, or remove it there',
+		],
 	};
 }
 
@@ -624,7 +630,7 @@ function diagnoseKubernetes({
 				`the kubectl context ${name} reaches ${host} through the proxy in ${variable}: ` +
 				'its server can be a cluster on another machine, and the node tests run against no other',
 			fix: [
-				`Add ${host} to NO_PROXY, or unset ${variable}: here or in dist/server/.env`,
+				`Add ${host} to NO_PROXY, or unset ${variable}: here, in the project .env or in dist/server/.env`,
 				'or use the context of a cluster that runs here',
 				'kubectl config use-context <context>, or set RR_K8S_CONTEXT',
 			],
