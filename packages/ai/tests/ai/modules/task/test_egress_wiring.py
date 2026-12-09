@@ -582,6 +582,9 @@ def test_a_later_test_finds_no_operator_group_an_earlier_start_left():
     Without operator_group this fails whenever it runs after the first on its worker: both passwords the earlier
     start held still mask this test's text. No ambient proxy variable is left for a start here to read either.
     """
+    # The ordering limit: this proves the fixture only when it runs after the first of the pair on the same worker,
+    # as it does in file order (-p no:randomly, one worker or any xdist split that keeps the file together). Shuffled
+    # by pytest-randomly or split across workers it can pass without proving anything; it never fails falsely
     assert credential_scrub.held_count(credential_scrub.OPERATOR_KEY) == 0
     text = f'{_OUTBOUND_LOGIN_WORD} {_AMBIENT_LOGIN_WORD}'
     assert credential_scrub.mask(text, ['any-control']) == text
