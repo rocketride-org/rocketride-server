@@ -484,3 +484,44 @@ def test_ending_the_control_closes_the_client_its_parses_sent_through(node, monk
         iglobal.endGlobal()
 
     assert client.is_closed and iglobal.parser is None and iglobal._http_client is None
+
+
+# =============================================================================
+# The key goes over plain http:// only to a Reducto on this machine
+# =============================================================================
+
+#: A Reducto that is not this machine
+_REMOTE_HOST = 'reducto.example.net'
+
+
+def test_a_key_over_http_to_another_machine_is_refused_before_any_client_is_built(node, monkeypatch):
+    iglobal = _iglobal(node, monkeypatch, {'apikey': _KEY, 'customEndpoint': f'http://{_REMOTE_HOST}:8080'})
+
+    with pytest.raises(ValueError) as refused:
+        iglobal.beginGlobal()
+
+    message = str(refused.value)
+    assert 'clear text' in message
+    assert 'custom endpoint' in message, 'the sentence names the setting'
+    assert _KEY not in message, 'the sentence never carries the key'
+    assert _REMOTE_HOST not in message, 'the sentence never carries the address'
+    assert iglobal.parser is None and iglobal._http_client is None and node.built == []
+
+
+@pytest.mark.parametrize('endpoint', ['http://localhost:8080', 'http://127.0.0.1:8080/'])
+def test_a_key_over_http_to_this_machine_reaches_the_client(node, monkeypatch, endpoint):
+    iglobal = _iglobal(node, monkeypatch, {'apikey': _KEY, 'customEndpoint': endpoint})
+    iglobal.beginGlobal()
+    iglobal.parser._client()
+    iglobal.endGlobal()
+
+    assert node.built[0]['api_key'] == _KEY and node.built[0]['base_url'] == endpoint.rstrip('/')
+
+
+def test_a_key_over_https_to_another_machine_reaches_the_client(node, monkeypatch):
+    iglobal = _iglobal(node, monkeypatch, {'apikey': _KEY, 'customEndpoint': f'https://{_REMOTE_HOST}'})
+    iglobal.beginGlobal()
+    iglobal.parser._client()
+    iglobal.endGlobal()
+
+    assert node.built[0]['api_key'] == _KEY and node.built[0]['base_url'] == f'https://{_REMOTE_HOST}'

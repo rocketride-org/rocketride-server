@@ -64,10 +64,12 @@ choose it for the node (for yourself, your team or the workspace). The node fetc
 key from its connection when the pipeline starts and keeps it in memory for the run.
 The connection reaches Reducto's US platform (`https://platform.reducto.ai`)
 unless its **Custom endpoint** names another: the EU or AU platform, or a Reducto of your
-own. A Reducto of your own behind a private CA, or with a self-signed certificate, takes
-that CA's PEM certificate in the connection's **CA certificate**, trusted beside the usual
-roots and the server's outbound CA, never instead of them, and used only with a Custom
-endpoint. `REDUCTO_BASE_URL` is no longer read by the node: set the address as the Custom
+own. A Custom endpoint takes `https://`: an `http://` address is accepted only for a
+Reducto on this machine (`localhost`, `127.0.0.1` or `::1`), and the node refuses to start
+rather than send the key in clear text to any other. A Reducto of your own behind a private
+CA, or with a self-signed certificate, takes that CA's PEM certificate in the connection's
+**CA certificate**, trusted beside the usual roots and the server's outbound CA, never
+instead of them, and used only with a Custom endpoint. `REDUCTO_BASE_URL` is no longer read by the node: set the address as the Custom
 endpoint of the node's Reducto connection. While the variable is set in the engine's
 environment, a pipe holding the node is refused before it starts, rather than risk
 sending the documents to another platform. A pipeline started with no connection

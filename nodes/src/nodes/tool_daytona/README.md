@@ -48,7 +48,7 @@ Provide the API key, then keep the defaults unless a particular sandbox workload
 
 ### API URL, Target Region, and Snapshot
 
-Leave **API URL** blank to use Daytona's cloud API (`https://app.daytona.io/api`); set it only for a different Daytona endpoint. Leave **Target Region** blank to use the organization's default target, or select a target for a specific region: a blank target is the organization's default region; the Daytona SDK then reads `DAYTONA_TARGET` if the operator passed it to tasks. **Snapshot** is also optional and is passed when creating the sandbox; use it when a known snapshot supplies the runtime state your workload requires.
+Leave **API URL** blank to use Daytona's cloud API (`https://app.daytona.io/api`); set it only for a different Daytona endpoint. Because the node sends its API key to that endpoint, an `http://` API URL is accepted only for a Daytona on this machine (`localhost`, `127.0.0.1` or `::1`); anywhere else it must be `https://`, and the node refuses to start, in words, before the key is sent. Leave **Target Region** blank to use the organization's default target, or select a target for a specific region: a blank target is the organization's default region; the Daytona SDK then reads `DAYTONA_TARGET` if the operator passed it to tasks. **Snapshot** is also optional and is passed when creating the sandbox; use it when a known snapshot supplies the runtime state your workload requires.
 
 ### Language
 

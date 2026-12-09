@@ -38,6 +38,8 @@ from typing import Any, Dict, Optional
 
 from rocketlib import IGlobalBase
 
+from ai.common.utils import refuse_key_in_clear
+
 from . import n8n_client
 
 DEFAULT_BASE_URL = 'http://localhost:5678'
@@ -78,6 +80,12 @@ class IGlobal(IGlobalBase):
         # did not fill) verifies
         self.verify_tls = cfg.verifyTls is not False
 
+        # A key, password or token crossing a network unencrypted is refused before anything is sent; an n8n on
+        # this machine (how the node is run in development) is excepted: the rule every node keeps
+        secret = self._secret_sent(self.api_key, self.webhook_auth)
+        if secret:
+            refuse_key_in_clear(self.base_url, sender='The n8n node', secret=secret, field='base URL')
+
         # One HTTP session for every call this caller makes, to the API and the webhooks alike
         self.http = n8n_client.open_http_session()
 
@@ -101,6 +109,32 @@ class IGlobal(IGlobalBase):
                 raise ValueError('tool_n8n: webhookToken must not be blank')
             return {'type': kind, 'value': token}
         return None
+
+    @staticmethod
+    def _secret_sent(api_key: str, webhook_auth: Optional[Dict[str, str]]) -> str:
+        """
+        Name what the node would send to its base URL, for the clear-text refusal.
+
+        Args:
+            api_key: The REST API key, or '' when none is set.
+            webhook_auth: The webhook auth ``_build_webhook_auth`` assembled, or None.
+
+        Returns:
+            ``'its API key'``, the webhook credential the selected auth sends (``'its webhook token'``, ...), both
+            joined, or '' when the node sends no credential.
+        """
+        secrets = []
+        if api_key:
+            secrets.append('its API key')
+        auth = webhook_auth or {}
+        kind = auth.get('type')
+        if kind == 'header' and auth.get('value'):
+            secrets.append('its webhook header value')
+        elif kind == 'basic' and auth.get('password'):
+            secrets.append('its webhook password')
+        elif kind in ('bearer', 'jwt') and auth.get('value'):
+            secrets.append('its webhook token')
+        return ' and '.join(secrets)
 
     def endGlobal(self) -> None:
         """Close the caller's HTTP session and drop the credentials."""

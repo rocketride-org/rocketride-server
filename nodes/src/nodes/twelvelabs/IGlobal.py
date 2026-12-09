@@ -74,7 +74,7 @@ class IGlobal(IGlobalBase):
         one, is trusted beside the usual roots.
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
-        from ai.common.utils import no_cookies
+        from ai.common.utils import no_cookies, refuse_key_in_clear
         from ai.common.utils.outbound import connection_httpx_kwargs
 
         # install requirements
@@ -91,13 +91,20 @@ class IGlobal(IGlobalBase):
         base_url = custom + API_VERSION_PATH if custom else None
         # A custom endpoint's own CA; TwelveLabs' API holds a public certificate, so with none it is not used
         ca = str(creds.fields.get('caCertificate') or '').strip() if custom else ''
+        key = creds.fields['apikey']
+        if key and custom:
+            # The key crossing a network unencrypted is refused before a client holds it; a server on this machine
+            # (an emulator in development) is excepted: the rule every node keeps. The SDK's own API is https://
+            refuse_key_in_clear(
+                custom, sender='This TwelveLabs connection', secret='its API key', field='custom endpoint'
+            )
 
         # certifi's roots, which httpx verified with before, with the server's outbound CA and the connection's
         # own beside them
         self._http_client = httpx.Client(
             **connection_httpx_kwargs(ca, base='certifi'), cookies=no_cookies(), timeout=REQUEST_TIMEOUT
         )
-        self.client = BaseClient(api_key=creds.fields['apikey'], base_url=base_url, httpx_client=self._http_client)
+        self.client = BaseClient(api_key=key, base_url=base_url, httpx_client=self._http_client)
 
     def endGlobal(self) -> None:
         """

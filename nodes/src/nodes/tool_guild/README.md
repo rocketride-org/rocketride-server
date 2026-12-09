@@ -220,7 +220,7 @@ Example: [`examples/guild-delegate-agent.pipe`](../../../../examples/guild-deleg
 
 | Field | Type | Description |
 |---|---|---|
-| Guild Base URL | `string` | Default `https://app.guild.ai`. Override only for an enterprise or self-hosted deployment. |
+| Guild Base URL | `string` | Default `https://app.guild.ai`. Override only for an enterprise or self-hosted deployment. With an API key set, an `http://` address (here or as a connection's custom endpoint) is accepted only for a Guild server on this machine (`localhost`, `127.0.0.1` or `::1`); use `https://` for any other server. |
 | API Key ID | `string` | The id half of a Guild trigger API key - the HTTP Basic username. Stored as a secure field. |
 | API Key Secret | `string` | The secret half - the Basic password. Shown once when the key is created. Stored as a secure field. |
 | Workspace owner | `string` | The owner segment of the workspace URL (`app.guild.ai/<owner>/<workspace>`). |

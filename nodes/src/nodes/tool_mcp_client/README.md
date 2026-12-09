@@ -97,7 +97,7 @@ The list is a per-call setting: a pipeline can expose it as a parameter, so each
 
 ## Authentication
 
-For the HTTP transports (`streamable-http` and `sse`), set `bearer` to send an `Authorization: Bearer <token>` header on every request. The token is stored encrypted and masked in the UI. Arbitrary additional headers (e.g. API-key headers) can be supplied via `headers`; a `bearer` value overrides any `Authorization` key in `headers`.
+For the HTTP transports (`streamable-http` and `sse`), set `bearer` to send an `Authorization: Bearer <token>` header on every request. The token is stored encrypted and masked in the UI. Arbitrary additional headers (e.g. API-key headers) can be supplied via `headers`; a `bearer` value overrides any `Authorization` key in `headers`. With a bearer token (or the Butterbase API key) or an `Authorization` header set, an `http://` endpoint is accepted only for a server on this machine (`localhost`, `127.0.0.1` or `::1`); use `https://` for any other server.
 
 The STDIO transport has no authentication fields. Pass a server's API key as an environment variable under **Environment variables**. Unlike the bearer token, environment variables and headers are not masked in the configuration panel.
 
