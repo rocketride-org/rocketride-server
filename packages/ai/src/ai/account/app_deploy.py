@@ -1167,8 +1167,9 @@ def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
     Why the first of a version's listed pipes that carries no format marker cannot run, or None when each carries it.
 
     A run of an app's own pipe is refused without the root ``schema: 2``; a deploy refuses the version instead, in
-    the same words, after the file's path. Only the pipes ``pipes_of_zip`` listed are read: a file that is no
-    runnable pipe is not one of the version's pipes and never runs.
+    the same words, after the file's path. Only the pipes ``pipes_of_zip`` listed are read: ``pipe_record`` lists a
+    file only when its bytes are strict JSON whose pipeline (wrapped or flat) is an object naming a project id, so
+    each read here parses to one. A file that is no runnable pipe is not one of the version's pipes and never runs.
 
     Args:
         archive: The app's source zip (a ``zipfile.ZipFile``).

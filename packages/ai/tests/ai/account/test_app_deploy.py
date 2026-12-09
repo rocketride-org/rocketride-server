@@ -612,6 +612,23 @@ async def test_add_refuses_a_version_whose_pipe_carries_no_format_marker(registr
     assert registry.publish_calls == [] and _written(content_store) == {}
 
 
+@pytest.mark.parametrize(
+    'raw',
+    [
+        pytest.param(json.dumps([{'schema': 2, 'project_id': 'listed', 'components': []}]), id='a list at the root'),
+        pytest.param('// a comment\n{"schema": 2, "project_id": "commented", "components": []}', id='not strict JSON'),
+    ],
+)
+@pytest.mark.asyncio
+async def test_add_never_lists_a_pipe_that_is_no_json_object_so_its_marker_is_never_read(registry, content_store, raw):
+    """No pipeline object, no runnable pipe: the deploy leaves the file out of the version's pipes and raises nothing."""
+    data = _app_zip(files={'pipelines/summarize.pipe': _SUMMARIZE_PIPE, 'pipelines/odd.pipe': raw})
+    result = await handle_app_add(_FakeConn(), _add_request(data=data))
+
+    assert result['success'] is True
+    assert [pipe['path'] for pipe in registry.publish_calls[0]['metadata']['pipes']] == ['pipelines/summarize.pipe']
+
+
 @pytest.mark.asyncio
 async def test_add_ticks_uploaded_on_the_card(registry, content_store):
     """A successful receipt broadcasts the org-scoped 'uploaded' card tick —
