@@ -87,12 +87,11 @@ Always read the node's `invoke` cardinality in the index and satisfy min/max.
   "components": [ { "id": "...", "provider": "...", "config": {}, "input": [] } ],
   "project_id": "literal-guid-here",
   "viewport": { "x": 0, "y": 0, "zoom": 1 },
-  "schema": 2,
-  "version": 1
+  "schema": 2
 }
 ```
-`components` is the only field the engine requires today; write `"schema": 2` too, the format
-marker every pipeline carries (a later release refuses a pipeline without it). `project_id` (a literal GUID), `viewport`, `version`, and
+`components` and `"schema": 2`, the format marker every pipeline carries, are required: a
+pipeline without the marker is refused. `project_id` (a literal GUID), `viewport` and
 `source` are **optional** in the current schema — keep `components` first and include a literal-GUID
 `project_id` as an editor convention, but they aren't hard requirements. The `source` field is
 managed by the editor; omit it when hand-writing.

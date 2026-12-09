@@ -10,7 +10,7 @@ The real, observed mistakes when building RocketRide pipelines (condensed from t
 1. **`.pipe` extension** — the pipeline file ends in `.pipe`, not `.json`. (RocketRide only loads
    `.pipe`.)
 2. **`components` first; meta last** *(editor convention)* — keep `components` as the first key;
-   `project_id`, `viewport`, `version` at the bottom. The schema marks key order optional, but the
+   `project_id`, `viewport`, `schema` at the bottom. The schema marks key order optional, but the
    visual editor is happiest this way. (`--static` flags this as a warning, not an error.)
 3. **`project_id`, if present, is a literal GUID** *(optional, editor convention)* — never a
    variable (`"${ROCKETRIDE_PROJECT_ID}"` is read before env substitution). The current schema marks

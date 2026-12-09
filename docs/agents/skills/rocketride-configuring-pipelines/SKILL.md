@@ -55,7 +55,7 @@ For every node in the approved topology, in order:
 
 1. **Assemble** the `.pipe`: `components` first (each with `id`, `provider`, `config`, and
    `input` for non-source nodes; `control` on controlled nodes), then a **literal-GUID**
-   `project_id`, `viewport`, `version: 1`. File extension **`.pipe`**.
+   `project_id`, `viewport`, `"schema": 2`. File extension **`.pipe`**.
 2. **validate()** the whole pipeline (L3): `validate_pipeline` tool / `tools/validate-pipeline.py <file>`
    (calls `client.validate()` → `{errors, warnings}`) / `--static` lint if no engine.
 3. **The re-validation loop** (Forcing function 11): if `errors` is non-empty, show them
