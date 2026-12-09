@@ -30,8 +30,11 @@ from ai.common.utils.outbound import (
     CA_FILE_VARIABLE,
     PROXY_VARIABLE,
     Outbound,
+    PINNED_REFUSAL,
     aiohttp_kwargs,
     OutboundSettingError,
+    chain_untrusted,
+    pinned_refusal,
     connection_aiohttp_kwargs,
     connection_context,
     connection_httpx_kwargs,
@@ -645,3 +648,109 @@ def test_a_type_moved_onto_the_connection_helper_trusts_what_it_did(site, with_c
     before, after = _SITES[site]
     given = own if with_ca else ''
     assert _trust(after(given)) == _trust(before(given))
+
+
+# ==== A pinned connection: its CA, and the operator's, are the only authorities it trusts ====================
+
+
+def _verify_error(code, words):
+    """An ssl.SSLCertVerificationError as OpenSSL raises it, with its verify code and words."""
+    error = ssl.SSLCertVerificationError(1, f'[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: {words}')
+    error.verify_code = code
+    error.verify_message = words
+    return error
+
+
+@pytest.mark.parametrize(
+    'code, words, untrusted',
+    [
+        (20, 'unable to get local issuer certificate', True),
+        (19, 'self-signed certificate in certificate chain', True),
+        (21, 'unable to verify the first certificate', True),
+        (2, 'unable to get issuer certificate', True),
+        # Signed by the right authority: its own error, never the sentence that sends the person to clear the field
+        (10, 'certificate has expired', False),
+        (62, "Hostname mismatch, certificate is not valid for 'db.example.com'", False),
+    ],
+)
+def test_only_a_chain_that_reaches_no_trusted_authority_is_the_pinned_refusal(code, words, untrusted):
+    error = _verify_error(code, words)
+    wrapped = ConnectionError('could not connect')
+    wrapped.__cause__ = error
+    assert chain_untrusted(wrapped) is untrusted
+    assert (pinned_refusal(wrapped, '-----BEGIN CERTIFICATE-----') == PINNED_REFUSAL) is untrusted
+    # A driver that keeps only OpenSSL's words reads the same
+    assert chain_untrusted(RuntimeError(f"(2003, 'certificate verify failed: {words}')")) is untrusted
+
+
+def test_no_ca_given_is_never_the_pinned_refusal():
+    assert pinned_refusal(_verify_error(20, 'unable to get local issuer certificate'), '  ') is None
+
+
+@pytest.fixture
+def public_ca(tmp_path, monkeypatch):
+    """A certificate standing in for a public one: put in a copy of certifi's bundle, as a public root is there."""
+    import certifi
+
+    (tmp_path / 'public').mkdir()
+    cert, key = tls_test_server.make_cert(tmp_path / 'public')
+    bundle = tmp_path / 'certifi.pem'
+    with open(certifi.where(), encoding='ascii') as f:
+        bundle.write_text(f.read() + '\n' + Path(cert).read_text(encoding='ascii'), encoding='ascii')
+    monkeypatch.setattr(certifi, 'where', lambda: str(bundle))
+    return cert, key
+
+
+@pytest.mark.parametrize(
+    'node, call',
+    [
+        ('store_qdrant', lambda ca: connection_httpx_kwargs(ca, base='certifi', pinned=True)),
+        ('db_hotdata', lambda ca: connection_httpx_kwargs(ca, base='certifi', pinned=True)),
+        ('graph_hydradb', lambda ca: connection_httpx_kwargs(ca, base='system' if ca else 'certifi', pinned=True)),
+        (
+            'tool_cognee',
+            lambda ca: connection_httpx_kwargs(ca, base='system' if ca else 'certifi', pinned=True, verify=True),
+        ),
+    ],
+)
+def test_a_pinned_connection_refuses_a_public_certificate_with_the_sentence(node, call, public_ca, ca):
+    # The server presents a certificate a public root signs; the connection gives another authority
+    public_cert, public_key = public_ca
+    _, _, own = ca
+    server, port = tls_test_server.serve_https(public_cert, public_key)
+    try:
+        url = f'https://127.0.0.1:{port}/'
+        # Before: the connection's CA was added beside the public roots, so the public certificate was accepted
+        with httpx.Client(**httpx_kwargs(extra_pem=own)) as client:
+            assert client.get(url).status_code > 0
+        # Now: refused, saying the connection's CA is the only authority and to clear it for a public certificate
+        with httpx.Client(**call(own)) as client, pytest.raises(httpx.ConnectError) as refused:
+            client.get(url)
+        assert str(refused.value) == PINNED_REFUSAL
+        assert chain_untrusted(refused.value.__cause__)
+        # With no CA of its own, the connection trusts its base, and the public certificate passes
+        with httpx.Client(**call('')) as client:
+            assert client.get(url).status_code > 0
+    finally:
+        server.shutdown()
+
+
+def test_a_server_the_connections_ca_signs_for_another_name_keeps_its_own_error(ca):
+    # Signed by the right authority, reached under a name the certificate does not hold: not the sentence
+    cert, key, own = ca
+    server, port = tls_test_server.serve_https(cert, key)
+    try:
+        with httpx.Client(**connection_httpx_kwargs(own, base='certifi', pinned=True)) as client:
+            with pytest.raises(httpx.ConnectError) as refused:
+                client.get(f'https://localhost:{port}/')
+        assert str(refused.value) != PINNED_REFUSAL
+    finally:
+        server.shutdown()
+
+
+def test_a_pinned_client_still_sends_through_the_operators_proxy(ca):
+    _, _, own = ca
+    set_current(Outbound(proxy='http://proxy.corp.example:3128'))
+    kwargs = connection_httpx_kwargs(own, base='certifi', pinned=True)
+    assert set(kwargs) == {'trust_env', 'transport'} and kwargs['trust_env'] is False
+    assert kwargs['transport']._pool._proxy_url.host == b'proxy.corp.example'
