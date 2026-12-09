@@ -19,6 +19,7 @@ What the SDK throws, when, and how to catch it.
 | A command the server refuses: `use()`, `validate()`, `restart()`, or any `call()` | `CommandException`; `code` says why, when the server sends one |
 | A `submit()` the server refuses | `PipeException`, with the server's `code` |
 | Argument errors, and a refused `terminate()` or `getTaskStatus()` | plain `Error` |
+| `use()` or `submit()` with a pipeline file that does not exist | Node's `ENOENT` error (`code: 'ENOENT'`, `path`), with the message `Pipeline file not found: '<path>'. ...` |
 | `sendFiles` with a non-positive `maxConcurrent` | `RangeError` |
 | `Answer.getJson()` on non-JSON content | throws |
 

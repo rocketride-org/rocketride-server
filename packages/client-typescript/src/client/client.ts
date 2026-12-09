@@ -1701,6 +1701,27 @@ export class RocketRideClient extends DAPClient {
 	// EXECUTION METHODS
 	// ============================================================================
 
+	/** A pipeline wrapped as `{ pipeline: { ... } }` (a `.pipe` file's shape) is unwrapped, as in the Python client. A null is passed through. */
+	private static _unwrapPipeline(spec: PipelineConfig): PipelineConfig {
+		return (spec as { pipeline?: PipelineConfig } | null)?.pipeline ?? spec;
+	}
+
+	/**
+	 * Read a `.pipe` / JSON pipeline file (Node.js only) and unwrap it.
+	 *
+	 * A file that does not exist rejects with Node's own error (`code: 'ENOENT'`, `path`), its message
+	 * replaced by the Python client's. Any other read error is thrown unchanged.
+	 */
+	private async _readPipelineFile(filepath: string): Promise<PipelineConfig> {
+		// Load the file without static fs imports (browser-safe bundle)
+		const fsPromises = await this._loadNodeFsPromises();
+		const fileContent = await fsPromises.readFile(filepath, 'utf-8').catch((err: { code?: string; message: string }) => {
+			if (err?.code === 'ENOENT') err.message = `Pipeline file not found: '${filepath}'. Please provide a valid file path or use inline pipeline configuration.`;
+			throw err;
+		});
+		return RocketRideClient._unwrapPipeline(JSON.parse(fileContent));
+	}
+
 	/**
 	 * Load Node.js fs/promises at runtime without static imports.
 	 * This keeps browser bundles free of Node built-ins while preserving Node features.
@@ -1966,14 +1987,9 @@ export class RocketRideClient extends DAPClient {
 				throw new Error('File loading not available in browser environment. Please provide pipeline object directly.');
 			}
 
-			// Load file in Node.js without static fs imports (browser-safe bundle)
-			const fsPromises = await this._loadNodeFsPromises();
-			const fileContent = await fsPromises.readFile(filepath, 'utf-8');
-			const parsed = JSON.parse(fileContent);
-			// .pipe files wrap the config in { "pipeline": { ... } } — unwrap if present
-			pipelineConfig = parsed.pipeline ?? parsed;
+			pipelineConfig = await this._readPipelineFile(filepath);
 		} else {
-			pipelineConfig = pipeline!;
+			pipelineConfig = RocketRideClient._unwrapPipeline(pipeline!);
 		}
 
 		// Build execution request with all parameters: the pipeline (a deep
@@ -2155,11 +2171,9 @@ export class RocketRideClient extends DAPClient {
 				if (typeof window !== 'undefined') {
 					throw new Error('File loading not available in browser environment. Please provide pipeline object directly.');
 				}
-				const fsPromises = await this._loadNodeFsPromises();
-				const parsed = JSON.parse(await fsPromises.readFile(filepath, 'utf-8'));
-				spec = parsed.pipeline ?? parsed;
+				spec = await this._readPipelineFile(filepath);
 			} else {
-				spec = pipeline!;
+				spec = RocketRideClient._unwrapPipeline(pipeline!);
 			}
 			arguments_.pipeline = JSON.parse(JSON.stringify(spec));
 		}
