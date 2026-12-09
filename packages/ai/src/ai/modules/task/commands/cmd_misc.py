@@ -512,7 +512,7 @@ class MiscCommands(DAPConn):
             # A whole pipeline carries its format marker, or nothing reads it; an app's
             # pipe is a registry version, whose refusal says to publish again. The
             # single-component form is no pipeline and carries none
-            if 'components' in pipeline:
+            if 'components' in pipeline or 'component' not in pipeline:
                 problem = format_marker_problem(pipeline, version=by_reference)
                 if problem is not None:
                     raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')

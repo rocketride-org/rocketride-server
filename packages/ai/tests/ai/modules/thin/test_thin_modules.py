@@ -104,6 +104,19 @@ async def test_pipe_validate_refuses_a_whole_pipeline_without_its_format_marker(
 
 
 @pytest.mark.asyncio
+async def test_pipe_validate_reads_a_pipeline_in_its_file_form_inside_the_wrapper(monkeypatch):
+    """``{"pipeline": {...}}`` is read inside the wrapper, as the DAP validate reads it: its marker is found."""
+    seen = []
+    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: seen.append(payload) or {})
+
+    pipeline = {'schema': 2, 'source': 'a', 'components': [{'id': 'a', 'config': {'mode': 'Source'}}]}
+    await pipe_validate_mod.pipe_Validate(MagicMock(), {'pipeline': pipeline})
+
+    # The engine is handed the pipeline once wrapped, never the wrapper wrapped again
+    assert seen == [{'pipeline': {**pipeline, 'version': 1}}]
+
+
+@pytest.mark.asyncio
 async def test_pipe_validate_uses_pipeline_field_source(monkeypatch):
     """If no explicit param, the ``source`` field on the pipeline is used."""
     captured = {}
