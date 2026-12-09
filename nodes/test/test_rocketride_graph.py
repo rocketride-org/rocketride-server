@@ -500,13 +500,19 @@ def test_the_iglobal_opens_nothing_and_has_no_driver_session():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('word', ['', '@me', '@team', '@org', '@Development'])
-def test_the_session_is_the_instances_door_for_the_configured_scope(word):
-    """Before: AttributeError, the instance had no _graph_session and the IGlobal held the connection."""
+@pytest.mark.parametrize(
+    ('word', 'door_word'),
+    [('', '@org'), ('@me', '@me'), ('@team', '@team'), ('@org', '@org'), ('@Development', '@Development')],
+)
+def test_the_session_is_the_instances_door_for_the_configured_scope(word, door_word):
+    """Before: AttributeError, the instance had no _graph_session and the IGlobal held the connection.
+
+    An empty scope reaches the door as @org, as the setting says, never as the empty word (the caller's own).
+    """
     door = _FakeGraphDoor()
     inst = _instance(door, scope=word)
     assert inst._graph_session() is door
-    assert door.scopes == [word]
+    assert door.scopes == [door_word]
 
 
 def test_a_call_cannot_switch_the_scope():
