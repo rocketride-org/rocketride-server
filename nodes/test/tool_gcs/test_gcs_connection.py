@@ -233,14 +233,17 @@ def test_a_netrc_login_a_proxy_and_a_ca_bundle_from_the_environment_never_reach_
 
         # The refresh request the credentials were handed sends on the node's refresh session
         [refresher] = credentials.refreshers
-        refresher.session.mount('https://', token)
+        # google-auth hands the request on with the call's timeout bound (functools.partial), the timeout
+        # defaulting to a value (google/auth/transport/requests.py:687, :730-734)
+        refresh_request = getattr(refresher, 'func', refresher)
+        refresh_request.session.mount('https://', token)
         refresher(url='https://oauth2.googleapis.com/token', method='POST', body=b'assertion=signed')
 
         [(request, sent)] = token.sent
         assert 'authorization' not in {name.lower() for name in request.headers}, 'no .netrc login'
         assert not sent['proxies'] and sent['verify'] is True
 
-        assert senders == [client._http, refresher.session], 'only the node sessions sent'
+        assert senders == [client._http, refresh_request.session], 'only the node sessions sent'
     finally:
         iglobal.endGlobal()
 
