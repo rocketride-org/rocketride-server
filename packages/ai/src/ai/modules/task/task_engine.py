@@ -164,6 +164,7 @@ from .pipeline import (
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
 from . import credential_scrub, node_credentials, node_doors, run_log  # noqa: F401 (node_credentials registers credential.get)
+from . import deployment_failures
 from .task_metrics import TaskMetrics, TraceUsage
 
 # Serialized-size cap for one trace payload. Trace (and its derived flow)
@@ -2107,6 +2108,10 @@ class TaskEngine(DAPBase):
         # the engine from aging at all; its own ttl, the run window, still
         # ends it
         self._holds: Dict[str, bool] = {}
+
+        # The control whose hold came first: the one that started the engine. A failed start's text goes to the
+        # publishing team's record only when this control's run was the publisher side's own (deployment_failures)
+        self._first_holder = ''
 
         # Controls that let go of this engine while it may still print their
         # credentials (their IGlobals' teardown, the exit message): their values
@@ -4084,6 +4089,8 @@ class TaskEngine(DAPBase):
                 'apaevt_engine_end',
                 {'outcome': outcome, 'exitMessage': self._status.exitMessage or '', 'reason': stop_reason},
             )
+            # The publishing team reads why its shared engine failed in its deployment's history
+            await self._record_failure(stop_reason, start_failed)
         if self._run_logs:
             # Every holding control's continuum completes with the engine's
             # outcome, once: controls of one continuum share one writer
@@ -4845,6 +4852,50 @@ class TaskEngine(DAPBase):
         warning(text)
         await self._emit_ops('frame_refused', {'level': 'warning', 'frame': frame, 'count': count, 'message': text})
 
+    async def _record_failure(self, stop_reason: Optional[str], start_failed: bool) -> None:
+        """
+        Write a shared engine's failure to the deployment history of each control that held it (deployment_failures).
+
+        The kind follows the end's own classification (``holder_exit_text``): a crash, a start that never confirmed
+        running, or a non-zero exit after running. A requested stop or a ttl end is no failure and writes nothing.
+        Best-effort: nothing here stops the teardown.
+
+        Args:
+            stop_reason: Why a stop was requested, or None for an end nobody asked for.
+            start_failed: The engine never confirmed running.
+        """
+        if stop_reason is not None:
+            return
+        if self._crash:
+            kind, sentence = deployment_failures.KIND_STOPPED_UNEXPECTEDLY, SHARED_EXIT_CRASHED
+        elif start_failed or self.state is EngineState.FAILED:
+            kind, sentence = deployment_failures.KIND_FAILED_TO_START, SHARED_EXIT_START_FAILED
+        elif self._status.exitCode:
+            kind, sentence = deployment_failures.KIND_EXITED_WITH_ERROR, SHARED_EXIT_STOPPED
+        else:
+            return
+        try:
+            # The holders at the end, and the one that started the engine; a control already gone is left out
+            controls = []
+            for key in dict.fromkeys([*self._holds, *self._run_logs]):
+                try:
+                    controls.append(self._server.control_by_key(key))
+                except Exception:
+                    continue
+            starter = None
+            if self._first_holder:
+                try:
+                    starter = self._server.control_by_key(self._first_holder)
+                except Exception:
+                    starter = None
+            from ai.account import account
+
+            await deployment_failures.record_engine_end(
+                account, controls, kind, sentence, self._status.exitMessage or '', starter
+            )
+        except Exception as e:
+            self.debug_message(f'Failure record not written: {e}')
+
     def holder_exit_text(self, default: str = '') -> str:
         """
         The engine's exit text as a holder reads it: its run log's end, and a waiting request's error.
@@ -5559,6 +5610,8 @@ class TaskEngine(DAPBase):
         """
         # Step 1: the hold, with whether it lets the engine age; the credentials its fetches are handed here are
         # kept for masking while this engine may print them, past the control's end (credential_scrub.pin)
+        if not self._holds and not self._first_holder:
+            self._first_holder = control_key
         added = control_key not in self._holds and bool(self._holds)
         self._holds[control_key] = bool(ttl) and bool(ages)
         self._lingering_controls().discard(control_key)
