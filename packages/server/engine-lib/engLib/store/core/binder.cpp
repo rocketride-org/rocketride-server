@@ -551,10 +551,15 @@ Error Binder::writeJson(const json::Value &jsonData) noexcept {
  * without a rebuild if a consumer misbehaves. Read once (thread-safe static).
  *
  * RR_, NOT ROCKETRIDE_: this is a variable a SERVER reads, and ROCKETRIDE_ is
- * the client namespace - the names a client SDK and the CLI read. Those stop
- * reaching a task process, so the old name would simply never arrive. No
- * fallback to it: a kill switch that is silently not read is worse than one
- * that is plainly renamed, and the CHANGELOG names both.
+ * the client namespace - the names a client SDK and the CLI read (B49). No
+ * fallback to the old name: a kill switch that is silently not read is worse
+ * than one that is plainly renamed, and the CHANGELOG names both.
+ *
+ * IT HAS TO REACH THE TASK TO WORK. The engine runs as a task subprocess and
+ * that environment is filtered to an allowlist, so the name must be in
+ * CONST_SUBPROCESS_ENV_NAMES (task_engine.py) - the 'ROCKETRIDE_' prefix is
+ * what carried the old spelling, and there is no 'RR_' prefix. A self-hosted
+ * operator can also opt it in with RR_SUBPROCESS_ENV.
  */
 static bool isStreamDescriptorEnabled() noexcept {
     static const bool enabled = [] {
