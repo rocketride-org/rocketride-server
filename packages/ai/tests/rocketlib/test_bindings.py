@@ -476,6 +476,14 @@ def test_10000_bindings_on_one_slot_leave_no_instance_behind(endpoint):
     assert sum(1 for ref in refs if ref() is not None) == 0
 
 
+# How many times the per-class method probe is repeated inside one
+# construction when the regression is simulated. One probe over the response
+# class's names may be too small to separate from a construction that is a
+# handful of engine calls; if a run shows the measured ratio near the factor
+# the test asserts, this is what moves, not the factor.
+PROBES_PER_CONSTRUCTION = 1
+
+
 def _per_instance_cost(endpoint, rounds=200, n=20):
     """Seconds the instance construction adds to one binding, from the fastest round of each kind."""
     import time
@@ -484,8 +492,8 @@ def _per_instance_cost(endpoint, rounds=200, n=20):
         """Seconds per binding over count bindings, each constructing the node's instance when ``touch`` is set."""
         # Take and give back count bindings; a touch constructs the instance
         # and the put ends it, so a touched round pays for both and a bare one
-        # for neither. The node is reached through each binding's own pipe (a
-        # handle is held to its binding, R351 item 4a), in both kinds of round
+        # for neither. The node is reached through each binding's own pipe,
+        # which holds its own binding, in both kinds of round
         started = time.perf_counter()
         for _ in range(count):
             pipe = endpoint.getPipe('none')
@@ -510,85 +518,119 @@ def _per_instance_cost(endpoint, rounds=200, n=20):
     return min(touched) - min(bare)
 
 
-def _probe_per_construction(cls):
-    """Wrap cls.__init__ so each construction redoes the per-CLASS method probe: the regression this guards."""
+def _timer_floor(n=20):
+    """The smallest per-binding cost a round of n bindings can distinguish: the clock's own resolution over the round."""
+    import time
+
+    # A round times n bindings and divides by n, so a difference smaller than
+    # one tick spread over the round is below what this measurement can see.
+    # Anything at or under it is noise wearing a number
+    return time.get_clock_info('perf_counter').resolution / n
+
+
+def _probe_per_construction(cls, probes=1):
+    """Wrap cls.__init__ so each construction redoes the per-class method probe k times: the regression this guards."""
     original = cls.__init__
     names = [name for name in dir(cls) if not name.startswith('__')]
 
     def probing(self, *args, **kwargs):
-        # What IPythonInstanceBase does ONCE per class - find the node's
-        # methods and keep them - done once per INSTANCE instead. Nothing
-        # here is artificial work: it is the same lookup, at the wrong
-        # frequency, which is exactly how this cost comes back
+        # What the engine does once per class - find the node's methods and
+        # keep them - done once per instance instead. Nothing here is
+        # artificial work: it is the same lookup, at the wrong frequency,
+        # which is how this cost comes back.
+        #
+        # k class probes rather than one, because the factor the test
+        # asserts has to clear the measurement's own noise. A single probe
+        # over this class's names may be too small to separate from a
+        # construction that is a handful of engine calls, and the answer to
+        # that is a bigger probe, not a smaller factor. The count and the
+        # number of names are reported in the failure message, so a reader
+        # sees what the ratio was measured against
         bound = {}
-        for name in names:
-            attr = getattr(cls, name, None)
-            if callable(attr):
-                bound[name] = getattr(self, name, None)
+        for _ in range(probes):
+            for name in names:
+                attr = getattr(cls, name, None)
+                if callable(attr):
+                    bound[name] = getattr(self, name, None)
         self._probed_methods = bound
         return original(self, *args, **kwargs)
 
-    return original, probing
+    return original, probing, len(names)
 
 
 def test_binding_construction_stays_cheap(endpoint, monkeypatch):
     """Constructing a node's instance costs a small fraction of what a per-construction method probe would."""
-    # WHAT THIS TEST IS FOR. A pipe slot is pooled; a node's IInstance is
-    # not - getPipe bumps the pipe's generation and the instance is built on
-    # first touch, every binding (C.1b). That is only affordable because the
-    # per-CLASS work is done once, when IPythonInstanceBase probes the node's
-    # IInstance class and keeps what it found. Move any of that into the
+    # What this test is for. A pipe slot is pooled and a node's instance is
+    # not: taking a pipe bumps its generation and the instance is built on
+    # first touch, for every binding. That is only affordable because the
+    # per-class work is done once, when the engine probes the node's instance
+    # class and keeps the methods it found. Move any of that into the
     # per-binding construction and every request pays for it again.
     #
-    # NO WALL-CLOCK BOUND. This asserted `cost < 50 us`, a number sized on a
-    # developer machine, and it failed on a CI runner at 65.5 us while the
-    # engine was behaving exactly as designed - the runner is simply slower,
-    # so the test was measuring the machine and calling it a regression.
+    # There is no wall-clock bound here, deliberately. This asserted
+    # `cost < 50 us`, a number sized on a developer machine, and it failed on
+    # a CI runner at 65.5 us while the engine behaved exactly as designed:
+    # the runner is slower, so the test was measuring the machine and calling
+    # it a regression.
     #
-    # The budget is a RATIO to a cost measured in the same run on the same
-    # machine: the construction with the class probe done per instance, which
-    # is the regression itself rather than a stand-in for it. Both numbers
-    # move together when the machine is slow, so the comparison holds on any
-    # runner; and if the real construction ever starts doing that work, the
-    # two converge and the ratio collapses.
+    # The budget is a ratio to a cost measured in the same run on the same
+    # machine - the construction with the class probe done per instance,
+    # which is the regression itself rather than a stand-in for it. Both
+    # numbers move together when the machine is slow, so the comparison
+    # holds on any runner, and if the real construction ever starts doing
+    # that work the two converge and the ratio collapses.
     cheap = _per_instance_cost(endpoint)
 
     cls = _response_class()
-    original, probing = _probe_per_construction(cls)
+    original, probing, names = _probe_per_construction(cls, probes=PROBES_PER_CONSTRUCTION)
     monkeypatch.setattr(cls, '__init__', probing)
     try:
         expensive = _per_instance_cost(endpoint)
     finally:
         monkeypatch.setattr(cls, '__init__', original)
 
-    # The measurement has to have worked at all: a construction that costs
-    # nothing measurable, or a probe that costs nothing measurable, would
-    # make the ratio below meaningless rather than true
-    assert cheap > 0, f'the construction cost did not measure: {cheap * 1e6:.1f} us'
-    assert expensive > 0, f'the probe cost did not measure: {expensive * 1e6:.1f} us'
+    # The expensive side has to be a real measurement, or the comparison
+    # below is satisfied by noise rather than by the engine. Its floor is the
+    # clock's own resolution spread over a round: under that, a number is not
+    # a cost.
+    #
+    # The cheap side gets no floor, and that is the point of a ratio. It is a
+    # difference of two minima, so on a loaded runner a construction of a few
+    # microseconds can measure zero or even negative with nothing wrong - and
+    # a cheap that small satisfies the comparison, which is the true verdict:
+    # the construction is too cheap to see. Asserting `cheap > 0` would have
+    # brought the timing failure back in another costume
+    floor = _timer_floor()
+    assert expensive > floor, (
+        f'the probe cost {expensive * 1e6:.1f} us, at or under the timer '
+        f'floor of {floor * 1e6:.3f} us: the comparison below would mean '
+        'nothing'
+    )
 
+    ratio = expensive / cheap if cheap > 0 else float('inf')
     assert cheap * 4 < expensive, (
         f'constructing an instance costs {cheap * 1e6:.1f} us against '
-        f'{expensive * 1e6:.1f} us with the class probe done per instance: '
-        'the per-class work looks as though it is being redone per binding'
+        f'{expensive * 1e6:.1f} us with the class probe done per instance '
+        f'({PROBES_PER_CONSTRUCTION} probe(s) over {names} names, ratio '
+        f'{ratio:.1f}): the per-class work looks as though it is being '
+        'redone per binding'
     )
 
 
 def test_the_cheap_construction_guard_catches_an_expensive_one(endpoint, monkeypatch):
     """The guard above is not vacuous: with the probe moved into every construction, its ratio no longer holds."""
-    # THE DEMONSTRATION, IN CI RATHER THAN IN A PR BODY. A ratio test can
-    # pass because the thing it compares is cheap, or because it compares
-    # nothing. So the regression is actually made here - the per-class probe
-    # moved into every construction, which is what the budget is written
-    # against - and what must be true is that the cheap case is then NO
-    # LONGER four times cheaper than the expensive one.
+    # A ratio test can pass because the thing it compares is cheap, or
+    # because it compares nothing at all. So the regression is made here for
+    # real - the per-class probe moved into every construction, which is what
+    # the budget is written against - and what must be true is that the cheap
+    # case is then no longer four times cheaper than the expensive one.
     #
     # Both measurements are taken with the probe in place, so they differ
     # only by noise, and `cheap * 4 < expensive` cannot hold between two
     # numbers of the same size. If it ever does, this test fails and the
     # guard above has stopped meaning anything
     cls = _response_class()
-    original, probing = _probe_per_construction(cls)
+    original, probing, _ = _probe_per_construction(cls, probes=PROBES_PER_CONSTRUCTION)
     monkeypatch.setattr(cls, '__init__', probing)
     try:
         regressed = _per_instance_cost(endpoint, rounds=60)
@@ -596,7 +638,10 @@ def test_the_cheap_construction_guard_catches_an_expensive_one(endpoint, monkeyp
     finally:
         monkeypatch.setattr(cls, '__init__', original)
 
-    assert regressed > 0 and again > 0
+    # Both sides are the expensive construction, so both must be real
+    # measurements; neither gets the cheap side's exemption
+    floor = _timer_floor()
+    assert regressed > floor and again > floor
     assert not regressed * 4 < again, (
         f'{regressed * 1e6:.1f} us and {again * 1e6:.1f} us are both the '
         'expensive construction, so the guard must not read them as a '
