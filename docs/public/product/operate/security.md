@@ -115,7 +115,9 @@ whatever `RR_SUBPROCESS_ENV` says:
   `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`) pointing into it, and
   `TMPDIR`, `TMP` and `TEMP` naming a `tmp` folder inside it, on every
   platform, so a temporary file the task makes is its own, not beside other
-  launches' in the engine's temporary folder. When the launch ends the
+  launches' in the engine's temporary folder; being inside the home, the
+  `tmp` folder and what the task wrote there go with it in both removals
+  below. When the launch ends the
   engine tries to remove the folder; a removal that fails is logged, naming
   the folder, and the folder stays until a later server start removes it
   (once it is a day unchanged and its server is gone). Until then, what the
