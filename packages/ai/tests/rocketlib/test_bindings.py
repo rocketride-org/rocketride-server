@@ -483,17 +483,22 @@ def test_10000_bindings_on_one_slot_leave_no_instance_behind(endpoint):
 # One probe was too small, as the first run showed: constructing an instance
 # cost 10.5 us and one probe over the response class's 70 names added 9.2 us,
 # so the ratio was 1.9 against the factor of 4 this test asserts - the test
-# failed with the engine behaving correctly. Eight probes put the expensive
-# side near 84 us and the ratio near 8, which is twice the factor, so a
-# runner twice as noisy as that one still separates the two.
+# failed with the engine behaving correctly.
+#
+# Twelve probes put the expensive side near 121 us and the ratio near 11.5,
+# which is where it wants to be rather than merely where it has to be: the
+# rule for this number is that a ratio under 10 means the probe is too small
+# to carry the test, so an eight that measured about 8 would have had to move
+# again after its own build - and a C++ head that moves after it is built
+# costs a build, while four more probes cost about a quarter of a second.
 #
 # The arithmetic, so the next person can redo it rather than guess: the
 # construction's own cost is fixed and each probe adds about the same, so
 # expensive(k) is roughly cheap + k * (one probe), and the ratio is that over
-# cheap. If a later run shows the ratio drifting back toward the factor, THIS
-# is what moves - raising it costs only test time, while lowering the factor
-# would weaken what the test asks.
-PROBES_PER_CONSTRUCTION = 8
+# cheap. If a later run shows the ratio drifting under 10, THIS is what moves
+# - raising it costs only test time, while lowering the factor would weaken
+# what the test asks.
+PROBES_PER_CONSTRUCTION = 12
 
 
 def _per_instance_cost(endpoint, rounds=200, n=20):
