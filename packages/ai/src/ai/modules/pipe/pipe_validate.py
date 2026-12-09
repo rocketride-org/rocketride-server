@@ -17,9 +17,11 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
     (#2263). Full pipelines are wrapped in the ``{'pipeline': ...}`` envelope.
 
     The reply answers the component or pipeline handed to the engine, never
-    the engine's echo of it: the echo carries every secret moved into a
-    sealed ``secureParameters`` block, which the conversion removes unread at
-    the next start, so a caller that stored the echo would lose those values.
+    the engine's echo of it: the echo is the engine's working copy (it adds a
+    source's ``mode`` and ``type``, and an older engine moved secrets out of
+    it), so a caller that stored the echo would not hold what it sent. A whole
+    pipeline without its format marker (the root ``schema: 2``) is refused; the
+    single-component form carries none.
 
     Args:
         pipeline (Dict[str, Any]): The configuration for the pipeline to validate,
@@ -30,37 +32,28 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         ResultBase: A standardized response indicating success or failure.
     """
     from ai.modules.task import node_store
-    from ai.modules.task.task_convert import convert_component, convert_pipeline
+    from ai.modules.task.pipeline import format_marker_problem
+    from ai.modules.task.types import TaskError
 
     try:
+        # A pipeline sent in its file form ({'pipeline': {...}}) is read inside the wrapper, as the DAP validate reads it
+        if isinstance(pipeline.get('pipeline'), dict):
+            pipeline = pipeline['pipeline']
+
         # Single-component form (node config panel / IComponentValidatePayload).
         # The engine dispatches on a root-level 'component'; wrapping it hides
         # that key and the engine answers "'pipeline.components' must be an array".
         if 'component' in pipeline and 'components' not in pipeline:
             sent = pipeline['component']
-            conversion = None
-            if isinstance(sent, dict) and sent.get('provider'):
-                conversion = convert_component(sent)
-                if conversion.touched:
-                    pipeline = {**pipeline, 'component': conversion.pipeline['components'][0]}
-                elif not conversion.errors:
-                    # A current-shape component the conversion leaves as it is, and does not refuse: the
-                    # reply is as before, the engine's own findings only. One it refuses keeps its errors,
-                    # as the full form does, since a start would refuse it the same way
-                    conversion = None
             data = validatePipeline(pipeline, node_store.custom())
             if isinstance(data, dict) and 'component' in data:
                 data = {**data, 'component': sent}
-            return response(_with_conversion(data, conversion, single=True))
+            return response(_with_component_problems(data, [sent]))
 
-        # Old-format node config is converted first, as a start converts it,
-        # so what is validated is what a start would run
-        conversion = convert_pipeline(pipeline) if 'components' in pipeline else None
-        if conversion is not None:
-            if conversion.touched:
-                pipeline = conversion.pipeline
-            elif not conversion.errors:
-                conversion = None
+        # A whole pipeline carries its format marker, as a start requires
+        problem = format_marker_problem(pipeline)
+        if problem is not None:
+            raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
 
         # Resolve source: explicit param > pipeline field > implied from components
         # (the task's own resolver, which refuses a component or config that is not an object, naming it)
@@ -78,33 +71,26 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         data = validatePipeline({'pipeline': inner}, node_store.custom())
         if isinstance(data, dict) and 'pipeline' in data:
             data = {**data, 'pipeline': inner}
-        return response(_with_conversion(data, conversion, single=False))
+        return response(_with_component_problems(data, pipeline.get('components')))
 
     except Exception as e:
         return exception(e)
 
 
-def _with_conversion(data: Any, conversion: Any, *, single: bool) -> Any:
+def _with_component_problems(data: Any, components: Any) -> Any:
     """
-    The reply with what the conversion said, as the DAP validate answers it.
+    The validator's reply with what a start refuses in its components added to ``errors``, as the DAP validate adds it.
 
     Args:
         data: The validator's reply (a dict, or anything else as it came).
-        conversion: The conversion's result, or None when it changed and said nothing.
-        single: The single-component form: ``converted`` is the component, not the pipeline.
+        components: The components checked.
 
     Returns:
-        The reply with ``converted`` (what the engine validated) and
-        ``conversion`` (the warnings), and the conversion's errors added to
-        ``errors``; as given when there was no conversion to report.
+        The reply, its ``errors`` extended; as given when there is nothing to add.
     """
-    if conversion is None or not isinstance(data, dict):
+    from ai.modules.task.component_checks import component_problems
+
+    problems = component_problems(components, structural=False)
+    if not problems or not isinstance(data, dict):
         return data
-    data = {
-        **data,
-        'converted': conversion.pipeline['components'][0] if single else conversion.pipeline,
-        'conversion': list(conversion.warnings),
-    }
-    if conversion.errors:
-        data['errors'] = list(data.get('errors') or []) + list(conversion.errors)
-    return data
+    return {**data, 'errors': list(data.get('errors') or []) + problems}

@@ -2936,6 +2936,7 @@ async def test_a_stop_during_the_first_start_load_ends_the_start(monkeypatch):
     import ai.modules.task.task_engine as engine
 
     t = _env_task(
+        # old shape on purpose: the environment a task loads; never started
         pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools', 'config': {'k': '${ROCKETRIDE_KEY}'}}]}
     )
     t.source = 'src'
@@ -3447,6 +3448,7 @@ def test_saas_gate_refuses_stdio_mcp(config):
     'component',
     [
         # another service built on the MCP client node, switched to stdio
+        # old shape on purpose: the MCP transport a service resolves to; never started
         {'id': 'b', 'provider': 'tool_butterbase', 'config': {'transport': 'stdio', 'commandLine': 'x'}},
         # provider lookup is case-insensitive, so this is the MCP client with its stdio default
         {'id': 'c', 'provider': 'MCP_Client', 'config': {}},

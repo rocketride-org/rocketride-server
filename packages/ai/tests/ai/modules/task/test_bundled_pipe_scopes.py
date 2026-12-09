@@ -43,6 +43,7 @@ import pytest
 from rocketlib import ConfigError, IJson, resolveConfig
 
 from ai.common.node_config import node_schema
+from ai.modules.task.pipeline import format_marker_problem
 from ai.modules.task.task_credentials import read_scopes, service_credential
 
 try:
@@ -209,9 +210,9 @@ def _config_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
         One line per problem.
     """
     problems = []
-    marker = pipeline.get('schema')
-    if type(marker) is not int or marker != 2:
-        problems.append(f'{name}: no format marker ("schema": 2)')
+    marker_problem = format_marker_problem(pipeline)
+    if marker_problem is not None:
+        problems.append(f'{name}: {marker_problem}')
     for component in pipeline.get('components') or []:
         if not isinstance(component, dict) or not isinstance(component.get('provider'), str):
             continue
@@ -289,6 +290,7 @@ def test_the_scan_sees_a_value_split_at_a_dot_inside_a_branch_name():
         'schema': 2,
         'components': [
             {
+                # old shape on purpose: the split form the scan must refuse
                 'id': 'rerank_1',
                 'provider': 'rerank_cohere',
                 'config': {
