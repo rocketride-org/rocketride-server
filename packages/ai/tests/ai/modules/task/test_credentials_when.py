@@ -71,7 +71,7 @@ from .test_credentials import (
     _proxied,
     _stored,
 )
-from .test_task_engine_sharing import _start
+from .test_task_engine_sharing import _caller, _start
 
 # The credential tests' fixtures, under their own names
 catalog = credentials_tests.catalog
@@ -178,7 +178,7 @@ def test_a_block_without_when_reads_as_it_did_before_when_existed():
         ({'k': ['3']}, 'names "k", which is a parameter: a when setting must be configuration, which no call can set'),
         # H1: a secret setting is encrypted once saved; only whether it is set can be read
         ({'secretHook': ['x']}, 'gives "secretHook" [\'x\'], but "secretHook" is a secret setting'),
-        ({'secretHook': ['x', None]}, 'is a secret setting, which a saved pipe keeps encrypted: only [null]'),
+        ({'secretHook': ['x', None]}, 'is a secret setting, whose text is never compared: only [null]'),
         # L2: a setting that never holds text never equals one
         ({'flag': ['true']}, 'gives "flag" a text, but "flag" is a boolean setting, which never holds one'),
         ({'limit': ['3']}, 'is an integer setting'),
@@ -347,29 +347,33 @@ def test_a_when_lists_only_null_for_a_secret_setting_or_one_that_never_holds_tex
 @pytest.mark.parametrize(
     'stored, expected',
     [
-        # H1: a saved pipe holds the secret encrypted, its path in secureParameters.secure: it is SET
-        ({'secureParameters': {'secure': ['secretHook'], 'token': 'CT'}}, False),
-        # Never saved: plaintext in the tree, read as any value
+        # A secret that lived only in a sealed block is EMPTY: the block is never read
+        ({'secureParameters': {'secure': ['secretHook'], 'token': 'CT'}}, True),
+        # A plain value in the tree is read as any value
         ({'secretHook': 'https://hooks.example.com/x'}, False),
         ({'secretHook': ''}, True),
         ({}, True),
-        # The tree's own value wins, as the engine's decrypt keeps a value that is already set
+        # A plain value beside a block that lists its path: the tree's value, the list says nothing
+        (
+            {
+                'secretHook': 'https://hooks.example.com/x',
+                'secureParameters': {'secure': ['secretHook'], 'token': 'CT'},
+            },
+            False,
+        ),
         ({'secretHook': '', 'secureParameters': {'secure': ['secretHook'], 'token': 'CT'}}, True),
-        # A stored null is a value the decrypt keeps too (L-3): the node reads it empty, and so does the server
         ({'secretHook': None, 'secureParameters': {'secure': ['secretHook'], 'token': 'CT'}}, True),
-        # Another path encrypted says nothing of this one
-        ({'secureParameters': {'secure': ['advanced.region'], 'token': 'CT'}}, True),
-        # Not resolved: the encrypted path still counts as set
-        ({'bogus': 1, 'secureParameters': {'secure': ['secretHook'], 'token': 'CT'}}, False),
+        # Not resolved: read as stored, and the block is not stored settings either
+        ({'bogus': 1, 'secureParameters': {'secure': ['secretHook'], 'token': 'CT'}}, True),
     ],
 )
-def test_a_secret_setting_named_in_secure_parameters_is_present(resolved, stored, expected):
+def test_a_secret_setting_only_a_sealed_block_names_is_empty(resolved, stored, expected):
     decl = CredentialDecl('qdrant', when=(('secretHook', (None,)),))
     assert applies(decl, STORE, stored) is expected
 
 
 def test_a_listed_setting_the_schema_does_not_declare_secret_is_read_as_its_value(resolved):
-    """L-1: the engine lists only secret settings; a hand-edited list naming a mode key never switches the mode."""
+    """A block's list never switches a mode: the setting's own value (here its default) is read."""
     decl = CredentialDecl('qdrant', when=(('auth', ('key',)),))
     edited = {'secureParameters': {'secure': ['auth'], 'token': 'CT'}}
     # auth is no secret: the listing is ignored, its default (key) is read, and the declaration applies
@@ -480,6 +484,7 @@ async def test_a_validation_asks_no_connection_of_a_node_whose_declaration_does_
         user_id='user-a',
         team_id='team-1',
         key=DEV_KEY,
+        told=_caller('user-a'),
     )
 
     assert [entry['id'] for entry in check.bindings] == ['store_2']
@@ -530,7 +535,9 @@ async def test_every_per_node_reader_goes_through_node_credential(catalog, engin
     refused = _node('store_1', auth='connection', collection='${ROCKETRIDE_X}')
     pipeline_requirements(_stored(_node('store_2')))
     env_scope_refusals([('store_2', STORE, {})])
-    await check_credentials([refused, _node('store_2')], org_id='org-1', user_id='user-a', team_id='team-1')
+    await check_credentials(
+        [refused, _node('store_2')], org_id='org-1', user_id='user-a', team_id='team-1', told=_caller('user-a')
+    )
     ring = _Keyring(ROW, everyone=ROW.row_id)
     set_keyring_backend(ring)
     try:
@@ -545,7 +552,7 @@ async def test_every_per_node_reader_goes_through_node_credential(catalog, engin
 
 
 # =============================================================================
-# H1: SAVED PIPES, WHOSE SECRET SETTINGS SIT ENCRYPTED IN secureParameters
+# SAVED PIPES WITH A SEALED secureParameters BLOCK: THE BLOCK COUNTS FOR NOTHING
 # =============================================================================
 
 #: tool_slack's shape: a secret webhook URL; with one the node posts to it, with none it needs a connection.
@@ -613,7 +620,7 @@ def _is_empty(value: Any) -> bool:
 
 def _saved(provider: str, config: Dict[str, Any]) -> Dict[str, Any]:
     """
-    ``config`` as the engine's encrypt stores it (``PipelineConfig::encryptSection``).
+    ``config`` as an earlier engine sealed it when the pipe was saved.
 
     Each secret setting that holds a value moves into ``secureParameters``
     (its path listed, the value in a ciphertext the server never opens); an
@@ -635,15 +642,17 @@ def _saved(provider: str, config: Dict[str, Any]) -> Dict[str, Any]:
     return {**out, **_encrypted(*listed)} if listed else out
 
 
-#: (node id, provider, config, whether it needs a connection): each pipe plaintext, then as the
-#: engine saves it. A secret saved EMPTY stays in the tree, so its pipe needs what it needed typed.
+#: (node id, provider, config, whether it needs a connection): each pipe plaintext, then as an earlier
+#: engine saved it. Nothing reads the sealed block: a secret that lived only in it is empty, so a
+#: mode it chose (Slack's webhook, GitHub's credential map) is no longer chosen, and the node needs its
+#: connection. A secret saved EMPTY stays in the tree, so its pipe needs what it needed typed.
 SAVED_CASES = [
     ('slack_hook', SLACK, {'webhookUrl': 'https://hooks.slack.com/services/T/B/X', 'channel': 'c'}, False),
-    ('slack_hook_saved', SLACK, _saved(SLACK, {'webhookUrl': 'https://hooks.slack.com/services/T/B/X'}), False),
+    ('slack_hook_saved', SLACK, _saved(SLACK, {'webhookUrl': 'https://hooks.slack.com/services/T/B/X'}), True),
     ('slack_bot', SLACK, {'channel': 'c'}, True),
     ('slack_bot_saved_empty_url', SLACK, _saved(SLACK, {'webhookUrl': '', 'channel': 'c'}), True),
     ('gh_map', GITHUB, {'pat': {'token': 't'}, 'credentialMap': ['acme/*']}, False),
-    ('gh_map_saved', GITHUB, _saved(GITHUB, {'pat': {'token': 't'}, 'credentialMap': ['acme/*']}), False),
+    ('gh_map_saved', GITHUB, _saved(GITHUB, {'pat': {'token': 't'}, 'credentialMap': ['acme/*']}), True),
     ('gh_pat_saved', GITHUB, _saved(GITHUB, {'pat': {'token': 't'}}), True),
     ('gh_pat_saved_empty_map', GITHUB, _saved(GITHUB, {'pat': {'token': 't'}, 'credentialMap': []}), True),
     ('gh_app', GITHUB, {'authType': 'app', 'app': {'appId': '7'}}, False),
@@ -693,23 +702,28 @@ def _component(node_id: str, provider: str, config: Dict[str, Any]) -> Dict[str,
 NEEDING = [node_id for node_id, _provider, _config, needs in SAVED_CASES if needs]
 
 
-def test_a_saved_pipes_requirements_are_its_plaintext_ones(saved):
-    """H1: the requirements of a pipe saved with its secrets encrypted are those of the pipe as typed."""
+def test_a_sealed_pipes_requirements_read_its_sealed_secrets_as_empty(saved):
+    """A pipe saved with its secrets sealed requires what the pipe requires with those secrets empty."""
     pipeline = _stored(*(_component(*case[:3]) for case in SAVED_CASES))
     assert [row['node_id'] for row in pipeline_requirements(pipeline)] == NEEDING
 
 
 @pytest.mark.asyncio
-async def test_a_saved_pipes_validation_asks_what_its_plaintext_asks(saved, keyring):
+async def test_a_sealed_pipes_validation_asks_for_a_connection_where_a_sealed_secret_chose_none(saved, keyring):
     check = await check_credentials(
-        [_component(*case[:3]) for case in SAVED_CASES], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY
+        [_component(*case[:3]) for case in SAVED_CASES],
+        org_id='org-1',
+        user_id='user-a',
+        team_id='team-1',
+        key=DEV_KEY,
+        told=_caller('user-a'),
     )
     assert [entry['id'] for entry in check.bindings] == NEEDING
     assert sorted(error['id'] for error in check.errors) == sorted(NEEDING), check.errors
 
 
 @pytest.mark.asyncio
-async def test_a_saved_pipe_starts_where_its_plaintext_starts(catalog, engines, saved):
+async def test_a_sealed_pipe_starts_only_where_its_plain_settings_need_no_connection(catalog, engines, saved):
     ring = _Keyring(ROW)
     set_keyring_backend(ring)
     try:

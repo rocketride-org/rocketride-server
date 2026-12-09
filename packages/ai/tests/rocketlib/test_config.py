@@ -33,6 +33,7 @@ from rocketlib.config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, 
 
 from tests.rocketlib.schemas import (
     CAP_GPU,
+    EXCLUSIVE,
     DEPTH_ESTIMATE,
     DETECTOR,
     GOOGLE_WORKSPACE,
@@ -77,12 +78,30 @@ class TestDefaults:
         view = resolveConfig(QDRANT, {'name': 'My store'})
         assert 'name' not in view
 
-    def test_engine_owned_secure_parameters_section_is_tolerated(self):
-        # A saved pipeline carries the engine's encrypted-secret section at the
-        # config root; re-validating it must not report it as an unknown key
+    def test_a_block_an_older_engine_wrote_is_ignored_not_refused(self):
+        # The engine no longer seals a pipeline's secrets, but a STORED
+        # pipeline may still carry the section an older one wrote at its
+        # config root, beside the plain values. Such a pipeline must still
+        # load: the resolver skips the key instead of refusing the node with
+        # 'unknown config key', which would be a node that worked yesterday
+        # refusing today over something nothing reads
         stored = {'mode': 'cloud', 'secureParameters': {'secure': ['cloud.apikey.key'], 'token': 'blob'}}
         view = resolveConfig(QDRANT, stored)
         assert 'secureParameters' not in view
+
+        # The ordinary case after the sealing: the block beside a plain value,
+        # and the value is what the node is given
+        beside = {
+            'mode': 'cloud',
+            'cloud': {'apikey': {'key': 'k-in-the-open'}},
+            'secureParameters': {'secure': ['cloud.apikey.key'], 'token': 'blob'},
+        }
+        # Read by its DECLARED key, which is the leaf name: the view is
+        # addressed by what the node declares ('key'), never by the stored
+        # path the sealed block happens to list ('cloud.apikey.key')
+        served = resolveConfig(QDRANT, beside)
+        assert served.key == 'k-in-the-open'
+        assert 'secureParameters' not in served
         with pytest.raises(ConfigError, match='unknown config key "cloud.secureParameters"'):
             resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {'secureParameters': {}}})
 
@@ -264,6 +283,51 @@ class TestHardErrors:
             resolveConfig(QDRANT, {'score': -0.1})
         assert '-0.1' not in str(raised.value)
 
+    def test_an_exclusive_bound_is_enforced(self):
+        """A value ON an exclusive bound is refused; one just inside it resolves.
+
+        That is the case an inclusive bound accepts and an exclusive one must not, so a fix that
+        merely re-read `minimum` would pass every other case here.
+        """
+        # The bound is named, never the rejected value
+        with pytest.raises(ConfigError, match='"timeout" must be > 0') as raised:
+            resolveConfig(EXCLUSIVE, {'timeout': 0})
+        assert '0.0' not in str(raised.value)
+        with pytest.raises(ConfigError, match='"tries" must be > 0'):
+            resolveConfig(EXCLUSIVE, {'tries': 0})
+        with pytest.raises(ConfigError, match='"ratio" must be < 1'):
+            resolveConfig(EXCLUSIVE, {'ratio': 1})
+
+        # Just inside each bound still resolves, or "refuses 0" would be indistinguishable from
+        # a validator that refuses every number
+        view = resolveConfig(EXCLUSIVE, {'timeout': 0.001, 'ratio': 0.999, 'tries': 1})
+        assert view.timeout == 0.001
+        assert view.ratio == 0.999
+        assert view.tries == 1
+
+    def test_a_number_that_is_not_finite_is_refused_before_any_bound(self):
+        """A number that is not finite is refused before any bound is asked.
+
+        Every comparison with NaN is False, so it would otherwise satisfy all of them at once.
+        """
+        for bad in (float('nan'), float('inf'), float('-inf')):
+            with pytest.raises(ConfigError, match='"timeout" must be a finite number'):
+                resolveConfig(EXCLUSIVE, {'timeout': bad})
+
+        # The control: an ordinary float in range is untouched by the new check
+        assert resolveConfig(EXCLUSIVE, {'timeout': 1.5}).timeout == 1.5
+
+    def test_a_bool_is_refused_as_a_type_and_never_reaches_a_bound(self):
+        """``isinstance(True, int)`` is True in Python, so a bool could have satisfied a bound.
+
+        It cannot: the type check excludes bool for both numeric kinds and the value returns on a
+        type mismatch, so ``True`` is reported as the wrong type rather than compared with 0.
+        """
+        with pytest.raises(ConfigError, match='"timeout" expects number, got bool'):
+            resolveConfig(EXCLUSIVE, {'timeout': True})
+        with pytest.raises(ConfigError, match='"tries" expects integer, got bool'):
+            resolveConfig(EXCLUSIVE, {'tries': True})
+
     def test_type_mismatch(self):
         with pytest.raises(ConfigError, match='"maxEdge" expects integer, got str'):
             resolveConfig(DEPTH_ESTIMATE, {'maxEdge': '640'})
@@ -315,8 +379,9 @@ class TestHardErrors:
         assert resolveConfig(schema, {'mode': 'b.1', 'b.1': {}}).mode == 'b.1'
 
     def test_a_flat_dotted_group_key_is_refused(self):
-        # "cloud.apikey" written as one key with the leaf beneath it: the
-        # encrypt walk would never reach the secret, so the shape is refused
+        # "cloud.apikey" written as one key with the leaf beneath it: a reader
+        # addressed by path descends object by object and never reaches the
+        # value, so the shape is refused rather than read as missing
         with pytest.raises(ConfigError, match='"cloud.apikey" must be written nested'):
             resolveConfig(QDRANT, {'mode': 'cloud', 'cloud.apikey': {'key': 'abcd'}})
         with pytest.raises(ConfigError, match='"cloud.apikey.key" must be written nested'):

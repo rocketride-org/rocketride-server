@@ -49,6 +49,7 @@ import httpx
 from requests.status_codes import codes as status_codes
 
 from ai.common.utils import get_with_retry
+from ai.common.utils.outbound import httpx_kwargs
 
 BASE_URL = 'https://api.ouraring.com/v2'
 DEFAULT_TIMEOUT = 30
@@ -111,7 +112,7 @@ def open_client(token: str) -> httpx.Client:
         headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'},
         cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
         timeout=DEFAULT_TIMEOUT,
-        trust_env=False,
+        **httpx_kwargs(),
     )
 
 

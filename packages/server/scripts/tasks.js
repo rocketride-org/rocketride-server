@@ -1247,13 +1247,26 @@ function makeSetupTestDepsAction() {
 			// engine installs it on its run path, and the test harness imports nodes
 			// without that path
 			const nodesReq = path.join(PACKAGES_DIR, '..', 'nodes', 'src', 'nodes', 'requirements.txt');
+			// The SERVER's own runtime requirements as well. These install when a server
+			// first starts, through the same depends() the engine runs on its own path -- so a
+			// dist where a server has started once passes, and a FRESH dist fails six tests with
+			// ModuleNotFoundError on things the server itself declares: psutil from ai, google-re2
+			// from ai/web (a connection's scope patterns are matched with RE2, not Python's re).
+			// A test harness that imports `ai` is not a server start, so nothing else installs
+			// them. Test-only packages are not added here: they belong to the test requirements
+			// of the suite that needs them, and this step is part of a build.
+			const aiReq = path.join(PACKAGES_DIR, 'ai', 'src', 'ai', 'requirements.txt');
+			const aiWebReq = path.join(PACKAGES_DIR, 'ai', 'src', 'ai', 'web', 'requirements.txt');
 			task.output = 'Installing test/runtime deps via depends...';
-			const installBoth =
+			// One depends() per file, in one process: they compile into a single constraint set,
+			// so a pin in any of them applies to all four and a divergent pin fails the compile
+			// rather than letting a later install downgrade an earlier one.
+			const installAll =
 				'from depends import depends; ' +
-				`depends(${JSON.stringify(buildReq)}); depends(${JSON.stringify(nodesReq)})`;
+				[buildReq, nodesReq, aiReq, aiWebReq].map((req) => `depends(${JSON.stringify(req)})`).join('; ');
 			await execCommand(
 				enginePath,
-				['-c', installBoth],
+				['-c', installAll],
 				{
 				task,
 				cwd: DIST_DIR,

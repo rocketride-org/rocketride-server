@@ -349,16 +349,6 @@ def validatePipeline(config: dict, custom: list = []) -> dict:
 globals()['validatePipeline'] = engLib.validatePipeline  # noqa
 
 
-def resolveSecureParameters(pipeline: dict) -> dict:
-    """
-    Replace the secure parameter tokens in a pipeline with the values they hold.
-    """
-    pass
-
-
-globals()['resolveSecureParameters'] = engLib.resolveSecureParameters  # noqa
-
-
 def getServiceDefinition(logicalType: str) -> Dict:
     """
     Return a service definition given a logical name.
@@ -444,11 +434,21 @@ processArguments = engLib.processArguments  # noqa
 
 def getTask() -> 'Optional[dict]':
     """
-    Return the complete task-file JSON of the task currently executing in
-    this process, or None when no task is running. Published by the engine
-    around the task's begin/end window, never sourced from the environment.
-    It carries no identity: whose state and files a node reaches is decided
-    by the server per binding (``self.state`` / ``self.files``).
+    Return the task JSON of the task currently executing in this process,
+    or None when no task is running. Published by the engine around the
+    task's begin/end window, never sourced from the environment. It carries
+    no identity: whose state and files a node reaches is decided by the
+    server per binding (``self.state`` / ``self.files``).
+
+    It is the task AS THE ENGINE RUNS IT, which is not always the file
+    byte for byte. One difference is worth naming: a single-job ``.task``
+    manifest carrying a top-level ``egress`` object used to publish that
+    object here; the engine's conversion of such a manifest no longer
+    copies it, so the snapshot omits ``egress``. Nothing in the engine
+    reads that section any more, and the one thing that does - the data
+    server's doors gateway - takes it from the launch line the engine
+    holds, or reads the task file itself. The section carries the gateway's
+    token, so it does not belong in a snapshot node code can read.
     """
     ...
 

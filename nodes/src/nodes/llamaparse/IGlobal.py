@@ -145,11 +145,15 @@ class IGlobal(IGlobalBase):
             parser = Parser(settings.node.provider, settings, llama_parse, self.process)
             self._parsers[key] = parser
             while len(self._parsers) > MAX_PARSERS:
-                self._parsers.popitem(last=False)
+                # An evicted parser stops any parse it already gave up on; none other is touched
+                _, evicted = self._parsers.popitem(last=False)
+                evicted.close()
             return parser
 
     def endGlobal(self):
-        """Drop every client and the connection."""
+        """Stop any parse still running that a parser gave up on, then drop every client and the connection."""
         debug('LlamaParse Global: Starting global cleanup')
+        for parser in (getattr(self, '_parsers', None) or {}).values():
+            parser.close()
         self._parsers = None
         self._apikey = self._base_url = None

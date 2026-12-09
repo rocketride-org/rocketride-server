@@ -402,83 +402,74 @@ static Text formLabel(const IServices::ServiceDefinition &def) {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Merges one node's resolved form of a type into the form the nodes
-///		before it gave: the union of their fields, by path (by name for a
-///		field with none); a field both define must be defined the same, and
-///		"oneOf" groups both name must be the same. The first form's label
-///		stands; a description is taken from the first form that has one
-///	@param[in,out] into
-///		The form so far
+///		How one node's resolved form of a type differs from the form the
+///		first node of the type gave, in words; empty when the two are the
+///		same. Every node of a type declares the same form: the same fields
+///		(each by path, by name for a field with none), defined the same and
+///		listed in the same order, the same label, description and "oneOf"
+///		groups. Nothing is merged: a walk and a call settle a type alike
+///		because each takes one form, never a union of several
+///	@param[in] first
+///		The form the first node of the type gave
 ///	@param[in] form
 ///		This node's resolved form
-///	@param[in] name
-///		The type's name
-///	@param[in] before
-///		The files that gave the form so far
-///	@param[in] other
-///		This node's file
+///	@param[in] firstName
+///		Who gave the first form, named when it holds a field the other lacks
+///	@param[in] formName
+///		Who gave this one, named the same way
 //-------------------------------------------------------------------------
-static Error mergeForm(json::Value &into, const json::Value &form,
-                       const Text &name, const std::vector<Text> &before,
-                       const Text &other) {
-    const auto conflict = [&](const Text &what) -> Error {
-        return APERR(Ec::InvalidParam, "The credential type", name, what,
-                     "one way in", joinNames(before), "and another in", other);
-    };
+static Text formDifference(const json::Value &first, const json::Value &form,
+                           const Text &firstName, const Text &formName) {
     const auto keyOf = [](const json::Value &field) {
         const auto path = field.lookup<Text>("path");
         return path.empty() ? field.lookup<Text>("name") : path;
     };
-    for (const auto &field : form["properties"]) {
+    const auto find = [&](const json::Value &fields, const Text &key) {
+        for (const auto &field : fields)
+            if (keyOf(field) == key) return &field;
+        return static_cast<const json::Value *>(nullptr);
+    };
+    const auto &theirs = first["properties"];
+    const auto &ours = form["properties"];
+    for (const auto &field : theirs) {
         const auto key = keyOf(field);
-        bool seen = false;
-        for (const auto &have : into["properties"])
-            if (keyOf(have) == key) {
-                seen = true;
-                if (!(have == field))
-                    return conflict(_ts("defines the field \"", key, "\""));
-            }
-        if (!seen) into["properties"].append(field);
+        const auto *same = find(ours, key);
+        if (!same) return _ts("the field \"", key, "\" is only in ", firstName);
+        if (!(*same == field))
+            return _ts("it defines the field \"", key, "\" differently");
     }
-    if (form.isMember("oneOf")) {
-        if (!into.isMember("oneOf"))
-            into["oneOf"] = form["oneOf"];
-        else if (!(into["oneOf"] == form["oneOf"]))
-            return conflict("names its \"oneOf\" groups (compared in order)");
-    }
-    if (!into.isMember("description") && form.isMember("description"))
-        into["description"] = form["description"];
+    for (const auto &field : ours)
+        if (!find(theirs, keyOf(field)))
+            return _ts("the field \"", keyOf(field), "\" is only in ", formName);
+    for (json::ArrayIndex index = 0; index < theirs.size(); ++index)
+        if (keyOf(theirs[index]) != keyOf(ours[index]))
+            return "its fields are listed in another order";
+    if (!(first["label"] == form["label"])) return "its label differs";
+    if (!(first["description"] == form["description"]))
+        return "its description differs";
+    if (!(first["oneOf"] == form["oneOf"]))
+        return "its \"oneOf\" groups differ (compared in order)";
     return {};
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		What a merged form adds to the form it started from, in words: a
-///		field the first does not have, its label, its description or its
-///		"oneOf" groups; empty when it adds nothing. The fields are compared
-///		by path, in any order (mergeForm refuses a field defined twice
-///		differently, so a merge only ever adds)
-///	@param[in] before
-///		The form
-///	@param[in] after
-///		The form merged from it
+///		The refusal of a form that differs from the first of its type
+///	@param[in] name
+///		The type's name
+///	@param[in] difference
+///		How it differs (formDifference)
+///	@param[in] first
+///		Who gave the first form
+///	@param[in] other
+///		Who gave this one
 //-------------------------------------------------------------------------
-static Text formChange(const json::Value &before, const json::Value &after) {
-    const auto keyOf = [](const json::Value &field) {
-        const auto path = field.lookup<Text>("path");
-        return path.empty() ? field.lookup<Text>("name") : path;
-    };
-    for (const auto &field : after["properties"]) {
-        bool held = false;
-        for (const auto &have : before["properties"])
-            if (keyOf(have) == keyOf(field) && have == field) held = true;
-        if (!held) return _ts("the field \"", keyOf(field), "\"");
-    }
-    if (!(before["label"] == after["label"])) return "another label";
-    if (!(before["description"] == after["description"]))
-        return "another description";
-    if (!(before["oneOf"] == after["oneOf"])) return "other oneOf groups";
-    return {};
+static Error formsDiffer(const Text &name, const Text &difference,
+                         const Text &first, const Text &other) {
+    return APERR(Ec::InvalidParam, "The credential type", name,
+                 "is declared one way in", first, "and another in", other,
+                 _ts("(", difference, ")"),
+                 "- every node of a type declares the same form");
 }
 
 //-------------------------------------------------------------------------
@@ -623,8 +614,8 @@ static Text formChange(const json::Value &before, const json::Value &after) {
 //
 //		"credentials":
 //			Only for a node that has one: the credential type its block
-//			(see below) names or declares, resolved and merged (see
-//			"Credential types"), with the node's "scopes" as authored -
+//			(see below) names or declares, resolved (see "Credential
+//			types"), with the node's "scopes" as authored -
 //			so a UI renders the Add connection form from its fields.
 //
 //	Property definition file
@@ -662,8 +653,8 @@ static Text formChange(const json::Value &before, const json::Value &after) {
 //			The connection's fields, written as any service's properties
 //			(names, {"base": ...} specifiers or inline objects; local or
 //			global definitions), expanded in a namespace of their own:
-//			none is the node's config, so none is registered for its
-//			encrypt/decrypt and none may be a parameter. A field's short
+//			none is the node's config, so none is registered as one of its
+//			secret leaves and none may be a parameter. A field's short
 //			name is what the node reads out of the fields the credential
 //			call hands it. "scopes" (in the list itself, not in a group or
 //			branch), when the form has it, is what the connection allows:
@@ -676,11 +667,12 @@ static Text formChange(const json::Value &before, const json::Value &after) {
 //
 //	Several nodes may declare one type (the nodes of one provider). The
 //	types are settled once the whole directory is scanned, so the order
-//	files load in changes nothing: the forms that name one type are merged
-//	(the union of their fields, by path), and two that define the same
-//	field differently, or name different "oneOf" groups, are refused,
-//	naming both files. A block with none of the form's members references
-//	a type another node declares.
+//	files load in changes nothing. Every node of one type declares the
+//	same form: the same fields, defined the same and listed in the same
+//	order, the same label, description and "oneOf" groups. A form that
+//	differs from the first of its type (by logical type) is refused,
+//	naming both files and how it differs; nothing is merged. A block with
+//	none of the form's members references a type another node declares.
 //
 //	core/services.credentials.json, which held the shared types before
 //	every node declared its own form, is ignored when an install upgraded
@@ -688,12 +680,11 @@ static Text formChange(const json::Value &before, const json::Value &after) {
 //
 //	A type's name is 1 to 64 lowercase letters, digits or "_". A call's
 //	custom services (a production install's Python nodes arrive so) may
-//	declare forms and reference types: the forms they declare settle with
-//	the registered declarers of their type by the same merge, for the call
-//	alone (settleCallTypes). There the merge may not change a type the
-//	registered nodes declare (a field, the label, the description or the
-//	oneOf groups): such a call is refused, so every node of one type
-//	declares the same form.
+//	declare forms and reference types, for the call alone
+//	(settleCallTypes), by the same rule: each form a call declares is the
+//	registered type's form, or, for a type no registered node declares,
+//	the form of the call's first declarer of it. One that differs refuses
+//	the call.
 //
 //	Service definition file
 //	-----------------------------------
@@ -793,7 +784,7 @@ static Text formChange(const json::Value &before, const json::Value &after) {
 //					"properties": ["qdrant.url", "qdrant.apikey"],
 //					"scopes": [{"field": "collection"}]
 //				}
-//			Every node's form of one type is merged (see "Credential
+//			Every node of one type declares the same form (see "Credential
 //			types"); a block without "properties" references a type
 //			another node declares. A form's fields are top-level fields
 //			only. "scopes", "needs", "matches" and "when" are the node's
@@ -1599,13 +1590,19 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
                      context.def.definitionPath,
                      "may only be false: only \"trim\": false is meaningful");
 
-    // A "secret" or "readonly" leaf is registered by its path, so the
-    // stored config's encrypt/decrypt (endpoint.config.cpp) knows which
-    // values to protect. A hoisted leaf is expanded once, so it lands once
-    // at its hoisted path; "secret" wins when both flags are set. A leaf
-    // without a path (or an empty one) is never registered, and a secret
-    // inside an array item is a load error: the encrypt/decrypt walk has
-    // no "[]" semantics, so such a value could never be protected. A
+    // A "secret" or "readonly" leaf is registered by its path. Nothing
+    // encrypts or decrypts a stored config any more; the registration is
+    // what names a node's secret settings to the editor and the connection
+    // machinery, which read it through the RESOLVED schema rather than
+    // through this map. It is NOT what the sealed-only refusal reads: that
+    // one takes the paths from the stored block's own "secure" array, so a
+    // pipeline an older engine saved is judged by what it carries and not
+    // by what its node declares today. A hoisted leaf is expanded
+    // once, so it lands once at its hoisted path; "secret" wins when both
+    // flags are set. A leaf without a path (or an empty one) is never
+    // registered, and a secret inside an array item is a load error: a
+    // reader addressed by path has no "[]" semantics, so such a value
+    // could never be named. A
     // credential's field is kept in the keyring, not the node's config,
     // so it is never registered
     if (field.isMember("path") && !context.credential) {
@@ -1837,10 +1834,10 @@ Error IServices::buildSchema(ServiceDefinition &def, size_t *total) {
     json::Value schema;
 
     // A node's credential: the type its block names, as settled for it -
-    // by the walk (every node's form of it merged, settleCredentialTypes),
-    // or, while a call's custom services are built, by the call (the same
-    // merge over the registered declarers and the call's own,
-    // settleCallTypes); the node's "scopes" ride along as authored
+    // by the walk (the one form every node of it declares,
+    // settleCredentialTypes), or, while a call's custom services are
+    // built, by the call (settleCallTypes, by the same rule); the node's
+    // "scopes" ride along as authored
     if (def.serviceDefinition.isMember("credentials")) {
         const auto &block = def.serviceDefinition["credentials"];
         if (auto wrong = checkCredentialsBlock(block))
@@ -2591,15 +2588,15 @@ ErrorOr<json::Value> IServices::resolveCustomForm(ServiceDefinition &def,
 ///		Settles the credential types a call's custom services declare by
 ///		the walk's own rule (settleCredentialTypes), so a type resolves
 ///		the same whether its nodes were walked or arrive as custom
-///		services (a production install serves its Python nodes so): for
-///		each type one of them declares, the declarers are the registered
-///		nodes that declare it (each one's kept form) and the call's, in
-///		logical type order, merged by mergeForm; a field two of them
-///		define differently refuses the call, and so does a merge that
-///		changes a registered type (formChange): a field it lacks, another
-///		label, description or oneOf. What is settled is the call's alone:
-///		it is read before the registered types while the call's scope
-///		lives, and never registered
+///		services (a production install serves its Python nodes so): every
+///		declarer of a type declares the same form. A type the engine's own
+///		nodes declare is the registered one, and each of the call's forms
+///		of it must be that form; for a type no registered node declares,
+///		each must be the form of the call's first declarer, by logical
+///		type. A form that differs refuses the call, naming how
+///		(formDifference). What is settled is the call's alone: it is read
+///		before the registered types while the call's scope lives, and
+///		never registered
 ///	@param[in,out] services
 ///		The call's custom services
 ///	@param[in,out] total
@@ -2608,8 +2605,8 @@ ErrorOr<json::Value> IServices::resolveCustomForm(ServiceDefinition &def,
 //-------------------------------------------------------------------------
 ErrorOr<IServices::CredentialTypes> IServices::settleCallTypes(
     ServiceDefinitions &services, size_t *total) {
-    // Step 1: the call's own declarers, by type
-    std::map<Text, std::map<iText, std::pair<json::Value, Path>>> declarers;
+    CredentialTypes settled;
+    std::map<Text, Text> firsts;
     for (auto &[logicalType, def] : services) {
         if (!def.serviceDefinition.isMember("credentials")) continue;
         const auto &block = def.serviceDefinition["credentials"];
@@ -2619,56 +2616,29 @@ ErrorOr<IServices::CredentialTypes> IServices::settleCallTypes(
         if (!declaresType(block)) continue;
         auto form = resolveCustomForm(def, block, total);
         if (!form) return form.ccode();
-        declarers[block.lookup<Text>("type")][logicalType] = {
-            _mv(*form), def.definitionPath.empty()
-                            ? Path{_ts("custom service ", logicalType)}
-                            : def.definitionPath};
-    }
 
-    // Step 2: with the registered declarers, merged in logical type order
-    CredentialTypes settled;
-    for (auto &[name, own] : declarers) {
-        auto all = own;
-        if (const auto registered = m_credentialTypes.find(name);
-            registered != m_credentialTypes.end())
-            for (const auto &[logicalType, form] : registered->second.forms)
-                all.emplace(logicalType, form);
-
-        CredentialType type;
-        std::vector<Text> givers;
-        for (const auto &[logicalType, form] : all) {
-            const auto who = _ts(logicalType, " (", form.second, ")");
-            if (givers.empty()) {
-                type.schema = form.first;
-                type.definitionPath = form.second;
-            } else if (auto ccode = mergeForm(type.schema, form.first, name,
-                                              givers, who))
-                return ccode;
-            type.forms[logicalType] = form;
-            givers.push_back(who);
-        }
-
-        // A type the engine's own nodes declare keeps the form they declare:
-        // their schemas were built with it at the start and are not rebuilt
-        // for a call, and every node of one type declares the same form. A
-        // call whose services would change it is refused, naming the change
-        if (const auto registered = m_credentialTypes.find(name);
-            registered != m_credentialTypes.end()) {
-            if (const auto change =
-                    formChange(registered->second.schema, type.schema);
-                !change.empty()) {
-                std::vector<Text> declaring;
-                for (const auto &[logicalType, form] : own)
-                    declaring.push_back(_ts(logicalType));
-                return APERR(Ec::InvalidParam, "The credential type", name,
-                             "would take", change, "from",
-                             joinNames(declaring),
-                             "which the nodes the engine carries do not "
-                             "declare - every node of a type declares the "
-                             "same form");
+        const auto name = block.lookup<Text>("type");
+        const Path path = def.definitionPath.empty()
+                              ? Path{_ts("custom service ", logicalType)}
+                              : def.definitionPath;
+        const auto who = _ts(logicalType, " (", path, ")");
+        auto found = settled.find(name);
+        if (found == settled.end()) {
+            // The first of the call's forms of the type is held against the
+            // registered one, if the engine's own nodes declare the type
+            if (const auto registered = m_credentialTypes.find(name);
+                registered != m_credentialTypes.end()) {
+                found = settled.emplace(name, registered->second).first;
+                firsts[name] = _ts(registered->second.definitionPath);
+            } else {
+                settled.emplace(name, CredentialType{_mv(*form), path});
+                firsts[name] = who;
+                continue;
             }
         }
-        settled[name] = _mv(type);
+        if (const auto difference = formDifference(found->second.schema, *form, firsts[name], who);
+            !difference.empty())
+            return formsDiffer(name, difference, firsts[name], who);
     }
     return settled;
 }
@@ -2736,9 +2706,12 @@ ErrorOr<json::Value> IServices::resolveNodeForm(ServiceDefinition &def,
 ///		Settles the credential types a walk found, once the walk is done,
 ///		so the order the files were read in changes nothing:
 ///		- every node's form is resolved in its own context (its local
-///		  property definitions over the walk's global ones) and the forms
-///		  that name one type are merged (mergeForm), refusing a field two
-///		  of them define differently;
+///		  property definitions over the walk's global ones), and every
+///		  node of a type declares the same form: one that differs from
+///		  the first, by logical type, is refused, naming both and how
+///		  (formDifference). Nothing is merged, so a type is what any one
+///		  of its nodes declares, walked or served in a call
+///		  (settleCallTypes);
 ///		- every block that references a type names a settled one.
 ///		Only when everything holds are the types registered
 ///	@param[in,out] scan
@@ -2746,9 +2719,9 @@ ErrorOr<json::Value> IServices::resolveNodeForm(ServiceDefinition &def,
 //-------------------------------------------------------------------------
 Error IServices::settleCredentialTypes(Scan &scan) {
     CredentialTypes settled;
-    std::map<Text, std::vector<Text>> givers;
 
-    // Step 1: every node's own form, merged by type, in logical type order
+    // Step 1: every node's own form, the same for every node of a type, in
+    // logical type order
     for (auto &[logicalType, def] : scan.services) {
         if (!def.serviceDefinition.isMember("credentials")) continue;
         const auto &block = def.serviceDefinition["credentials"];
@@ -2761,16 +2734,15 @@ Error IServices::settleCredentialTypes(Scan &scan) {
         auto resolved = resolveNodeForm(def, scan.fields, block);
         if (!resolved) return resolved.ccode();
 
-        // Each declarer's own form is kept: a call's custom services settle
-        // the type over the same declarers (settleCallTypes)
-        auto found = settled.find(name);
+        const auto found = settled.find(name);
         if (found == settled.end())
-            found = settled.emplace(name, CredentialType{*resolved, def.definitionPath, {}}).first;
-        else if (auto ccode = mergeForm(found->second.schema, *resolved, name,
-                                        givers[name], describeService(def)))
-            return ccode;
-        found->second.forms[logicalType] = {_mv(*resolved), def.definitionPath};
-        givers[name].push_back(describeService(def));
+            settled.emplace(name, CredentialType{_mv(*resolved), def.definitionPath});
+        else if (const auto difference =
+                     formDifference(found->second.schema, *resolved, _ts(found->second.definitionPath),
+                                    describeService(def));
+                 !difference.empty())
+            return formsDiffer(name, difference, _ts(found->second.definitionPath),
+                               describeService(def));
     }
 
     // Step 2: a block that references a type names one settled here, or
@@ -2799,8 +2771,8 @@ Error IServices::settleCredentialTypes(Scan &scan) {
 ///		Walks one directory of service definitions, recursively, into
 ///		scan: a property definition file's property definitions
 ///		(readSharedFile), and every service definition,
-///		parsed and refused if still in the old format. Nothing is
-///		registered here
+///		parsed and refused if still in the old format, or if another
+///		file already defined its node type. Nothing is registered here
 ///	@param[in] path
 ///		The directory to walk
 ///	@param[in] mask
@@ -2891,7 +2863,18 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
         if (!def) return def.ccode();
         if (!*def) continue;
 
+        // One file per node type: a second file naming a type the walk
+        // already holds (in any letter case) stops the start, naming both,
+        // rather than standing in for the first by walk order and taking its
+        // name, its form and its code
         const auto logicalType = (*def)->logicalType;
+        if (auto held = scan.services.find(logicalType);
+            held != scan.services.end())
+            return APERR(Ec::InvalidParam, "The node type", logicalType,
+                         "is defined in", held->second.definitionPath, "and in",
+                         definitionPath,
+                         "- one services file defines each node type; remove "
+                         "or rename one of them");
         scan.services[logicalType] = _mv(**def);
     }
 
@@ -2938,7 +2921,10 @@ Error IServices::init() noexcept {
         // The exec path if the engine is running in the prod mode
         rootPath = application::execDir() / "nodes";
     if (!file::exists(rootPath) || !file::isDir(rootPath)) {
-        LOG(Services, "Loading skipped: the nodes directory not found");
+        // Said in the default log: an engine that serves no node at all is
+        // otherwise silent about why (the Services category is off)
+        LOG(Always, "Loading skipped: the nodes directory not found at",
+            rootPath);
         return {};
     }
 
@@ -3220,7 +3206,7 @@ ErrorOr<json::Value> IServices::getServiceSchemas(
 //-------------------------------------------------------------------------
 /// @details
 ///		Returns every credential type this thread can see, resolved, by
-///		name: the registered ones (every node's form of a type merged)
+///		name: the registered ones (the form every node of a type declares)
 ///		and, in front of them while a call's custom services are in scope
 ///		on this thread, the ones the call settled (settleCallTypes), each
 ///		{type, label, description, properties, oneOf}

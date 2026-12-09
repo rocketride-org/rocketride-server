@@ -137,6 +137,7 @@ This setting is off by default. Turning it on permits raw Cypher through the
 execute tool; those calls skip LLM translation and the
 safe read-only gate. They still use the AGE translator and its resource
 controls. Enable it only for trusted callers that require writes or raw Cypher.
+It is the node's setting, not a per-call parameter, so a call cannot turn it on.
 
 Max execute rows caps what one execute call returns: 25,000 rows by default,
 and at most 25,000. A result with more rows fails, and a write is rolled back

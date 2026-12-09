@@ -99,6 +99,9 @@ def probe_report() -> Dict[str, Dict[str, object]]:
         input=json.dumps(PACKAGES),
         capture_output=True,
         text=True,
+        # The probe writes UTF-8 whatever the worker's locale; a Linux nodes:test worker's was ASCII
+        encoding='utf-8',
+        errors='replace',
         timeout=900,
         cwd=str(_ENGINE_DIR),
         check=False,

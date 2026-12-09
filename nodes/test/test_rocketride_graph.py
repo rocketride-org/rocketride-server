@@ -144,7 +144,14 @@ _STUB_NAMES = (
 # the same worker may already have imported the real ones; the graph package's
 # relative imports would reuse that copy, bound to the real rocketlib and schema.
 # They are hidden while the node loads and put back after it.
-_OWN_MODULE_PREFIXES = ('ai.common.graph', 'ai.common.door_scope_words', 'nodes.rocketride_graph')
+_OWN_MODULE_PREFIXES = (
+    'ai.common.graph',
+    'ai.common.door_scope_words',
+    'nodes.rocketride_graph',
+    # Loaded by _install_stubs against the stubs: put back like the rest, never left over a real copy
+    'ai.common.config_utils',
+    'ai.common.tool_args',
+)
 
 
 def _own_module(name: str) -> bool:
@@ -378,17 +385,27 @@ def _settings(**overrides) -> Dict[str, Any]:
     return settings
 
 
-def _global(scope: str = '@org'):
+def _global(scope: str = '@org', **config):
+    """The IGlobal started on a control config holding ``scope`` and any other ``config`` keys."""
     glb = _glb_mod.IGlobal()
-    glb.config = {'scope': scope}
+    glb.config = {'scope': scope, **config}
     glb.beginGlobal()
     return glb
 
 
-def _instance(door: _FakeGraphDoor, *, scope: str = '@org', query: str = 'MATCH (n) RETURN n', **settings):
+def _instance(
+    door: _FakeGraphDoor,
+    *,
+    scope: str = '@org',
+    query: str = 'MATCH (n) RETURN n',
+    allow_execute: bool = False,
+    **settings,
+):
+    """One call on a control whose config holds ``scope`` and ``allow_execute``, with the call's ``settings``."""
     inst = mod.IInstance()
-    inst.IGlobal = _global(scope)
-    inst._settings = _settings(**settings)
+    inst.IGlobal = _global(scope, allow_execute=allow_execute)
+    # A call's settings carry the control's config too: allow_execute is the control's value
+    inst._settings = _settings(allow_execute=allow_execute, **settings)
     inst.graph = door
     inst.instance = _Lanes(query)
     return inst
@@ -403,11 +420,12 @@ def _question(text: str):
 # ---------------------------------------------------------------------------
 
 
-def test_the_iglobal_holds_only_its_scope_word():
+def test_the_iglobal_holds_only_its_scope_word_and_execute_gate():
     """Before: beginGlobal connected with psycopg2 and kept the client, the AGE version and a schema cache."""
     glb = _global('@Development')
     assert glb.scope == '@Development'
-    assert set(vars(glb)) - {'config'} == {'scope'}
+    assert glb.allow_execute is False
+    assert set(vars(glb)) - {'config'} == {'scope', 'allow_execute'}
 
 
 @pytest.mark.parametrize('word', ['', '@me', '@team', '@org', '@Development'])
@@ -587,6 +605,68 @@ def test_execute_stays_gated_by_allow_execute():
     with pytest.raises(ValueError, match='allow_execute'):
         _instance(door).execute({'query': 'CREATE (n:Item)'})
     assert door.calls == []
+
+
+def test_a_call_cannot_turn_execute_on():
+    """The gate is the control's config, as the scope is: a call's settings saying allow_execute=true reach no door."""
+    door = _FakeGraphDoor()
+    inst = _instance(door)
+    # A call's settings that say otherwise
+    inst._settings['allow_execute'] = True
+    with pytest.raises(ValueError, match='allow_execute'):
+        inst.execute({'query': 'MATCH (n) DETACH DELETE n'})
+    assert door.calls == []
+
+
+def test_the_base_execute_path_refuses_when_the_control_says_off_whatever_the_call_sends():
+    """The shared graph base's own check (``allow_execute(self.settings)``) refuses, before any hook runs.
+
+    The control's config says off and the call's params say on. The engine's overlay refuses the
+    call's value (the gate is no param), so the call's settings are the control's and the base
+    refuses through its own path: ``_run_query_raw`` (which holds the node's second check) is a
+    recorder here and is never reached, and the door is never opened.
+    """
+    from rocketlib.config import ConfigError
+
+    from .framework.controls import resolved_config
+
+    control = resolved_config('rocketride_graph', {'allow_execute': False})
+    with pytest.raises(ConfigError):
+        control.overlay({'allow_execute': True})
+
+    door = _FakeGraphDoor()
+    inst = _instance(door)
+    raw = []
+    inst.IGlobal._run_query_raw = lambda query, **kw: raw.append(query) or {'rows': [], 'affected_rows': 0}
+    # The call's settings as the engine serves them: the control's config with no param of the call
+    inst._settings = control.overlay({})
+
+    # The execute tool: the base's check at the top of execute()
+    with pytest.raises(ValueError, match='execute tool is disabled'):
+        inst.execute({'query': 'CREATE (n:Item)'})
+
+    # The QuestionType.EXECUTE lane: the base's check at the top of _answerExecute()
+    _WARNINGS.clear()
+    inst._answerExecute('MATCH (n) DETACH DELETE n', ['text', 'answers'])
+
+    assert raw == [] and door.calls == [] and door.scopes == []
+    assert inst.instance.text == [] and inst.instance.answers == []
+    assert any('QuestionType.EXECUTE is disabled' in w for w in _WARNINGS)
+
+
+def test_allow_execute_is_the_controls_config():
+    """The control's config holds allow_execute (it is no longer a param it refuses), and the IGlobal reads it."""
+    from .framework.controls import control_config
+
+    assert control_config('rocketride_graph', {'allow_execute': True}).allow_execute is True
+    assert 'param' not in _services()['propertyDefinitions']['rocketridegraph.allow_execute']
+    assert _global(allow_execute=True).allow_execute is True
+
+
+@pytest.mark.parametrize('config', [{}, {'allow_execute': None}, {'allow_execute': False}, {'allow_execute': 'true'}])
+def test_execute_is_off_unless_the_config_turns_it_on(config):
+    """Only an explicit true turns raw Cypher on: a missing key, None or anything else keeps it off."""
+    assert _global(**config).allow_execute is False
 
 
 def test_the_questions_lane_reads_read_only_even_with_execute_allowed():

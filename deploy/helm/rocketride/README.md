@@ -65,9 +65,12 @@ reaches a pipeline.
 ```yaml
 engine:
   secrets:
+    RR_APIKEY: 'a-long-random-value'
     RR_STORE_SECRET_KEY: '{"access_key_id": "...", "secret_access_key": "..."}'
     POSTGRES_PASSWORD: 'my-password'
 ```
+
+`RR_APIKEY` is required: the engine listens on all interfaces in the pod and refuses to start without it. Clients send the same value as `ROCKETRIDE_APIKEY`. With `engine.existingSecret`, put `RR_APIKEY` in that Secret.
 
 **Production (recommended)**: use `engine.existingSecret` to reference a Secret you manage externally (Vault, AWS Secrets Manager, Sealed Secrets, etc.):
 

@@ -129,7 +129,7 @@ class IInstance(IInstanceBase):
             g.workspace,
             text,
             agent=agent,
-            verify=self.settings.verifyTls,
+            verify=g.verify_tls,
         )
         session_id = guild_client.session_id_of(session)
         if not session_id:
@@ -143,9 +143,9 @@ class IInstance(IInstanceBase):
             g.base_url,
             session_id,
             timeout=self.settings.timeout,
-            verify=self.settings.verifyTls,
+            verify=g.verify_tls,
         )
-        events = guild_client.get_session_events(g.http, g.base_url, session_id, verify=self.settings.verifyTls)
+        events = guild_client.get_session_events(g.http, g.base_url, session_id, verify=g.verify_tls)
         return {
             'success': True,
             'session_id': session_id,
@@ -227,7 +227,7 @@ class IInstance(IInstanceBase):
         session_id = require_str(args, 'session_id', tool_name='get_session')
         # No workspace check: GET /api/sessions/{id} is addressed by session id alone,
         # so an agent can follow up with only the id from an earlier run_agent.
-        session = guild_client.get_session(g.http, g.base_url, session_id, verify=self.settings.verifyTls)
+        session = guild_client.get_session(g.http, g.base_url, session_id, verify=g.verify_tls)
         return {
             'success': True,
             'session_id': session_id,
@@ -278,7 +278,7 @@ class IInstance(IInstanceBase):
                 hi=guild_client.MAX_EVENT_LIMIT,
                 tool_name='get_session_events',
             ),
-            verify=self.settings.verifyTls,
+            verify=g.verify_tls,
         )
         return {'success': True, 'events': events, 'output': guild_client.extract_output(events)}
 

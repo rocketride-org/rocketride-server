@@ -226,14 +226,18 @@ class FakeVector:
         # The table also holds the setup rows: count them, as COUNT(*) did
         return {**info, 'count': len(held['rows']) + setup} if count else info
 
-    def upsert(self, collection, chunks):
-        self._log('upsert', collection, chunks)
+    def upsert(self, collection, chunks, *, model=None):
+        self._log('upsert', collection, chunks, model=model)
         if len(chunks) > self.max_chunks:
             raise ValueError(f'chunks holds {len(chunks)}; one upsert takes at most {self.max_chunks}')
         if self.wire_bytes(chunks) > self.max_bytes:
             raise FrameTooLong(f'a frame of at most {self.max_bytes} bytes')
         if collection not in self.collections:
             raise RuntimeError(f'the collection {collection} does not exist; ensure it first')
+        # A named model is checked against the collection's, as the server checks it
+        have = self.collections[collection]['model']
+        if model is not None and model != have:
+            raise RuntimeError(f'The collection uses {have} but the document was encoded with {model}')
         rows = self._rows(collection)
         replaced = {chunk['objectId'] for chunk in chunks if chunk['chunkId'] == 0}
         rows[:] = [row for row in rows if row['objectId'] not in replaced]
@@ -1047,6 +1051,42 @@ def test_a_sliced_batch_is_written_in_one_transaction(door, monkeypatch):
     assert sorted(_ids(door._rows('docs'))) == [('a', 0), ('a', 1), ('b', 0)]
 
 
+def test_every_upsert_names_the_batchs_model_so_the_server_checks_it(door, monkeypatch):
+    """Each upsert of a checked batch names the documents' embedding model, one upsert or every slice.
+
+    Fails before this change: the upserts named no model, so a collection that came to hold
+    another model after the node read it took the batch.
+    """
+    store = Store(door, SETTINGS)
+    vec = _unit(1, 0)
+
+    # One upsert
+    store.addChunks([_doc('a', vec)])
+    assert door.last('upsert')[1] == {'model': 'test-model'}
+
+    # Every slice of a sliced batch
+    monkeypatch.setattr(driver, 'UPSERT_MAX_CHUNKS', 2)
+    door.max_chunks = 2
+    door.calls.clear()
+    store.addChunks([_doc('a', vec), _doc('a', vec, chunk_id=1), _doc('b', vec)])
+    upserts = [kwargs for op, _, kwargs in door.calls if op == 'upsert']
+    assert upserts == [{'model': 'test-model'}, {'model': 'test-model'}]
+
+    # The collection read as the batch's model but holding another by the write: refused, nothing written
+    real_info = door.info
+
+    def info_before_the_change(collection, **kwargs):
+        answer = real_info(collection, **kwargs)
+        door.collections[collection]['model'] = 'other'
+        return answer
+
+    monkeypatch.setattr(door, 'info', info_before_the_change)
+    before = _ids(door._rows('docs'))
+    with pytest.raises(RuntimeError, match='uses other but the document was encoded with test-model'):
+        store.addChunks([_doc('c', vec)])
+    assert _ids(door._rows('docs')) == before
+
+
 def test_a_slice_that_fails_writes_none_of_the_batch(door, monkeypatch):
     """A later slice refused rolls back the earlier ones: the stored documents are as they were.
 
@@ -1060,12 +1100,12 @@ def test_a_slice_that_fails_writes_none_of_the_batch(door, monkeypatch):
     first = True
     real_upsert = door.upsert
 
-    def second_slice_refused(collection, chunks):
+    def second_slice_refused(collection, chunks, **kwargs):
         nonlocal first
         if not first:
             raise RuntimeError('the second slice is refused')
         first = False
-        return real_upsert(collection, chunks)
+        return real_upsert(collection, chunks, **kwargs)
 
     door.upsert = second_slice_refused
 
@@ -1093,12 +1133,12 @@ def test_a_rollback_that_fails_keeps_the_slice_error(door, monkeypatch, warnings
     first = True
     real_upsert = door.upsert
 
-    def second_slice_refused(collection, chunks):
+    def second_slice_refused(collection, chunks, **kwargs):
         nonlocal first
         if not first:
             raise RuntimeError('the second slice is refused')
         first = False
-        return real_upsert(collection, chunks)
+        return real_upsert(collection, chunks, **kwargs)
 
     def rollback_lost():
         door._log('rollback')

@@ -238,64 +238,8 @@ bool engineRootsFile(file::Path &chosen) noexcept {
 
 namespace {
 
-//-------------------------------------------------------------------------
-// CONSTANTS: the same as ai.egress (client.py, label.py); a change to one
-// is a change to both
-//-------------------------------------------------------------------------
-
-/// The engine runtimes (client.RUNTIMES)
-constexpr std::array<const char *, 3> Runtimes{"spawn", "docker", "k8s"};
-
-/// The listeners an engine may reach (client.LISTENERS); a name the task file
-/// holds that is not here is skipped (R343)
-constexpr std::array<const char *, 12> Listeners{
-    "http",    "doors", "connect", "grpc",  "postgres",   "mysql",
-    "mariadb", "redis", "bolt",    "mongo", "clickhouse", "iggy"};
-
-/// The prefix every control id carries (label.CONTROL_ID_PREFIX)
-constexpr char ControlIdPrefix[] = "=control/";
-
-/// Where the label goes in a URL whose secret is the URL itself
-/// (client.LABEL_PLACEHOLDER)
-constexpr char LabelPlaceholder[] = "{label}";
-
 /// What a redacted secret reads as in a log line
 constexpr char Redacted[] = "***";
-
-/// Is name one of the given set?
-template <size_t N>
-bool oneOf(const std::array<const char *, N> &set, TextView name) noexcept {
-    for (auto entry : set)
-        if (name == entry) return true;
-    return false;
-}
-
-/// 32 lowercase hex digits (label._CONTROL)
-bool isControlHex(TextView text) noexcept {
-    if (text.size() != 32) return false;
-    for (auto c : text)
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-    return true;
-}
-
-/// 1 to 64 letters, digits, "-" or "_" (label._ACCOUNT)
-bool isAccount(TextView text) noexcept {
-    if (text.empty() || text.size() > 64) return false;
-    for (auto c : text)
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
-              (c >= 'A' && c <= 'Z') || c == '-' || c == '_'))
-            return false;
-    return true;
-}
-
-/// 1 to 64 lowercase letters, digits or "_" (label._SCOPE)
-bool isScope(TextView text) noexcept {
-    if (text.empty() || text.size() > 64) return false;
-    for (auto c : text)
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '_'))
-            return false;
-    return true;
-}
 
 /// Does a key under `egress` name a secret? Its name holds token, secret or
 /// key, in any case
@@ -341,7 +285,14 @@ void maskLeaves(json::Value &value) noexcept {
 /// Every leaf of the config of each component of each `pipeline` object, at
 /// any depth (a task file's config.pipeline, a manifest's
 /// taskOptions.config.pipeline, an Exec job's): a self-driven source's
-/// config carries its control's filled values and credential value
+/// config carries its control's filled values and credential value.
+///
+/// AND A STANDALONE `component`, which is the other shape a config arrives
+/// in: validate takes either a whole pipeline or one component, and a
+/// configure task passes whichever it was given straight through. Masking
+/// only the pipeline shape left the single-component form untouched, so the
+/// place a config is most often validated on its own was the place nothing
+/// was masked
 void maskComponentConfigs(json::Value &value) noexcept {
     if (value.isArray()) {
         for (auto &item : value) maskComponentConfigs(item);
@@ -356,290 +307,14 @@ void maskComponentConfigs(json::Value &value) noexcept {
                 if (component.isObject() && component.isMember("config"))
                     maskLeaves(component["config"]);
         }
+        if (name == "component" && member.isObject() &&
+            member.isMember("config"))
+            maskLeaves(member["config"]);
         maskComponentConfigs(member);
     }
 }
 
-/// This process's proxy, installed once when its first task starts
-Opt<Endpoints> &installed() noexcept {
-    static Opt<Endpoints> endpoints;
-    return endpoints;
-}
-
-/// Guards installed(): a node may read it on one thread while a nested
-/// task (an Exec job) reaches install() on another
-std::mutex &installedLock() noexcept {
-    static std::mutex lock;
-    return lock;
-}
-
-/// Whether this process's first task has been read for a proxy: it decides
-/// once, whether it named a usable one or not (guarded by installedLock)
-bool &decided() noexcept {
-    static bool done = false;
-    return done;
-}
-
 }  // namespace
-
-//-------------------------------------------------------------------------
-/// @details
-///		host:port of one listener, the host bracketed when it is IPv6
-///	@param[in]	listener
-///		The listener's name
-//-------------------------------------------------------------------------
-ErrorOr<Text> Endpoints::address(TextView listener) const noexcept {
-    auto port = ports.find(Text{listener});
-    if (port == ports.end())
-        return APERR(Ec::InvalidParam, "This engine reaches no listener",
-                     listener);
-    auto bracketed =
-        host.find(':') != Text::npos ? _ts("[", host, "]") : Text{host};
-    return _ts(bracketed, ":", port->second);
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		Read the task file's egress section, checked as
-///		ProxyEndpoints.from_task_file checks it. No error names the token
-///	@param[in]	section
-///		{runtime, host, ports: {name: port}, token, ca?}
-//-------------------------------------------------------------------------
-ErrorOr<Endpoints> Endpoints::fromTaskFile(
-    const json::Value &section) noexcept {
-    if (!section.isObject())
-        return APERR(Ec::InvalidParam, "The egress section is not an object");
-
-    // Step 1: the fields every runtime has
-    for (auto field : {"runtime", "host", "token", "ports"})
-        if (!section.isMember(field))
-            return APERR(Ec::InvalidParam, "The egress section lacks", field);
-    if (!section["runtime"].isString() || !section["host"].isString() ||
-        !section["token"].isString() || !section["ports"].isObject())
-        return APERR(Ec::InvalidParam,
-                     "The egress section's fields are not the right types");
-
-    Endpoints endpoints;
-    endpoints.runtime = section["runtime"].asString();
-    endpoints.host = section["host"].asString();
-    endpoints.token = section["token"].asString();
-    if (!oneOf(Runtimes, endpoints.runtime))
-        return APERR(Ec::InvalidParam, "Unknown runtime", endpoints.runtime);
-    if (!endpoints.host || !endpoints.token)
-        return APERR(Ec::InvalidParam,
-                     "The egress section names no proxy host or token");
-
-    // Step 2: every listener this engine knows is on a real port. A name it
-    // does not know is skipped: it can never dial a listener it has no name
-    // for, and refusing it would leave every C++ node with no proxy the next
-    // time the service adds one (R343). A node whose listener is absent still
-    // fails closed when it asks for it
-    const auto &ports = section["ports"];
-    for (const auto &name : ports.getMemberNames()) {
-        if (!oneOf(Listeners, name)) continue;
-        const auto &port = ports[name];
-        if (!port.isInt() || port.asInt() <= 0 || port.asInt() >= 65536)
-            return APERR(Ec::InvalidParam, "Listener has no usable port", name);
-        endpoints.ports[Text{name}] = port.asInt();
-    }
-
-    // Step 3: TLS on the hop exactly under k8s
-    if (section.isMember("ca") && !section["ca"].isNull()) {
-        if (!section["ca"].isString())
-            return APERR(Ec::InvalidParam, "The egress CA is not a path");
-        endpoints.ca = section["ca"].asString();
-    }
-    if ((endpoints.runtime == "k8s") != bool(endpoints.ca))
-        return APERR(Ec::InvalidParam,
-                     "A CA bundle is given under k8s, and only there");
-    return endpoints;
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		Install this process's proxy from the task file, once per process:
-///		the server launches each engine with one task file and one token.
-///		The process's first task decides: a later task in the same process
-///		(an Exec job, run through executeTask while its outer task runs)
-///		neither clears nor replaces its proxy, nor installs one when the
-///		first task had none. A task with no egress section installs none,
-///		and a section this engine cannot use installs none either (the
-///		error says why, never with the token); a node then fails closed
-///	@param[in]	task
-///		The task file's JSON
-//-------------------------------------------------------------------------
-Error install(const json::Value &task) noexcept {
-    std::lock_guard guard{installedLock()};
-
-    // Step 1: the process's first task decides, whatever it names: a later
-    // task with a usable section must not give the outer task's nodes a
-    // proxy the outer task never had (they fail closed instead)
-    if (decided()) return {};
-    decided() = true;
-
-    // Step 2: its section, if it has a usable one
-    if (!task.isObject() || !task.isMember("egress") || task["egress"].isNull())
-        return {};
-    auto endpoints = Endpoints::fromTaskFile(task["egress"]);
-    if (!endpoints) return endpoints.ccode();
-    installed() = _mv(*endpoints);
-    return {};
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		Drop this process's proxy, so the next task installs its own. For
-///		tests: an engine process installs once and keeps it
-//-------------------------------------------------------------------------
-void uninstall() noexcept {
-    std::lock_guard guard{installedLock()};
-    installed().reset();
-    decided() = false;
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		This engine's proxy. With none installed a node fails closed,
-///		never around the proxy
-//-------------------------------------------------------------------------
-ErrorOr<Endpoints> endpoints() noexcept {
-    std::lock_guard guard{installedLock()};
-    if (!installed())
-        return APERR(Ec::InvalidParam,
-                     "This engine has no egress proxy: the task file named "
-                     "none, or one it cannot use");
-    return *installed();
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		A credential's proxy URL and label, as ai.egress.client.credential
-///		builds them: the label is <control>~<node>~<scopes>, the scopes
-///		sorted without repeats; the URL is the value's url with the label
-///		written where it holds {label}
-///	@param[in]	value
-///		The credential's resolved value: {node, control, url, ...}
-///	@param[in]	scopes
-///		The scope names asked for; none given, the value's own scopes
-//-------------------------------------------------------------------------
-ErrorOr<Credential> credential(const json::Value &value,
-                               const std::vector<Text> &scopes) noexcept {
-    if (!value.isObject())
-        return APERR(Ec::InvalidParam,
-                     "The credential's resolved value is not an object");
-
-    // Step 1: the control part, from the full control id
-    if (!value.isMember("control") || !value["control"].isString())
-        return APERR(Ec::InvalidParam,
-                     "The credential's resolved value lacks its control");
-    Text control = value["control"].asString();
-    if (!control.starts_with(ControlIdPrefix))
-        return APERR(Ec::InvalidParam, "A control id starts with",
-                     ControlIdPrefix);
-    control = control.substr(sizeof(ControlIdPrefix) - 1);
-    if (!isControlHex(control))
-        return APERR(Ec::InvalidParam,
-                     "A label names a control by its 32 hex digits");
-
-    // Step 2: the node whose credential it is
-    if (!value.isMember("node") || !value["node"].isString())
-        return APERR(Ec::InvalidParam,
-                     "The credential's resolved value lacks its node");
-    Text node = value["node"].asString();
-    if (!isAccount(node))
-        return APERR(Ec::InvalidParam,
-                     "An account name is 1 to 64 letters, digits, - or _",
-                     node);
-
-    // Step 3: the scopes asked for, else the node's own, sorted without
-    // repeats. The node's own are absent, null or a list of names; anything
-    // else is refused, never read as none (none asks for everything the
-    // approval holds)
-    std::set<Text> asked{scopes.begin(), scopes.end()};
-    if (asked.empty() && value.isMember("scopes") && !value["scopes"].isNull()) {
-        const auto &own = value["scopes"];
-        if (!own.isArray())
-            return APERR(Ec::InvalidParam,
-                         "The credential's resolved scopes are not a list");
-        for (const auto &scope : own) {
-            if (!scope.isString())
-                return APERR(Ec::InvalidParam,
-                             "The credential's resolved scopes hold a value "
-                             "that is not a name");
-            asked.insert(scope.asString());
-        }
-    }
-    Text joined;
-    for (const auto &scope : asked) {
-        if (!isScope(scope))
-            return APERR(Ec::InvalidParam,
-                         "A scope is 1 to 64 lowercase letters, digits or _",
-                         scope);
-        if (joined) joined += ".";
-        joined += scope;
-    }
-    auto label = _ts(control, "~", node, "~", joined);
-
-    // Step 4: the URL the server computed, the label written in where the
-    // provider's secret is the URL itself
-    if (!value.isMember("url") || !value["url"].isString() ||
-        value["url"].asString().empty())
-        return APERR(Ec::InvalidParam,
-                     "The credential's resolved value names no proxy URL");
-    Text url = value["url"].asString();
-    for (auto at = url.find(LabelPlaceholder); at != Text::npos;
-         at = url.find(LabelPlaceholder, at + label.size()))
-        url.replace(at, sizeof(LabelPlaceholder) - 1, label);
-    // The connection it runs on (R377): a node's own state is keyed by it
-    Text connection;
-    if (value.isMember("connection") && value["connection"].isString())
-        connection = value["connection"].asString();
-    return Credential{_mv(url), _mv(label), _mv(connection)};
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		A node's credential, as rocketlib's self.server.credential gives a
-///		Python node its own: the proxy URL and label from the resolved value
-///		the server put under `credential` in the node's config, the token
-///		and the hop's TLS settings from this engine's proxy. It fails
-///		closed: with no credential, no proxy or no token there is nothing
-///		to build a client with, and a node never goes around the proxy
-///	@param[in]	config
-///		The node's service config; its serviceConfig holds `credential`
-///	@param[in]	scopes
-///		The scope names asked for; none given, the value's own scopes
-//-------------------------------------------------------------------------
-ErrorOr<NodeCredential> nodeCredential(const store::IServiceConfig &config,
-                                       const std::vector<Text> &scopes) noexcept {
-    // Step 1: the resolved value the server put in the node's config
-    const auto &service = config.serviceConfig;
-    if (!service.isObject() || !service.isMember(CredentialKey) ||
-        service[CredentialKey].isNull())
-        return APERR(Ec::InvalidParam,
-                     "This node has no egress credential: its config holds "
-                     "no connection under 'credential' (choose one for it in "
-                     "Settings > Agent Connections)");
-
-    // Step 2: its proxy URL and label, checked as Python checks them
-    auto credential = egress::credential(service[CredentialKey], scopes);
-    if (!credential) return credential.ccode();
-
-    // Step 3: this engine's proxy, and its token
-    auto proxy = endpoints();
-    if (!proxy)
-        return APERR(Ec::InvalidParam,
-                     "This node has no egress proxy: the task file named "
-                     "none, or one this engine cannot use");
-    if (!proxy->token)
-        return APERR(Ec::InvalidParam,
-                     "This node has no egress token: the task file's egress "
-                     "section carries none");
-
-    return NodeCredential{_mv(credential->url), _mv(credential->label),
-                          proxy->token,           proxy->ca,
-                          proxy->scheme(),        _mv(credential->connection)};
-}
 
 //-------------------------------------------------------------------------
 /// @details
@@ -674,9 +349,35 @@ TrustBundle &TrustBundle::operator=(TrustBundle &&other) noexcept {
 ///		The connection's CA, as PEM text
 //-------------------------------------------------------------------------
 ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
-    if (certificate.empty())
+    return make(certificate, {});
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The engine's roots, then the server's outbound CA, then the
+///		connection's own CA, each decoded and written back as certificates
+///		alone. The roots are chosen as make(certificate) chooses them
+///	@param[in]	certificate
+///		The connection's CA, as PEM text; empty for none
+///	@param[in]	operatorCertificates
+///		The server's outbound CA, as PEM text; empty for none
+//-------------------------------------------------------------------------
+ErrorOr<TrustBundle> TrustBundle::make(TextView certificate,
+                                       TextView operatorCertificates) noexcept {
+    if (certificate.empty() && operatorCertificates.empty())
         return APERR(Ec::InvalidParam,
                      "A trust bundle was asked for with no certificate");
+    // The server's CA decodes as the connection's does; a damaged one is
+    // the server's setting, and the error says so (the server checked it
+    // at its start, so this is a line damaged on its way)
+    Text operators;
+    if (!operatorCertificates.empty()) {
+        if (auto problem = certificatesDecode(operatorCertificates, operators);
+            !problem.empty())
+            return APERR(Ec::InvalidParam,
+                         "The server's outbound CA certificates could not "
+                         "be read");
+    }
     // Every certificate in the text has to DECODE, not merely begin. A
     // BEGIN line followed by rubbish used to pass here and then surface as a
     // TLS error on the first provider call, because the SDKs read the file
@@ -688,9 +389,11 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
     // as given may carry other PEM blocks beside them, and a private key
     // among them would otherwise be copied into the engine's cache
     Text certificates;
-    if (auto problem = certificatesDecode(certificate, certificates);
-        !problem.empty())
-        return APERR(Ec::InvalidParam, problem);
+    if (!certificate.empty()) {
+        if (auto problem = certificatesDecode(certificate, certificates);
+            !problem.empty())
+            return APERR(Ec::InvalidParam, problem);
+    }
 
     // Step 1: WHICH ROOTS this certificate is added beside.
     // The engine's own bundle when it ships one, otherwise the platform's
@@ -737,9 +440,12 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
 #endif
     }
 
-    // Step 2: the connection's certificates after them, as they decoded
+    // Step 2: the server's outbound CA after them, then the connection's
+    // own certificates, each as they decoded
+    bundle += operators;
+    if (!bundle.empty() && bundle.back() != '\n') bundle += "\n";
     bundle += certificates;
-    if (bundle.back() != '\n') bundle += "\n";
+    if (!bundle.empty() && bundle.back() != '\n') bundle += "\n";
 
     // Step 3: in the engine's own cache, one file per connection. The name
     // carries no value from the connection - a certificate is not a secret,
@@ -801,6 +507,54 @@ bool verifyCertificate(const json::Value &fields) noexcept {
     // Anything else - a number, a null, an object - is not the form's
     // "false", and turning verification off needs saying outright
     return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The server's outbound CA, from the launch line's egress section
+///		(launch.egress().outboundCaPem); empty when it carries none
+//-------------------------------------------------------------------------
+Text operatorCertificates() noexcept {
+    const auto section = launch::egress();
+    if (!section.isObject() || !section.isMember("outboundCaPem")) return {};
+    const auto &value = section["outboundCaPem"];
+    return value.isString() ? Text{value.asString()} : Text{};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The trust a connection's client is built with (see the header):
+///		none when it does not verify, or when neither it nor the server
+///		names a CA; none, too, for the server's CA alone where the engine
+///		has no roots file, since a bundle there would replace the system
+///		store with that one CA
+///	@param[in]	fields
+///		The connection's fields
+///	@param[in]	operatorPem
+///		The server's outbound CA, as PEM text; empty for none
+//-------------------------------------------------------------------------
+ErrorOr<Opt<TrustBundle>> connectionTrust(const json::Value &fields,
+                                          TextView operatorPem) noexcept {
+    // A CA beside verification that is off is IGNORED, the documented rule:
+    // parsing one would make a damaged certificate fail a start that the
+    // off switch says should not care
+    if (!verifyCertificate(fields)) return Opt<TrustBundle>{};
+    const Text ca = fields.isObject()
+                        ? fields.lookup<Text>("caCertificate", "")
+                        : Text{};
+    if (ca.empty() && operatorPem.empty()) return Opt<TrustBundle>{};
+    if (ca.empty()) {
+        // The server's CA alone: only beside roots this engine can read
+        file::Path roots;
+        if (!engineRootsFile(roots)) return Opt<TrustBundle>{};
+    }
+    auto bundle = TrustBundle::make(ca, operatorPem);
+    if (!bundle) return bundle.ccode();
+    return Opt<TrustBundle>{_mv(*bundle)};
+}
+
+ErrorOr<Opt<TrustBundle>> connectionTrust(const json::Value &fields) noexcept {
+    return connectionTrust(fields, operatorCertificates());
 }
 
 //-------------------------------------------------------------------------
@@ -987,6 +741,29 @@ json::Value redacted(const json::Value &task) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
+///		One config's own values, masked: every leaf reads *** and every key
+///		stays.
+///
+///		redacted() takes a TASK and finds the configs inside it, by the
+///		names they sit under (`pipeline`, `component`). A bare config has
+///		no such wrapper - the configure task's reply is the service's own
+///		config object, with the node's settings at its root - so there is
+///		nothing for that search to find, and masking it needs saying
+///		directly. Same masking, same fixed string, one place that decides
+///		what masked means
+///	@param[in]	config
+///		A component's or a service's config object
+///	@returns
+///		A copy with every leaf masked
+//-------------------------------------------------------------------------
+json::Value redactedConfig(const json::Value &config) noexcept {
+    json::Value copy = config;
+    maskLeaves(copy);
+    return copy;
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		The binding current on this thread (R396), one per thread: set by
 ///		BindingScope where the engine dispatches a binding's call
 //-------------------------------------------------------------------------
@@ -1000,17 +777,6 @@ thread_local SharedBinding t_binding;
 ///		request its work is for, or empty for engine-level work
 //-------------------------------------------------------------------------
 Text currentBinding() noexcept { return t_binding ? *t_binding : Text{}; }
-
-//-------------------------------------------------------------------------
-/// @details
-///		What a C++ egress client sends in BindingHeader: the binding
-///		current on this thread, or NoBinding for engine-level work, so a
-///		hooked request always names a binding part (R396)
-//-------------------------------------------------------------------------
-Text sentBinding() noexcept {
-    if (!t_binding || t_binding->empty()) return Text{NoBinding};
-    return *t_binding;
-}
 
 //-------------------------------------------------------------------------
 /// @details

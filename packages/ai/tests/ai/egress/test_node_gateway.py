@@ -42,7 +42,9 @@ def _section(**overrides):
     section = {
         'runtime': 'spawn',
         'host': '127.0.0.1',
-        'ports': {'http': 7480, 'connect': 7489, 'postgres': 7481},
+        # 'doors' is the only listener, and it is the one a gateway uses:
+        # NodeGateway reads ports['doors'] and nothing else
+        'ports': {'doors': 7480},
         'token': TOKEN,
     }
     section.update(overrides)

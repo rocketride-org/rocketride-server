@@ -117,6 +117,9 @@ InChain::InChain(const ServicePipe &pipe, Kind kind) noexcept
     if (pipe && kind == Kind::Driver && !isInside(pipe.get())) {
         pipe->driving.fetch_add(1);
         m_driving = pipe;
+        // The binding it enters, read after the count-in: refused() judges
+        // this one, whatever the slot serves by the time it looks
+        m_generation = pipe->generation.load();
     }
     t_innermostChain = this;
 }
@@ -139,6 +142,60 @@ bool InChain::isInside(const IServiceFilterInstancePipe *pipe) noexcept {
 //-------------------------------------------------------------------------
 const IServiceFilterInstancePipe *InChain::innermost() noexcept {
     return t_innermostChain ? t_innermostChain->m_pipe : nullptr;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A driver that counted itself in after a put claimed its binding is
+///		refused: the put will not wait for it, and frees the slot. The
+///		count-in came first (the constructor), so a put that claimed later
+///		sees it and refuses instead. A binding never handed out (generation
+///		0) has no put to claim it
+//-------------------------------------------------------------------------
+Error InChain::refused() const noexcept {
+    if (!m_driving) return {};
+    const uint64_t generation = m_generation;
+    if (!generation) return {};
+    // The binding it entered has already ended and the slot serves another:
+    // it runs nothing in that one
+    if (m_driving->generation.load() != generation)
+        return APERR(Ec::InvalidCommand,
+                     "The pipe's binding has ended; nothing more runs through "
+                     "it");
+    if (m_driving->putGeneration.load() != generation) return {};
+    if (EndingScope::endingHere(m_driving.get(), generation)) return {};
+    return APERR(Ec::InvalidCommand,
+                 "The pipe's binding is being put back; nothing more runs "
+                 "through it");
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The calling thread's innermost ending scope (EndingScope); each
+///		links the one it nests in
+//-------------------------------------------------------------------------
+static thread_local EndingScope *t_innermostEnding = nullptr;
+
+EndingScope::EndingScope(const IServiceFilterInstancePipe *pipe,
+                         uint64_t generation) noexcept
+    : m_pipe(pipe), m_generation(generation), m_outer(t_innermostEnding) {
+    t_innermostEnding = this;
+}
+
+EndingScope::~EndingScope() noexcept { t_innermostEnding = m_outer; }
+
+bool EndingScope::endingHere(const IServiceFilterInstancePipe *pipe,
+                             uint64_t generation) noexcept {
+    if (!pipe || !generation) return false;
+    // Only an end in progress on this thread: putPipe() and the endpoint's
+    // teardown and a deferred end each hold a scope while they run. The
+    // pipe's own ending marks are not read: they outlive the put that set
+    // them, until the slot's next get, so a handle used on this thread after
+    // its put returned would pass
+    for (auto *scope = t_innermostEnding; scope; scope = scope->m_outer)
+        if (scope->m_pipe == pipe && scope->m_generation == generation)
+            return true;
+    return false;
 }
 
 /**
@@ -186,6 +243,10 @@ Error Binder::callMethods(
     // This thread is inside the pipe's chain until the lane returns: a node
     // called from here that puts the pipe back is refused (R367)
     InChain inChain{pipe, InChain::Kind::Driver};
+
+    // A lane that came in after a put claimed the binding runs nothing: the
+    // put does not wait for it and frees the slot (InChain::refused)
+    if (auto rc = inChain.refused()) return rc;
 
     if (depth.exceeded()) {
         ccode = APERR(Ec::Recursion, "Pipeline binding depth exceeded",
@@ -701,11 +762,18 @@ Error Binder::writeQuestions(const pybind11::object &question) noexcept {
         return pInstance->writeQuestions(question);
     };
 
+    // callMethods is noexcept: a question the trace cannot serialize (such
+    // as an integer outside the 64-bit range) leaves an error in the trace
+    // instead of ending the engine (#3714)
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::FULL) {
-            engine::python::LockPython lock;
-            out["questions"] = engine::python::pyjson::dictToJson(
-                question.attr("model_dump")());
+            try {
+                engine::python::LockPython lock;
+                out["questions"] = engine::python::pyjson::dictToJson(
+                    question.attr("model_dump")());
+            } catch (...) {
+                out["error"] = "The questions could not be serialized";
+            }
         }
     };
 
@@ -723,11 +791,16 @@ Error Binder::writeAnswers(const pybind11::object &answers) noexcept {
         return pInstance->writeAnswers(answers);
     };
 
+    // As in writeQuestions: an error in the trace, never the engine's end
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::FULL) {
-            engine::python::LockPython lock;
-            out["answers"] = engine::python::pyjson::dictToJson(
-                answers.attr("model_dump")());
+            try {
+                engine::python::LockPython lock;
+                out["answers"] = engine::python::pyjson::dictToJson(
+                    answers.attr("model_dump")());
+            } catch (...) {
+                out["error"] = "The answers could not be serialized";
+            }
         }
     };
 

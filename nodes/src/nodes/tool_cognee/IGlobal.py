@@ -8,14 +8,14 @@ Cognee node - global (per-pipe) state.
 
 Holds the control's HTTP client, built from the node's Cognee connection:
 the server's URL, its API key in ``X-Api-Key`` (none for a keyless server) and
-its CA certificate, if it has one. The three instance tools reuse it; the
-dataset scope, its override gate, the recall defaults and the request timeout
-are each call's settings.
+its CA certificate, if it has one. The three instance tools reuse it. It holds
+the dataset scope and its override gate too, read from the node's config, so a
+call cannot widen them; the recall defaults and the request timeout are each
+call's settings.
 """
 
 from __future__ import annotations
 
-import ssl
 from typing import Optional
 
 import httpx
@@ -42,24 +42,44 @@ SEARCH_TYPES = frozenset(
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_cognee: the connection's HTTP client."""
+    """Global state for tool_cognee: the connection's HTTP client and the node's dataset scope."""
 
     client: Optional[httpx.Client] = None
+    #: The operator's dataset every call uses unless the override gate is on ('' when none is configured)
+    dataset: str = ''
+    #: Whether a call may name another dataset than ``dataset`` (the node's setting)
+    allow_dataset_override: bool = False
 
     def beginGlobal(self) -> None:
         """
-        Fetch the node's Cognee connection and build the control's HTTP client from it.
+        Read the dataset scope, fetch the node's Cognee connection and build the control's HTTP client from it.
 
         Raises:
             ConfigError: The stored config does not fit the schema (a top_k or
                 request_timeout out of range, a recall strategy not listed).
+            ValueError: The dataset is blank once trimmed; nothing is fetched or built.
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
-        # The resolved config, read first and only for its check: a stored value
-        # off the schema stops the node at start, as it did before the connection
-        self.config
+        # The resolved config, read first: a stored value off the schema stops
+        # the node at start, as it did before the connection
+        config = self.config
+
+        # The dataset and its override gate are the node's settings, not params: a call cannot
+        # widen them. Fail safe: only an explicit true lets a call name another dataset; an absent
+        # or None value keeps every call in the configured one
+        self.dataset = str(config.get('dataset') or '').strip()
+        self.allow_dataset_override = config.get('allow_dataset_override') is True
+
+        # A dataset that is blank once trimmed (whitespace passes the schema's minLength) is none
+        # at all: the node does not start, rather than widen every call to the server's default
+        if not self.dataset:
+            raise ValueError(
+                "tool_cognee: dataset is required: the node's Dataset is blank, which would widen "
+                "every call to the Cognee server's default; set the node's Dataset"
+            )
 
         creds = self.server.credentials('cognee')
         fields = creds.fields
@@ -67,15 +87,16 @@ class IGlobal(IGlobalBase):
         # A keyless Cognee gets no X-Api-Key at all
         headers = {'X-Api-Key': fields['apikey']} if fields.get('apikey') else {}
 
-        # A private CA is trusted beside the usual roots, never instead of them
-        verify = True
-        if fields.get('caCertificate'):
-            verify = ssl.create_default_context()
-            verify.load_verify_locations(cadata=fields['caCertificate'])
+        # A private CA is trusted beside the usual roots, never instead of them: with one, beside the system's
+        # store, as before; without one, httpx's own roots (verify=True), as before
+        ca_pem = fields.get('caCertificate') or ''
 
         # The calls name /api/v1/...; each sends its own timeout (the call's request_timeout)
         self.client = httpx.Client(
-            trust_env=False, cookies=no_cookies(), base_url=fields['url'], headers=headers, verify=verify
+            **httpx_kwargs(system_store=bool(ca_pem), extra_pem=ca_pem, verify=True),
+            cookies=no_cookies(),
+            base_url=fields['url'],
+            headers=headers,
         )
 
     def endGlobal(self) -> None:

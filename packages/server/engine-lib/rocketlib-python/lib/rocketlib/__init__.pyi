@@ -959,8 +959,8 @@ class NodeVector:
     def info(self, collection: str, *, count: bool = False) -> Dict[str, Any]:
         """{exists, dims, model, setupRows}, and count (COUNT(*)) when count=True."""
         ...
-    def upsert(self, collection: str, chunks: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """{written}; replaces every chunk of each objectId named."""
+    def upsert(self, collection: str, chunks: List[Dict[str, Any]], *, model: Optional[str] = None) -> Dict[str, Any]:
+        """{written}; replaces every chunk of each objectId named; refused when model is not the collection's."""
         ...
     def search(
         self,
@@ -1433,10 +1433,6 @@ def validatePipeline(config: Dict[str, Any], custom: List[Dict[str, Any]] = ...)
     """Validate a pipeline configuration dict, seeing the custom service definitions too; returns it annotated with errors."""
     ...
 
-def resolveSecureParameters(pipeline: Dict[str, Any]) -> Dict[str, Any]:
-    """Return the pipeline with its secure parameter tokens replaced by the values they hold."""
-    ...
-
 def getServiceSchema(logicalType: str) -> Dict[str, Any]:
     """The RESOLVED schema (properties with `path`, `params`, `capabilities` bitmask); None for an unknown type."""
     ...
@@ -1474,12 +1470,18 @@ def releaseGlobals(controlId: str) -> None:
     ...
 
 def getTask() -> Optional[Dict[str, Any]]:
-    """Return the complete task-file JSON of the task currently executing
-    in this process, or None when no task is running.
+    """Return the task JSON of the task currently executing in this
+    process, or None when no task is running.
 
     Published by the engine around the task's begin/end window, never
     sourced from the environment. It carries no identity: whose state and
     files a node reaches is decided by the server per binding.
+
+    It is the task as the ENGINE RUNS it, not always the file byte for
+    byte: a single-job ``.task`` manifest carrying a top-level ``egress``
+    object no longer has it copied into the running task, so the snapshot
+    omits ``egress``. That section carries the doors gateway's token, and
+    the gateway reads it from the held launch line or the file itself.
     """
     ...
 

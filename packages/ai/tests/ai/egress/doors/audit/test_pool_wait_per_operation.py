@@ -79,7 +79,7 @@ PG_DSN = os.environ.get('RR_TEST_PG_DSN')
 #: The module's tests replace the gate's pool for their door: one worker runs them, one at a time.
 pytestmark = [
     pytest.mark.skipif(not PG_DSN, reason='Set RR_TEST_PG_DSN to run the pool-wait audit on PostgreSQL'),
-    pytest.mark.xdist_group('doors_pool_wait'),
+    pytest.mark.xdist_group('doors-live-shared'),
 ]
 
 #: The ceiling every test pool waits: the least ``RR_DOORS_POOL_WAIT`` takes.

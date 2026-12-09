@@ -26,7 +26,7 @@ Every control carries a GLOBAL KEY: the SHA-256 of the canonical JSON of its
 resolved configuration with its env filled in (``resolved_caller_config()``),
 so two controls of one resolved configuration carry the same one however their
 specs spell it, and a control of another configuration (another value, another
-env value, another encrypted secret) carries its own.
+env value) carries its own.
 
 It is no longer what an IGlobal is SHARED by. The engine keys an IGlobal by
 control, org, user and this key, so one caller's IGlobal is never another's
@@ -51,7 +51,7 @@ from typing import Any, List, Tuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from rocketlib.config import ENGINE_OWNED_KEYS
+from rocketlib.config import LEGACY_ENGINE_KEYS
 
 from ai.common import node_config
 from ai.constants import CONST_ENGINE_IDLE_TTL
@@ -75,13 +75,23 @@ serving = sharing.serving
 # =============================================================================
 
 
+class _Released(list):
+    """Every ``release`` the server sends, as ``(engine, control key)``, and beside them the fingerprint each named."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        #: The ``global_key`` each release named, in order (None: every configuration of the control)
+        self.keys: List[Any] = []
+
+
 @pytest.fixture
 def released(monkeypatch) -> List[Tuple[TaskEngine, str]]:
-    """Every ``release`` the server sends, as ``(engine, control key)``, in order."""
-    sent: List[Tuple[TaskEngine, str]] = []
+    """Every ``release`` the server sends, as ``(engine, control key)``, in order; ``.keys`` the fingerprints named."""
+    sent = _Released()
 
-    async def release(self, control_id):
+    async def release(self, control_id, global_key=None):
         sent.append((self, control_id))
+        sent.keys.append(global_key)
         return True
 
     monkeypatch.setattr(TaskEngine, 'release_globals', release)
@@ -141,22 +151,21 @@ async def test_two_controls_of_one_resolved_configuration_have_the_same_fingerpr
 
 
 @pytest.mark.asyncio
-async def test_the_key_hashes_each_nodes_resolved_values_and_its_encrypted_section(catalog, engines, monkeypatch):
+async def test_the_key_hashes_each_nodes_resolved_values_and_nothing_the_resolver_skips(catalog, engines, monkeypatch):
     """
-    The bytes are the resolved config by stack index: defaults in, env filled, ``secureParameters`` as stored.
+    The bytes are the resolved config by stack index: defaults in, env filled, a skipped key nowhere.
 
-    The resolver skips a stored ``secureParameters`` block, yet the engine
-    decrypts it into the node's values: two specs apart only there are two
-    keys, never one IGlobal holding the first caller's secret.
+    The resolver skips a stale ``secureParameters`` block a saved pipeline
+    may still carry (``LEGACY_ENGINE_KEYS``), and nothing puts it back: specs
+    apart only in such a block hash to one key.
     """
-    # The small catalog's resolver, skipping the encrypted section at the
+    # The small catalog's resolver, skipping the engine-owned keys at the
     # config root as the engine's resolver does
     resolve = node_config.resolve_node_config
 
     def skipping(provider, config):
-        """Resolve ``config`` without the sections the engine owns."""
-        # The engine-owned keys never reach the resolved view
-        return resolve(provider, {key: value for key, value in config.items() if key not in ENGINE_OWNED_KEYS})
+        """Resolve ``config`` without the engine-owned keys."""
+        return resolve(provider, {key: value for key, value in config.items() if key not in LEGACY_ENGINE_KEYS})
 
     monkeypatch.setattr(node_config, 'resolve_node_config', skipping)
 
@@ -171,57 +180,53 @@ async def test_the_key_hashes_each_nodes_resolved_values_and_its_encrypted_secti
     assert plain.resolved_caller_config() == expected
     assert plain.global_key == global_key_of(expected)
 
-    # Two specs whose only difference is an encrypted section: two keys
-    secured = []
+    # Two specs whose only difference is a stale block: the plain spec's key
+    stale = []
     for token in ('sealed-a', 'sealed-b'):
-        spec = _pipeline(project_id=f'secured-{token}')
+        spec = _pipeline(project_id=f'stale-{token}')
         spec['components'][1]['config'] = {'secureParameters': {'token': token, 'secure': ['apikey']}}
-        secured.append(await _start(ts, spec))
-    first, second = secured
-    assert first.resolved_caller_config()[prompt]['secureParameters'] == {'token': 'sealed-a', 'secure': ['apikey']}
-    assert len({first.global_key, second.global_key, plain.global_key}) == 3
+        stale.append(await _start(ts, spec))
+    first, second = stale
+    assert first.resolved_caller_config() == expected
+    assert first.global_key == second.global_key == plain.global_key
 
 
-def _sealed(token: str):
-    """The plain pipeline whose prompt carries one encrypted section sealed with ``token``."""
-    # The prompt's whole stored config is the encrypted section
+def _stale(token: str):
+    """The plain pipeline whose prompt carries one stale ``secureParameters`` block holding ``token``."""
+    # The prompt's whole stored config is the stale block
     spec = _pipeline()
     spec['components'][1]['config'] = {'secureParameters': {'token': token, 'secure': ['apikey']}}
     return spec
 
 
 @pytest.mark.asyncio
-async def test_two_specs_apart_only_in_an_encrypted_secret_are_two_controls(catalog, engines, monkeypatch):
+async def test_two_specs_apart_only_in_a_stale_block_are_one_control(catalog, engines, monkeypatch):
     """
-    The control match hashes the stored ``secureParameters`` block beside the resolved values, as the global key does.
+    The control match hashes the resolved values only, as the global key does.
 
-    Both resolvers here skip the block, as the engine's does, so without it
-    the two specs resolve alike and the second submission would be served
-    by the first one's control, with the first one's secret.
+    Both resolvers here skip a stale ``secureParameters`` block, as the
+    engine's does: the node never sees it, so it is no other configuration.
     """
     # Step 1: the key resolver and the control's own resolver both skip the
-    # engine-owned section at the config root
+    # engine-owned keys at the config root
     resolve = node_config.resolve_node_config
 
     def skipping(provider, config):
-        """Resolve ``config`` without the sections the engine owns."""
-        # The engine-owned keys never reach the resolved view
-        return resolve(provider, {key: value for key, value in config.items() if key not in ENGINE_OWNED_KEYS})
+        """Resolve ``config`` without the engine-owned keys."""
+        return resolve(provider, {key: value for key, value in config.items() if key not in LEGACY_ENGINE_KEYS})
 
     monkeypatch.setattr(node_config, 'resolve_node_config', skipping)
     monkeypatch.setattr(task_engine, 'resolve_node_config', skipping)
 
-    # Step 2: the same spec twice, then one sealed with another secret
+    # Step 2: the same spec twice, then one whose stale block holds another token
     ts = _server()
-    first = await _start(ts, _sealed('sealed-a'))
-    again = await _start(ts, _sealed('sealed-a'))
-    other = await _start(ts, _sealed('sealed-b'))
+    first = await _start(ts, _stale('sealed-a'))
+    again = await _start(ts, _stale('sealed-a'))
+    other = await _start(ts, _stale('sealed-b'))
 
-    # The same secret is the same control; another secret is a second control beside it, on the same engine
-    assert again is first
-    assert other is not first and other.task is first.task
-    assert other.config_hash != first.config_hash and other.global_key != first.global_key
-    assert set(ts._task_control) == {first.key, other.key}
+    # All three are the one control
+    assert again is first and other is first
+    assert set(ts._task_control) == {first.key}
 
 
 @pytest.mark.asyncio
@@ -354,7 +359,7 @@ async def test_a_restart_in_place_releases_the_controls_iglobals_only_when_its_c
     engine, first_key = dev.task, dev.global_key
     seen: List[Tuple[str, Any]] = []
 
-    async def release(self, control_id):
+    async def release(self, control_id, global_key=None):
         """Record the released control beside the fingerprint it carries when the frame goes."""
         # What the control runs on when the frame goes: already the new one
         seen.append((control_id, dev.global_key))
@@ -526,6 +531,56 @@ async def test_a_changed_configuration_releases_that_controls_iglobals_and_no_ot
     await _drain(ts)
     assert released == [(engine, a.key), (engine, b.key)]
     assert other.task is engine
+    # Each release names the configuration it retires (the old fingerprint), so the engine ends
+    # only the slots built from it: slots already built from the new configuration stay
+    assert released.keys == [shared, shared]
+
+
+@pytest.mark.asyncio
+async def test_a_changed_configuration_releases_the_callers_fingerprints_built_from_it_too(catalog, engines, released):
+    """A caller with values of their own runs on a fingerprint of their own: a change retires it beside the control's."""
+    ts = _server()
+    a = await _start(ts, _pipeline())
+    engine = a.task
+    old_key = a.global_key
+    a._caller_keys[(old_key, (('ROCKETRIDE_K', 'theirs'),))] = 'c' * 64
+    caller_keys = a.caller_fingerprints()
+    assert caller_keys == ['c' * 64]
+
+    # The control's key changed: its own old key and the caller's old fingerprint go
+    a.global_key = 'a' * 64
+    ts.global_key_changed(a, old_key, caller_keys, config_changed=True)
+    await _drain(ts)
+    assert released == [(engine, a.key), (engine, a.key)]
+    assert released.keys == [old_key, 'c' * 64]
+
+    # The control's key unchanged but the stored configuration changed: the callers' go, the current key stays
+    released.clear()
+    released.keys.clear()
+    ts.global_key_changed(a, a.global_key, ['d' * 64], config_changed=True)
+    await _drain(ts)
+    assert released.keys == ['d' * 64]
+
+    # Nothing changed: nothing goes
+    released.clear()
+    released.keys.clear()
+    ts.global_key_changed(a, a.global_key, ['e' * 64], config_changed=False)
+    await _drain(ts)
+    assert released == []
+
+
+@pytest.mark.asyncio
+async def test_a_control_that_ends_releases_every_configuration_of_it(catalog, engines, released):
+    """A release naming no fingerprint: the control is gone, so every slot of it goes, whatever it was built from."""
+    ts = _server()
+    a = await _start(ts, _pipeline())
+    engine = a.task
+
+    ts._unregister_control(a)
+    await _drain(ts)
+
+    assert released == [(engine, a.key)]
+    assert released.keys == [None]
 
 
 # =============================================================================
@@ -545,6 +600,17 @@ async def test_release_globals_sends_the_servers_own_frame_to_a_running_engine(c
     assert await engine.release_globals(control.key) is True
     send.assert_awaited_once_with(
         {'command': 'rrext_process', 'arguments': {'subcommand': 'release', 'controlId': control.key}}
+    )
+
+    # Naming a configuration: the frame carries it as globalKey, the name and value every frame's
+    # _caller carries, so the engine retires only the slots built from that configuration
+    send.reset_mock()
+    assert await engine.release_globals(control.key, 'f' * 64) is True
+    send.assert_awaited_once_with(
+        {
+            'command': 'rrext_process',
+            'arguments': {'subcommand': 'release', 'controlId': control.key, 'globalKey': 'f' * 64},
+        }
     )
 
 
@@ -586,7 +652,7 @@ async def test_a_stop_never_waits_on_a_release_that_hangs(catalog, engines, monk
     await _start(ts, _other())
     gate = asyncio.Event()
 
-    async def hang(self, global_key):
+    async def hang(self, control_id, global_key=None):
         await gate.wait()
         return True
 

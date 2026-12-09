@@ -39,10 +39,11 @@ of the configured lifetime (``ttl``). A scratch database is the caller's
 working area and never lives here: the instance keeps its id in the caller's
 node state, finds it again on the caller's next request, and creates it on the
 first tool call that needs one (creating one costs money and a pipeline may
-never invoke the node). Everything a call decides - the table, the
-description, the gates, the caps and the time budgets - is a parameter the
-instance reads from its settings, and the record of appends already loaded is
-the caller's node state too.
+never invoke the node). The two gates - raw SQL and destructive loads - are
+the node's settings too, held here so a call cannot turn them on. Everything
+else a call decides - the table, the description, the caps and the time
+budgets - is a parameter the instance reads from its settings, and the record
+of appends already loaded is the caller's node state too.
 
 Every scratch database carries a TTL, and the TTL is what deletes it: nothing
 tells the node a caller has left. Hotdata documents expiry as best-effort - the
@@ -53,11 +54,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import ssl
 import uuid
 from typing import Any, Dict, Optional
 
-import certifi
 import httpx
 from rocketlib import IGlobalBase, debug
 
@@ -80,14 +79,22 @@ class IGlobal(IGlobalBase):
     # same connection and lifetime share one database and different ones never do
     area: str = ''
 
+    #: Whether the execute tool may run raw SQL (the node's setting)
+    allow_execute: bool = False
+    #: Whether load_data may use replace, update or delete (the node's setting)
+    allow_destructive_load: bool = False
+
     def beginGlobal(self) -> None:
         """Fetch the node's Hotdata connection and build the REST client from it; no database is created here.
 
-        Only what builds the client and the database is read here: every
-        other setting is a per-call parameter.
+        What builds the client and the database is read here, and the two
+        gates, which are the node's settings: every other setting is a
+        per-call parameter.
         """
-        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
+        # roots, the server's outbound CA and the connection's own CA
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import ssl_context
 
         cfg = self.config
 
@@ -97,16 +104,19 @@ class IGlobal(IGlobalBase):
         self.attached = bool(self.database_id)
         self.ttl = cfg.ttl
 
+        # The gates are the node's settings, not params: a call cannot turn them on. Fail safe:
+        # only an explicit true turns one on; an absent or None value (a config the schema's
+        # default did not fill) keeps it off
+        self.allow_execute = getattr(cfg, 'allow_execute', None) is True
+        self.allow_destructive_load = getattr(cfg, 'allow_destructive_load', None) is True
+
         # Step 2: the node's Hotdata connection: its key and workspace, and for
         # one of Hotdata's alternate environments its address and private CA
         creds = self.server.credentials('hotdata')
         fields = creds.fields
-        verify: Any = True
-        if fields.get('caCertificate'):
-            # The connection's CA is trusted beside the usual roots (certifi's, which httpx otherwise uses), never
-            # instead of them
-            verify = ssl.create_default_context(cafile=certifi.where())
-            verify.load_verify_locations(cadata=fields['caCertificate'])
+        # The usual roots (certifi's, which httpx otherwise uses), the server's outbound CA and the connection's
+        # own CA beside them, never instead of them
+        verify = ssl_context(extra_pem=str(fields.get('caCertificate') or ''))
 
         # Step 3: the clients. The API client sends the key and workspace to
         # the connection's Hotdata API; the upload client PUTs to the storage

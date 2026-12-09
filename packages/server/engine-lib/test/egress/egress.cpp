@@ -51,6 +51,34 @@ _const TextView Sentinel = "SENTINEL-TOKEN-5f3a"_tv;
 /// An owner's env value (it can carry a key) no log line may ever show
 _const TextView EnvSentinel = "SENTINEL-ENV-VALUE-8c1d"_tv;
 
+/// A secret stored in a COMPONENT'S CONFIG, which no log line and no monitor
+/// message may show. It has its own sentinel because the engine no longer
+/// seals such a value: where these lines once carried an opaque token, they
+/// would now carry the credential itself
+_const TextView ConfigSentinel = "SENTINEL-CONFIG-VALUE-3b7e"_tv;
+
+/// A monitor that records every info() payload. The engine PRINTS its info on
+/// stdout (App::info writes a >INF line), which is why what reaches it
+/// matters: a value here lives in a task log, a test log and a CI job's
+/// output
+class RedactionCaptureMonitor : public engine::monitor::TestConsole {
+public:
+    using TestConsole::TestConsole;
+
+    /// The base's two-argument info stays reachable: declaring one overload
+    /// in a derived class hides the others
+    using TestConsole::info;
+
+    std::vector<json::Value> infos;
+
+    void info(const json::Value &said) noexcept override {
+        engine::monitor::TestConsole::info(said);
+        infos.push_back(said);
+    }
+
+    bool isAppMonitor() noexcept override { return true; }
+};
+
 /// A full control id, and its label part
 _const TextView Control = "=control/0123456789abcdef0123456789abcdef"_tv;
 _const TextView Hex = "0123456789abcdef0123456789abcdef"_tv;
@@ -99,247 +127,6 @@ void write(const file::Path &path, TextView text) {
 
 }  // namespace
 
-TEST_CASE("egress::Endpoints") {
-    SECTION("spawn: plain loopback, ports by listener") {
-        auto endpoints = egress::Endpoints::fromTaskFile(spawnSection());
-        REQUIRE_NO_ERROR(endpoints);
-        REQUIRE(endpoints->runtime == "spawn");
-        REQUIRE(endpoints->scheme() == "http");
-        REQUIRE(*endpoints->address("http") == "127.0.0.1:7480");
-        REQUIRE(*endpoints->address("connect") == "127.0.0.1:7489");
-        REQUIRE(!endpoints->address("postgres"));
-    }
-
-    SECTION("every listener the service writes is one the engine takes") {
-        // ai.egress.client.LISTENERS: the service writes each one it runs
-        // (service.LISTENERS: http, connect, grpc and its served protocols),
-        // so a grpc or mariadb port never costs the C++ nodes their proxy
-        // (R343)
-        auto section = parse(
-            R"({"runtime": "spawn", "host": "127.0.0.1", "ports": {
-                "http": 7480, "doors": 7481, "connect": 7482, "grpc": 7483,
-                "postgres": 7484, "mysql": 7485, "mariadb": 7486,
-                "redis": 7487, "bolt": 7488, "mongo": 7489,
-                "clickhouse": 7490, "iggy": 7491}})");
-        section["token"] = Text{Sentinel};
-        auto endpoints = egress::Endpoints::fromTaskFile(section);
-        REQUIRE_NO_ERROR(endpoints);
-        REQUIRE(*endpoints->address("grpc") == "127.0.0.1:7483");
-        REQUIRE(*endpoints->address("mariadb") == "127.0.0.1:7486");
-    }
-
-    SECTION(
-        "a listener the engine has no name for is skipped, a known one still "
-        "checked") {
-        // One the service adds later: the section installs, the name ignored
-        auto section = parse(
-            R"({"runtime": "spawn", "host": "127.0.0.1",
-                "ports": {"http": 7480, "future": 7499}})");
-        section["token"] = Text{Sentinel};
-        auto endpoints = egress::Endpoints::fromTaskFile(section);
-        REQUIRE_NO_ERROR(endpoints);
-        REQUIRE(*endpoints->address("http") == "127.0.0.1:7480");
-        REQUIRE(!endpoints->address("future"));
-        REQUIRE(endpoints->ports.find("future") == endpoints->ports.end());
-
-        // An unknown name's port is not read at all, whatever it holds
-        section["ports"]["future"] = "not a port";
-        REQUIRE_NO_ERROR(egress::Endpoints::fromTaskFile(section));
-
-        // A known listener on port 0 is still refused
-        section["ports"]["grpc"] = 0;
-        auto refused = egress::Endpoints::fromTaskFile(section);
-        REQUIRE(!refused);
-        REQUIRE(_ts(refused.ccode()).find("Listener has no usable port") !=
-                Text::npos);
-        REQUIRE(_ts(refused.ccode()).find(Sentinel) == Text::npos);
-    }
-
-    SECTION("k8s: TLS with the CA, an IPv6 host bracketed") {
-        auto endpoints = egress::Endpoints::fromTaskFile(
-            parse(R"({"runtime": "k8s", "host": "fd00::7", "ports": {"http": 7480},
-                      "token": "t", "ca": "/etc/rocketride/ca.pem"})"));
-        REQUIRE_NO_ERROR(endpoints);
-        REQUIRE(endpoints->scheme() == "https");
-        REQUIRE(*endpoints->address("http") == "[fd00::7]:7480");
-    }
-
-    SECTION("a section the engine cannot use is refused, never naming the token") {
-        // Each section with the sentinel token added (built, so no line of
-        // this file holds a token value)
-        for (auto fields : {
-                 R"("runtime": "vm", "host": "h", "ports": {})",
-                 R"("runtime": "spawn", "host": "", "ports": {})",
-                 R"("runtime": "spawn", "host": "h", "ports": {"http": 70000})",
-                 R"("runtime": "spawn", "host": "h", "ports": {"connect": -1})",
-                 R"("runtime": "spawn", "host": "h", "ports": {}, "ca": "/ca.pem")",
-                 R"("runtime": "k8s", "host": "h", "ports": {})",
-             }) {
-            auto section = parse(_ts("{", fields, "}"));
-            section["token"] = Text{Sentinel};
-            auto endpoints = egress::Endpoints::fromTaskFile(section);
-            REQUIRE(!endpoints);
-            REQUIRE(_ts(endpoints.ccode()).find(Sentinel) == Text::npos);
-        }
-
-        // And one with no token at all
-        REQUIRE(!egress::Endpoints::fromTaskFile(
-            parse(R"({"runtime": "spawn", "host": "h", "ports": {}})")));
-    }
-}
-
-TEST_CASE("egress::install") {
-    egress::uninstall();
-
-    SECTION("the task file's section is the engine's proxy") {
-        json::Value task;
-        task["egress"] = spawnSection();
-        REQUIRE_NO_ERROR(egress::install(task));
-        auto endpoints = egress::endpoints();
-        REQUIRE_NO_ERROR(endpoints);
-        REQUIRE(endpoints->token == Sentinel);
-    }
-
-    SECTION("no section, no proxy: a node fails closed") {
-        REQUIRE_NO_ERROR(egress::install(parse(R"({"type": "pipeline"})")));
-        REQUIRE(!egress::endpoints());
-    }
-
-    SECTION("a later task (an Exec job) neither clears nor replaces it") {
-        json::Value outer;
-        outer["egress"] = spawnSection();
-        REQUIRE_NO_ERROR(egress::install(outer));
-
-        // A nested job with no section, then one naming another proxy
-        REQUIRE_NO_ERROR(egress::install(parse(R"({"type": "pipeline"})")));
-        REQUIRE_NO_ERROR(egress::install(parse(
-            R"({"egress": {"runtime": "spawn", "host": "10.0.0.9", "ports": {}, "token": "other"}})")));
-
-        auto endpoints = egress::endpoints();
-        REQUIRE_NO_ERROR(endpoints);
-        REQUIRE(endpoints->host == "127.0.0.1");
-        REQUIRE(endpoints->token == Sentinel);
-    }
-
-    SECTION("a first task with no proxy keeps none: a later task's section installs nothing") {
-        REQUIRE_NO_ERROR(egress::install(parse(R"({"type": "pipeline"})")));
-        json::Value nested;
-        nested["egress"] = spawnSection();
-        REQUIRE_NO_ERROR(egress::install(nested));
-        REQUIRE(!egress::endpoints());
-    }
-
-    SECTION("a first task whose section is unusable keeps none, too") {
-        REQUIRE(bool(egress::install(
-            parse(R"({"egress": {"runtime": "vm", "host": "h", "ports": {}, "token": "t"}})"))));
-        json::Value nested;
-        nested["egress"] = spawnSection();
-        REQUIRE_NO_ERROR(egress::install(nested));
-        REQUIRE(!egress::endpoints());
-    }
-
-    egress::uninstall();
-}
-
-TEST_CASE("egress::credential matches ai.egress.client.credential") {
-    auto value = [](TextView extra) {
-        return parse(_ts(R"({"control": ")", Control, R"(", )", extra, "}"));
-    };
-
-    SECTION("the node's own scopes, sorted without repeats") {
-        auto credential = egress::credential(
-            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3",
-                     "scopes": ["write", "read", "read"])"));
-        REQUIRE_NO_ERROR(credential);
-        REQUIRE(credential->label == _ts(Hex, "~objstore_1~read.write"));
-        REQUIRE(credential->url == "http://127.0.0.1:7480/h/s3");
-    }
-
-    SECTION("the connection it runs on, when the server named one (R377)") {
-        auto named = egress::credential(
-            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3",
-                     "connection": "0123456789abcdef0123456789abcdef")"));
-        REQUIRE_NO_ERROR(named);
-        REQUIRE(named->connection == "0123456789abcdef0123456789abcdef");
-        auto none = egress::credential(
-            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3")"));
-        REQUIRE_NO_ERROR(none);
-        REQUIRE(none->connection.empty());
-    }
-
-    SECTION("scopes asked for win over the node's own") {
-        auto credential = egress::credential(
-            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3",
-                     "scopes": ["write"])"),
-            {"read"});
-        REQUIRE_NO_ERROR(credential);
-        REQUIRE(credential->label == _ts(Hex, "~objstore_1~read"));
-    }
-
-    SECTION("no scopes: an empty third part") {
-        auto credential = egress::credential(value(
-            R"("node": "azure-blob_2", "url": "http://127.0.0.1:7480/h/azure_blob")"));
-        REQUIRE_NO_ERROR(credential);
-        REQUIRE(credential->label == _ts(Hex, "~azure-blob_2~"));
-    }
-
-    SECTION("the label is written wherever the URL holds {label}") {
-        auto credential = egress::credential(value(
-            R"("node": "hook", "url": "http://127.0.0.1:7480/h/webhook/{label}/x?l={label}")"));
-        REQUIRE_NO_ERROR(credential);
-        auto label = _ts(Hex, "~hook~");
-        REQUIRE(credential->url ==
-                _ts("http://127.0.0.1:7480/h/webhook/", label, "/x?l=", label));
-    }
-
-    SECTION("what Python refuses is refused") {
-        REQUIRE(!egress::credential(parse(
-            R"({"node": "n", "control": "0123456789abcdef0123456789abcdef", "url": "u"})")));
-        REQUIRE(!egress::credential(parse(
-            R"({"node": "n", "control": "=control/0123456789ABCDEF0123456789abcdef", "url": "u"})")));
-        REQUIRE(!egress::credential(value(R"("node": "a.b", "url": "u")")));
-        REQUIRE(!egress::credential(value(R"("node": "n", "url": "u")"), {"Read"}));
-        REQUIRE(!egress::credential(value(R"("node": "n")")));
-    }
-
-    SECTION("the node's own scopes are a list of names, or none at all") {
-        // Null or empty: none asked for
-        auto none = egress::credential(value(R"("node": "n", "url": "u", "scopes": null)"));
-        REQUIRE_NO_ERROR(none);
-        REQUIRE(none->label == _ts(Hex, "~n~"));
-        REQUIRE_NO_ERROR(egress::credential(value(R"("node": "n", "url": "u", "scopes": [])")));
-
-        // Anything else is refused, never read as none (which asks for everything)
-        REQUIRE(!egress::credential(value(R"("node": "n", "url": "u", "scopes": "read")")));
-        REQUIRE(!egress::credential(value(R"("node": "n", "url": "u", "scopes": {"read": 1})")));
-        REQUIRE(!egress::credential(value(R"("node": "n", "url": "u", "scopes": ["read", 7])")));
-    }
-}
-
-TEST_CASE("egress: the proxy's header names") {
-    // The same as ai.egress.http_relay's, and lower case, as the proxy reads them
-    REQUIRE(TextView{egress::CredentialHeader} == "x-rr-credential");
-    REQUIRE(TextView{egress::EngineHeader} == "x-rr-engine");
-    REQUIRE(TextView{egress::BindingHeader} == "x-rr-binding");
-    REQUIRE(TextView{egress::CredentialKey} == "credential");
-    // The explicit none, as ai.egress.label.NO_BINDING spells it (R396)
-    REQUIRE(TextView{egress::NoBinding} == "-");
-}
-
-TEST_CASE("egress: the binding a hooked request sends (R396)") {
-    // Engine-level work sends the explicit none, never nothing: no binding
-    // part at all is an unhooked request's, which the proxy tells apart
-    REQUIRE(egress::currentBinding().empty());
-    REQUIRE(egress::sentBinding() == egress::NoBinding);
-
-    // The pair: inside a binding's scope, the binding itself
-    {
-        egress::BindingScope scope{"eeee"};
-        REQUIRE(egress::sentBinding() == "eeee");
-    }
-    REQUIRE(egress::sentBinding() == egress::NoBinding);
-}
-
 TEST_CASE("egress: the binding current on a thread (R396)") {
     // None by default: engine-level work names no binding
     REQUIRE(egress::currentBinding().empty());
@@ -376,97 +163,6 @@ TEST_CASE("egress: the binding current on a thread (R396)") {
         worker.join();
         REQUIRE(seen == "dddd");
     }
-}
-
-TEST_CASE("egress::nodeCredential") {
-    egress::uninstall();
-
-    // A node's service config holding the resolved value the server wrote
-    auto configWith = [](TextView credential) {
-        store::IServiceConfig config;
-        config.serviceConfig = parse(
-            _ts(R"({"name": "objstore_1", "parameters": {}, "credential": )",
-                credential, "}"));
-        return config;
-    };
-    const auto value =
-        _ts(R"({"control": ")", Control,
-            R"(", "node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3", "scopes": ["write", "read"]})");
-
-    SECTION("the URL, the label, the token and the hop's TLS settings") {
-        json::Value task;
-        task["egress"] = spawnSection();
-        REQUIRE_NO_ERROR(egress::install(task));
-
-        auto credential = egress::nodeCredential(configWith(value));
-        REQUIRE_NO_ERROR(credential);
-        REQUIRE(credential->url == "http://127.0.0.1:7480/h/s3");
-        REQUIRE(credential->label == _ts(Hex, "~objstore_1~read.write"));
-        REQUIRE(credential->token == Sentinel);
-        REQUIRE(credential->ca.empty());
-        REQUIRE(credential->scheme == "http");
-
-        // Scopes asked for win over the node's own, as for credential()
-        auto asked = egress::nodeCredential(configWith(value), {"read"});
-        REQUIRE_NO_ERROR(asked);
-        REQUIRE(asked->label == _ts(Hex, "~objstore_1~read"));
-    }
-
-    SECTION("k8s: the CA bundle, and https on the hop") {
-        REQUIRE_NO_ERROR(egress::install(parse(
-            _ts(R"({"egress": {"runtime": "k8s", "host": "proxy.rr", "ports": {"http": 7480},
-                               "ca": "/etc/rocketride/ca.pem", "token": ")",
-                Sentinel, R"("}})"))));
-        auto credential = egress::nodeCredential(configWith(value));
-        REQUIRE_NO_ERROR(credential);
-        REQUIRE(credential->ca == "/etc/rocketride/ca.pem");
-        REQUIRE(credential->scheme == "https");
-    }
-
-    SECTION("fails closed, never naming the token") {
-        json::Value task;
-        task["egress"] = spawnSection();
-        REQUIRE_NO_ERROR(egress::install(task));
-
-        // No credential in the config: null, absent, or no config at all
-        auto refusedAsMissing = [](const store::IServiceConfig &config) {
-            auto credential = egress::nodeCredential(config);
-            REQUIRE(!credential);
-            auto message = _ts(credential.ccode());
-            REQUIRE(message.find("no egress credential") != Text::npos);
-            REQUIRE(message.find(Sentinel) == Text::npos);
-        };
-        refusedAsMissing(configWith("null"));
-        store::IServiceConfig bare;
-        bare.serviceConfig = parse(R"({"name": "objstore_1"})");
-        refusedAsMissing(bare);
-        store::IServiceConfig empty;
-        refusedAsMissing(empty);
-
-        // A value Python refuses is refused (credential()'s own message)
-        REQUIRE(!egress::nodeCredential(configWith(
-            R"({"node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3"})")));
-        REQUIRE(!egress::nodeCredential(configWith(
-            _ts(R"({"control": ")", Control, R"(", "node": "objstore_1"})"))));
-    }
-
-    SECTION("fails closed with no proxy: none named, or one with no token") {
-        // No egress section at all
-        REQUIRE_NO_ERROR(egress::install(parse(R"({"type": "pipeline"})")));
-        auto none = egress::nodeCredential(configWith(value));
-        REQUIRE(!none);
-        REQUIRE(_ts(none.ccode()).find("no egress proxy") != Text::npos);
-
-        // A section with an empty token installs no proxy: the same refusal
-        egress::uninstall();
-        REQUIRE(bool(egress::install(parse(
-            R"({"egress": {"runtime": "spawn", "host": "127.0.0.1", "ports": {}, "token": ""}})"))));
-        auto tokenless = egress::nodeCredential(configWith(value));
-        REQUIRE(!tokenless);
-        REQUIRE(_ts(tokenless.ccode()).find("no egress proxy") != Text::npos);
-    }
-
-    egress::uninstall();
 }
 
 TEST_CASE("egress: no log line carries the token") {
@@ -559,8 +255,109 @@ TEST_CASE("egress: no log line carries the token") {
         REQUIRE(text.find(EnvSentinel) == Text::npos);
     }
 
-    SECTION("a .task manifest logged at the Job level, its proxy installed") {
-        egress::uninstall();
+    SECTION("a component's stored secret reaches no log line and no monitor") {
+        // THIS SECTION EXISTS BECAUSE THE SEALING WENT. While the engine
+        // sealed a declared secret, these paths carried an opaque token and
+        // nobody had to think about them. With nothing sealing, a stored
+        // value is the credential, and three places would have printed it:
+        // the task's own config line (task.cpp), and both monitor messages
+        // the configure task sends (ConfigureService.cpp). Each is masked
+        // through the same helper the job config's line has always used.
+        //
+        // The monitor is captured because the engine PRINTS its info: a
+        // value reaching it is a value on stdout, which outlives the process
+        // in a task log or a CI job's output
+        auto capture = new RedactionCaptureMonitor(
+            engine::monitor::Monitor::FactoryArgs{"TestConsole"});
+        ap::Ptr<engine::monitor::Monitor> mine(
+            capture, [](engine::monitor::Monitor *p) { delete p; });
+        auto saved = _mv(::engine::config::monitor());
+        ::engine::config::monitor() = _mv(mine);
+        util::Guard restore{[] {}, [&] {
+                                ::engine::config::monitor() = _mv(saved);
+                            }};
+
+        auto path = testPath() / "egress-component-secret.json";
+        write(path, _ts(R"({"paths": {"base": ")",
+                        (testPath() / "egress-run").gen(),
+                        R"("}, "nodeId": "egress-test",
+                        "taskId": "7f3a1c00-0000-4000-8000-0000000003b7",
+                        "type": "configureService",
+                        "config": {"component": {"id": "s",
+                            "provider": "webhook",
+                            "config": {"mode": "Source",
+                                       "botToken": ")",
+                        ConfigSentinel, R"("}}}})"));
+        auto text = logged([&] { (void)task::executeTaskConfigFile(path); });
+
+        // THE TASK'S OWN CONFIG LINE. It is emitted - so the assertion below
+        // is about masking and not about a line that never ran - and the
+        // key survives while the value does not
+        REQUIRE(text.find("Config:") != Text::npos);
+        REQUIRE(text.find("botToken") != Text::npos);
+        REQUIRE(text.find(ConfigSentinel) == Text::npos);
+
+        // AND THE MONITOR, which is the half a log file does not show. Every
+        // key it carries survives; no config value does
+        REQUIRE_FALSE(capture->infos.empty());
+        bool sawKey = false;
+        for (const auto &said : capture->infos) {
+            const auto shown = said.stringify(false);
+            REQUIRE(shown.find(ConfigSentinel) == Text::npos);
+            if (shown.find("botToken") != Text::npos) sawKey = true;
+        }
+        REQUIRE(sawKey);
+    }
+
+    SECTION("a configure task's SERVICE reply is masked, keys kept") {
+        // The other branch of the same task, and the one the first version of
+        // this fix did not reach. A configure of a SERVICE answers with the
+        // service's own config object - the node's settings at its root, no
+        // `pipeline` or `component` name above them - so the search redacted()
+        // makes finds nothing in it. getConfig hands back a plain secret now
+        // where it used to hand back a sealed one, and this block rides the
+        // same printed line
+        auto capture = new RedactionCaptureMonitor(
+            engine::monitor::Monitor::FactoryArgs{"TestConsole"});
+        ap::Ptr<engine::monitor::Monitor> mine(
+            capture, [](engine::monitor::Monitor *p) { delete p; });
+        auto saved = _mv(::engine::config::monitor());
+        ::engine::config::monitor() = _mv(mine);
+        util::Guard restore{[] {}, [&] {
+                                ::engine::config::monitor() = _mv(saved);
+                            }};
+
+        const auto folder = testPath() / "egress-configure-service";
+        if (!file::exists(folder)) REQUIRE_NO_ERROR(file::mkdir(folder));
+        auto path = testPath() / "egress-service-secret.json";
+        write(path, _ts(R"({"paths": {"base": ")",
+                        (testPath() / "egress-run").gen(),
+                        R"("}, "nodeId": "egress-test",
+                        "taskId": "7f3a1c00-0000-4000-8000-0000000003b8",
+                        "type": "configureService",
+                        "config": {"service": {"name": "probe",
+                            "type": "filesys", "mode": "source",
+                            "key": "filesys://)",
+                        folder.gen(), R"(",
+                            "parameters": {"botToken": ")",
+                        ConfigSentinel, R"("}}}})"));
+        (void)logged([&] { (void)task::executeTaskConfigFile(path); });
+
+        // THE POSITIVE CONTROL FIRST, because without it this section passes
+        // when the endpoint never opened and getConfig never ran: the reply's
+        // own block has to be there before its masking means anything
+        bool sawServiceBlock = false;
+        for (const auto &said : capture->infos)
+            if (said.isObject() && said.isMember("service"))
+                sawServiceBlock = true;
+        REQUIRE(sawServiceBlock);
+
+        // Then: the secret is in none of it
+        for (const auto &said : capture->infos)
+            REQUIRE(said.stringify(false).find(ConfigSentinel) == Text::npos);
+    }
+
+    SECTION("a .task manifest logged at the Job level") {
         config::paths() = testPath() / "egress-run";
         auto path = testPath() / "egress-manifest.task";
         write(path, _ts(R"({"egress": )", spawnSection().stringify(false),
@@ -568,21 +365,19 @@ TEST_CASE("egress: no log line carries the token") {
                         EnvSentinel, R"("}}, "taskType": "none"}})"));
         auto text = logged([&] { (void)task::executeTaskManifestFile(path); });
         REQUIRE(text.find("Task manifest") != Text::npos);
+
+        // THE SECTION'S TOKEN IS STILL SCRUBBED, which is why this section
+        // stays: the engine installs no proxy from an egress section any
+        // more, but the section still carries the Python data server's
+        // doors listener and its token, and the manifest is logged
         REQUIRE(text.find(Sentinel) == Text::npos);
         REQUIRE(text.find(EnvSentinel) == Text::npos);
-
-        // The manifest's egress section reached executeTask, which installed it
-        auto endpoints = egress::endpoints();
-        REQUIRE_NO_ERROR(endpoints);
-        REQUIRE(endpoints->token == Sentinel);
-        egress::uninstall();
     }
 
     SECTION("a .task manifest that expects a launch line is refused without one") {
         // The manifest path rebuilds the task: "launchLine" must ride through
         // to launch::merge, as on the .json path, or the run goes ahead with
         // no line, no token and no refusal
-        egress::uninstall();
         launch::reset();
         config::paths() = testPath() / "egress-run";
         auto path = testPath() / "egress-manifest-line.task";
@@ -592,10 +387,6 @@ TEST_CASE("egress: no log line carries the token") {
         REQUIRE_ERROR(task::executeTaskManifestFile(path), Ec::InvalidParam,
                       "the task expects a launch line, and this engine was "
                       "started without one");
-
-        // Refused before egress::install: the manifest's proxy is not installed
-        REQUIRE(!egress::endpoints());
-        egress::uninstall();
     }
 }
 

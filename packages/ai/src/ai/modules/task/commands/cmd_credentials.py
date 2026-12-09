@@ -91,6 +91,13 @@ form loaded never receives its owner's next key (plant and wait). An update
 carrying a key answers where it goes (``sendingTo``), and one moving a sending
 field is recorded by field name.
 
+A saved connection whose fields ask for something its node will not do
+answers ``warnings`` beside it, one sentence each; the save stands and
+nothing is refused. One today: a form with both a custom endpoint and a
+region, saved with an endpoint and a region other than the form's default,
+warns that the region is not used (the node sends to the custom endpoint
+whenever one is set). With no warning the member is absent.
+
 The org, the person and their teams are the session's (``_account_info``):
 a request names a team only by id, checked against the session, so it
 cannot reach another org's keyring, another person's connections or a team
@@ -691,24 +698,74 @@ _NO_KEY_GUARD = (
 )
 
 
-def _takes_key_guard(backend: Any) -> bool:
+def _takes_key_guard(backend: Any, name: str = 'key_guard') -> bool:
     """
-    Whether a keyring's ``update`` takes ``key_guard`` (T1, checked inside its own write).
+    Whether a keyring's ``update`` takes ``key_guard`` (T1), or another check made inside its own write (``row_check``).
 
     A capability read from the call's signature, so a keyring of another
     release is refused in words rather than failing with a ``TypeError``.
 
     Args:
         backend: The registered keyring.
+        name: The parameter asked about.
 
     Returns:
-        True when its ``update`` names ``key_guard`` or takes ``**kwargs``.
+        True when its ``update`` names it or takes ``**kwargs``.
     """
     try:
         parameters = inspect.signature(backend.update).parameters
     except (TypeError, ValueError):
         return False
-    return 'key_guard' in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+    return name in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+
+
+def _row_check(
+    kind: str, ctype: Optional[CredentialType], secrets: Optional[Mapping[str, Any]]
+) -> Callable[[Any, Callable[[], Mapping[str, Any]]], None]:
+    """
+    The update's checks of the connection as it will be stored, made again inside the keyring's write (``row_check``).
+
+    The command checks them first, on the row it read (a refusal in words
+    before the write is even asked for). A save between that read and the
+    write can change what the connection holds: another form's scope edit,
+    a rotation of its key. So the keyring calls this inside its write, on the
+    row it would keep and the secret it would hold, and nothing is written
+    when it refuses:
+
+    - exactly one of the type's ``oneOf`` groups is held (a plain field not
+      blank once trimmed, a secret field kept or given, a non-empty scopes
+      list on a scoped type);
+    - a client certificate and its key load together (``sslcert``,
+      ``sslkey``, ``sslpassword``), when either is set.
+
+    Args:
+        kind: The credential type.
+        ctype: Its form.
+        secrets: The secret fields this save gives (they replace the kept ones whole); None when it keeps them.
+
+    Returns:
+        The check, as :data:`ai.egress.keyring.RowCheck` takes it.
+    """
+
+    def check(after: Any, read_secret: Callable[[], Mapping[str, Any]]) -> None:
+        plain = effective_fields(ctype, after)
+        held_secret = dict(secrets if secrets is not None else (read_secret() or {}))
+        # Held as the check before the write counts it: a kept secret trimmed (a value of spaces alone is none);
+        # the raw values stay for loading the certificate pair
+        held = _held_plain(ctype, plain) | held_fields(trimmed_fields(ctype, held_secret))
+        if _scoped(kind) and list(getattr(after, 'scopes', None) or ()):
+            held = held | {SCOPES_FIELD}
+        _check_auth_fields(kind, plain, held_secret, held)
+        cert, key = plain.get('sslcert'), held_secret.get('sslkey')
+        if all(value is None or (isinstance(value, str) and not value.strip()) for value in (cert, key)):
+            return
+        problem = client_cert_problem(
+            '' if cert is None else cert, '' if key is None else key, held_secret.get('sslpassword') or ''
+        )
+        if problem is not None:
+            raise _refuse('secretFields', problem)
+
+    return check
 
 
 def _scoped(kind: str) -> bool:
@@ -1085,6 +1142,44 @@ def _summary(row: AccountRef, caller: _Caller, scope_id: str) -> Dict[str, Any]:
         'origin': row.origin,
         'status': 'active',
     }
+
+
+#: A form's field for the provider's API at another address, and its field picking one of the provider's regions:
+#: a node with both sends to the custom endpoint whenever one is set (llamaparse, tool_xtrace_memory)
+CUSTOM_ENDPOINT_FIELD = 'customEndpoint'
+REGION_FIELD = 'region'
+
+
+def _save_warnings(ctype: Optional[CredentialType], fields: Mapping[str, Any]) -> List[str]:
+    """
+    What a saved connection's fields ask for that its node will not do, one sentence each; the save stands.
+
+    A form with both a custom endpoint and a region: with an endpoint set, the
+    node never reads the region, so a region other than the form's default
+    (one the person chose) is not used. The default is what the form fills in,
+    so a connection keeping it chose nothing and is not warned.
+
+    Args:
+        ctype: The connection's type; None (a type the server does not know) warns of nothing.
+        fields: Its non-secret fields as saved, by short name.
+
+    Returns:
+        The warnings; empty when there is none.
+    """
+    if ctype is None or not {CUSTOM_ENDPOINT_FIELD, REGION_FIELD} <= set(ctype.fields):
+        return []
+    endpoint, region = fields.get(CUSTOM_ENDPOINT_FIELD), fields.get(REGION_FIELD)
+    # Judged as the node reads them: an endpoint of spaces alone is none (the node strips it and uses the
+    # region), and a region equal to the form's default after trimming was not chosen
+    if not isinstance(endpoint, str) or not endpoint.strip():
+        return []
+    if not isinstance(region, str) or region.strip() in ('', ctype.defaults.get(REGION_FIELD)):
+        return []
+    region = region.strip()
+    return [
+        f'The custom endpoint is used and the region "{region}" is not: requests go to the custom endpoint. '
+        'Clear the custom endpoint to use the region.'
+    ]
 
 
 async def _visible(
@@ -1900,7 +1995,12 @@ class CredentialsCommands(DAPConn):
         row = await asyncio.to_thread(backend.get, created.id)
         if row is None:
             raise RuntimeError('The credential was added, but the keyring no longer lists it')
-        return self.build_response(request, body=_summary(row, caller, scope_id))
+        body = _summary(row, caller, scope_id)
+        # What its fields ask for that its node will not do: said, never refused
+        warnings = _save_warnings(ctype, row.fields)
+        if warnings:
+            body['warnings'] = warnings
+        return self.build_response(request, body=body)
 
     async def _credentials_list(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -2185,6 +2285,14 @@ class CredentialsCommands(DAPConn):
                 raise RuntimeError(_NO_KEY_GUARD if not secrets else _NO_DESTINATION_GUARD)
             changes['key_guard'] = guard
 
+        # Step 4c: the oneOf groups and the client certificate's pair, checked above on the row as read,
+        # are checked again inside the keyring's write on the row it would keep: a save in between (another
+        # form's scope edit, a rotation of the key) cannot leave the connection holding no group or a pair
+        # that does not load. A keyring of an earlier release, which cannot take the check, keeps the one
+        # above alone
+        if ('fields' in changes or secrets is not None) and _takes_key_guard(backend, 'row_check'):
+            changes['row_check'] = _row_check(row.provider, ctype, secrets)
+
         # Step 5: change it in the caller's org; one deleted meanwhile is the protocol's KeyError
         try:
             updated = await asyncio.to_thread(backend.update, row.id, org_id=caller.org_id, **changes)
@@ -2232,6 +2340,10 @@ class CredentialsCommands(DAPConn):
         if secrets:
             where = _key_guard(updated.provider, {})
             body['sendingTo'] = where.values(updated) if where is not None else {}
+        # What its fields, as this save left them, ask for that its node will not do: said, never refused
+        warnings = _save_warnings(ctype, updated.fields)
+        if warnings:
+            body['warnings'] = warnings
         return self.build_response(request, body=body)
 
     async def _credentials_delete(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:

@@ -45,7 +45,7 @@ import pytest
 psycopg2 = pytest.importorskip('psycopg2')
 
 #: Run serially: under xdist, one worker's COPY backend shows in another's backend count (same role)
-pytestmark = pytest.mark.xdist_group('doors-audit-copy')
+pytestmark = pytest.mark.xdist_group('doors-live-shared')
 
 
 def _peak() -> int:

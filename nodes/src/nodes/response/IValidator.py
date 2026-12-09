@@ -26,12 +26,14 @@ Response save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), and the semantic check refuses a result key the
-result object already uses. IGlobal shares the same check at start.
+result object already uses. The node has no start of its own: each call
+refuses the same keys as it binds (``IInstance.beginInstance``), its own
+``laneName`` included.
 """
 
 from typing import Any, Dict, Mapping, Optional, Tuple
 
-from rocketlib import IValidatorBase, warning
+from rocketlib import ConfigError, IValidatorBase
 
 # The key a result sums its text and JSON answers' token counts under. A plain string entry has no
 # room for them, and a turn entry carries its own. Not a lane: never in result_types, so the
@@ -89,17 +91,18 @@ class IValidator(IValidatorBase):
     """Schema check through the resolver, then the reserved-key check."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
-        """Warn when a lane is mapped to a result key the result object already uses.
+        """Refuse a lane mapped to a result key the result object already uses.
 
         Args:
             syntaxOnly (bool): True checks the shape only.
 
         Raises:
-            ConfigError: The stored configuration does not fit the schema.
+            ConfigError: The stored configuration does not fit the schema, or maps a lane to a reserved key:
+                a call that keeps it would fail on it.
         """
         self.config
         if syntaxOnly:
             return
         # laneName is a param, which self.config refuses: the stored value is in the full view
         if message := reserved_key_error(self._resolved()):
-            warning(message)
+            raise ConfigError(message)

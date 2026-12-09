@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -531,19 +532,19 @@ async def test_on_rrext_validate_propagates_validate_pipeline_errors(monkeypatch
 
 
 # ---------------------------------------------------------------------------
-# on_rrext_validate — secret encryption through the real engine
+# on_rrext_validate — the reply never carries the engine's sealed echo
 #
 # Runs inside the engine (engine.exe -m pytest): validatePipeline is the real
-# rocketlib binding on the loaded node catalog, so the encrypt walk runs on a
-# converted node's stored shape (plan section 5.6.2 / 12 F).
+# rocketlib binding on the loaded node catalog, whose echo moves every secret
+# into a sealed secureParameters block. A start removes such a block unread,
+# so the reply answers the pipeline it handed the engine instead.
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_validate_moves_a_stored_secret_into_secure_parameters():
-    """A secret in a converted node's config comes back encrypted under secureParameters, never in plaintext."""
+async def test_on_rrext_validate_answers_a_secret_where_it_was_sent_never_sealed():
+    """A secret in a node's own config comes back where the caller wrote it, with no secureParameters block."""
     pytest.importorskip('engLib')
-    import json
 
     branch_secret = 'kb-1'
     unselected_secret = 'ku-1'
@@ -570,26 +571,19 @@ async def test_on_rrext_validate_moves_a_stored_secret_into_secure_parameters():
             {'id': 'o1', 'provider': 'tool_oura', 'config': {'token': root_secret}},
         ],
     }
+    sent = copy.deepcopy(pipeline)
 
     conn = _make_conn()
     result = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
     body = result['body']
     assert 'errors' not in body, body.get('errors')
-    for secret in (branch_secret, unselected_secret, root_secret):
-        assert secret not in json.dumps(body), f'{secret} is in plaintext somewhere in the response'
-
+    assert 'secureParameters' not in json.dumps(body)
     keyed, unselected, oura = (c['config'] for c in body['pipeline']['components'])
-    assert 'redis_password' not in keyed['redis'], 'the branch secret must leave its stored position'
-    assert keyed['secureParameters']['secure'] == ['redis.redis_password'], 'registered and reported by its stored path'
-    assert isinstance(keyed['secureParameters']['token'], str) and keyed['secureParameters']['token']
-    assert keyed['redis']['redis_host'] == 'redis.example.com', 'plain leaves stay where they are'
-    assert 'redis_password' not in unselected['redis'], (
-        'a secret under the unselected branch block is a stored secret too'
-    )
-    assert unselected['secureParameters']['secure'] == ['redis.redis_password']
-    assert 'token' not in oura, 'the root secret must leave its stored position'
-    assert oura['secureParameters']['secure'] == ['token']
+    assert keyed['redis'] == {'redis_host': 'redis.example.com', 'redis_password': branch_secret}
+    assert unselected['redis'] == {'redis_password': unselected_secret}
+    assert oura == {'token': root_secret}
+    assert body['pipeline']['components'] == sent['components']
 
 
 # ---------------------------------------------------------------------------
@@ -707,9 +701,10 @@ def _has_expanded_value(value):
 async def test_on_rrext_validate_returns_submitted_config_when_env_expanded(monkeypatch, enveloped):
     """Validation sees the expanded values; the reply is the submitted config, validated.
 
-    Covers a misspelled provider, a known provider whose key moves into
-    secureParameters, ordinary fields, an inactive profile, text, a key name,
-    and the errors and warnings.
+    Covers a misspelled provider, a known provider whose key the engine's
+    echo seals into secureParameters (the reply answers it as written),
+    ordinary fields, an inactive profile, text, a key name, and the errors and
+    warnings.
     """
     calls = []
     monkeypatch.setattr(
@@ -723,8 +718,8 @@ async def test_on_rrext_validate_returns_submitted_config_when_env_expanded(monk
     reply = (await MiscCommands.on_rrext_validate(conn, request))['body']
 
     assert _has_expanded_value(calls[0])
-    submitted = {'pipeline': {**config, 'version': 1}}
-    assert reply['pipeline'] == _fake_validator(submitted)['pipeline']
+    assert reply['pipeline'] == {**config, 'version': 1}
+    assert 'secureParameters' not in json.dumps(reply)
     assert not _has_expanded_value(reply)
     assert reply['errors'] == [
         {'message': _template_message(ENV, 'error'), 'id': 'llm_1'},
@@ -748,10 +743,11 @@ async def test_on_rrext_validate_single_component_returns_submitted_config(monke
 
     reply = (await MiscCommands.on_rrext_validate(conn, request))['body']
 
+    # One pass: the reply's component is the one sent, so no second pass builds an echo
+    assert len(calls) == 1
     assert set(calls[0]) == {'version', 'component', 'extra'}
     assert _has_expanded_value(calls[0]['component'])
-    direct = _fake_validator({'pipeline': {'version': 1, 'components': [component]}})
-    assert reply['component'] == direct['pipeline']['components'][0]
+    assert reply['component'] == component
     assert reply['extra'] == CUSTOM_MODEL_REF
     assert reply['errors'] == [{'message': _template_message(ENV, 'error'), 'id': 'llm_1'}]
     assert not _has_expanded_value(reply)
@@ -772,8 +768,7 @@ async def test_on_rrext_validate_short_values_keep_structural_fields(monkeypatch
     assert set(reply) == {'version', 'component', 'errors', 'warnings', 'credentials'}
     assert [(b['id'], b['status'], b['reason']) for b in reply['credentials']] == [('llm_1', 'unchecked', 'node_error')]
     assert reply['errors'][0]['id'] == 'llm_1'
-    direct = _fake_validator({'pipeline': {'version': 1, 'components': [component]}})
-    assert reply['component'] == direct['pipeline']['components'][0]
+    assert reply['component'] == component
     assert reply['component']['config']['level'] == '${ROCKETRIDE_LEVEL}'
 
 
@@ -1077,9 +1072,13 @@ async def test_on_rrext_validate_engine_echoes_submitted_structural_types(monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('single', [False, True])
-async def test_on_rrext_validate_second_pass_error_uses_template_references(monkeypatch, single):
-    """Failures while building the echoed config follow the same message contract."""
+async def test_on_rrext_validate_second_pass_error_uses_template_references(monkeypatch):
+    """Failures in the pass over the submitted config follow the same message contract.
+
+    Only the whole-pipeline form makes that pass (its messages keep their
+    text where it gives them too); the single-component form answers the
+    component it sent, so it makes none.
+    """
     conn = _validate_conn(monkeypatch)
     calls = 0
 
@@ -1092,8 +1091,7 @@ async def test_on_rrext_validate_second_pass_error_uses_template_references(monk
 
     monkeypatch.setattr(cmd_misc, 'validatePipeline', validator)
     component = _llm('llm_1', 'llm_opnai')
-    pipeline = {'version': 1, 'component': component} if single else {'components': [component]}
-    request = {'seq': 7, 'command': 'rrext_validate', 'arguments': {'pipeline': pipeline}}
+    request = {'seq': 7, 'command': 'rrext_validate', 'arguments': {'pipeline': {'components': [component]}}}
 
     handled, response = await MiscCommands._call_method(conn, request, 'on_rrext_validate', None)
 
@@ -1102,22 +1100,6 @@ async def test_on_rrext_validate_second_pass_error_uses_template_references(monk
     assert response['success'] is False
     assert response['message'] == _template_message(ENV, 'failed')
     assert 'configured-value' not in str(conn.debug_message.call_args_list)
-
-
-def _with_fixed_tokens(value):
-    """``value`` with every ``secureParameters`` token string replaced by one placeholder.
-
-    The engine issues a new token string on every run, so two runs over the
-    same config compare equal only with the token strings set aside.
-    """
-    if isinstance(value, dict):
-        fixed = {key: _with_fixed_tokens(item) for key, item in value.items()}
-        if isinstance(fixed.get('secureParameters'), dict) and 'token' in fixed['secureParameters']:
-            fixed['secureParameters'] = {**fixed['secureParameters'], 'token': '<token>'}
-        return fixed
-    if isinstance(value, list):
-        return [_with_fixed_tokens(item) for item in value]
-    return value
 
 
 def _spy_validator(monkeypatch):
@@ -1137,12 +1119,9 @@ def _spy_validator(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_on_rrext_validate_engine_returns_submitted_config(monkeypatch):
-    """The engine's own validator: the reply matches validating the submitted config directly."""
+    """The engine's own validator: the reply is the submitted config, every key where it was written."""
     if not cmd_misc.node_schema('llm_bedrock'):
         pytest.skip('llm_bedrock service definition is not loaded')
-    from rocketlib import resolveSecureParameters
-
-    direct = cmd_misc.validatePipeline
     calls = _spy_validator(monkeypatch)
     conn = _validate_conn(monkeypatch, schemas=True)
     literal = {
@@ -1158,29 +1137,22 @@ async def test_on_rrext_validate_engine_returns_submitted_config(monkeypatch):
 
     reply = await _reply(conn, {'version': 1, 'components': components})
 
-    (expanded, _), (submitted, echoed) = calls
+    (expanded, _), (submitted, _) = calls
     assert _has_expanded_value(expanded)
     assert submitted == {'pipeline': {'version': 1, 'components': components}}
-    assert reply['pipeline'] == echoed['pipeline']
-    direct_pipeline = direct(copy.deepcopy(submitted))['pipeline']
-    assert _with_fixed_tokens(reply['pipeline']) == _with_fixed_tokens(direct_pipeline)
+    # Never the engine's echo, which seals the keys in a block a start removes unread
+    assert reply['pipeline'] == submitted['pipeline']
+    assert 'secureParameters' not in json.dumps(reply)
     assert not _has_expanded_value(reply)
 
     llm_1, llm_2, llm_3 = reply['pipeline']['components']
-    # The keys at the config root are secrets: they leave their stored position and
-    # are registered in secureParameters by their paths
-    assert not set(KEYED_SECRETS) & set(llm_1['config'])
-    assert sorted(llm_1['config']['secureParameters']['secure']) == KEYED_SECRETS
-
-    # Every reference comes back as written: the keys (inside their token), the custom
-    # model id inside its branch, the misspelled provider's fields untouched
-    decoded = resolveSecureParameters(copy.deepcopy(reply['pipeline']))
-    assert all(decoded['components'][0]['config'][key] == SERVICE_TOKEN_REF for key in KEYED_SECRETS)
-    assert not _has_expanded_value(decoded)
+    # Every reference comes back as written, in its own place: the keys at the config
+    # root, the custom model id inside its branch, the misspelled provider's fields
+    assert all(llm_1['config'][key] == SERVICE_TOKEN_REF for key in KEYED_SECRETS)
     assert llm_1['config']['custom']['customModel'] == CUSTOM_MODEL_REF
     assert llm_2['config']['openai-4o-mini']['apikey'] == SERVICE_TOKEN_REF
     assert llm_2['config']['note'] == f'served from {SERVICE_TOKEN_REF}'
-    assert llm_3['config']['model'] == 'anthropic.claude-3-7-sonnet-20250219-v1:0'
+    assert llm_3['config'] == literal['config']
 
 
 @pytest.mark.asyncio
@@ -1188,9 +1160,6 @@ async def test_on_rrext_validate_engine_single_component_returns_submitted_confi
     """The engine's single-component validator, stopped by an unknown model id before any node code runs."""
     if not cmd_misc.node_schema('llm_bedrock'):
         pytest.skip('llm_bedrock service definition is not loaded')
-    from rocketlib import resolveSecureParameters
-
-    direct = cmd_misc.validatePipeline
     calls = _spy_validator(monkeypatch)
     conn = _validate_conn(monkeypatch, schemas=True)
     component = _keyed_llm('llm_1', CUSTOM_MODEL_REF, SERVICE_TOKEN_REF)
@@ -1198,21 +1167,22 @@ async def test_on_rrext_validate_engine_single_component_returns_submitted_confi
 
     reply = await _reply(conn, {'version': 1, 'component': component})
 
-    (expanded, _), (submitted, echoed) = calls
+    # One pass, over the resolved component: the reply's component is the one sent
+    ((expanded, _),) = calls
     assert _has_expanded_value(expanded)
-    assert submitted == {'pipeline': {'version': 1, 'components': [component]}}
-    assert reply['component'] == echoed['pipeline']['components'][0]
-    direct_component = direct(copy.deepcopy(submitted))['pipeline']['components'][0]
-    assert _with_fixed_tokens(reply['component']) == _with_fixed_tokens(direct_component)
-    assert reply['errors']
-    assert all(entry['message'] == _template_message(ENV, 'error') for entry in reply['errors'])
+    assert reply['component'] == component
+    # The converter refuses it as a start would (validate and start agree): its errors, from the text as
+    # written (before any reference is resolved), sit beside the engine's, which keep their fixed messages
+    from ai.modules.task import task_convert
 
-    # The keys moved into secureParameters, and their token holds the references as written
-    assert not set(KEYED_SECRETS) & set(reply['component']['config'])
-    assert sorted(reply['component']['config']['secureParameters']['secure']) == KEYED_SECRETS
-    decoded = resolveSecureParameters({'components': [copy.deepcopy(reply['component'])]})
-    assert all(decoded['components'][0]['config'][key] == SERVICE_TOKEN_REF for key in KEYED_SECRETS)
-    assert not _has_expanded_value(decoded)
+    refused = task_convert.convert_component(component).errors
+    assert refused and all(entry in reply['errors'] for entry in refused)
+    engine = [entry for entry in reply['errors'] if entry not in refused]
+    assert engine
+    assert all(entry['message'] == _template_message(ENV, 'error') for entry in engine)
+    # The keys are where they were written, as the references written, and no block holds them
+    assert all(reply['component']['config'][key] == SERVICE_TOKEN_REF for key in KEYED_SECRETS)
+    assert 'secureParameters' not in json.dumps(reply)
     assert not _has_expanded_value(reply)
 
 
@@ -2155,6 +2125,232 @@ async def test_on_rrext_validate_validates_the_partial_conversion_when_one_compo
     assert any('not one of the old profiles' in e['message'] for e in body['errors'])
 
 
+#: A node whose url is a secret setting of its own config, and which dropped its apikey (a connection holds it).
+SEALING_SCHEMA = {
+    'capabilities': 0,
+    'params': [],
+    'properties': [
+        {'name': 'url', 'path': 'url', 'type': 'string', 'secret': True},
+        {'name': 'region', 'path': 'region', 'type': 'string'},
+    ],
+}
+SEALING_RAW = {'title': 'Fixture', 'legacy': {'dropped': ['apikey']}}
+
+#: The url the pipe was saved with, and the dropped key's value, which no reply may hold.
+SEALED_URL = 'https://hooks.example.com/T1'
+DROPPED_KEY = 'sk-dropped-PLAINTEXT-41c2'
+
+
+def _sealing_lookup(provider):
+    """The converter's lookup: the fixture node only."""
+    return (SEALING_SCHEMA, SEALING_RAW) if provider == 'fixture' else (None, None)
+
+
+def _sealing_engine(payload, custom=()):
+    """
+    Stand in for the engine's validator at this head: its echo moves each non-empty secret into a sealed root block.
+
+    The plain value leaves its place, as the engine's own encrypt moves it, so
+    a caller that stored this echo would hold the url only inside the block.
+    The reply never answers the echo, so these cases hold whether or not an
+    engine still seals: once the sealing is gone, this stand-in is the worst
+    case the reply is proven against, not the engine's behaviour.
+    """
+    root = copy.deepcopy(payload)
+    for component in root['pipeline']['components']:
+        config = component['config']
+        if config.get('url'):
+            moved = json.dumps({'url': config.pop('url')}).encode()
+            config['secureParameters'] = {'secure': ['url'], 'token': hashlib.sha256(moved).hexdigest()}
+    return root
+
+
+def _saved_with_dropped_key():
+    """A pipe saved before the node lost its apikey: the url as typed, beside the dropped key."""
+    config = {'url': SEALED_URL, 'region': 'eu', 'apikey': DROPPED_KEY}
+    return {'name': 'P', 'components': [{'id': 'f1', 'provider': 'fixture', 'name': 'F', 'config': config}]}
+
+
+async def _validated_through_the_sealing_engine(monkeypatch):
+    """The body validate answers for the saved pipe, converted by the real converter on the fixture node."""
+    from ai.common import node_config
+    from ai.modules.task import task_convert
+
+    monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: None)
+    monkeypatch.setattr(cmd_misc, 'convert_pipeline', lambda p: task_convert.convert_pipeline(p, _sealing_lookup))
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', _sealing_engine)
+    request = {'arguments': {'pipeline': _saved_with_dropped_key(), 'source': 'f1'}}
+    return (await MiscCommands.on_rrext_validate(_make_conn(), request))['body']
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_never_answers_the_engines_sealed_echo(monkeypatch):
+    """Neither the pipeline nor the converted text carries the echo's block, and a dropped key is never answered."""
+    body = await _validated_through_the_sealing_engine(monkeypatch)
+
+    assert 'errors' not in body, body.get('errors')
+    for field in ('pipeline', 'converted'):
+        assert 'secureParameters' not in json.dumps(body[field]), field
+        assert body[field]['components'][0]['config'] == {'url': SEALED_URL, 'region': 'eu'}, field
+    assert DROPPED_KEY not in json.dumps(body), 'the dropped key is nowhere in the reply'
+    assert any('apikey' in entry['message'] for entry in body['conversion'])
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_of_an_apps_pipe_by_reference_answers_no_form_of_the_pipe(monkeypatch):
+    """The pipe came from the app's version, not from the caller: its plain secret is in no part of the reply."""
+    from ai.common import node_config
+    from ai.modules.task import task_convert
+    from ai.modules.task.task_control import AppPipeRef
+
+    async def resolve(conn, args):
+        return _saved_with_dropped_key(), AppPipeRef('store.viewer', 3, 'pipelines/doc.pipe', 'docBrain', 'org-pub')
+
+    async def check(components, **_):
+        return task_credentials.CredentialCheck()
+
+    async def record(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: None)
+    monkeypatch.setattr(cmd_misc, 'convert_pipeline', lambda p: task_convert.convert_pipeline(p, _sealing_lookup))
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', _sealing_engine)
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', resolve)
+    monkeypatch.setattr(cmd_misc, 'check_credentials', check)
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [])
+    app = {'appId': 'store.viewer', 'pipe': 'pipelines/doc.pipe', 'version': 3}
+
+    body = (await MiscCommands.on_rrext_validate(_make_conn(), {'arguments': {'app': app, 'source': 'f1'}}))['body']
+
+    assert not {'pipeline', 'component', 'converted'} & set(body), sorted(body)
+    assert SEALED_URL not in json.dumps(body), "the publisher's secret is nowhere in the reply"
+    assert DROPPED_KEY not in json.dumps(body)
+    assert 'secureParameters' not in json.dumps(body)
+    # What validate found is still answered, value-free: the component is named, nothing it holds
+    assert body['conversion'] and all(entry['message'].startswith('f1: ') for entry in body['conversion'])
+
+
+#: A node whose old ``endpoint`` went to its connection, with a legacy.warn rule that names the value it held.
+WARN_SCHEMA = {'capabilities': 0, 'params': [], 'properties': [{'name': 'region', 'path': 'region', 'type': 'string'}]}
+WARN_RAW = {
+    'title': 'Fixture',
+    'legacy': {
+        'dropped': ['endpoint'],
+        'warn': [{'key': 'endpoint', 'message': 'requests went to {value}; choose a connection for that place'}],
+    },
+}
+PRIVATE_ENDPOINT = 'http://10.20.30.40:8443/internal'
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_by_reference_names_no_value_the_publishers_pipe_holds(monkeypatch):
+    """A legacy.warn notice quotes the stored value: by reference it is rebuilt, and the reply is an allow-list."""
+    from ai.common import node_config
+    from ai.modules.task import task_convert
+    from ai.modules.task.task_control import AppPipeRef
+
+    loaded = {
+        'name': 'P',
+        'components': [{'id': 'f1', 'provider': 'fixture', 'name': 'F', 'config': {'endpoint': PRIVATE_ENDPOINT}}],
+        'extra_root_key': PRIVATE_ENDPOINT,
+    }
+
+    async def resolve(conn, args):
+        return copy.deepcopy(loaded), AppPipeRef('store.viewer', 3, 'pipelines/doc.pipe', 'docBrain', 'org-pub')
+
+    async def check(components, **_):
+        return task_credentials.CredentialCheck()
+
+    async def record(*_args, **_kwargs):
+        return None
+
+    lookup = lambda provider: (WARN_SCHEMA, WARN_RAW) if provider == 'fixture' else (None, None)  # noqa: E731
+    monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: None)
+    monkeypatch.setattr(cmd_misc, 'convert_pipeline', lambda p: task_convert.convert_pipeline(p, lookup))
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': [], **payload})
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', resolve)
+    monkeypatch.setattr(cmd_misc, 'check_credentials', check)
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [])
+    app = {'appId': 'store.viewer', 'pipe': 'pipelines/doc.pipe', 'version': 3}
+    # The same pipe sent by its owner: the notice quotes the value, as it should for them
+    sent = (await MiscCommands.on_rrext_validate(_make_conn(), {'arguments': {'pipeline': copy.deepcopy(loaded)}}))[
+        'body'
+    ]
+    assert any(PRIVATE_ENDPOINT.split('/internal')[0].split('//')[1] in e['message'] for e in sent['conversion'])
+
+    body = (await MiscCommands.on_rrext_validate(_make_conn(), {'arguments': {'app': app}}))['body']
+
+    assert set(body) <= {'errors', 'warnings', 'conversion'}, sorted(body)
+    assert '10.20.30.40' not in json.dumps(body), "no value the publisher's pipe holds"
+    assert body['conversion'] == [
+        {'id': 'f1', 'message': task_convert.CONVERTED_VALUE_FREE.format(component='f1')},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_by_reference_answers_a_credential_error_without_the_scope_it_quotes(monkeypatch):
+    """A credential error may quote a scope literal of the publisher's pipe (a private host): by reference it names
+    the component and says its credentials declaration is not valid for this caller; the caller's own bindings
+    report stays out, and the same pipe sent by its owner keeps the check's own text.
+    """
+    from ai.modules.task.task_control import AppPipeRef
+
+    private_host = 'pg.corp.internal:5432'
+    loaded = {
+        'name': 'P',
+        'source': 'db_1',
+        'components': [{'id': 'db_1', 'provider': 'qdrant', 'name': 'DB', 'config': {}}],
+    }
+
+    async def resolve(conn, args):
+        return copy.deepcopy(loaded), AppPipeRef('store.viewer', 3, 'pipelines/doc.pipe', 'docBrain', 'org-pub')
+
+    async def check(components, **_):
+        found = task_credentials.CredentialCheck()
+        found.errors.append({'id': 'db_1', 'message': f'the connection does not reach the scope {private_host}'})
+        found.bindings = [{'id': 'db_1', 'provider': 'qdrant', 'type': 'qdrant', 'status': 'insufficient'}]
+        return found
+
+    async def record(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', resolve)
+    monkeypatch.setattr(cmd_misc, 'check_credentials', check)
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [])
+    app = {'appId': 'store.viewer', 'pipe': 'pipelines/doc.pipe', 'version': 3}
+    # Sent by its owner, the check's own text is answered, scope and all
+    sent = (await MiscCommands.on_rrext_validate(_make_conn(), {'arguments': {'pipeline': copy.deepcopy(loaded)}}))[
+        'body'
+    ]
+    assert private_host in json.dumps(sent['errors'])
+
+    body = (await MiscCommands.on_rrext_validate(_make_conn(), {'arguments': {'app': app}}))['body']
+
+    assert private_host not in json.dumps(body), "no scope literal of the publisher's pipe"
+    assert 'credentials' not in body
+    assert body['errors'] == [
+        {'id': 'db_1', 'message': cmd_misc._CREDENTIALS_VALUE_FREE.format(component='db_1')},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_converted_text_keeps_its_secret_through_a_start(monkeypatch):
+    """The round trip a caller makes: store `converted`, then start it. The start's conversion keeps the url."""
+    from ai.modules.task import task_convert
+
+    body = await _validated_through_the_sealing_engine(monkeypatch)
+
+    started = task_convert.convert_pipeline(copy.deepcopy(body['converted']), _sealing_lookup)
+
+    assert started.errors == []
+    assert started.pipeline['components'][0]['config']['url'] == SEALED_URL
+    assert not [w for w in started.warnings if 'sealed settings' in w['message']]
+
+
 @pytest.mark.asyncio
 async def test_on_rrext_convert_returns_the_conversion_body():
     """`rrext_convert` answers {pipeline, warnings, errors, touched}, unwrapping the file envelope."""
@@ -2614,7 +2810,8 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
         'The pipeline needs a credential for "unchosen_1" (qdrant: no connection chosen: choose a Qdrant connection)'
     )
     assert errors['more_1'] == (
-        'The pipeline needs a credential for "more_1" (qdrant: needs additional access): stinky'
+        'The pipeline needs a credential for "more_1" (qdrant: your Qdrant connection chosen for it does not list '
+        'collection stinky; add it to that connection, or choose another)'
     )
     assert 'allowed_1' not in errors
     # No message holds the value a field refused holds
@@ -2908,23 +3105,240 @@ def test_the_monitor_label_names_a_pinned_runs_version():
     assert label('p.deploy.team-1.docBrain.*', names, sources) == 'Doc brain.*'
 
 
-def test_a_dev_team_connection_the_callers_list_cannot_show_is_named_by_its_level_alone():
-    # R357: a scoped key not pinned to one team has no home team, so its ladder reads the dev team's
-    # choices; rrext_credentials list reaches only the home team, so no id or name of that team's row
-    bound = {'id': 'llm_1', 'status': 'bound', 'level': 'team', 'connection': {'id': 'row-7', 'name': 'team-llm'}}
-    own = {'id': 'llm_2', 'status': 'bound', 'level': 'user', 'connection': {'id': 'row-1', 'name': 'mine'}}
-    unbound = {'id': 'llm_3', 'status': 'unbound', 'reason': 'none_chosen', 'message': 'no connection chosen'}
+def test_a_scoped_keys_ladder_reads_its_dev_team_which_its_own_list_does_not_show():
+    # R357: a scoped key not pinned to one team has no team in its order, so its ladder reads the dev team's
+    # choices while its rrext_credentials list reaches no team at all; the validation's bindings are judged by
+    # that list's reach (levels_seen), shown end to end in the test below
     scoped = SimpleNamespace(
         endpoints=['api'], devTeam='team-1', organization={'teams': [{'id': 'team-1'}, {'id': 'team-2'}]}
     )
-    ladder = cmd_misc._ladder_team(scoped)
+    assert cmd_misc._ladder_team(scoped) == 'team-1' and cmd_misc.home_team(scoped) == ''
 
-    assert ladder == 'team-1' and cmd_misc.home_team(scoped) == ''
-    assert cmd_misc._listable_bindings([bound, own, unbound], scoped, ladder) == [
-        {'id': 'llm_1', 'status': 'bound', 'level': 'team'},
-        own,
-        unbound,
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_tells_a_person_who_cannot_view_the_chosen_connection_only_its_level(
+    monkeypatch, connections
+):
+    """
+    No home team: the ladder reads the dev team's choice, a connection the person's own list does not show.
+
+    The error names its level alone, and the node's entry carries no connection and, as ``missing``,
+    everything the node needs from the .pipe, never what that connection lacks.
+    """
+    served = rocketlib.getServiceDefinition
+
+    def with_a_tier(provider):
+        # The node needs a name the team's connection allows beside a collection it does not list
+        service = served(provider)
+        if provider == 'qdrant' and service:
+            service = {**service, 'credentials': {'type': 'qdrant', 'scopes': ['read', {'field': 'collection'}]}}
+        return service
+
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', with_a_tier)
+    connections.row = AccountRef('row-2', 'team', 'qdrant', 'team-store', '', {}, ('read', 'docs'))
+    connections.chosen[('team', 'team-1', 'dev:docBrain', 'more_1')] = 'row-2'
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    # A session in no team of its own: no home team, so the ladder's team is its dev team, which its own
+    # credentials list does not reach (unscoped: the dev-team reach, not the endpoints gate, decides)
+    conn._account_info = SimpleNamespace(
+        userId='user-2',
+        devTeam='team-1',
+        organization={'id': 'org-1', 'teams': []},
+    )
+    pipeline = {'project_id': 'docBrain', 'source': 'more_1', 'components': [_qdrant('more_1', 'stinky')]}
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    errors = {entry['id']: entry['message'] for entry in reply['body']['errors']}
+    assert errors['more_1'] == (
+        'The pipeline needs a credential for "more_1" (qdrant: the Qdrant connection your team chose for it does not '
+        "allow everything the node needs; ask that team's admin to change it, or choose a connection of your own)"
+    )
+    [entry] = reply['body']['credentials']
+    assert entry == {
+        'id': 'more_1',
+        'provider': 'qdrant',
+        'type': 'qdrant',
+        'status': 'insufficient',
+        'level': 'team',
+        'missing': ['read', 'stinky'],
+    }
+    assert 'row-2' not in json.dumps(reply['body']) and 'team-store' not in json.dumps(reply['body'])
+
+
+# ---------------------------------------------------------------------------
+# What validate ECHOES must be a config a node can start from
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_converted_config_resolves_for_every_component(monkeypatch):
+    """Every component in validate's reply resolves against its own node's schema, with no unknown key.
+
+    The documented way to adopt validate's work is to save its ``converted``
+    pipeline. That only holds if each component's config is something the
+    node's own config resolver accepts: ``_flatten_conn_config`` reports
+    ``unknown config key "<key>"`` for any ROOT key that is not a schema leaf,
+    a schema prefix, the credential key, or one of the owned keys - and a
+    node's own config view is built through that same resolver at runtime
+    (``filters.py``), so an unknown key there is a node that will not start.
+
+    The fault this guards: the engine's encrypt walk READ ``config["type"]``
+    with an accessor that inserts what it does not find, so the reply carried
+    ``"type": null``. This asserts the stronger property - whatever the reply
+    carries, every component of it resolves - over a source node and two
+    ordinary nodes.
+    """
+    from rocketlib import resolveConfig
+
+    providers = ['webhook', 'chunker', 'response_text']
+    for provider in providers:
+        if not cmd_misc.node_schema(provider):
+            pytest.skip(f'{provider} service definition is not loaded')
+
+    conn = _validate_conn(monkeypatch, schemas=True)
+    components = [
+        {'id': 'src_1', 'provider': 'webhook', 'config': {'type': 'webhook'}},
+        {'id': 'chunk_1', 'provider': 'chunker', 'config': {'type': 'chunker'}},
+        # The third carries NO type of its own, which is the shape that used
+        # to come back with a null one
+        {'id': 'out_1', 'provider': 'response_text', 'config': {}},
     ]
-    # A session whose ladder reads its home team sees the connection by name, as its list does
-    member = SimpleNamespace(devTeam='team-1', organization={'teams': [{'id': 'team-1'}]})
-    assert cmd_misc._listable_bindings([bound], member, cmd_misc._ladder_team(member)) == [bound]
+
+    reply = await _reply(conn, {'version': 1, 'source': 'src_1', 'components': components})
+
+    echoed = reply['pipeline']['components']
+    assert [component['id'] for component in echoed] == ['src_1', 'chunk_1', 'out_1']
+
+    for component in echoed:
+        schema = cmd_misc.node_schema(component['provider'])
+        # resolveConfig RAISES with every problem joined, so the assertion is
+        # about what the message does not say: a config may legitimately be
+        # refused for a missing required value, but never for a key the
+        # engine itself wrote into it
+        try:
+            resolveConfig(schema, component['config'])
+        except Exception as error:
+            assert 'unknown config key' not in str(error), f'{component["id"]} ({component["provider"]}): {error}'
+
+        # And no null slipped in under any key: a null `type` was the fault,
+        # and a null anywhere in a config a person saves is a key no node
+        # asked for
+        assert all(value is not None for value in component['config'].values()), component['config']
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_converted_config_resolves_for_the_whole_catalogue(monkeypatch):
+    """EVERY service the engine lists survives validate's echo and its own node's resolver.
+
+    The case above pins the property over three nodes chosen by hand. This one
+    pins it over the catalogue, because the fault it guards was not specific to
+    a node: the engine's walk read ``config["type"]`` with an accessor that
+    INSERTS what it does not find, so any component whose config lacked a
+    ``type`` came back carrying ``"type": null``. A node-by-node case cannot
+    tell whether the next node added is covered; this one cannot help but
+    cover it.
+
+    Each service is validated downstream of a webhook source rather than as a
+    source of its own, since nearly every service can sit downstream and that
+    keeps the shape the same for all of them - the question here is what
+    validate ECHOES for a component, not whether a graph is legal. The config
+    submitted is empty, which is the minimal one and also the interesting one:
+    an empty config is exactly the shape that used to come back with a null
+    type.
+
+    A component may legitimately be REFUSED by its own resolver - a required
+    value it does not have - so the assertion is never "the config resolves".
+    It is that the resolver does not refuse it over a key the ENGINE wrote,
+    and that nothing null came back. Those are the two things validate owes a
+    caller who saves its ``converted`` pipeline, which is the documented way
+    to adopt its work.
+    """
+    from rocketlib import getServiceDefinitions, resolveConfig
+
+    if not cmd_misc.node_schema('webhook'):
+        pytest.skip('webhook service definition is not loaded')
+
+    listed = (getServiceDefinitions() or {}).get('services') or {}
+    # The listing is what a UI shows, so an internal service is not in it.
+    # Nothing to validate means the engine served no definitions, and a case
+    # that silently covered nothing would pass for the wrong reason
+    assert listed, 'the engine listed no services'
+
+    # HOW MANY is part of the result. The engine finds its nodes relative to
+    # its own location (<exe>/../../nodes/src/nodes), so an engine run from a
+    # folder with no nodes beside it serves only the services compiled into
+    # it - a handful - and every assertion below would pass over a catalogue
+    # of almost nothing. So the count rides in the messages: a catalogue
+    # smaller than the node folders in the tree is itself the fault
+    node_folders = next(
+        (
+            parent / 'nodes' / 'src' / 'nodes'
+            for parent in Path(__file__).resolve().parents
+            if (parent / 'nodes' / 'src' / 'nodes').is_dir()
+        ),
+        None,
+    )
+    expected = len([path for path in node_folders.iterdir() if path.is_dir()]) if node_folders else 0
+    catalogue = f'{len(listed)} services listed, {expected} node folders in the tree'
+    assert not expected or len(listed) >= expected // 2, (
+        f'the engine served almost no catalogue ({catalogue}): it is probably running '
+        f'from a folder with no nodes beside it, so this case would check nothing'
+    )
+
+    covered = []
+    unresolvable = []
+    faults = []
+
+    for provider in sorted(listed):
+        schema = cmd_misc.node_schema(provider)
+        if schema is None:
+            # Listed but with no resolved schema to resolve against: there is
+            # nothing for this case to check, and it is named at the end
+            # rather than passed over in silence
+            unresolvable.append(provider)
+            continue
+
+        conn = _validate_conn(monkeypatch, schemas=True)
+        components = [{'id': 'src_1', 'provider': 'webhook', 'config': {}}]
+        if provider != 'webhook':
+            components.append({'id': 'node_1', 'provider': provider, 'config': {}})
+
+        reply = await _reply(conn, {'version': 1, 'source': 'src_1', 'components': components})
+        echoed = ((reply or {}).get('pipeline') or {}).get('components')
+        if not echoed:
+            # Validate gave back no pipeline for this one, so there is no echo
+            # to check. Named at the end: it is the shape this case cannot
+            # reach, not a pass
+            unresolvable.append(provider)
+            continue
+
+        for component in echoed:
+            config = component.get('config') or {}
+            try:
+                resolveConfig(cmd_misc.node_schema(component['provider']), config)
+            except Exception as error:
+                if 'unknown config key' in str(error):
+                    faults.append(f'{provider} -> {component["provider"]}: {error}')
+            for key, value in config.items():
+                if value is None:
+                    faults.append(f'{provider} -> {component["provider"]}: "{key}" came back null')
+
+        covered.append(provider)
+
+    # One message with everything, rather than failing on the first: which
+    # nodes are affected is the useful part of this case, and a run that stops
+    # at the first makes a catalogue-wide fault look like one node's
+    assert not faults, f'validate echoed a config its own node refuses ({catalogue}):\n' + '\n'.join(faults)
+
+    # And the coverage is part of the result, not a detail of it. Without
+    # this, a change that quietly stopped echoing pipelines would turn the
+    # case green by reaching nothing at all - the failure mode of every
+    # catalogue-wide test. The webhook source is named because it is the one
+    # service this case cannot do without: if its own echo stops being
+    # checked, nothing here is
+    assert 'webhook' in covered, f'the source itself was not covered ({catalogue}); not reached: {unresolvable}'
+    assert not unresolvable, (
+        f'{len(covered)} of {len(listed)} services covered ({catalogue}); validate '
+        f'echoed no pipeline for, or the engine resolved no schema for: {unresolvable}'
+    )

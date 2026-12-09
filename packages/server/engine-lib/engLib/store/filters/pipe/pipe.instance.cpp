@@ -229,6 +229,10 @@ Error IFilterInstance::endUnended() noexcept {
     Error ccode;
     for (auto &held : taken) {
         egress::BindingScope scope{held.binding};
+        // This thread ends that binding: its node's endInstance using its
+        // own handle is the end's own call, admitted though the pipe is
+        // marked closing by now (store::EndingScope)
+        engine::store::EndingScope ending{this, held.generation};
         if (auto rc = held.instance->releaseBindingOf(held.generation);
             rc && !ccode)
             ccode = rc;

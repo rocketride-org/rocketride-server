@@ -239,6 +239,7 @@ def _make_stubs():
         'ai.common': types.ModuleType('ai.common'),
         'ai.common.schema': types.ModuleType('ai.common.schema'),
         'ai.common.utils': types.ModuleType('ai.common.utils'),
+        'ai.common.egress_chat': types.ModuleType('ai.common.egress_chat'),
         'ai.common.llm_base': types.ModuleType('ai.common.llm_base'),
         'ai.common.avi': types.ModuleType('ai.common.avi'),
         'ai.common.avi.descriptor': types.ModuleType('ai.common.avi.descriptor'),
@@ -268,6 +269,8 @@ def _make_stubs():
     stubs['ai.common.utils'].no_cookie_session = _no_session_in_a_lane_test
     stubs['ai.common.llm_base'].LLMBase = _FakeLLMBase
     stubs['ai.common.avi.descriptor'].rename_ext = lambda metadata, ext: metadata
+    # llamaparse names a failed parse through the shared sanitizer; the lane handlers pass the text through
+    stubs['ai.common.egress_chat'].sanitize_provider_message = lambda text, **kw: text
     # memory_persistent's state backend keeps its values within the state store's ceiling
     stubs['ai.constants'].CONST_STATE_MAX_TTL_SECONDS = 7 * 24 * 3600
     return stubs
@@ -279,8 +282,8 @@ def stubbed_modules():
     Install the stubs for the duration of the block, then restore sys.modules exactly.
 
     Needed around execution as well as import: llm_vision_mistral.writeDocuments imports
-    ai.common.schema inside the method body. _sys_modules_guard.py fails the whole session
-    if a stub is left behind, hence the unconditional restore.
+    ai.common.schema inside the method body. The sys.modules guard (_sys_modules_watch.py) fails
+    the test if a stub is left behind, hence the unconditional restore.
     """
     stubs = _make_stubs()
     saved = {name: sys.modules.get(name) for name in stubs}

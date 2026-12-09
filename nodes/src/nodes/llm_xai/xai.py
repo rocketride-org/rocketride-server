@@ -30,6 +30,7 @@ hands the key to this chat, which talks to xAI with LangChain's ``ChatXAI``.
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from rocketlib import warning
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_xai import ChatXAI
 from openai import DefaultHttpxClient
@@ -61,32 +62,49 @@ class Chat(ChatBase):
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # The chat's own HTTP client, closed by close(): without one ChatXAI builds two
-        # OpenAI clients, each with a transport of its own, and closes neither
-        self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
-        # Its own async client as well, for the SDK's async calls, which reads nothing from the
-        # environment either; close() closes both clients
-        self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
+        # Every client is built inside the try: a chat that fails to build closes the
+        # clients it built, as the engine calls no endGlobal after a failed start
+        self._http_client = None
+        self._http_async_client = None
+        try:
+            # The chat's own HTTP client, closed by close(): without one ChatXAI builds two
+            # OpenAI clients, each with a transport of its own, and closes neither
+            self._http_client = DefaultHttpxClient(**httpx_kwargs(), cookies=no_cookies())
+            # Its own async client as well, for the SDK's async calls, which reads nothing from the
+            # environment either; close() closes both clients
+            self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(), cookies=no_cookies())
 
-        # Get the llm: one for every call, each request binds its model and max_tokens;
-        # a stream asks for its usage, so its tokens are counted
-        self._llm = ChatXAI(
-            model=UNBOUND_MODEL,
-            api_key=apikey,
-            xai_api_base=XAI_API,
-            temperature=0,
-            stream_usage=True,
-            http_client=self._http_client,
-            http_async_client=self._http_async_client,
-        )
-        # No organization, project or extra header from the engine's environment rides on the key
-        openai_ignores_the_environment(self._llm)
+            # Get the llm: one for every call, each request binds its model and max_tokens;
+            # a stream asks for its usage, so its tokens are counted
+            self._llm = ChatXAI(
+                model=UNBOUND_MODEL,
+                api_key=apikey,
+                xai_api_base=XAI_API,
+                temperature=0,
+                stream_usage=True,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+            )
+            # No organization, project or extra header from the engine's environment rides on the key
+            openai_ignores_the_environment(self._llm)
+        except Exception:
+            self.close()
+            raise
 
     def close(self) -> None:
         """Close the chat's own HTTP clients, which ChatXAI's sync and async OpenAI clients send through."""
-        self._http_client.close()
-        close_async_client(self._http_async_client)
+        # A start that failed may have built neither client. A sync close that fails is logged by its
+        # type alone and the async client is still closed: close never raises, so the error that ended
+        # a failed start is the one that goes up
+        try:
+            if self._http_client is not None:
+                self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)

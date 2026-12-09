@@ -34,9 +34,7 @@
 // dist/server/nodes/azure, as the engine loads it.
 //
 // test::StandInProxy plays the PROVIDER throughout: there is no egress proxy
-// between this node and its account any more. The one exception is the hidden
-// [.azure-real-proxy] case at the end, which is driven by - and belongs to -
-// packages/ai/tests/ai/egress/test_e5_real_proxy.py.
+// between this node and its account, and nothing in this file knows of one.
 //-----------------------------------------------------------------------------
 
 #include "../test.h"
@@ -296,10 +294,13 @@ void requireProvider(const std::vector<test::StandInRequest> &requests) {
             request.header("authorization").startsWith(scheme);
         REQUIRE(signedByAccount);
         REQUIRE(request.has("x-ms-version"));
-        // The label and the engine's token are the proxy's, and there is no
-        // proxy: neither may reach a provider
-        REQUIRE_FALSE(request.has(egress::CredentialHeader));
-        REQUIRE_FALSE(request.has(egress::EngineHeader));
+        // The label and the engine's token were the proxy's, and there is
+        // no proxy: neither may reach a provider. Written out, because the
+        // constants that named them went with the proxy - and a node that
+        // started sending either again is what this guards against
+        REQUIRE_FALSE(request.has("x-rr-credential"));
+        REQUIRE_FALSE(request.has("x-rr-engine"));
+        REQUIRE_FALSE(request.has("x-rr-binding"));
         // Shared key in the Authorization, never a SAS in the query
         REQUIRE(request.query.find("sig=") == Text::npos);
     }
@@ -1021,6 +1022,89 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "egress: a connection's client trusts the server's outbound CA beside the "
+    "engine's roots and the connection's own CA") {
+    // connectionTrust() with the server's CA given, as the launch line's
+    // egress.outboundCaPem would carry it. REAL certificates, so the roots
+    // choice and the order are what is checked, not the decoding
+    const auto operatorPem =
+        test::TlsIdentity::make("RocketRide test operator CA", true).pem();
+    const auto connectionPem =
+        test::TlsIdentity::make("RocketRide test connection CA", true).pem();
+    REQUIRE(!operatorPem.empty());
+    REQUIRE(!connectionPem.empty());
+
+    file::Path roots;
+    const bool haveRoots = egress::engineRootsFile(roots);
+#if ROCKETRIDE_PLAT_WIN
+    const bool windows = true;
+#else
+    const bool windows = false;
+#endif
+    json::Value fields = json::ValueType::objectValue;
+
+    SECTION("neither names a CA: no bundle, the SDK keeps its own trust") {
+        auto trust = egress::connectionTrust(fields, {});
+        REQUIRE_NO_ERROR(trust);
+        REQUIRE(!*trust);
+    }
+
+    SECTION("verification off: no bundle, whatever either names") {
+        fields["verifyCertificate"] = false;
+        fields["caCertificate"] = connectionPem;
+        auto trust = egress::connectionTrust(fields, operatorPem);
+        REQUIRE_NO_ERROR(trust);
+        REQUIRE(!*trust);
+    }
+
+    SECTION("the server's CA alone: after the engine's roots, or no bundle "
+            "where the engine has none (the system store stays)") {
+        auto trust = egress::connectionTrust(fields, operatorPem);
+        REQUIRE_NO_ERROR(trust);
+        if (!haveRoots) {
+            REQUIRE(!*trust);
+            return;
+        }
+        REQUIRE(*trust);
+        auto written = file::fetchString((*trust)->path());
+        REQUIRE_NO_ERROR(written);
+        REQUIRE(written->find(operatorPem) != Text::npos);
+        REQUIRE(written->find(operatorPem) > 0);
+    }
+
+    SECTION("both: the engine's roots, then the server's CA, then the "
+            "connection's") {
+        fields["caCertificate"] = connectionPem;
+        auto trust = egress::connectionTrust(fields, operatorPem);
+        if (!haveRoots && !windows) {
+            // No roots to trust them beside: refused, as for the connection's
+            // CA alone
+            REQUIRE(trust.hasCcode());
+            return;
+        }
+        REQUIRE_NO_ERROR(trust);
+        REQUIRE(*trust);
+        auto written = file::fetchString((*trust)->path());
+        REQUIRE_NO_ERROR(written);
+        const auto server = written->find(operatorPem);
+        const auto connection = written->find(connectionPem);
+        REQUIRE(server != Text::npos);
+        REQUIRE(connection != Text::npos);
+        REQUIRE(server < connection);
+        if (haveRoots) REQUIRE(server > 0);
+    }
+
+    SECTION("a damaged server CA is refused, naming the server's setting") {
+        fields["caCertificate"] = connectionPem;
+        auto trust = egress::connectionTrust(
+            fields,
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+        REQUIRE(trust.hasCcode());
+        REQUIRE(trust.ccode().message().find("outbound CA") != Text::npos);
+    }
+}
+
+TEST_CASE(
     "azure: a TLS handshake with the account trusts the connection's CA "
     "whole, its second certificate included") {
     // Proved with a handshake: the ACCOUNT's certificate is
@@ -1512,193 +1596,6 @@ TEST_CASE("azure: a target with no containers is named, with what to do") {
     }
 
     REQUIRE(rig.provider.requests().empty());
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		The real egress proxy (R329): the rig file RR_TEST_EGRESS_RIG names,
-///		written by packages/ai/tests/ai/egress/test_e5_real_proxy.py, which
-///		runs the Python proxy with a stand-in Blob service behind it:
-///		{"egress": <the task file's egress section>, "credential": <the
-///		node's resolved credential>, "account": <the account label>,
-///		"container": <the granted container>, "expect": "served" or
-///		"refused"}
-///
-///		NOT CONVERTED with the rest of this file, and the only proxy left
-///		in it: the case belongs to test_e5_real_proxy.py, which starts the
-///		proxy, writes this rig file and runs this case by its tag. It is
-///		hidden ([.azure-real-proxy]), so no ordinary run reaches it, and a
-///		node that talks to its provider directly has nothing left for it to
-///		prove - but the case cannot go while that Python test still names
-///		it, and that test is not this file's to change
-//-------------------------------------------------------------------------
-json::Value realProxyRig() {
-    const auto *path = std::getenv("RR_TEST_EGRESS_RIG");
-    if (!path || !*path)
-        FAIL(
-            "RR_TEST_EGRESS_RIG names no rig file: this case runs only under "
-            "test_e5_real_proxy.py, which starts the real proxy");
-    std::ifstream file{path};
-    REQUIRE(file);
-    const Text text{std::istreambuf_iterator<char>{file},
-                    std::istreambuf_iterator<char>{}};
-    auto rig = json::parse(text);
-    REQUIRE_NO_ERROR(rig);
-    return *rig;
-}
-
-// Named apart from the "azure: " cases: a name wildcard ("azure:*") runs a
-// hidden case too, and this one needs the rig
-TEST_CASE(
-    "real egress proxy (azure): a blob is written, listed, read, "
-    "removed and then seen deleted",
-    "[.azure-real-proxy]") {
-    // SKIPPED, NOT FAILED, until it retires with the proxy. This node no
-    // longer has a path through a relay at all: it asks the server for its
-    // connection over the credentials channel and builds its own client,
-    // so the rig's resolved credential and its listener prove nothing
-    // about it - and without a channel installed the open cannot even
-    // succeed. The Python half that names this tag
-    // (packages/ai/tests/ai/egress/test_e5_real_proxy.py) is not this
-    // file's to change, and the case goes with the proxy's own tests in
-    // the cleanup that removes the engine's proxy surface. Skipping says
-    // that plainly and keeps the harness that runs it honest, where
-    // failing would report a fault that is not one
-    SKIP("the azure node no longer reaches its account through a proxy: "
-         "this case retires with the proxy's own tests");
-
-    const auto rig = realProxyRig();
-    const auto account = rig.lookup<Text>("account");
-    const auto container = rig.lookup<Text>("container");
-    const bool served = rig.lookup<Text>("expect") == "served";
-    // The blob's name: a.txt, or one holding "%" and a literal "%2F" (R344,
-    // O12a/c and A8a/c: names that worked before E5 reach the store as written)
-    const Text name =
-        rig.isMember("name") ? rig.lookup<Text>("name") : Text{"a.txt"};
-
-    // The environment's proxy is a trap: every request must go to the
-    // egress proxy the credential names, never through HTTPS_PROXY
-    test::StandInProxy trap{[](const test::StandInRequest &) {
-        return test::StandInReply{502, {}, "the environment's proxy"};
-    }};
-    REQUIRE(trap);
-    test::EnvironmentProxy environment{trap.url()};
-
-    egress::uninstall();
-    json::Value section = json::ValueType::objectValue;
-    section["egress"] = rig["egress"];
-    REQUIRE_NO_ERROR(egress::install(section));
-
-    auto settings = [&](TextView mode) {
-        json::Value node = json::ValueType::objectValue;
-        node["type"] = "azure";
-        node["name"] = "Azure";
-        node["key"] = _ts("azure://", account);
-        node["mode"] = Text{mode};
-        node["parameters"]["account"] = account;
-        node["containers"].append(container);
-        node["credential"] = rig["credential"];
-        return node;
-    };
-
-    Url url;
-    REQUIRE_NO_ERROR(Url::toUrl(
-        "azure"_itv,
-        engine::store::Path{_ts(account, "/", container, "/src/", name)}, url));
-    Entry entry(url);
-    entry.objectId("obj1");
-    entry.version(1);
-    entry.size(11);
-
-    auto job = Rig::taskOf([&] {
-        auto node = settings("source");
-        node["include"].append(_ts(container, "/src"));
-        return node;
-    }());
-    auto config = job["config"];
-    auto service = config["service"];
-    auto endpoint =
-        IServiceEndpoint::getSourceEndpoint({.jobConfig = job,
-                                             .taskConfig = config,
-                                             .serviceConfig = service,
-                                             .openMode = OPEN_MODE::SOURCE});
-    REQUIRE_NO_ERROR(endpoint);
-    auto pipe = (*endpoint)->getPipe();
-    REQUIRE_NO_ERROR(pipe);
-
-    if (!served) {
-        // A grant whose key the account does not take: the account's own
-        // 403 is an error, never a blob that is gone
-        REQUIRE_ERROR((*pipe)->stat(entry), Ec::NoPermissions,
-                      "Checking the Azure blob");
-        REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
-        egress::uninstall();
-        REQUIRE(trap.requests().empty());
-        return;
-    }
-
-    // Written as a target: two blocks, the block list, then the metadata
-    {
-        auto target = settings("target");
-        target["parameters"]["storePath"] = container;
-        json::Value targetConfig = json::ValueType::objectValue;
-        targetConfig["config"]["service"] = target;
-        IFilterTest filter({}, targetConfig);
-        REQUIRE_NO_ERROR(
-            filter.writeTagData(_ts("src/", name), {"hello "_tv, "world"_tv}));
-    }
-
-    // Listed
-    std::vector<std::tuple<Text, bool, uint64_t>> found;
-    engine::store::Path folder{_ts(account, "/", container, "/src")};
-    REQUIRE_NO_ERROR(
-        (*endpoint)->scanObjects(folder, [&](Entry &listed) -> Error {
-            found.emplace_back(listed.name(), listed.isContainer(),
-                               listed.isContainer() ? 0 : listed.size());
-            return {};
-        }));
-    REQUIRE(found.size() == 1);
-    REQUIRE(std::get<0>(found[0]) == name);
-    REQUIRE(!std::get<1>(found[0]));
-    REQUIRE(std::get<2>(found[0]) == 11);
-
-    // There, read whole, and its container's access policy read
-    auto missing = (*pipe)->stat(entry);
-    REQUIRE_NO_ERROR(missing);
-    REQUIRE(!missing.value());
-
-    auto nullTask =
-        Rig::taskOf(json::parse(R"({"type": "null", "mode": "target",
-            "key": "null://Null", "name": "Null endpoint", "parameters": {}})")
-                        .value());
-    auto nullConfig = nullTask["config"];
-    auto nullService = nullConfig["service"];
-    auto nullTarget =
-        IServiceEndpoint::getTargetEndpoint({.jobConfig = nullTask,
-                                             .taskConfig = nullConfig,
-                                             .serviceConfig = nullService,
-                                             .openMode = OPEN_MODE::TARGET});
-    REQUIRE_NO_ERROR(nullTarget);
-    auto nullPipe = (*nullTarget)->getPipe();
-    REQUIRE_NO_ERROR(nullPipe);
-    REQUIRE_NO_ERROR((*nullPipe)->open(entry));
-    REQUIRE_NO_ERROR((*pipe)->renderObject(*nullPipe, entry));
-    REQUIRE_NO_ERROR((*nullPipe)->close());
-    REQUIRE(!entry.objectFailed());
-    REQUIRE_NO_ERROR((*nullTarget)->putPipe(*nullPipe));
-
-    REQUIRE_NO_ERROR((*pipe)->getPermissions(entry));
-
-    // Removed, and then the account's own BlobNotFound, passed on by the
-    // proxy, is a deleted blob
-    REQUIRE_NO_ERROR((*pipe)->removeObject(entry));
-    missing = (*pipe)->stat(entry);
-    REQUIRE_NO_ERROR(missing);
-    REQUIRE(missing.value());
-
-    REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
-    egress::uninstall();
-    REQUIRE(trap.requests().empty());
 }
 
 //-------------------------------------------------------------------------

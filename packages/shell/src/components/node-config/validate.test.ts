@@ -25,7 +25,7 @@
  * node:test suite for the browser half of the resolver's validation — the
  * matrix of plan §14 Step 2 as the form sees it: required / type / enum /
  * bounds on reachable leaves, unknown keys, stale selector values, tolerated
- * switched-away branches, hoisted leaves, encrypted secrets. Run via
+ * switched-away branches, hoisted leaves, a retired secret block. Run via
  * `./builder shell:test`.
  */
 
@@ -81,6 +81,12 @@ test('validateLeafValue mirrors the server rules', () => {
 	assert.equal(validateLeafValue({ type: 'number' }, 'x'), 'expects number');
 	assert.equal(validateLeafValue({ type: 'integer', minimum: 256 }, 10), 'must be >= 256');
 	assert.equal(validateLeafValue({ type: 'integer', maximum: 4096 }, 5000), 'must be <= 4096');
+	// The exclusive bounds. The value ON the bound is the case that matters: an inclusive bound
+	// accepts it and an exclusive one must not.
+	assert.equal(validateLeafValue({ type: 'number', exclusiveMinimum: 0 }, 0), 'must be > 0');
+	assert.equal(validateLeafValue({ type: 'number', exclusiveMaximum: 1 }, 1), 'must be < 1');
+	assert.equal(validateLeafValue({ type: 'number', exclusiveMinimum: 0, maximum: 120 }, 0.001), null);
+	assert.equal(validateLeafValue({ type: 'number', minimum: 0, exclusiveMaximum: 1 }, 0.999), null);
 	assert.equal(validateLeafValue({ type: 'string', minLength: 3 }, 'ab'), 'must be at least 3 characters');
 	assert.equal(validateLeafValue({ type: 'string', enum: [['a', 'A'], ['b', 'B']] }, 'c'), 'must be one of a, b');
 	assert.equal(validateLeafValue({ type: 'array', minItems: 1 }, []), 'must have at least 1 items');
@@ -115,7 +121,7 @@ test('a key under the switched-away branch is tolerated, kept and not validated'
 test('an unknown key and a flat dotted key are hard errors', () => {
 	assert.deepEqual(messages({ profile: 'local', bogus: 1 }), ['bogus: unknown config key "bogus"']);
 	assert.deepEqual(messages({ profile: 'local', 'local.host': 'h' }), ['local.host: config key "local.host" must be written nested, not as one dotted key']);
-	// Editor- and engine-owned root keys pass
+	// The editor-owned root key, and a retired one an old pipe may still carry, pass
 	assert.deepEqual(messages({ profile: 'local', name: 'My store', secureParameters: { secure: [], token: '' } }), []);
 });
 
@@ -123,7 +129,7 @@ test('a stale selector value is an error, never a silent fallback', () => {
 	assert.deepEqual(messages({ profile: 'edge' }), ['profile: is set to "edge", which is not one of its options cloud, local']);
 });
 
-test('a secret held in the encrypted section satisfies its requirement', () => {
+test('a stale secureParameters block holds no secret: a required secret it lists is still required', () => {
 	const config = { cloud: { host: 'x.qdrant.io' }, secureParameters: { secure: ['cloud.apikey'], token: 'abc' } };
-	assert.deepEqual(messages(config), []);
+	assert.deepEqual(messages(config), ['cloud.apikey: is required']);
 });

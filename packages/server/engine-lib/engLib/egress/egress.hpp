@@ -46,8 +46,12 @@
 //
 // A connection's key is never logged: not by this module, not in an error it
 // returns, and not in the task JSON the engine logs at the Job trace level.
-// The proxy this module once spoke to is being removed; what is left of it
-// here goes with the server's own half.
+//
+// Nothing of the proxy this module once spoke to is left here: no endpoints,
+// no label, no engine token, no relay headers. `redacted()` still scrubs a
+// task's `egress` section, because the Python data server's doors listener
+// and its token ride in that section and the job config is logged through
+// it.
 //-----------------------------------------------------------------------------
 
 namespace engine::store {
@@ -56,135 +60,9 @@ struct IServiceConfig;
 
 namespace engine::egress {
 
-//-------------------------------------------------------------------------
-/// @details
-///		Where this engine reaches its proxy, and the proof it presents
-///		(ai.egress.client.ProxyEndpoints)
-//-------------------------------------------------------------------------
-struct Endpoints {
-    /// spawn, docker or k8s
-    Text runtime;
-
-    /// The proxy's address as this engine reaches it
-    Text host;
-
-    /// The port of each listener this engine may use, by name
-    std::map<Text, int> ports;
-
-    /// The engine's per-launch token. Never logged
-    Text token;
-
-    /// The CA bundle's path under k8s, where the hop is TLS; empty elsewhere
-    Text ca;
-
-    /// "https" when the hop is TLS (k8s), else "http"
-    Text scheme() const noexcept { return ca ? "https" : "http"; }
-
-    /// host:port of one listener, the host bracketed when it is IPv6
-    ROCKETRIDE_CORE_API ErrorOr<Text> address(TextView listener) const noexcept;
-
-    /// Read the task file's egress section
-    static ROCKETRIDE_CORE_API ErrorOr<Endpoints> fromTaskFile(
-        const json::Value &section) noexcept;
-};
-
-//-------------------------------------------------------------------------
-/// @details
-///		What a client is built with: the proxy URL for a credential, and
-///		the label (ai.egress.client.Credential, without the token, which
-///		a client adds from endpoints() through its own hook)
-//-------------------------------------------------------------------------
-struct Credential {
-    /// The URL the client uses in place of the provider's own base URL
-    Text url;
-
-    /// <control>~<node>~<scopes>. Not a secret: it works only together
-    /// with the engine's token
-    Text label;
-
-    /// The connection the node runs on, by a stable id that is no secret
-    /// (R377): a node keys its own state by it; empty when none was named
-    Text connection;
-};
-
-//-------------------------------------------------------------------------
-/// @details
-///		All a C++ node builds its client with (ai.egress.client.Credential):
-///		where to send, the label, and the engine's token, which the node
-///		puts on each request to the proxy and never in a log line
-//-------------------------------------------------------------------------
-struct NodeCredential {
-    /// The proxy's URL for the connection, <proxy>/h/<type>: the client's
-    /// base URL in place of the provider's own
-    Text url;
-
-    /// <control>~<node>~<scopes>. Not a secret: it works only together
-    /// with the engine's token
-    Text label;
-
-    /// The engine's per-launch token. Never logged
-    Text token;
-
-    /// The CA bundle's path under k8s, where the hop is TLS; empty elsewhere
-    Text ca;
-
-    /// "https" when the hop is TLS (k8s), else "http"
-    Text scheme;
-
-    /// The connection the node runs on, by a stable id that is no secret
-    /// (R377; ai.egress.client.Credential.connection); empty when none
-    Text connection;
-};
-
 /// The reserved config key the server puts a node's resolved credential
 /// value under (rocketlib.config.CREDENTIAL_KEY)
 inline constexpr char CredentialKey[] = "credential";
-
-/// The header a request to the proxy carries the label in
-/// (ai.egress.http_relay.CREDENTIAL_HEADER)
-inline constexpr char CredentialHeader[] = "x-rr-credential";
-
-/// The header a request to the proxy, or a CONNECT to its open-egress
-/// listener, carries the engine's token in (ai.egress.http_relay.ENGINE_HEADER)
-inline constexpr char EngineHeader[] = "x-rr-engine";
-
-/// The header a request to the proxy names its binding in: the
-/// correlationId of the request it is made for (R396;
-/// ai.egress.label.BINDING_HEADER). A header placement never names it
-inline constexpr char BindingHeader[] = "x-rr-binding";
-
-/// The binding a hooked request names when none is current (engine-level
-/// work): the explicit none (R396; ai.egress.label.NO_BINDING). Never a
-/// correlationId (32 hex digits). Every C++ egress client always sends
-/// BindingHeader, this value when it has no binding, so the proxy tells
-/// it from an unhooked request, which names no binding part at all
-inline constexpr char NoBinding[] = "-";
-
-/// Install this process's proxy from the task file, once per process: the
-/// first task decides, so a later task (an Exec job) neither clears nor
-/// replaces it, nor installs one the first task did not have. Exported, as
-/// the three below are, for the C++ nodes and nodetest, which drives them
-ROCKETRIDE_CORE_API Error install(const json::Value &task) noexcept;
-
-/// Drop this process's proxy, so the next task installs its own (tests)
-ROCKETRIDE_CORE_API void uninstall() noexcept;
-
-/// This engine's proxy, or an error when the task file named none (a node
-/// then fails closed, never around the proxy)
-ROCKETRIDE_CORE_API ErrorOr<Endpoints> endpoints() noexcept;
-
-/// A credential's proxy URL and label, from its resolved value
-ROCKETRIDE_CORE_API ErrorOr<Credential> credential(
-    const json::Value &value, const std::vector<Text> &scopes = {}) noexcept;
-
-/// A node's credential from its service config (the resolved value under
-/// `credential`) and this engine's proxy. Fails closed, with one message
-/// naming what is missing, when the config holds no credential, the task
-/// file named no usable proxy, or the proxy has no token; no error names
-/// the token
-ROCKETRIDE_CORE_API ErrorOr<NodeCredential> nodeCredential(
-    const store::IServiceConfig &config,
-    const std::vector<Text> &scopes = {}) noexcept;
 
 /// A C++ node's credential, ASKED FOR from the server: the fields the
 /// node's own credential form declares, as a json object of short name to
@@ -255,6 +133,20 @@ public:
     //-----------------------------------------------------------------
     static ErrorOr<TrustBundle> make(TextView certificate) noexcept;
 
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Write the engine's roots, then the server's outbound CA,
+    ///		then the connection's own CA. Either CA may be empty, not
+    ///		both
+    ///	@param[in]	certificate
+    ///		The connection's CA, as PEM text; empty for none
+    ///	@param[in]	operatorCertificates
+    ///		The server's outbound CA (operatorCertificates()); empty
+    ///		for none
+    //-----------------------------------------------------------------
+    static ErrorOr<TrustBundle> make(TextView certificate,
+                                     TextView operatorCertificates) noexcept;
+
     /// The file an SDK is pointed at; empty when there is none
     const file::Path &path() const noexcept { return m_path; }
     explicit operator bool() const noexcept { return bool(m_path); }
@@ -311,33 +203,60 @@ ROCKETRIDE_CORE_API bool engineRootsFile(file::Path &chosen) noexcept;
 /// warns about, so a caller that honours it logs one line per client build
 ROCKETRIDE_CORE_API bool verifyCertificate(const json::Value &fields) noexcept;
 
+/// The server's outbound CA certificates (RR_OUTBOUND_CA_FILE), as the
+/// launch line's egress section carries them (outboundCaPem); empty when
+/// the server names none or the engine was started without a line
+ROCKETRIDE_CORE_API Text operatorCertificates() noexcept;
+
+/// The trust a connection's client is built with: a bundle of the
+/// engine's roots, the server's outbound CA and the connection's own CA,
+/// or none for the client's own default trust. None when the connection
+/// does not verify, or names no CA and the server names none. Where the
+/// engine has no roots file (Windows), the server's CA alone never
+/// replaces the system store: a bundle is made only when the connection
+/// names a CA, as before, and then carries the server's CA beside it
+ROCKETRIDE_CORE_API ErrorOr<Opt<TrustBundle>> connectionTrust(
+    const json::Value &fields, TextView operatorPem) noexcept;
+
+/// connectionTrust() with the server's CA from the launch line
+ROCKETRIDE_CORE_API ErrorOr<Opt<TrustBundle>> connectionTrust(
+    const json::Value &fields) noexcept;
+
 /// The task JSON for a log line: every secret under `egress`, every value
 /// of each `env` object at any depth, and every leaf of each component's
 /// config, replaced (env names and config keys stay)
 json::Value redacted(const json::Value &task) noexcept;
 
+//-----------------------------------------------------------------------------
+/// @details
+///		One config's own values, masked, for a config that arrives without
+///		the wrapper redacted() searches for: a configure task's reply is
+///		the service's own config object, so there is no `pipeline` or
+///		`component` name for that search to find
+///	@param[in]	config
+///		A component's or a service's config object
+///	@returns
+///		A copy with every leaf masked and every key kept
+//-----------------------------------------------------------------------------
+json::Value redactedConfig(const json::Value &config) noexcept;
+
 //-------------------------------------------------------------------------
 // THE BINDING (R396)
 //
-// The proxy uses a label only inside a request of the label's own control,
-// so every request a node sends it names the binding it is made for: the
-// server-minted correlationId of the request, in BindingHeader. The engine
-// makes a binding current on a thread where it dispatches that binding's
-// call (Binder::callMethods, from the pipe's binding), and the C++ egress
-// clients (the S3 and Azure blob signers, the CONNECT tunnel) read it as
-// each request is sent. A task handed to another thread carries it only
-// when it is captured at submit (BindingScope on the worker, with the
-// binding read where the task was submitted). Engine-level work (a scan, a
-// node global being built) has none, and names NoBinding (sentBinding).
+// Which control's work is running on this thread, as the server minted it:
+// the correlationId of the request the work is for. The engine makes a
+// binding current on the thread where it dispatches that binding's call
+// (Binder::callMethods, from the pipe's binding), and a credential fetch
+// names it so the server can resolve the control on a shared engine. A
+// task handed to another thread carries it only when it is captured at
+// submit (BindingScope on the worker, with the binding read where the task
+// was submitted). Engine-level work - a scan, a node global being built -
+// has none, and the fetch then names none.
 //-------------------------------------------------------------------------
 
 /// The binding current on this thread: the correlationId of the request
 /// the work on it is for, or empty for engine-level work
 ROCKETRIDE_CORE_API Text currentBinding() noexcept;
-
-/// What a C++ egress client sends in BindingHeader: the binding current on
-/// this thread, or NoBinding for engine-level work (R396)
-ROCKETRIDE_CORE_API Text sentBinding() noexcept;
 
 /// A binding as the engine holds it: immutable and shared, so making one
 /// current on a thread is a pointer swap, with no copy and no lock (every

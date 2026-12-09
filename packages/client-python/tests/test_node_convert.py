@@ -344,6 +344,35 @@ def test_command_keeps_going_after_a_destination_error(tmp_path, capsys, monkeyp
     assert json.loads(third.read_text(encoding='utf-8')) == _expected('tool_gcs')['definition']
 
 
+def test_one_definition_the_converter_cannot_read_does_not_end_the_batch(tmp_path, capsys, monkeypatch):
+    """Any refusal the converter makes belongs to its own file: the batch carries on past it.
+
+    The shape is asserted, not just the exit code -- the middle file reported with its message and
+    the third still converted -- since a run that stopped at the second file also exits 1.
+    """
+    first, second, third = _stage(tmp_path, ['tool_gcs', 'tool_gcs', 'tool_gcs'])
+    real = node_command.convert_definition
+
+    def refusing(old):
+        if old.get('_which') == 'second':
+            raise TypeError("'NoneType' object is not subscriptable")
+        return real(old)
+
+    # Mark the middle definition so the stand-in can recognise it by content, not by call order
+    marked = json.loads(second.read_text(encoding='utf-8'))
+    marked['_which'] = 'second'
+    second.write_text(json.dumps(marked), encoding='utf-8')
+
+    monkeypatch.setattr(node_command, 'convert_definition', refusing)
+
+    assert asyncio.run(run_node(_args([str(first), str(second), str(third)], json_arg='-'))) == 1
+
+    files = json.loads(capsys.readouterr().out)['files']
+    assert [bool(f.get('error')) for f in files] == [False, True, False], files
+    assert 'not subscriptable' in files[1]['error']
+    assert json.loads(third.read_text(encoding='utf-8')) == _expected('tool_gcs')['definition']
+
+
 def test_a_failed_write_leaves_the_original_and_no_temporary(tmp_path, monkeypatch):
     (target,) = _stage(tmp_path, ['tool_gcs'])
     original = target.read_text(encoding='utf-8')

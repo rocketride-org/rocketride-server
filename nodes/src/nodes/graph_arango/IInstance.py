@@ -26,12 +26,12 @@ Instance-level state for the ArangoDB database node.
 
 Handles pipeline lane traffic (questions, table, answers), translates
 natural-language questions to AQL via the connected LLM, executes queries,
-and returns rows. Read-only by design.
+and returns rows. Read-only by design, except the ``execute`` tool, which runs
+raw AQL only when the node's ``allow_execute`` setting is on.
 """
 
 from __future__ import annotations
 
-import json
 from typing import Any, Dict, Optional
 
 from rocketlib import IInstanceBase, tool_function, error, warning
@@ -222,12 +222,94 @@ class IInstance(IInstanceBase):
             return {'error': result['error'], 'aql': aql, 'valid': False}
         return {'answer': aql, 'valid': False}
 
+    @tool_function(
+        input_schema={
+            'type': 'object',
+            'required': ['query'],
+            'properties': {'query': {'type': 'string', 'description': 'Raw AQL statement to execute.'}},
+        },
+        output_schema={
+            'type': 'object',
+            'properties': {
+                'rows': {'type': 'array', 'items': {'type': 'object'}},
+                'affected_rows': {'type': 'integer'},
+            },
+        },
+        description=(
+            'Execute a raw AQL statement against this ArangoDB database. '
+            'Bypasses LLM translation and the read-only gate, so writes are possible. '
+            'Disabled unless the node owner enables allow_execute.'
+        ),
+    )
+    def execute(self, args):
+        """Execute a raw AQL statement, bypassing translation and the read-only gate.
+
+        Args:
+            args (dict): ``query`` (str) — the raw statement; ``sql`` is accepted
+                in its place, which is the key ``client.database.query`` sends.
+
+        Returns:
+            dict: ``{'rows': [...], 'affected_rows': int}``.
+
+        Raises:
+            ValueError: execute is disabled for this node, the statement is
+                missing, or the call carries ``params``, a ``session_id`` or a
+                ``row_mode`` other than ``'object'`` (this node binds no values
+                and holds no transaction).
+        """
+        if args is not None and not isinstance(args, dict):
+            raise ValueError('Tool input must be a JSON object')
+        args = args or {}
+
+        # The gate is the node's setting on the IGlobal, never the call's
+        # settings, so a caller cannot turn raw AQL on for itself. A disabled
+        # node reports that first, whatever the arguments are.
+        if not self.IGlobal.allow_execute:
+            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
+
+        key = 'sql' if 'query' not in args and 'sql' in args else 'query'
+        statement = args.get(key)
+        if not statement or not isinstance(statement, str) or not statement.strip():
+            raise ValueError(f'"{key}" is required and must be a non-empty string')
+
+        # client.database.query also forwards these options; refuse them rather
+        # than run the statement without its values or in another row shape.
+        if args.get('params'):
+            raise ValueError(
+                'execute: "params" is not supported by the ArangoDB node; write the values into the statement'
+            )
+        if args.get('session_id'):
+            raise ValueError('execute: the ArangoDB node has no transactions, so "session_id" is not supported')
+        if (args.get('row_mode') or 'object') != 'object':
+            raise ValueError('execute: the ArangoDB node returns row objects, so "row_mode" must be \'object\'')
+
+        # The row cap is the call's: a statement returning more rows fails rather than streaming them all
+        result = self.IGlobal._run_query_raw(statement, max_rows=self.settings['max_execute_rows'])
+        return {'rows': result.get('rows', []), 'affected_rows': result.get('affected_rows', 0)}
+
+    @tool_function(
+        input_schema={'type': 'object', 'properties': {}},
+        output_schema={
+            'type': 'object',
+            'properties': {'dialect': {'type': 'string', 'description': 'Graph engine identifier.'}},
+        },
+        description='Return the graph engine dialect (arango).',
+    )
+    def dialect(self, args):
+        """Return the graph engine dialect, so an SDK caller can tell it is talking to ArangoDB."""
+        return {'dialect': 'arango'}
+
     # ------------------------------------------------------------------
     # Pipeline lane handlers
     # ------------------------------------------------------------------
 
     def writeQuestions(self, question: Question) -> None:
-        """Translate a natural-language question to AQL, execute it, emit results."""
+        """Translate a natural-language question to AQL, execute it, emit results.
+
+        Every question takes this path whatever its ``QuestionType``: the
+        dialect and raw AQL are the ``dialect`` and ``execute`` tools, not
+        question types.
+        """
         question_text = question.questions[0].text if question.questions else None
 
         if not question_text:
@@ -235,40 +317,6 @@ class IInstance(IInstanceBase):
             return
 
         lanes = self.instance.getListeners()
-
-        # DIALECT: dialect-discovery request — emit {'dialect': 'arango'} on the
-        # answers lane so SDK callers can tell they're talking to ArangoDB.
-        if question.type == QuestionType.DIALECT:
-            if 'answers' in lanes:
-                answer = Answer()
-                answer.setAnswer(json.dumps({'dialect': 'arango'}))
-                self.instance.writeAnswers(answer)
-            return
-
-        # EXECUTE: caller passes raw AQL; bypass LLM translation + safety check.
-        if question.type == QuestionType.EXECUTE:
-            if not self.settings['allow_execute']:
-                warning('QuestionType.EXECUTE is disabled for this node (set allow_execute=true to enable).')
-                return
-            try:
-                execute_result = self.IGlobal._run_query_raw(question_text, max_rows=self.settings['max_execute_rows'])
-                rows = execute_result['rows']
-                affected = execute_result['affected_rows']
-                markdown = self._formatResultAsMarkdown(rows) if rows else None
-
-                if 'text' in lanes:
-                    self.instance.writeText(markdown if markdown else f'{affected} rows affected')
-
-                if 'table' in lanes and rows:
-                    self.instance.writeTable(markdown)
-
-                if 'answers' in lanes:
-                    answer = Answer()
-                    answer.setAnswer(json.dumps(execute_result, default=str))
-                    self.instance.writeAnswers(answer)
-            except Exception as e:
-                error(f'Error handling execute question: {e}')
-            return
 
         try:
             query_json = self._buildAqlQuery(question_text)

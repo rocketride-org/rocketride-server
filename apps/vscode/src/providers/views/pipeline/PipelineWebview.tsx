@@ -28,6 +28,7 @@ import type { NewPipelineIdentity } from 'shared/tools/pipelines/components/NewP
 
 import { PipelineEditor } from 'shared/tools/pipelines/PipelineEditor';
 import type { IPipelineEditorHost } from 'shared/tools/pipelines/PipelineEditor';
+import type { IPublishOutcome } from 'shared/ops/pipelineOps';
 import { pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
 import { pipelineEditorViewOf } from '../developerGateViews';
@@ -265,8 +266,9 @@ const PipelineWebview: React.FC = () => {
 			saveDocument: async () => {},
 			/** Publish the SAVED document — the host snapshots the TextDocument;
 			 *  only metadata travels. A host failure arrives as the rejection. */
-			publish: async (comment: string, deployTo?: string) => {
-				await ConnectionManager.getInstance().request('host.pipeline.publish', { doc: docRef.current, comment, ...(deployTo ? { deployTo } : {}) } as never);
+			publish: async (comment: string, deployTo?: string): Promise<IPublishOutcome> => {
+				const outcome = await ConnectionManager.getInstance().request('host.pipeline.publish', { doc: docRef.current, comment, ...(deployTo ? { deployTo } : {}) } as never);
+				return (outcome ?? {}) as IPublishOutcome;
 			},
 			runAction: (action, source) => {
 				const cm = ConnectionManager.getInstance();

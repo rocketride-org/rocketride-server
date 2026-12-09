@@ -498,6 +498,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'database.commit': FREE,
 	'database.rollback': FREE,
 	'database.dialect': FREE,
+	'database.dialectName': FREE,
 	'database.sequelize': never(NOT_JSON),
 	'database.transaction': never(NOT_JSON),
 

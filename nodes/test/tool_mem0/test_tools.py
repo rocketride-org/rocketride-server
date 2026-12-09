@@ -95,8 +95,10 @@ def _stand_in_session():
     """
     from http.cookiejar import DefaultCookiePolicy
 
-    session = sys.modules['tool_mem0.IGlobal'].requests.Session()
+    session = IGlobalMod.requests.Session()
     session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+    # As the real helper does (ai.common.utils.no_env_http.no_cookie_session): the node no longer sets it twice
+    session.trust_env = False
     return session
 
 
@@ -164,6 +166,8 @@ _CORE_STUBS = (
     'tenacity',
 )
 _saved_core = {_name: sys.modules.get(_name) for _name in _CORE_STUBS}
+# The node package alias and the modules built under it, against the stubs: put back too
+_saved_core.update({_n: _m for _n, _m in sys.modules.items() if _n == 'tool_mem0' or _n.startswith('tool_mem0.')})
 
 _ensure_rocketlib()
 _ensure_ai_common()
@@ -183,6 +187,8 @@ try:
     from tool_mem0 import IGlobal as IGlobalMod  # noqa: E402
     from tool_mem0.IGlobal import IGlobal  # noqa: E402
 finally:
+    for _name in [_n for _n in sys.modules if _n == 'tool_mem0' or _n.startswith('tool_mem0.')]:
+        _saved_core.setdefault(_name, None)
     for _name, _mod in _saved_core.items():
         if _mod is None:
             sys.modules.pop(_name, None)
