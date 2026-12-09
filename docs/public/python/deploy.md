@@ -32,11 +32,34 @@ for dep in live['rows']:
 ```
 
 `add(..., deploy_to=<team>)` collapses add + deploy into one step. Listings
-(`deploy.list`, `deploy.versions`, `deploy.history`) return the standard
+(`deploy.list`, `deploy.versions`, `deploy.history`, `deploy.failures`) return the standard
 `{rows, total, page, pageSize}` envelope, server-paged. `deploy.list` and
 `deploy.history` take an optional `team_id` to scope the listing to one team.
 `deploy.artifact(project_id, version)` fetches one immutable version's pipeline
 JSON, sha256-verified server-side.
+
+## Failures
+
+`deploy.failures(project_id, version=None)` says why a deployment failed: its
+shared engine failed to start, stopped unexpectedly or exited with an error, or
+its schedule was refused. It returns the same envelope as `deploy.history`,
+newest first, and takes the same paging and filter arguments. Each row is a
+history row with the action `engine_failed` and its record in `data`: `kind`,
+`sentence`, and when known `text`, `startedBy`, `audience`, `source` and
+`repeated` (how many more of the same kind were held back since the last row).
+
+`text` is the real text of the failure. It is present only when the run that
+failed was the publishing side's own; when a caller outside the publishing team
+started the engine, the row carries `startedBy` instead. A version's rows are
+readable by an org admin, the version's publisher, or a member with
+`task.monitor` on a team the deployment is published to. `deploy.history` shows
+the same rows without their `data`.
+
+```python
+failures = await client.deploy.failures('proj-1', 3)
+for row in failures['rows']:
+    print(row['at'], row['data']['kind'], row['data']['sentence'])
+```
 
 ## Schedules
 
