@@ -29,6 +29,7 @@ it and never imports it.
 """
 
 import importlib.util
+import ast
 import json
 import sys
 import textwrap
@@ -64,8 +65,90 @@ def write_node(tmp_path: Path, sources: dict, services: dict | None = None) -> P
 
 
 def rules(node: Path) -> list:
-    """Return the rule ids the lint reports for a node, in order."""
+    """Return the rule ids the lint reports for a node, in order.
+
+    Enough for a one-file fixture, where the rule is the whole claim. A fixture with several files
+    should use :func:`findings` instead: a list of rule ids says nothing about WHICH file reported,
+    so two mistakes that cancel out -- one file silent, another reporting twice -- read as a pass.
+    """
     return [f.rule for f in LINT.lint_node(node)]
+
+
+def findings(node: Path, lines: bool = True) -> list:
+    """Return one string per finding, sorted, so a multi-file fixture is pinned to its files.
+
+    A list of rule ids cannot say WHICH file reported, so two mistakes that cancel out -- one file
+    silent, another reporting twice -- read as a pass. These say the file, which is the half that
+    catches that, and the line, which says where.
+
+    ``lines=False`` drops the line for a fixture whose point is which file reports rather than
+    where in it: the file is what the rule is about, and a line is one more thing to keep correct
+    when the fixture above it is edited.
+    """
+    return sorted(
+        f'{Path(f.path).name}:{f.line} [{f.rule}]' if lines else f'{Path(f.path).name} [{f.rule}]'
+        for f in LINT.lint_node(node)
+    )
+
+
+#: A memoised function for the fixtures that need one; a credential reaching it is a finding.
+_MEMOISED = """
+import functools
+
+
+@functools.cache
+def compiled(value):
+    return value
+"""
+
+
+def test_a_file_the_reader_refuses_is_one_finding_and_the_others_keep_theirs(tmp_path):
+    """A byte no decoder accepts is this file's finding, and the other files keep their own.
+
+    The second file holds a real finding on purpose: a node where nothing else reports would not
+    show that the others are still read, which is the half of this that matters.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'fine.py': "def ok(creds):\n    return creds.fields['pat']\n",
+            'holds_one.py': _MEMOISED + "\n\ndef label(creds):\n    return compiled(creds.fields['pat'])\n",
+        },
+    )
+    (node / 'broken.py').write_bytes(b"x = '\xff\xfe not valid utf-8'\n")
+    assert sorted(f'{Path(f.path).name}: {f.rule}' for f in LINT.lint_node(node)) == [
+        'broken.py: unreadable',
+        'holds_one.py: module-cache',
+    ]
+
+
+def test_a_rule_that_gives_up_does_not_take_the_run_with_it(tmp_path):
+    """A file the interpreter cannot walk is named, and nothing else loses its findings.
+
+    A chain of several hundred ``elif``s raises ``RecursionError`` out of a rule that has nothing
+    to do with it. That ended the whole run, so one file's accident read as every other file being
+    clean -- here the credential in ``other.py`` would have gone unreported. The file that cannot
+    be read is named as a finding of its own, the run carries on, and that file keeps what the
+    rules which ran before the failure had already found: it holds a credential either way, and a
+    rule giving up is not a reason to stop saying so.
+    """
+    chain = ['def label(creds, n):', "    key = creds.fields['pat']", '    answer = compiled(key)']
+    chain += ['    if n == 0:', '        pass']
+    chain += [line for i in range(1, 900) for line in (f'    elif n == {i}:', '        pass')]
+    chain += ['    return answer']
+    node = write_node(
+        tmp_path,
+        {
+            'deep.py': _MEMOISED + '\n' + '\n'.join(chain) + '\n',
+            'other.py': _MEMOISED + "\n\ndef other(creds):\n    key = creds.fields['pat']\n    return compiled(key)\n",
+        },
+    )
+    # deep.py twice: the credential it really does hold, and the note that it could not be finished
+    assert sorted(f'{Path(f.path).name}: {f.rule}' for f in LINT.lint_node(node)) == [
+        'deep.py: module-cache',
+        'deep.py: unreadable',
+        'other.py: module-cache',
+    ]
 
 
 # =============================================================================
@@ -230,6 +313,1733 @@ def test_print_and_logging_are_refused(tmp_path):
         },
     )
     assert rules(node) == ['print-logging', 'print-logging']
+
+
+def test_a_schemas_own_fields_are_not_a_credential(tmp_path):
+    """A tuple of column names read off a schema is nobody's secret, and the lint says nothing."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import functools
+
+                SCHEMA = type('S', (), {'fields': ('id', 'name')})
+
+                @functools.lru_cache(maxsize=8)
+                def compiled(fields):
+                    return fields
+
+                def columns():
+                    return compiled(SCHEMA.fields)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_memoised_function_keyed_by_a_credential_is_refused(tmp_path):
+    """A cache in module scope keyed by the caller's own secret: shared by every control, and kept."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import functools
+
+                @functools.lru_cache(maxsize=32)
+                def compiled(secrets):
+                    return secrets
+
+                def redact(creds):
+                    return compiled(frozenset(creds.fields['apikey']))
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_memoised_function_keyed_by_a_token_a_name_holds_is_refused(tmp_path):
+    """The taint follows the name a node keeps a credential under, as the config rule's does."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import functools
+
+                @functools.cache
+                def signer(token):
+                    return token
+
+                def sign(creds):
+                    material = creds.fields['pat']
+                    return signer(material)
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_per_caller_store_for_the_same_patterns_is_not_refused(tmp_path):
+    """The fix the rule asks for: the store belongs to one control and goes when it ends."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                class Redactor:
+                    def __init__(self):
+                        self._patterns = {}
+
+                    def pattern(self, secrets):
+                        found = self._patterns.get(secrets)
+                        if found is None:
+                            found = self._patterns[secrets] = frozenset(secrets)
+                        return found
+
+                def redact(creds, redactor):
+                    return redactor.pattern(frozenset(creds.fields['apikey']))
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_an_httpx_client_without_trust_env_is_refused(tmp_path):
+    """Left to itself an httpx client follows HTTP_PROXY and takes its roots from SSL_CERT_FILE."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key):
+                    return httpx.Client(headers={'authorization': key}, cookies=no_cookies())
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_an_httpx_client_without_a_refusing_cookie_store_is_refused(tmp_path):
+    """A client one caller shares would send a cookie the provider set with every later request."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                def build(key):
+                    return httpx.Client(trust_env=False, headers={'authorization': key})
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_an_empty_cookie_dictionary_is_not_a_store_that_refuses(tmp_path):
+    """``cookies={}`` builds httpx's own store, which keeps everything a provider sets."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                def build():
+                    return httpx.Client(trust_env=False, cookies={})
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_every_kind_of_client_a_node_builds_is_read(tmp_path):
+    """httpx, httpx2 and the SDKs' wrappers: each takes both arguments, so each is checked."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+                import httpx2
+                from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
+
+                def build():
+                    return (
+                        httpx.AsyncClient(),
+                        httpx2.Client(),
+                        DefaultHttpxClient(),
+                        DefaultAsyncHttpxClient(),
+                    )
+            """
+        },
+    )
+    # Two findings each: no trust_env and no cookie store
+    assert rules(node) == ['http-client'] * 8
+
+
+def test_a_client_that_is_not_an_http_client_is_left_alone(tmp_path):
+    """A ``Client`` from a provider's SDK is a different thing and takes neither argument."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                from google.cloud import storage
+
+                def build(credentials):
+                    return storage.Client(project='p', credentials=credentials)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_client_built_with_both_is_not_reported(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build():
+                    return httpx.Client(trust_env=False, cookies=no_cookies(), timeout=30)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_requests_call_with_no_session_is_refused(tmp_path):
+    """``requests.request`` builds a session for the one call and throws it away.
+
+    That session reads the environment and takes the default cookie policy, and there is nowhere
+    to set either rule on it, so the call itself is the finding. Every spelling counts, including
+    the verb helpers and a verb imported by name.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'direct.py': """
+                import requests
+
+                def send(token):
+                    return requests.request('GET', 'https://api.example/v1', headers={'authorization': token})
+            """,
+            'verb.py': """
+                import requests
+
+                def fetch():
+                    return requests.get('https://api.example/v1')
+            """,
+            'imported.py': """
+                from requests import post
+
+                def send(body):
+                    return post('https://api.example/v1', json=body)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'direct.py:5 [http-client]',
+        'imported.py:5 [http-client]',
+        'verb.py:5 [http-client]',
+    ]
+
+
+def test_a_call_on_the_nodes_own_object_is_not_a_sessionless_request(tmp_path):
+    """``self.get(...)`` and a local ``get`` of the node's own are not the library's."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import requests
+
+                from ai.common.utils import no_cookie_session
+
+                def get(url):
+                    return url
+
+                class Client:
+                    def __init__(self):
+                        self.session = no_cookie_session()
+
+                    def request(self, path):
+                        return self.session.request('GET', path)
+
+                    def fetch(self, path):
+                        return get(path), self.request(path)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_the_lower_case_session_factory_is_a_session_too(tmp_path):
+    """``requests.session()`` returns the same class ``requests.Session()`` does.
+
+    A rule that read only the capital would be answered by six characters, so both spellings are
+    read -- the attribute on the module, and the name imported from it.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'factory.py': """
+                import requests
+
+                def build():
+                    return requests.session()
+            """,
+            'imported.py': """
+                from requests import session
+
+                def build():
+                    return session()
+            """,
+        },
+    )
+    assert findings(node) == [
+        'factory.py:5 [http-client]',
+        'imported.py:5 [http-client]',
+    ]
+
+
+def test_a_name_of_the_nodes_own_is_not_the_librarys(tmp_path):
+    """A parameter, a ``def`` or an assignment shadows an import, and the shadow is what runs.
+
+    ``from requests import get`` beside ``def fetch(get, url)`` means the caller's callback, not a
+    network call. Reporting it would fail valid code and make the rule something to work around.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'parameter.py': """
+                from requests import get
+
+                def fetch(get, url):
+                    return get(url)
+            """,
+            'definition.py': """
+                from requests import get
+
+                def get(url):
+                    return url
+
+                def fetch(url):
+                    return get(url)
+            """,
+            'assignment.py': """
+                from requests import post
+
+                def fetch(url):
+                    post = str
+                    return post(url)
+            """,
+            'loop_target.py': """
+                from requests import get
+
+                def fetch(handlers, url):
+                    for get in handlers:
+                        return get(url)
+            """,
+            'with_target.py': """
+                from requests import get
+
+                def fetch(opened, url):
+                    with opened as get:
+                        return get(url)
+            """,
+            'class_name.py': """
+                from requests import get
+
+                class get:
+                    pass
+
+                def fetch(url):
+                    return get()
+            """,
+        },
+    )
+    assert findings(node) == []
+
+
+def test_an_import_guard_does_not_silence_the_module(tmp_path):
+    """``except ImportError: requests = None`` is a guard, not a statement about the library.
+
+    Bindings are read last-wins in source order and a handler's body comes last, so that one line
+    used to say "this file's ``requests`` is not the library" and every call in the file went
+    unreported. What makes it a fallback rather than a shadow is WHERE it is written -- inside a
+    handler that catches a missing import -- and not the name it binds: the module's own name
+    shadows like any other elsewhere in the file. The same applies to a name rebound from its own
+    value: ``session = session()`` calls the imported one first.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'guarded.py': """
+                try:
+                    import requests
+                except ImportError:
+                    requests = None
+
+                def send():
+                    return requests.get('https://api.example/v1')
+
+                def build():
+                    return requests.Session()
+            """,
+            'rebound.py': """
+                from requests import session
+
+                session = session()
+            """,
+        },
+    )
+    # the verb, the session constructor, and the rebound factory call
+    assert findings(node) == [
+        'guarded.py:11 [http-client]',
+        'guarded.py:8 [http-client]',
+        'rebound.py:4 [http-client]',
+    ]
+
+
+def test_a_class_named_after_what_it_extends_is_still_a_subclass(tmp_path):
+    """``class Session(Session)`` extends the imported one, and binding the word first hid that.
+
+    The class's own name was bound before its bases were resolved, so the base lookup found the
+    class being defined rather than the import it was named after, and the constructor below went
+    unreported. The bases are resolved first now.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                from requests import Session
+
+                class Session(Session):
+                    pass
+
+                def build():
+                    return Session()
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_a_binding_does_not_shadow_the_name_its_own_value_reads(tmp_path):
+    """``Client = Client()`` calls the imported one and then rebinds the word to the result.
+
+    A binding shadows an import for the lines after it, but not for its own right-hand side --
+    which is where the call is. A class body holding ``Client = Client()`` builds the library's
+    client, and so does ``session = session()`` at module level.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'in_a_class.py': """
+                from httpx import Client
+
+                class Provider:
+                    Client = Client()
+            """,
+            'at_module_level.py': """
+                from requests import session
+
+                session = session()
+            """,
+        },
+    )
+    # the httpx client's two rules, and the requests session once
+    assert findings(node) == [
+        'at_module_level.py:4 [http-client]',
+        'in_a_class.py:5 [http-client]',
+        'in_a_class.py:5 [http-client]',
+    ]
+
+
+def test_an_import_guards_fallback_is_not_a_shadow(tmp_path):
+    """``except ImportError: get = None`` says what to do without the library, not what ``get`` is.
+
+    The handler's binding precedes every use below it in source order, so no amount of reading the
+    statements in order helps: what tells it apart from a real shadow is that it stands in an
+    import guard's handler. Every spelling of the guard counts -- the module, a verb, a session,
+    and httpx's client.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'verb.py': """
+                try:
+                    from requests import get
+                except ImportError:
+                    get = None
+
+                def send(url):
+                    return get(url)
+            """,
+            'session.py': """
+                try:
+                    from requests import Session
+                except ImportError:
+                    Session = None
+
+                def build():
+                    return Session()
+            """,
+            'client.py': """
+                try:
+                    from httpx import Client
+                except ImportError:
+                    Client = None
+
+                def build():
+                    return Client()
+            """,
+            'module.py': """
+                try:
+                    import httpx
+                except ImportError:
+                    httpx = None
+
+                def build():
+                    return httpx.Client()
+            """,
+        },
+    )
+    # the two requests cases once each; each httpx client twice, for trust_env and the cookie store.
+    # Line 8 in every file, not 7: write_node dedents the source but keeps the newline that follows
+    # the opening quotes, so line 1 is blank and the call sits one below where it reads here.
+    assert findings(node) == [
+        'client.py:8 [http-client]',
+        'client.py:8 [http-client]',
+        'module.py:8 [http-client]',
+        'module.py:8 [http-client]',
+        'session.py:8 [http-client]',
+        'verb.py:8 [http-client]',
+    ]
+
+
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
+def test_a_handler_that_catches_everything_is_an_import_guard_too(tmp_path):
+    """``except Exception``, ``except BaseException`` and a bare ``except:`` guard an import.
+
+    Reading only ``ImportError`` and ``ModuleNotFoundError`` made the other spellings ordinary
+    rebindings, so the ``= None`` fallback under one of them took the module's meaning away and
+    every call in the file went unreported. That is silence where the rule had been reporting,
+    which is a worse failure than the false positive the guard reading was introduced to fix: a
+    rule that stops reporting looks exactly like a rule with nothing to say.
+
+    A handler that catches everything catches a missing import, so each of these is a guard.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'broad.py': """
+                try:
+                    import requests
+                except Exception:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'base.py': """
+                try:
+                    import requests
+                except BaseException:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'bare.py': """
+                try:
+                    import requests
+                except:  # noqa: E722 - the shape under test
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'notfound.py': """
+                try:
+                    import requests
+                except ModuleNotFoundError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+        },
+    )
+    # Line 8 in each: write_node dedents but keeps the newline after the opening quotes, so the
+    # blank it leaves is line 1 and the call sits one below where it reads above.
+    assert findings(node) == [
+        'bare.py:8 [http-client]',
+        'base.py:8 [http-client]',
+        'broad.py:8 [http-client]',
+        'notfound.py:8 [http-client]',
+    ]
+
+
+def test_a_guards_fallback_import_does_not_retag_the_name_either(tmp_path):
+    """A stand-in imported, or a class defined, in the handler is a fallback like ``= None``.
+
+    The shadow branch read the guard, but the import and class branches did not, so
+    ``except ImportError: import shim as requests`` retagged the name as something else and
+    silenced the file just as the ``= None`` fallback used to. One reading, applied wherever a
+    name is bound: inside a guard's handler, a binding does not take the library's meaning away.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'shim_module.py': """
+                try:
+                    import requests
+                except ImportError:
+                    import shim as requests
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'shim_verb.py': """
+                try:
+                    from requests import get
+                except ImportError:
+                    from shim import get
+
+                def send(url):
+                    return get(url)
+            """,
+            'shim_class.py': """
+                try:
+                    from requests import Session
+                except ImportError:
+
+                    class Session:
+                        pass
+
+                def build():
+                    return Session()
+            """,
+        },
+    )
+    assert findings(node) == [
+        'shim_class.py:10 [http-client]',
+        'shim_module.py:8 [http-client]',
+        'shim_verb.py:8 [http-client]',
+    ]
+
+
+def test_assigning_none_to_the_librarys_name_is_a_fallback_under_any_handler(tmp_path):
+    """``requests = None`` keeps the library's name whatever handler holds it.
+
+    Reading the handler's TYPE is what told a guard from a shadow, and it cannot cover the
+    spellings nobody listed: ``except OSError``, or an ``except`` naming a tuple constant whose
+    members are only known at run time. Under those the fallback took the tag away and every call
+    below went unreported -- the silent failure the handler list was introduced to stop, reached by
+    another door.
+
+    Assigning ``None`` is the shape every fallback uses, and it is never a meaningful shadow: if
+    the import really failed, the call below fails on ``None`` at run time, so a finding on the
+    call is the right answer in both branches. That makes the rule about the VALUE, which needs no
+    list of handler types to be complete.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'other_handler.py': """
+                try:
+                    import requests
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'tuple_constant.py': """
+                _ERRORS = (ImportError, OSError)
+
+                try:
+                    import requests
+                except _ERRORS:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'other_handler.py:8 [http-client]',
+        'tuple_constant.py:10 [http-client]',
+    ]
+
+
+def test_a_none_fallback_is_told_from_a_type_checking_guard_by_what_binds_the_name(tmp_path):
+    """The boundary of the rule above, which two files write identically and mean opposite things.
+
+    ``requests = None`` under an ``except`` is a FALLBACK: the import beside it normally succeeds,
+    so the name holds the library and the call below really does reach out. The same line under a
+    ``TYPE_CHECKING`` guard's ``else`` is the WHOLE truth: that branch is the only one that ever
+    runs, the name is None on every run, a call through it raises AttributeError, and no request is
+    made and no credential goes anywhere. Keying on the value alone cannot tell them apart, and the
+    first version of this rule reported both -- which broke
+    ``test_a_type_checking_guard_leaves_the_name_none_at_run_time``, a fixture pinned with the note
+    that if it ever starts reporting, that is a change of mind and not a bug fix.
+
+    The last two files are where the subtraction that decides this could go wrong: a name imported
+    under the guard AND bound at run time is bound at run time, so its None IS a fallback and the
+    call is reported. Without this case, narrowing the rule to "never report a name the guard
+    mentions" would pass every other test here while going silent on a real call.
+
+    Every one of them uses a handler that is NOT an import guard, on purpose. Under
+    ``except ImportError:`` the binding is a fallback already and leaves by the guard branch, which
+    is *earlier* than the rule these files are here to pin -- so written that way they would pass
+    whether the rule existed or not, which is how a test comes to prove nothing. The run-time
+    binder in the last file is ``importlib``, because the two rules this change adds have to agree
+    about what counts as bound.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'type_only.py': """
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import requests
+                else:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'guarded.py': """
+                try:
+                    import requests
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'both.py': """
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import requests
+
+                try:
+                    import requests
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'both_importlib.py': """
+                import importlib
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import requests
+
+                try:
+                    requests = importlib.import_module('requests')
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'both.py:13 [http-client]',
+        'both_importlib.py:14 [http-client]',
+        'guarded.py:8 [http-client]',
+    ]
+
+
+def test_only_importlibs_own_import_module_tags_a_name(tmp_path):
+    """A node's own helper called ``import_module`` is not importlib's, and tags nothing.
+
+    The rule matched any callee SPELLED ``import_module``, so a node with a helper of that name --
+    reading a mapping of tables, say -- had the result tagged as the requests module, and an
+    ordinary ``.get('ok')`` on a dictionary was reported as an HTTP call. A lint that reports
+    working code gets switched off, which costs more than the rule earns.
+
+    Both halves are here: the helper must stay silent, and the real call must still be tagged, or
+    "resolve the callee" could be satisfied by resolving nothing.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'own_helper.py': """
+                def import_module(name):
+                    return {'requests': {}}[name]
+
+                def read():
+                    table = import_module('requests')
+                    return table.get('ok')
+            """,
+            'from_import.py': """
+                from importlib import import_module
+
+                def send(url):
+                    requests = import_module('requests')
+                    return requests.get(url)
+            """,
+            'aliased.py': """
+                import importlib as il
+
+                def send(url):
+                    requests = il.import_module('requests')
+                    return requests.get(url)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'aliased.py:6 [http-client]',
+        'from_import.py:6 [http-client]',
+    ]
+
+
+def test_a_name_bound_from_importlib_carries_what_it_imported(tmp_path):
+    """``requests = importlib.import_module('requests')`` is the library under its own name.
+
+    It was silent: the binding looked like any other local and shadowed the import. The argument
+    is right there to be read when it is a constant, so this is tightened rather than written down
+    as a known gap. With a variable argument it stays silent, because nothing in the file says
+    which module arrives -- a guess either way would be a rule that reports what it cannot know.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'by_name.py': """
+                import importlib
+
+                def send(url):
+                    requests = importlib.import_module('requests')
+                    return requests.get(url)
+            """,
+            'by_variable.py': """
+                import importlib
+
+                def send(url, which):
+                    mod = importlib.import_module(which)
+                    return mod.get(url)
+            """,
+        },
+    )
+    assert findings(node) == ['by_name.py:6 [http-client]']
+
+
+def test_the_two_submodule_rule_is_about_requests_and_not_httpx(tmp_path):
+    """``httpx._client.Client()`` is httpx's client; ``requests.codes.get('ok')`` is a lookup.
+
+    The receiver chain was held to ``requests``'s two API submodules whatever it was rooted at,
+    which took away a finding the rule used to make: httpx's client is reached through private
+    submodules that no fixed list can enumerate. The restriction belongs to ``requests``, whose
+    API is ``api`` and ``sessions`` and nothing else.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'private.py': """
+                import httpx
+
+                def build():
+                    return httpx._client.Client()
+            """,
+            'table.py': """
+                import requests
+
+                def ok():
+                    return requests.codes.get('ok')
+            """,
+        },
+    )
+    # httpx's client twice, for trust_env and the cookie store; the status table not at all
+    assert findings(node) == [
+        'private.py:5 [http-client]',
+        'private.py:5 [http-client]',
+    ]
+
+
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
+def test_the_other_requests_submodules_carry_no_api(tmp_path):
+    """``adapters``, ``utils`` and ``exceptions`` hold other things, so a name off one is not a call.
+
+    ``requests.api`` holds the verbs and ``requests.sessions`` holds the session; the rest of the
+    package is adapters, helpers and exception classes. Imported by name, none of them carries the
+    API, so nothing read off them is a request.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'adapters.py': """
+                from requests import adapters
+
+                def build():
+                    return adapters.HTTPAdapter()
+            """,
+            'helpers.py': """
+                from requests import utils
+
+                def peek(url):
+                    return utils.urlparse(url)
+            """,
+            'errors.py': """
+                from requests import exceptions
+
+                def kind(exc):
+                    return isinstance(exc, exceptions.Timeout)
+            """,
+        },
+    )
+    assert findings(node) == []
+
+
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
+def test_a_tuple_of_handler_types_a_submodule_alias_and_another_librarys_guard(tmp_path):
+    """Three more spellings: a handler that names several errors, ``import x.y as z``, and yaml.
+
+    A guard may catch more than one error at once, and the handler's type is then a tuple rather
+    than a name -- read by walking it, so where ``ImportError`` sits in the expression does not
+    matter. ``import requests.api as rapi`` binds the API under a name of the caller's choosing,
+    and the alias carries it. And a guard around a library these rules say nothing about must
+    simply pass: no finding, and no failure reading it.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'tuple_handler.py': """
+                try:
+                    import requests
+                except (ImportError, AttributeError):
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'alias_submodule.py': """
+                import requests.api as rapi
+
+                def send(url):
+                    return rapi.get(url)
+            """,
+            'other_library_guard.py': """
+                try:
+                    import yaml
+                except ImportError:
+                    yaml = None
+
+                def read(text):
+                    return yaml.safe_load(text)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'alias_submodule.py:5 [http-client]',
+        'tuple_handler.py:8 [http-client]',
+    ]
+
+
+def test_a_local_shadow_does_not_reach_a_call_in_another_scope(tmp_path):
+    """One function's own ``requests`` is its own; it does not make the file's other calls silent.
+
+    A binding is read where it is written. A local that happens to be named after the library
+    shadows it inside that function and nowhere else, so a call in a sibling function is still the
+    library's -- the shape that matters because a rule written per FILE rather than per scope would
+    let one local silence everything around it.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'scoped.py': """
+                import requests
+
+                def ours(make, url):
+                    requests = make()
+                    return requests.get(url)
+
+                def theirs(url):
+                    return requests.get(url)
+            """,
+        },
+    )
+    # line 6 is the local's call and is not reported; line 9, in the other function, is
+    assert findings(node) == ['scoped.py:9 [http-client]']
+
+
+def test_a_type_checking_guard_leaves_the_name_none_at_run_time(tmp_path):
+    """``if TYPE_CHECKING: import requests / else: requests = None`` reports nothing, by design.
+
+    The ``else`` branch is what runs, so the name really is ``None`` when the code executes and a
+    call through it cannot reach the library -- it raises ``AttributeError`` instead. There is no
+    credential going anywhere, which is what these rules are about, so silence is the right answer
+    rather than a gap. Pinned as a fixture so the reason is on the record: if this ever starts
+    reporting, it is a change of mind and not a bug fix.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'typing_guard.py': """
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import requests
+                else:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+        },
+    )
+    assert findings(node) == []
+
+
+def test_the_module_name_is_still_shadowed_by_a_real_binding(tmp_path):
+    """A parameter or a loop target named after the library is the node's own, and is not reported.
+
+    This is the other half of the guard rule: the first version made the module's name survive
+    ANY later binding, which turned these two into findings. The guard is read for what it is
+    now, so these are shadows again.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'parameter.py': """
+                import requests
+
+                def fetch(requests, url):
+                    return requests.get(url)
+            """,
+            'loop_target.py': """
+                import requests
+
+                def fetch(things, url):
+                    for requests in things:
+                        return requests.get(url)
+            """,
+            'local_mapping.py': """
+                import requests
+
+                def fetch(key):
+                    requests = {}
+                    return requests.get(key)
+            """,
+            'local_session.py': """
+                import requests
+
+                def send(control, url):
+                    requests = control.session
+                    return requests.get(url)
+            """,
+        },
+    )
+    assert findings(node) == []
+
+
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
+def test_an_import_inside_a_function_is_read_there(tmp_path):
+    """A deferred import binds for that function, which is where the call is."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                def send(url):
+                    import requests
+
+                    return requests.get(url)
+            """
+        },
+    )
+    # line 5, not 4: the blank line write_node keeps after the opening quotes is line 1
+    assert findings(node) == ['client.py:5 [http-client]']
+
+
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
+def test_a_class_defined_inside_a_function_is_still_a_subclass(tmp_path):
+    """The enclosing scope's import reaches a class defined in a function body."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import requests
+
+                def build():
+                    class Ours(requests.Session):
+                        pass
+
+                    return Ours()
+            """
+        },
+    )
+    assert findings(node) == ['client.py:8 [http-client]']
+
+
+def test_the_submodules_that_are_not_the_api_are_left_alone(tmp_path):
+    """``adapters``, ``models``, ``codes`` hold other things, and a name read off one is not a call.
+
+    ``requests.codes.get('ok')`` is a lookup in a table of status names, and
+    ``requests.Session.request`` is a method read off a class. Only the submodules that carry the
+    API itself make a receiver the library's.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'other_submodules.py': """
+                import requests
+
+                def build():
+                    return requests.adapters.HTTPAdapter(), requests.models.Response()
+
+                def look_up():
+                    return requests.codes.get('ok')
+
+                def unbound(session, url):
+                    return requests.Session.request(session, 'GET', url)
+            """
+        },
+    )
+    assert findings(node) == []
+
+
+def test_the_librarys_submodules_carry_its_api_too(tmp_path):
+    """``requests.api.get`` and ``requests.sessions.Session`` are the library's, by another road.
+
+    The receiver has to be the module's API: a chain of names rooted at it. Requiring a bare name
+    dropped these; reading only the left-most name made a dictionary lookup a network call.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'api.py': """
+                import requests
+
+                def send():
+                    return requests.api.get('https://api.example/v1')
+            """,
+            'sessions.py': """
+                import requests
+
+                def build():
+                    return requests.sessions.Session()
+            """,
+            'factory.py': """
+                import requests
+
+                def build():
+                    return requests.sessions.session()
+            """,
+            'not_the_api.py': """
+                import requests
+
+                def peek():
+                    return requests.__dict__.get('Session')
+
+                def send():
+                    return requests.Session().get('https://api.example/v1')
+            """,
+        },
+    )
+    # By file and line, not by a list of rule ids: four ids would also match one file reporting
+    # twice and another not at all, which is the shape a multi-file fixture is most likely to hide
+    assert findings(node) == [
+        'api.py:5 [http-client]',
+        'factory.py:5 [http-client]',
+        'not_the_api.py:8 [http-client]',
+        'sessions.py:5 [http-client]',
+    ]
+
+
+def test_a_submodule_imported_by_name_carries_the_api_as_well(tmp_path):
+    """``from requests import sessions`` puts the API under that name, so its calls are the library's."""
+    node = write_node(
+        tmp_path,
+        {
+            'by_session.py': """
+                from requests import sessions
+
+                def build():
+                    return sessions.Session()
+            """,
+            'by_verb.py': """
+                from requests import api
+
+                def send(url):
+                    return api.get(url)
+            """,
+        },
+    )
+    assert findings(node) == ['by_session.py:5 [http-client]', 'by_verb.py:5 [http-client]']
+
+
+def test_only_the_module_itself_carries_the_librarys_verbs(tmp_path):
+    """The receiver has to BE ``requests``, not merely a chain that starts with it.
+
+    ``requests.__dict__.get('Session')`` is a dictionary lookup, and
+    ``requests.Session().get(...)`` is a method on a session the node did build -- which is the
+    right thing to do, and already answered by the finding on the constructor. Reading the
+    left-most name instead of the receiver made both of them network calls.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'lookup.py': """
+                import requests
+
+                def peek():
+                    return requests.__dict__.get('Session')
+            """,
+            'method.py': """
+                import requests
+
+                def send():
+                    return requests.Session().get('https://api.example/v1')
+            """,
+        },
+    )
+    # Only the session constructor in method.py; the lookup is not a call to the library at all
+    assert findings(node) == [
+        'method.py:5 [http-client]',
+    ]
+
+
+def test_a_subclass_of_a_requests_session_is_still_a_session(tmp_path):
+    """A node's own subclass builds a session, so it takes the session rule like any other."""
+    node = write_node(
+        tmp_path,
+        {
+            'named.py': """
+                from requests import Session
+
+                class Ours(Session):
+                    pass
+
+                def build():
+                    return Ours()
+            """,
+            'dotted.py': """
+                import requests
+
+                class Theirs(requests.Session):
+                    pass
+
+                def build():
+                    return Theirs()
+            """,
+        },
+    )
+    assert findings(node) == [
+        'dotted.py:8 [http-client]',
+        'named.py:8 [http-client]',
+    ]
+
+
+def test_a_client_inside_a_try_is_reported_once(tmp_path):
+    """One client is one finding, wherever it stands.
+
+    The walker reads each statement and then read that statement's whole subtree, while the helper
+    that hands it statements already yields the ones inside an ``if``, ``try``, ``with`` or ``for``.
+    So a client built inside any of those was reported twice. It did not show when the rule landed
+    in #3951 because every client in the catalog then stood at a function's top level -- it showed
+    on the first node whose client does not, which is the node this change is about.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                def build():
+                    try:
+                        return httpx.Client()
+                    except Exception:
+                        return None
+            """
+        },
+    )
+    # trust_env and the cookie store, once each
+    assert rules(node) == ['http-client', 'http-client']
+
+
+def test_a_client_built_in_a_definitions_own_header_is_read(tmp_path):
+    """A decorator, a default, an annotation or a base runs where the definition stands.
+
+    Two cases with two causes. A definition at a function's top level was never read: the walker
+    recursed straight into the body. One inside an ``if`` or ``try`` was read only by accident of
+    the wide walk that also caused the double report -- so narrowing that walk takes the accident
+    away, and the header is read deliberately instead.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'top_level.py': """
+                import httpx
+
+                @deco(httpx.Client())
+                def inner():
+                    pass
+            """,
+            'inside_an_if.py': """
+                import httpx
+
+                def build(h):
+                    if h:
+                        @deco(httpx.Client())
+                        def inner():
+                            pass
+
+                        return inner
+            """,
+        },
+    )
+    # trust_env and the cookie store, once each, for each of the two clients
+    assert findings(node) == [
+        'inside_an_if.py:6 [http-client]',
+        'inside_an_if.py:6 [http-client]',
+        'top_level.py:4 [http-client]',
+        'top_level.py:4 [http-client]',
+    ]
+
+
+def test_a_client_built_in_an_except_clause_is_read(tmp_path):
+    """A handler's type belongs to the handler, so nothing else reaches it.
+
+    Narrowing each statement to its own expressions, which is what stops the double report, leaves
+    ``except errors.get(httpx.Client()):`` unvisited unless the handler is read as well: the type
+    is not an expression of the ``Try``, and it is not in the handler's body either.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                def build(errors):
+                    try:
+                        pass
+                    except errors.get(httpx.Client()):
+                        pass
+            """
+        },
+    )
+    assert rules(node) == ['http-client', 'http-client']
+
+
+def test_a_requests_session_built_directly_is_refused(tmp_path):
+    """``requests`` keeps a cookie through a redirect in a store of its own; the helper does not."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import requests
+
+                def build():
+                    session = requests.Session()
+                    session.trust_env = False
+                    return session
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_a_redirect_following_client_with_a_credential_header_of_its_own_is_refused(tmp_path):
+    """Authorization is dropped off-origin by httpx itself and nothing else is: the rest is the node's."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key):
+                    return httpx.Client(
+                        trust_env=False,
+                        cookies=no_cookies(),
+                        follow_redirects=True,
+                        headers={'x-api-key': key},
+                    )
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_a_redirect_following_client_that_takes_its_headers_off_is_not_reported(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key, strip):
+                    return httpx.Client(
+                        trust_env=False,
+                        cookies=no_cookies(),
+                        follow_redirects=True,
+                        headers={'x-api-key': key},
+                        event_hooks={'request': [strip]},
+                    )
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_two_classes_of_the_same_name_in_one_file_are_told_apart(tmp_path):
+    """``Client`` means whichever ``Client`` is bound where the call is written, not either one.
+
+    A file that imports httpx's ``Client`` in one function and the storage SDK's in another binds
+    the same word to two classes. Reading the file's imports as one set makes the SDK's client
+    answer for httpx's rules, which it does not take, and the node cannot satisfy the lint at all.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                def over_http(key):
+                    from httpx import Client
+
+                    from ai.common.utils import no_cookies
+
+                    return Client(trust_env=False, cookies=no_cookies())
+
+                def over_the_sdk(project):
+                    from google.cloud.storage import Client
+
+                    return Client(project=project)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_session_of_another_library_is_not_a_requests_session(tmp_path):
+    """``Session`` bound to boto3's is boto3's, in a file that uses ``requests`` as well."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import requests
+
+                from ai.common.utils import no_cookie_session
+
+                def http():
+                    return no_cookie_session()
+
+                def aws():
+                    from boto3 import Session
+
+                    return Session(region_name='eu-central-1')
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_client_behind_an_alias_is_read_through_it(tmp_path):
+    """An alias is a name for the same class: both forms of it take the same two rules.
+
+    ``from httpx import Client as HC`` and ``import httpx as h`` both build the client this rule
+    exists for, and a rule that matches the spelling rather than what it is bound to is satisfied
+    by renaming the import.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'named.py': """
+                from httpx import AsyncClient as HC
+
+                def build():
+                    return HC()
+            """,
+            'module.py': """
+                import httpx as h
+
+                def build():
+                    return h.Client()
+            """,
+        },
+    )
+    assert findings(node) == [
+        'module.py:5 [http-client]',
+        'module.py:5 [http-client]',
+        'named.py:5 [http-client]',
+        'named.py:5 [http-client]',
+    ]
+
+
+def test_a_cookie_store_that_keeps_everything_is_not_a_store_that_refuses(tmp_path):
+    """A jar built with no policy keeps what it is given: naming the class is not the promise.
+
+    ``CookieJar()`` takes the library's default policy, whose ``allowed_domains`` is unset, which
+    admits every domain. Only the refusing policy -- or the shared helper that holds it -- answers
+    the rule, so the jar must be read for its policy and not for its name.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'bare.py': """
+                import httpx
+
+                from http.cookiejar import CookieJar
+
+                def build():
+                    return httpx.Client(trust_env=False, cookies=CookieJar())
+            """,
+            'unset.py': """
+                import httpx
+
+                from http.cookiejar import CookieJar, DefaultCookiePolicy
+
+                def build():
+                    return httpx.Client(trust_env=False, cookies=CookieJar(policy=DefaultCookiePolicy()))
+            """,
+            'spelled_out.py': """
+                import httpx
+
+                from http.cookiejar import CookieJar, DefaultCookiePolicy
+
+                def build():
+                    return httpx.Client(
+                        trust_env=False,
+                        cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
+                    )
+            """,
+        },
+    )
+    assert findings(node) == [
+        'bare.py:7 [http-client]',
+        'unset.py:7 [http-client]',
+    ]
+
+
+def test_a_hook_configuration_with_no_request_hook_is_not_protection(tmp_path):
+    """What takes a credential header off a redirect is a request hook, so an empty map is none.
+
+    ``event_hooks={}`` and a map holding only response hooks configure nothing that runs before a
+    request leaves, so neither answers the rule; the argument being present is not the point.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'empty.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key):
+                    return httpx.Client(
+                        trust_env=False,
+                        cookies=no_cookies(),
+                        follow_redirects=True,
+                        headers={'x-api-key': key},
+                        event_hooks={},
+                    )
+            """,
+            'response_only.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key, log):
+                    return httpx.Client(
+                        trust_env=False,
+                        cookies=no_cookies(),
+                        follow_redirects=True,
+                        headers={'x-api-key': key},
+                        event_hooks={'response': [log]},
+                    )
+            """,
+        },
+    )
+    assert findings(node) == [
+        'empty.py:7 [http-client]',
+        'response_only.py:7 [http-client]',
+    ]
+
+
+def test_the_headers_read_for_a_credential_are_the_names_and_not_the_values(tmp_path):
+    """``Authorization`` is the one header httpx takes off itself, whatever its value is called.
+
+    Reading the whole headers expression makes the name of the variable holding the token decide
+    the finding, so a node could clear the rule by renaming a local -- and a node that really does
+    carry a credential header of its own could hide it by naming the value something dull.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'authorization.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(token):
+                    return httpx.Client(
+                        trust_env=False,
+                        cookies=no_cookies(),
+                        follow_redirects=True,
+                        headers={'Authorization': token},
+                    )
+            """,
+            'its_own.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(dull):
+                    return httpx.Client(
+                        trust_env=False,
+                        cookies=no_cookies(),
+                        follow_redirects=True,
+                        headers={'X-Api-Key': dull},
+                    )
+            """,
+        },
+    )
+    assert findings(node) == [
+        'its_own.py:7 [http-client]',
+    ]
+
+
+def test_a_headers_mapping_built_a_line_above_the_call_is_the_same_mapping(tmp_path):
+    """Two lines or one is a matter of taste, so the rule reads both the same way.
+
+    Most of these are written as a name assigned just above the call, and a rule that read only
+    the inline form would report the shorter half of identical code. A name bound once to a
+    literal is read through; one assigned twice is dropped rather than guessed at, since this
+    walker is not flow-sensitive and a finding on a guess is worse than a miss.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'assigned.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key):
+                    headers = {'x-api-key': key}
+                    return httpx.Client(
+                        trust_env=False, cookies=no_cookies(), follow_redirects=True, headers=headers
+                    )
+            """,
+            'filled_in.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key):
+                    headers = {}
+                    headers['X-Api-Key'] = key
+                    return httpx.Client(
+                        trust_env=False, cookies=no_cookies(), follow_redirects=True, headers=headers
+                    )
+            """,
+            'authorization_only.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(token):
+                    headers = {'Authorization': token}
+                    return httpx.Client(
+                        trust_env=False, cookies=no_cookies(), follow_redirects=True, headers=headers
+                    )
+            """,
+            'not_following.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key):
+                    headers = {'x-api-key': key}
+                    return httpx.Client(trust_env=False, cookies=no_cookies(), headers=headers)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'assigned.py:8 [http-client]',
+        'filled_in.py:9 [http-client]',
+    ]
+
+
+def test_a_urllib_opener_that_follows_the_environments_proxy_is_refused(tmp_path):
+    """The default handlers read HTTP_PROXY and HTTPS_PROXY; a node's requests carry a credential."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import urllib.request
+
+                def opener():
+                    return urllib.request.build_opener(urllib.request.HTTPRedirectHandler)
+
+                def fetch(url):
+                    return urllib.request.urlopen(url)
+            """
+        },
+    )
+    assert rules(node) == ['urllib-proxy', 'urllib-proxy']
+
+
+def test_a_urllib_opener_with_no_proxies_is_what_a_node_sends_on(tmp_path):
+    """``ProxyHandler({})`` says it outright: the address is the node's and its connection's."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import urllib.request
+
+                def opener():
+                    return urllib.request.build_opener(
+                        urllib.request.ProxyHandler({}), urllib.request.HTTPRedirectHandler
+                    )
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_proxy_handler_holding_proxies_is_not_an_empty_one(tmp_path):
+    """A handler built from something is not the same as one built from nothing."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import os
+                import urllib.request
+
+                def opener():
+                    return urllib.request.build_opener(urllib.request.ProxyHandler({'https': os.environ['P']}))
+            """
+        },
+    )
+    assert rules(node) == ['urllib-proxy']
 
 
 def test_a_begin_global_resource_end_global_drops_nothing_of_is_refused(tmp_path):
@@ -2085,6 +3895,92 @@ BOUNDARY_PROBES = {
 STATE_KEY_UNPREFIXED: dict = {}
 
 
+#: Nodes whose ``requests`` session carries its own copy of the refusing cookie policy instead of
+#: being built by ``ai.common.utils.no_cookie_session``. Each keeps no cookie between calls, and
+#: each still keeps one through a redirect, which the helper's session does not: ``requests``
+#: prepares every request with a store of its own under the default policy. A node leaves this
+#: table in the change that moves it to the helper, and the test below fails as soon as a finding
+#: is gone and its entry is not.
+#:
+#: All seven left it together, which is what empty means here: every ``requests.Session`` a node
+#: BUILDS is the helper's now, so a new entry would be a new node taking the old shape. It says
+#: nothing about the session ``requests`` builds for itself when a node calls ``requests.request``
+#: or ``requests.get`` with no session at all -- that one takes the environment and the default
+#: cookie policy, and the rule does not read it yet.
+SESSIONS_WITH_THEIR_OWN_POLICY: dict = {}
+
+
+#: The shared library, which every node imports and which the node-folder run does not look at.
+COMMON_ROOT = Path(__file__).parents[1] / 'packages' / 'ai' / 'src' / 'ai' / 'common'
+
+#: The HTTP sessions the shared helpers build on purpose, because building them IS what they are
+#: for: a node calls these instead of building its own. Each is the subclass that carries the rule
+#: -- no_env_http's refuses every cookie store it makes, pinned_http's pins the addresses it may
+#: reach -- so the rule reporting them is the rule working, not a defect to fix.
+#:
+#: One row per allowed finding, keyed by the file, the function it is written in and the rule.
+#: Allowing a FILE instead was the mistake: it skipped every finding in these two, so a new bare
+#: call added to either would have been waved through by a table that was meant to name two
+#: deliberate ones. The symbol rather than the line so that editing a helper above it does not
+#: fail the test, while a call added anywhere else in the file does.
+COMMON_CLIENT_FINDINGS = {
+    ('common/utils/no_env_http.py', 'no_cookie_session', 'http-client'): (
+        'the helper whose session every node is told to use'
+    ),
+    ('common/utils/pinned_http.py', 'pinned_session', 'http-client'): (
+        'the helper that pins a session to validated addresses'
+    ),
+}
+
+
+def enclosing_symbol(tree: ast.AST, line: int) -> str:
+    """The innermost function or class ``line`` sits in, by name, or ``'<module>'``.
+
+    What a finding is ABOUT survives an edit elsewhere in the file, which a line number does not.
+    """
+    best = None
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.lineno <= line <= (node.end_lineno or node.lineno):
+                if best is None or node.lineno > best.lineno:
+                    best = node
+    return best.name if best is not None else '<module>'
+
+
+def test_the_shared_library_follows_the_client_rules_too():
+    """The two client rules run over ``ai/common``, which is where the last bare call hid.
+
+    The node-folder run reads node packages, so a bare ``requests.post`` in a shared helper every
+    node calls was invisible to it -- which is exactly how ``http_retry``'s two survived. These
+    rules are about where a credential goes, and the shared library sends credentials, so it is
+    held to them as well.
+
+    Only the client rules run here: ``ai/common`` is not a node package, so the rules about an
+    IGlobal's lifetime or a node's own state have nothing to say about it and would report noise.
+    """
+    found: dict = {}
+    for path in sorted(COMMON_ROOT.rglob('*.py')):
+        if '__pycache__' in path.parts:
+            continue
+        rel = path.relative_to(COMMON_ROOT.parent).as_posix()
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        lint = LINT.FileLint(path, rel, tree, set(), set())
+        lint.http_client()
+        lint.urllib_proxy()
+        for finding in lint.findings:
+            key = (rel, enclosing_symbol(tree, finding.line), finding.rule)
+            found.setdefault(key, []).append(f'{rel}:{finding.line} [{finding.rule}] {finding.message}')
+
+    unexpected = sorted(row for key in found if key not in COMMON_CLIENT_FINDINGS for row in found[key])
+    assert unexpected == [], 'the shared library sends credentials too:\n' + '\n'.join(unexpected)
+
+    # The other direction, so the table cannot rot into a list of things that no longer happen: an
+    # allowance that stops firing is an allowance nobody is reading, and the next real finding in
+    # that helper would be waved through by it.
+    stale = sorted(key for key in COMMON_CLIENT_FINDINGS if key not in found)
+    assert stale == [], 'these allowances no longer match anything and should go:\n' + '\n'.join(map(str, stale))
+
+
 @pytest.mark.parametrize('node', LINT.node_dirs(NODES_ROOT), ids=lambda p: p.name)
 def test_every_catalog_node_is_clean(node):
     findings = LINT.lint_node(node)
@@ -2092,5 +3988,142 @@ def test_every_catalog_node_is_clean(node):
         IDENTITY_PERSISTERS.get(node.name, [])
         + BOUNDARY_PROBES.get(node.name, [])
         + STATE_KEY_UNPREFIXED.get(node.name, [])
+        + SESSIONS_WITH_THEIR_OWN_POLICY.get(node.name, [])
     )
     assert [f'{f.path}: {f.rule}' for f in findings] == expected, '\n'.join(str(f) for f in findings)
+
+
+# =============================================================================
+# outbound-client: warns, never counted, until every node takes ai.common.utils.outbound
+# =============================================================================
+
+_OWN_CLIENT_SETTINGS = """
+import ssl
+
+import certifi
+import httpx
+
+from ai.common.utils import no_cookies
+
+
+class IGlobal:
+    def beginGlobal(self):
+        self.client = httpx.Client(
+            trust_env=False, verify=ssl.create_default_context(cafile=certifi.where()), cookies=no_cookies()
+        )
+
+    def endGlobal(self):
+        self.client.close()
+"""
+
+
+def test_a_clients_own_environment_and_roots_warn_and_are_not_counted(tmp_path):
+    node = write_node(tmp_path, {'IGlobal.py': _OWN_CLIENT_SETTINGS})
+    warnings = []
+    # Not among the findings a caller counts
+    assert 'outbound-client' not in rules(node)
+    LINT.lint_node(node, warnings)
+    assert sorted((f.rule, f.line, f.message.split(' in node code')[0]) for f in warnings) == [
+        ('outbound-client', 13, 'certifi.where()'),
+        ('outbound-client', 13, 'ssl.create_default_context()'),
+        ('outbound-client', 13, 'trust_env='),
+        ('outbound-client', 13, 'verify='),
+    ]
+    assert all('ai.common.utils.outbound' in f.message for f in warnings)
+
+
+def test_a_run_with_only_warnings_passes_and_says_them(tmp_path, monkeypatch, capsys):
+    node = write_node(tmp_path, {'IGlobal.py': _OWN_CLIENT_SETTINGS})
+    monkeypatch.setattr(LINT.sys, 'argv', ['lint-node-code.py', str(node)])
+    with pytest.raises(SystemExit) as ended:
+        LINT.main()
+    out = capsys.readouterr().out
+    assert ended.value.code == 0
+    assert out.count('warning: ') == 4 and '0 finding(s), 4 warning(s)' in out
+
+
+def test_a_client_given_the_outbound_helpers_settings_reads_no_environment(tmp_path):
+    """httpx_kwargs() always carries trust_env=False: a client built with it passes http-client and warns of nothing."""
+    source = """
+import httpx
+
+from ai.common.utils import no_cookies
+from ai.common.utils.outbound import httpx_kwargs
+
+
+class IGlobal:
+    def beginGlobal(self):
+        self.client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
+        self.other = httpx.AsyncClient(**httpx_kwargs(system_store=True), cookies=no_cookies())
+
+    def endGlobal(self):
+        self.client.close()
+        self.other = None
+"""
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    warnings = []
+    assert LINT.lint_node(node, warnings) == [] and warnings == []
+
+
+def test_a_client_given_some_other_mapping_still_needs_trust_env_false(tmp_path):
+    source = """
+import httpx
+
+from ai.common.utils import no_cookies
+
+
+class IGlobal:
+    def beginGlobal(self):
+        self.client = httpx.Client(**self.settings(), cookies=no_cookies())
+
+    def endGlobal(self):
+        self.client.close()
+"""
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    assert rules(node) == ['http-client']
+
+
+def test_a_nodes_own_function_named_like_the_helper_does_not_satisfy_http_client(tmp_path):
+    """Only ai.common.utils.outbound's httpx_kwargs carries trust_env=False; a local function of that name is not it."""
+    source = """
+import httpx
+
+from ai.common.utils import no_cookies
+
+
+def httpx_kwargs():
+    return {}
+
+
+class IGlobal:
+    def beginGlobal(self):
+        self.client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
+
+    def endGlobal(self):
+        self.client.close()
+"""
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    assert rules(node) == ['http-client']
+
+
+def test_a_clients_verify_or_trust_env_set_as_an_attribute_warns(tmp_path):
+    source = """
+import requests
+
+
+class IGlobal:
+    def beginGlobal(self):
+        self.session = requests.Session()
+        self.session.trust_env = False
+        self.session.verify = '/etc/ssl/corp.pem'
+
+    def endGlobal(self):
+        self.session.close()
+"""
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    warnings = []
+    LINT.lint_node(node, warnings)
+    assert sorted((f.rule, f.message.split(' in node code')[0]) for f in warnings) == [
+        ('outbound-client', '.trust_env ='),
+        ('outbound-client', '.verify ='),
+    ]

@@ -134,15 +134,14 @@ def test_the_sum_of_many_large_counts_stays_within_what_the_result_holds():
     assert response['tokens'] == {'input': 2**31 - 1, 'output': 3, 'cache_read': 0, 'cache_creation': 0}
 
 
-def test_the_bound_is_what_the_engines_result_object_takes():
-    """The engine stores a whole number as a 32-bit int. If it comes to take more, the bound can move with it."""
+def test_the_bound_is_within_what_the_engines_result_object_takes():
+    """The node clamps every count at its own bound; the engine's result object holds that bound and more (64-bit)."""
     from response.IInstance import _MAX_COUNT
 
     result = rocketlib.IJson()
-    result['tokens'] = {'input': _MAX_COUNT}
-    assert result['tokens']['input'] == _MAX_COUNT
-    with pytest.raises(RuntimeError, match='Unable to cast'):
-        result['tokens'] = {'input': _MAX_COUNT + 1}
+    for value in (_MAX_COUNT, _MAX_COUNT + 1, 2**63 - 1):
+        result['tokens'] = {'input': value}
+        assert result['tokens']['input'] == value
 
 
 def _anthropic_chat(monkeypatch, bodies):

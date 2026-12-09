@@ -35,9 +35,13 @@ Two auth modes; exactly one is in use:
   Web API (``https://slack.com/api``, so a path here is ``/auth.test``). A
   redirect is never followed (httpx's default; the Web API does not
   redirect): it comes back as an error.
-* **webhook mode** — an incoming-webhook URL (the official ``slack_sdk``
-  WebhookClient) supports ``message_post`` only; the message always goes to
-  the channel the webhook was created for. No connection is used.
+* **webhook mode** — an incoming-webhook URL supports ``message_post`` only;
+  the message always goes to the channel the webhook was created for. No
+  connection is used. The message is POSTed as JSON (``{"text": ...}``) to the
+  URL through the node's own httpx client, which ``IGlobal`` builds as it
+  builds bot mode's: it reads no proxy or certificate setting from the
+  environment and keeps no cookie, because the URL itself is the secret. A
+  redirect is never followed: it comes back as an error.
 
 Error messages are built exclusively from Slack's structured response fields
 (error code, ``needed`` scope, ``Retry-After`` header) — never from raw
@@ -53,8 +57,6 @@ from typing import Any, Dict, List, Mapping, Optional
 
 import httpx
 
-from slack_sdk.webhook import WebhookClient
-
 # Hard caps enforced regardless of what the caller requests.
 MAX_CHANNELS = 1000
 MAX_HISTORY_MESSAGES = 200
@@ -66,12 +68,13 @@ MAX_MESSAGE_TEXT_CHARS = 40_000
 # Per-request page size for cursor pagination (Slack recommends <= 200).
 _PAGE_SIZE = 200
 
-# Each Web API call's timeout in seconds (slack_sdk's WebClient default).
+# Each request's timeout in seconds (the default of slack_sdk's WebClient and
+# WebhookClient alike).
 _TIMEOUT = 30
 
-# A call that got no answer is sent once more after this wait, as slack_sdk's
+# A request that got no answer is sent once more after this wait, as slack_sdk's
 # default retry handler (connection errors only, one retry) did; an answer is
-# never retried, a rate limit included.
+# never retried, a rate limit or a server error included.
 _CONNECT_RETRIES = 1
 _CONNECT_RETRY_DELAY = 0.5
 
@@ -80,8 +83,9 @@ _CONNECT_RETRY_DELAY = 0.5
 _UNSENT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 # The calls that change nothing at Slack: any transport failure may resend them.
-# chat.postMessage is not one: a read timeout can come after Slack posted the
-# message, and a resend would post it twice, so it is resent only on an unsent error.
+# chat.postMessage is not one, and neither is a webhook post: a read timeout can
+# come after Slack posted the message, and a resend would post it twice, so a
+# post is resent only on an unsent error.
 _READ_ONLY_CALLS = frozenset({'/auth.test', '/conversations.list', '/conversations.history'})
 
 # Where a bot-mode token is fixed: the node's connection, never a field of its own.
@@ -91,6 +95,28 @@ _CONNECTION_FIX = 'check the Slack connection chosen for this node in Agent Conn
 # ``channels:read,groups:read``). Anything else in those fields is not Slack's
 # structured answer and is never shown.
 _SLACK_CODE = re.compile(r'[A-Za-z0-9_.:,-]{1,100}')
+
+# The error codes Slack's incoming webhooks answer with, the only answer bodies an error shows.
+# Any other body (an HTML page, a "moved to" notice that can echo the webhook's secret path,
+# or any other text that merely looks like a code) is never shown; the status names the failure.
+_WEBHOOK_CODES = frozenset(
+    {
+        'action_prohibited',
+        'channel_is_archived',
+        'channel_not_found',
+        'forbidden',
+        'invalid_payload',
+        'invalid_token',
+        'no_service',
+        'no_service_id',
+        'no_team',
+        'no_text',
+        'posting_to_general_channel_denied',
+        'team_disabled',
+        'too_many_attachments',
+        'user_not_found',
+    }
+)
 
 
 # ---------------------------------------------------------------------------
@@ -143,6 +169,12 @@ def _slack_code(value: Any) -> str:
     """Return ``value`` when it has the shape of a Slack error code or scope list, else ``''``."""
     text = str(value or '').strip()
     return text if _SLACK_CODE.fullmatch(text) else ''
+
+
+def _webhook_code(body: str) -> str:
+    """Return an incoming webhook's answer when it is one of Slack's webhook error codes, else ``''``."""
+    text = (body or '').strip()
+    return text if text in _WEBHOOK_CODES else ''
 
 
 def _parse_retry_after(headers: Any) -> Optional[int]:
@@ -278,6 +310,7 @@ class SlackClient:
         config: Dict[str, Any],
         bag: Dict[str, Any],
         web: Optional[httpx.Client] = None,
+        hook: Optional[httpx.Client] = None,
     ):
         """Initialize the Slack client in exactly one auth mode.
 
@@ -288,10 +321,14 @@ class SlackClient:
             web: Bot mode: the control's httpx client on its ``slack``
                 connection's bot token (``IGlobal`` builds it). The client is
                 the caller's to close.
+            hook: Webhook mode: the node's httpx client the webhook URL is
+                posted through (``IGlobal`` builds it, with no base URL and no
+                credential of its own). The client is the caller's to close.
 
         Raises:
             ValueError: If both or neither of the connection's client and a
-                webhook URL are given, or the URL has the wrong type/format.
+                webhook URL are given, the URL has the wrong type/format, or a
+                webhook URL comes without the client to post it through.
         """
         self._logicalType = logicalType
 
@@ -306,9 +343,12 @@ class SlackClient:
             raise ValueError('A Slack connection or webhook URL is required')
         if webhook_url and not webhook_url.startswith('https://'):
             raise ValueError('Slack webhook URL must start with https://')
+        if webhook_url and hook is None:
+            raise ValueError("A Slack webhook URL needs the node's HTTP client to post through")
 
         self._web: Optional[httpx.Client] = web
-        self._webhook: Optional[WebhookClient] = WebhookClient(webhook_url) if webhook_url else None
+        self._webhook: Optional[httpx.Client] = hook if webhook_url else None
+        self._webhook_url = webhook_url
 
     # -----------------------------------------------------------------------
     # Helpers
@@ -319,6 +359,59 @@ class SlackClient:
         if self._web is None:
             raise SlackBadRequestError(f'{operation} requires a bot token — webhook mode only supports message_post')
         return self._web
+
+    @staticmethod
+    def _send(
+        client: httpx.Client,
+        http_method: str,
+        url: str,
+        *,
+        resend_after_sent: bool,
+        failure: str,
+        params: Optional[Dict[str, Any]] = None,
+        body: Optional[Dict[str, Any]] = None,
+    ) -> httpx.Response:
+        """Send one request and return Slack's answer, whatever its status.
+
+        A request that got no answer is sent once more after
+        ``_CONNECT_RETRY_DELAY``: always when nothing of it was sent
+        (``_UNSENT_ERRORS``), and after any other transport failure only when
+        ``resend_after_sent`` says a resend cannot act twice. An answer is
+        never resent.
+
+        Args:
+            client: The node's httpx client for this mode.
+            http_method: ``GET`` or ``POST``.
+            url: The path under the client's base URL, or a whole URL.
+            resend_after_sent: True for a call that changes nothing at Slack.
+            failure: The words the error names a failure with; the exception's
+                type name follows them, never its text.
+            params: The query parameters (GET).
+            body: The JSON body (POST).
+
+        Returns:
+            The answer.
+
+        Raises:
+            SlackServerError: Slack could not be reached, or the request failed
+                before it got an answer.
+        """
+        resp = None
+        for attempt in range(_CONNECT_RETRIES + 1):
+            try:
+                resp = client.request(http_method, url, params=params, json=body, timeout=_TIMEOUT)
+                break
+            except httpx.TransportError as e:
+                resendable = resend_after_sent or isinstance(e, _UNSENT_ERRORS)
+                if resendable and attempt < _CONNECT_RETRIES:
+                    time.sleep(_CONNECT_RETRY_DELAY)
+                    continue
+                # Type name only — the transport's text names the address.
+                raise SlackServerError(f'{failure} ({type(e).__name__})') from e
+            except Exception as e:
+                # Type name only — raw exception text could echo request details.
+                raise SlackServerError(f'{failure} ({type(e).__name__})') from e
+        return resp
 
     @staticmethod
     def _call(
@@ -351,21 +444,15 @@ class SlackClient:
         Raises:
             SlackError: Slack refused the call, or could not be reached.
         """
-        resp = None
-        for attempt in range(_CONNECT_RETRIES + 1):
-            try:
-                resp = web.request(http_method, api_method, params=params, json=body, timeout=_TIMEOUT)
-                break
-            except httpx.TransportError as e:
-                resendable = api_method in _READ_ONLY_CALLS or isinstance(e, _UNSENT_ERRORS)
-                if resendable and attempt < _CONNECT_RETRIES:
-                    time.sleep(_CONNECT_RETRY_DELAY)
-                    continue
-                # Type name only — the transport's text names the address.
-                raise SlackServerError(f'Unexpected Slack error ({type(e).__name__})') from e
-            except Exception as e:
-                # Type name only — raw exception text could echo request details.
-                raise SlackServerError(f'Unexpected Slack error ({type(e).__name__})') from e
+        resp = SlackClient._send(
+            web,
+            http_method,
+            api_method,
+            resend_after_sent=api_method in _READ_ONLY_CALLS,
+            failure='Unexpected Slack error',
+            params=params,
+            body=body,
+        )
 
         status = resp.status_code
         try:
@@ -455,24 +542,40 @@ class SlackClient:
         return result
 
     def _post_via_webhook(self, text: str) -> Dict[str, Any]:
-        """Send ``text`` through the configured incoming webhook."""
-        try:
-            resp = self._webhook.send(text=text)
-        except Exception as e:
-            raise SlackServerError(f'Slack webhook request failed ({type(e).__name__})') from e
+        """Send ``text`` through the configured incoming webhook.
 
-        status = getattr(resp, 'status_code', 0) or 0
-        body = str(getattr(resp, 'body', '') or '')
+        The request is the one slack_sdk's ``WebhookClient.send(text=...)``
+        made: a POST of ``{"text": text}`` as JSON to the webhook URL. Slack
+        answers a success with 200 and the body ``ok``; anything else is
+        mapped from the status and Slack's one-word body. A redirect is named
+        by its status alone, and any other body that is not one of Slack's
+        codes is never shown: either can carry the webhook's secret path.
+        """
+        resp = self._send(
+            self._webhook,
+            'POST',
+            self._webhook_url,
+            resend_after_sent=False,
+            failure='Slack webhook request failed',
+            body={'text': text},
+        )
+
+        status = resp.status_code
+        body = resp.text
         if status == 429:
-            retry_after = _parse_retry_after(getattr(resp, 'headers', None))
+            retry_after = _parse_retry_after(resp.headers)
             suffix = f' (retry after {retry_after}s)' if retry_after is not None else ''
             raise SlackRateLimitError(f'Slack rate limit exceeded{suffix}', retry_after=retry_after)
         if status >= 500:
             raise SlackServerError(f'Slack webhook server error (HTTP {status})')
+        if 300 <= status < 400:
+            # Never followed, and never quoted: a "moved" page can echo the URL it was asked for
+            raise SlackBadRequestError(f'Slack webhook error: HTTP {status}')
         if status != 200 or body != 'ok':
-            if body in ('invalid_token', 'forbidden'):
-                raise SlackAuthenticationError(f'Slack webhook rejected the request ({body}) — check the webhook URL')
-            raise SlackBadRequestError(f'Slack webhook error: {body or f"HTTP {status}"}')
+            code = _webhook_code(body)
+            if code in ('invalid_token', 'forbidden'):
+                raise SlackAuthenticationError(f'Slack webhook rejected the request ({code}) — check the webhook URL')
+            raise SlackBadRequestError(f'Slack webhook error: {code or f"HTTP {status}"}')
         return {
             'ok': True,
             'note': (

@@ -1,10 +1,10 @@
 ---
-title: Use RocketRide from a coding agent
+title: RocketRide for coding agents
 sidebar_label: Use from a coding agent
 description: Start page for coding agents. Run the engine locally in Docker, check it is up, use it from the CLI, SDK or MCP, and find the machine-readable docs.
 ---
 
-# Use RocketRide from a coding agent
+# RocketRide for coding agents
 
 This page is the shortest path for a coding agent (or the person driving one) to start using RocketRide. Each section is a few lines of copy-paste commands with a link to the page that has the detail.
 
@@ -13,6 +13,15 @@ This page is the shortest path for a coding agent (or the person driving one) to
 RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. Designed for professional software developers and technical builders, whether solo or teams or organizations, to enable them to easily build, stage, test, publish and maintain agents and AI-enabled applications that scale in production. Leverage directly from an IDE with the VS Code extension, from the terminal with the CLI, from code with the Python or TypeScript SDK, or dynamically using the MCP server.
 
 Open source, MIT licensed. Nodes cover LLM providers, vector stores, OCR, NER, PII anonymization and more.
+
+## Official identifiers
+
+RocketRide is sometimes written "Rocket Ride". These are the real ones; look-alikes exist.
+
+- GitHub: [rocketride-org/rocketride-server](https://github.com/rocketride-org/rocketride-server). The organization is `rocketride-org` and the default branch is `develop`.
+- Packages: `pip install rocketride` on PyPI (needs Python 3.10 or newer; on Python 3.8 and 3.9 pip installs an outdated 1.0 release, and older Pythons find no release) and `npm install rocketride` on npm.
+- Domains: `rocketride.ai` (site), `docs.rocketride.ai` (docs), `cloud.rocketride.ai` (RocketRide Cloud) and `api.rocketride.ai/mcp` (hosted MCP server).
+- The open source code lives only in `rocketride-org`. Older releases (for example PyPI 1.6.0) link `github.com/rocketride-ai/rocketride-server`, an old repository URL that redirects to `rocketride-org/rocketride-server`. The separate `github.com/rocketride-ai` organization page does not redirect and is not the official one. The domain `rocketride.io` is not ours.
 
 ## Run the engine locally
 
@@ -214,6 +223,7 @@ Take a pipeline's `provider` values from the MCP `list_components` tool or from 
 ## Machine-readable docs
 
 - [`/llms.txt`](https://docs.rocketride.ai/llms.txt): an index of every page with a one-line description.
+- [`/llms-start.txt`](https://docs.rocketride.ai/llms-start.txt): a smaller bundle of the pages needed to get started (quickstart, coding agents, concepts, MCP, clients and the CLI).
 - [`/llms-full.txt`](https://docs.rocketride.ai/llms-full.txt): the full text of every page in one file.
 - Any page as markdown: drop the trailing slash from its URL and add `.md`, for example `https://docs.rocketride.ai/quickstart.md`.
 

@@ -17,12 +17,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import requests
 
 pytest.importorskip('engLib', reason='Run with engine -m pytest for native tool dispatch')
 from rocketlib import APERR, Ec  # noqa: E402
 
-from ._fake_github import FakeGitHub, connection_server, response  # noqa: E402
+from ._fake_github import FakeGitHub, connection_server, install, response  # noqa: E402
 from ._stubs import to_conn_config  # noqa: E402
 
 _PACKAGE = '_github_credentials_engine_test'
@@ -39,7 +38,7 @@ def node(monkeypatch):
     module = importlib.util.module_from_spec(spec)
     sys.modules[_PACKAGE] = module
     github = FakeGitHub()
-    monkeypatch.setattr(requests, 'request', github)
+    install(monkeypatch, github)
     try:
         spec.loader.exec_module(module)
         # The package __init__ is empty: the classes live in their submodules

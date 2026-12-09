@@ -283,6 +283,28 @@ def test_task_execute_on_loopback_engine_keeps_sdk_env(monkeypatch, tmp_path):
     assert calls['execute']['env']['ROCKETRIDE_TEST_KEY'] == 'server-value'
 
 
+# ---------------------------------------------------------------------------
+# initModule: the /task routes (R7)
+# ---------------------------------------------------------------------------
+
+
+def test_put_task_is_no_longer_routed():
+    """``PUT /task`` is gone: the router refuses it while POST, GET and DELETE stay routed."""
+    app = FastAPI()
+    server = MagicMock()
+    # Mount each route as WebServer.add_route does, on a real router
+    server.add_route = MagicMock(
+        side_effect=lambda path, handler, methods, **kw: app.router.add_api_route(path, handler, methods=methods)
+    )
+    ai.modules.task_http.initModule(server, {})
+
+    # No registration names PUT, and the router answers PUT /task with 405 (the path has other methods)
+    assert not any('PUT' in call.kwargs['methods'] for call in server.add_route.call_args_list)
+    assert TestClient(app).put('/task', json={'components': []}).status_code == 405
+    routed = {(route.path, method) for route in app.router.routes for method in getattr(route, 'methods', ())}
+    assert {('/task', 'POST'), ('/task', 'GET'), ('/task', 'DELETE')} <= routed
+
+
 def _hosted(monkeypatch, hosted):
     """Make the engine hosted, or not, as task_engine._is_saas_engine tells it."""
     import ai.modules.task.task_engine as engine

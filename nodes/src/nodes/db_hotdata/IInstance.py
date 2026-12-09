@@ -1097,7 +1097,8 @@ ORDER BY table_schema, table_name, ordinal_position"""
     def execute(self, args: Any) -> Dict[str, Any]:
         args = normalize_tool_input(args, tool_name='execute')
 
-        if not self.settings['allow_execute']:
+        # The gate is the control's setting (IGlobal), never the call's
+        if not self.IGlobal.allow_execute:
             warning('db_hotdata: execute is disabled (allow_execute is off)')
             raise RuntimeError('db_hotdata: raw SQL execution is disabled; enable allow_execute on the node')
 
@@ -1634,11 +1635,12 @@ ORDER BY table_schema, table_name, ordinal_position"""
         if result_id and isinstance(rows, list) and rows:
             raise ValueError('db_hotdata: provide rows or result_id, not both')
 
-        # Step 2: the mode, gated by the call's destructive-load switch, and the key columns a keyed mode needs
+        # Step 2: the mode, gated by the node's destructive-load switch (never the call's), and the key
+        # columns a keyed mode needs
         mode = str(args.get('mode') or 'append').strip().lower()
         if mode not in _LOAD_MODES:
             raise ValueError(f'db_hotdata: mode must be one of {", ".join(sorted(_LOAD_MODES))}')
-        if mode in _DESTRUCTIVE_MODES and not self.settings['allow_destructive_load']:
+        if mode in _DESTRUCTIVE_MODES and not self.IGlobal.allow_destructive_load:
             raise ValueError(
                 f'db_hotdata: mode "{mode}" overwrites or removes existing rows and is disabled; '
                 'enable allow_destructive_load on the node, or use append or upsert'

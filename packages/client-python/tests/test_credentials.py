@@ -155,6 +155,24 @@ async def test_create_sends_fields_and_secret_fields_apart_and_returns_the_summa
 
 
 @pytest.mark.asyncio
+async def test_a_save_answer_carries_its_warnings_unchanged():
+    """A create or update the server saved with warnings hands them back as the server words them."""
+    from rocketride.types.credentials import CredentialSummary
+
+    # The member is declared, optional, on the summary both answers share (without it this fails)
+    assert 'warnings' in CredentialSummary.__optional_keys__ and 'warnings' in CredentialRecord.__optional_keys__
+    warnings = ['The custom endpoint is used and the region "eu" is not: requests go to the custom endpoint.']
+    created = await CredentialsApi(FakeClient({**SUMMARY, 'warnings': warnings})).create(
+        type='llamaparse', scope='user', name='parse-eu', fields={'region': 'eu'}, secret_fields={'apikey': 'k'}
+    )
+    assert created['warnings'] == warnings
+    updated = await CredentialsApi(FakeClient({**RECORD, 'warnings': warnings})).update('row-1', name='parse-eu-2')
+    assert updated['warnings'] == warnings
+    # None said: no member, as the server answers it
+    assert 'warnings' not in await CredentialsApi(FakeClient(RECORD)).update('row-1', name='x')
+
+
+@pytest.mark.asyncio
 async def test_create_sends_empty_fields_when_none_are_given_and_takes_no_origin():
     """A connection's origin comes from its type: create neither takes one nor sends one."""
     fake = FakeClient(SUMMARY)
@@ -312,7 +330,7 @@ def test_a_not_required_member_is_optional_on_every_supported_python():
 
     assert CredentialTargetResult.__optional_keys__ == {'scope', 'status', 'code', 'refusal', 'tier', 'pgvector'}
     assert CredentialTargetResult.__required_keys__ == {'ok', 'message'}
-    assert CredentialRecord.__optional_keys__ == {'usedBy', 'problem', 'sendingTo'}
+    assert CredentialRecord.__optional_keys__ == {'usedBy', 'problem', 'sendingTo', 'warnings'}
     assert CredentialRecord.__required_keys__ == {
         'id',
         'scope',

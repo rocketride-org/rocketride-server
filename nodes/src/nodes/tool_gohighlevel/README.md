@@ -28,7 +28,7 @@ tool from the agent.
 
 ## As a tool
 
-Tools are published as `gohighlevel.<tool>`. The **Writes** column marks the tools that
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_gohighlevel_1.request` for a node with id `tool_gohighlevel_1`). The **Writes** column marks the tools that
 read-only mode hides.
 
 ### `appointment_notes` (4 tools, opt in)

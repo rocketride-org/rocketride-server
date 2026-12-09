@@ -26,6 +26,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from .._operator_ca import certifi_names, common_names, no_operator_ca, operator_ca, private_ca
 from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_qdrant'
@@ -120,7 +121,11 @@ def _begun(monkeypatch, fields=None, refuse=None):
 
 def test_the_service_declares_a_qdrant_credential_scoped_by_its_collection_per_call():
     """The collection is per call: the node is granted every collection its connection lists."""
-    assert _service()['credentials'] == {'type': 'qdrant', 'scopes': [{'field': 'collection', 'perCall': True}]}
+    assert {k: v for k, v in _service()['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'qdrant',
+        'properties': ['qdrant.url', 'qdrant.apikey', 'qdrant.scopes', 'qdrant.caCertificate'],
+        'scopes': [{'field': 'collection', 'perCall': True}],
+    }
 
 
 def test_the_node_holds_no_address_or_key_of_its_own():
@@ -146,6 +151,15 @@ def test_begin_global_fetches_the_connection_once_and_builds_one_client_from_its
     assert sent['api_key'] == FIELDS['apikey']
     assert sent['prefer_grpc'] is False
     assert iglobal.client is driver.QdrantClient.return_value
+
+
+def test_the_client_follows_no_proxy_the_environment_names_and_takes_no_roots_from_it():
+    """qdrant_client passes what it does not take itself to httpx, which otherwise reads both."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.example:3128')
+        _iglobal, driver, _server = _begun(monkeypatch)
+
+        assert driver.QdrantClient.call_args.kwargs['trust_env'] is False
 
 
 def test_a_connection_without_a_key_sends_none():
@@ -184,22 +198,44 @@ def test_a_keyless_connection_over_plain_http_is_left_alone():
 
 
 def test_a_connection_naming_no_ca_is_verified_against_the_usual_roots():
-    """Verification is never turned off: with no CA of its own the client uses the usual roots."""
+    """Verification is never turned off: with no CA of its own, and none on the server, the usual roots."""
     with pytest.MonkeyPatch.context() as monkeypatch:
+        no_operator_ca(monkeypatch)
         _iglobal, driver, _server = _begun(monkeypatch)
 
-        assert driver.QdrantClient.call_args.kwargs['verify'] is True
+        assert common_names(driver.QdrantClient.call_args.kwargs['verify']) == certifi_names()
+
+
+def test_the_servers_outbound_ca_and_the_connections_own_are_trusted_beside_the_usual_roots():
+    """The server's CA (its outbound setting) and the connection's are added to the usual roots, never in their place."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        operator_ca(monkeypatch, 'Qdrant test operator CA')
+        fields = {**FIELDS, 'caCertificate': private_ca('Qdrant test connection CA')}
+        _iglobal, driver, _server = _begun(monkeypatch, fields=fields)
+
+        trusted = common_names(driver.QdrantClient.call_args.kwargs['verify'])
+        assert trusted == [*certifi_names(), 'Qdrant test operator CA', 'Qdrant test connection CA']
+
+
+def test_the_servers_outbound_ca_is_trusted_for_a_connection_naming_none():
+    """A Qdrant behind the operator's CA is reached with no CA on its connection."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        operator_ca(monkeypatch, 'Qdrant test operator CA')
+        _iglobal, driver, _server = _begun(monkeypatch)
+
+        trusted = common_names(driver.QdrantClient.call_args.kwargs['verify'])
+        assert trusted == [*certifi_names(), 'Qdrant test operator CA']
 
 
 def test_a_connections_own_ca_is_what_the_client_checks_against():
-    """A CA the connection names is loaded into the client's trust, so a bad one is refused here, not ignored."""
+    """A CA the connection names is loaded into the client's trust, so a bad one is refused at the start, not ignored."""
     import ssl
 
     with pytest.MonkeyPatch.context() as monkeypatch:
-        _IGlobal, driver = _load_iglobal(monkeypatch)
-
+        no_operator_ca(monkeypatch)
+        bad = {**FIELDS, 'caCertificate': '-----BEGIN CERTIFICATE-----\nnot a certificate\n-----END CERTIFICATE-----\n'}
         with pytest.raises(ssl.SSLError):
-            driver.module._ca_context('-----BEGIN CERTIFICATE-----\nnot a certificate\n-----END CERTIFICATE-----\n')
+            _begun(monkeypatch, fields=bad)
 
 
 def test_a_refused_connection_fails_the_start_with_the_servers_own_code():

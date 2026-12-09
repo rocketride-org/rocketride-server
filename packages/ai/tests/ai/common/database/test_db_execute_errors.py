@@ -522,8 +522,11 @@ def test_a_global_that_never_ran_begin_global_names_the_missing_lock(instance):
     with pytest.raises(RuntimeError) as refresh_error:
         instance.refresh_schema({})
 
-    for excinfo in (insert_error, refresh_error):
-        assert str(excinfo.value) == 'reflect_lock is created in beginGlobal; this global never ran it'
+    sentence = 'reflect_lock is created in beginGlobal; this global never ran it'
+    assert str(insert_error.value) == sentence
+    # The lock is the session's now (EngineSqlSession.schema), read inside refresh_schema's own
+    # failure handling, so the refresh says it failed in the same words as any other refresh failure
+    assert str(refresh_error.value) == f'Schema refresh failed: {sentence}'
 
 
 def test_refresh_schema_rebuilds_the_insert_lane_column_map(instance):

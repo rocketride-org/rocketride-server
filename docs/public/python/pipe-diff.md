@@ -8,8 +8,8 @@ sidebar_position: 14
 
 A raw `git diff` of a `.pipe` file is dominated by **canvas coordinate churn**:
 nudge a node and its `ui.position` `x`/`y` move, pan or zoom and the top-level
-`viewport` shifts. None of that changes behavior, yet it buries the lines that do
-— a swapped LLM provider, a re-tuned chunk size, a rewired retrieval step.
+`viewport` shifts. None of that changes behavior, yet it buries the lines that do:
+a swapped LLM provider, a re-tuned chunk size, a rewired retrieval step.
 
 `rocketride diff` computes a **semantic** diff instead. It groups changes into
 **Nodes** (added / removed / re-provisioned), **Edges** (the wiring between
@@ -19,7 +19,7 @@ collapses all layout churn into a single `Layout: changed` line.
 It ships with the Python client as the `rocketride diff` CLI command, and the same
 engine is importable as the `rocketride.pipediff` package.
 
-> **Local only — no engine, no auth, no network.** Unlike every other
+> **Local only: no engine, no auth, no network.** Unlike every other
 > subcommand, `diff` reads files (or a git ref) and compares parsed JSON entirely
 > on your machine. It therefore takes **none** of the `--uri` / `--apikey` /
 > `--token` connection options the other commands share. Python CLI only.
@@ -40,6 +40,8 @@ engine is importable as the `rocketride.pipediff` package.
 
 `diff` needs no extra: it is part of the `rocketride` CLI and adds no runtime
 dependencies.
+
+Needs Python 3.10 or newer.
 
 ```bash
 pip install rocketride
@@ -85,8 +87,8 @@ rocketride diff --git <ref> <file.pipe> [--include-layout] [--json | --markdown]
 | Flag | Description |
 | --- | --- |
 | `<old.pipe> <new.pipe>` | The two files to compare (positional, old first). Pass exactly one file with `--git` instead. |
-| `--git <ref>` | Diff the working-tree `FILE` against `<ref>` via `git show <ref>:<FILE>`, looking the file up under the path given. `<ref>` is any revision git accepts — a commit SHA, branch, tag, `HEAD`, `HEAD~1`, `origin/main` — and must not be empty. If the file does not exist in `<ref>`, everything is reported as added, plus a version change from `null` when the file has a `version`, and `layout changed` when its `viewport` is non-empty. A symlink committed as a symlink — the file itself or any directory on its path — is compared through the target it had at `<ref>`, wherever it points today. An absolute target inside the checkout, or one that climbs out of the repository and back in through its root (`../<repo>/x.pipe`), is read at `<ref>` like any other link; a path that reaches the repository only through some other alias (a link elsewhere pointing into a subdirectory) counts as outside. A target that ends outside the repository, or a loop of links, is an error; a target that did not exist at `<ref>` counts as a missing file. A relative `FILE` typed inside a directory link is looked up under the link as the shell spells it (`$PWD`), and `lnk/../x` follows `lnk` as it was committed at `<ref>`; Windows folds `..` as text before it reaches a link, so there `..` after a link follows the working tree. On a case-insensitive filesystem, a differently cased spelling of a tracked file or of any directory on its path is compared against that file. |
-| `--include-layout` | Enumerate the layout churn that is hidden by default — each node's `ui` block as `ui.*` changes on that node, and the top-level `viewport` as `viewport.*` changes — and count it, so a layout-only edit then exits `1`. |
+| `--git <ref>` | Diff the working-tree `FILE` against `<ref>` via `git show <ref>:<FILE>`, looking the file up under the path given. `<ref>` is any revision git accepts (a commit SHA, branch, tag, `HEAD`, `HEAD~1`, `origin/main`) and must not be empty. If the file does not exist in `<ref>`, everything is reported as added, plus a version change from `null` when the file has a `version`, and `layout changed` when its `viewport` is non-empty. A symlink committed as a symlink, the file itself or any directory on its path, is compared through the target it had at `<ref>`, wherever it points today. An absolute target inside the checkout, or one that climbs out of the repository and back in through its root (`../<repo>/x.pipe`), is read at `<ref>` like any other link; a path that reaches the repository only through some other alias (a link elsewhere pointing into a subdirectory) counts as outside. A target that ends outside the repository, or a loop of links, is an error; a target that did not exist at `<ref>` counts as a missing file. A relative `FILE` typed inside a directory link is looked up under the link as the shell spells it (`$PWD`), and `lnk/../x` follows `lnk` as it was committed at `<ref>`; Windows folds `..` as text before it reaches a link, so there `..` after a link follows the working tree. On a case-insensitive filesystem, a differently cased spelling of a tracked file or of any directory on its path is compared against that file. |
+| `--include-layout` | Enumerate the layout churn that is hidden by default (each node's `ui` block as `ui.*` changes on that node, and the top-level `viewport` as `viewport.*` changes) and count it, so a layout-only edit then exits `1`. |
 | `--json` | Emit a single JSON document to stdout (mutually exclusive with `--markdown`). |
 | `--markdown` | Emit compact, PR-comment-friendly Markdown to stdout (mutually exclusive with `--json`). |
 | `--exit-zero` | Always exit `0` on a successful run, even when changes are found. Use for informational, non-gating runs. |
@@ -115,7 +117,7 @@ error on stderr with exit `2` and no report on stdout. `--exit-zero` does not
 suppress these errors. A key repeated within one JSON object keeps its last
 value, as in `json.loads`, `JSON.parse`, and the engine's own reader.
 
-`--json` here is a **format flag** — a whole JSON document on stdout — not the
+`--json` here is a **format flag**, a whole JSON document on stdout, not the
 shared `--json [FILE]` result envelope the connected subcommands use. That
 difference is deliberate: `diff` produces a report, not a command result.
 
@@ -125,8 +127,8 @@ difference is deliberate: `diff` produces a report, not a command result.
   present on both sides with a different `provider` is a provider change
   (compared as JSON values, like config). A duplicate `id` within one file is
   rejected with exit `2` rather than silently shadowing a node.
-- **Config** is deep-diffed into dotted paths — nested objects become
-  `config.default.strlen`, list items become `config.instructions[0]` — and each
+- **Config** is deep-diffed into dotted paths (nested objects become
+  `config.default.strlen`, list items become `config.instructions[0]`) and each
   leaf is reported as added, removed, or changed with its old → new value.
   Values are compared as JSON values: a boolean never equals a number and a
   string never equals either, so `false` → `0` is a change, while numerically
@@ -135,9 +137,9 @@ difference is deliberate: `diff` produces a report, not a command result.
   component's `input[]` (data lanes) and `control[]` (agent orchestration lanes,
   such as an agent's `llm`, `tool`, or `memory`). Rewiring a step shows up as a
   removed edge plus an added edge.
-- **Version** — the top-level `version` field — is always reported and always
+- **Version**, the top-level `version` field, is always reported and always
   counts as a change; it is never hidden by the layout rules.
-- **Layout** — each node's `ui` block and the top-level `viewport` — is ignored by
+- **Layout**, each node's `ui` block and the top-level `viewport`, is ignored by
   default and summarized as a single `Layout: changed` line, so a pure canvas move
   exits `0`. `--include-layout` enumerates the individual `ui.*` and `viewport.*`
   fields and makes them count, so a canvas-only edit then exits `1`.
@@ -190,7 +192,7 @@ tab, or a run of two or more spaces, so `llm_1 ` with a trailing space and
 `llm_1` never print alike: the padding shows inside the quotes and a tab is
 written `\t`. Ordinary single-spaced ids and paths print bare, as before.
 
-`--json` emits one stable document with sorted keys — `edges`, `nodes`, a
+`--json` emits one stable document with sorted keys: `edges`, `nodes`, a
 `summary` block with counts and the overall `has_semantic_changes` flag, and
 `viewport`:
 
@@ -231,7 +233,7 @@ The top-level `viewport` array carries the same `{"path", "kind", "old", "new"}`
 shape as a config change and is populated only under `--include-layout`;
 `summary.viewport_changes` is its length.
 
-`--markdown` emits a compact, PR-comment-friendly report — a one-line summary,
+`--markdown` emits a compact, PR-comment-friendly report: a one-line summary,
 bullet lists for nodes and edges, and a table for config changes:
 
 ```markdown
@@ -249,8 +251,8 @@ _Layout (ui/viewport) changed._
 Values reaching the Markdown report are untrusted `.pipe` content, so every value
 is wrapped in a code span whose fence is longer than any backtick run inside it,
 and pipes are escaped so a value cannot split the table row or break out of the
-comment. The same characters as in the human output — controls, bidi and other
-format characters, non-ASCII spaces, separators, line breaks — are written as
+comment. The same characters as in the human output (controls, bidi and other
+format characters, non-ASCII spaces, separators, line breaks) are written as
 `\xNN`/`\uNNNN`-style escapes, so a crafted value cannot reorder or hide what
 the reviewer sees in the rendered comment. Node and edge add/remove signs are also
 code-spanned, preserving the visible `+` or `-` beside each identity after
@@ -335,11 +337,11 @@ if diff.has_semantic_changes:
 
 | Function | Description |
 | --- | --- |
-| `render_human(diff, *, use_color)` | The grouped terminal report. `use_color` is explicit — the CLI decides it from `NO_COLOR` and `stdout.isatty()`. |
+| `render_human(diff, *, use_color)` | The grouped terminal report. `use_color` is explicit: the CLI decides it from `NO_COLOR` and `stdout.isatty()`. |
 | `render_json(diff)` | A plain `dict` ready for `json.dumps(..., sort_keys=True)`: `nodes`, `edges`, `viewport`, `summary`. |
 | `render_markdown(diff, *, title=None)` | The PR-comment report. `title` adds a heading above it; without one the output starts at the `**Pipeline diff:**` summary line. |
 
-Reporters take a `PipeDiff` and return a string (or `dict`) — they print
+Reporters take a `PipeDiff` and return a string (or `dict`); they print
 nothing, so they compose into your own tooling.
 
 ## Troubleshooting
@@ -347,7 +349,7 @@ nothing, so they compose into your own tooling.
 | Symptom | Cause / fix |
 | --- | --- |
 | `invalid choice: 'diff'` | The installed `rocketride` predates the subcommand: run `pip install --upgrade rocketride` (needs 1.5.0 or later; see [Upgrade](/operate/upgrading)). |
-| Exits `2` with "Unknown git ref" | `--git` was given a ref this repository does not have. Fetch it first — in CI, check out with enough history (`fetch-depth: 0`) or fetch the base branch explicitly. |
+| Exits `2` with "Unknown git ref" | `--git` was given a ref this repository does not have. Fetch it first: in CI, check out with enough history (`fetch-depth: 0`) or fetch the base branch explicitly. |
 | Exits `2` with "duplicate component id" | Two components in one file share an `id`. That would silently hide every change to the shadowed node, so it is rejected rather than diffed. |
 | A canvas-only edit exits `0` and prints `Layout: changed` | Working as designed. Pass `--include-layout` to enumerate and count it. |
 | Exit code `1` breaks the build | `1` means "changes found", not "failure". Add `--exit-zero` for an informational run. |
@@ -362,15 +364,15 @@ nothing, so they compose into your own tooling.
   Latin `a` is reported as the change it is, but the two spellings can look the
   same; compare the `--json` output when in doubt.
 - **No engine validation.** `diff` checks that both files are well-formed
-  pipelines, not that they are runnable — use [`rocketride
+  pipelines, not that they are runnable; use [`rocketride
   validate`](/connect/cli#validate) for that.
 
 ## See also
 
-- [CLI reference](/connect/cli#diff) — the `diff` flag table alongside the rest of
+- [CLI reference](/connect/cli#diff): the `diff` flag table alongside the rest of
   the CLI, and the full CI recipe
-- [Side-by-side example](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/pipe-diff-example.md)
-  — the full before/after contrast and the PR-comment output
-- [Pipeline reference](/reference/pipeline-reference) — the `.pipe` schema this
+- [Side-by-side example](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/pipe-diff-example.md):
+  the full before/after contrast and the PR-comment output
+- [Pipeline reference](/reference/pipeline-reference): the `.pipe` schema this
   command reads
-- [Python SDK](/clients/python) — the client the command ships with
+- [Python SDK](/clients/python): the client the command ships with

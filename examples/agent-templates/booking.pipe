@@ -1,0 +1,90 @@
+{
+	"components": [
+		{
+			"id": "chat_1",
+			"provider": "chat",
+			"config": {
+				"hideForm": true,
+				"mode": "Source",
+				"parameters": {},
+				"type": "chat"
+			}
+		},
+		{
+			"id": "booking_1",
+			"provider": "agent_rocketride",
+			"config": {
+				"instructions": [
+					"You are a booking agent for a clinic. Available slots are Mon 09:00, Mon 14:00, Tue 10:00 and Wed 16:00. Use the Python tool to check that the requested slot is in that list.",
+					"Step 1: if the message does not name a patient, a service and a slot, ask for the missing items and stop.",
+					"Step 2: if the slot is free and the message does not contain the exact words 'CONFIRMED: yes', reply with a one-line summary and ask the person to resend it with 'CONFIRMED: yes'. Do not book.",
+					"Step 3: only when the message contains 'CONFIRMED: yes' and the slot is free, reply 'BOOKED:' followed by the patient, service and slot as JSON. This template only produces the booking record; it does not write to any calendar."
+				],
+				"max_waves": 8,
+				"parameters": {}
+			},
+			"input": [
+				{
+					"lane": "questions",
+					"from": "chat_1"
+				}
+			]
+		},
+		{
+			"id": "llm_1",
+			"provider": "llm_anthropic",
+			"config": {
+				"profile": "claude-haiku-4-5",
+				"claude-haiku-4-5": {},
+				"parameters": {}
+			},
+			"control": [
+				{
+					"classType": "llm",
+					"from": "booking_1"
+				}
+			]
+		},
+		{
+			"id": "memory_1",
+			"provider": "memory_internal",
+			"config": {
+				"type": "memory_internal"
+			},
+			"control": [
+				{
+					"classType": "memory",
+					"from": "booking_1"
+				}
+			]
+		},
+		{
+			"id": "tool_python_1",
+			"provider": "tool_python",
+			"config": {
+				"type": "tool_python"
+			},
+			"control": [
+				{
+					"classType": "tool",
+					"from": "booking_1"
+				}
+			]
+		},
+		{
+			"id": "response_answers_1",
+			"provider": "response_answers",
+			"config": {
+				"laneName": "answers"
+			},
+			"input": [
+				{
+					"lane": "answers",
+					"from": "booking_1"
+				}
+			]
+		}
+	],
+	"project_id": "template-booking",
+	"version": 1
+}

@@ -12,18 +12,18 @@ The node has no data lanes and exposes a creation call plus a follow-up refineme
 
 ## As a tool
 
-The prefix defaults to `v0`.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_v0_1.generate_ui` for a node with id `tool_v0_1`).
 
 | Function | Description |
 |---|---|
-| `v0.generate_ui` | Generate UI from required natural-language `prompt`. |
-| `v0.refine_ui` | Send required `prompt` and required `chat_id` to refine an earlier generation. |
+| `generate_ui` | Generate UI from required natural-language `prompt`. |
+| `refine_ui` | Send required `prompt` and required `chat_id` to refine an earlier generation. |
 
 Both functions return `success`, `chat_id`, primary `code`, all `files`, and `demo_url`. Keep the returned chat ID for later refinements. Missing or blank required arguments raise validation errors; an API error, non-JSON response, unexpected payload, or response with no files raises an error instead of returning a success payload.
 
 ## Configuration
 
-The node takes no configuration of its own: choose a v0 connection for it (see Authentication). The server name comes from the service prefix and does not need routine adjustment.
+The node takes no configuration of its own: choose a v0 connection for it (see Authentication).
 
 ## Authentication
 

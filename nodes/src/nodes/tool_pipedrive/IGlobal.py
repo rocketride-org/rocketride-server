@@ -24,26 +24,31 @@
 """
 Pipedrive tool node - global (shared) state.
 
-Reads the API token and the company domain from the resolved node config.
+Reads the API token and the company domain from the resolved node config and
+opens the HTTP session every request goes through.
 The read-only gate, the published tool groups and the raw-request switch
 are each call's settings (``PipedriveToolsBase._options``).
 """
 
 from __future__ import annotations
 
+import requests
 from rocketlib import IGlobalBase
+
+from ai.common.utils import no_cookie_session
 
 from .pipedrive_client import BASE_URL, BASE_URL_V2, base_url_for, base_url_v2_for
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_pipedrive: the account token and its API bases."""
+    """Global state for tool_pipedrive: the account token, its API bases and the HTTP session."""
 
     token: str = ''
     company_domain: str = ''
     base_url: str = BASE_URL
     #: Search tools only - Pipedrive retired the v1 search routes.
     base_url_v2: str = BASE_URL_V2
+    session: requests.Session | None = None
 
     def beginGlobal(self) -> None:
         # The resolved config: the token a required secret (a ${ROCKETRIDE_PIPEDRIVE_TOKEN}
@@ -57,7 +62,17 @@ class IGlobal(IGlobalBase):
         if not self.token:
             raise Exception('tool_pipedrive: apiToken is required')
 
+        # The one HTTP session every request of this configuration goes through;
+        # the engine's environment never decides where the token is sent
+        # The session may serve several callers: it keeps no cookie, so nothing of one call reaches
+        # the next, and nothing a redirect sets reaches the host it redirects to
+        self.session = no_cookie_session()
+        self.session.trust_env = False
+
     def endGlobal(self) -> None:
+        if self.session is not None:
+            self.session.close()
+        self.session = None
         self.token = ''
         self.company_domain = ''
         self.base_url = BASE_URL

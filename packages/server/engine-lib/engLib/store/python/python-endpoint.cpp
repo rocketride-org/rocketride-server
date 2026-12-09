@@ -69,6 +69,12 @@ IPythonEndpointBase::IPythonEndpointBase(const FactoryArgs &args) noexcept
         // Initialize the python endpoint with this host service
         m_pyEndpoint.attr("endpoint") =
             py::cast(static_cast<IServiceEndpoint *>(this));
+
+        // WHICH NODE this is, the engine's own record of it. A self-driven
+        // source may ask for its credential in beginEndpoint, and the
+        // request has to name the node asking; without this the endpoint
+        // has no node to name and the call is refused before it is sent
+        m_pyEndpoint.attr("_rr_node") = std::string(pipeType.id);
         return {};
     };
 

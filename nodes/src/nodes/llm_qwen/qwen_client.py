@@ -31,8 +31,11 @@ region's OpenAI-compatible API.
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from rocketlib import warning
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
 from openai import APIError, AuthenticationError, RateLimitError, APIConnectionError, DefaultHttpxClient
+from openai import DefaultAsyncHttpxClient
 
 #: The path of DashScope's OpenAI-compatible API under a region's host.
 DASHSCOPE_PATH = '/compatible-mode/v1'
@@ -59,29 +62,55 @@ class Chat(ChatBase):
             apikey: The key of the node's DashScope connection, fetched by the IGlobal.
             url: The connection's region host, such as https://dashscope-intl.aliyuncs.com.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # The chat's own HTTP client, closed by close(): without one LangChain hands every
-        # chat on the same URL one shared client.
-        self._http_client = DefaultHttpxClient(trust_env=False)
+        # Every client is built inside the try: a chat that fails to build closes the
+        # clients it built, as the engine calls no endGlobal after a failed start
+        self._http_client = None
+        self._http_async_client = None
+        try:
+            # The chat's own HTTP client, closed by close(): without one LangChain hands every
+            # chat on the same URL one shared client.
+            self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+            # Its own async client as well, for the SDK's async calls, which reads nothing from the
+            # environment either; close() closes both clients
+            self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
 
-        # Get the llm using OpenAI-compatible endpoint: one for every call,
-        # each request binds its model and max_tokens; a stream asks for its
-        # usage, so its tokens are counted
-        self._llm = ChatOpenAI(
-            model=UNBOUND_MODEL,
-            api_key=apikey,
-            base_url=url.rstrip('/').removesuffix(DASHSCOPE_PATH) + DASHSCOPE_PATH,
-            temperature=0,
-            stream_usage=True,
-            http_client=self._http_client,
-            openai_proxy=None,
-        )
+            # Get the llm using OpenAI-compatible endpoint: one for every call,
+            # each request binds its model and max_tokens; a stream asks for its
+            # usage, so its tokens are counted
+            self._llm = ChatOpenAI(
+                model=UNBOUND_MODEL,
+                api_key=apikey,
+                base_url=url.rstrip('/').removesuffix(DASHSCOPE_PATH) + DASHSCOPE_PATH,
+                temperature=0,
+                stream_usage=True,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+                openai_proxy=None,
+            )
+            # No organization, project or extra header from the engine's environment rides on the key
+            openai_ignores_the_environment(self._llm)
+        except Exception:
+            self.close()
+            raise
 
     def close(self) -> None:
-        """Close the chat's own HTTP client, and nothing another chat shares."""
-        self._http_client.close()
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
+        # A start that failed may have built neither client. A sync close that fails is logged by its
+        # type alone and the async client is still closed: close never raises, so the error that ended
+        # a failed start is the one that goes up
+        try:
+            if self._http_client is not None:
+                self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)
 
     def is_retryable_error(self, error):
         """
