@@ -32,11 +32,14 @@ import contextlib
 import importlib
 import sys
 import types
+import urllib.parse
 from pathlib import Path
 
 import pytest
 import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
+
+from .._operator_ca import private_ca
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'db_clickhouse'
 _LOGICAL_TYPE = 'db_clickhouse'
@@ -194,6 +197,28 @@ def test_build_url_tls_ipv6_keeps_explicit_port(g):
     """A bracketed IPv6 literal that already has a port is left unchanged."""
     url = g._build_connection_url(g._connection_params(_resolve({'host': '[::1]:9000', 'password': 'pw', 'tls': True})))
     assert url == 'clickhouse+native://default:pw@[::1]:9000/default?secure=true'
+
+
+def test_build_url_tls_trusts_the_operator_ca_through_a_file_removed_at_end(g, monkeypatch):
+    """With tls and the operator's CA, the URL names a roots file that holds it; endGlobal removes the file."""
+    # Proves the driver is given the operator's CA (RR_OUTBOUND_CA_FILE) as ca_certs, and only when one is set
+    from ai.common.utils import outbound
+
+    # The node bound roots_pem and connection_roots_pem from this module when it loaded, so the CA is set there
+    monkeypatch.setattr(outbound, '_current', None)
+    url = g._build_connection_url(g._connection_params(_resolve({'host': 'h', 'password': 'pw', 'tls': True})))
+    assert 'ca_certs=' not in url
+
+    pem = private_ca('ClickHouse test operator CA')
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(ca_pem=pem))
+    url = g._build_connection_url(g._connection_params(_resolve({'host': 'h', 'password': 'pw', 'tls': True})))
+    prefix = 'clickhouse+native://default:pw@h:9440/default?secure=true&ca_certs='
+    assert url.startswith(prefix)
+    path = Path(urllib.parse.unquote(url[len(prefix) :]))
+    assert pem.strip() in path.read_text(encoding='utf-8')
+
+    g.endGlobal()
+    assert not path.exists()
 
 
 # ---------------------------------------------------------------------------
