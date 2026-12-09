@@ -57,7 +57,7 @@
 	"test": [
 		{
 			"profiles": [
-				"basic"
+				"default"
 			],
 			"cases": [
 				{
