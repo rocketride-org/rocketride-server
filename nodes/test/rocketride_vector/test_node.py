@@ -1548,8 +1548,13 @@ def test_refused_tools_never_reach_the_door(door):
 def test_the_iglobal_holds_configuration_only():
     own = {name for name in vars(IGlobal) if not name.startswith('__') and name != '_abc_impl'}
 
-    assert own == {'serverName', 'expose_tools', 'allow_write', 'beginGlobal'}
-    assert (IGlobal.serverName, IGlobal.expose_tools, IGlobal.allow_write) == ('rrvector', False, False)
+    assert own == {'serverName', 'collection', 'expose_tools', 'allow_write', 'beginGlobal'}
+    assert (IGlobal.serverName, IGlobal.collection, IGlobal.expose_tools, IGlobal.allow_write) == (
+        'rrvector',
+        '',
+        False,
+        False,
+    )
     # No store cache, no store hook: the store is the instance's
     for name in ('_stores', 'store_for', '_open_store'):
         assert not hasattr(IGlobal, name), name

@@ -36,10 +36,12 @@ KEY = 'mky_SECRET_KEY_123'  # gitleaks:allow -- fake key; tests assert it never 
 
 def _resolved(partial: dict):
     """Resolve a partial stored config through the engine's schema for tool_masky, as ``IGlobal.config`` does."""
-    import rocketlib
+    # From the engine module, not the package: the ``stubs`` fixture puts an empty ``rocketlib`` package in
+    # sys.modules, whose submodules still load from the real package directory
     from rocketlib.config import resolveConfig
+    from rocketlib.engine import getServiceSchema
 
-    schema = rocketlib.getServiceSchema('tool_masky')
+    schema = getServiceSchema('tool_masky')
     assert schema is not None, 'tool_masky is not registered with the engine'
     return resolveConfig(schema, {'apikey': KEY, **partial})
 
