@@ -232,6 +232,30 @@ class TestPublish:
         assert artifact['components'] == [{'id': 'chat_1', 'provider': 'chat'}]
 
     @pytest.mark.asyncio
+    async def test_a_setting_without_the_form_its_node_declares_is_refused_at_publish(self, backend):
+        """An old scope value on a database node: the resolver's pattern check refuses it, in the leaf's own words."""
+        from ai.common.node_config import node_schema
+
+        if node_schema('rocketride_vector') is None:
+            pytest.skip('rocketride_vector service definition is not loaded')
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            'components': [{'id': 'vec_1', 'provider': 'rocketride_vector', 'config': {'scope': 'org'}}],
+        }
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        assert 'rocketride_vector: ' in str(refused.value)
+        assert (
+            '"scope" must be @org (the default), @team, @me, @<team name> or =team/<team id>; an empty scope is read as @org'
+            in str(refused.value)
+        )
+        assert await backend.versions('org-1', 'acme.proj-1') == []
+
+    @pytest.mark.asyncio
     async def test_a_config_its_node_refuses_is_refused_at_publish_by_the_check_a_start_makes(self, backend):
         """Publish runs the start's component check on real nodes: a setting the node does not declare is refused."""
         pipe = {
