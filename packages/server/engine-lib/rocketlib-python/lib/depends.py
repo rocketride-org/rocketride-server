@@ -927,8 +927,15 @@ def _file_lines(path: str, seen: Optional[set] = None) -> list[str]:
         include = _INCLUDE_DIRECTIVE.match(line)
         if include:
             target = include.group(1) or include.group(2) or include.group(3)
-            if '://' not in target:
-                lines.extend(_file_lines(os.path.join(os.path.dirname(path), target), seen))
+            local = os.path.join(os.path.dirname(path), target)
+            if '://' not in target and os.path.isfile(local):
+                lines.extend(_file_lines(local, seen))
+            elif '://' not in target:
+                # A local include that is not there cannot be covered by anything: kept as its own line, so the
+                # check fails naming it and an install resolves the file (and meets the missing include) itself
+                normalized = _normalize_line(line)
+                if normalized is not None:
+                    lines.append(normalized)
             else:
                 # A remote include cannot be read without fetching it: kept as its own line, so the lock
                 # covers it only if it was resolved with it, and an install resolves it rather than trusting the lock
@@ -1857,6 +1864,28 @@ def _lock_inputs() -> tuple[list[str], list[str]]:
     return req_files, override_files
 
 
+def _uv_version() -> str:
+    """
+    The version of the uv this engine runs, from ``uv --version``; '' when it cannot be read.
+
+    Returns:
+        ``0.11.25`` for ``uv 0.11.25 (...)``, or ''.
+    """
+    try:
+        result = subprocess.run(
+            [_uv_abs_path(), '--version'],
+            capture_output=True,
+            text=True,
+            check=False,
+            encoding='utf-8',
+            errors='replace',
+        )
+    except OSError:
+        return ''
+    match = re.match(r'^uv\s+(\S+)', (result.stdout or '').strip())
+    return match.group(1) if result.returncode == 0 and match else ''
+
+
 def refresh_lock(output_path: str) -> None:
     """
     Resolve the constraints lock and write it to ``output_path``: the only step that ever moves it.
@@ -1875,6 +1904,14 @@ def refresh_lock(output_path: str) -> None:
     """
     if not _uv_available():
         raise RuntimeError('uv executable not found')
+    # The header records the pinned uv as the resolver: the uv that resolves must be that one
+    pinned = _BOOTSTRAP_TOOL_VERSIONS['uv']
+    found = _uv_version()
+    if found != pinned:
+        raise RuntimeError(
+            f'The lock is resolved with uv {pinned}, and this engine has uv {found or "of an unknown version"}. '
+            f'Reinstall it ({sys.executable} -m pip install uv=={pinned}) and refresh again.'
+        )
     req_files, override_files = _lock_inputs()
     requirement_lines = sorted(_set_lines(req_files))
     override_lines = sorted(_set_lines(override_files))
