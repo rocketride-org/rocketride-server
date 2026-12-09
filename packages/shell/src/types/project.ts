@@ -248,6 +248,24 @@ export interface IService {
 
 	/** Whether this service should receive focus in the catalog. */
 	focus?: boolean;
+
+	/** The node's on-demand door Test, when it declares one (see {@link IServiceProbe}). */
+	probe?: IServiceProbe;
+}
+
+/**
+ * A node's on-demand door Test (`"probe"` in its services.json, R7 B17): the
+ * door it reaches and the config keys that hold its scope word and, on the
+ * graph door, its graph name. The configuration panel offers a Test for a
+ * node that declares one; it never runs at save or validate.
+ */
+export interface IServiceProbe {
+	/** The door the node reaches. */
+	door: 'database' | 'vector' | 'graph';
+	/** The config key (the leaf's path) holding the scope word. */
+	scope: string;
+	/** The config key holding the graph name: the graph door only. */
+	graph?: string;
 }
 
 /** Dictionary of service definitions keyed by provider name. */

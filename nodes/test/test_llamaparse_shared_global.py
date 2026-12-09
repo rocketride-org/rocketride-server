@@ -23,7 +23,8 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from ._egress import egress_credential
+from rocketlib.testing.credentials import StandInServer
+
 from .framework.controls import control_config
 
 #: The component id ``control_config`` gives the node.
@@ -105,12 +106,14 @@ def shared_global(monkeypatch):
     _FakeLlamaParse.loads = []
     _FakeLlamaParse.results = []
 
-    # Step 2: the IGlobal every caller of this configuration is bound to, on the node's connection at the proxy
+    # Step 2: the IGlobal every caller of this configuration is bound to, on the node's connection's key. The
+    # parser is imported first: it loads the engine's metrics, which must not first load inside beginGlobal
+    importlib.import_module('nodes.llamaparse.parser')
     iglobal_class = importlib.import_module('nodes.llamaparse.IGlobal').IGlobal
     monkeypatch.setattr(
         iglobal_class,
         'server',
-        SimpleNamespace(credential=lambda: egress_credential('http://127.0.0.1:7480/h/llamaparse')),
+        StandInServer({'llamaparse': {'apikey': 'llx-test-key'}}),
     )
     glb = iglobal_class()
     glb._config_restricted = control_config('llamaparse')
@@ -179,6 +182,31 @@ def test_a_large_files_longer_timeouts_stay_with_its_request(shared_global):
     assert (cached.job_timeout_in_seconds, cached.max_timeout, cached.max_pages) == (120, 300, 5)
 
 
+def test_with_the_sdks_own_default_a_large_file_parses_and_every_job_is_told_the_nodes_wait(shared_global):
+    """
+    No job timeout set by the pipeline: the SDK's own default, None, neither fails a large file nor leaves a job open.
+
+    llama-cloud-services 0.6.94 defaults ``job_timeout_in_seconds`` to None (parse/base.py). A file over
+    LARGE_FILE_MB once failed before its upload (``max(600, None)``); now it parses with 600 s, and a small file's
+    job is told the node's own wait, since LlamaParse has no call that cancels a job.
+    """
+    alice = _caller(shared_global, 'user-a', 'org-a')
+    cached = alice._parser()._llama_parse
+    cached.job_timeout_in_seconds = None  # the SDK's real default when a pipeline sets none
+
+    parser_module = importlib.import_module('nodes.llamaparse.parser')
+    large = bytes((parser_module.LARGE_FILE_MB + 1) * 1024 * 1024)
+    assert _parse(alice, 'big.pdf', large) == ['big.pdf parsed']
+    # One instance parses both, and its text lane keeps everything the instance wrote
+    assert _parse(alice, 'small.pdf', b'%PDF-1.7') == ['big.pdf parsed', 'small.pdf parsed']
+
+    first, second = _FakeLlamaParse.loads
+    assert first['job_timeout_in_seconds'] == parser_module.LARGE_FILE_TIMEOUT_SECONDS
+    assert second['job_timeout_in_seconds'] == parser_module.parse_wait_seconds(0.001)
+    # The cached client keeps the pipeline's (absent) setting
+    assert cached.job_timeout_in_seconds is None
+
+
 def test_an_empty_results_retry_keeps_the_page_limit_for_the_next_request(shared_global):
     """An empty result is retried without the page limit on a copy; the next caller still has the limit."""
     # Step 1: two callers on one IGlobal; alice's first load comes back empty, her retry finds a document
@@ -235,13 +263,14 @@ def test_two_callers_on_one_global_leave_nothing_of_theirs_on_it(shared_global):
     assert alice_client is not bob_client
     assert alice_client.kwargs['system_prompt_append'] == 'alice instructions'
     assert 'system_prompt_append' not in bob_client.kwargs
-    assert alice_client.kwargs['api_key'] == bob_client.kwargs['api_key'] == 'rr-egress'
+    assert alice_client.kwargs['api_key'] == bob_client.kwargs['api_key'] == 'llx-test-key'
 
     # Step 4: the IGlobal holds its configuration, connection, locks, client cache and process API, and no
     # caller's identity
     assert set(vars(shared_global)) == {
         '_config_restricted',
-        '_credential',
+        '_apikey',
+        '_base_url',
         '_parserLock',
         '_cacheLock',
         '_parsers',

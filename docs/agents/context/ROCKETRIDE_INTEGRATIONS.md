@@ -327,9 +327,9 @@ The `tool_n8n` node triggers n8n workflows. It has two faces:
 - **Pipeline step** — wire a lane into it; it POSTs the data to the workflow's webhook and
   emits the workflow's response on its output lanes. Deterministic: fires on every item.
 - **Agent tool** — attach it to an agent via `control` and the agent gets callable tools
-  (`n8n.trigger_workflow`, `n8n.list_workflows`, `n8n.get_workflow`,
-  `n8n.list_executions`, `n8n.get_execution`, `n8n.activate_workflow`,
-  `n8n.deactivate_workflow`), letting the LLM decide at runtime which automation to fire.
+  (`trigger_workflow`, `list_workflows`, `get_workflow`, `list_executions`,
+  `get_execution`, `activate_workflow`, `deactivate_workflow`, each called as
+  `<nodeId>.<function>`), letting the LLM decide at runtime which automation to fire.
 
 As a pipeline step (adapted from the shipped round-trip template):
 
@@ -470,6 +470,7 @@ A complete minimal Q&A bot (`telegram -> question -> llm -> response_answers`; t
 	"source": "telegram_1",
 	"project_id": "REPLACE-WITH-A-FRESH-GUID",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }
 ```
@@ -525,8 +526,8 @@ what arguments) or **deterministic** (fires for every item that flows through)?
 ### Agent-directed: `tool_http_request`
 
 `tool_http_request` is "curl for agents": it exposes a single tool, `http_request`
-(registered as `<serverName>.http_request`, default `http.http_request`), to any agent it
-is attached to. It has no data lanes — attach it on the control plane
+(the agent calls it as `<nodeId>.http_request`, for example `tool_http_request_1.http_request`),
+to any agent it is attached to. It has no data lanes — attach it on the control plane
 (ROCKETRIDE_PIPELINES.md §Control Connections & Invoke):
 
 ```json
@@ -593,8 +594,8 @@ With `authType` set, the node refuses to start without an exact-host `https://` 
 placeholder did not resolve, and rejects per-call `bearer_token`, `basic_auth`, `auth` other
 than `{type: none}`, and `Authorization` / `Proxy-Authorization` / `Cookie` / `Host` headers
 so the agent cannot swap the credential. To fetch tokened and
-anonymous hosts from the same agent, attach two `tool_http_request` nodes with different
-`serverName` values. Never hardcode secrets in the pipeline JSON, and do not route them
+anonymous hosts from the same agent, attach two `tool_http_request` nodes; the agent tells
+their tools apart by node id. Never hardcode secrets in the pipeline JSON, and do not route them
 through the agent's instructions: that puts the secret in the model context.
 
 ### Deterministic: `tool_n8n` as a pipeline step

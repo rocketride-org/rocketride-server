@@ -105,7 +105,7 @@ def _diamond_pipeline() -> dict:
         A pipeline dict ready for `client.use()`, with a fresh `project_id` so
         repeated runs never collide with a still-registered pipeline.
     """
-    return {'project_id': str(uuid.uuid4()), 'source': 'webhook_1', 'components': COMPONENTS}
+    return {'schema': 2, 'project_id': str(uuid.uuid4()), 'source': 'webhook_1', 'components': COMPONENTS}
 
 
 def _join_merge_size(response: dict) -> int:

@@ -60,6 +60,7 @@ function main() {
 		'',
 		'```json',
 		'{',
+		'  "schema": 2,',
 		'  "components": [',
 		'    { "id": "in", "provider": "webhook", "config": {} },',
 		'    {',

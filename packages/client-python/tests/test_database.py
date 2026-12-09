@@ -35,7 +35,7 @@ import asyncio
 import pytest
 
 from rocketride.core.exceptions import PipeException
-from rocketride.database import DatabaseApi, DatabaseTransaction
+from rocketride.database import DatabaseApi, DatabaseDialect, DatabaseTransaction
 
 
 # =========================================================================
@@ -199,6 +199,76 @@ class TestQuery:
         api, fake = make_api()
         await api.query(token=TOKEN, sql='SELECT 1', params=None)
         assert 'params' not in fake.last_call['input']
+
+
+# =========================================================================
+# dialect: which engine a database node is
+# =========================================================================
+
+
+class TestDialect:
+    """Tests for DatabaseApi.dialect, a standalone ``dialect`` tool call."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'reported, member',
+        [('postgres', 'POSTGRES'), ('mysql', 'MYSQL'), ('neo4j', 'NEO4J'), ('arango', 'ARANGO')],
+    )
+    async def test_the_reported_dialect_maps_to_its_member(self, reported, member):
+        """Before: 'arango' raised ValueError (no member had that value), so the ArangoDB node could not be named."""
+        api, fake = make_api(return_value={'dialect': reported})
+        # The member is looked up by name after the call, so only the arango case fails on an enum without it
+        assert await api.dialect(token=TOKEN, node_id='db_node_1') is DatabaseDialect[member]
+        assert fake.last_call == {'token': TOKEN, 'tool': 'dialect', 'node_id': 'db_node_1'}
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_dialect_is_refused_pointing_to_dialect_name(self):
+        """A dialect no member names is refused rather than passed through, and the refusal names dialect_name()."""
+        api, _fake = make_api(return_value={'dialect': 'oracle'})
+        with pytest.raises(ValueError, match=r'call dialect_name\(\)'):
+            await api.dialect(token=TOKEN)
+
+
+class TestDialectName:
+    """Tests for DatabaseApi.dialect_name: the node's identifier as a plain string."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('reported', ['postgres', 'mysql', 'neo4j', 'arango'])
+    async def test_the_reported_identifier_is_returned_as_written(self, reported):
+        """Each identifier a database node reports comes back as that string, on the same dialect call."""
+        api, fake = make_api(return_value={'dialect': reported})
+        name = await api.dialect_name(token=TOKEN, node_id='db_node_1')
+        assert name == reported and type(name) is str
+        assert fake.last_call == {'token': TOKEN, 'tool': 'dialect', 'node_id': 'db_node_1'}
+
+    @pytest.mark.asyncio
+    async def test_an_identifier_no_member_names_is_passed_through(self):
+        """A database a later node reports is returned, not refused."""
+        api, _fake = make_api(return_value={'dialect': 'cockroach'})
+        assert await api.dialect_name(token=TOKEN) == 'cockroach'
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('answer', [{'dialect': ''}, {'dialect': '   '}, {'dialect': 7}, {'rows': []}, None])
+    async def test_an_answer_with_no_identifier_is_refused(self, answer):
+        """An empty, blank or non-string identifier, or none at all, says the endpoint may not be a database node."""
+        api, _fake = make_api(return_value=answer)
+        with pytest.raises(ValueError, match='database node'):
+            await api.dialect_name(token=TOKEN)
+
+    @pytest.mark.asyncio
+    async def test_an_empty_token_is_refused_before_any_call(self):
+        """The token is checked first, so nothing is sent."""
+        api, fake = make_api(return_value={'dialect': 'arango'})
+        with pytest.raises(ValueError, match='token'):
+            await api.dialect_name(token=' ')
+        assert fake.calls == []
+
+    @pytest.mark.asyncio
+    async def test_no_dialect_is_refused_naming_a_database_node(self):
+        """An answer without a dialect says the endpoint may not be a database node."""
+        api, _fake = make_api(return_value={'rows': []})
+        with pytest.raises(ValueError, match='database node'):
+            await api.dialect(token=TOKEN)
 
 
 # =========================================================================

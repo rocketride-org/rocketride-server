@@ -23,7 +23,7 @@
  */
 
 import { describe, it, expect, jest } from '@jest/globals';
-import { DatabaseApi, type DatabaseTransaction } from '../src/client/database';
+import { DatabaseApi, DatabaseDialect, type DatabaseTransaction } from '../src/client/database';
 import { PipeException } from '../src/client/exceptions';
 
 // Compile-time regression check (CodeRabbit, PR #1908): a caller holding a
@@ -99,6 +99,53 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** The tool names called on a fake pipe, in order. */
 const toolsOf = (p: FakePipe) => p.calls.map((c) => c.tool);
+
+/** A client whose `dialect` tool answers `answer`; returns the API and the recorded calls. */
+function dialectClient(answer: unknown) {
+	const tool = jest.fn(async (_args: { token: string; tool: string; nodeId?: string }) => answer);
+	return { db: new DatabaseApi({ tool } as any), tool };
+}
+
+describe('DatabaseApi.dialectName', () => {
+	it.each(['postgres', 'mysql', 'neo4j', 'arango'])("returns '%s' as the node names it", async (name) => {
+		const { db, tool } = dialectClient({ dialect: name });
+		await expect(db.dialectName({ token: 't', nodeId: 'n1' })).resolves.toBe(name);
+		expect(tool.mock.calls[0][0]).toEqual({ token: 't', tool: 'dialect', nodeId: 'n1' });
+	});
+
+	it('passes through an identifier no SDK type lists', async () => {
+		const { db } = dialectClient({ dialect: 'cockroach' });
+		await expect(db.dialectName({ token: 't' })).resolves.toBe('cockroach');
+	});
+
+	it.each([[{ dialect: '' }], [{ dialect: '   ' }], [{ dialect: 7 }], [{}], [undefined]])('refuses an answer with no identifier: %j', async (answer) => {
+		const { db } = dialectClient(answer);
+		await expect(db.dialectName({ token: 't' })).rejects.toThrow('Unexpected dialect response from pipeline');
+	});
+
+	it('refuses an empty token before any call', async () => {
+		const { db, tool } = dialectClient({ dialect: 'arango' });
+		await expect(db.dialectName({ token: ' ' })).rejects.toThrow('token must be a non-empty string');
+		expect(tool).not.toHaveBeenCalled();
+	});
+});
+
+describe('DatabaseApi.dialect', () => {
+	it('keeps its three members', async () => {
+		const { db } = dialectClient({ dialect: 'neo4j' });
+		await expect(db.dialect({ token: 't' })).resolves.toBe(DatabaseDialect.NEO4J);
+	});
+
+	it('refuses a database its enum does not list, pointing to dialectName()', async () => {
+		const { db } = dialectClient({ dialect: 'arango' });
+		await expect(db.dialect({ token: 't' })).rejects.toThrow('call dialectName()');
+	});
+
+	it('refuses no answer without pointing to dialectName()', async () => {
+		const { db } = dialectClient({});
+		await expect(db.dialect({ token: 't' })).rejects.toThrow(/^Unexpected dialect response from pipeline: \{\}$/);
+	});
+});
 
 describe('DatabaseApi.query (standalone)', () => {
 	it('forwards sql, params and nodeId as one tool call, with no pipe', async () => {

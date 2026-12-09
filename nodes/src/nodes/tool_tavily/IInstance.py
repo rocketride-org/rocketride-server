@@ -38,14 +38,13 @@ import httpx
 from rocketlib import IInstanceBase, tool_function
 
 from ai.common.utils import normalize_tool_input, post_with_retry, validate_public_url
-from ai.egress.client import proxy_refusal
 
 from .IGlobal import IGlobal
 
-#: The search endpoint under the connection's URL (the tavily type has no clientBase).
+#: The search endpoint under Tavily's API.
 TAVILY_SEARCH_PATH = '/search'
 
-#: Each attempt's timeout, in seconds: post_with_retry's default, as before the proxy.
+#: Each attempt's timeout, in seconds: post_with_retry's default.
 TAVILY_REQUEST_TIMEOUT = 30
 
 VALID_SEARCH_DEPTHS = {'basic', 'advanced'}
@@ -162,8 +161,7 @@ class IInstance(IInstanceBase):
                 'error': 'Tavily client is not initialized',
             }
 
-        # No key goes with the request: the proxy writes the connection's
-        # into the authorization header
+        # The key rides on the client's own authorization header
         headers = {'accept': 'application/json'}
 
         try:
@@ -184,16 +182,12 @@ class IInstance(IInstanceBase):
         except httpx.HTTPError as exc:
             status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
             detail = f' (HTTP {status})' if status else ''
-            # The egress proxy's own refusal names why (R344 L2); Tavily's own answer names its status
-            refused = proxy_refusal(exc.response) if isinstance(exc, httpx.HTTPStatusError) else None
             return {
                 'success': False,
                 'query': query,
                 'num_results': 0,
                 'results': [],
-                'error': f'Tavily request refused by the egress proxy: {refused}'
-                if refused
-                else f'Tavily request failed{detail}: {_error_name(exc)}',
+                'error': f'Tavily request failed{detail}: {_error_name(exc)}',
             }
         if not isinstance(body, dict):
             return {

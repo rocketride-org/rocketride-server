@@ -892,7 +892,7 @@ def test_add_route_rejects_duplicate_method_and_path(web_server):
 
 
 def test_add_route_allows_same_path_different_method(web_server):
-    # task_http registers /task under POST/GET/DELETE/PUT — same path with
+    # task_http registers /task under POST/GET/DELETE — same path with
     # distinct methods must keep working.
     web_server.add_route('/multi', _handler, ['POST'])
     web_server.add_route('/multi', _handler, ['GET'])

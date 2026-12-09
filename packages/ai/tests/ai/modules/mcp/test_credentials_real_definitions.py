@@ -47,8 +47,7 @@ def _source_definitions() -> Dict[str, Dict[str, Any]]:
     """Every service this tree's nodes define, by logical type, as authored.
 
     A file with no ``protocol`` defines no service (a property definition
-    file, such as ``core/services.credentials.json``, whose ``credentials``
-    is the shared types, not a node's block) and is left out. The logical
+    file, such as ``core/services.common.json``) and is left out. The logical
     type is the protocol up to its first ``:``, as the engine keys it.
     """
     strip_jsonc = _strip_jsonc()

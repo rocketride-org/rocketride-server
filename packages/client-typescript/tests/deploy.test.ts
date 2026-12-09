@@ -43,6 +43,7 @@ function freshProject(): string {
 /** A minimal valid pipeline for one throwaway project id. */
 function makePipeline(projectId: string) {
 	return {
+		schema: 2,
 		project_id: projectId,
 		name: 'SDK deploy test',
 		components: [
@@ -73,6 +74,7 @@ const SCAN_SOURCE = 'files_1';
 /** A minimal valid pipeline whose one source is a scan, for schedules and run-now. */
 function makeScanPipeline(projectId: string) {
 	return {
+		schema: 2,
 		project_id: projectId,
 		name: 'SDK deploy scan test',
 		components: [
