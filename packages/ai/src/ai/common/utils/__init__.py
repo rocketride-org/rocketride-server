@@ -47,18 +47,23 @@ Public surface:
   allow-list regexes that must pin the scheme and host;
   ``canonicalize_url``, ``url_has_dot_segments`` — the URL form to match
   them against (and send).
+- ``ConnectionOrigin``, ``ConnectionOriginError`` — the https host, port and
+  path a connection names, and the check that holds every URL its key
+  travels to them (``connection_origin``).
 
 Implementations live in submodules (``string_utils``, ``content_blocks``,
 ``tool_args``,
 ``config_utils``, ``agent_tools``, ``file_utils``, ``cuda_utils``, ``hardware``,
 ``http_retry``, ``image_utils``, ``url_utils``, ``process_hooks``,
-``pinned_http``, ``no_env_http``, ``no_env_openai``, ``async_close``, ``url_policy``); this package re-exports them so
+``pinned_http``, ``no_env_http``, ``no_env_openai``, ``async_close``, ``url_policy``, ``connection_origin``); this
+package re-exports them so
 the canonical import path is ``from ai.common.utils import <name>``.
 """
 
 from .agent_tools import langchain_messages_to_transcript, normalize_bound_tools
 from .async_close import close_async_client
 from .config_utils import config_int, parse_bool
+from .connection_origin import ConnectionOrigin, ConnectionOriginError
 from .content_blocks import flatten_content_blocks
 from .file_utils import decode_data_url, guess_filename
 from .cuda_utils import pick_torch_device, pick_torch_dtype, resolve_pipeline_device
@@ -96,6 +101,8 @@ from .url_policy import canonicalize_url, check_allow_pattern, url_has_dot_segme
 from .url_utils import validate_public_url
 
 __all__ = [
+    'ConnectionOrigin',
+    'ConnectionOriginError',
     'HostResolutionError',
     'canonicalize_url',
     'check_allow_pattern',
