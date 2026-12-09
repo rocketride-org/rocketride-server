@@ -66,8 +66,12 @@ from ai.egress.doors import database
 
 from .test_session_clear import RESET, _backend, _Conn
 
-#: The opening of a node transaction with no mode named, on the stand-in connection.
-PLAIN = f'{database._PG_READ_WRITE}; {RESET}; {database._PG_PINNED}; {SESSION_CLEAR}'
+#: The opening of a node transaction with no mode named, on the stand-in connection: the reset and the clear
+#: committed, then the node's transaction, read-write, its isolation, the pins.
+PLAIN = (
+    f'{RESET}; {SESSION_CLEAR}; {database._PG_RECOMMIT}; {database._PG_READ_WRITE}; {transaction_head()}; '
+    f'{database._PG_PINNED}'
+)
 
 
 def _sql(text):
@@ -210,9 +214,9 @@ def test_a_begin_with_no_mode_opens_as_before(monkeypatch):
 
 
 def _opening(head, first=None):
-    """A node transaction's opening: read-write (or ``first``), the reset headed by ``head``, the pins, the clear."""
-    reset = RESET.replace(transaction_head(), head)
-    return f'{first or database._PG_READ_WRITE}; {reset}; {database._PG_PINNED}; {SESSION_CLEAR}'
+    """A node transaction's opening: the reset and the clear committed, then read-write (or ``first``), ``head``, the pins."""
+    own = f'{first or database._PG_READ_WRITE}; {head}; {database._PG_PINNED}'
+    return f'{RESET}; {SESSION_CLEAR}; {database._PG_RECOMMIT}; {own}'
 
 
 @pytest.mark.parametrize(
@@ -230,7 +234,7 @@ def _opening(head, first=None):
     ],
 )
 def test_begins_modes_head_its_one_opening_message(monkeypatch, args, head):
-    # Before every statement that takes a snapshot (the clear's): PostgreSQL takes an isolation level only there. The
+    # Before every statement that takes a snapshot (the node's first): PostgreSQL takes an isolation level only there. The
     # isolation and DEFERRABLE are stated whether named or not, whatever the session's defaults
     _, conn, _ = _begun(monkeypatch, args)
     assert conn.sent == [_opening(head)]
