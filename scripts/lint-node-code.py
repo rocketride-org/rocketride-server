@@ -826,16 +826,18 @@ def is_false(node: Optional[ast.AST]) -> bool:
     return isinstance(node, ast.Constant) and node.value is False
 
 
-def outbound_turns_off(keyword: str, value: Optional[ast.AST]) -> bool:
+def outbound_turns_off(keyword: str, value: Optional[ast.AST], imports: Optional[Dict[str, str]] = None) -> bool:
     """
     Whether an OUTBOUND_OFF_KEYWORDS keyword's value turns checking off, as far as the rule can tell.
 
     ``ssl`` only when it is a literal False (a context there is a context like any other). The others unless the
-    value is a literal that keeps checking on (OUTBOUND_ON_VALUES) or ssl's ``CERT_REQUIRED``.
+    value is a literal that keeps checking on (OUTBOUND_ON_VALUES) or ssl's ``CERT_REQUIRED``, under any name the
+    file imports it by (``from ssl import CERT_REQUIRED as REQUIRED``).
 
     Args:
         keyword: The keyword, dict key or subscript.
         value: Its value.
+        imports: The file's imports (file_imports), to read an imported name through.
 
     Returns:
         True when the site is refused.
@@ -845,7 +847,7 @@ def outbound_turns_off(keyword: str, value: Optional[ast.AST]) -> bool:
     # A bool or a text only: 1 == True, and an integer is no spelling of these settings
     if isinstance(value, ast.Constant) and isinstance(value.value, (bool, str)) and value.value in OUTBOUND_ON_VALUES:
         return False
-    name = dotted_name(value) if value is not None else None
+    name = resolve_imported(dotted_name(value), imports or {}) if value is not None else None
     return not (name and name.endswith('CERT_REQUIRED'))
 
 
@@ -2736,6 +2738,9 @@ class FileLint:
                     self.add('outbound-client', node, f'from {node.module} import * in node code: {OUTBOUND_ADVICE}')
                 continue
             if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                if isinstance(node, ast.AnnAssign) and node.value is None:
+                    # An annotation alone (self.verify_mode: int) writes nothing
+                    continue
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 value = node.value
                 for target in targets:
@@ -2744,7 +2749,9 @@ class FileLint:
                         if not self.outbound_excepted(target, receiver, target.attr, parents, value):
                             self.add('outbound-client', target, f'.{target.attr} = in node code: {OUTBOUND_ADVICE}')
                     key = subscript_key(target)
-                    if key in OUTBOUND_KEYWORDS or (key in OUTBOUND_OFF_KEYWORDS and outbound_turns_off(key, value)):
+                    if key in OUTBOUND_KEYWORDS or (
+                        key in OUTBOUND_OFF_KEYWORDS and outbound_turns_off(key, value, imports)
+                    ):
                         if not self.outbound_excepted(target, dotted_name(target.value), key, parents, value):
                             self.add('outbound-client', target, f"['{key}'] = in node code: {OUTBOUND_ADVICE}")
                 continue
@@ -2755,7 +2762,9 @@ class FileLint:
                         aiohttp_spread = aiohttp_spread or self.is_aiohttp_kwargs(value, imports)
                         continue
                     key = key_node.value if isinstance(key_node, ast.Constant) else None
-                    if key in OUTBOUND_KEYWORDS or (key in OUTBOUND_OFF_KEYWORDS and outbound_turns_off(key, value)):
+                    if key in OUTBOUND_KEYWORDS or (
+                        key in OUTBOUND_OFF_KEYWORDS and outbound_turns_off(key, value, imports)
+                    ):
                         if not self.outbound_excepted(key_node, owner, key, parents, value):
                             self.add('outbound-client', key_node, f"'{key}': in node code: {OUTBOUND_ADVICE}")
                 continue
@@ -2770,7 +2779,7 @@ class FileLint:
                 aiohttp_sessions.append(
                     (node, name or 'aiohttp.ClientSession', session_variable(node, parents), spreads)
                 )
-            if spreads:
+            if spreads and full != 'aiohttp.ClientSession':
                 aiohttp_spread = True
             if isinstance(node.func, ast.Attribute) and node.func.attr in AIOHTTP_REQUESTS:
                 receiver = dotted_name(node.func.value)
@@ -2788,7 +2797,7 @@ class FileLint:
             helper = None
             for keyword in node.keywords:
                 if keyword.arg in OUTBOUND_OFF_KEYWORDS:
-                    if outbound_turns_off(keyword.arg, keyword.value) and not self.outbound_excepted(
+                    if outbound_turns_off(keyword.arg, keyword.value, imports) and not self.outbound_excepted(
                         node, name, keyword.arg, parents, keyword.value
                     ):
                         self.add('outbound-client', keyword.value, f'{keyword.arg}= in node code: {OUTBOUND_ADVICE}')
@@ -2814,12 +2823,21 @@ class FileLint:
                 self.add('outbound-client', keyword.value, f'{keyword.arg}= in node code: {OUTBOUND_ADVICE}')
 
         # An aiohttp session whose requests take neither the operator's proxy nor its CA, and nothing written says
-        # so. A session handed the kwargs when it is built passes. One bound to a variable whose requests this file
+        # so. A session handed the kwargs when it is built is refused: aiohttp's ClientSession takes no ssl
+        # keyword, so it raises once the operator names a CA. One bound to a variable whose requests this file
         # makes passes when every one of them spreads the kwargs. Any other (unbound, or its requests made in
-        # another file) passes when this file spreads them anywhere (file-local: see the docstring)
+        # another file) passes when this file spreads them on a request anywhere (file-local: see the docstring)
         for session, written, variable, built_with in aiohttp_sessions:
+            if built_with:
+                self.add(
+                    'outbound-client',
+                    session,
+                    f'{written}(**aiohttp_kwargs()) in node code: a ClientSession takes no ssl keyword, so it '
+                    'raises once the operator names a CA; spread aiohttp_kwargs on each request instead',
+                )
+                continue
             made = requests.get(variable, []) if variable else []
-            if built_with or (all(made) if made else aiohttp_spread):
+            if all(made) if made else aiohttp_spread:
                 continue
             self.add('outbound-client', session, f'{written}() in node code: {OUTBOUND_AIOHTTP_ADVICE}')
 
@@ -3929,10 +3947,21 @@ class FileLint:
         # Step 2: every store of an instance value into a shared holder
         for sub in ast.walk(method):
             if isinstance(sub, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                carried = holds_self(sub.value)
-                if not carried:
-                    continue
-                for target in sub.targets if isinstance(sub, ast.Assign) else [sub.target]:
+                # Each target with the value it receives: an unpacking of a literal of the same length pairs them
+                # (self.IGlobal.current, count = self, 0), so only the target that receives an instance value is it
+                pairs = []
+                for whole in sub.targets if isinstance(sub, ast.Assign) else [sub.target]:
+                    unpacked = (
+                        isinstance(whole, (ast.Tuple, ast.List))
+                        and isinstance(sub.value, (ast.Tuple, ast.List))
+                        and len(whole.elts) == len(sub.value.elts)
+                        and not any(isinstance(part, ast.Starred) for part in (*whole.elts, *sub.value.elts))
+                    )
+                    pairs.extend(zip(whole.elts, sub.value.elts) if unpacked else [(whole, sub.value)])
+                for target, value in pairs:
+                    carried = holds_self(value)
+                    if not carried:
+                        continue
                     if isinstance(target, ast.Name):
                         where = f'the module global {target.id}' if target.id in declared else None
                     elif isinstance(target, (ast.Attribute, ast.Subscript)):
