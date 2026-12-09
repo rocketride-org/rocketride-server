@@ -17,9 +17,9 @@
 	//
 	// Required:
 	//		Capabilities are flags that change the behavior of the underlying engine.
-	//		"experimental" marks this node as not yet production-ready: the request
-	//		shape is read from Bright Data's documentation, but no live account has
-	//		exercised it end to end.
+	//		"experimental" marks this node as not yet production-ready: search has
+	//		passed a live run, but page fetch has not, because Web Unlocker needs a
+	//		verified business or school email and a payment method.
 	//
 	"capabilities": ["invoke", "experimental"],
 	//

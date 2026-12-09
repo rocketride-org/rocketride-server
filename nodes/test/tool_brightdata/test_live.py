@@ -15,9 +15,8 @@ key. It spends two Bright Data credits.
     ROCKETRIDE_BRIGHTDATA_UNLOCKER_ZONE  name of a Web Unlocker API zone
     ROCKETRIDE_BRIGHTDATA_SERP_ZONE      name of a SERP API zone
 
-The run settles the open question in the README: whether ``brd_json=1`` is
-accepted in the search URL. If the search test fails with "not parsed JSON",
-the flag must move to the request body.
+A passing search test confirms ``brd_json=1`` works in the search URL together
+with ``format: json`` and ``data_format: parsed``.
 """
 
 from __future__ import annotations

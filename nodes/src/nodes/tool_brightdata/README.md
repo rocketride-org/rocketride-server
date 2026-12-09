@@ -57,11 +57,11 @@ Create an API key in the Bright Data control panel and paste it into **API Key**
 
 ### Experimental
 
-The node is marked `experimental`. Its request and response shapes are read from Bright Data's documentation, and the unit tests run against faked responses, but the node's own code has not yet been run against a live account. A live test, skipped unless `ROCKETRIDE_BRIGHTDATA_API_KEY`, `ROCKETRIDE_BRIGHTDATA_UNLOCKER_ZONE` and `ROCKETRIDE_BRIGHTDATA_SERP_ZONE` are set, spends two credits on one search and one fetch.
+The node is marked `experimental` until both tools have passed a live run. Search has: a live Google query against a SERP zone returned parsed results through `brightdata_search`. Fetch has not, because Web Unlocker needs a verified business or school email and a payment method, which a free personal account does not have. A live test, skipped unless `ROCKETRIDE_BRIGHTDATA_API_KEY`, `ROCKETRIDE_BRIGHTDATA_UNLOCKER_ZONE` and `ROCKETRIDE_BRIGHTDATA_SERP_ZONE` are set, spends two credits on one search and one fetch.
 
 ### Parsed results
 
-A search sends the request Bright Data's own playground generates for a SERP zone: the search URL carries `brd_json=1`, and the body sets `format` to `json` and `data_format` to `parsed`. The results come from the `organic` list of the parsed response. When the response is not JSON, the tool returns an error that names the SERP zone as the first thing to check.
+A search sends the request Bright Data's own playground generates for a SERP zone, and a live run confirmed it works: the search URL carries `brd_json=1`, and the body sets `format` to `json` and `data_format` to `parsed`. The results come from the `organic` list of the parsed response. When the response is not JSON, the tool returns an error that names the SERP zone as the first thing to check.
 
 ### Credits and retries
 
