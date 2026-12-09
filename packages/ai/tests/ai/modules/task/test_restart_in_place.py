@@ -1070,7 +1070,7 @@ async def test_a_request_waiting_for_its_engine_when_a_restart_moves_the_spec_is
     await sharing._idle_out(ts, clock)
     assert control.dormant
 
-    async def slow_acquire(key, build, hold):
+    async def slow_acquire(key, build, hold, address=''):
         """The start gate, with a restart landing while the request waits in it."""
         # The restart lands while this request is in the start gate
         await _restart(ts, control, _rewired())
