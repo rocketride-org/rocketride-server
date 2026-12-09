@@ -3696,7 +3696,7 @@ async def test_a_dormant_controls_restart_asks_the_pre_launch_refusal_again(
     catalog, engines, clock, deployments, monkeypatch, hosted
 ):
     """Item 9: ensure_engine refuses, in Step 7's words, a dormant control whose values now fill a placeholder with
-    the engine's $ENV[...] macro, before it starts an engine or takes a hold; a self-hosted engine starts it again.
+    the engine's $ENV[...] macro, before it starts an engine or takes a hold, on every engine, self-hosted included.
 
     The control's values are set by hand: ensure_engine itself reloads none (``control.env`` is set by
     ``_build_spec`` and by a restart's ``apply``), so the check reads the rules (hosted or not, the engine's
@@ -3712,10 +3712,6 @@ async def test_a_dormant_controls_restart_asks_the_pre_launch_refusal_again(
     control.env = {'ROCKETRIDE_TONE': '$ENV[ROCKETRIDE_OPENAI_KEY]'}
     monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: hosted)
 
-    if hosted:
-        with pytest.raises(ValueError, match=r'prompt_1: config\.instructions\[0\] holds \$ENV\[\.\.\.\]'):
-            await ts.ensure_engine(control)
-        assert control.dormant and control.task is stopped
-    else:
-        engine = await ts.ensure_engine(control)
-        assert engine is not stopped and control.task is engine
+    with pytest.raises(ValueError, match=r'prompt_1: config\.instructions\[0\] holds \$ENV\[\.\.\.\]'):
+        await ts.ensure_engine(control)
+    assert control.dormant and control.task is stopped
