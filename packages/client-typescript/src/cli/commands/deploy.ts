@@ -39,7 +39,7 @@ import { Command } from 'commander';
 import { resolveTeamArg } from '../../client/deploy-helpers';
 import { Deployment, DeployHistoryEntry } from '../../client/types';
 import { Output } from '../output';
-import { addDeployConnectionOptions, connectDeploy, promptLine, runCliCommand, formatWhen } from '../common';
+import { addDeployConnectionOptions, connectDeploy, promptLine, runCliCommand, formatWhen, parsePositiveCount } from '../common';
 
 /**
  * A typed `--team` as the wire takes it: passed through, for the server to
@@ -524,14 +524,14 @@ Examples:
 		.command('set <project> <source> <cron>')
 		.description("Set a source's schedule (5-field cron), or 'none' to clear it")
 		.option('--team <team>', 'Team the deployment belongs to (@me, @<team>, =team/<tid>, or @public)', '')
-		.option('--ttl <seconds>', 'Run window in seconds (fixed window)')
+		.option('--ttl <seconds>', 'Run window in seconds (fixed window)', parsePositiveCount)
 		.action(async (project, source, cron, options) => {
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
 				const schedule = cron === 'none' ? null : cron;
 				const deployment = await client.deploy.setSchedule(project, source, schedule, teamArgOf(options.team), {
-					ttl: options.ttl !== undefined ? parseInt(options.ttl, 10) : undefined,
+					ttl: options.ttl,
 				});
 				out.line(schedule ? `Schedule set for ${project}/${source}: ${schedule}` : `Schedule cleared for ${project}/${source}.`);
 				out.result({ deployment });
@@ -564,12 +564,12 @@ Examples:
 	const schedulePreviewCmd = scheduleCmd
 		.command('preview <cron>')
 		.description('Validate a cron expression and show its next occurrences')
-		.option('--count <num>', 'Number of occurrences to show', '5')
+		.option('--count <num>', 'Number of occurrences to show', parsePositiveCount, 5)
 		.action(async (cron, options) => {
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const preview = await client.deploy.preview(cron, parseInt(options.count, 10));
+				const preview = await client.deploy.preview(cron, options.count);
 				if (preview.valid === false) {
 					out.line(`Invalid: ${preview.error || 'unknown reason'}`);
 					out.result(preview);

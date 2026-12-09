@@ -40,18 +40,14 @@ import signal
 import sys
 from typing import Any, Dict, List, Optional
 
-from ..utils.common import connect_client, run_cli_command
+from ..utils.common import connect_client, parse_count, run_cli_command
 from ..utils.output import Output
 
 # Option grammars, identical in both CLIs
 _DECIMAL = re.compile(r'[0-9]+\.?[0-9]*|\.[0-9]+')
-_COUNT = re.compile(r'[0-9]+')
 
 # How long `profile list` waits for one task's status before giving up on it
 _LIST_TIMEOUT_SECONDS = 10
-
-# Number.MAX_SAFE_INTEGER: the largest count the TypeScript CLI holds exactly
-_MAX_EXACT_COUNT = 2**53 - 1
 
 
 def _seconds(value: float) -> str:
@@ -81,20 +77,6 @@ def _parse_decimal(text: Optional[str]) -> Optional[float]:
         return None
     value = float(text)
     return value if math.isfinite(value) else None
-
-
-def _parse_count(text: Optional[str]) -> Optional[int]:
-    """
-    Parse a non-negative integer exactly as typed, or None when it is not an exact one.
-
-    Python counts as high as you like, but past 2^53 a JavaScript number no
-    longer holds the digits it was given; the same range is refused here so
-    both CLIs answer a given count alike.
-    """
-    if text is None or not _COUNT.fullmatch(text):
-        return None
-    value = int(text)
-    return value if value <= _MAX_EXACT_COUNT else None
 
 
 def _fail_without_token(out: Output, verb: str) -> int:
@@ -440,13 +422,13 @@ async def run_profile(args) -> int:
         if subcommand == 'tree':
             thread = None
             if args.thread is not None:
-                thread = _parse_count(args.thread)
+                thread = parse_count(args.thread)
                 if thread is None:
                     return out.fail("--thread must be a thread id from 'rocketride profile threads'")
             min_pct = _parse_decimal(args.min_pct)
             if min_pct is None or min_pct > 100:
                 return out.fail('--min-pct must be a number from 0 to 100')
-            max_depth = _parse_count(args.max_depth)
+            max_depth = parse_count(args.max_depth)
             if max_depth is None or max_depth < 1:
                 return out.fail('--max-depth must be a positive integer')
             client = await connect_client(args.uri, args.apikey)
