@@ -357,6 +357,43 @@ test('a setting the schema declares but the form does not draw gets the sentence
 	assert.match(text, /this form does not show that setting/);
 });
 
+test('a declared branch whose stored value is not a block is told to nest it, not to remove it', () => {
+	// `gpt-4` IS a branch this node declares, so "this node has no such setting; remove it from the
+	// pipeline file" was wrong twice: it names a setting the node offers, and it asks for the value to
+	// be deleted rather than written as the block it belongs in. The cause is that `declaredPaths`
+	// holds LEAVES, so no group or branch is ever in it; the problem's own `unknownKey` is what that
+	// sentence belongs to
+	const selector: ServiceProperty[] = [
+		{
+			name: 'model',
+			type: 'string',
+			default: 'gpt-5.2',
+			path: 'model',
+			enum: {
+				'gpt-5.2': { properties: [{ name: 'temperature', type: 'number', path: 'gpt-5.2.temperature' }] },
+				'gpt-4': { properties: [{ name: 'penalty', type: 'number', path: 'gpt-4.penalty' }] },
+			},
+		} as ServiceProperty,
+	];
+	const form = holdForm(selector, { model: 'gpt-5.2', 'gpt-4': 2 }, undefined, { onError: false });
+
+	const text = bannerText(form.draw());
+	assert.ok(text, 'no banner for a stored value that cannot be saved');
+	assert.match(text, /gpt-4/);
+	assert.match(text, /must be a group of settings/);
+	assert.match(text, /write them nested under it/);
+	assert.doesNotMatch(text, /no such setting/);
+	assert.equal(form.submit(), false);
+
+	// THE PAIR, so the unknown-key sentence is not lost with it: a key the
+	// node declares nowhere still says that, and still says to remove it
+	const unknown = holdForm(selector, { model: 'gpt-5.2', tempreature: 1 }, undefined, { onError: false });
+	const said = bannerText(unknown.draw());
+	assert.ok(said, 'no banner for an unknown key');
+	assert.match(said, /tempreature/);
+	assert.match(said, /no such setting; remove it from the pipeline file/);
+});
+
 test('a value under a selector branch that is not chosen is no problem at all, so there is no banner', () => {
 	// Why the class is absent rather than hidden: validateConfig skips unreachable leaves in both of
 	// its value steps, and walkStored skips every path the schema declares. If someone later makes
