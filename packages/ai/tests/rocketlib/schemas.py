@@ -23,7 +23,7 @@
 # =============================================================================
 
 """
-Resolved-schema fixtures in the shape the engine emits (plan §5.6.1 / §5.1).
+Resolved-schema fixtures in the shape the engine emits (plan Â§5.6.1 / Â§5.1).
 
 Every leaf carries a dotted ``path``; a selector is an enum keyed by value whose
 branches resolve at the selector's own level; a leaf referenced by the identical
@@ -163,25 +163,6 @@ QDRANT: Dict[str, Any] = {
         _leaf('collection', 'collection', type='string', default='documents'),
     ],
     'params': [],
-}
-
-
-# ==== Patterned: leaves whose schema asks for a form ========================
-
-#: A node whose schema names the form of a value, which the resolver now holds it to. The
-#: ``prefix`` leaf's pattern is the shape a real one has (``tool_redis``'s key prefix); ``label``
-#: carries a pattern that does not compile, which is a schema defect and must not refuse a save.
-PATTERNED: Dict[str, Any] = {
-    'title': 'Patterned',
-    'protocol': 'patterned://',
-    'properties': [
-        _leaf('type', 'type', type='constant', default='patterned'),
-        _leaf('prefix', 'prefix', type='string', default='rr:', pattern='^[A-Za-z0-9:_-]{0,127}:$'),
-        _leaf('account', 'account', type='string', pattern='^[a-z0-9]{3,24}$', minLength=3, maxLength=24),
-        _leaf('note', 'note', type='string', default='', pattern='^[ -~]*$'),
-        _leaf('label', 'label', type='string', default='x', pattern='^(unclosed'),
-        _leaf('count', 'count', type='integer', default=1, minimum=0),
-    ],
 }
 
 

@@ -74,7 +74,7 @@ ENGINE_OWNED_KEYS = frozenset({'secureParameters'})
 
 #: Written by the server, never by a node author or a pipeline: the root key
 #: under which a node whose service declares ``credentials`` finds its
-#: credential's resolved value (egress proxy plan §4), read by ``self.server``.
+#: credential's resolved value (egress proxy plan Â§4), read by ``self.server``.
 #: The resolver skips it like the engine-owned section; it is no setting, and
 #: a services.json that declares a root setting, group or branch by this name
 #: is refused, since the server's value would land in it.
@@ -406,11 +406,9 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
         problems.append(f'"{key}" must be one of {allowed}')
 
     if kind in ('number', 'integer'):
-        # A number that is not finite defeats every bound below it, because every comparison with
-        # NaN is False -- so `nan` satisfied `minimum`, `maximum` and both exclusive bounds at
-        # once, and `inf` satisfied any minimum. Refused first, so the bounds are only ever asked
-        # of a number they can actually answer for. `float('nan')` does not arrive from strict
-        # JSON, but a config reaches here from YAML, from a Python caller and from a store row too.
+        # A number that is not finite defeats every bound below it: every comparison with NaN is
+        # False, so nan satisfies all of them at once and inf satisfies any minimum. Refused first,
+        # so the bounds are only asked of a number they can answer for.
         if isinstance(value, float) and not math.isfinite(value):
             problems.append(f'"{key}" must be a finite number')
             return
@@ -419,10 +417,9 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
             problems.append(f'"{key}" must be >= {descriptor["minimum"]}')
         if 'maximum' in descriptor and value > descriptor['maximum']:
             problems.append(f'"{key}" must be <= {descriptor["maximum"]}')
-        # The exclusive bounds, which the schemas in this tree ask for and nothing enforced:
-        # tool_redis declares `exclusiveMinimum: 0` on both of its timeouts, so a connect timeout
-        # of 0 resolved and reached the client as a timeout that cannot be waited for. Written in
-        # the draft-6 form the schemas use (a number, not the draft-4 boolean beside `minimum`).
+        # The exclusive bounds, written in the draft-6 form the schemas use (a number, not the
+        # draft-4 boolean beside `minimum`). tool_redis declares exclusiveMinimum 0 on both of its
+        # timeouts, so a connect timeout of 0 reached the client until these were read.
         if 'exclusiveMinimum' in descriptor and value <= descriptor['exclusiveMinimum']:
             problems.append(f'"{key}" must be > {descriptor["exclusiveMinimum"]}')
         if 'exclusiveMaximum' in descriptor and value >= descriptor['exclusiveMaximum']:
@@ -432,24 +429,6 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
             problems.append(f'"{key}" must be at least {descriptor["minLength"]} characters')
         if 'maxLength' in descriptor and len(value) > descriptor['maxLength']:
             problems.append(f'"{key}" must be at most {descriptor["maxLength"]} characters')
-        # The form the schema asks for, which was written and never enforced: a setting its own
-        # schema refuses resolved anyway, so a node could start on a value the form would have
-        # rejected -- met in R7, where an old scope value resolved as though it were current.
-        # A search, not a full match, because that is what `pattern` means in JSON Schema; the
-        # patterns in this tree anchor themselves with ^ and $ where they mean to.
-        # The pattern is named, never the value: it comes from the schema and is safe to print,
-        # while a secret pasted into the wrong field must not be -- the same rule as the bounds.
-        pattern = descriptor.get('pattern')
-        if isinstance(pattern, str) and pattern:
-            try:
-                matched = re.search(pattern, value) is not None
-            except re.error:
-                # A pattern that does not compile is the schema's defect, not this value's, and
-                # refusing every save over it would be worse than checking nothing. It is caught
-                # where it can be fixed instead: a test compiles every pattern every node ships.
-                matched = True
-            if not matched:
-                problems.append(f'"{key}" must have the form {pattern}')
     elif kind == 'array':
         if 'minItems' in descriptor and len(value) < descriptor['minItems']:
             problems.append(f'"{key}" must have at least {descriptor["minItems"]} items')
