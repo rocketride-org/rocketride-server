@@ -67,6 +67,9 @@ def node_modules(monkeypatch: pytest.MonkeyPatch):
     utils_module.HostResolutionError = pinned_http.HostResolutionError
     utils_module.pinned_session = pinned_http.pinned_session
     utils_module.resolve_public_addresses = pinned_http.resolve_public_addresses
+    connection_origin = load_shared_util('connection_origin')
+    utils_module.ConnectionOrigin = connection_origin.ConnectionOrigin
+    utils_module.ConnectionOriginError = connection_origin.ConnectionOriginError
     monkeypatch.setitem(sys.modules, 'ai', types.ModuleType('ai'))
     monkeypatch.setitem(sys.modules, 'ai.common', types.ModuleType('ai.common'))
     monkeypatch.setitem(sys.modules, 'ai.common.utils', utils_module)
