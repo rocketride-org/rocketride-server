@@ -51,6 +51,7 @@ __all__ = [
     'from_section',
     'httpx_kwargs',
     'launch_members',
+    'outbound_session',
     'read_settings',
     'requests_kwargs',
     'set_current',
@@ -501,3 +502,28 @@ def requests_kwargs() -> Dict[str, Any]:
     if outbound.ca_pem:
         kwargs['verify'] = _bundle_path()
     return kwargs
+
+
+def outbound_session(session: Any) -> Any:
+    """
+    Give a ``requests`` session another library built the outbound setting a node's own session has.
+
+    For a session a node does not build itself (google-auth's ``AuthorizedSession``, say), where
+    :func:`~ai.common.utils.no_env_http.no_cookie_session` cannot be used: it then reads nothing from the
+    process environment (no proxy, ``.netrc`` or CA bundle variable), and, when the install names them,
+    sends through the operator's proxy and verifies against the roots :func:`requests_kwargs` names. Unset,
+    only ``trust_env`` changes: the session's own proxies and verification stay as they were.
+
+    Args:
+        session: The ``requests.Session`` (or a subclass) to configure.
+
+    Returns:
+        The same session.
+    """
+    session.trust_env = False
+    outbound = requests_kwargs()
+    if 'proxies' in outbound:
+        session.proxies.update(outbound['proxies'])
+    if 'verify' in outbound:
+        session.verify = outbound['verify']
+    return session
