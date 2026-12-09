@@ -81,7 +81,7 @@ without the whitespace around it, but for a field its type keeps exactly
 (``credential_types.trimmed_fields``). An ``update`` that changes any
 non-secret field other than the scopes list
 (``credential_types.sending_fields``) carries a new key
-(``secretFields`` holding a field; ``{}`` is none), checked on the row read
+(``secretFields`` holding a field), checked on the row read
 and again inside the keyring's write: a connection's key goes only where it
 was entered for. An update carrying a key, or clearing it, states where the
 person sees it go (``destination``: the sending fields as the form showed
@@ -169,6 +169,7 @@ from ai.egress.keyring import (
     KeyringAdmin,
     KeyringBackend,
     ScopeEdit,
+    SecretEdit,
     StoredRow,
     keyring_backend,
     secret_fields,
@@ -692,6 +693,18 @@ def _admin(verb: str, *calls: str) -> KeyringAdmin:
 
 #: The refusal of a fields update by a keyring whose update cannot check where a connection's key goes inside its
 #: own write (a keyring of another release than the server's).
+#: A keyring of an earlier release, whose update replaces a connection's secret fields whole
+_NO_SECRET_EDIT = (
+    "This server's keyring cannot change one secret field of a connection and keep the others, so it would drop "
+    'every secret field this save leaves out: update the keyring to this release'
+)
+
+#: secretFields {} in an update: a field left out is kept, so it would change nothing
+_NO_EMPTY_SECRET_FIELDS = (
+    'secretFields names at least one secret field: a secret field left out of an update is kept. To remove a '
+    "connection's secret, delete the connection"
+)
+
 _NO_KEY_GUARD = (
     "This server's keyring cannot check, inside its own write, where a connection's key goes, so it cannot change "
     'these fields without the key: enter the key again with the change, or update the keyring to this release'
@@ -741,7 +754,8 @@ def _row_check(
     Args:
         kind: The credential type.
         ctype: Its form.
-        secrets: The secret fields this save gives (they replace the kept ones whole); None when it keeps them.
+        secrets: The secret fields this save gives when they replace the kept ones whole (a move of where the
+            key goes); None when it keeps them or edits them, and the check reads what the write would hold.
 
     Returns:
         The check, as :data:`ai.egress.keyring.RowCheck` takes it.
@@ -780,6 +794,7 @@ def _check_declared(
     secrets: Optional[Mapping[str, Any]],
     *,
     field: str = 'type',
+    secrets_whole: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """
     Refuse fields a connection of a type does not declare, by the paths the type's fields have.
@@ -787,17 +802,20 @@ def _check_declared(
     A node reads a connection's fields and secret by those paths (Qdrant's
     ``url`` and ``apikey``), so a field kept under any other name
     (``qdrant.url``, ``token``) would be listed and chosen, and then missing
-    when the node reads it. Each of ``fields`` and ``secretFields``
-    replaces what the connection held, so each one given holds every field
-    of its kind the type requires; one not given is kept (an update that
-    sends only a rotation keeps the fields). The caller trims the values
-    first (``credential_types.trimmed_fields``), so a value of spaces alone
-    is an empty one.
+    when the node reads it. ``fields`` replaces what the connection held, so
+    it holds every field the type requires; so does ``secretFields`` given
+    whole (a create, or an update that moves where the key goes). Given as
+    an edit (``secrets_whole`` False), each secret field replaces its own
+    and the held ones are kept, so only its names are checked. One not given
+    is kept (an update that sends only a rotation keeps the fields). The
+    caller trims the values first (``credential_types.trimmed_fields``), so
+    a value of spaces alone is an empty one.
 
     Args:
         kind: The credential type.
         fields: The non-secret fields given, by path, or None when not given.
         secrets: The secret fields given, by path, or None when not given.
+        secrets_whole: Whether ``secrets`` replaces the held ones whole.
         field: The argument a type the server does not know is refused as
             (``type`` for a create, ``credentialId`` for an update).
 
@@ -833,6 +851,9 @@ def _check_declared(
                 argument,
                 f'{argument} names {", ".join(unknown)}: no {what} of a {kind} connection, which takes {takes}',
             )
+        if argument == 'secretFields' and not secrets_whole:
+            # An edit: each given field replaces its own and the held ones are kept, so a required one is held
+            continue
         missing = [name for name, required in declared.items() if required and given.get(name) in (None, '', [], {})]
         if missing:
             raise _refuse(argument, f'A {kind} connection needs {", ".join(missing)} in {argument}')
@@ -2067,13 +2088,16 @@ class CredentialsCommands(DAPConn):
                 ``scopes`` among them replaces what the connection allows,
                 and without it that is kept; one that changes where the
                 connection's secret goes, or how safely, comes with a new
-                key: ``secretFields`` holding a field, never ``{}``);
-                ``secretFields`` (new secret
-                fields by path, sealed as ``create`` seals them, replacing
-                the old, every required one included: ``{}`` clears a key
-                its type does not require, and is refused for one it does;
+                key: ``secretFields`` holding a field);
+                ``secretFields`` (new secret fields by path, sealed as
+                ``create`` seals them: each replaces the field it names and
+                every other held field is kept, applied in the keyring's write
+                to the secret it holds then; on an update that moves where the
+                key goes they replace the held ones whole instead, every
+                required one included, so no held field reaches the new
+                place; ``{}`` is refused, since it would change nothing;
                 omitted keeps the secret); ``destination`` (beside
-                ``secretFields``, ``{}`` included, on a type whose sending
+                ``secretFields``, on a type whose sending
                 fields decide where its key goes: those fields as the person
                 entering the key sees them, ``{"url": "https://..."}``, as
                 ``sendingTo`` reports them; it must be where the connection
@@ -2096,10 +2120,11 @@ class CredentialsCommands(DAPConn):
                 well formed, nothing to change, a field its type does not
                 declare under that path and kind (or a type the server no
                 longer knows, as ``credentialId``), a required field left
-                out of the ``fields`` or ``secretFields`` given, or a field
+                out of the ``fields`` given or of ``secretFields`` given
+                whole (a move), ``secretFields`` ``{}``, or a field
                 both secret and not as the credential would be: the fields
-                given, else those it keeps, against the secret fields given,
-                else those it keeps (whose names alone are read, so
+                given, else those it keeps, against the secret fields given
+                with those it keeps (whose names alone are read, so
                 ``fields`` without ``secretFields`` is refused for a
                 credential not active), a Basic user holding ":" or none or
                 two of the type's ``oneOf`` groups as the credential would be
@@ -2107,7 +2132,7 @@ class CredentialsCommands(DAPConn):
                 connection holding a secret sends it, or how safely (a
                 field of ``credential_types.sending_fields``: any
                 non-secret field but the scopes list), without a new
-                key (``{}`` is none; as ``fields.<field>``: "Changing
+                key (as ``fields.<field>``: "Changing
                 <field> needs the key entered again ..."), checked on the
                 row read and again inside the keyring's write; for
                 ``secretFields`` on a type with sending fields, no
@@ -2136,6 +2161,9 @@ class CredentialsCommands(DAPConn):
                 raise _refuse('status', f'status is {" or ".join(SETTABLE_STATUSES)}')
             changes['status'] = args['status']
         secrets = args.get('secretFields')
+        if isinstance(secrets, dict) and not secrets:
+            # Once the way to clear every optional key; a field left out is now kept, so {} would change nothing
+            raise _refuse('secretFields', _NO_EMPTY_SECRET_FIELDS)
         if secrets is not None:
             changes['secret'] = _sealed_secret(secrets)
             _apart(changes.get('fields') or {}, secrets)
@@ -2156,9 +2184,10 @@ class CredentialsCommands(DAPConn):
         if not self._credentials_acts_for(caller):
             raise SessionChanged(NOT_YOURS_TO_CHANGE)
 
-        # Only fields its type declares, under their paths: new fields or
-        # secret fields replace those held, so each holds the required ones;
-        # one not given is kept. A scoped type's scopes are the row's, not a field
+        # Only fields its type declares, under their paths: new fields replace
+        # those held, so they hold the required ones; secret fields each replace
+        # their own, the held ones kept; one not given is kept. A scoped type's
+        # scopes are the row's, not a field
         ctype = credential_types().get(row.provider)
         # Each text value, plain and secret, without the whitespace around it, now its
         # type is known; one left empty is refused as an empty one is
@@ -2167,7 +2196,25 @@ class CredentialsCommands(DAPConn):
         if isinstance(secrets, dict):
             secrets = trimmed_fields(ctype, secrets)
             changes['secret'] = _sealed_secret(secrets)
-        normalized = _check_declared(row.provider, changes.get('fields'), secrets, field='credentialId')
+        normalized = _check_declared(
+            row.provider, changes.get('fields'), secrets, field='credentialId', secrets_whole=False
+        )
+        # Whether the secret fields given replace the held ones whole: on an update that moves where the
+        # connection's key goes, so no held field reaches the new place (origins.KeyGuard), and when they are
+        # every secret field the type declares, so nothing held is left to keep (and a seal that no longer opens
+        # is still replaced, never opened). Any other save edits them in the keyring's write: each given field
+        # replaces its own and every other held one is kept
+        whole = False
+        if secrets is not None:
+            resolved = catalogue_types().get(row.provider)
+            declared_secrets = set(field_paths(resolved)[1]) if resolved is not None else set()
+            whole = bool(declared_secrets) and declared_secrets <= set(secrets)
+        if secrets is not None and normalized is not None and not whole:
+            moving = _key_guard(row.provider, normalized, writes_fields=True)
+            whole = moving is not None and bool(moving.moved(row))
+        if whole:
+            # Replaced whole, so every required secret field is among those given
+            _check_declared(row.provider, None, secrets, field='credentialId')
         if 'fields' in changes:
             changes['fields'], scopes = _split_scopes(row.provider, normalized)
             if scopes is not None and loaded is not None:
@@ -2179,13 +2226,23 @@ class CredentialsCommands(DAPConn):
                 raise _refuse('scopesLoaded', _LOADED_ALONE)
 
         # Step 3: a field is secret or not, never both, as the credential will
-        # be: the fields given, else those it keeps; the secret fields given,
-        # else the names of those it keeps, read without their values
+        # be: the fields given, else those it keeps; the secret fields given
+        # (with those it keeps, for an edit), else the names of those it keeps,
+        # read without their values. A credential not active opens no secret
+        # here: an edit of its fields is checked on the given ones, and the
+        # keyring's own check (row_check) reads what its write would hold
         secret_names: Iterable[str] = ()
+        names_known = True
         if 'fields' in changes or secrets is not None:
             plain = changes['fields'] if 'fields' in changes else effective_fields(ctype, row)
-            if secrets is not None:
+            if secrets is not None and (whole or row.status != 'active'):
                 secret_names, secrets_held = set(secrets), held_fields(secrets)
+                names_known = whole
+            elif secrets is not None:
+                kept_names, kept_held = await _secret_names(backend, row, ctype)
+                if not self._credentials_acts_for(caller):
+                    raise PermissionError(NOT_YOURS_TO_CHANGE)
+                secret_names, secrets_held = set(kept_names) | set(secrets), kept_held | held_fields(secrets)
             else:
                 secret_names, secrets_held = await _secret_names(backend, row, ctype)
             _apart(plain, secret_names, 'fields' if 'fields' in changes else 'secretFields')
@@ -2208,14 +2265,23 @@ class CredentialsCommands(DAPConn):
                     kept_scopes = list(row.scopes or ())
                 if kept_scopes:
                     held = held | {SCOPES_FIELD}
-            _check_auth_fields(row.provider, changes.get('fields') or {}, secrets or {}, held)
+            if names_known:
+                # An edit of a credential not active is checked on the row its write would keep (row_check)
+                _check_auth_fields(row.provider, changes.get('fields') or {}, secrets or {}, held)
             # A database login's client certificate and key as the connection will hold them, loaded
             # together on a worker: when this save gives secret fields or changes the certificate, the
             # side it does not give read from the row there (a kept key never returned or logged)
             cert = plain.get('sslcert')
-            if secrets is not None or cert != (row.fields or {}).get('sslcert'):
+            if names_known and (secrets is not None or cert != (row.fields or {}).get('sslcert')):
+                # Given whole, the secret fields are the pair's; an edit's are applied to the kept ones
+                given = secrets if whole else None
+
+                def kept_secret() -> Dict[str, Any]:
+                    kept = secret_fields(backend.secret(row.id)) or {}
+                    return {**kept, **secrets} if secrets is not None and not whole else kept
+
                 try:
-                    await _check_client_cert(cert, secrets, lambda: secret_fields(backend.secret(row.id)) or {})
+                    await _check_client_cert(cert, given, kept_secret)
                 except KeyError:
                     # Active when read, gone or disabled by the time its key was
                     raise PermissionError(NOT_YOURS_TO_CHANGE) from None
@@ -2225,23 +2291,23 @@ class CredentialsCommands(DAPConn):
             raise SessionChanged(NOT_YOURS_TO_CHANGE)
 
         # Step 4b: where the key goes, or how safely, changes only with the key
-        # itself. A new key (secretFields holding a field) replaces the kept
-        # secret whole (both keyrings), so the kept one never reaches the new
-        # place. Without one, a connection holding a key keeps it, and a
-        # change to any non-secret field but the scopes list could send it
-        # somewhere it was not entered for (a team member pointing an org
-        # connection's key at their own server). {} is no key: it would clear
-        # the kept one and leave the new place for the owner's next key to go
-        # to unseen (plant and wait), so it is refused as no key is. A
-        # connection holding no key has none to move. Checked here on the row
-        # read, and again inside the keyring's write (key_guard), on the row
-        # as it holds it then: no write between the two slips past
+        # itself. A new key (secretFields holding a field) on an update that
+        # moves replaces the kept secret whole (whole, above; both keyrings),
+        # so no kept field reaches the new place; one that moves nothing edits
+        # it, and the keyring refuses that edit if a write between makes it a
+        # move (KeyNotCarried). Without a key, a connection holding one keeps
+        # it, and a change to any non-secret field but the scopes list could
+        # send it somewhere it was not entered for (a team member pointing an
+        # org connection's key at their own server). A connection holding no
+        # key has none to move. Checked here on the row read, and again inside
+        # the keyring's write (key_guard), on the row as it holds it then: no
+        # write between the two slips past
         #
-        # A key carried, or cleared ({}), states its destination: the sending
-        # fields the person entering it sees. Where the row will send it after
-        # this update must be that, here and again inside the write: a member
-        # who moved the connection (or cleared its key, then moved it) after
-        # the owner's form loaded never receives the owner's next key
+        # A key carried states its destination: the sending fields the person
+        # entering it sees. Where the row will send it after this update must
+        # be that, here and again inside the write: a member who moved the
+        # connection after the owner's form loaded never receives the owner's
+        # next key
         moved: Tuple[str, ...] = ()
         guard = _key_guard(row.provider, normalized or {}, writes_fields=normalized is not None)
         handed = False
@@ -2258,25 +2324,10 @@ class CredentialsCommands(DAPConn):
             handed = True
         if guard is not None and normalized is not None:
             moved = guard.moved(row)
-            if not secrets:
+            if secrets is None:
+                # No key carried: one the row holds (Step 3 read its names) must not move
                 handed = True
-                if secrets is None:
-                    holds_key = bool(set(secret_names))
-                elif not moved:
-                    # A clear that moves nothing: whether it holds a key decides nothing, so its seal is never
-                    # opened (one that no longer opens is still cleared); the keyring checks again in its write
-                    holds_key = False
-                elif row.status == 'active':
-                    # Every secret it keeps, as Step 3 reads a kept one: a key of spaces alone is still a key
-                    kept_names, _ = await _secret_names(backend, row, ctype)
-                    holds_key = bool(kept_names)
-                    if not self._credentials_acts_for(caller):
-                        raise PermissionError(NOT_YOURS_TO_CHANGE)
-                else:
-                    # A credential not active opens no secret here: whether it holds a key is the
-                    # keyring's to say, inside its write (key_guard), which refuses a move of one that does
-                    holds_key = False
-                if holds_key and moved:
+                if set(secret_names) and moved:
                     raise _key_again(moved)
         if handed:
             # A keyring that cannot take the guard is refused in words, never a TypeError: the server and
@@ -2291,7 +2342,16 @@ class CredentialsCommands(DAPConn):
         # that does not load. A keyring of an earlier release, which cannot take the check, keeps the one
         # above alone
         if ('fields' in changes or secrets is not None) and _takes_key_guard(backend, 'row_check'):
-            changes['row_check'] = _row_check(row.provider, ctype, secrets)
+            changes['row_check'] = _row_check(row.provider, ctype, secrets if whole else None)
+
+        # Step 4d: secret fields that do not replace the held ones whole go as an edit, applied in the keyring's
+        # write to the secret it holds then, so a field another save set meanwhile is kept too. A keyring that
+        # cannot apply one is refused in words: sealing the given fields whole would drop every other held one
+        if secrets is not None and not whole:
+            if not _takes_key_guard(backend, 'secret_edit'):
+                raise RuntimeError(_NO_SECRET_EDIT)
+            del changes['secret']
+            changes['secret_edit'] = SecretEdit.of(secrets)
 
         # Step 5: change it in the caller's org; one deleted meanwhile is the protocol's KeyError
         try:
