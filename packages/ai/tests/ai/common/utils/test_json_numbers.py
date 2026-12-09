@@ -6,7 +6,7 @@
 """
 A number a database returns reaches a tool's JSON answer exactly: never rounded through a float, never ``inf``.
 
-R398: the database and graph tools ran ``float()`` on every number that was not a Python int or float, so a
+The database and graph tools ran ``float()`` on every number that was not a Python int or float, so a
 NUMERIC beyond float range came back ``inf``, and a large exact value or a long numpy integer lost its last digits.
 Each failing-first case below says what ``float()`` gave; the tools now answer through ``ai.common.utils.json_number``.
 """
