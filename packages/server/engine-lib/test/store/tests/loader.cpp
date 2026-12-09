@@ -550,13 +550,32 @@ TEST_CASE("store::ILoader::a delete through a live config removes the member") {
     }
 
     SECTION("a scalar is neither, and is refused as such") {
+        // THE SCALAR HAS TO BE THE ROOT. A scalar MEMBER is not an IJson at
+        // all: childValue hands an object or an array back as one and every
+        // scalar through getPythonValue, so live["scalar"] is a Python int
+        // with no __delitem__ on it. The first version of this section asked
+        // that int to delete and read the AttributeError as the refusal,
+        // which proved nothing about delitem
+        json::Value scalar;
+        scalar = 7;
+
         std::string said;
         try {
-            live.attr("__getitem__")("scalar").attr("__delitem__")("anything");
+            py::cast(engine::python::IJson(&scalar))
+                .attr("__delitem__")("anything");
         } catch (const py::error_already_set &raised) {
             said = py::str(raised.value());
         }
         REQUIRE(said.find("must be an object") != std::string::npos);
+    }
+
+    SECTION("a scalar MEMBER is a plain Python value, not a deletable child") {
+        // The companion to the section above, so the binding's actual shape
+        // is pinned rather than left as the reason a case was rewritten
+        py::object member = live.attr("__getitem__")("scalar");
+        REQUIRE(py::isinstance<py::int_>(member));
+        REQUIRE(py::cast<int>(member) == 7);
+        REQUIRE_FALSE(py::hasattr(member, "__delitem__"));
     }
 }
 
@@ -622,16 +641,36 @@ TEST_CASE("store::ILoader::toDict on an array root gives a list") {
         REQUIRE(py::len(asPython) == 0);
     }
 
-    SECTION("an object root still gives a dict, and a scalar its own value") {
+    SECTION("an object root still gives a dict") {
         py::object asDict = handle.attr("jobConfig").attr("toDict")();
         REQUIRE(py::isinstance<py::dict>(asDict));
         REQUIRE_FALSE(py::cast<py::dict>(asDict).empty());
+    }
 
-        py::object asScalar = handle.attr("jobConfig")
-                                  .attr("__getitem__")("nested")
-                                  .attr("__getitem__")("inner")
-                                  .attr("toDict")();
-        REQUIRE(py::cast<std::string>(py::str(asScalar)) == "first");
+    SECTION("a SCALAR child never reaches toDict, because it is not an IJson") {
+        // childValue hands an object or an array back as an IJson and every
+        // SCALAR through getPythonValue, so a scalar member arrives already
+        // converted - a Python str here, with no toDict on it at all.
+        //
+        // The first version of this section called toDict on one and failed
+        // with "'str' object has no attribute 'toDict'", which is the binding
+        // behaving correctly. toDict's scalar branch is reached through a
+        // scalar ROOT, which the section below does
+        py::object child = handle.attr("jobConfig")
+                               .attr("__getitem__")("nested")
+                               .attr("__getitem__")("inner");
+        REQUIRE(py::isinstance<py::str>(child));
+        REQUIRE(py::cast<std::string>(child) == "first");
+        REQUIRE_FALSE(py::hasattr(child, "toDict"));
+    }
+
+    SECTION("a scalar ROOT gives its own value, which is toDict's third case") {
+        json::Value scalar;
+        scalar = "lonely";
+        py::object asScalar =
+            py::cast(engine::python::IJson(&scalar)).attr("toDict")();
+        REQUIRE(py::isinstance<py::str>(asScalar));
+        REQUIRE(py::cast<std::string>(asScalar) == "lonely");
     }
 
     SECTION("a LIVE view too: the fault was never the snapshot's") {

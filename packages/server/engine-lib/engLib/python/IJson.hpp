@@ -535,11 +535,8 @@ public:
         // If this is null, done
         if (m_pjson->isNull()) return;
 
-        // If this is an object. BOTH OF THESE TESTS USED TO BE NEGATED, so
-        // an object fell through to the index branch and an array into the
-        // key branch, and every delete threw whatever it was asked to drop:
-        // getIndex on a string key, or isMember on an array. The comments
-        // beside them already said what was meant
+        // An object deletes by key, an array by index, and anything else is
+        // neither
         if (m_pjson->isObject()) {
             // Get the key as a string - json only has string keys
             const auto key = getKey(item);
@@ -940,17 +937,14 @@ public:
     ///     array, and the scalar itself for anything else - whatever
     ///     toDictRecurse built.
     ///
-    ///     py::object, not py::dict, although the name says dict. Declaring
-    ///     py::dict made the return itself a conversion: an array root was
-    ///     handed to dict(list), which raises for a list of objects and
-    ///     turns an empty list into an empty DICT. So toDict() on any
-    ///     array-valued config threw, or quietly changed shape, where
-    ///     toDictRecurse had already built the right value.
+    ///     py::object, not py::dict, although the name says dict: declaring
+    ///     py::dict makes the return itself a conversion, and an array root
+    ///     handed to dict(list) raises for a list of objects and turns an
+    ///     empty list into an empty DICT.
     ///
     ///     The name stays, because callers use it and the published stub has
     ///     always promised this: rocketlib/__init__.pyi declares
-    ///     `Dict[str, Any] | List[Any] | Any` for it. The declaration here
-    ///     was the only thing narrowing that
+    ///     `Dict[str, Any] | List[Any] | Any` for it
     //-------------------------------------------------------------
     py::object toDict() {
         // If its null, an empty dict, as it has always been
