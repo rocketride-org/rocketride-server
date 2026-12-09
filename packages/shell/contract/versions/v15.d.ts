@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-09T03:08:58.876Z
-// Source commit: 29d367b54151cf2f6c4248faf4cac763649f2048
+// Generated:     2026-12-09T04:54:24.015Z
+// Source commit: ec182e64eca59a084878e71156dce3e3b591fa8a
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -13464,6 +13464,10 @@ export declare function typedPrefs<M>(store: PrefsStore): TypedPrefsStore<M>;
 export declare function scopedPrefs(store: PrefsStore, partition: string): PrefsStore;
 /** The retained topic carrying ONE partition's prefs. */
 export declare function prefsTopic(partition: string): string;
+/** The retained topic carrying ONE partition's setting OVERRIDES (the
+ *  `settings` section of its file — deltas the partition OWNS, never the
+ *  merged view). Published by the same hosts that publish prefsTopic. */
+export declare function settingsTopic(partition: string): string;
 /** The minimal bus surface a mirrored prefs store needs. */
 export interface IPrefsBus {
     /** Subscribe to a retained topic (replays the current snapshot). */
@@ -13532,12 +13536,26 @@ export declare const DEV_TOOL_PINS_KEY = "devToolPins";
 /** Marks an entry the host bundle carries (builtin tool or chrome container). */
 export declare const BUILTIN_PIN_PREFIX = "builtin.";
 /**
+ * The pin id for a chrome container id.
+ *
+ * @param containerId - `tool:<appId>` for a store tool, else a builtin id.
+ * @returns The pin id.
+ */
+export declare function pinIdOf(containerId: string): string;
+/**
  * The chrome container id for a pin id — the inverse of {@link pinIdOf}.
  *
  * @param pinId - A `builtin.<id>` or a store tool's app id.
  * @returns The container id.
  */
 export declare function containerIdOf(pinId: string): string;
+/**
+ * Whether a pin names a STORE tool — the entries that have to be loaded.
+ *
+ * @param pinId - The pin id.
+ * @returns True for a store tool.
+ */
+export declare function isStoreToolPin(pinId: string): boolean;
 /**
  * Reads the list out of a prefs bag, tolerating anything that is not one.
  *
@@ -13589,6 +13607,8 @@ export declare function storeToolIds(pins: readonly string[]): string[];
  */
 export declare function applyContainerOrder(orderedContainerIds: readonly string[], pins: readonly string[]): string[];
 type Partition = string;
+/** The shell's own cross-app partition (theme, sidePanelOpen). */
+export declare const SHELL_PARTITION: Partition;
 /**
  * The partition an app's state lives in.
  *
@@ -18652,9 +18672,8 @@ export interface IConfigProblem {
     path: string;
     /** The human-readable message, in the server's wording. */
     message: string;
-    /** The stored key has no place in the schema at all — the shape a
-     *  pre-format-switch config (plan B20) shows up in, which the editor
-     *  hands to the server's converter (§5.6.8) rather than the author. */
+    /** The stored key has no place in the schema at all (the server's
+     *  resolver refuses it the same way). */
     unknownKey?: true;
 }
 /**
@@ -18679,8 +18698,8 @@ export declare function validateConfig(schema: Partial<INodeSchema> | undefined,
 /**
  * The config a save asks the server to validate: the stored config without
  * the values {@link isStaleCredentialValue} passes over, which the server's
- * resolver would refuse as unknown keys. The node keeps them for automatic
- * conversion; only the check leaves them out.
+ * resolver would refuse as unknown keys. The node keeps them (removing one
+ * is an edit of the pipeline file); only the check leaves them out.
  *
  * @param schema - The node's resolved schema (or the full service definition).
  * @param config - The node's config.
@@ -19641,6 +19660,14 @@ interface UpgradeModalProps {
  * Stripe subscription modification with proration.
  */
 export declare const UpgradeModal: React$1.FC<UpgradeModalProps>;
+/**
+ * The names a scope holds once the server confirmed a save: each name set or
+ * kept shows the mask, and a deleted one is gone.
+ *
+ * @param changes - What the save sent (from envChanges).
+ * @returns The saved names, each mapped to the mask.
+ */
+export declare function savedEnv(changes: Record<string, string | null>): Record<string, string>;
 /**
  * The curated set of value symbols shell exposes to remote apps.
  *
