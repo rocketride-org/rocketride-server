@@ -1527,3 +1527,117 @@ def test_a_row_check_that_refuses_leaves_the_file_as_it_was(ring, path):
 
     assert _load(path) == before
     assert ring.get(stored.id).fields == {} and json.loads(ring.secret(stored.id)) == {'apikey': KEY}
+
+
+# =============================================================================
+# A secret edit: each given field replaces its own, every other held field kept
+# =============================================================================
+
+#: A database login's four optional secret fields, as one connection holds them
+DB_SECRET = {
+    'password': 'db-pass-0001',
+    'readPassword': 'read-pass-0001',
+    'sslkey': 'client-key-pem-0001',
+    'sslpassword': 'key-pass-0001',
+}
+
+
+class _MovingGuard:
+    """A key guard for an update that moves the row's host: the destination it states is the row's."""
+
+    carries_key = True
+
+    def check(self, row, holds_key):
+        """The destination stated is where the row sends its key: nothing to refuse here."""
+
+    def moved(self, row):
+        """The sending field the update changes on the row."""
+        return ('host',)
+
+
+def test_changing_the_password_keeps_the_read_password_and_client_key(ring, path):
+    # The form sends only the field typed: before, the file replaced the held fields with it and dropped the rest
+    from ai.egress.keyring import SecretEdit
+
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET))
+    before = _load(path)['accounts'][0]
+
+    ring.update(stored.id, org_id=ORG, secret_edit=SecretEdit.of({'password': 'db-pass-0002'}))
+
+    after = _load(path)['accounts'][0]
+    assert json.loads(ring.secret(stored.id)) == {**DB_SECRET, 'password': 'db-pass-0002'}
+    assert after['nonce'] != before['nonce'] and 'db-pass-0002' not in json.dumps(_load(path))
+
+
+def test_two_saves_each_edit_the_secret_held_at_their_write(ring):
+    # Two forms loaded together: each edit is applied to what the file holds when it writes, so neither undoes the other
+    from ai.egress.keyring import SecretEdit
+
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET))
+
+    ring.update(stored.id, org_id=ORG, secret_edit=SecretEdit.of({'password': 'db-pass-0002'}))
+    ring.update(stored.id, org_id=ORG, secret_edit=SecretEdit.of({'readPassword': 'read-pass-0002'}))
+
+    assert json.loads(ring.secret(stored.id)) == {
+        **DB_SECRET,
+        'password': 'db-pass-0002',
+        'readPassword': 'read-pass-0002',
+    }
+
+
+def test_a_secret_edit_on_an_update_that_moves_the_key_is_refused_and_writes_nothing(ring, path):
+    # The kept fields would go where the update moves the row: only a secret given whole may move it
+    from ai.egress.keyring import SecretEdit
+    from ai.egress.origins import KeyNotCarried
+
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET), fields={'host': 'db.example'})
+    before = _load(path)
+
+    with pytest.raises(KeyNotCarried) as refused:
+        ring.update(
+            stored.id,
+            org_id=ORG,
+            fields={'host': 'elsewhere.example'},
+            secret_edit=SecretEdit.of({'password': 'db-pass-0002'}),
+            key_guard=_MovingGuard(),
+        )
+
+    assert refused.value.moved == ('host',)
+    assert _load(path) == before
+
+
+def test_a_secret_edit_beside_a_whole_secret_or_giving_no_field_is_refused(ring, path):
+    from ai.egress.keyring import SecretEdit
+
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET))
+    before = _load(path)
+
+    for given, field in (
+        ({'secret': _sealed('rotated'), 'secret_edit': SecretEdit.of({'password': 'db-pass-0002'})}, 'secret'),
+        ({'secret_edit': SecretEdit()}, 'secretFields'),
+        ({'secret_edit': SecretEdit.of({'password': ''})}, None),
+    ):
+        with pytest.raises(CredentialsInvalid) as refused:
+            ring.update(stored.id, org_id=ORG, **given)
+        if field is not None:
+            assert refused.value.field == field
+        assert 'db-pass' not in str(refused.value)
+    assert _load(path) == before
+
+
+def test_a_secret_edit_of_a_secret_that_does_not_open_writes_nothing(ring, path):
+    # The fields left out cannot be read, so they cannot be kept: refused naming the file, never a value
+    from ai.egress.keyring import SecretEdit
+
+    stored = ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(DB_SECRET))
+    content = _load(path)
+    sealed = bytearray(base64.b64decode(content['accounts'][0]['ciphertext']))
+    sealed[0] ^= 0x01
+    content['accounts'][0]['ciphertext'] = base64.b64encode(bytes(sealed)).decode()
+    _save(path, content)
+
+    with pytest.raises(CredentialsFileError) as refused:
+        ring.update(stored.id, org_id=ORG, secret_edit=SecretEdit.of({'password': 'db-pass-0002'}))
+
+    assert path in str(refused.value) and 'db-pass' not in str(refused.value)
+    assert _load(path) == content
