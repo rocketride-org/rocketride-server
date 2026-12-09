@@ -26,16 +26,19 @@
 //
 // Ctrl/Cmd+Enter runs. A mark underlines a failure as an error marker and puts
 // the caret where it says; the caller clears it (null) on an edit or a new run,
-// because its offsets point into the text that was sent.
+// because its offsets point into the text that was sent. Completion offers the
+// connection's labels, relationship types and properties (completionProvider.ts).
 // =============================================================================
 
-import React, { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type * as MonacoNS from 'monaco-editor';
 import { MonacoEditor } from 'shared/components/monaco';
 import type { Monaco } from 'shared/components/monaco';
+import type { ICompletionModel } from '../cypher/completion';
 import { markRange } from '../graph/errorPosition';
 import type { IFailureMark } from '../graph/errorPosition';
+import { COMPLETION_EDITOR_OPTIONS, ensureCypherCompletion, setCompletionContext } from './completionProvider';
 
 /** A failure to mark: offsets into the editor text, and the sentence shown on hover. */
 export type CypherMark = IFailureMark;
@@ -48,6 +51,8 @@ export interface CypherEditorProps {
 	onRun: () => void;
 	/** The failure to mark, or null for none. */
 	mark: CypherMark | null;
+	/** What completion offers: this editor's connection schema and engine; none when null or absent. */
+	completion?: ICompletionModel | null;
 }
 
 const MARKER_OWNER = 'graph-ui';
@@ -73,6 +78,8 @@ const OPTIONS: MonacoNS.editor.IStandaloneEditorConstructionOptions = {
 	scrollBeyondLastLine: false,
 	automaticLayout: true,
 	wordWrap: 'on',
+	// Suggestions open on `:` `.` `|` `&` and Ctrl+Space only; see COMPLETION_EDITOR_OPTIONS.
+	...COMPLETION_EDITOR_OPTIONS,
 };
 
 /**
@@ -80,16 +87,25 @@ const OPTIONS: MonacoNS.editor.IStandaloneEditorConstructionOptions = {
  *
  * @param props - See {@link CypherEditorProps}.
  */
-export const CypherEditor: React.FC<CypherEditorProps> = ({ value, onChange, onRun, mark }) => {
+export const CypherEditor: React.FC<CypherEditorProps> = ({ value, onChange, onRun, mark, completion = null }) => {
 	const editorRef = useRef<MonacoNS.editor.IStandaloneCodeEditor | null>(null);
 	const monacoRef = useRef<Monaco | null>(null);
 	// Latest props for the once-registered run action and the async mount.
 	const onRunRef = useRef(onRun);
 	const markRef = useRef(mark);
+	const completionRef = useRef(completion);
 	useLayoutEffect(() => {
 		onRunRef.current = onRun;
 		markRef.current = mark;
-	}, [onRun, mark]);
+		completionRef.current = completion;
+	}, [onRun, mark, completion]);
+	// State, not only a ref: the editor mounts asynchronously, and the effect below must re-run once it has.
+	const [modelUri, setModelUri] = useState<string | null>(null);
+	const modelUriRef = useRef<string | null>(null);
+
+	useEffect(() => {
+		if (modelUri) setCompletionContext(modelUri, completion);
+	}, [modelUri, completion]);
 
 	const showMark = useCallback(() => {
 		const editor = editorRef.current;
@@ -121,14 +137,21 @@ export const CypherEditor: React.FC<CypherEditorProps> = ({ value, onChange, onR
 	useEffect(() => { showMark(); }, [mark, showMark]);
 
 	// Monaco keeps markers per URI in its marker service, outside the model, so they are dropped on unmount.
+	// A closed frame's completion entry goes with it.
 	useEffect(() => () => {
 		const model = editorRef.current?.getModel();
 		if (model && !model.isDisposed()) monacoRef.current?.editor.setModelMarkers(model, MARKER_OWNER, []);
+		if (modelUriRef.current) setCompletionContext(modelUriRef.current, null);
 	}, []);
 
 	const handleMount = useCallback((editor: MonacoNS.editor.IStandaloneCodeEditor, monaco: Monaco) => {
 		editorRef.current = editor;
 		monacoRef.current = monaco;
+		const uri = editor.getModel()?.uri.toString() ?? null;
+		modelUriRef.current = uri;
+		setModelUri(uri);
+		// Published now too: the state lands a render later, and a fast typist can open suggestions before then.
+		if (uri) setCompletionContext(uri, completionRef.current);
 		editor.addAction({
 			id: 'graph-ui.run',
 			label: 'Run Query',
@@ -141,7 +164,7 @@ export const CypherEditor: React.FC<CypherEditorProps> = ({ value, onChange, onR
 
 	return (
 		<div style={styles.frame}>
-			<MonacoEditor value={value} language="cypher" onChange={onChange} onMount={handleMount} options={OPTIONS} />
+			<MonacoEditor value={value} language="cypher" onChange={onChange} beforeMount={ensureCypherCompletion} onMount={handleMount} options={OPTIONS} />
 		</div>
 	);
 };
