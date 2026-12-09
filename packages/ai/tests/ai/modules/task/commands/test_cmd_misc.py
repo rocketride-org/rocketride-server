@@ -2083,6 +2083,7 @@ async def test_on_rrext_validate_refuses_a_whole_pipeline_without_its_format_mar
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom=(): seen.append(payload) or {})
 
     conn = _make_conn()
+    # old shape on purpose: a whole pipeline without its marker, which validate refuses
     pipeline = {'source': 'q1', 'components': [{'id': 'q1', 'provider': 'store_qdrant', 'config': {'mode': 'local'}}]}
     with pytest.raises(TaskError) as refused:
         await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
