@@ -324,6 +324,7 @@ def test_ending_an_instance_before_any_write_stops_a_running_callback(monkeypatc
 
     inst = _fresh_instance()
     sd = sys.modules['sounddevice']
+    entered = threading.Event()
 
     class _JoiningOutputStream:
         """Runs the callback on its own thread; stop() joins it like PortAudio's ALSA backend."""
@@ -335,6 +336,8 @@ def test_ending_an_instance_before_any_write_stops_a_running_callback(monkeypatc
         def _run(self):
             out = np.zeros((1024, 2), dtype=np.int16)
             while not self._halt.is_set():
+                # Past the halt check: the callback is entered even if stop() comes now
+                entered.set()
                 try:
                     self._callback(out, 1024, None, None)
                 except sd.CallbackStop:
@@ -355,6 +358,7 @@ def test_ending_an_instance_before_any_write_stops_a_running_callback(monkeypatc
 
     monkeypatch.setattr(sd, 'OutputStream', _JoiningOutputStream)
     inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
+    assert entered.wait(timeout=5), 'the device thread never reached the callback'
 
     t = threading.Thread(target=inst.endInstance, daemon=True)
     t.start()
