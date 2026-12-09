@@ -2757,8 +2757,8 @@ async def test_a_mark_waits_for_the_controls_last_pipe_and_follows_the_teardown_
     assert len(events) == 5
 
 
-def test_a_closed_pipe_counts_back_after_its_put_back_and_before_its_hold_is_booked(monkeypatch):
-    """The close's cleanup: putPipe (which ends the binding's slot) first, then the control's count, then billing."""
+def test_a_closed_pipe_counts_back_after_its_put_back_and_its_hold(monkeypatch):
+    """The close's cleanup: putPipe (which ends the binding's slot) first, then billing, then the control's count."""
     monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
     monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
     events = []
@@ -2775,7 +2775,7 @@ def test_a_closed_pipe_counts_back_after_its_put_back_and_before_its_hold_is_boo
         DataConnPipe(pipe_id=4, pipe=MagicMock(), trace_id=7, hold_started=1.0, caller={'controlId': _MARKED})
     )
 
-    assert events == ['put', ('returned', _MARKED), 'hold']
+    assert events == ['put', 'hold', ('returned', _MARKED)]
 
 
 @pytest.mark.asyncio
@@ -2807,7 +2807,7 @@ async def test_a_borrowed_pipe_is_counted_for_its_control_until_it_is_back(fresh
     await call
 
     assert events[0] == ('taking', _MARKED)
-    assert events[-3:] == ['put', ('returned', _MARKED), ('hold', 21)]
+    assert events[-3:] == ['put', ('hold', 21), ('returned', _MARKED)]
 
 
 def test_a_tool_label_outside_the_trace_set_still_traces_with_its_own_text_in_the_payload():
