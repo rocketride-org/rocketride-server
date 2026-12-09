@@ -376,7 +376,17 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
             ]}
         })"_json);
         REQUIRE_NO_ERROR(answer);
-        REQUIRE(reported(*answer).empty());
+
+        // IT RETURNS, which is the whole of it: reaching this line at all is
+        // the crash not happening. What it SAYS is another rule's business -
+        // a `parameters` that is a string is a wrongly typed field, and this
+        // case takes no view on how that is reported. The one thing it does
+        // ask is that nothing is said about the version or a conversion,
+        // because neither is read any more
+        for (const auto &line : reported(*answer)) {
+            INFO(line);
+            REQUIRE(line.find("version") == Text::npos);
+        }
 
         // And the version it carried is still there, untouched: the engine
         // no longer stamps it either
@@ -559,9 +569,16 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
 // response_text, webhook or chunker and validate returned the password.
 //
 // Nothing unseals a stored block now, in either form of validate, so there is
-// no plain value to hand back. And a config whose listed setting has no value
-// beside it is refused outright, naming the setting, because such a config
-// cannot run: that is a refusal where there used to be a leaky success.
+// no plain value to hand back.
+//
+// AND NOTHING IS REFUSED FOR IT EITHER. The refusal these sections used to
+// pin - a setting listed as sealed with no plain value beside it - was
+// `refuseSealedOnlyValues`, which goes with the rest of the sealed block's
+// readers. `webhook` declares no `password` setting at all, so there is
+// nothing missing for the ordinary required-key check to refuse: the config
+// loads, the block rides along untouched, and the one thing that must stay
+// true is the one these sections were really written for - the value never
+// comes back in the open, because nothing ever opened it.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
     // A block listing a setting, with nothing in the open: the shape the
@@ -574,7 +591,7 @@ TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
         return config;
     };
 
-    SECTION("the whole-pipeline form refuses it, and returns no plain value") {
+    SECTION("the whole-pipeline form loads it, and returns no plain value") {
         json::Value root = R"({"pipeline": { "schema": 2,"source": "a",
             "components": [{"id": "a", "provider": "webhook",
                             "config": {}}]}})"_json;
@@ -584,18 +601,22 @@ TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
         auto answer = validatePipelineOrComponent(root);
         REQUIRE_NO_ERROR(answer);
 
+        // Nothing is said about it at all: the block is not the engine's
+        // business and `password` is not a setting this node declares
         const auto said = reported(root);
-        REQUIRE_FALSE(said.empty());
-        REQUIRE(said.front().find("password") != Text::npos);
+        for (const auto &line : said) {
+            INFO(line);
+            REQUIRE(line.find("password") == Text::npos);
+        }
 
-        // Whatever else the reply holds, it does not hold the setting in the
-        // open: nothing unsealed it, so there is nothing to hold
+        // AND THE POINT OF THE CASE: the setting does not come back in the
+        // open, because nothing unsealed it
         const auto &config = (*answer)["pipeline"]["components"]
                                       [json::ArrayIndex(0)]["config"];
         REQUIRE_FALSE(config.isMember("password"));
     }
 
-    SECTION("the single-component form refuses it, and returns no plain value") {
+    SECTION("the single-component form loads it, and returns no plain value") {
         json::Value root(json::objectValue);
         json::Value component = R"({"id": "a", "provider": "webhook"})"_json;
         component["config"] = sealedOnly();
@@ -603,8 +624,9 @@ TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
 
         auto answer = validatePipelineOrComponent(root);
         REQUIRE_NO_ERROR(answer);
-        REQUIRE((*answer).isMember("errors"));
         REQUIRE_FALSE((*answer)["component"]["config"].isMember("password"));
+        // The block itself is returned where it sat
+        REQUIRE((*answer)["component"]["config"].isMember("secureParameters"));
     }
 
     SECTION("a listed setting WITH a value beside it is returned as it was sent") {

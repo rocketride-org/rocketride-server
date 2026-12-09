@@ -384,10 +384,20 @@ TEST_CASE("PipelineConfig") {
 // run on a guess.
 //-----------------------------------------------------------------------------
 TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
+    // PARSED, not handed over as text. PipelineConfig's constructor takes a
+    // json::Value, so a Text argument builds a json STRING - whose root is
+    // not an object, and every one of these sections was then answered by
+    // Rule 1 ("Pipeline config must be an object") instead of the marker
+    // rule it was written for. A case that refuses for the wrong reason
+    // reads as a pass, which is exactly what happened before this ran
     const auto pipelineWith = [](TextView marker) {
-        return _ts(R"({"pipeline": {)", marker,
-                   R"("source": "s",
-            "components": [{"id": "s", "provider": "webhook", "config": {}}]}})");
+        json::Value root;
+        REQUIRE_NO_ERROR(root.parse(
+            _ts(R"({"pipeline": {)", marker,
+                R"("source": "s",
+            "components": [{"id": "s", "provider": "webhook", "config": {}}]}})")));
+        REQUIRE(root.isObject());
+        return root;
     };
 
     SECTION("the marker, and the sentence says what to add") {
@@ -468,10 +478,17 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
 // provider, and the answer is to re-save the pipeline from the editor.
 //-----------------------------------------------------------------------------
 TEST_CASE("PipelineConfig::an old provider name is not renamed any more") {
+    // Parsed, for the reason the marker case gives: the constructor takes a
+    // json::Value, and text would make a json string whose root is not an
+    // object
     const auto pipelineNaming = [](TextView provider) {
-        return _ts(R"({"pipeline": {"schema": 2, "source": "s",
+        json::Value root;
+        REQUIRE_NO_ERROR(root.parse(
+            _ts(R"({"pipeline": {"schema": 2, "source": "s",
             "components": [{"id": "s", "provider": ")",
-                   provider, R"(", "config": {}}]}})");
+                provider, R"(", "config": {}}]}})")));
+        REQUIRE(root.isObject());
+        return root;
     };
 
     // The rename is gone: this is not turned into graph_falkordb
@@ -509,11 +526,16 @@ TEST_CASE("PipelineConfig::an old provider name is not renamed any more") {
 TEST_CASE("PipelineConfig::a sealed block is ignored, whatever shape it is in") {
     // A pipeline that is otherwise valid, so the only thing under test is
     // what the block does to it
+    // Parsed, for the reason the marker case gives
     const auto pipelineWith = [](TextView block) {
-        return _ts(R"({"pipeline": {"schema": 2, "source": "s",
+        json::Value root;
+        REQUIRE_NO_ERROR(root.parse(
+            _ts(R"({"pipeline": {"schema": 2, "source": "s",
             "components": [{"id": "s", "provider": "webhook",
                             "config": {"secureParameters": )",
-                   block, R"(}}]}})");
+                block, R"(}}]}})")));
+        REQUIRE(root.isObject());
+        return root;
     };
 
     SECTION("a MALFORMED block no longer fails the config") {

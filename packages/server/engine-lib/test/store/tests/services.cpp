@@ -2548,7 +2548,7 @@ except Exception:
 secret = dict(custom, propertyDefinitions={'custom_py.apikey': {'type': 'string', 'title': 'Key', 'secret': True}},
               properties=['custom_py.apikey'])
 def pipeline():
-    return {'pipeline': {'source': 'c1', 'version': 1, 'components': [
+    return {'pipeline': {'schema': 2, 'source': 'c1', 'version': 1, 'components': [
         {'id': 'c1', 'provider': 'custom_py', 'config': {'apikey': 's3cret-key'}}]}}
 assert 's3cret-key' in json.dumps(rocketlib.validatePipeline(pipeline()))
 validated = json.dumps(rocketlib.validatePipeline(pipeline(), custom=[secret]))
@@ -2569,7 +2569,7 @@ assert 'secureParameters' not in dumped, dumped
 
 # The stack-only build EaaS runs at launch resolves the node the same way; the
 # source is not built there, so the custom node is a filter behind one
-source = {'pipeline': {'source': 's1', 'version': 1, 'components': [
+source = {'pipeline': {'schema': 2, 'source': 's1', 'version': 1, 'components': [
     {'id': 's1', 'provider': 'webhook', 'config': {}},
     {'id': 'c1', 'provider': 'custom_py', 'config': {}, 'input': [{'lane': 'text', 'from': 's1'}]}]}}
 try:
