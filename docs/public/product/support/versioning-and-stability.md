@@ -22,8 +22,11 @@ The
 follows Keep a Changelog and covers 1.0.3 and 3.3.0 onward, labeled by server
 version. Changes that are not released yet are listed under Unreleased.
 [GitHub Releases](https://github.com/rocketride-org/rocketride-server/releases)
-has every stable release and the latest prerelease of each package (a new
-prerelease replaces the previous one). Stable releases cut by the current
+has every stable release of the server, the clients and the VS Code extension,
+and the latest nightly prerelease of each (a new nightly prerelease replaces the
+previous one; experimental builds are separate prereleases, each with its own
+suffix). The n8n node is published to
+[npm](https://www.npmjs.com/package/n8n-nodes-rocketride) only. Stable releases cut by the current
 release workflow carry the same notes as the CHANGELOG; older ones, such as
 1.0.3, may differ. The CHANGELOG lists breaking changes, so check it before you
 upgrade an engine that runs pipelines you depend on.
