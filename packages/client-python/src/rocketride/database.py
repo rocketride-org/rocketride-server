@@ -552,8 +552,65 @@ class DatabaseApi:
 
         Raises:
             ValueError: If ``token`` is empty/whitespace or the response is not
-                a recognized dialect.
+                a recognized dialect. A node that names a database this enum does
+                not list is refused with a message that points to :meth:`dialect_name`.
             RuntimeError: If the server signals failure.
+        """
+        dialect_str = await self._ask_dialect(token, node_id)
+        if not dialect_str:
+            raise ValueError('Pipeline returned no dialect; is the endpoint a database node?')
+
+        try:
+            return DatabaseDialect(dialect_str)
+        except ValueError:
+            # A database this enum does not list; dialect_name() returns its identifier as the node wrote it
+            raise ValueError(
+                f'Unexpected dialect response from pipeline: {dialect_str!r}; call dialect_name() for the '
+                'identifier of a database DatabaseDialect does not list'
+            ) from None
+
+    async def dialect_name(self, *, token: str, node_id: str = '') -> str:
+        """
+        The database a pipeline node reports, as the node names it.
+
+        Invokes the same ``dialect`` tool function as :meth:`dialect`, but returns the
+        node's identifier as a plain string rather than a :class:`DatabaseDialect`:
+        ``'postgres'``, ``'mysql'``, ``'neo4j'``, ``'arango'``, or whatever identifier a
+        later database node reports.
+
+        Args:
+            token: Pipeline token for authentication and resource access.
+            node_id: Target database node ID.  When empty the call broadcasts
+                to all tool-lane nodes; the first database node handles it.
+
+        Returns:
+            str: The identifier the node reported.
+
+        Raises:
+            ValueError: If ``token`` is empty/whitespace, or the node answered no
+                identifier (an empty or non-string ``dialect``, as from a node that is
+                not a database).
+            RuntimeError: If the server signals failure.
+        """
+        name = await self._ask_dialect(token, node_id)
+        if not name:
+            raise ValueError('Pipeline returned no dialect; is the endpoint a database node?')
+        return name
+
+    async def _ask_dialect(self, token: str, node_id: str) -> str:
+        """
+        Call the node's ``dialect`` tool after checking the token, and return its identifier.
+
+        Args:
+            token: Pipeline token for authentication and resource access.
+            node_id: Target database node ID, or empty to broadcast.
+
+        Returns:
+            The identifier the node answered, or ``''`` when it answered none: no
+            ``dialect``, an empty or blank one, or one that is not a string.
+
+        Raises:
+            ValueError: If ``token`` is empty/whitespace.
         """
         if not isinstance(token, str) or not token.strip():
             raise ValueError('token must be a non-empty string')
@@ -564,8 +621,5 @@ class DatabaseApi:
             node_id=node_id,
         )
 
-        dialect_str = result.get('dialect') if isinstance(result, dict) else None
-        if not dialect_str:
-            raise ValueError('Pipeline returned no dialect; is the endpoint a database node?')
-
-        return DatabaseDialect(dialect_str)
+        answer = result.get('dialect') if isinstance(result, dict) else None
+        return answer if isinstance(answer, str) and answer.strip() else ''

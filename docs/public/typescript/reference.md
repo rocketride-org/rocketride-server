@@ -142,6 +142,7 @@ commit or roll back first.
 | `database.commit` | `database.commit({ token, sessionId, nodeId? })` | **Removed** (kept in the frozen contract): rejects naming `tx.commit()`. |
 | `database.rollback` | `database.rollback({ token, sessionId, nodeId? })` | **Removed** (kept in the frozen contract): rejects naming `tx.rollback()`. |
 | `database.dialect` | `database.dialect({ token, nodeId? }): Promise<DatabaseDialect>` | The target node's SQL dialect. |
+| `database.dialectName` | `database.dialectName({ token, nodeId? }): Promise<string>` | The target node's database identifier as a plain string, including ones `DatabaseDialect` does not list (ArangoDB's `'arango'`). |
 | `drizzle` | `drizzle({ client, token, nodeId?, ...DrizzleConfig }): PgDatabase` (from `rocketride/drizzle`) | Build a Drizzle ORM instance whose Postgres driver transports SQL and transactions over the pipeline. See [Drizzle over Pipelines](/clients/typescript/database-drizzle). <!-- language-specific --> |
 | `database.sequelize` | `database.sequelize({ Sequelize, token, nodeId?, sequelizeOptions? }): Sequelize` | **Deprecated** — prefer `rocketride/drizzle`. Build a Sequelize v6 instance whose Postgres dialect transports SQL over the pipeline. See [Sequelize over Pipelines](/clients/typescript/database-sequelize). <!-- language-specific --> |
 
