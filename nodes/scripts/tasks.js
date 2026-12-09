@@ -592,6 +592,8 @@ function makeRunPytestAction(options = {}) {
 				if (bracket.storeUrl) testEnv.RR_STORE_URL = bracket.storeUrl;
 				// A test that looks into the cluster looks where this server runs its tasks
 				if (bracket.k8s) Object.assign(testEnv, bracket.k8s.env);
+				// A test that needs the database doors is skipped where tasks run in containers or pods (conftest.py)
+				if (options.runtime) testEnv.RR_TEST_TASK_RUNTIME = options.runtime;
 			} else if (options.taskserver) {
 				// The hardware gate needs to know the tests would run on another machine.
 				testEnv.ROCKETRIDE_URI = parseServerAddress(options.taskserver).uri;
