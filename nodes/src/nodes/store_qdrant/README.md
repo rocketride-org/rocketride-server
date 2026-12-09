@@ -137,7 +137,7 @@ A connection may point at `localhost` or an address on your own network: the ser
 
 The API key is the connection's, kept encrypted in the server's keyring. The node's client sends it in the `api-key` header of every request (a connection with no key sends none), and checks the server's certificate against the connection's CA certificate when it has one.
 
-When the node starts, it reads the server's version from `GET /` and warns, without stopping, when the server is a version this client does not support (major versions must match, minor versions differ by at most 1).
+The client's own startup version check is turned off (`check_compatibility=False`): the node sends no `GET /` before its own calls, so nothing goes to the server outside them. A server version this client does not support shows in the errors of the calls themselves.
 
 ## Notes
 
