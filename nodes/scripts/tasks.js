@@ -511,6 +511,15 @@ function makeRunPytestAction(options = {}) {
 				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
 			});
 
+			// The self-hosting page's list of nodes that take the outbound proxy
+			// and CA is the tree's: a node moved onto the helpers changes it, and
+			// scripts/outbound-nodes.py --write brings the page along. Static.
+			await runPytest({
+				engine: ENGINE,
+				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_outbound_nodes.py'),
+				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
+			});
+
 			// No name defined twice in one module or class body, private names
 			// included: ruff's F811 exempts every name starting with "_", and a
 			// merge once left a method doubled that way. Static.
