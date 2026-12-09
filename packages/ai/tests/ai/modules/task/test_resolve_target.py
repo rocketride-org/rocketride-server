@@ -698,3 +698,47 @@ async def test_a_source_that_drives_itself_is_not_repointed_and_the_refusal_says
     assert excinfo.value.code == TaskError.ENGINE_UNAVAILABLE and excinfo.value.reason == 'superseded'
     assert str(excinfo.value).endswith('stop it and call it again to run the new version')
     assert listener.version == 1 and _instructions(listener) == ['v1']
+
+
+@pytest.mark.parametrize(
+    ('deployment', 'pinned', 'version', 'reads'),
+    [
+        (None, False, None, 0),
+        ('published', True, 1, 0),
+        ('published', False, None, 0),
+        ('published', False, 1, 1),
+    ],
+    ids=['dev-run', 'named-version', 'no-version', 'published-me-run'],
+)
+async def test_only_a_published_me_run_reads_its_rung_once_per_call(monkeypatch, deployment, pinned, version, reads):
+    """The @me rung is read (one publish-row read) only for a run of its published version: never a dev run's or a
+    call naming :N, whose run keeps its version by name.
+    """
+    from types import SimpleNamespace
+
+    from ai.account.pipe_deploy import Pin
+    from ai.modules.task import task_server as task_server_module
+    from ai.modules.task.task_control import DeploymentRef
+
+    ref = DeploymentRef('org-1', '=user/user-a', 'docBrain')
+    calls = []
+
+    async def resolve_pins(kind, account_info, address, *, rungs, teams=None):
+        calls.append((address, tuple(rungs)))
+        return SimpleNamespace(pins=(Pin(rung='me', deployment=ref, version=2),))
+
+    monkeypatch.setattr(task_server_module, 'resolve_pins', resolve_pins)
+    control = SimpleNamespace(
+        deployment=ref if deployment else None,
+        pinned=pinned,
+        version=version,
+        rung='me',
+        developer_id='acme',
+        project_id='docBrain',
+    )
+
+    promoted = await _server()._promoted_pin(control, [], _caller())
+
+    assert len(calls) == reads
+    assert calls == ([('acme.docBrain', ('me',))] if reads else [])
+    assert (promoted.version if promoted else None) == (2 if reads else None)
