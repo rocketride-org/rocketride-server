@@ -58,7 +58,7 @@ yet? Build one visually with the [RocketRide IDE extension](https://docs.rocketr
 - Pass a `mimetype` that matches the data (`'text/plain'` for text): without it the data is sent as `application/octet-stream`, may reach no node, and you get a dictionary with no result key and no error.
 - If a node fails while processing the data, `send()` usually still returns a dictionary, with the failure under an `error` key, so check for it.
 - `send()` raises `PipeException` (`rocketride.core.exceptions`) when the server rejects opening, writing to or closing the pipe, which includes a node failing on a `text/plain` body (the engine holds a body up to 8 MiB and passes it on when the pipe closes; a larger one reaches the nodes as it is written).
-- When you pass `on_sse` and the server rejects subscribing to its events, `send()` raises `CommandException` instead (Python only). If the subscription request times out, it raises `asyncio.TimeoutError`.
+- When you pass `on_sse` and the server rejects subscribing to its events, `send()` raises `CommandException` instead (Python only). If `request_timeout` is set and the subscription request times out, it raises `asyncio.TimeoutError`.
 - For a `chat` source, use `chat()`, which returns the answer in `answers` unless the response node sets another key.
 
 The SDK is async-first (built on `asyncio` and `websockets`), includes the

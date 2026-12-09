@@ -10,7 +10,7 @@ description: How RocketRide's packages are versioned and released, where changes
 The server, the TypeScript client, the Python client, the MCP client and the VS
 Code extension are versioned and released independently; each has its own
 version. We aim to follow [Semantic Versioning](https://semver.org/)
-(MAJOR.MINOR.PATCH); the CHANGELOG lists every breaking change.
+(MAJOR.MINOR.PATCH); the CHANGELOG lists breaking changes.
 [RELEASE.md](https://github.com/rocketride-org/rocketride-server/blob/develop/RELEASE.md)
 describes how each is built and published. The n8n community node
 (`n8n-nodes-rocketride`) is released separately on `n8n-nodes-vX.Y.Z` tags.
