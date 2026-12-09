@@ -156,18 +156,36 @@ TEST_CASE("util::Vars") {
     }
 
     SECTION("a multi-key form expands only when EVERY key is set") {
+        // THE SET KEY IS ONE THIS SECTION SETS. It used to name PATH, on
+        // the reasoning that every environment carries one - and the
+        // section failed, because plat::env reads a variable through a
+        // 1024-byte buffer and returns NOTHING when the value is longer
+        // (plat/api.hpp: `res && res < sizeof(buffer)` is false when
+        // GetEnvironmentVariableA answers with the size it needs). A
+        // Windows PATH is routinely longer than that - 1451 characters on
+        // the machine this first ran on - so PATH read as unset, every key
+        // counted as missing, and the rule under test fired correctly on a
+        // variable that was simply not readable.
+        //
+        // That truncation is worth knowing about beyond this case, and it
+        // is not this change's to fix. What the section needs is a variable
+        // whose value it chose, which is also what makes it independent of
+        // whatever the machine's environment happens to hold
         util::Vars vars;
         vars.add("anything", "1");
 
+        plat::setEnv("RR_TEST_MULTIKEY_SET", "set-value");
+        REQUIRE(plat::env("RR_TEST_MULTIKEY_SET") == "set-value");
+
         // One set, one not: nothing is expanded, so the form never yields a
         // partial concatenation. The text is left exactly as written
-        const Text partly{"$ENV[PATH,RR_NOT_SET_7f3a1c00]"};
+        const Text partly{"$ENV[RR_TEST_MULTIKEY_SET,RR_NOT_SET_7f3a1c00]"};
         REQUIRE(vars.expand(partly) == partly);
 
         // And a single key that IS set still expands, so this section cannot
         // pass by the expansion having stopped working altogether
-        const Text whole{"$ENV[PATH]"};
-        REQUIRE(vars.expand(whole) != whole);
+        const Text whole{"$ENV[RR_TEST_MULTIKEY_SET]"};
+        REQUIRE(vars.expand(whole) == "set-value");
     }
 
     SECTION("the trailing items of the list survive a refusal") {
