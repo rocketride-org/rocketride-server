@@ -93,9 +93,17 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
     // The engine neither seals a value nor opens one now, so a
     // `secureParameters` block a stored pipeline still carries means nothing
     // on this path, as on every other: it is left exactly where it sits and
-    // ignored. A REQUIRED setting with no value anywhere is still refused,
-    // by the ordinary required-value check; an optional one with no value
-    // resolves to nothing, as it always did
+    // ignored. An optional setting with no value resolves to nothing, as it
+    // always did.
+    //
+    // WHERE A REQUIRED SETTING WITH NO VALUE IS REFUSED, since it is not
+    // here: in rocketlib's config view, which raises on a required leaf with
+    // no value ("<key>" is required, lib/rocketlib/config.py), and which is
+    // built for a PYTHON node's config - at its start, and at validate for
+    // the node's own validateConfig. A C++ node builds no such view: it
+    // reads this config directly, so its required settings are refused by
+    // the check that node makes for itself, wherever it makes it (azure's
+    // account, at its endpoint's setup). This read refuses neither
 
     // Save the parameters
     if (auto ccode =

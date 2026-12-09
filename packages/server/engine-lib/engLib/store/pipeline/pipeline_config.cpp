@@ -340,7 +340,7 @@ Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
     // Two refusals used to live here - the block's SHAPE (an object, with a
     // `secure` array and a `token` string) and a setting listed as sealed
     // with no plain value beside it. Both are gone with all six of their
-    // call sites. A REQUIRED setting that has no value anywhere is still
+    // call sites. A REQUIRED setting that has no value anywhere is
     // refused, but by the ordinary required-value check, which is not about
     // sealed blocks and never was; an optional one with no value resolves
     // to nothing, as it always did

@@ -1142,7 +1142,13 @@ class Mutates:
 
 payload = {Mutates(): 1}
 )PY",
-                 py::globals(), scope);
+                 // THE SAME DICT FOR GLOBALS AND LOCALS. `live` is bound in
+                 // the scope, and `__str__` resolves it as a FREE name, which
+                 // Python looks up in the globals of the function's module -
+                 // py::globals() here, where it is not. The conversion would
+                 // have raised NameError instead of appending, so the case
+                 // would never have reached the size it exists to check
+                 scope, scope);
 
         // Index 2 is at size() when the assignment starts, and index 2 is
         // where the dict must end up

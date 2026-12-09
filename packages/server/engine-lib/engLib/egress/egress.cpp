@@ -497,16 +497,6 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate,
 
 //-------------------------------------------------------------------------
 /// @details
-///		Whether to verify the endpoint's certificate, as the connection's
-///		form means it: ON unless the served value is the boolean false or
-///		the text "false". A value saved before the field was typed (a
-///		legacy 0, say) reads as ON rather than quietly turning
-///		verification off, and an absent value is ON, the form's default
-///	@param[in]	fields
-///		The connection's fields
-//-------------------------------------------------------------------------
-//-------------------------------------------------------------------------
-/// @details
 ///		The server's outbound CA, from the launch line's egress section
 ///		(launch.egress().outboundCaPem); empty when it carries none
 //-------------------------------------------------------------------------
@@ -520,8 +510,8 @@ Text operatorCertificates() noexcept {
 //-------------------------------------------------------------------------
 /// @details
 ///		The trust a connection's client is built with (see the header):
-///		none when it does not verify, or when neither it nor the server
-///		names a CA; none, too, for the server's CA alone where the engine
+///		none when neither it nor the server names a CA; none, too, for
+///		the server's CA alone where the engine
 ///		has no roots file, since a bundle there would replace the system
 ///		store with that one CA
 ///	@param[in]	fields

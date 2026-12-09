@@ -342,6 +342,33 @@ inline static bool isDefinitiveRefusal(web::http::status_code code) noexcept {
            code != web::http::status_codes::TooManyRequests;
 }
 
+//-------------------------------------------------------------------------
+/// @details
+///		THE SAME RULE FOR A FAILURE WITH NO ANSWER IN IT. An attempt can
+///		fail before anything is sent, and some of those failures cannot
+///		change by being asked again: the sign-in's refusals of a
+///		connection (a tenant that is not this source's, an app
+///		registration the connection does not carry), a stand-in endpoint
+///		that is not a loopback address, a token lifetime the sign-in will
+///		not take. Each is a connection or a configuration a person has to
+///		change, and asking eleven times buys ten 15-second waits and the
+///		same answer - which is what the retry rule above exists to stop.
+///
+///		WHAT STILL RETRIES is everything transient: Ec::RequestFailed (a
+///		task that did not complete, a refused connection, a URL that would
+///		not resolve) and anything else this list does not name. The list
+///		is by code rather than by message, and is deliberately short: a
+///		code not in it keeps every retry it had
+///	@param[in]	failed
+///		The error an attempt returned
+///	@returns
+///		true when the request should fail on it, unretried
+//-------------------------------------------------------------------------
+inline static bool isTerminalFailure(const Error &failed) noexcept {
+    return failed == Ec::NoPermissions || failed == Ec::InvalidParam ||
+           failed == Ec::InvalidFormat;
+}
+
 struct MsConfig {
     Text m_tenantId;
     Text m_clientId;

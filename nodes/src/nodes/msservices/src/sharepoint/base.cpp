@@ -249,17 +249,26 @@ Error IFilterEndpoint::endEndpoint() noexcept {
     // alive, so the clear has to be after it rather than before
     auto ccode = Parent::endEndpoint();
 
-    // WHAT THE CONNECTION SERVED GOES WHEN THE ENDPOINT DOES, whatever the
-    // parent answered. The values belong to the caller this endpoint was
-    // serving, so they are dropped rather than left on a config that other
-    // references may still hold, and the hook goes with them: it holds
-    // `this`, and an endpoint that has ended must not be asked to fetch
-    // anything again. The node's own settings are left alone - they are the
-    // pipeline's, not a connection's - and the expiry is pushed into the
-    // past so nothing can sign in with what is no longer there.
+    // WHAT THE CONNECTION SERVED GOES WHEN THE ENDPOINT DOES. The values
+    // belong to the caller this endpoint was serving, so they are dropped
+    // rather than left on a config that other references may still hold, and
+    // the hook goes with them: it holds `this`, and an endpoint that has
+    // ended must not be asked to fetch anything again. The node's own
+    // settings are left alone - they are the pipeline's, not a connection's
+    // - and the expiry is pushed into the past so nothing can sign in with
+    // what is no longer there.
+    //
+    // NOT WHEN THE ENDPOINT IS LEFT WHOLE, though. Ec::Timeout from the
+    // parent means a call is still in flight and the endpoint stays alive
+    // for it (IServiceEndpoint::endEndpointRetrying, which asks again up to
+    // its retry count); clearing then would hand that running call an empty
+    // client id and secret, and drop a hook it may be inside. The retry that
+    // succeeds clears instead, and an end that never succeeds goes with the
+    // process. Any OTHER failure did end the endpoint, so the values go.
     //
     // Under the config's lock, like every other write of these two
-    if (m_msConfig->m_fromConnection) {
+    const bool leftWhole = ccode && ccode.code() == Ec::Timeout;
+    if (!leftWhole && m_msConfig->m_fromConnection) {
         std::lock_guard guard{m_msConfig->m_credentialLock};
         m_msConfig->m_refresh = {};
         m_msConfig->m_clientId.clear();

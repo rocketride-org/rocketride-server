@@ -450,7 +450,14 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
 
     auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK,
                                      SHAREPOINT_MAX_RETRIES);
-    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Site id failed");
+    // WITH THE CAUSE, and the cause's own code. "Site id failed" alone threw
+    // away everything the request had to say - a refused connection, a
+    // tenant that is not this source's, a permission the app does not have -
+    // and left a person with a sentence naming no reason at all
+    if (ccode.hasCcode())
+        return MONERR(warning, ccode.ccode().code(),
+                      "the site id could not be read:",
+                      ccode.ccode().message());
 
     response = ccode.value();
 
@@ -484,8 +491,11 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
 
         auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,
                                          SHAREPOINT_MAX_RETRIES);
+        // With the cause, as the first page's read above
         if (ccode.hasCcode())
-            return MONERR(warning, Ec::Warning, "Site id failed");
+            return MONERR(warning, ccode.ccode().code(),
+                          "a next page of sites could not be read:",
+                          ccode.ccode().message());
 
         response = ccode.value();
 

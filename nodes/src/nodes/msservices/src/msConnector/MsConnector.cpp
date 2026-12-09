@@ -101,9 +101,22 @@ Error MsNode::requestToken() noexcept {
     //
     // It costs a round trip only when the token has expired, because that is
     // the only time this function signs in at all
-    if (m_msConfig->m_fromConnection && m_msConfig->m_refresh
-        && m_msConfig->m_expires_at <= std::time(0))
-        if (auto ccode = m_msConfig->m_refresh()) return ccode;
+    if (m_msConfig->m_fromConnection
+        && m_msConfig->m_expires_at <= std::time(0)) {
+        // THE HOOK IS COPIED OUT UNDER THE CONFIG'S LOCK and called from the
+        // copy. endEndpoint clears it under that lock, so reading it here
+        // unguarded could call a std::function while it is being destroyed -
+        // the same race the two Texts beside it had. A copy taken under the
+        // lock either predates the clear, and keeps its target alive for the
+        // call, or is empty, and nothing is asked
+        std::function<Error()> refresh;
+        _block() {
+            std::lock_guard guard{m_msConfig->m_credentialLock};
+            refresh = m_msConfig->m_refresh;
+        }
+        if (refresh)
+            if (auto ccode = refresh()) return ccode;
+    }
 
     // The sign-in and Graph endpoints, both before any secret is sent: a test
     // stand-in that is not loopback refuses the client (msEndpoint)
@@ -450,6 +463,17 @@ ErrorOr<const http_response> MsNode::requestWithCallBack(
         // this loop finally returns, which it did not before
         if (ccode.hasCcode()) {
             const auto failed = ccode.ccode();
+
+            // A FAILURE THE NEXT ATTEMPT CANNOT CHANGE fails the request
+            // here, with its own cause: a connection the sign-in refused
+            // is refused the same way ten more times, and the waits only
+            // decide how long the object takes to fail (isTerminalFailure
+            // says which codes those are). The cause is what rides out,
+            // because it names what a person has to change
+            if (isTerminalFailure(failed))
+                return MONERR(warning, failed.code(),
+                              "request not retried:", failed.message());
+
             if (++retries > max_retries)
                 return MONERR(warning, Ec::Warning,
                               "request failed after:", retries,

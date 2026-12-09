@@ -107,6 +107,14 @@ Error IPythonEndpointBase::scanObjects(Path &path,
                     entry.parentUniqueName(dict.asText("parentUniqueName"));
             }
 
+            // A REJECTED ENTRY IS FINAL, and nothing later may write
+            // over the refusal. -1 asks the source to stop, but a custom
+            // SYNC source is free to ignore it and emit another object:
+            // the assignment below would then take a SUCCESS from the
+            // callback, and the scan would answer that it worked while an
+            // entry of its own had been refused
+            if (pendingError) return -1;
+
             // unlock the GIL
             engine::python::UnlockPython unlock;
             // Call our scan object callback

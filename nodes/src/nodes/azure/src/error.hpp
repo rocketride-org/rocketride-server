@@ -144,8 +144,7 @@ inline Error requestError(
 ///		policy read and every other upload turned the account's 403 into
 ///		an Exception, and - worse for the person - a store behind a CA the
 ///		engine does not trust gave the SDK's raw text with no sentence
-///		naming the CA field or the verification switch, because that
-///		sentence is requestError's.
+///		naming the CA field, because that sentence is requestError's.
 ///
 ///		The catch-all is last and matters: these functions are noexcept,
 ///		so an exception that is not a std::exception would otherwise

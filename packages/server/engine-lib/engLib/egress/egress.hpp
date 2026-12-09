@@ -216,7 +216,7 @@ ROCKETRIDE_CORE_API Text operatorCertificates() noexcept;
 /// The trust a connection's client is built with: a bundle of the
 /// engine's roots, the server's outbound CA and the connection's own CA,
 /// or none for the client's own default trust. None when the connection
-/// does not verify, or names no CA and the server names none. Where the
+/// names no CA and the server names none. Where the
 /// engine has no roots file (Windows), the server's CA alone never
 /// replaces the system store: a bundle is made only when the connection
 /// names a CA, as before, and then carries the server's CA beside it
