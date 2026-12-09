@@ -188,6 +188,45 @@ TEST_CASE("util::Vars") {
         REQUIRE(vars.expand(whole) == "set-value");
     }
 
+    SECTION("A LONG VALUE NOW EXPANDS, where the read used to lose it") {
+        // THE ROW THIS SECTION EXISTS FOR. The Windows read took a value
+        // only when it fit a 1024-byte buffer, so a longer one read as
+        // unset: `$ENV[PATH]` was left as written on a machine whose PATH
+        // is 1,451 characters, and the task was failed saying no value was
+        // set for it. The value is set here rather than borrowed from the
+        // machine, so the section says the same thing on any environment
+        util::Vars vars;
+        vars.add("anything", "1");
+
+        for (const size_t length : {size_t(1023), size_t(1024), size_t(4096)}) {
+            INFO("length " << length);
+            const Text written(length, 'z');
+            plat::setEnv("RR_TEST_LONG_VALUE", written);
+
+            REQUIRE(vars.expand(Text{"$ENV[RR_TEST_LONG_VALUE]"}) == written);
+
+            // And with a tail, since the trailing items are spliced back on
+            // after the value and a long one must not displace them
+            REQUIRE(vars.expand(Text{"$ENV[RR_TEST_LONG_VALUE]/models"})
+                    == _ts(written, "/models"));
+        }
+    }
+
+    SECTION("a long value expands in a multi-key form too") {
+        // Both halves concatenated, so nothing about the length changes
+        // what the list form means
+        util::Vars vars;
+        vars.add("anything", "1");
+
+        const Text first(2000, 'a');
+        const Text second(2000, 'b');
+        plat::setEnv("RR_TEST_LONG_A", first);
+        plat::setEnv("RR_TEST_LONG_B", second);
+
+        REQUIRE(vars.expand(Text{"$ENV[RR_TEST_LONG_A,RR_TEST_LONG_B]"})
+                == _ts(first, second));
+    }
+
     SECTION("the trailing items of the list survive a refusal") {
         // `$ENV[KEY]tail` keeps its tail when the expansion proceeds, so a
         // refusal must not eat it either
