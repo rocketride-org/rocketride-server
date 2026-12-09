@@ -45,9 +45,20 @@ class _Transport:
         self._uri = uri
         self._connected = connected
         self._draining = draining
+        self.disconnects = 0
 
     def bind(self, **callbacks: Any) -> None:
         """Accept the client's callbacks; nothing here calls them."""
+
+    def disconnect(self) -> Any:
+        """Begin the close, and hand back what the real one hands back: its drain task.
+
+        Synchronous, as TransportWebSocket.disconnect is -- it sets draining before any
+        suspension so the receive loop stops making message tasks at once.
+        """
+        self.disconnects += 1
+        self._draining = True
+        return getattr(self, '_drain_task', None)
 
     def is_connected(self) -> bool:
         return self._connected
@@ -155,15 +166,22 @@ async def test_a_failed_reconnect_backs_off_and_schedules_another():
 
 @pytest.mark.asyncio
 async def test_a_reconnect_stops_when_the_caller_has_detached():
-    """Nothing retries after a deliberate disconnect, however it was scheduled."""
+    """Nothing retries after a deliberate disconnect, and nothing is opened either.
+
+    This case used to assert that the attempt already scheduled still ran: one attach, after
+    the detach. That attach is a socket -- the attempt opened it, met the detach on the far
+    side of the handshake, and returned leaving it open, with the detach already finished and
+    the client no longer holding anything that would close it. A detach is now answered where
+    the retry is scheduled, which is before a task exists at all.
+    """
     subject = _Subject()
     subject._desired_state = 'detached'
 
     subject._schedule_reconnect()
-    await subject._reconnect_timer
 
-    assert subject.attaches == 1, 'the attempt in flight still completes'
-    assert subject._reconnect_timer is None
+    assert subject._reconnect_timer is None, 'a retry was scheduled for a detached client'
+    assert subject.attaches == 0, 'it opened a socket after the detach'
+    assert subject._transport is None
     assert 'Reconnect successful' not in subject.messages
 
 
@@ -443,3 +461,188 @@ async def test_a_drain_that_finishes_after_a_replacement_does_not_clear_it():
     assert client._authenticated is True, 'it cleared the replacement authentication too'
     assert client._connect_result == {'fresh': True}
     assert any('already replaced' in line for line in client.debugged), 'it passed silently'
+
+
+# ---------------------------------------------------------------------------
+# A DETACH IS ANSWERED BEFORE A SOCKET IS OPENED
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_retry_that_wakes_after_a_detach_opens_no_socket():
+    """A retry that wakes to find the client detached opens nothing.
+
+    The desired state is set here the way a caller that does not hold the timer sets it, because an
+    ordinary `detach()` cancels a sleeping retry outright and there would be nothing left to ask.
+    What is under test is the retry honouring the state it reads when it wakes: `_schedule_reconnect`
+    is the guard that stops this being reached, and this is the second line of defence behind it, so
+    a later caller of the retry cannot bring the open socket back.
+
+    The check on the far side of the attach cannot stand in for this one: by then the socket is
+    open, and the detach has already run and found nothing to close.
+    """
+    subject = _Subject()
+    subject._current_reconnect_delay = 0.02
+
+    subject._schedule_reconnect()
+    timer = subject._reconnect_timer
+    subject._desired_state = 'detached'
+
+    await asyncio.wait_for(timer, timeout=5)
+
+    assert subject.attaches == 0, 'the retry opened a socket after the detach'
+    assert subject._transport is None, 'it left a transport the client was told to drop'
+    assert subject._reconnect_timer is None
+
+
+@pytest.mark.asyncio
+async def test_a_detach_during_the_handshake_closes_the_socket_the_attempt_opened():
+    """The one window the check before the attach cannot cover: the detach lands mid-handshake.
+
+    ``detach()`` closes what the client holds, and during a handshake that is a transport which
+    is not connected yet -- so it closes nothing. The attempt that opened the socket is the only
+    one left who can, and it returns rather than reporting a success, so it has to.
+    """
+
+    class _DetachedMidway(_Subject):
+        async def _internal_attach(self) -> None:
+            self.attaches += 1
+            self._transport = _Transport()  # the socket this attempt opened
+            self._desired_state = 'detached'  # and the caller's detach, landing inside it
+
+    subject = _DetachedMidway()
+
+    subject._schedule_reconnect()
+    timer = subject._reconnect_timer
+    await asyncio.wait_for(timer, timeout=5)
+
+    assert subject.attaches == 1
+    assert subject._transport.disconnects == 1, 'the attempt left its own socket open'
+    assert 'Reconnect successful' not in subject.messages
+    assert subject._reconnect_timer is None
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_handler_that_detaches_is_not_followed_by_another_retry():
+    """The other half of leaving the running task alone: its own line after the callback.
+
+    A recovery callback that detaches no longer cancels the task running it -- that cancellation
+    was the defect fixed beside this one -- so the line after the callback is now reached, and it
+    schedules the next attempt. Scheduling it is how the detach got undone: the retry wakes up
+    and opens a socket nobody asked for.
+    """
+
+    class _Detaching(_Subject):
+        async def on_connect_error(self, error: BaseException) -> None:
+            self.errors.append(error)
+            self._desired_state = 'detached'  # what detach() sets, from inside the callback
+
+    subject = _Detaching(attach_error=ConnectionError('the server refused the socket'))
+
+    subject._schedule_reconnect()
+    timer = subject._reconnect_timer
+    await asyncio.wait_for(timer, timeout=5)
+
+    assert subject.errors, 'the recovery callback did not run'
+    assert subject._reconnect_timer is None, 'a retry was scheduled after the callback detached'
+    assert subject.attaches == 1, 'only the attempt that failed should have attached'
+
+
+# ---------------------------------------------------------------------------
+# ONE ATTACH AT A TIME
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_two_attaches_across_one_drain_open_one_socket():
+    """Two callers, one drain, one socket -- and the second asks again on the far side.
+
+    Both callers get past the attachment check, because a draining transport is not attached,
+    and both wake from the shared drain in the same pass of the loop. The first then makes the
+    transport and suspends in the handshake, and the second found a transport that was neither
+    None nor draining, left it alone, and connected over it: `TransportWebSocket.connect`
+    replaces `_websocket` and `_receive_task` without closing the first, so the first socket and
+    its receive task were left running with nothing holding them. Asking `is_attached()` again
+    is not enough by itself -- a handshake still in flight answers False -- which is why the
+    second caller waits for the first instead.
+    """
+    drained = asyncio.Event()
+
+    class _Draining(_Transport):
+        def __init__(self) -> None:
+            super().__init__(uri=None, connected=True, draining=True)
+            self._drain_task = asyncio.get_running_loop().create_task(self._drain())
+
+        async def _drain(self) -> None:
+            await asyncio.sleep(0)
+            self._connected = False
+            drained.set()
+
+    subject = _Subject()
+    subject._transport = _Draining()
+
+    made: List[Any] = []
+    handshakes: List[Any] = []
+
+    def _make(uri: Any = None) -> Any:
+        transport = _Transport(uri=uri)
+        made.append(transport)
+        return transport
+
+    async def _connect(client: Any, timeout: Any = None) -> None:
+        # A handshake suspends, which is where the second caller used to arrive
+        held = client._transport
+        await asyncio.sleep(0.01)
+        handshakes.append(held)
+
+    with patch('rocketride.core.dap_client.DAPClient.connect', _connect):
+        with patch('rocketride.mixins.connection.TransportWebSocket', _make):
+            await asyncio.gather(
+                ConnectionMixin._internal_attach(subject),
+                ConnectionMixin._internal_attach(subject),
+            )
+
+    assert drained.is_set(), 'neither attach waited for the drain'
+    assert len(made) == 1, f'{len(made)} transports were made for one client'
+    assert len(handshakes) == 1, 'the second attach connected again over the socket the first one opened'
+    assert subject._transport is made[0]
+
+
+@pytest.mark.asyncio
+async def test_an_attach_from_inside_an_attach_is_let_through_rather_than_held():
+    """The attach awaits the caller's own handlers, and a handler may attach.
+
+    A handshake that fails dispatches the disconnect handler from inside
+    `TransportWebSocket.connect`, on this very task and with the client's transport already
+    cleared, so an application that reconnects from `on_disconnected` calls `attach()` while the
+    first attach is still on the stack. Holding one attach at a time must let that through:
+    waiting would be waiting for itself.
+
+    Through a CHILD task here, which is the harder half and the reason the gate is a context
+    variable rather than a task identity: `await asyncio.create_task(client.attach())` inside a
+    handler is a task of its own, and it inherits the handler's context.
+    """
+    subject = _Subject()
+    handshakes: List[Any] = []
+    reattached = asyncio.Event()
+
+    async def _reconnecting_handler() -> None:
+        # What on_disconnected does before the application sees it: the transport is cleared
+        subject._transport = None
+        await asyncio.create_task(ConnectionMixin._internal_attach(subject))
+        reattached.set()
+
+    async def _connect(client: Any, timeout: Any = None) -> None:
+        handshakes.append(client._transport)
+        if len(handshakes) == 1:
+            await _reconnecting_handler()
+            raise ConnectionError('the handshake was refused')
+
+    with patch('rocketride.core.dap_client.DAPClient.connect', _connect):
+        with patch('rocketride.mixins.connection.TransportWebSocket', _Transport):
+            with pytest.raises(ConnectionError):
+                await asyncio.wait_for(ConnectionMixin._internal_attach(subject), timeout=5)
+
+    assert reattached.is_set(), 'the attach inside the handler never finished'
+    assert len(handshakes) == 2, 'the second attach opened no socket of its own'
+    assert subject._transport is handshakes[1]

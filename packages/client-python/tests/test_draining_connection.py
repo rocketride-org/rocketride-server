@@ -388,3 +388,69 @@ async def test_an_independent_caller_still_waits_even_with_the_variable_set_for_
     await wait_for_drain(subject)
 
     assert finished.is_set(), 'a handler of another transport skipped a drain it should have waited for'
+
+
+@pytest.mark.asyncio
+async def test_a_handler_that_detaches_during_a_drain_does_not_wait_for_that_drain():
+    """The same cycle as the attach, reached by the other door, and `detach()` is allowed in.
+
+    A transport stays connected while it drains, on purpose, so handlers in flight can finish
+    replying -- and that is exactly the test `detach()` asks before it closes anything. So a
+    gathered handler that detaches reaches `_internal_disconnect`, and `disconnect()` is safe to
+    call twice by handing back the drain that is already running: the one that is gathering this
+    handler. Awaiting it there was the handler waiting for itself, with the detach behind both.
+    """
+    from rocketride.core.transport import wait_for_drain  # noqa: F401 - the path under test
+
+    class _Draining:
+        """As much of a draining transport as detach() and the drain wait ask of one."""
+
+        def __init__(self) -> None:
+            self._drain_task: Any = None
+            self._message_tasks: list = []
+            self.disconnects = 0
+
+        def disconnect(self) -> Any:
+            # What TransportWebSocket does on a second call: hand back the drain already running
+            self.disconnects += 1
+            return self._drain_task
+
+        def is_connected(self) -> bool:
+            return True  # connected while it drains, which is why detach() gets this far
+
+        def is_draining(self) -> bool:
+            return True
+
+    class _Client(ConnectionMixin):
+        def __init__(self, transport: Any) -> None:
+            self._transport = transport
+            self._desired_state = 'authenticated'
+            self._authenticated = True
+            self._connect_result = {'stale': True}
+            self._reconnect_timer = None
+
+    transport = _Draining()
+    client = _Client(transport)
+    detached = asyncio.Event()
+
+    async def never() -> None:
+        await asyncio.sleep(30)
+
+    async def handler() -> None:
+        await asyncio.wait_for(ConnectionMixin.detach(client), timeout=5)
+        detached.set()
+
+    transport._drain_task = asyncio.ensure_future(never())
+    handler_task = asyncio.ensure_future(handler())
+    transport._message_tasks.append(handler_task)
+
+    await asyncio.wait_for(handler_task, timeout=5)
+
+    assert detached.is_set(), 'the detach waited for the drain that was waiting for it'
+    assert transport.disconnects == 1, 'the detach did not ask the transport to close'
+    assert not transport._drain_task.done(), 'the detach took the shared drain down with it'
+    assert client._desired_state == 'detached'
+    assert client._authenticated is False
+
+    transport._drain_task.cancel()
+    await asyncio.gather(transport._drain_task, return_exceptions=True)
