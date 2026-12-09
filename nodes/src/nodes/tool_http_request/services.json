@@ -184,7 +184,8 @@
 			"type": "string",
 			"title": "CA certificate (optional)",
 			"description": "The PEM certificate of the CA that issued your API's own certificate, for a server behind a private CA or with a self-signed certificate. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
-			"format": "textarea"
+			"format": "textarea",
+			"role": "ca"
 		},
 		"http_request.headerName": {
 			"type": "string",
