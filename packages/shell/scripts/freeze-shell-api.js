@@ -1015,9 +1015,16 @@ function publishedRefsFor(n) {
 	const missing = [];
 	// Step 0 — refresh the published refs first: a stale remote-tracking ref
 	// would let a version released since the last fetch pass as unreleased.
-	// A fetch that fails is a missing ref: the caller refuses rather than guess.
+	// Each is fetched by an explicit refspec into its remote-tracking ref, so a
+	// clone whose fetch mapping leaves a branch out (a single-branch clone)
+	// still refreshes it. A fetch that fails is a missing ref: the caller
+	// refuses rather than guess.
+	const refspecs = PUBLISHED_REFS.map((ref) => {
+		const branch = ref.replace(/^origin\//, '');
+		return `+refs/heads/${branch}:refs/remotes/origin/${branch}`;
+	});
 	try {
-		execFileSync('git', ['fetch', '--quiet', 'origin', ...PUBLISHED_REFS.map((ref) => ref.replace(/^origin\//, ''))], {
+		execFileSync('git', ['fetch', '--quiet', 'origin', ...refspecs], {
 			cwd: REPO_ROOT,
 			stdio: 'ignore',
 		});
@@ -1192,25 +1199,36 @@ function main() {
 				else fs.writeFileSync(file, bytes);
 			}
 		};
-		const floorVersion = remintFloorVersion(prev);
-		if (floorVersion >= 0) {
-			regenerateBarrels(floorVersion);
-			generateConformance(floorVersion);
-		} else {
-			fs.writeFileSync(CONTRACT_CHECK, `${MIT_HEADER}\n\nexport {};\n`);
-			fs.writeFileSync(INDEX_TS, `${MIT_HEADER}\n\nexport type ShellApiLatest = unknown;\n`);
-			fs.writeFileSync(LATEST_TS, `${MIT_HEADER}\n\nexport {};\n`);
-		}
-		preCheck(undefined, restoreDerived);
-		const candidateBody = generateCandidate(restoreDerived);
-
-		// Step M4 — rewrite vN only when its bundle body actually changed, so an
-		// unchanged surface leaves the file byte-identical (no fresh timestamp
-		// or commit stamp churn).
+		// The whole window from the first held write to vN's rewrite restores on
+		// a THROWN error too (an unwritable scratch folder, a failed write), as
+		// the pre-check and the bundle already do on their own failures
 		const versionPath = path.join(VERSIONS_DIR, `v${prev}.d.ts`);
 		const original = fs.readFileSync(versionPath, 'utf8');
-		const changed = extractBundleBody(original) !== candidateBody.trim();
-		if (changed) writeVersion(prev, candidateBody, 'shell:remint');
+		let changed = false;
+		try {
+			const floorVersion = remintFloorVersion(prev);
+			if (floorVersion >= 0) {
+				regenerateBarrels(floorVersion);
+				generateConformance(floorVersion);
+			} else {
+				fs.writeFileSync(CONTRACT_CHECK, `${MIT_HEADER}\n\nexport {};\n`);
+				fs.writeFileSync(INDEX_TS, `${MIT_HEADER}\n\nexport type ShellApiLatest = unknown;\n`);
+				fs.writeFileSync(LATEST_TS, `${MIT_HEADER}\n\nexport {};\n`);
+			}
+			preCheck(undefined, restoreDerived);
+			const candidateBody = generateCandidate(restoreDerived);
+
+			// Step M4 — rewrite vN only when its bundle body actually changed, so an
+			// unchanged surface leaves the file byte-identical (no fresh timestamp
+			// or commit stamp churn).
+			changed = extractBundleBody(original) !== candidateBody.trim();
+			if (changed) writeVersion(prev, candidateBody, 'shell:remint');
+		} catch (err) {
+			if (changed) fs.writeFileSync(versionPath, original);
+			restoreDerived();
+			cleanup();
+			throw err;
+		}
 
 		// Step M5 — regenerate the derived files exactly as a freeze does. N is
 		// unchanged, so apiver keeps the same number.
