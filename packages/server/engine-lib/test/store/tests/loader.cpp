@@ -213,6 +213,11 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
     loader.beginLoad(pipes);
     REQUIRE(loader.endpoint());
 
+    // A member that EXISTS, so the delete below would really remove
+    // something if the refusal were not there
+    auto &jobConfig = loader.endpoint()->config.jobConfig;
+    jobConfig["snapshotProbe"] = "present";
+
     py::object handle = py::cast(LoaderHandle{loader.handle()});
     py::object config = handle.attr("jobConfig");
 
@@ -224,10 +229,11 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
     REQUIRE_THROWS(config.attr("append")("value"));
     REQUIRE_THROWS(config.attr("clear")());
 
-    // A DELETE too. The message is required, not just the throw: a delete
-    // can fail for reasons that have nothing to do with the snapshot, and
-    // this assertion is about the refusal, so it must not be satisfiable by
-    // any other error
+    // A DELETE too, and this one names a member that is really there, so
+    // without the refusal the delete would SUCCEED rather than fail for a
+    // reason of its own. The message is required as well as the throw: a
+    // delete can fail for reasons that have nothing to do with the
+    // snapshot, and this assertion is about the refusal
     try {
         config.attr("__delitem__")("snapshotProbe");
         FAIL("a delete through a snapshot must be refused");
@@ -235,6 +241,10 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
         REQUIRE(std::string(py::str(raised.value())).find("snapshot")
                 != std::string::npos);
     }
+
+    // And the endpoint still has it: the refusal happened before anything
+    // was dropped, which is the half that matters
+    REQUIRE(jobConfig["snapshotProbe"].asString() == "present");
 
     // The refusal says what to do instead, rather than only that it failed
     try {
@@ -479,6 +489,75 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
     REQUIRE(jobConfig["nested"]["inner"].asString() == "fourth");
 
     loader.endLoad();
+}
+
+//-----------------------------------------------------------------------------
+// A DELETE THROUGH A LIVE CONFIG ACTUALLY DELETES
+//
+// Both shape tests in delitem were negated, so an object fell through to the
+// index branch and an array into the key branch: every delete threw whatever
+// it was asked to drop - getIndex on a string key, or isMember on an array.
+// No node could remove a key from its own config.
+//
+// This is why the snapshot's refusal of delete went in before the fix rather
+// than with it: with every delete throwing, a refusal added afterwards would
+// have been indistinguishable from the fault, and a fix added without the
+// refusal would have opened a delete through a snapshot - a key dropped from
+// a copy nobody reads. The refusal is merged, so the last section here is the
+// one that keeps the two apart.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::a delete through a live config removes the member") {
+    engine::python::LockPython lock;
+
+    json::Value value;
+    value["keep"] = "kept";
+    value["drop"] = "dropped";
+    value["list"][0] = "zero";
+    value["list"][1] = "one";
+    value["scalar"] = 7;
+
+    py::object live = py::cast(engine::python::IJson(&value));
+
+    SECTION("a key is removed from an object, and its neighbour is not") {
+        live.attr("__delitem__")("drop");
+        REQUIRE_FALSE(value.isMember("drop"));
+        REQUIRE(value["keep"].asString() == "kept");
+    }
+
+    SECTION("an index is removed from an array, and the rest shift down") {
+        py::object list = live.attr("__getitem__")("list");
+        list.attr("__delitem__")(0);
+        REQUIRE(value["list"].size() == 1u);
+        REQUIRE(value["list"][0].asString() == "one");
+    }
+
+    SECTION("a key that is not there, and an index out of range, say so") {
+        std::string said;
+        try {
+            live.attr("__delitem__")("absent");
+        } catch (const py::error_already_set &raised) {
+            said = py::str(raised.value());
+        }
+        REQUIRE(said.find("Key not found") != std::string::npos);
+
+        said.clear();
+        try {
+            live.attr("__getitem__")("list").attr("__delitem__")(9);
+        } catch (const py::error_already_set &raised) {
+            said = py::str(raised.value());
+        }
+        REQUIRE(said.find("list index out of range") != std::string::npos);
+    }
+
+    SECTION("a scalar is neither, and is refused as such") {
+        std::string said;
+        try {
+            live.attr("__getitem__")("scalar").attr("__delitem__")("anything");
+        } catch (const py::error_already_set &raised) {
+            said = py::str(raised.value());
+        }
+        REQUIRE(said.find("must be an object") != std::string::npos);
+    }
 }
 
 //-----------------------------------------------------------------------------

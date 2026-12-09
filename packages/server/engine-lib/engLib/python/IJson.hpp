@@ -535,8 +535,12 @@ public:
         // If this is null, done
         if (m_pjson->isNull()) return;
 
-        // If this is an object
-        if (!m_pjson->isObject()) {
+        // If this is an object. BOTH OF THESE TESTS USED TO BE NEGATED, so
+        // an object fell through to the index branch and an array into the
+        // key branch, and every delete threw whatever it was asked to drop:
+        // getIndex on a string key, or isMember on an array. The comments
+        // beside them already said what was meant
+        if (m_pjson->isObject()) {
             // Get the key as a string - json only has string keys
             const auto key = getKey(item);
 
@@ -549,7 +553,7 @@ public:
             return;
         }
 
-        if (!m_pjson->isArray()) {
+        if (m_pjson->isArray()) {
             // Get the index as a nuber
             const auto index = getIndex(item);
 
