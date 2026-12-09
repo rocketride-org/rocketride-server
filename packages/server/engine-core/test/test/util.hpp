@@ -86,15 +86,19 @@ inline const Error &__toError(const ErrorOr<T> &val) {
         }                                                                    \
     } while (false)
 
+// Prefixed for the same reason as the two above: `err` and `ccode` are both
+// names a caller naturally has in hand, and either passed as `cond` would
+// expand to a self-initialising declaration. Nobody has written
+// REQUIRE_VALUE(err) yet, which is luck rather than safety
 #define REQUIRE_VALUE(cond, val)                          \
     do {                                                  \
-        auto err = (cond);                                \
-        if (auto ccode = err.check()) {                   \
+        auto __result = (cond);                           \
+        if (auto __valueCode = __result.check()) {        \
             INFO("REQUIRE_VALUE( " #cond ", " #val " )"); \
-            FAIL_MSG(ccode);                              \
+            FAIL_MSG(__valueCode);                        \
         } else {                                          \
             INFO("REQUIRE_VALUE( " #cond ", " #val " )"); \
-            REQUIRE(err.value() == val);                  \
+            REQUIRE(__result.value() == val);             \
         }                                                 \
     } while (false)
 
