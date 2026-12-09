@@ -42,7 +42,7 @@ trailing commas are allowed, so they cannot be read with a strict JSON parser.
 | `test`                |          | Automated test cases (see [Node Testing](testing.md)).                 |
 | `fulltest`            |          | Extended cases run only by the full test sweep (see [Node Testing](testing.md)). |
 | `stateKeyRule`        |          | Store nodes only: how the endpoint key that names the node's stored scan state is made from its settings, and which store it belongs to (see below). Read by the server only; new nodes do not carry it. |
-| `legacy`              |          | Data of an earlier pipeline format, no longer read by anything (see below); being removed. New nodes do not carry it. |
+| `legacy`              |          | Data of an earlier pipeline format, no longer used to convert a pipeline (see below); being removed. New nodes do not carry it. |
 
 ---
 
@@ -257,7 +257,11 @@ its connection from the start.
 
 A node that shipped before `propertyDefinitions`/`properties` may still carry a
 `legacy` object: the data a server once used to rewrite a `.pipe` saved against
-the old `preconfig`/`fields` format. Nothing reads it any more. A pipeline now
+the old `preconfig`/`fields` format. The server no longer converts with it.
+Two things still read parts of it until the blocks are gone: the engine's
+definition loader normalizes the `when` conditions of its `dropped` entries
+when it loads a node, and the model sync tool (`tools/sync_models`) leaves a
+`dropped` field out of the profiles it writes. A pipeline now
 names its format in its root `schema` member (`"schema": 2`), and the server
 refuses one without it at validate, start and publish, so no old-format
 pipeline is rewritten. The blocks are being removed from the services files; do

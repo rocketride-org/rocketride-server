@@ -427,9 +427,9 @@ every statement. No connection string reaches the task.
 - `""` (or no `scope`) is read as `@org`, the organization's database shared by every caller,
   never a database per caller. Only `@me` gives every caller a database of their own; use it
   only when callers' data must stay apart. Keep `@org` for shared data.
-- A pipeline saved with the old values (`org`, `team`, `user`, `""`) is refused when it is
+- A pipeline saved with the old values (`org`, `team`, `user`) is refused when it is
   validated, started or published, with a message naming the scope word to write instead: `@org`
-  for `org` and `""`, `@team` for `team`, `@me` for `user`. The old hidden `target` (another
+  for `org`, `@team` for `team`, `@me` for `user`. An empty scope is still taken, as `@org`. The old hidden `target` (another
   team's or person's database by id) is no setting any more and is refused by name; write
   `=team/<id>` for a team's database. Write the scope words; never write the old values or
   `target`.

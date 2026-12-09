@@ -40,9 +40,10 @@ server resolves it for every request:
 
 - `@org` is the database these nodes used before the setting took scope
   words, so a pipeline that names it keeps its data. A pipeline saved with the
-  old values (`org`, `team`, `user`, or an empty scope) is refused when it is
-  validated, started or published, with a message naming the word to write:
-  `@org` for `org` and an empty scope, `@team` for `team`, `@me` for `user`.
+  old values (`org`, `team`, `user`) is refused when it is validated, started
+  or published, with a message naming the word to write: `@org` for `org`,
+  `@team` for `team`, `@me` for `user`. An empty scope is still taken, as
+  `@org`.
   The old hidden `target` that named another team's or person's database by id
   is no setting any more and is refused by name; write `=team/<id>` for a
   team's database.
