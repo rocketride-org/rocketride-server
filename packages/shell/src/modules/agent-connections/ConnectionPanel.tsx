@@ -54,12 +54,13 @@
  * new connection selected for that section (`onCreated`).
  */
 
-import { CSSProperties, ReactElement, useMemo, useRef, useState } from 'react';
+import { CSSProperties, ReactElement, useEffect, useMemo, useRef, useState } from 'react';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
 import { DetailPanel } from '../../components/detail-panel/DetailPanel';
 import { InputField } from '../../components/input-field/InputField';
 import { ConfirmDialog } from '../../components/modal/ConfirmDialog';
+import { flattenLeaves } from '../../components/node-config/model';
 import type { IConfigTree, INodeSchema } from '../../components/node-config/model';
 import NodeConfigForm from '../../components/node-config/NodeConfigForm';
 import type { INodeConfigFormHandle } from '../../components/node-config/NodeConfigForm';
@@ -73,7 +74,7 @@ import { commonStyles } from '../../themes/styles';
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
-import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, destinationRefusal, everyScopeHelp, everyScopeLabel, footerVerbs, formFieldsFor, keptScopes, keyAgainNotes, keyAgainRefusal, levelHeading, levelObject, pointsToWords, savedWithWarnings, scopeChoiceOf, scopeWordsOf, shownVerdict, testVerb, withoutTypedSecrets, withScopeChoice } from './model';
+import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, destinationRefusal, everyScopeHelp, everyScopeLabel, footerVerbs, formFieldsFor, keptScopes, keyAgainNotes, keyAgainRefusal, levelHeading, levelObject, pointsToWords, removableSecretPaths, savedWithWarnings, scopeChoiceOf, scopeWordsOf, shownVerdict, testVerb, withoutTypedSecrets, withScopeChoice } from './model';
 import type { IKeyAgainRefusal, ITestRun, ScopeChoice } from './model';
 import { TypeTile } from './TypeTile';
 
@@ -166,6 +167,11 @@ export interface IConnectionActions {
 	test(target: ConnectionTestTarget): Promise<IConnectionTestResult>;
 	/** Loads one again as the server now holds it; undefined when it is gone. */
 	refresh(connectionId: string): Promise<IConnection | undefined>;
+	/**
+	 * One connection with which secret fields it holds (`secretFieldsHeld`), read without a reload.
+	 * Optional: without it, or when the server cannot say, the form offers no Remove.
+	 */
+	held?(connectionId: string): Promise<IConnection | undefined>;
 }
 
 /** Props for {@link ConnectionPanel}. */
@@ -232,6 +238,10 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	// reset changes no config, so it is tracked here to count as an edit; the form restarts after a save
 	const [draftHeld, setDraftHeld] = useState<readonly string[] | null>(null);
 	const [formEpoch, setFormEpoch] = useState(0);
+	// The secret fields the server says it holds (`get`), read when an edit opens and after each save; undefined
+	// until read, or when the server cannot say (then the type's declared secrets stand in, and nothing is removable)
+	const [heldKnown, setHeldKnown] = useState<readonly string[] | undefined>(undefined);
+	const [heldEpoch, setHeldEpoch] = useState(0);
 
 	// What is happening, and what came back
 	const [busy, setBusy] = useState<'saving' | 'testing' | 'deleting' | null>(null);
@@ -257,7 +267,9 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 
 	// The fields render through the node-config form as a schema of their own
 	const schema = useMemo((): INodeSchema => ({ properties: formFieldsFor(fields ?? [], scopeChoice) }), [fields, scopeChoice]);
-	const dirty = connectionDraftDirty(name, config, baseline.name, baseline.config, draftHeld ?? undefined, baseline.connection?.secretsSet);
+	// What it holds as the form shows it: the server's answer once read, else the type's declared secrets
+	const baseHeld = heldKnown ?? baseline.connection?.secretsSet;
+	const dirty = connectionDraftDirty(name, config, baseline.name, baseline.config, draftHeld ?? undefined, baseHeld);
 	// The last test's verdict, while the form is the one it ran against: an edit to the fields or a save retires it
 	const verdict = shownVerdict(tested, config, baseline);
 	// A saved connection is tested as saved: with unsaved edits, Test waits for the save
@@ -268,6 +280,34 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	// A sign-in cannot finish here: a new connection holding one cannot be added yet
 	const needsSignIn = !editing && fields !== null && signInRequired(fields, config);
 	const current = baseline.connection;
+	// Read which secret fields it holds: on opening an edit, and again after each save (heldEpoch)
+	const heldOf = useRef(actions.held);
+	heldOf.current = actions.held;
+	const currentId = current?.id;
+	useEffect(() => {
+		const read = heldOf.current;
+		if (!currentId || !read) return;
+		let live = true;
+		read(currentId).then(
+			(answer) => {
+				if (live) setHeldKnown(answer?.secretFieldsHeld);
+			},
+			() => {
+				// Not known: the form shows the secrets as before and offers no Remove
+				if (live) setHeldKnown(undefined);
+			}
+		);
+		return () => {
+			live = false;
+		};
+	}, [currentId, heldEpoch]);
+	// The optional held secrets the person may remove, and those removed and not yet saved
+	const removable = useMemo(() => removableSecretPaths(fields, config, heldKnown), [fields, config, heldKnown]);
+	const removed = useMemo(() => (draftHeld !== null && heldKnown ? heldKnown.filter((path) => !draftHeld.includes(path) && removable.includes(path)) : []), [draftHeld, heldKnown, removable]);
+	const removedTitles = useMemo(() => {
+		const titles = new Map(flattenLeaves(fields ?? []).map((entry) => [entry.path, typeof entry.property.title === 'string' ? entry.property.title : entry.path]));
+		return removed.map((path) => titles.get(path) ?? path);
+	}, [removed, fields]);
 	// The fields deciding where the key goes, as the server answers them, and any its refusal named
 	const sending = useMemo(() => [...(type?.sendingFields ?? []), ...(refused?.paths ?? [])], [type, refused]);
 	// An edit moving where the key goes: each secret field says the key is needed again
@@ -350,7 +390,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				return;
 			}
 			// Step 1 (edit): only what changed, the key with a move of where it goes; nothing changed is already saved
-			const changes = buildConnectionUpdate(current, name, fields, values, sending);
+			const changes = buildConnectionUpdate(current, name, fields, values, sending, removed);
 			const saved = changes ? await actions.update(current.id, changes) : current;
 			// What this save's answer says (none when nothing was sent)
 			setWarnings(changes ? (saved.warnings ?? []) : []);
@@ -359,8 +399,10 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 			// The named ones kept aside follow the save: while every bucket is on, any the server added meanwhile join them
 			namedScopes.current = keptScopes(scopeChoice === 'every' ? namedScopes.current : [], savedConfig.scopes);
 			setBaseline({ name: saved.name, config: savedConfig, connection: saved });
-			// A removed secret sends nothing (a kept key is never cleared), so the form opens again on what the connection holds
+			// A removed optional secret was sent as removed (clearSecretFields); any other removal sends nothing. The
+			// form opens again on what the connection holds, read again from the server
 			if (draftHeld !== null) setFormEpoch((epoch) => epoch + 1);
+			setHeldEpoch((epoch) => epoch + 1);
 			setDraftHeld(null);
 			setName(saved.name);
 			setConfig(savedConfig);
@@ -541,11 +583,31 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 					<InputField id={NAME_ID} value={name} placeholder={credentialNamePlaceholder(type?.type ?? 'connection')} disabled={locked} aria-invalid={nameProblem ? true : undefined} aria-describedby={nameProblem ? `${NAME_ID}-error ${NAME_ID}-help` : `${NAME_ID}-help`} data-rr-autofocus={(!editing && !services) || undefined} onChange={(event) => setName(event.target.value)} />
 				</PropertyField>
 
+				{/* Held optional secrets the person removed: removed when the form is saved, until then undone in one step */}
+				{removed.length > 0 && (
+					<div style={styles.problem}>
+						<Banner variant="info">
+							{`Removed when you save: ${removedTitles.join(', ')}. `}
+							<Button
+								variant="ghost"
+								small
+								disabled={locked}
+								onClick={() => {
+									setDraftHeld(null);
+									setFormEpoch((epoch) => epoch + 1);
+								}}
+							>
+								Undo
+							</Button>
+						</Banner>
+					</div>
+				)}
+
 				{/* The type's own fields, generated from its property definitions (a picked service's anew) */}
 				{type &&
 					(fields ? (
 						<OAuthEnvProvider value={NO_OAUTH}>
-							<NodeConfigForm key={`${type.type}-${formEpoch}`} ref={formRef} schema={schema} config={config} onChange={handleFormChange} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={locked} notes={notes} heldSecrets={current?.secretsSet} onHeldSecretsChange={setDraftHeld} />
+							<NodeConfigForm key={`${type.type}-${formEpoch}`} ref={formRef} schema={schema} config={config} onChange={handleFormChange} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={locked} notes={notes} heldSecrets={baseHeld} onHeldSecretsChange={setDraftHeld} removableSecrets={removable} />
 							{/* A storage type's reach, under its bucket list (its last field): off, the named buckets; on, every one in the account */}
 							{scopeChoice && scopeWords && (
 								<PropertyField id={EVERY_SCOPE_ID} title={everyScopeLabel(scopeWords)} description={everyScopeHelp(scopeWords)}>

@@ -114,6 +114,11 @@ export interface IStoreActions {
 	test(target: ConnectionTestTarget): Promise<IConnectionTestResult>;
 	/** Loads everything again, and answers one connection as the server now holds it (undefined when gone). */
 	refresh(connectionId: string): Promise<IConnection | undefined>;
+	/**
+	 * One connection with which secret fields it holds (`rrext_credentials` `get`),
+	 * read without reloading the store; undefined when the seam has no `getConnection`.
+	 */
+	held(connectionId: string): Promise<IConnection | undefined>;
 	/** Adds scopes to what a connection allows. */
 	allow(connectionId: string, scopes: string[]): Promise<void>;
 }
@@ -414,6 +419,12 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 			update: (connectionId, changes) => run((api) => api.updateConnection(connectionId, changes)),
 			remove: (connectionId) => run((api) => api.deleteConnection(connectionId)),
 			test: (target) => run((api) => api.testConnection(target)),
+			held: async (connectionId) => {
+				// A read: no reload. A seam without getConnection answers nothing, and the form offers no Remove
+				const api = options.getApi();
+				if (!api) throw new Error('Not connected to a server');
+				return api.getConnection ? api.getConnection(connectionId) : undefined;
+			},
 			refresh: async (connectionId) => {
 				// The whole store follows the server (the lists show the same), and the one asked for answers
 				await reload();
