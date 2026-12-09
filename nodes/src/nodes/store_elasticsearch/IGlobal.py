@@ -169,7 +169,7 @@ class IGlobal(IGlobalBase):
 
     def _check_elasticsearch(self, config: Mapping, on_connection: bool) -> None:
         """Make the store's first call to the server, then load the search options."""
-        # The save no longer probes (R418): the start names what fails every call
+        # The save no longer probes: the start names what fails every call
         if on_connection:
             field = 'Elasticsearch connection'
             unreachable = "Elasticsearch: could not reach Elasticsearch ({reason}): check the node's " + field
@@ -231,7 +231,7 @@ class IGlobal(IGlobalBase):
 
         # A start that fails from here on closes the client before the failure goes up
         try:
-            # The save no longer pings the server (R418): the start names what fails every call
+            # The save no longer pings the server: the start names what fails every call
             field = 'Username and Password' if use_auth else 'Authentication'
             # opensearch-py's query_params wrapper moves request_timeout into the
             # call's params, which the transport reads as that request's timeout

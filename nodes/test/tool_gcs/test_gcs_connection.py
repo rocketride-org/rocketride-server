@@ -174,9 +174,8 @@ def _environment(monkeypatch, tmp_path):
 
 def test_the_client_sends_on_a_session_of_the_nodes_own_that_trusts_nothing_from_the_environment(gcs, monkeypatch):
     """
-    Given no session, google-cloud-core builds one that reads the environment, and a refresh session under it.
-
-    Before: the client was built with no ``_http``, so it held none of the node's.
+    Given no session, google-cloud-core builds one that reads the environment, and a refresh session under it;
+    the node hands the client a session of its own that reads nothing from it.
     """
     from google.auth.transport.requests import AuthorizedSession
 
@@ -202,8 +201,7 @@ def test_a_netrc_login_a_proxy_and_a_ca_bundle_from_the_environment_never_reach_
     requests reads ``.netrc`` (``get_netrc_auth``), ``HTTPS_PROXY``/``HTTP_PROXY`` and
     ``REQUESTS_CA_BUNDLE`` only for a session that trusts the environment, and a ``.netrc`` login is sent
     as a Basic header in place of the bearer. ``SSL_CERT_FILE`` is set too. Only the node's two sessions
-    send anything. Before: the client held no session of the node's (``_http`` None), so there was none
-    to send on.
+    send anything.
     """
     credentials = _Credentials()
     _with_credentials(monkeypatch, credentials)
@@ -265,8 +263,47 @@ def _watched_sessions(gcs, monkeypatch):
     return built
 
 
+def test_the_bucket_calls_and_the_token_refresh_both_take_the_operators_proxy_and_ca(gcs, monkeypatch, tmp_path):
+    """With an operator proxy and CA set at the server, both sessions send by that proxy and verify with that CA."""
+    from ai.common.utils.outbound import Outbound, set_current
+
+    _with_credentials(monkeypatch, _Credentials())
+    set_current(Outbound(proxy='http://proxy.corp.example:3128', ca_pem='-----BEGIN CERTIFICATE-----\n'))
+    try:
+        iglobal = _iglobal(gcs, monkeypatch, _server())
+        iglobal.beginGlobal()
+        try:
+            [client] = _Client.built
+            data = client._http
+            refresh = data._auth_request.session
+            for session in (data, refresh):
+                assert session.proxies == {
+                    'http': 'http://proxy.corp.example:3128',
+                    'https': 'http://proxy.corp.example:3128',
+                }
+                assert isinstance(session.verify, str) and Path(session.verify).is_file()
+                assert session.trust_env is False
+        finally:
+            iglobal.endGlobal()
+    finally:
+        set_current(None)
+
+
+def test_without_an_operator_setting_both_sessions_go_direct_and_verify_with_the_usual_roots(gcs, monkeypatch):
+    """No operator proxy or CA: no proxy on either session, and requests' own verification."""
+    _with_credentials(monkeypatch, _Credentials())
+    iglobal = _iglobal(gcs, monkeypatch, _server())
+    iglobal.beginGlobal()
+    try:
+        [client] = _Client.built
+        for session in (client._http, client._http._auth_request.session):
+            assert not session.proxies and session.verify is True
+    finally:
+        iglobal.endGlobal()
+
+
 def test_end_global_closes_the_session_and_its_refresh_session(gcs, monkeypatch):
-    """Before: there was no session of the node's to close."""
+    """The end (endGlobal) closes the node's session and the refresh session under it."""
     built = _watched_sessions(gcs, monkeypatch)
     iglobal = _iglobal(gcs, monkeypatch, _server())
     iglobal.beginGlobal()
@@ -279,7 +316,7 @@ def test_end_global_closes_the_session_and_its_refresh_session(gcs, monkeypatch)
 
 
 def test_a_start_that_fails_building_the_client_closes_the_session(gcs, monkeypatch):
-    """The engine calls no endGlobal after a failed beginGlobal. Before: there was no session of the node's."""
+    """A start that fails building the client closes both sessions: the engine calls no endGlobal after it."""
     built = _watched_sessions(gcs, monkeypatch)
     monkeypatch.setattr(_Client, 'failure', ValueError('the universe domain does not match'))
     iglobal = _iglobal(gcs, monkeypatch, _server())

@@ -170,9 +170,6 @@ def test_the_sdks_version_check_is_never_started_with_the_environments_proxy_set
     ``httpx.get``: the environment's proxy and CA bundle apply there, and the api-key header goes
     with it. The node's arguments are handed to the real client, its thread run in line so a
     check that starts is seen, and ``httpx.get`` stood in: nothing may call it.
-
-    Before: the node passed no ``check_compatibility``, so the real client started the check and
-    ``httpx.get`` was called with the connection's key.
     """
     from http.cookiejar import CookieJar
 

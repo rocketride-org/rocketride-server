@@ -115,8 +115,6 @@ def test_the_channel_authorizes_every_call_without_a_request_on_a_session_that_r
     (a plain requests session under it). Every requests session built during the calls is recorded, and
     every send on any session: a refresh through that Request would be one, carrying the key's signed
     assertion through the environment's proxy with its .netrc login. The send is stopped before the network.
-
-    Before: the credentials refreshed through that Request, a POST to the key's token endpoint.
     """
     import requests
     from google.auth.transport.grpc import AuthMetadataPlugin
@@ -161,8 +159,6 @@ def test_the_channel_authorizes_every_call_without_a_request_on_a_session_that_r
 def test_the_credentials_name_the_datastore_scope_in_the_token_they_sign(glb):
     """
     A self-signed token carries its scope as a claim, which is what Firestore authorizes the call by.
-
-    Before: the refresh fetched an opaque token from the token endpoint, which carries no claims.
     """
     import base64
 

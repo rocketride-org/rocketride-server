@@ -162,10 +162,6 @@ def test_a_nova_call_goes_on_the_nodes_clients_and_builds_none_from_the_environm
     The AWS variables (``environment``), the proxy, CA-bundle and .netrc ones are all set. The one AWS
     call made is the Converse on the chat's runtime client. botocore still reads the proxy and CA-bundle
     variables for the node's own clients, a stated limit, so what is checked is which client sent.
-
-    Before: ChatBedrock answered a Nova through a Converse object it built on every call without the
-    node's Bedrock client or an API key, so that object took AWS_BEARER_TOKEN_BEDROCK (or the gateway's
-    key and endpoint) and built a Bedrock client of its own from it, which nothing closed.
     """
     import requests
     from botocore.client import BaseClient

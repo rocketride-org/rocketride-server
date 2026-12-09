@@ -69,7 +69,7 @@ def _iglobal(logical_type, conn_config):
 
 @pytest.mark.parametrize('backend', [BACKEND_ELASTICSEARCH, BACKEND_OPENSEARCH])
 def test_a_text_search_logs_the_questions_length_never_its_text(monkeypatch, backend):
-    """Red before: both backends logged ``query="<the question>"`` at every text search."""
+    """A text search on either backend logs the question's length and never its text."""
     lines = []
     monkeypatch.setattr(search_instance, 'debug', lines.append)
     # The Elasticsearch store or the OpenSearch client: both search through search_text_all
@@ -127,7 +127,7 @@ def _opensearch_py(monkeypatch):
 
 def test_opensearch_is_built_with_certificate_verification_on(monkeypatch):
     """
-    Red before: the node's client and the start's probe were both built with ``verify_certs=False``.
+    The node's OpenSearch client and the start's probe are both built with ``verify_certs=True``.
 
     The node's own OpenSearch wrapper runs over a stand-in ``opensearchpy``, so
     what is checked is what reaches opensearch-py's ``OpenSearch``.
@@ -197,7 +197,7 @@ def _begin_opensearch(monkeypatch, error=None):
 
 
 def test_end_global_closes_the_elasticsearch_store_client(monkeypatch):
-    """Red before: endGlobal dropped the store and left its client, and the client's connections, open."""
+    """The end (endGlobal) closes the Elasticsearch store's client."""
     glb, store = _begin_elasticsearch(monkeypatch)
     store.close.assert_not_called()
 
@@ -234,7 +234,7 @@ def _elasticsearch_py(monkeypatch):
 
 
 def test_the_store_closes_its_elasticsearch_client(monkeypatch):
-    """Red before: the store had no close, so nothing could close the client it built."""
+    """The store's close closes the Elasticsearch client it built."""
     elasticsearch, module = _elasticsearch_py(monkeypatch)
 
     store = module.Store('elasticsearch', _resolve('elasticsearch', {}), {})
@@ -256,7 +256,7 @@ def test_end_global_closes_the_opensearch_client(monkeypatch):
 
 
 def test_a_failed_elasticsearch_start_closes_the_store_client(monkeypatch):
-    """Red before: the start failed with the store's client open, and the engine never ends such a global."""
+    """A failed start closes the store's client: the engine calls no endGlobal after it."""
     glb, store = _begin_elasticsearch(monkeypatch, _ConnectionError('Connection refused'))
 
     store.close.assert_called_once_with()
@@ -264,7 +264,7 @@ def test_a_failed_elasticsearch_start_closes_the_store_client(monkeypatch):
 
 
 def test_a_failed_opensearch_start_closes_the_client_and_the_probe(monkeypatch):
-    """Red before: only the probe was closed; the node's own client stayed open."""
+    """A failed OpenSearch start closes both the probe and the node's own client."""
     glb, client, probe = _begin_opensearch(monkeypatch, _ConnectionError('Connection refused'))
 
     probe.close.assert_called_once_with()
@@ -323,7 +323,7 @@ def test_opensearch_trusts_the_operators_ca_and_keeps_verifying(monkeypatch, ope
 
 
 def test_without_an_operator_ca_opensearch_keeps_its_own_verification(monkeypatch):
-    """With no outbound CA set, the clients are built as before: verify_certs on, no context of the node's."""
+    """With no outbound CA set, the clients keep verify_certs on and are given no context of the node's."""
     outbound.set_current(None)
     opensearchpy = _opensearch_py(monkeypatch)
 
@@ -353,7 +353,7 @@ def test_an_elastic_cloud_connection_trusts_the_operators_ca(monkeypatch, operat
 
 
 def test_over_http_no_context_is_passed(monkeypatch, operator_ca):
-    """A cluster over http has no certificate: the client is built as before, the operator's CA set or not."""
+    """A cluster over http has no certificate: no context is passed, the operator's CA set or not."""
     elasticsearch, module = _elasticsearch_py(monkeypatch)
 
     config = {**_resolve('elasticsearch', {}).to_dict(), 'host': 'http://es.internal'}

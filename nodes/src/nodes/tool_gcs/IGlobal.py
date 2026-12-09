@@ -130,7 +130,9 @@ def own_session(credentials: Any) -> Any:
 
     This is the same ``AuthorizedSession`` with ``trust_env`` off and a cookie store that
     keeps nothing, given a refresh session from the repo's no-cookie helper, so neither
-    session reads the environment or keeps a cookie. google-auth closes only a refresh
+    session reads the environment or keeps a cookie. Both take the operator's outbound
+    proxy and CA when the server names them, so the bucket calls and the token refresh
+    go the same way. google-auth closes only a refresh
     session it built, so this one's ``close`` closes the refresh session as well.
 
     Args:
@@ -144,6 +146,7 @@ def own_session(credentials: Any) -> Any:
     from google.auth.transport.requests import AuthorizedSession, Request
 
     from ai.common.utils import cookies_refused, no_cookie_session
+    from ai.common.utils.outbound import requests_kwargs
 
     class _OwnSession(AuthorizedSession):
         """google-auth's session, keeping no cookie and taking nothing from the environment."""
@@ -175,6 +178,13 @@ def own_session(credentials: Any) -> Any:
         raise
     session.trust_env = False
     session.cookies.set_policy(cookies_refused())
+    # The operator's outbound proxy and CA bundle, as the refresh session takes them (no_cookie_session), so the
+    # bucket calls and the token refresh go the same way
+    outbound = requests_kwargs()
+    if 'proxies' in outbound:
+        session.proxies.update(outbound['proxies'])
+    if 'verify' in outbound:
+        session.verify = outbound['verify']
     return session
 
 

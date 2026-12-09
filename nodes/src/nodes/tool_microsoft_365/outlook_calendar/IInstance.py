@@ -109,8 +109,8 @@ class IInstance(MicrosoftToolInstanceBase):
         would read: https on a Graph host with no user, password or port, the node's Graph
         version, and the path ``/<version>/me/calendarView/delta`` when the node acts as the
         signed-in user (its first call builds ``/me``), or ``/<version>/users/<id>/calendarView/delta``
-        in the app mode, where ``<id>`` must be a name the Microsoft 365 users connection
-        admits by the rule the start checks the acting user by. The query (Graph's delta or
+        in the app mode, where ``<id>`` must be the node's own acting user, the one user its first
+        call reads (compared without regard to case, as Graph compares names). The query (Graph's delta or
         skip token) is Graph's own. The literal segments compare without regard to case, as
         Graph routes them.
 
@@ -119,7 +119,8 @@ class IInstance(MicrosoftToolInstanceBase):
             op: The tool's name, which opens the refusal.
 
         Returns:
-            The link, unchanged.
+            The link rebuilt from its checked parts: https, the host lower-cased, the path and
+            Graph's query, so what is sent is what was checked.
 
         Raises:
             ValueError: The link has another shape; the refusal names the accepted one and
@@ -128,7 +129,7 @@ class IInstance(MicrosoftToolInstanceBase):
         # The node's own first call reads {base}/calendarView/delta: /me as the signed-in user, else /users/<name>
         user_mode = self._base() == '/me'
         version = urllib.parse.urlsplit(graph_client.GRAPH_BASE).path.strip('/').lower()
-        who = 'me' if user_mode else 'users/<a user the Microsoft 365 users connection lists>'
+        who = 'me' if user_mode else "users/<the node's acting user>"
         refusal = (
             f'{op}: delta_link must be the delta_link or next_link this tool returned, of the form '
             f'https://graph.microsoft.com/{version}/{who}/calendarView/delta with its token; '
@@ -143,11 +144,15 @@ class IInstance(MicrosoftToolInstanceBase):
         if parsed.scheme != 'https' or parsed.netloc.lower() not in graph_client._GRAPH_HOSTS or parsed.fragment:
             raise ValueError(refusal)
 
+        # Rebuilt from the checked parts: urlsplit forgives leading whitespace and an upper-case scheme,
+        # which the request code's own absolute-URL test does not, so the raw text is never what is sent
+        checked = urllib.parse.urlunsplit(('https', parsed.netloc.lower(), parsed.path, parsed.query, ''))
+
         segments = parsed.path.split('/')
         if user_mode:
             if [segment.lower() for segment in segments] != ['', version, 'me', 'calendarview', 'delta']:
                 raise ValueError(refusal)
-            return link
+            return checked
 
         if len(segments) != 6:
             raise ValueError(refusal)
@@ -160,20 +165,15 @@ class IInstance(MicrosoftToolInstanceBase):
         ]:
             raise ValueError(refusal)
 
-        # The name Graph will read from the segment is the segment decoded once, as Graph decodes
-        # it. A name the node's own reading refuses (a path or query character, whitespace) is
-        # refused here too, and the connection's rule refuses an escape, a separator or a dot
-        # segment. The import is deferred, as the start's is: it is an engine-path import.
-        from ai.common.scopes import scopes_admit
-
+        # The name Graph will read from the segment is the segment decoded once, as Graph decodes it.
+        # It must be the node's own acting user: the connection may admit others, but the node's first
+        # call reads only this one, so a link naming another admitted user would read that user's
+        # calendar with the app's token.
         name = urllib.parse.unquote(user)
-        try:
-            readable = graph_client.acting_user({'userPrincipalName': name}) == name
-        except ValueError:
-            readable = False
-        if not readable or not scopes_admit(self.IGlobal.users, name):
+        acting = graph_client.acting_user(self.IGlobal.cfg)
+        if not acting or name.casefold() != acting.casefold():
             raise ValueError(refusal)
-        return link
+        return checked
 
     @staticmethod
     def _dt_arg(args: dict, key: str, op: str) -> dict:

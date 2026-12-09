@@ -298,11 +298,11 @@ _BOB = 'bob@contoso.com'
 _GRAPH = 'https://graph.microsoft.com/v1.0'
 
 
-def _app_instance(*users: str) -> IInstance:
-    """A read call in the app mode, acting as Alice, under a users connection that lists ``users``."""
+def _app_instance(acting: str = _ALICE) -> IInstance:
+    """A read call in the app mode, acting as ``acting``."""
     inst = _instance(tier='readonly')
     inst.IGlobal = types.SimpleNamespace(
-        auth=inst.IGlobal.auth, cfg={'authType': 'service', 'userPrincipalName': _ALICE}, users=tuple(users)
+        auth=inst.IGlobal.auth, cfg={'authType': 'service', 'userPrincipalName': acting}
     )
     return inst
 
@@ -323,8 +323,10 @@ class TestDeltaLinkGuard:
     @pytest.mark.parametrize(
         'link',
         [
-            # Another user of the tenant, whom the connection does not list
+            # Another user of the tenant, even one the connection admits (its list may be "*@contoso.com"):
+            # the node's own first call reads only its acting user
             f'{_GRAPH}/users/{_BOB}/calendarView/delta?$deltatoken=abc',
+            f'{_GRAPH}/users/{_BOB}/calendarView/delta?$skiptoken=next',
             # The same user, written so a decoder would walk the path to another one
             f'{_GRAPH}/users/alice%40contoso.com%2F..%2F{_BOB}/calendarView/delta',
             # An escape that decodes to the acting user only on a second decoding
@@ -332,7 +334,7 @@ class TestDeltaLinkGuard:
         ],
     )
     def test_another_users_link_is_refused(self, link):
-        _refused(_app_instance(_ALICE), link)
+        _refused(_app_instance(), link)
 
     @pytest.mark.parametrize(
         'link',
@@ -346,7 +348,7 @@ class TestDeltaLinkGuard:
         ],
     )
     def test_a_link_to_another_resource_is_refused(self, link):
-        _refused(_app_instance(_ALICE), link)
+        _refused(_app_instance(), link)
 
     @pytest.mark.parametrize(
         'link',
@@ -359,7 +361,7 @@ class TestDeltaLinkGuard:
         ],
     )
     def test_a_link_off_a_graph_host_is_refused(self, link):
-        _refused(_app_instance(_ALICE), link)
+        _refused(_app_instance(), link)
 
     @pytest.mark.parametrize(
         'link',
@@ -374,29 +376,41 @@ class TestDeltaLinkGuard:
         _refused(_instance(tier='readonly'), link)
 
     @pytest.mark.parametrize(
-        ('listed', 'link'),
+        ('acting', 'link'),
         [
-            # The acting user's own link, the shape the first call hands back
-            ((_ALICE,), f'{_GRAPH}/users/{_ALICE}/calendarView/delta?$deltatoken=abc'),
-            # Another user the connection lists by name, and its paging link
-            ((_ALICE, _BOB), f'{_GRAPH}/users/{_BOB}/calendarView/delta?$skiptoken=next'),
-            # A user a pattern of the list admits, as the start's check admits
-            (('*@contoso.com',), f'{_GRAPH}/users/{_BOB}/calendarView/delta?$deltatoken=abc'),
-            # A guest, its "#EXT#" encoded as the node encodes it
+            # The acting user's own link, the shape the first call hands back, and its paging link
+            (_ALICE, f'{_GRAPH}/users/{_ALICE}/calendarView/delta?$deltatoken=abc'),
+            (_ALICE, f'{_GRAPH}/users/{_ALICE}/calendarView/delta?$skiptoken=next'),
+            # The acting user written in another case, as Graph compares names
+            (_ALICE, f'{_GRAPH}/users/Alice@Contoso.com/calendarView/delta?$deltatoken=abc'),
+            # A guest acting user, its "#EXT#" encoded as the node encodes it
             (
-                ('*@contoso.onmicrosoft.com',),
+                'guest_fabrikam.com#EXT#@contoso.onmicrosoft.com',
                 f'{_GRAPH}/users/guest_fabrikam.com%23EXT%23@contoso.onmicrosoft.com/calendarView/delta?$deltatoken=a',
             ),
         ],
     )
-    def test_an_admitted_users_link_is_sent_unchanged(self, listed, link):
-        inst = _app_instance(*listed)
+    def test_the_acting_users_link_is_sent(self, acting, link):
+        inst = _app_instance(acting)
         with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': [], '@odata.deltaLink': link})) as u:
             out = inst.outlook_calendar_delta_sync({'delta_link': link})
         assert out == {'events': [], 'delta_link': link, 'next_link': None}
         req = u.call_args[0][0]
         assert req.full_url == link
         assert req.get_method() == 'GET'
+
+    @pytest.mark.parametrize(
+        'written',
+        [
+            f'  {_GRAPH}/users/{_ALICE}/calendarView/delta?$deltatoken=abc',
+            f'HTTPS://Graph.Microsoft.com/v1.0/users/{_ALICE}/calendarView/delta?$deltatoken=abc',
+        ],
+    )
+    def test_what_is_sent_is_the_link_as_checked(self, written):
+        inst = _app_instance()
+        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})) as u:
+            inst.outlook_calendar_delta_sync({'delta_link': written})
+        assert u.call_args[0][0].full_url == f'{_GRAPH}/users/{_ALICE}/calendarView/delta?$deltatoken=abc'
 
 
 class TestEventDatetimeHelper:

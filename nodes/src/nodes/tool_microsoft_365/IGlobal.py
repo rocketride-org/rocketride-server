@@ -108,8 +108,6 @@ class MicrosoftToolGlobalBase(IGlobalBase):
             users = tuple(creds.fields.get('scopes') or ())
             if not upn or not scopes_admit(users, upn):
                 raise ValueError("The Microsoft 365 users connection does not list this node's acting user")
-            # Kept for the checks a call's own Graph link must pass (a calendar delta link names a user)
-            self.users = users
             # The connection's fields alone: unpacking the config would read every one of its keys,
             # and the engine's view of it refuses a per-call parameter ("access") to an IGlobal.
             # The app branch of build_auth reads the tenant, the client and its secret, which are
@@ -121,4 +119,3 @@ class MicrosoftToolGlobalBase(IGlobalBase):
         self.auth = None
         self.spec = None
         self.cfg = None
-        self.users = ()

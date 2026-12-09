@@ -121,19 +121,6 @@ def test_a_refused_fetch_fails_the_start():
         glb.beginGlobal()
 
 
-def test_the_start_keeps_the_connections_user_list_and_the_end_drops_it():
-    """A call's own Graph link (a calendar delta link) is checked against the list the start was admitted by."""
-    listed = [UPN, 'bob@contoso.com', '*@fabrikam.com']
-    server = StandInServer({'microsoft_users': {**APP, 'scopes': listed}})
-    glb, serving = _excel_global(server, {'authType': 'service', 'userPrincipalName': UPN})
-    with serving:
-        glb.beginGlobal()
-
-    assert glb.users == tuple(listed)
-    glb.endGlobal()
-    assert glb.users == ()
-
-
 def test_the_user_mode_asks_for_no_connection():
     server = StandInServer({})
     glb, serving = _excel_global(server, {'authType': 'user', 'userAuth': ''})

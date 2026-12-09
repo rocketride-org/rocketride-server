@@ -114,6 +114,34 @@ REFUSED = [
         TOKEN_FILE,
         id='token-file',
     ),
+    # A TLS option pymongo reads from the engine's disk: a client certificate (the X509 sign-in by another
+    # name), a CA or a revocation list
+    pytest.param(
+        _signed_in('tls=true&tlsCertificateKeyFile=/var/run/secrets/client.pem'),
+        "the connection string's tlsCertificateKeyFile reads a file on the engine's disk",
+        id='tls-client-certificate',
+    ),
+    pytest.param(
+        _signed_in('TLSCERTIFICATEKEYFILE=/var/run/secrets/client.pem'),
+        "the connection string's tlsCertificateKeyFile reads a file on the engine's disk",
+        id='tls-client-certificate-upper-case',
+    ),
+    pytest.param(
+        _signed_in('tlsCAFile=/var/run/secrets/ca.pem'),
+        "the connection string's tlsCAFile reads a file on the engine's disk",
+        id='tls-ca-file',
+    ),
+    pytest.param(
+        _signed_in('tls%43RLFile=/var/run/secrets/crl.pem'),
+        "the connection string's tlsCRLFile reads a file on the engine's disk",
+        id='tls-crl-file-name-encoded',
+    ),
+    # A second '?' in the option part: a parser that splits elsewhere could read an option out of this check's view
+    pytest.param(
+        _signed_in('appName=x?authMechanism=GSSAPI'),
+        "the connection string's options hold a second '?'",
+        id='second-question-mark',
+    ),
 ]
 
 #: Strings that sign in with what they hold; each has the SRV shape the save checks.
@@ -158,7 +186,7 @@ def _validator(uri):
 
 @pytest.mark.parametrize('uri, words', REFUSED)
 def test_a_sign_in_as_the_engine_is_refused_at_the_save_by_its_option(warnings, uri, words):
-    """Red before: the save checked the SRV shape alone, so these strings passed (or were named for their shape)."""
+    """The save refuses each string by its option, before its shape is checked."""
     _validator(uri).validateConfig()
 
     assert len(warnings) == 1
@@ -198,7 +226,7 @@ def _start(monkeypatch, uri):
 
 @pytest.mark.parametrize('uri, words', REFUSED)
 def test_a_sign_in_as_the_engine_is_refused_at_the_start_before_any_client(monkeypatch, uri, words):
-    """Red before: the start handed every string to MongoClient, which would sign in as it says."""
+    """The start refuses each string by its option before any MongoClient is built."""
     glb, mongo_client = _start(monkeypatch, uri)
 
     with pytest.raises(ValueError) as refused:

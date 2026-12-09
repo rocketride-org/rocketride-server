@@ -77,6 +77,21 @@ TOKEN_FILE_REFUSED = (
     "MongoDB Atlas: the connection string's authMechanismProperties names a token file, which is read from "
     "the engine's disk: remove it"
 )
+# The TLS options pymongo reads as a path on the engine's disk (pymongo/common.py, validate_readable). A client
+# certificate presented from the engine's disk is the refused X509 sign-in by another name, and a node takes
+# no CA or revocation list of its own. Keyed by the lower-cased name; each refusal names the option as written
+# in pymongo's documentation, never the value.
+TLS_FILE_REFUSED = {
+    name.lower(): (
+        f"MongoDB Atlas: the connection string's {name} reads a file on the engine's disk, which a node may not "
+        'use: remove it'
+    )
+    for name in ('tlsCertificateKeyFile', 'tlsCAFile', 'tlsCRLFile')
+}
+SECOND_QUESTION_MARK_REFUSED = (
+    "MongoDB Atlas: the connection string's options hold a second '?', which pymongo's parsers have not all "
+    'read the same way: write it as %3F'
+)
 
 
 def _uri_options(uri: str) -> Iterator[Tuple[str, str]]:
@@ -122,9 +137,11 @@ def auth_refusal(uri: str) -> Optional[str]:
     ``SIGN_IN_MECHANISMS``; MONGODB-AWS without both a user name and a
     password in the string (pymongo would fetch the engine's AWS
     credentials); and an ``authMechanismProperties`` naming ENVIRONMENT or a
-    token file. SCRAM and no authentication pass. The TLS file options
-    (``tlsCAFile``, ``tlsCertificateKeyFile``) and ``tlsInsecure`` are not
-    judged here.
+    token file; a TLS option pymongo reads from the engine's disk
+    (``tlsCertificateKeyFile``, ``tlsCAFile``, ``tlsCRLFile``); and an option
+    part holding a second ``?``, which a parser that splits elsewhere could
+    read as hiding an option from this check. SCRAM and no authentication
+    pass. ``tlsInsecure`` is not judged here.
 
     Args:
         uri: The node's connection string, stripped.
@@ -132,7 +149,11 @@ def auth_refusal(uri: str) -> Optional[str]:
     Returns:
         A fixed sentence naming the option, or None when the string may be used.
     """
+    if '?' in uri.partition('?')[2]:
+        return SECOND_QUESTION_MARK_REFUSED
     for name, value in _uri_options(uri):
+        if name in TLS_FILE_REFUSED:
+            return TLS_FILE_REFUSED[name]
         if name == 'authmechanism':
             mechanism = unquote_plus(value).strip().upper()
             if mechanism not in SIGN_IN_MECHANISMS:
