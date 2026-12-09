@@ -89,7 +89,9 @@ def test_the_client_is_built_on_the_connection_alone():
         'model': openai_client.UNBOUND_MODEL,
         'api_key': _KEY,
         'base_url': openai_client.OPENAI_API,
+        'stream_usage': True,
         'http_client': chat._http_client,
+        'http_async_client': chat._http_async_client,
         'openai_proxy': None,
     }
 

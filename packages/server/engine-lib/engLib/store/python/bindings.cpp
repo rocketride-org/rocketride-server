@@ -1382,18 +1382,13 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
-    ///		Returns every credential type, resolved, by name: the
-    ///		shared ones (services.credentials.json), the ones the
-    ///		registered nodes declare for themselves, and the ones the
+    ///		Returns every credential type, resolved, by name: every
+    ///		registered node's form of it, merged, and the forms the
     ///		caller's custom services declare, which only this call
     ///		sees. Each is {type, label, description, properties (the
-    ///		connection's fields, expanded), origin, auth, and allow,
-    ///		deny, bodyTargets, usage, includeUsage, clientBase,
-    ///		authorize, token, refresh, protocol, tiers when the type has
-    ///		them}: a login type has protocol and, optionally, tiers, and
-    ///		none of the HTTP lane's members. The engine is the one
-    ///		parser of the types: the server and the egress proxy read
-    ///		them here.
+    ///		connection's top-level fields, expanded), oneOf when the
+    ///		type has it}. The engine is the one parser of the forms: the
+    ///		server reads them here.
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(
         getCredentialTypes,

@@ -271,9 +271,9 @@ class _FakeRejectsUsageFlag422(_FakeRejectsUsageFlag):
 
 
 class _FakeModelAsksUsage(_FakeChatOpenAI):
-    """A ChatOpenAI aimed at the egress proxy, before an endpoint that rejects the usage flag.
+    """A ChatOpenAI whose own ``stream_usage`` is on, before an endpoint that rejects the usage flag.
 
-    Its own ``stream_usage`` is on (``ai.egress.sdk.chat_openai_kwargs``), and
+    Its own ``stream_usage`` is on, and
     like langchain-openai it reads the call's value first and falls back to its
     own when the call names none.
     """

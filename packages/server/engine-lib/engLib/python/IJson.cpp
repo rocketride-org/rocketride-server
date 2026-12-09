@@ -41,21 +41,30 @@ py::object getPythonValue(const json::Value &val) noexcept(false) {
         ret = py::cast(val.asString().c_str());
     else if (val.isBool())
         ret = py::cast(val.asBool());
-    else if (val.isInt())
-        ret = py::cast(val.asInt());
-    // An INT64 before the double test, because isDouble() is true for an
-    // integral value as well: without this, every integer too big for int32
-    // reached Python as a FLOAT (R569). A file size, a row count, an epoch
-    // in milliseconds and an id all live up there, and a float loses whole
-    // numbers above 2^53 while an id that arrives as 1.234e+18 is not even
-    // usable as a key. Unsigned is taken on its own terms too, for the top
-    // half of the uint64 range that does not fit an int64
-    else if (val.isInt64())
+    // STORED AS AN INTEGER: at any width, which is what R569 was for.
+    // Before it, the tests ran isInt() then isDouble() and every integer
+    // too big for int32 reached Python as a FLOAT - a file size, a row
+    // count, an epoch in milliseconds, an id - and a float loses whole
+    // numbers above 2^53 while an id arriving as 1.234e+18 is not usable as
+    // a key. Unsigned is taken on its own terms for the top half of the
+    // uint64 range that no int64 holds.
+    //
+    // The STORED TYPE decides, not what the value could convert to. That is
+    // the narrow part, and it matters: jsoncpp's isInt64() answers true for
+    // a whole REAL as well, so asking it first made 3e9 - a float in the
+    // document - arrive as an int and go back as an integer, a JSON type
+    // nobody chose.
+    else if (val.type() == json::intValue)
         ret = py::cast(val.asInt64());
-    else if (val.isUInt64())
+    else if (val.type() == json::uintValue)
         ret = py::cast(val.asUInt64());
-    else if (val.isDouble())
-        ret = py::cast(val.asDouble());
+    // STORED AS A REAL: exactly the rule it had before R569, left alone on
+    // purpose. isInt() is true for a whole real inside int32, so 3.0 has
+    // reached Python as 3 for years and still does; everything else is a
+    // float. Whether a whole real ought to stay a float is a separate
+    // question with its own PR, and not one to slip in here
+    else if (val.type() == json::realValue)
+        ret = val.isInt() ? py::cast(val.asInt()) : py::cast(val.asDouble());
     else if (val.isNull())
         ret = py::none();
     else

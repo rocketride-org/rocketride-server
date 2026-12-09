@@ -14,12 +14,12 @@ The node is marked `experimental`. Its request and response shapes are read from
 
 ## As a tool
 
-The server-name prefix is `crustdata`, producing these registered functions.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_crustdata_1.company_search` for a node with id `tool_crustdata_1`).
 
 | Function | Description |
 |---|---|
-| `crustdata.company_search` | Search Crustdata for companies matching one or more filters (industry, region, headcount, funding, current company, and more). Returns structured company records: firmographics, funding history, headcount, and hiring signals. Use it to find prospects or research accounts by criteria, not to look up one already-known company by name. |
-| `crustdata.person_search` | Search Crustdata for people matching one or more filters (current company, current title, region, and more). Returns structured profiles: name, title, work history, education, and verified contact info where available. Use it to find or enrich people by criteria. |
+| `company_search` | Search Crustdata for companies matching one or more filters (industry, region, headcount, funding, current company, and more). Returns structured company records: firmographics, funding history, headcount, and hiring signals. Use it to find prospects or research accounts by criteria, not to look up one already-known company by name. |
+| `person_search` | Search Crustdata for people matching one or more filters (current company, current title, region, and more). Returns structured profiles: name, title, work history, education, and verified contact info where available. Use it to find or enrich people by criteria. |
 
 Both functions require `filters`, a non-empty array whose ordinary conditions have `{field, type, value}`. `field` is a dotted path such as `basic_info.primary_domain` (company) or `experience.employment_details.current.title` (person). Company operators are `=`, `!=`, `<`, `=<`, `>`, `=>`, `in`, `not_in`, `is_null`, `is_not_null`, `(.)` (fuzzy all-words with typo tolerance), `[.]` (exact phrase), `geo_distance`, and `geo_exclude`. Person search additionally exposes `has_all` and `(!)`; its `(.)` match is all-words without typo tolerance. Note `=<` and `=>` rather than `<=` and `>=`, and that the geo operators take a `{location, distance, unit}` object as their `value`.
 

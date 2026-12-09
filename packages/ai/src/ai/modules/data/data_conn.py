@@ -204,9 +204,8 @@ def trace_binding() -> str:
     """
     The binding of the work current on this thread or task (R396).
 
-    The egress client's hooks name it on every request to the proxy
-    (``ai.egress.client.set_binding_source``), so the proxy uses a label only
-    inside a request of the label's own control. With a request current, as
+    The engine's data server installs it as the egress client's binding
+    source (``ai.egress.client.set_binding_source``). With a request current, as
     the engine's billing sees it (the one ``self.process`` carries into
     threads, pools and loops), its binding. With none, the binding of the
     request step that triggered the engine work running (a node global's
@@ -940,7 +939,7 @@ class DataConn(DAPConn):
             _metrics._set_current_trace(previous)
         if trace_id is not None:
             # The tree's binding ends with it: work that outlives the request
-            # names none to the egress proxy (R396), a thread its steps
+            # names none (R396), a thread its steps
             # started included
             ended = _TRACE_BINDINGS.pop(trace_id, None)
             if ended:
@@ -1502,7 +1501,7 @@ class DataConn(DAPConn):
                     pipe_id = pipe_instance.pipeId
                     trace_id = pipe_instance.traceId
                     # The tree's binding, before any node code of the request
-                    # runs: what its egress requests name to the proxy (R396)
+                    # runs: the binding its work names (R396)
                     _bind_trace(trace_id, caller)
                     step = _metrics._begin_step(trace_id)
                     _metrics._take_excluded_thread_cpu()
@@ -2208,7 +2207,7 @@ class DataConn(DAPConn):
             # Inside the try: reading the traceId can raise, and the pipe is
             # taken already, so it must still go back and its hold be booked
             # (and the request's held-pipe count released)
-            # The borrowed tree's binding: what the call's egress requests name to the proxy (R396)
+            # The borrowed tree's binding: the one the call's work names (R396)
             _bind_trace(pipe.traceId, caller)
             return self._exec_request(pipe.traceId, lambda: self._tool_exec(pipe, call, None))
         finally:

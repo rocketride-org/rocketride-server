@@ -212,6 +212,8 @@ def test_the_key_is_fetched_once_for_the_iglobal_and_the_clients_closed_at_its_e
     http_client = BUILT_RAW[0].kwargs['http_client']
     assert BUILT[0].kwargs['http_client'] is http_client, "both clients send through the chat's own HTTP client"
     assert http_client.is_closed, "endGlobal closed the chat's own HTTP client"
+    async_client = BUILT[0].kwargs['http_async_client']
+    assert async_client.trust_env is False and async_client.is_closed, "and the chat's own async client"
 
 
 def test_each_chat_has_its_own_http_client_so_closing_one_leaves_the_other_working():

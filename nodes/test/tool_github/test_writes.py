@@ -16,7 +16,17 @@ from unittest.mock import Mock
 import pytest
 import requests
 
-from ._fake_github import CONNECTION_TOKEN, RATE, RATE_HEADERS, FakeGitHub, app_config, dispatch, real_node, response
+from ._fake_github import (
+    CONNECTION_TOKEN,
+    FakeGitHub,
+    RATE,
+    RATE_HEADERS,
+    app_config,
+    dispatch,
+    install,
+    real_node,
+    response,
+)
 
 TOKEN = 'ghp_sentinel_writes_2592pr3'
 PR = {
@@ -39,7 +49,7 @@ WRITES = {
 @pytest.fixture
 def github(monkeypatch):
     fake = FakeGitHub()
-    monkeypatch.setattr(requests, 'request', fake)
+    install(monkeypatch, fake)
     monkeypatch.setattr('time.sleep', Mock(side_effect=AssertionError('slept for real')))
     return fake
 
@@ -230,7 +240,7 @@ def test_a_write_is_retried_after_a_primary_rate_limit(github):
 @pytest.mark.parametrize('error', [requests.Timeout, requests.ConnectionError])
 def test_a_write_is_never_retried_after_a_timeout_or_a_dropped_connection(monkeypatch, github, error):
     request = Mock(side_effect=error(f'read timed out {TOKEN}'))
-    monkeypatch.setattr(requests, 'request', request)
+    install(monkeypatch, request)
     with real_node({'token': TOKEN}) as inst:
         slept = _injected_sleep(inst)
         result = dispatch(inst, 'issue_add_labels', WRITES['issue_add_labels'])
@@ -277,7 +287,7 @@ def test_legacy_write_reports_unknown_outcome_without_retrying(monkeypatch, gith
     else:
         error = requests.Timeout if failure == 'timeout' else requests.ConnectionError
         request.side_effect = error(TOKEN)
-    monkeypatch.setattr(requests, 'request', request)
+    install(monkeypatch, request)
     with real_node({'token': TOKEN}) as inst:
         with pytest.raises(ValueError) as error:
             dispatch(inst, 'issue_comment', {'repo': 'acme/api', 'issue_number': 7, 'body': 'test'})
@@ -289,7 +299,7 @@ def test_legacy_write_reports_unknown_outcome_without_retrying(monkeypatch, gith
 
 
 def test_a_read_keeps_its_transport_message(monkeypatch, github):
-    monkeypatch.setattr(requests, 'request', Mock(side_effect=requests.Timeout('slow')))
+    install(monkeypatch, Mock(side_effect=requests.Timeout('slow')))
     with real_node({'token': TOKEN}) as inst:
         result = dispatch(inst, 'label_list', {'repo': 'acme/api'})
     assert result['message'] == 'GitHub request failed or returned invalid JSON. Check connectivity and retry.'

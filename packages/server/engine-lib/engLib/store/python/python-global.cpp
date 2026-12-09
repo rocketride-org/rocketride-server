@@ -181,6 +181,13 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
             m_pyValidator.attr("IEndpoint") = m_pyEndpoint;
             m_pyValidator.attr("glb") =
                 py::cast(makeContext({}, pipeType.connConfig));
+
+            // WHICH NODE this is. The validator's glb carries no control -
+            // there is none in config mode - so without this a save-time
+            // probe that asks for the node's credential names no node and
+            // is refused, which the database nodes turn into a warning on
+            // every save
+            m_pyValidator.attr("_rr_node") = std::string(pipeType.id);
             return {};
         }
 
@@ -468,13 +475,27 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
                                               ? py::object(py::none())
                                               : py::object(py::str(binding));
 
+        // The build is over the moment beginGlobal leaves, however it
+        // leaves: the binding that built the slot is no longer the one any
+        // later call would be for. A guard rather than a line after the
+        // call, because beginGlobal can RAISE - and a node that started a
+        // helper holding self before raising would otherwise leave the dead
+        // build's binding on an object that outlives the build, so the
+        // helper's next credential request would name a request that has
+        // ended instead of naming none. The clear cannot be allowed to
+        // throw out of a destructor that may run while an exception is
+        // already on its way
+        util::Guard clearBinding{[] {}, [&slot] {
+            try {
+                slot.global.attr("_rr_binding") = py::none();
+            } catch (...) {
+                // The object is going anyway; nothing here is recoverable
+            }
+        }};
+
         // Begin it
         if (py::hasattr(slot.global, "beginGlobal"))
             slot.global.attr("beginGlobal")();
-
-        // The build is over: the binding that built it is no longer the one
-        // any later call would be for
-        slot.global.attr("_rr_binding") = py::none();
         return {};
     };
 

@@ -29,6 +29,8 @@ stand-in through the real ``keyring_backend``, and another caller's row comes fr
 node's declaration is stood in except where a case reads a real service's.
 """
 
+import socket
+import threading
 import uuid
 from types import SimpleNamespace
 
@@ -56,10 +58,10 @@ class _Keyring:
         self.read = []
         self.error = None
 
-    def add(self, row_id, kind, owner, apikey, *, provider='qdrant', chosen=True):
+    def add(self, row_id, kind, owner, apikey, *, provider='qdrant', chosen=True, scopes=('docs',)):
         from ai.egress.keyring import AccountRef
 
-        ref = AccountRef(row_id, kind, provider, row_id, URL, {'url': URL}, ('docs',))
+        ref = AccountRef(row_id, kind, provider, row_id, URL, {'url': URL}, tuple(scopes))
         self.rows[row_id] = (ref, owner, '{"apikey": "' + apikey + '"}')
         if chosen:
             self.choices[(kind, owner)] = row_id
@@ -99,6 +101,44 @@ def keyring(monkeypatch):
     set_keyring_backend(None)
 
 
+class _Resolver:
+    """
+    A name lookup in ``getaddrinfo``'s shape: each name's addresses, a failure for a name it does not know.
+
+    A name answered by a ``threading.Event`` blocks until the event is set, then fails: a lookup that never answers
+    in time. ``asked`` records every ``(name, port)`` looked up.
+    """
+
+    def __init__(self, answers=None):
+        self.answers = dict(answers or {})
+        self.asked = []
+
+    def __call__(self, name, port, type=0):
+        self.asked.append((name, port))
+        answer = self.answers.get(name)
+        if isinstance(answer, threading.Event):
+            answer.wait(10)
+            answer = None
+        if answer is None:
+            raise socket.gaierror(socket.EAI_NONAME, 'not known')
+        return [
+            (socket.AF_INET6 if ':' in address else socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, 0))
+            for address in answer
+        ]
+
+
+@pytest.fixture(autouse=True)
+def resolver(monkeypatch):
+    """Every case's name lookup: a stand-in that knows no name until a case says so; no real DNS is asked."""
+    stand_in = _Resolver()
+    monkeypatch.setattr(node_credentials, '_RESOLVER', stand_in, raising=False)
+    yield stand_in
+    # A lookup left blocking by a case is let go
+    for answer in stand_in.answers.values():
+        if isinstance(answer, threading.Event):
+            answer.set()
+
+
 class _Order:
     """A control's index map: components in stack order (here, as listed)."""
 
@@ -108,13 +148,18 @@ class _Order:
 
 
 def _control(row_id, *, caller_id='user-a', provider='store_qdrant', type_name='qdrant'):
-    """Caller A's control in ORG: one node, ``store_1``, whose start chose ``row_id``."""
+    """Caller A's control in ORG: one node, ``store_1``, whose start chose ``row_id`` and resolved no scopes."""
     return SimpleNamespace(
         key='=control/' + uuid.uuid4().hex,
+        control_id='control-1',
         pipeline={'components': [{'id': 'store_1', 'provider': provider}]},
         config=[{}],
         index_map=_Order(),
-        credentials={'store_1': SimpleNamespace(account=SimpleNamespace(row_id=row_id, provider=type_name))},
+        credentials={
+            'store_1': SimpleNamespace(
+                account=SimpleNamespace(row_id=row_id, provider=type_name), scopes=task_credentials.NodeScopes()
+            )
+        },
         orgId=ORG,
         caller_id=caller_id,
         userId=caller_id,
@@ -503,6 +548,266 @@ async def test_two_callers_of_one_control_each_get_their_own_row(keyring):
 
     assert first['fields']['apikey'] == 'placeholder-a-personal-key'
     assert second['fields']['apikey'] == 'placeholder-b-personal-key'
+
+
+# ==== Another caller's row is held to the checks the start made of the control's own ===================
+
+
+def _real_node_control(monkeypatch, provider, type_name, stored, row_id='row-a'):
+    """
+    A control whose one node is a real service's, with the scopes the run's start resolved for it.
+
+    The scopes come from the real reading a start makes (``read_scopes``), as ``resolve_credentials`` keeps them.
+    """
+    monkeypatch.setattr(task_credentials, 'node_credential', _REAL_NODE_CREDENTIAL)
+    decl = _REAL_NODE_CREDENTIAL(provider, stored)
+    control = _control(row_id, provider=provider, type_name=type_name)
+    control.config = [stored]
+    control.credentials['store_1'].scopes = task_credentials.read_scopes(decl, provider, stored, 'store_1')
+    return control
+
+
+def _login_row(keyring, row_id, owner, scopes):
+    """A personal postgres row of ``owner``'s, chosen for the node, with both logins and the given scopes."""
+    from ai.egress.keyring import AccountRef
+
+    plain = {'host': 'db.example', 'user': f'{owner}-writer', 'readUser': f'{owner}-reader'}
+    sealed = f'{{"password": "placeholder-{owner}-password", "readPassword": "placeholder-{owner}-read-password"}}'
+    keyring.rows[row_id] = (AccountRef(row_id, 'user', 'postgres', row_id, '', plain, tuple(scopes)), owner, sealed)
+    keyring.choices[('user', owner)] = row_id
+
+
+def test_a_postgres_node_for_database_hr_needs_write_and_hr():
+    """The real db_postgres declaration, as the cases below rely on it: the tier and the database it opens."""
+    decl = _REAL_NODE_CREDENTIAL('db_postgres', {'database': 'hr'})
+
+    scopes = task_credentials.read_scopes(decl, 'db_postgres', {'database': 'hr'}, 'store_1')
+
+    assert (scopes.names, scopes.targets, scopes.per_call) == (('write',), ('hr',), False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('allowed', 'served'),
+    [
+        (('write', 'sales'), False),  # another database: the node would open hr on a login that does not list it
+        (('read', 'hr'), False),  # the read tier only: the node needs write
+        (('write', 'hr'), True),
+    ],
+)
+async def test_another_callers_row_must_allow_what_the_node_needs(keyring, monkeypatch, allowed, served):
+    """A db_postgres node for database hr: another caller's own connection is served only if it allows write and hr."""
+    control = _real_node_control(monkeypatch, 'db_postgres', 'postgres', {'database': 'hr'})
+    _login_row(keyring, 'row-a', 'user-a', ('write', 'hr'))
+    _login_row(keyring, 'row-b', 'user-b', allowed)
+    engine = _bound(control, _caller('user-b'))
+
+    if served:
+        body = await _fetch(engine, 'cid-1', type_name='postgres')
+        assert body['fields']['user'] == 'user-b-writer'
+        assert body['fields']['password'] == 'placeholder-user-b-password'
+    else:
+        with pytest.raises(RuntimeError) as refused:
+            await _fetch(engine, 'cid-1', type_name='postgres')
+        # The text of no connection at all: nothing says what the caller's row lists
+        assert str(refused.value) == NO_CONNECTION
+    assert 'row-a' not in keyring.read
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('allowed', 'served'), [((), False), (('docs',), True)])
+async def test_another_callers_row_for_a_per_call_node_must_list_a_target(keyring, monkeypatch, allowed, served):
+    """The Qdrant store chooses its collection per call: a row listing none would refuse every call, so it is refused."""
+    control = _real_node_control(monkeypatch, 'qdrant', 'qdrant', {})
+    assert control.credentials['store_1'].scopes.per_call
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key', scopes=allowed)
+    engine = _bound(control, _caller('user-b'))
+
+    if served:
+        assert (await _fetch(engine, 'cid-1'))['fields']['apikey'] == 'placeholder-b-personal-key'
+    else:
+        with pytest.raises(RuntimeError) as refused:
+            await _fetch(engine, 'cid-1')
+        assert str(refused.value) == NO_CONNECTION
+
+
+@pytest.mark.asyncio
+async def test_the_controls_own_caller_still_gets_the_row_its_start_chose(keyring, monkeypatch):
+    """The start checked the control's own row: its caller is served it as before, no ladder walked."""
+    control = _real_node_control(monkeypatch, 'db_postgres', 'postgres', {'database': 'hr'})
+    _login_row(keyring, 'row-a', 'user-a', ('write', 'hr'))
+    _login_row(keyring, 'row-b', 'user-b', ('write', 'hr'))
+    keyring.choices.clear()
+
+    body = await _fetch(_bound(control, _caller('user-a')), 'cid-1', type_name='postgres')
+
+    assert body['fields']['user'] == 'user-a-writer'
+    assert 'row-b' not in keyring.read
+
+
+# ==== The hosted server's TLS rule for a database login ===========================================
+
+
+#: Public addresses (a public resolver's), and private ones
+PUBLIC_V4, PUBLIC_V6 = '8.8.8.8', '2001:4860:4860::8888'
+PRIVATE_V4, PRIVATE_V4_OTHER = '10.0.0.7', '192.168.1.2'
+
+
+async def _hosted_login(keyring, monkeypatch, type_name, host, stored, *, hosted=True, port=None):
+    """The ``sslmode`` a ``type_name`` row on ``host`` is served, the server hosted or not."""
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_engine
+
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: hosted)
+    plain = {'host': host, 'user': 'writer'}
+    if port is not None:
+        plain['port'] = port
+    if stored is not None:
+        plain['sslmode'] = stored
+    sealed = '{"password": "placeholder-write-password"}'
+    keyring.rows['row-p'] = (AccountRef('row-p', 'user', type_name, 'db', '', plain, ('write',)), 'user-a', sealed)
+    monkeypatch.setattr(task_credentials, 'node_credential', lambda provider, stored: SimpleNamespace(type=type_name))
+
+    body = await _fetch(_bound(_control('row-p', type_name=type_name)), 'cid-1', type_name=type_name)
+
+    assert body['fields']['password'] == 'placeholder-write-password'
+    return body['fields'].get('sslmode')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('type_name', ['postgres', 'mysql', 'mariadb'])
+@pytest.mark.parametrize('stored', ['disable', 'prefer', None])
+async def test_a_login_to_a_public_name_on_the_hosted_server_is_served_verify_full(
+    keyring, monkeypatch, resolver, type_name, stored
+):
+    """PostgreSQL and the MySQL family read one sslmode field: a host on a public address gets verify-full."""
+    resolver.answers['db.example'] = [PUBLIC_V4]
+
+    assert await _hosted_login(keyring, monkeypatch, type_name, 'db.example', stored) == 'verify-full'
+    assert resolver.asked == [('db.example', None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('type_name', ['postgres', 'mysql', 'mariadb'])
+@pytest.mark.parametrize('stored', ['disable', None])
+async def test_a_login_off_the_hosted_server_is_served_as_stored_and_nothing_is_looked_up(
+    keyring, monkeypatch, resolver, type_name, stored
+):
+    resolver.answers['db.example'] = [PUBLIC_V4]
+
+    assert await _hosted_login(keyring, monkeypatch, type_name, 'db.example', stored, hosted=False) == stored
+    assert resolver.asked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('type_name', ['postgres', 'mysql'])
+@pytest.mark.parametrize(
+    ('host', 'answers', 'expected'),
+    [
+        # A private address, as a literal or a name answering only private ones: the connection's own mode
+        ('10.0.0.5', {}, 'disable'),
+        ('db.internal', {'db.internal': [PRIVATE_V4, PRIVATE_V4_OTHER]}, 'disable'),
+        # One public answer among private ones is enough
+        ('db.example', {'db.example': [PRIVATE_V4, PUBLIC_V4]}, 'verify-full'),
+        # A name that does not resolve: taken as public
+        ('nowhere.invalid', {}, 'verify-full'),
+        # A public IPv6 literal, bracketed as the host field writes one, or bare
+        (f'[{PUBLIC_V6}]', {}, 'verify-full'),
+        (PUBLIC_V6, {}, 'verify-full'),
+    ],
+)
+async def test_the_hosted_rule_goes_by_the_hosts_addresses(
+    keyring, monkeypatch, resolver, type_name, host, answers, expected
+):
+    resolver.answers.update(answers)
+
+    assert await _hosted_login(keyring, monkeypatch, type_name, host, 'disable') == expected
+    # A literal address is never looked up
+    if not answers and host != 'nowhere.invalid':
+        assert resolver.asked == []
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_that_does_not_answer_in_time_is_taken_as_public(keyring, monkeypatch, resolver):
+    monkeypatch.setattr(node_credentials, '_LOOKUP_TIMEOUT', 0.05)
+    resolver.answers['slow.example'] = threading.Event()
+
+    assert await _hosted_login(keyring, monkeypatch, 'postgres', 'slow.example', 'disable') == 'verify-full'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('answers', 'expected'),
+    [
+        ({'db1.internal': [PRIVATE_V4], 'db2.example': [PUBLIC_V4]}, 'verify-full'),
+        ({'db1.internal': [PRIVATE_V4], 'db2.example': [PRIVATE_V4_OTHER]}, 'require'),
+    ],
+)
+async def test_every_host_of_a_postgres_host_list_is_judged(keyring, monkeypatch, resolver, answers, expected):
+    """A host list, each with its own port or the connection's: verify-full if any host is public."""
+    resolver.answers.update(answers)
+
+    mode = await _hosted_login(
+        keyring, monkeypatch, 'postgres', 'db1.internal,db2.example:5433,[fd00::5]', 'require', port=5432
+    )
+
+    assert mode == expected
+    assert sorted(resolver.asked) == [('db1.internal', '5432'), ('db2.example', '5433')]
+
+
+@pytest.mark.asyncio
+async def test_a_type_with_no_login_is_served_as_stored_on_the_hosted_server(keyring, monkeypatch):
+    from ai.modules.task import task_engine
+
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: True)
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+
+    body = await _fetch(_bound(_control('row-a')), 'cid-1')
+
+    assert body['fields'] == {'url': URL, 'apikey': 'placeholder-a-key', 'scopes': ['docs']}
+
+
+# ==== A record of each served fetch ===============================================================
+
+
+@pytest.fixture
+def logged(monkeypatch):
+    """Every line the handler logs."""
+    lines = []
+    monkeypatch.setattr(node_credentials, 'debug', lambda text: lines.append(str(text)))
+    return lines
+
+
+@pytest.mark.asyncio
+async def test_a_served_fetch_is_logged_by_its_ids_and_never_a_value(keyring, monkeypatch, logged):
+    """The control's own caller and another caller: one line each, naming who and which row, quoting no field."""
+    control = _real_node_control(monkeypatch, 'db_postgres', 'postgres', {'database': 'hr'})
+    _login_row(keyring, 'row-a', 'user-a', ('write', 'read', 'hr'))
+    _login_row(keyring, 'row-b', 'user-b', ('write', 'read', 'hr'))
+    engine = _engine(control)
+    engine.admit_binding('cid-a', control.key, _caller('user-a'))
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+
+    await _fetch(engine, 'cid-a', type_name='postgres')
+    await _fetch(engine, 'cid-b', type_name='postgres')
+
+    assert logged == [
+        'Task task-3: credential.get served: control control-1, node store_1, caller control, row row-a, type postgres',
+        'Task task-3: credential.get served: control control-1, node store_1, caller user-b, row row-b, type postgres',
+    ]
+    text = '\n'.join(logged)
+    for value in ('placeholder-', 'writer', 'reader', 'db.example', 'hr', 'read', "['"):
+        assert value not in text
+
+
+@pytest.mark.asyncio
+async def test_a_refused_fetch_logs_no_served_line(keyring, logged):
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+
+    with pytest.raises(RuntimeError):
+        await _fetch(_bound(_control('row-a'), _caller('user-b')), 'cid-1')
+    assert not [line for line in logged if 'served' in line]
 
 
 def test_the_handler_is_registered_on_the_data_channel():

@@ -12,14 +12,14 @@ The node has no data lanes and exposes four Slack operations to an agent. Bot mo
 
 ## As a tool
 
-The server-name prefix is `slack`, producing these registered functions.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_slack_1.message_post` for a node with id `tool_slack_1`).
 
 | Function | Description |
 |---|---|
-| `slack.check_connection` | Verify the connection and return workspace and bot identity details. |
-| `slack.message_post` | Post required `text` to a channel or thread. In webhook mode the webhook's channel is used. |
-| `slack.channels_list` | List public channels. |
-| `slack.channel_history` | Return recent messages for a required channel. |
+| `check_connection` | Verify the connection and return workspace and bot identity details. |
+| `message_post` | Post required `text` to a channel or thread. In webhook mode the webhook's channel is used. |
+| `channels_list` | List public channels. |
+| `channel_history` | Return recent messages for a required channel. |
 
 `message_post` requires `text`; `channel` is required in bot mode and can be an ID or a name. `thread_ts` replies in a thread. `channels_list` accepts `limit`; `channel_history` accepts required `channel`, plus `limit`, `oldest`, and `latest`. Errors are raised as Slack-specific failures: invalid credentials, missing OAuth scope, rate limiting, bad requests, and server failures. In webhook mode the three inspection functions reject the call because they require a bot token.
 
@@ -43,7 +43,7 @@ Use this mode when the agent needs channel discovery or history. The connection'
 
 ### Incoming Webhook URL
 
-Use a webhook for a fixed-channel, post-only agent. `message_post` ignores its `channel` and `thread_ts` arguments in this mode, because Slack delivers to the webhook's configured channel. The node posts to the webhook directly and uses no connection.
+Use a webhook for a fixed-channel, post-only agent. `message_post` ignores its `channel` and `thread_ts` arguments in this mode, because Slack delivers to the webhook's configured channel. The node posts to the webhook directly and uses no connection. Because the URL itself is the secret, the post goes through the node's own HTTP client: it reads no proxy setting (`HTTPS_PROXY`, `HTTP_PROXY`) or certificate setting from the engine's environment, keeps no cookie and follows no redirect.
 
 ## Authentication
 
@@ -61,7 +61,7 @@ A pipe saved before connections existed still opens: the `token` it stored is dr
 
 ### Channel lookup
 
-Channel arguments may be IDs such as `C0123ABCDEF` or names such as `#general`. If a name cannot be resolved, call `slack.channels_list` and retry with the returned ID.
+Channel arguments may be IDs such as `C0123ABCDEF` or names such as `#general`. If a name cannot be resolved, call `channels_list` and retry with the returned ID.
 
 ## Upstream docs
 
@@ -78,7 +78,7 @@ Channel arguments may be IDs such as `C0123ABCDEF` or names such as `#general`. 
 
 ## Dependencies
 
-- `slack_sdk` `>=3.27.0,<4.0.0`
+- `httpx`
 
 ## Source
 

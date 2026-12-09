@@ -46,6 +46,9 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 _LOGICAL_TYPE = 'tool_cognee'
 
+#: The fields of the node's own cognee connection form, as services.json lists them
+_FORM_FIELDS = ('cognee.url', 'cognee.apikey', 'cognee.caCertificate')
+
 #: The path of the connection's URL: a Cognee served under a base path.
 _BASE = '/cognee'
 
@@ -89,10 +92,11 @@ def waits(monkeypatch):
     return slept
 
 
+#: The control's dataset scope a test starts from (the schema defaults): the node's config, never a call's.
+_SCOPE_DEFAULTS = {'dataset': 'main', 'allow_dataset_override': False}
+
 #: The call settings a test binds to its control (the schema defaults).
 _CALL_DEFAULTS = {
-    'dataset': 'main',
-    'allow_dataset_override': False,
     'search_type': 'GRAPH_COMPLETION_DECOMPOSITION',
     'top_k': 15,
     'request_timeout': 120,
@@ -103,9 +107,13 @@ _CLIENT = object()
 
 
 def _make_global(**overrides):
-    """Build an IGlobal holding a stand-in client, carrying the call settings its instances bind."""
+    """Build an IGlobal holding a stand-in client and a dataset scope, carrying the call settings its instances bind."""
     glb = IGlobal()
     glb.client = overrides.pop('client', _CLIENT)
+    scope = {key: overrides.pop(key, default) for key, default in _SCOPE_DEFAULTS.items()}
+    # The scope as beginGlobal holds it: the configured dataset, stripped, and the override gate
+    glb.dataset = scope['dataset'].strip()
+    glb.allow_dataset_override = scope['allow_dataset_override']
     glb.call_settings = {**_CALL_DEFAULTS, **overrides}
     return glb
 
@@ -114,7 +122,7 @@ def _instance(glb):
     """Construct an IInstance bound to the given IGlobal and the call settings it carries."""
     inst = IInstance()
     inst.IGlobal = glb
-    # The dataset scope and the recall defaults are the call's settings
+    # The recall defaults are the call's settings; the dataset scope is the control's
     inst._settings = types.SimpleNamespace(**glb.call_settings)
     return inst
 
@@ -280,7 +288,12 @@ def test_shared_cognee_example_topology_and_documentation():
 def test_the_service_declares_a_cognee_credential_and_neither_url_nor_key():
     service = _parse_service_json(str(_NODE_DIR / 'services.json'))
 
-    assert service['credentials'] == {'type': 'cognee'}
+    # The node's own connection form: its fields are the connection's, never the node's config
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'cognee',
+        'properties': list(_FORM_FIELDS),
+    }
+    assert not set(_FORM_FIELDS) & set(json.dumps(service['properties']).split('"'))
     declared = json.dumps([service['properties'], service['propertyDefinitions']])
     assert 'api_key' not in declared and 'base_url' not in declared
     # No environment variable feeds the node any more
@@ -955,18 +968,45 @@ def test_instances_interleave_calls_without_mutating_shared_global(monkeypatch):
     assert vars(glb) == before
 
 
-def test_one_control_serves_two_calls_with_their_own_dataset_and_top_k(modern_calls):
-    """The dataset scope and the recall defaults are each call's: one control, two calls."""
+def test_one_control_serves_two_calls_in_its_dataset_with_their_own_top_k(modern_calls):
+    """The recall defaults are each call's, the dataset the control's: a call's settings naming another change nothing."""
     glb = _make_global()
     first = _instance(glb)
     second = _instance(glb)
+    # A call's settings that name another dataset, beside its own top_k
     second._settings = types.SimpleNamespace(**{**glb.call_settings, 'dataset': ' team ', 'top_k': 3})
 
     first.recall({'query': 'q'})
     second.recall({'query': 'q'})
 
     sent = [call['kwargs'] for call in modern_calls['calls']]
-    assert [(kwargs['dataset'], kwargs['top_k']) for kwargs in sent] == [('main', 15), ('team', 3)]
+    assert [(kwargs['dataset'], kwargs['top_k']) for kwargs in sent] == [('main', 15), ('main', 3)]
+
+
+@pytest.mark.parametrize(
+    ('tool_name', 'args'),
+    [
+        ('remember', {'text': 'memory', 'dataset': 'project-b'}),
+        ('recall', {'query': 'question', 'dataset': 'project-b'}),
+        ('memory_status', {'dataset': 'project-b'}),
+    ],
+)
+def test_a_call_cannot_turn_the_dataset_override_on(modern_calls, monkeypatch, tool_name, args):
+    """The control's config keeps the override off: a call's settings that turn it on reach no other dataset."""
+    monkeypatch.setattr(client, 'list_datasets', lambda *_a, **_k: [{'id': 'project-b-id', 'name': 'project-b'}])
+    monkeypatch.setattr(
+        client,
+        'get_dataset_status',
+        lambda http, **kwargs: modern_calls['calls'].append({'name': 'status', 'kwargs': kwargs}) or 'completed',
+    )
+    inst = _instance(_make_global(dataset='team-memory'))
+    # A call's settings that say otherwise
+    inst._settings = types.SimpleNamespace(
+        **{**inst.IGlobal.call_settings, 'dataset': 'project-b', 'allow_dataset_override': True}
+    )
+    with pytest.raises(ValueError, match='must match the configured dataset'):
+        getattr(inst, tool_name)(args)
+    assert modern_calls['calls'] == []
 
 
 # ---------------------------------------------------------------------------
@@ -991,7 +1031,7 @@ def connection(monkeypatch):
 
 
 def test_global_builds_its_client_on_the_connection_and_reads_the_call_settings(connection):
-    """Runtime setup builds the client at the connection's URL; the scope and recall values stay the call's."""
+    """Runtime setup builds the client at the connection's URL and holds the dataset scope; the recall values stay the call's."""
     config = {
         'dataset': 'demo',
         'allow_dataset_override': True,
@@ -1006,7 +1046,9 @@ def test_global_builds_its_client_on_the_connection_and_reads_the_call_settings(
     assert isinstance(glb.client, httpx.Client)
     assert str(glb.client.base_url) == f'{_URL}/'
     assert glb.client.headers['x-api-key'] == _KEY
-    # The scope and recall values are a call's settings: a call with no params reads the stored ones
+    # The dataset scope is the control's
+    assert (glb.dataset, glb.allow_dataset_override) == ('demo', True)
+    # The recall values are a call's settings: a call with no params reads the stored ones
     settings = glb._resolved()
     assert settings.dataset == 'demo'
     assert settings.allow_dataset_override is True
@@ -1023,6 +1065,7 @@ def test_global_unconfigured_node_runs_on_the_schema_defaults(connection):
 
     settings = glb._resolved()
     assert {key: settings[key] for key in _CALL_DEFAULTS} == _CALL_DEFAULTS
+    assert {key: getattr(glb, key) for key in _SCOPE_DEFAULTS} == _SCOPE_DEFAULTS
     glb.endGlobal()
 
 
@@ -1052,13 +1095,74 @@ def test_a_call_whose_dataset_strips_to_empty_is_refused(tool_name, args):
 
 
 def test_the_control_config_refuses_the_call_settings(connection):
-    """The scope and recall values are params: the control's config never serves them."""
+    """The recall values are params: the control's config never serves them."""
     glb = _configured_global({})
     glb.beginGlobal()
     for key in _CALL_DEFAULTS:
         with pytest.raises(ConfigError):
             getattr(glb.config, key)
     glb.endGlobal()
+
+
+def test_the_dataset_scope_is_the_controls_config(connection):
+    """The control's config holds the dataset and its override gate (no longer params), and a call cannot send them."""
+    from test.framework.controls import control_config, resolved_config
+
+    config = control_config(_LOGICAL_TYPE, {'dataset': 'team', 'allow_dataset_override': True})
+    assert (config.dataset, config.allow_dataset_override) == ('team', True)
+    for key, value in (('dataset', 'other'), ('allow_dataset_override', True)):
+        with pytest.raises(ConfigError):
+            resolved_config(_LOGICAL_TYPE).overlay({key: value})
+
+    glb = _configured_global({'dataset': '  team  ', 'allow_dataset_override': True})
+    glb.beginGlobal()
+    assert (glb.dataset, glb.allow_dataset_override) == ('team', True)
+    glb.endGlobal()
+
+
+@pytest.mark.parametrize('stored', [{}, {'allow_dataset_override': None}, {'allow_dataset_override': False}])
+def test_the_dataset_override_is_off_unless_the_config_turns_it_on(connection, stored):
+    """Only an explicit true lets a call name another dataset; a config without the key, or with None, keeps it off."""
+    glb = _configured_global(stored)
+    glb.beginGlobal()
+    assert glb.allow_dataset_override is False
+    glb.endGlobal()
+
+
+@pytest.mark.parametrize('dataset', ['   ', '\t \n'])
+def test_a_dataset_blank_once_trimmed_fails_the_start(connection, dataset):
+    """Whitespace passes the schema's minLength but is no dataset: the node does not start, and builds no client."""
+    glb = _configured_global({'dataset': dataset})
+    with pytest.raises(ValueError, match='tool_cognee: dataset is required'):
+        glb.beginGlobal()
+    assert glb.client is None, 'a client was built for a node that did not start'
+
+
+def test_a_config_view_that_gives_none_widens_nothing(connection, monkeypatch):
+    """A view that hands back None, as one the schema's default never filled would: no override, and no dataset at all."""
+
+    class _NoneScope:
+        def __init__(self, view):
+            self._view = view
+
+        def __getattr__(self, name):
+            return None if name in _SCOPE_DEFAULTS else getattr(self._view, name)
+
+        def __getitem__(self, key):
+            return None if key in _SCOPE_DEFAULTS else self._view[key]
+
+        def get(self, key, default=None):
+            return None if key in _SCOPE_DEFAULTS else self._view.get(key, default)
+
+    real = IGlobal.config
+    monkeypatch.setattr(IGlobal, 'config', property(lambda self: _NoneScope(real.fget(self))))
+    glb = _configured_global({'dataset': 'team', 'allow_dataset_override': True})
+
+    # No configured dataset: the node does not start rather than widen every call to the server's default
+    with pytest.raises(ValueError, match='tool_cognee: dataset is required'):
+        glb.beginGlobal()
+    assert (glb.dataset, glb.allow_dataset_override) == ('', False)
+    assert glb.client is None
 
 
 def test_ending_the_control_closes_its_client(connection):
@@ -1088,6 +1192,7 @@ def test_global_unset_dataset_override_is_false(connection):
     glb = _configured_global({'allow_dataset_override': None})
     glb.beginGlobal()
     assert glb._resolved().allow_dataset_override is False
+    assert glb.allow_dataset_override is False
     glb.endGlobal()
 
 
@@ -1109,8 +1214,12 @@ def test_global_services_expose_dataset_override_boolean_in_profile_and_shape():
         'cognee.search_type',
         'cognee.top_k',
         'cognee.request_timeout',
+        *_FORM_FIELDS,
     }
-    assert services['credentials'] == {'type': 'cognee'}
+    assert {k: v for k, v in services['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'cognee',
+        'properties': list(_FORM_FIELDS),
+    }
     override = services['propertyDefinitions']['cognee.allow_dataset_override']
     assert override['type'] == 'boolean'
     assert override['default'] is False

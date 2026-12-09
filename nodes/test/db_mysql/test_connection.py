@@ -21,6 +21,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from .._operator_ca import no_operator_ca, operator_ca
+
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'db_mysql'
 PACKAGE = '_db_mysql_connection'
 PASSWORD = 'mysql-test-password'  # gitleaks:allow
@@ -186,9 +188,10 @@ def test_verify_full_without_a_ca_still_checks_the_host_name_against_the_usual_r
     node.endGlobal()
 
 
-def test_a_connection_ca_is_trusted_beside_the_usual_roots(module, root_ca):
+def test_a_connection_ca_is_trusted_beside_the_usual_roots(module, root_ca, monkeypatch):
     from rocketlib.testing.credentials import StandInServer
 
+    no_operator_ca(monkeypatch)
     usual = ssl.create_default_context().get_ca_certs()
     node = _node(module, StandInServer({'mysql': _fields(root_ca, sslmode='verify-ca')}))
 
@@ -197,6 +200,38 @@ def test_a_connection_ca_is_trusted_beside_the_usual_roots(module, root_ca):
     context = _context(node)
     assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is False
     assert len(context.get_ca_certs()) == len(usual) + 1
+    node.endGlobal()
+
+
+def test_the_servers_outbound_ca_and_the_connections_own_are_trusted_beside_the_usual_roots(
+    module, root_ca, monkeypatch
+):
+    # The usual roots, the server's CA (its outbound setting) and the connection's root certificate, in that order
+    from rocketlib.testing.credentials import StandInServer
+
+    operator_ca(monkeypatch, 'MySQL test operator CA')
+    usual = _names(ssl.create_default_context())
+    node = _node(module, StandInServer({'mysql': _fields(root_ca)}))
+
+    node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
+
+    context = _context(node)
+    assert _names(context) == [*usual, 'MySQL test operator CA', 'MySQL test private CA']
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is True
+    node.endGlobal()
+
+
+def test_the_servers_outbound_ca_is_trusted_for_a_connection_naming_no_root_certificate(module, root_ca, monkeypatch):
+    # A database behind the operator's CA is verified with nothing on its connection
+    from rocketlib.testing.credentials import StandInServer
+
+    operator_ca(monkeypatch, 'MySQL test operator CA')
+    usual = _names(ssl.create_default_context())
+    node = _node(module, StandInServer({'mariadb': _fields(root_ca, sslrootcert='')}), 'db_mariadb')
+
+    node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
+
+    assert _names(_context(node)) == [*usual, 'MySQL test operator CA']
     node.endGlobal()
 
 

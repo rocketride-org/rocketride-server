@@ -6,7 +6,9 @@ description: The RocketRide engine ships as a published container image, the sam
 
 # Run the Engine in Docker
 
-The engine ships as a published container image — the same one the
+RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale.
+
+The engine ships as a published container image, the same one the
 [VS Code extension's Docker mode](/clients/vscode) pulls:
 
 ```text
@@ -79,6 +81,13 @@ The engine reads configuration from its environment — pass variables with
 - **MCP OAuth settings** if AI assistants will connect to `/mcp` on this
   engine: `MCP_EXPECTED_AUDIENCE` and friends — see
   [MCP self-hosting](/connect/mcp/http/self-hosting).
+- **`RR_SWITCH_INTERVAL_MS`** (default `1`, from `0.5` to `5`): how long the
+  server's Python interpreter aims to let one thread run before another may
+  take over. It is a target, not a limit: a long-running call into compiled
+  code can hold the interpreter longer, so other requests can still wait. The
+  shorter value reduces how much one pipeline's heavy work slows everyone
+  else's requests, at a little switching overhead; `5` is Python's own
+  default. Any other value stops the engine at start, naming the range.
 
 ## MCP on this engine
 

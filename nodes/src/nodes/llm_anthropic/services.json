@@ -47,15 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that integrates with Anthropic's Claude models for natural ",
-		"language understanding and generation. It enables tasks such as ",
-		"summarization, question answering, content generation, and conversational ",
-		"AI. Configurable with model selection and prompt settings, the component ",
-		"provides access to Claude's advanced language capabilities with a strong focus ",
-		"on safety, alignment, and reliability. Ideal for enterprise-grade workflows requiring ",
-		"trustworthy AI outputs."
-	],
+	"description": ["A component that integrates with Anthropic's Claude models for natural ", "language understanding and generation. It enables tasks such as ", "summarization, question answering, content generation, and conversational ", "AI. Configurable with model selection and prompt settings, the component ", "provides access to Claude's advanced language capabilities with a strong focus ", "on safety, alignment, and reliability. Ideal for enterprise-grade workflows requiring ", "trustworthy AI outputs."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -85,6 +77,12 @@
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
+		"llm_anthropic.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"llm_anthropic.extendedThinking": {
 			"param": true,
 			"tool": false,
@@ -295,11 +293,7 @@
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": [
-						"llm_anthropic.customModel",
-						"llm_anthropic.custom.modelTotalTokens",
-						"llm_anthropic.custom.modelOutputTokens"
-					]
+					"properties": ["llm_anthropic.customModel", "llm_anthropic.custom.modelTotalTokens", "llm_anthropic.custom.modelOutputTokens"]
 				}
 			}
 		},
@@ -307,13 +301,17 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Anthropic with: a keyring connection
-	//		of the shared "anthropic" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The field of this node's Anthropic connection: its API key, the
+	//		node's own field defined above on the shared LLM API key definition.
+	//		The node reads it with self.server.credentials('anthropic') when the
+	//		pipeline starts.
 	//
-	"credentials": { "type": "anthropic" },
+	"credentials": {
+		"type": "anthropic",
+		"label": "Anthropic",
+		"description": "The Anthropic API, with an API key.",
+		"properties": ["llm_anthropic.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
@@ -594,14 +592,7 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"deprecated",
-			"deprecatedBy",
-			"migration",
-			"modelSource"
-		],
+		"dropped": ["apikey", "capabilities", "deprecated", "deprecatedBy", "migration", "modelSource"],
 		"renamed": {
 			"custom.model": "customModel"
 		}

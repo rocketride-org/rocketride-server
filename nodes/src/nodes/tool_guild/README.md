@@ -33,13 +33,13 @@ agent is an error. The pipeline step always waits, regardless of Result mode.
 
 ## As a tool
 
-The tool server prefix is `guild` by default. It registers these functions:
+It registers these functions. Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_guild_1.run_agent` for a node with id `tool_guild_1`).
 
 | Function | Description |
 | --- | --- |
-| `guild.run_agent` | Starts a Guild agent session, optionally waiting for its answer. |
-| `guild.get_session` | Returns a session's current status. |
-| `guild.get_session_events` | Returns recent session events and extracted output. |
+| `run_agent` | Starts a Guild agent session, optionally waiting for its answer. |
+| `get_session` | Returns a session's current status. |
+| `get_session_events` | Returns recent session events and extracted output. |
 
 `run_agent` requires `input`; optional `agent` overrides the configured default and
 optional `wait` otherwise follows Result mode. It returns `{success, session_id, status,
@@ -77,6 +77,12 @@ limit an agent that could repeatedly invoke the tool.
 
 Leave TLS verification enabled. Disable it only for a self-hosted Guild deployment using a
 self-signed certificate, since it otherwise verifies the server certificate for each request.
+
+The node verifies certificates against the system's certificate store and the bundled public
+CA list, so a self-hosted Guild behind a private CA that the system trusts works with
+verification on. Its HTTP session ignores proxy settings, `.netrc`, `REQUESTS_CA_BUNDLE` and
+`CURL_CA_BUNDLE` from the engine's environment (OpenSSL still honours `SSL_CERT_FILE` and
+`SSL_CERT_DIR` for the system store), and keeps no cookies between calls.
 
 ## Authentication
 

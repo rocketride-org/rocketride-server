@@ -40,12 +40,26 @@ the report to that path through the unscoped ``self.files``: a run with no
 caller (a scan) has nobody to forward it to. The node decides nothing about
 what SHOULD be refused: the test owns the expectations, the probe only
 reports what happened.
+
+The three database doors (R7) take their operations the same way:
+``db.*`` drives ``self.database``, ``vector.*`` ``self.vector`` and
+``graph.*`` ``self.graph``, one method per operation. Each may choose its
+scope as a node does: ``scope`` goes through ``.scope(word)`` (``''``
+included, which is the door itself), and ``accessor`` (``team`` or ``org``)
+through the door's ``.team`` or ``.org``; with neither it is the door itself.
+A refusal is reported as its class and sentence, and a ``DoorQueryError``'s
+``kind`` rides beside it. Rows and values are reported as the door returned
+them; nothing the probe reports is a secret (``taskFile`` names which
+database markers the task file holds, never its content).
 """
 
 import base64
+import datetime
+import decimal
 import json
 import os
 import re
+import sys
 from collections.abc import Mapping
 from typing import Any, Callable, Dict, List, Optional
 
@@ -58,6 +72,14 @@ from .IGlobal import IGlobal
 #: An operation name: dotted words (``state.get``, ``forge.state.put``).
 #: Each names the method ``_op_<name with '.' as '_'>``; nothing else is reachable.
 _OP_NAME = re.compile(r'[A-Za-z]+(\.[A-Za-z]+)*')
+
+#: The scope accessors a database, vector or graph operation may name in place of a word.
+_ACCESSORS = ('team', 'org')
+
+#: What no engine's task file may hold (R7 B11): a database URL, a database
+#: setting's name, the OSS database folder. Compared lower-case; only WHICH
+#: of them occur is reported, never the file's text.
+_DB_MARKERS = ('postgresql://', 'postgres://', 'sqlite:///', 'rocketride_db_', 'rr_db_', '.node-db')
 
 # ==== Helpers ====================================================================
 
@@ -84,6 +106,12 @@ def _plain(value: Any) -> Any:
     # Step 3: bytes are reported as base64 so the report stays JSON
     if isinstance(value, (bytes, bytearray)):
         return {'base64': base64.b64encode(bytes(value)).decode('ascii')}
+    # Step 4: a database value the door converted (a decimal, a timestamp, a
+    # date, a time) is reported in its text form
+    if isinstance(value, decimal.Decimal):
+        return str(value)
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
     return value
 
 
@@ -175,7 +203,13 @@ class IInstance(IInstanceBase):
         try:
             return {'op': name, 'ok': True, 'value': _plain(handler(op))}
         except Exception as e:  # noqa: BLE001 - the refusal IS the result being probed
-            return {'op': name, 'ok': False, 'error': _refusal(e)}
+            outcome: Dict[str, Any] = {'op': name, 'ok': False, 'error': _refusal(e)}
+
+            # A statement the database refused names which of R10's errors it is
+            kind = getattr(e, 'kind', None)
+            if isinstance(kind, str):
+                outcome['kind'] = kind
+            return outcome
 
     # ---- What the node reads ---------------------------------------------------
 
@@ -220,6 +254,30 @@ class IInstance(IInstanceBase):
         environment is what any node could read; the test checks the names.
         """
         return sorted(os.environ)
+
+    def _op_taskFile(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Which database markers the engine's task file holds (R7 B11), never its text.
+
+        The file is the one the engine runs, found on its command line as the
+        data server finds it. A node runs user code in this process, so what
+        the server writes there is what any node could read.
+
+        Returns:
+            ``{"found": bool, "markers": [the _DB_MARKERS it contains]}``.
+        """
+        # The engine's own lookup, so the probe reads exactly the file the engine read
+        from ai.modules.data.data_server import task_file_path
+
+        # Step 1: the file, when this engine was started with one
+        path = task_file_path(sys.argv)
+        if path is None or not os.path.isfile(path):
+            return {'found': False, 'markers': []}
+
+        # Step 2: which markers occur; the text itself never leaves this method
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            text = f.read().lower()
+        return {'found': True, 'markers': [marker for marker in _DB_MARKERS if marker in text]}
 
     # ---- Sub-pipes ----------------------------------------------------------------
 
@@ -404,6 +462,209 @@ class IInstance(IInstanceBase):
     def _op_files_url(self, op: Dict[str, Any]) -> str:
         """``self.files[.at(scope)].get_url(path, expires_in)``."""
         return self._files(op).get_url(op['path'], op.get('expiresIn'))
+
+    # ---- self.database, self.vector, self.graph ---------------------------------
+
+    @staticmethod
+    def _scoped(door: Any, op: Dict[str, Any]) -> Any:
+        """
+        The door an operation names: ``.team``/``.org`` by ``accessor``, ``.scope(word)`` by ``scope``.
+
+        Args:
+            door: ``self.database``, ``self.vector`` or ``self.graph``.
+            op: The operation; ``scope`` (any word, ``''`` included) or
+                ``accessor`` (``team`` or ``org``), or neither for the door itself.
+
+        Returns:
+            The door to call.
+
+        Raises:
+            KeyError: An accessor the doors do not offer.
+        """
+        # Step 1: an accessor is the door's own attribute; only the two it offers
+        accessor = op.get('accessor')
+        if accessor is not None:
+            if accessor not in _ACCESSORS:
+                raise KeyError(f'no accessor named {accessor!r}; the doors offer .team and .org')
+            return getattr(door, accessor)
+
+        # Step 2: a scope word, refused by the door itself when it is no word
+        if 'scope' in op:
+            return door.scope(op['scope'])
+        return door
+
+    @staticmethod
+    def _options(op: Dict[str, Any], names: Dict[str, str]) -> Dict[str, Any]:
+        """
+        The keyword arguments an operation sets, by the door's own names; an absent one keeps the door's default.
+
+        Args:
+            op: The operation.
+            names: The operation's key -> the method's keyword (``maxRows`` -> ``max_rows``).
+
+        Returns:
+            The keywords the operation names.
+        """
+        return {keyword: op[key] for key, keyword in names.items() if key in op}
+
+    # self.database
+
+    def _database(self, op: Dict[str, Any]) -> Any:
+        """The database door an operation names."""
+        return self._scoped(self.database, op)
+
+    def _op_db_dialect(self, op: Dict[str, Any]) -> str:
+        """``self.database[...].dialect()``."""
+        return self._database(op).dialect()
+
+    def _op_db_execute(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.database[...].execute(sql, params, row_mode=, max_rows=, timeout=)``."""
+        options = self._options(op, {'rowMode': 'row_mode', 'maxRows': 'max_rows', 'timeout': 'timeout'})
+        return self._database(op).execute(op['sql'], op.get('params'), **options)
+
+    def _op_db_read(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.database[...].read(sql, params, row_mode=, max_rows=, timeout=, generated=)``."""
+        names = {'rowMode': 'row_mode', 'maxRows': 'max_rows', 'timeout': 'timeout', 'generated': 'generated'}
+        options = self._options(op, names)
+        return self._database(op).read(op['sql'], op.get('params'), **options)
+
+    def _op_db_explain(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.database[...].explain(sql, generated=)``."""
+        return self._database(op).explain(op['sql'], **self._options(op, {'generated': 'generated'}))
+
+    def _op_db_schema(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.database[...].schema(tables, refresh=)``."""
+        return self._database(op).schema(op.get('tables'), **self._options(op, {'refresh': 'refresh'}))
+
+    def _op_db_begin(self, op: Dict[str, Any]) -> None:
+        """``self.database[...].begin()``."""
+        self._database(op).begin()
+
+    def _op_db_commit(self, op: Dict[str, Any]) -> None:
+        """``self.database[...].commit()``."""
+        self._database(op).commit()
+
+    def _op_db_rollback(self, op: Dict[str, Any]) -> None:
+        """``self.database[...].rollback()``."""
+        self._database(op).rollback()
+
+    def _op_db_inTransaction(self, op: Dict[str, Any]) -> bool:
+        """``self.database[...].in_transaction``."""
+        return bool(self._database(op).in_transaction)
+
+    def _op_db_close(self, op: Dict[str, Any]) -> None:
+        """``self.database[...].close()``."""
+        self._database(op).close()
+
+    # self.vector
+
+    def _vector(self, op: Dict[str, Any]) -> Any:
+        """The vector door an operation names."""
+        return self._scoped(self.vector, op)
+
+    def _op_vector_ensure(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.vector[...].ensure(collection, dims=, metric=, model=, index=)``."""
+        options = self._options(op, {'metric': 'metric', 'model': 'model', 'index': 'index'})
+        return self._vector(op).ensure(op['collection'], dims=int(op['dims']), **options)
+
+    def _op_vector_info(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.vector[...].info(collection)``."""
+        return self._vector(op).info(op['collection'])
+
+    def _op_vector_count(self, op: Dict[str, Any]) -> int:
+        """The collection's chunk count: ``self.vector[...].info(collection, count=True)['count']``."""
+        return int(self._vector(op).info(op['collection'], count=True)['count'])
+
+    def _op_vector_upsert(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.vector[...].upsert(collection, chunks)``."""
+        return self._vector(op).upsert(op['collection'], list(op.get('chunks') or []))
+
+    def _op_vector_search(self, op: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """``self.vector[...].search(collection, embedding, limit=, filter=, min_score=, ef_search=)``."""
+        options = self._options(
+            op, {'limit': 'limit', 'filter': 'filter', 'minScore': 'min_score', 'efSearch': 'ef_search'}
+        )
+        return self._vector(op).search(op['collection'], list(op['embedding']), **options)
+
+    def _op_vector_keyword(self, op: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """``self.vector[...].keyword(collection, text, limit=, filter=)``."""
+        options = self._options(op, {'limit': 'limit', 'filter': 'filter'})
+        return self._vector(op).keyword(op['collection'], op['text'], **options)
+
+    def _op_vector_get(self, op: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """``self.vector[...].get(collection, filter=, limit=, offset=)``."""
+        options = self._options(op, {'filter': 'filter', 'limit': 'limit', 'offset': 'offset'})
+        return self._vector(op).get(op['collection'], **options)
+
+    def _op_vector_delete(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.vector[...].delete(collection, object_ids)``."""
+        return self._vector(op).delete(op['collection'], list(op.get('objectIds') or []))
+
+    def _op_vector_setDeleted(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.vector[...].set_deleted(collection, object_ids, deleted)``."""
+        return self._vector(op).set_deleted(op['collection'], list(op.get('objectIds') or []), bool(op['deleted']))
+
+    def _op_vector_list(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.vector[...].list(collection, parent=, deleted=, offset=, limit=)``."""
+        options = self._options(op, {'parent': 'parent', 'deleted': 'deleted', 'offset': 'offset', 'limit': 'limit'})
+        return self._vector(op).list(op['collection'], **options)
+
+    def _op_vector_paths(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.vector[...].paths(collection, parent=, offset=, limit=)``."""
+        options = self._options(op, {'parent': 'parent', 'offset': 'offset', 'limit': 'limit'})
+        return self._vector(op).paths(op['collection'], **options)
+
+    def _op_vector_render(self, op: Dict[str, Any]) -> Any:
+        """``self.vector[...].render(collection, object_id)``."""
+        return self._vector(op).render(op['collection'], op['objectId'])
+
+    def _op_vector_drop(self, op: Dict[str, Any]) -> None:
+        """``self.vector[...].drop(collection)``."""
+        self._vector(op).drop(op['collection'])
+
+    def _op_vector_close(self, op: Dict[str, Any]) -> None:
+        """``self.vector[...].close()``."""
+        self._vector(op).close()
+
+    # self.graph
+
+    def _graph(self, op: Dict[str, Any]) -> Any:
+        """The graph door an operation names."""
+        return self._scoped(self.graph, op)
+
+    def _op_graph_graphs(self, op: Dict[str, Any]) -> List[str]:
+        """``self.graph[...].graphs()``."""
+        return list(self._graph(op).graphs())
+
+    def _op_graph_ensure(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.graph[...].ensure(graph)``."""
+        return self._graph(op).ensure(op['graph'])
+
+    def _op_graph_query(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.graph[...].query(cypher, params, graph=, read_only=, max_rows=, timeout=)``."""
+        options = self._options(
+            op, {'graph': 'graph', 'readOnly': 'read_only', 'maxRows': 'max_rows', 'timeout': 'timeout'}
+        )
+        return self._graph(op).query(op['cypher'], op.get('params'), **options)
+
+    def _op_graph_explain(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.graph[...].explain(cypher, graph=)``."""
+        return self._graph(op).explain(op['cypher'], **self._options(op, {'graph': 'graph'}))
+
+    def _op_graph_schema(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.graph[...].schema(graph, refresh=)``."""
+        options = self._options(op, {'refresh': 'refresh'})
+        if 'graph' in op:
+            return self._graph(op).schema(op['graph'], **options)
+        return self._graph(op).schema(**options)
+
+    def _op_graph_info(self, op: Dict[str, Any]) -> Dict[str, Any]:
+        """``self.graph[...].info()``."""
+        return self._graph(op).info()
+
+    def _op_graph_close(self, op: Dict[str, Any]) -> None:
+        """``self.graph[...].close()``."""
+        self._graph(op).close()
 
     # ---- self.logger() ----------------------------------------------------------
 

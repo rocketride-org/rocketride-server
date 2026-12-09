@@ -37,7 +37,10 @@ the OLD definition (read from git at ``--ref``) and the NEW one on disk::
         "dropped":    [ old keys with no leaf in the new schema ],
         "renamed":    { old key: new leaf | {to, values} },   # six nodes
         "credential": { old key: new leaf },                 # oauth grants
-        "profileMap": { old profile: new branch }            # two nodes
+        "profileMap": { old profile: new branch },           # two nodes
+        "selectedBy": { old key: new branch },               # one node
+        "keepEmpty":  [ setting short names ],               # one node
+        "doorScope":  { "scope": key, "target": old key }    # the three door nodes
     }
 
 Steps per file:
@@ -106,8 +109,22 @@ HAND: Dict[str, Dict[str, Any]] = {
         },
     },
     'audio_transcribe/services.json': {'profileMap': {'default': 'base'}},
-    'context_optimizer/services.json': {'profileMap': {'ci_tiny': 'manual'}},
+    # The old node read max_context_tokens under every profile (0 = the model's own window); only the manual mode
+    # reads it now, so an old pipe that set its own window converts to manual, where that window takes effect
+    'context_optimizer/services.json': {
+        'profileMap': {'ci_tiny': 'manual'},
+        'selectedBy': {'max_context_tokens': 'manual'},
+    },
+    # The old character profile's empty separator meant LangChain's own default; the new default is "\n", so
+    # a stored empty separator is kept, where it still takes effect
+    'preprocessor_langchain/services.json': {'keepEmpty': ['separator']},
 }
+
+# The RocketRide database nodes on the doors (R7 §7.6): their old scope (org, team, user) is rewritten as a scope
+# word and an old target refused by task_convert's doorScope rule, which therefore owns the target key (never
+# dropped silently).
+for _node in ('rocketride_sql', 'rocketride_vector', 'rocketride_graph'):
+    HAND[f'{_node}/services.json'] = {'doorScope': {'scope': 'scope', 'target': 'target'}}
 
 # The OAuth grant moved from a token field to an oauth2 property (same value).
 for _svc in ('calendar', 'docs', 'drive', 'gmail', 'sheets'):
@@ -315,8 +332,13 @@ def build_block(rel: str, old: Dict[str, Any], new: Dict[str, Any], shared: Dict
     if isinstance(custom, dict) and 'model' in custom and 'customModel' in leaves:
         renamed.setdefault('custom.model', 'customModel')
 
+    door_scope: Dict[str, str] = dict(hand.get('doorScope', {}))
     mapped = (
-        set(renamed) | set(credential) | {k.split('.')[-1] for k in renamed} | {k.split('.')[-1] for k in credential}
+        set(renamed)
+        | set(credential)
+        | {k.split('.')[-1] for k in renamed}
+        | {k.split('.')[-1] for k in credential}
+        | set(door_scope.values())
     )
     dropped = sorted(
         key
@@ -340,6 +362,14 @@ def build_block(rel: str, old: Dict[str, Any], new: Dict[str, Any], shared: Dict
         block['credential'] = credential
     if profile_map:
         block['profileMap'] = profile_map
+    selected_by: Dict[str, str] = dict(hand.get('selectedBy', {}))
+    if selected_by:
+        block['selectedBy'] = selected_by
+    keep_empty: List[str] = list(hand.get('keepEmpty', []))
+    if keep_empty:
+        block['keepEmpty'] = keep_empty
+    if door_scope:
+        block['doorScope'] = door_scope
     return block
 
 

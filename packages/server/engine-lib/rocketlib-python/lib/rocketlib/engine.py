@@ -407,20 +407,14 @@ def getCredentialTypes(custom: list = []) -> Dict[str, Dict]:
     """
     Return every credential type, resolved, by name.
 
-    The shared types (``services.credentials.json``), the ones registered
-    nodes declare for themselves, and the ones the ``custom`` service
-    definitions declare (seen by this call only). Each is a dict:
-    ``type``, ``label``, ``description``, ``properties`` (the connection's
-    fields, expanded as in a resolved schema: ``name``, ``path``, ``type``,
-    ``title``, ``secret`` ...), ``origin`` (a fixed URL or ``$field``; a
-    login type's ``{"host": ..., "port": ...}``), ``auth`` (where the
-    credential goes), and ``allow``, ``deny``, ``bodyTargets``, ``usage``,
-    ``includeUsage``, ``clientBase``, ``authorize``, ``token``, ``refresh``,
-    ``protocol`` and ``tiers`` when the type has them. A login type (one
-    with a ``protocol``, the database wire protocol the egress proxy's login
-    lane speaks) has ``protocol`` and, optionally, ``tiers`` (its read-only
-    user), and none of the HTTP lane's members. The engine is the one parser
-    of the types; a custom service that does not parse raises.
+    Every registered node's form of a type, merged, and the forms the
+    ``custom`` service definitions declare (seen by this call only). Each is
+    a dict: ``type``, ``label``, ``description`` and ``properties`` (the
+    connection's fields, top-level fields expanded as in a resolved schema:
+    ``name``, ``path``, ``type``, ``title``, ``secret`` ...), and ``oneOf``
+    when the type has groups only one of which a connection holds. The
+    engine is the one parser of the forms; a custom service that does not
+    parse raises.
     """
     ...
 
@@ -450,11 +444,21 @@ processArguments = engLib.processArguments  # noqa
 
 def getTask() -> 'Optional[dict]':
     """
-    Return the complete task-file JSON of the task currently executing in
-    this process, or None when no task is running. Published by the engine
-    around the task's begin/end window, never sourced from the environment.
-    It carries no identity: whose state and files a node reaches is decided
-    by the server per binding (``self.state`` / ``self.files``).
+    Return the task JSON of the task currently executing in this process,
+    or None when no task is running. Published by the engine around the
+    task's begin/end window, never sourced from the environment. It carries
+    no identity: whose state and files a node reaches is decided by the
+    server per binding (``self.state`` / ``self.files``).
+
+    It is the task AS THE ENGINE RUNS IT, which is not always the file
+    byte for byte. One difference is worth naming: a single-job ``.task``
+    manifest carrying a top-level ``egress`` object used to publish that
+    object here; the engine's conversion of such a manifest no longer
+    copies it, so the snapshot omits ``egress``. Nothing in the engine
+    reads that section any more, and the one thing that does - the data
+    server's doors gateway - takes it from the launch line the engine
+    holds, or reads the task file itself. The section carries the gateway's
+    token, so it does not belong in a snapshot node code can read.
     """
     ...
 

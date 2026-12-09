@@ -32,7 +32,6 @@ its CA, when it names one). Building the client performs no network I/O.
 
 from __future__ import annotations
 
-import ssl
 from typing import Any, Optional
 
 import httpx
@@ -66,6 +65,11 @@ class IGlobal(IGlobalBase):
         chose this node's endpoint before, is refused before launch by the
         server (task_engine ``CONST_ENGINE_ENV_REFUSALS``), never here.
         """
+        # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
+        # roots, the server's outbound CA and the connection's own CA
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import ssl_context
+
         config = self.config
 
         self.database = config.database.strip()
@@ -73,16 +77,16 @@ class IGlobal(IGlobalBase):
         # The connection's key, and its private deployment and that deployment's CA when it names them
         creds = self.server.credentials('hydradb')
         fields = creds.fields
-        verify: Any = True
-        if fields.get('caCertificate'):
-            # The deployment's CA is trusted beside the usual roots, never instead of them
-            verify = ssl.create_default_context()
-            verify.load_verify_locations(cadata=fields['caCertificate'])
+        # The deployment's CA and the server's outbound CA are trusted beside the usual roots, never instead of
+        # them: the machine's store for a private deployment that names its CA (as before), certifi's otherwise
+        ca = str(fields.get('caCertificate') or '')
+        verify = ssl_context(system_store=bool(ca), extra_pem=ca)
 
         # One httpx client, its base URL the connection's endpoint and the key on every request, shared by every
         # call of this control
         self._http_client = httpx.Client(
             trust_env=False,
+            cookies=no_cookies(),
             base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
             headers={'Authorization': f'Bearer {fields["apikey"]}'},
             verify=verify,

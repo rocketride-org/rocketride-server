@@ -41,10 +41,12 @@ class IGlobal(StoreGlobalBase):
 
     def _build_client(self, creds: Any) -> Any:
         """Open the database handle from the connection's endpoint and application token; astrapy sends nothing for it."""
+        from ai.common.utils import clients_ignore_the_environment
         from astrapy import DataAPIClient
+        from astrapy.utils import api_commander
 
         # Before the first handle is made: astrapy builds the HTTP clients itself, one per handle
-        _clients_ignore_the_environment()
+        clients_ignore_the_environment(api_commander)
         return DataAPIClient().get_database(creds.fields['url'], token=creds.fields['applicationToken'])
 
     def _close_client(self, client: Any) -> None:
@@ -63,43 +65,3 @@ class IGlobal(StoreGlobalBase):
         from .astra_db import Store
 
         return Store(logical_type, config, bag, client)
-
-
-class _NoEnvHttpx:
-    """``httpx`` as astrapy's commander sees it: the clients it builds read nothing from the environment."""
-
-    def __init__(self, httpx: Any) -> None:
-        self._httpx = httpx
-
-    def __getattr__(self, name: str) -> Any:
-        """Everything but the two client classes is httpx's own."""
-        return getattr(self._httpx, name)
-
-    def Client(self, *args: Any, **kwargs: Any) -> Any:  # noqa: N802 - httpx's own name, which astrapy calls
-        """An httpx client that follows no proxy the environment names."""
-        return self._httpx.Client(*args, **{**kwargs, 'trust_env': False})
-
-    def AsyncClient(self, *args: Any, **kwargs: Any) -> Any:  # noqa: N802 - httpx's own name
-        """The async client, which the node never sends on, held to the same rule."""
-        return self._httpx.AsyncClient(*args, **{**kwargs, 'trust_env': False})
-
-
-def _clients_ignore_the_environment() -> None:
-    """
-    Hold the HTTP clients astrapy builds for itself to the connection alone, never the engine's environment.
-
-    Every other converted node passes ``trust_env=False`` where it builds its
-    own client. astrapy builds its own and takes none from its caller: one per
-    handle, inside the commander that carries that handle's requests, so the
-    database handle has a client and every collection handle another. Left
-    alone, each would follow an ``HTTP_PROXY`` or ``HTTPS_PROXY`` named in the
-    engine's environment and send the caller's token there.
-
-    So the commander's module is given an ``httpx`` whose clients are built
-    with ``trust_env=False``, which covers every handle astrapy makes after
-    it. It is done once per process, before the first handle is opened.
-    """
-    from astrapy.utils import api_commander
-
-    if not isinstance(api_commander.httpx, _NoEnvHttpx):
-        api_commander.httpx = _NoEnvHttpx(api_commander.httpx)

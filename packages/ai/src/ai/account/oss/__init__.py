@@ -144,6 +144,26 @@ def _merged_env(changes: Dict[str, Optional[str]], fold_case: bool) -> Tuple[Dic
 # task address and every published artifact on this install lives under it.
 CONST_DEVELOPER_ID = 'rocketride'
 
+# The ONE org of a standalone server, the synthetic org every sign-in belongs to.
+LOCAL_ORG_ID = 'local'
+
+# The permissions the standalone org's one team grants: all of them.
+_LOCAL_TEAM_PERMISSIONS = ('team.admin', 'task.control', 'task.data', 'task.monitor', 'task.debug', 'task.store')
+
+
+def _local_teams() -> List[Dict[str, Any]]:
+    """
+    The teams of the standalone org, a fresh copy each call: its one team, ``local``.
+
+    The sign-in's session and ``Account.person_teams`` both list these, so the
+    teams a session names and the teams a callerless run may name are one list.
+
+    Returns:
+        ``[{'id', 'name', 'permissions'}]``.
+    """
+    return [{'id': 'local', 'name': 'Development', 'permissions': list(_LOCAL_TEAM_PERMISSIONS)}]
+
+
 # A server with the client's key name and not its own: configured for a key,
 # so it neither starts nor accepts a login until the operator names the key.
 _CLIENT_KEY_ONLY = (
@@ -233,7 +253,7 @@ class Account(AccountBase):
             # Single synthetic organisation with org.admin so that
             # resolve_team_permissions expands to the full permission set.
             organization={
-                'id': 'local',
+                'id': LOCAL_ORG_ID,
                 'name': 'Local',
                 # Standalone publishes under the shared platform namespace:
                 # anyone running the OSS server can deploy modified
@@ -245,23 +265,7 @@ class Account(AccountBase):
                 # to this install, so the namespace grant never leaves it.
                 'developerId': CONST_DEVELOPER_ID,
                 'permissions': ['org.admin'],
-                'teams': [
-                    {
-                        'id': 'local',
-                        'name': 'Development',
-                        'permissions': [
-                            'team.admin',
-                            'read',
-                            'write',
-                            'execute',
-                            'task.control',
-                            'task.data',
-                            'task.monitor',
-                            'task.debug',
-                            'task.store',
-                        ],
-                    }
-                ],
+                'teams': _local_teams(),
             },
             # OSS: full manifest entries, free, with the user's real desktop
             # membership (seeded with the whole inventory on the first
@@ -436,6 +440,30 @@ class Account(AccountBase):
                 debug(f'[oss] seed failed for {app_id}: {exc}')
         if seeded:
             debug(f'[oss] seeded/updated {seeded} built-in app(s)')
+
+    # =========================================================================
+    # DOORS — a person's teams for a run with no caller
+    # =========================================================================
+
+    async def person_teams(self, org_id: str, user_id: str) -> List[Dict[str, Any]]:
+        """
+        A person's teams in an org, as their session lists them: the standalone org's one team.
+
+        Overrides ``AccountBase.person_teams`` (which raises ``NoAccountCheck``).
+        A standalone server has one person, an org admin of its one org, so a
+        person's run with no caller may name that org's team, the same list
+        a sign-in's session carries (``_local_teams``).
+
+        Args:
+            org_id: The org of the run; only the standalone org has teams.
+            user_id: The person whose run it is (unused: there is one).
+
+        Returns:
+            The standalone org's teams for its own org id, ``[]`` for any other.
+        """
+        if org_id != LOCAL_ORG_ID:
+            return []
+        return _local_teams()
 
     # =========================================================================
     # ACCOUNT MANAGEMENT  (not available in OSS)

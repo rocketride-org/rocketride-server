@@ -43,6 +43,8 @@ import pytest
 import rocketlib as _real_rocketlib
 from rocketlib.config import ConfigError
 
+from ._real_utils import real_utils
+
 NODE_DIR = os.path.join(os.path.dirname(__file__), '..', 'src', 'nodes', 'graph_hydradb')
 NODE_DIR = os.path.abspath(NODE_DIR)
 
@@ -148,6 +150,9 @@ def _install_stubs():
 
     ai_common_utils.post_with_retry = _stub_post_with_retry
     ai_common_utils.get_with_retry = _stub_get
+    # The node's client keeps no cookies through the engine's own helper: the REAL one, loaded from
+    # its file with the module it imports (_real_utils), so the test cannot pass on a policy it invented
+    ai_common_utils.no_cookies = real_utils('no_env_http').no_cookies
 
     ai.common = ai_common
     ai_common.utils = ai_common_utils

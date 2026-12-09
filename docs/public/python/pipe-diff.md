@@ -41,6 +41,8 @@ engine is importable as the `rocketride.pipediff` package.
 `diff` needs no extra: it is part of the `rocketride` CLI and adds no runtime
 dependencies.
 
+Needs Python 3.10 or newer.
+
 ```bash
 pip install rocketride
 ```
