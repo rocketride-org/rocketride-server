@@ -103,72 +103,21 @@ TEST_CASE("PipelineConfig") {
 
     auto &pipeline = config.root()["pipeline"];
 
-    SECTION("version:missing") {
-        pipeline.removeMember("version");
-
-        REQUIRE_NO_ERROR(config.validate());
-        REQUIRE(pipeline.isMember("version"));
-        REQUIRE(pipeline["version"] == IServices::VERSION);
-    }
-
-    SECTION("version:invalid") {
-        pipeline["version"] = "one";
-
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "'pipeline.version' must be a number");
-    }
-
-    SECTION("version:unsupported") {
-        SECTION("below") { pipeline["version"] = 0; }
-
-        SECTION("avove") { pipeline["version"] = IServices::VERSION + 1; }
-
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "'pipeline.version' is unsupported");
-    }
-
-    SECTION("version:upgrade:graph") {
-        auto &component = pipeline["components"][4];
-
-        SECTION("falkordb") {
-            component["provider"] = "tool_falkordb";
-            component["config"]["type"] = "tool_falkordb";
-
-            REQUIRE_NO_ERROR(config.validate());
-            REQUIRE(component["provider"] == "graph_falkordb");
-            REQUIRE(component["config"]["type"] == "graph_falkordb");
-        }
-
-        SECTION("neo4j") {
-            component["provider"] = "db_neo4j";
-
-            REQUIRE_NO_ERROR(config.validate());
-            REQUIRE(component["provider"] == "graph_neo4j");
-            REQUIRE_FALSE(component["config"].isMember("type"));
-        }
-
-        REQUIRE(pipeline["version"] == IServices::VERSION);
-    }
-
-    SECTION("provider:removed:outlook") {
-        // The two test-only Outlook services were removed: a pipeline
-        // naming one, or "outlook" (which a version 0 pipeline upgraded
-        // to one), is refused in words that say so
-        auto &component = pipeline["components"][4];
-        const Text id = component["id"].asString();
-        for (const auto *provider :
-             {"outlook-enterprise", "outlook-personal", "outlook",
-              "Outlook-Enterprise", "OUTLOOK"}) {
-            INFO(provider);
-            component["provider"] = provider;
-            REQUIRE_ERROR(
-                config.validate(), Ec::InvalidParam,
-                _ts("Component ", id, " names provider ", provider,
-                    ": the Outlook Enterprise and Outlook Personal sources "
-                    "were removed; remove the component from the pipeline")
-                    .c_str());
-        }
-    }
+    // `pipeline.version` HAS NO SECTION HERE ANY MORE, and neither do the
+    // renames or the removed providers. Five sections used to pin them: the
+    // version stamp, the two `'pipeline.version'` refusals, the
+    // tool_falkordb/db_neo4j renames and the Outlook sentence. Every one
+    // described work this change removes - nothing converts a pipeline now -
+    // so they are gone with it rather than kept as a record of behaviour the
+    // engine no longer has.
+    //
+    // What replaces them: "an old provider name is not renamed any more",
+    // which asserts the person's actual experience of the removal - an
+    // unknown provider, with no sentence of its own - and the marker's own
+    // sections below, which are what a pipeline must now carry instead of a
+    // version the engine read. A version member a stored pipeline still
+    // carries is IGNORED, which the valid input of this case proves by
+    // carrying one.
 
     SECTION("source:missing:optional") {
         pipeline.removeMember("source");
@@ -481,6 +430,27 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
     SECTION("the marker present and correct: accepted") {
         PipelineConfig config(pipelineWith(R"("schema": 2,)"));
         REQUIRE_NO_ERROR(config.validate(false));
+    }
+
+    SECTION("a REFUSED validate leaves the pipeline byte for byte as it was") {
+        // A CHECK MUST NOT WRITE. Reading the marker through the non-const
+        // operator[] created it: `pipeline["schema"]` resolves a reference
+        // and INSERTS a null member when there is none, so a pipeline that
+        // arrived without a marker came back out of validate carrying
+        // `"schema": null` - a member its author never wrote, added by the
+        // function that refused it.
+        //
+        // Byte-equal, not member-wise: the whole root serialised before and
+        // after, so this notices anything written anywhere in it and not
+        // only the member the fault was about
+        PipelineConfig config(pipelineWith(""));
+        const std::string before = config.root().toStyledString();
+
+        REQUIRE_ERROR(config.validate(false), Ec::InvalidParam, "schema");
+
+        REQUIRE(config.root().toStyledString() == before);
+        // And said plainly, for the reader who wants the one fact
+        REQUIRE_FALSE(config.root()["pipeline"].isMember("schema"));
     }
 }
 

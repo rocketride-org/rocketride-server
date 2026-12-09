@@ -614,10 +614,16 @@ TEST_CASE("store::Services::levelNamespace") {
 }
 
 //-----------------------------------------------------------------------------
-// Secret and readonly leaves are registered by path for the stored config's
-// encrypt/decrypt - a root leaf by its name, a branch leaf by parent.branch.leaf
+// Secret and readonly leaves are registered by path as the definition's own
+// flags - a root leaf by its name, a branch leaf by parent.branch.leaf.
+//
+// Named for the flags, like the map itself: it was called after the
+// `secureParameters` section it used to feed, and that section's
+// encrypt/decrypt is gone - nothing seals a value and nothing opens one.
+// What the node DECLARES is still read, by the inventory of every secret a
+// shipped node asks for, so this is what the case is about.
 //-----------------------------------------------------------------------------
-TEST_CASE("store::Services::secureParameters") {
+TEST_CASE("store::Services::flaggedPaths") {
     const auto definitions = R"({
         "fx.mode": {
             "type": "string",

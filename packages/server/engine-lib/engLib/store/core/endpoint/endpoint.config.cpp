@@ -84,11 +84,18 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
         return APERR(Ec::InvalidParam, "Invalid service mode", mode,
                      "specified");
 
-    // A STORED SEALED VALUE IS NOT OPENED HERE ANY MORE. This read used to
-    // NOTHING IS OPENED, CHECKED OR REFUSED HERE for a sealed block. The
-    // engine neither seals a value nor opens one, so a `secureParameters`
-    // block a stored pipeline still carries is left where it sits and
-    // ignored on this path as on every other
+    // A STORED SEALED VALUE IS NEITHER OPENED, CHECKED NOR REFUSED HERE ANY
+    // MORE. This read used to decrypt the config's sealed block and put each
+    // value back at its registered path, and then refuse two things: a block
+    // of the wrong shape, and a setting listed as sealed with no plain value
+    // beside it.
+    //
+    // The engine neither seals a value nor opens one now, so a
+    // `secureParameters` block a stored pipeline still carries means nothing
+    // on this path, as on every other: it is left exactly where it sits and
+    // ignored. A setting with no value anywhere is still refused, by the
+    // ordinary required-key check every setting gets
+
     // Save the parameters
     if (auto ccode =
             config.serviceConfig.lookupAssign("parameters", config.parameters))

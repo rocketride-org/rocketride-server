@@ -106,11 +106,25 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
     // 4294967298` would have reached that assertion instead of a refusal.
     // Comparing as the largest integer of each signedness cannot wrap and
     // cannot assert, and 2 is representable in both
-    const auto &marker = pipeline["schema"];
+    //
+    // AND THE MEMBER IS READ WITHOUT BEING CREATED. `pipeline` is a
+    // non-const reference, so `pipeline["schema"]` took the non-const
+    // operator[] - resolveReference, which INSERTS a null member when there
+    // is none (jsonCpp_Ext.ipp, jsonCpp.cpp). That wrote `"schema": null`
+    // into a pipeline this function was asked only to CHECK, and it made
+    // the isMember test that followed unreachable, since the member always
+    // existed by the time it was asked.
+    //
+    // A const reference takes the other overload, which returns the null
+    // singleton for a member that is not there and inserts nothing - so an
+    // absent marker is a nullValue, which no branch below admits, and the
+    // pipeline comes out of a refused validate exactly as it went in
+    const json::Value &readOnly = pipeline;
+    const json::Value &marker = readOnly["schema"];
     const bool two =
         (marker.type() == json::intValue && marker.asLargestInt() == 2)
         || (marker.type() == json::uintValue && marker.asLargestUInt() == 2);
-    if (!pipeline.isMember("schema") || !two)
+    if (!two)
         return APERR(Ec::InvalidParam,
                      "this pipeline does not say which shape it is in: add "
                      "\"schema\": 2 to the pipeline, beside its components");
