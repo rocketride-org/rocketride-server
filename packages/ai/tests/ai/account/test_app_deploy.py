@@ -612,6 +612,34 @@ async def test_add_refuses_a_version_whose_pipe_carries_no_format_marker(registr
     assert registry.publish_calls == [] and _written(content_store) == {}
 
 
+def test_the_marker_check_reads_each_entry_once_however_often_a_name_repeats(monkeypatch):
+    """A zip holding one pipe name many times is read entry by entry, never the last entry once per record."""
+    import zipfile
+
+    from ai.account.app_deploy import pipes_of_zip, unmarked_pipe
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        for _ in range(50):
+            archive.writestr('pipelines/summarize.pipe', _SUMMARIZE_PIPE)
+    archive = zipfile.ZipFile(io.BytesIO(buffer.getvalue()))
+    pipes = pipes_of_zip(archive)
+    assert len(pipes) == 50
+
+    reads = []
+    real_read = zipfile.ZipFile.read
+
+    def counted(self, name, pwd=None):
+        reads.append(name)
+        return real_read(self, name, pwd)
+
+    monkeypatch.setattr(zipfile.ZipFile, 'read', counted)
+    assert unmarked_pipe(archive, pipes) is None
+    # Fifty entries, fifty reads, each through its own ZipInfo: not fifty times fifty, and never by name
+    assert len(reads) == 50
+    assert all(isinstance(name, zipfile.ZipInfo) for name in reads)
+
+
 @pytest.mark.parametrize(
     'raw',
     [

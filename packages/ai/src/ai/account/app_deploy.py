@@ -1167,9 +1167,11 @@ def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
     Why the first of a version's listed pipes that carries no format marker cannot run, or None when each carries it.
 
     A run of an app's own pipe is refused without the root ``schema: 2``; a deploy refuses the version instead, in
-    the same words, after the file's path. Only the pipes ``pipes_of_zip`` listed are read: ``pipe_record`` lists a
-    file only when its bytes are strict JSON whose pipeline (wrapped or flat) is an object naming a project id, so
-    each read here parses to one. A file that is no runnable pipe is not one of the version's pipes and never runs.
+    the same words, after the file's path. Only entries named by a pipe ``pipes_of_zip`` listed are read, each entry
+    once through its own ``ZipInfo``, never again by name: a zip holding one name many times would otherwise have
+    its last (largest) entry decompressed once per record. So the bytes read here are bounded by what
+    ``_zip_guard`` already let through, its decompressed-size cap (``_ZIP_MAX_UNPACKED``). An entry that does not
+    parse to a pipeline object is no runnable pipe (``pipe_record`` would not have listed it) and is passed over.
 
     Args:
         archive: The app's source zip (a ``zipfile.ZipFile``).
@@ -1183,11 +1185,20 @@ def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
     # Deferred, as the backends import it: the task package's init pulls the task server
     from ai.modules.task.pipeline import format_marker_problem
 
-    for record in pipes:
-        parsed = _json.loads(archive.read(record['path']))
-        problem = format_marker_problem(parsed.get('pipeline', parsed))
+    listed = {record['path'] for record in pipes}
+    for item in archive.infolist():
+        if item.is_dir() or item.filename not in listed:
+            continue
+        try:
+            parsed = _json.loads(archive.read(item))
+        except ValueError:
+            continue
+        pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+        if not isinstance(pipeline, dict):
+            continue
+        problem = format_marker_problem(pipeline)
         if problem is not None:
-            return f'{record["path"]}: {problem}'
+            return f'{item.filename}: {problem}'
     return None
 
 
