@@ -479,3 +479,20 @@ def test_with_the_operators_proxy_set_a_non_graph_url_still_never_receives_the_b
     with pytest.raises(ValueError, match='non-Graph URL'):
         gc.request(SVC, auth, 'GET', 'https://evil.example/v1.0/me')
     assert opened == []
+
+
+def test_a_graph_request_goes_through_an_https_operator_proxy_and_a_non_graph_url_still_reaches_nothing(monkeypatch):
+    # Failing first: with an https:// operator proxy the opener went direct to Graph, and warned
+    from .._operator_ca import dialed, operator_setting
+
+    operator_setting(monkeypatch, proxy='https://proxy.corp.example:8443', proxy_auth='ops:pw')
+    sockets = dialed(monkeypatch)
+    with pytest.raises(urllib.error.URLError):
+        gc._urlopen(urllib.request.Request('https://graph.microsoft.com/v1.0/me'), timeout=5)
+    assert sockets == [('proxy.corp.example', 8443)]
+    sockets.clear()
+    auth = mock.MagicMock()
+    auth.token.return_value = 'TOK'
+    with pytest.raises(ValueError, match='non-Graph URL'):
+        gc.request(SVC, auth, 'GET', 'https://evil.example/v1.0/me')
+    assert sockets == []

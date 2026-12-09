@@ -784,9 +784,11 @@ standalone catalog nodes.
    - **urllib:** send on `urllib_opener(*handlers)`, giving it any handler of
      the node's own (a redirect handler): `urllib_opener(handler).open(req,
      timeout=...)`. It reads nothing from the environment and carries the
-     operator's proxy and CA. An `https://` operator proxy cannot be reached
-     from urllib without sending its credentials in clear, so with one the
-     request goes direct and says so once.
+     operator's proxy and CA. An `https://` operator proxy is reached over TLS,
+     verified with the operator's CA beside the machine's store, with the
+     `CONNECT` and its login inside that TLS and the target's own TLS inside the
+     tunnel; a proxy whose certificate is not trusted is refused, naming
+     `RR_OUTBOUND_CA_FILE`.
 
    Unset, every helper gives what a node passed before the setting existed.
 
