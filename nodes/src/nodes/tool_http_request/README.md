@@ -180,6 +180,10 @@ host), the same port, and under the API URL's path segment by segment (`/v2` adm
 attached to it. The node's network boundary still applies: a connection whose host resolves to a private or
 link-local address is refused, as every call of this tool is. A redirect is never followed.
 
+A connection may also give its API's own CA certificate (a private CA or a self-signed certificate): the node then
+verifies every call against that CA and the operator's outbound CA only, not the public roots, and a server presenting a
+public certificate is refused saying so. Without one, calls verify as before.
+
 On a connection the URL whitelist is optional and only narrows the calls further; default headers need no pinned
 whitelist, since the connection's origin pins them too. Per-call credentials are refused, as for every configured
 credential. A pipeline whose node has no connection chosen fails to start with a sentence naming what to do. Every
