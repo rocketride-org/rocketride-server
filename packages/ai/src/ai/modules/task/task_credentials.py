@@ -652,9 +652,8 @@ def read_when(
     """
     A ``when``: the root settings, and the values of each, under which it holds.
 
-    A credentials block's (its declaration applies) and a conditional
-    ``legacy.dropped`` entry's (its key is dropped, ``task_convert``) are
-    read here alike. Equality against a list, of root settings only: no
+    A credentials block's ``when`` says where its declaration applies.
+    Equality against a list, of root settings only: no
     expression, no nesting. A null in a list (None) is one more value: the
     setting absent or empty once resolved (:func:`when_holds`). The engine
     checks a credentials block's shape (services.cpp, checkWhen); whether
@@ -2309,8 +2308,9 @@ async def check_credentials(
             # A config that does not fit its schema: the config check's error
             continue
 
-        # Step 3: an id a run's address refuses (one dot-free segment) is the
-        # conversion's to refuse, in its own words; its connection is never looked up
+        # Step 3: an id a run's address refuses (one dot-free segment) is
+        # validate's own error (cmd_misc._component_id_errors), in the start's
+        # words; its connection is never looked up
         if not SEGMENT_PATTERN.fullmatch(node_id):
             continue
 
