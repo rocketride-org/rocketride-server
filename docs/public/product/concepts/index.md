@@ -146,7 +146,8 @@ or `full` and each step is also traced on a live event stream; at `full`, text
 payloads are cut to their first 2,000 bytes. SDK tool call inputs and outputs
 are traced at every one of those levels, cut to 2,048 characters of JSON, so
 treat the run log as holding tool data. Tool calls an agent makes inside a run
-are traced without that cut.
+record their input and output only at `full`, uncut; at `metadata` and `summary`
+they record the call without that data.
 See [Observability](/guides/observability).
 
 ## Putting it together

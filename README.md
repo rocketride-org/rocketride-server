@@ -158,7 +158,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 1. **Run it locally.** Clone this repo and open it in your IDE. Follow the [Quick Start](#quick-start) and pick **Local** when asked. With Docker, connect the IDE to it with **Direct Connect** (host `localhost:5565`, key `rr_local`).
 
-2. **Start from a tested agent.** [`support-triage.pipe`](examples/agent-templates/support-triage.pipe) routes a support ticket to a billing or technical specialist agent. Its `llm_1` node reads the Anthropic key from `${ROCKETRIDE_ANTHROPIC_KEY}`, so add `ROCKETRIDE_ANTHROPIC_KEY=<your key>` to `.env` in the clone's root, then open `support-triage.pipe` and press ▶. The SDK sends `ROCKETRIDE_` variables from `.env` with the run ([credential management](https://docs.rocketride.ai/guides/best-practices#credential-management)). [More templates](https://docs.rocketride.ai/examples/agent-templates/).
+2. **Start from a tested agent.** [`support-triage.pipe`](examples/agent-templates/support-triage.pipe) routes a support ticket to a billing or technical specialist agent. Its `llm_1` node reads the Anthropic key from `${ROCKETRIDE_ANTHROPIC_KEY}`. In the IDE, add `ROCKETRIDE_ANTHROPIC_KEY` under Settings > Environment Variables, then open `support-triage.pipe` and press ▶. For the Python SDK (step 3), also add `ROCKETRIDE_ANTHROPIC_KEY=<your key>` to `.env` in the clone's root: the SDK sends `ROCKETRIDE_` variables from `.env` with the run ([credential management](https://docs.rocketride.ai/guides/best-practices#credential-management)). [More templates](https://docs.rocketride.ai/examples/agent-templates/).
 
 3. **Call it from your code.**
 
@@ -189,7 +189,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
    asyncio.run(main())
    ```
 
-   TypeScript works the same way, except it does not read `.env`: export `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` first, or it connects to Cloud ([SDK docs](https://docs.rocketride.ai/clients/typescript)).
+   TypeScript works the same way, except it does not read `.env`: export `ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY` and `ROCKETRIDE_ANTHROPIC_KEY` first, or it connects to Cloud and has no model key ([SDK docs](https://docs.rocketride.ai/clients/typescript)).
 
    No model key yet? [`examples/document-processor.pipe`](examples/document-processor.pipe) runs on local models: it reads a PDF or image, finds personal data and returns the text with that data anonymized.
 
