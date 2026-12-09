@@ -263,26 +263,6 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
 }
 
 //-----------------------------------------------------------------------------
-// A CHILD OF A SNAPSHOT IS A SNAPSHOT, NOT A POINTER INTO ONE.
-//
-// getPythonValue hands back a NON-OWNING IJson for a container: IJson(const
-// json::Value &) keeps the address and does not copy. That is right for a
-// live view, whose storage is the engine's own, and wrong for a child of a
-// snapshot, which owns its value - so the child died with its parent. In
-//
-//     handle.jobConfig["nested"]
-//
-// the parent is a TEMPORARY, so the child pointed at freed memory the moment
-// the expression ended, with the loader still perfectly live. Before the
-// snapshot existed the nested view pointed into the endpoint's own config and
-// stayed valid while the endpoint did, so this was a fault the snapshot
-// introduced.
-//
-// Each assertion below is deterministic: none of them reads freed memory and
-// then hopes the result looks wrong. The copy is proved by changing the
-// endpoint's own config while it is ALIVE and showing the held child cannot
-// see it - the same trick the case above uses, for the same reason.
-//-----------------------------------------------------------------------------
 // remove() REFUSES ANYTHING THAT IS NOT AN ARRAY, AND LEAVES IT ALONE
 //
 // It had no shape test at all. The body rebuilds an array by integer index
@@ -389,6 +369,26 @@ TEST_CASE("store::ILoader::remove refuses what is not an array") {
     }
 }
 
+//-----------------------------------------------------------------------------
+// A CHILD OF A SNAPSHOT IS A SNAPSHOT, NOT A POINTER INTO ONE.
+//
+// getPythonValue hands back a NON-OWNING IJson for a container: IJson(const
+// json::Value &) keeps the address and does not copy. That is right for a
+// live view, whose storage is the engine's own, and wrong for a child of a
+// snapshot, which owns its value - so the child died with its parent. In
+//
+//     handle.jobConfig["nested"]
+//
+// the parent is a TEMPORARY, so the child pointed at freed memory the moment
+// the expression ended, with the loader still perfectly live. Before the
+// snapshot existed the nested view pointed into the endpoint's own config and
+// stayed valid while the endpoint did, so this was a fault the snapshot
+// introduced.
+//
+// Each assertion below is deterministic: none of them reads freed memory and
+// then hopes the result looks wrong. The copy is proved by changing the
+// endpoint's own config while it is ALIVE and showing the held child cannot
+// see it - the same trick the case above uses, for the same reason.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
     engine::python::LockPython lock;
