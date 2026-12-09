@@ -445,6 +445,12 @@ class RunLogKeys:
                 return generation, key
         return None
 
+    def cached(self, org_id: str) -> Optional[Tuple[int, bytes]]:
+        """The org's current key if this server already read it, without touching the keyring (never blocks)."""
+        with self._lock:
+            generation = self._current.get(org_id)
+            return (generation, self._keys[(org_id, generation)]) if generation is not None else None
+
     def key(self, org_id: str, generation: int) -> Optional[bytes]:
         """The org's key of ``generation`` (replay), or None when the org has no such row (deleted, or lost)."""
         with self._lock:

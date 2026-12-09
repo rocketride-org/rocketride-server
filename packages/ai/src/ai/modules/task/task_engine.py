@@ -168,7 +168,7 @@ from .pipeline import (
 )
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
-from . import credential_scrub, node_credentials, node_doors, run_log  # noqa: F401 (node_credentials registers credential.get)
+from . import credential_scrub, node_credentials, node_doors, run_log, run_log_seal  # noqa: F401 (node_credentials registers credential.get)
 from . import deployment_failures
 from .task_metrics import TaskMetrics, TraceUsage
 
@@ -3316,10 +3316,18 @@ class TaskEngine(DAPBase):
             raise RuntimeError(message)
 
         # A successful answer can carry a failure's text too: a close's ``error`` (the object failed) and a tool
-        # result's ``error`` member. Those members are masked like a failed answer's message; the rest of the
-        # body is the pipeline's output and is never altered
-        if isinstance(response.get('body'), dict):
-            response['body'] = credential_scrub.mask_errors(response['body'], keys)
+        # result's ``error`` member. Those members are masked like a failed answer's message, and so is the rest
+        # of the body: the pipeline's output is never stored, so this is its server-to-client boundary, and every
+        # held value of the frame's control reads ``***`` (credential_scrub.mask_answer, JSON text kept JSON). An
+        # answer that cannot be masked is refused with its code, never sent as it was. A control holding values
+        # is masked off the loop, so a large answer never stalls it; one holding none pays one lookup
+        if isinstance(response.get('body'), (dict, list)) and credential_scrub.held_forms(keys):
+            try:
+                response['body'] = await asyncio.to_thread(credential_scrub.mask_answer, response['body'], keys)
+            except credential_scrub.MaskingFailed:
+                raise TaskError(
+                    credential_scrub.MASKING_FAILED, 'The answer could not be masked and was not sent'
+                ) from None
 
         # An open answers with the binding's bare trace counter; the caller
         # gets the wire traceId (plan 7.4) - the same string its events carry
@@ -4654,6 +4662,14 @@ class TaskEngine(DAPBase):
         # floor to its lastSeq + 1, so a seq assigned first could repeat one
         # that continuum already recorded
         writers = {key: await self._run_log_for(key) for key, _opener, _late in targets}
+        # The run-log key of each org a held value would be sealed for, read now, before the event is numbered:
+        # nothing below may await, or a later event could be appended first (only the first read in an org blocks)
+        for key, _opener, _late in targets:
+            writer = writers.get(key)
+            if writer is not None and credential_scrub.held_forms([key]):
+                org_id = writer.seal_scope[0]
+                if org_id and run_log_seal.KEYS.cached(org_id) is None:
+                    await asyncio.to_thread(run_log_seal.KEYS.for_sealing, org_id)
 
         # Step 4: the continuum stamps, numbered above everything the receiving
         # continua recorded (another engine may append to a shared one while
@@ -4718,14 +4734,17 @@ class TaskEngine(DAPBase):
             # A shared engine names nobody: the copy names its own control
             if self.shared:
                 self._name_control(key, event)
+            # The control's copy and the stored copy, from one scan: each held value of the control ``***`` in the
+            # copy it receives, sealed in place in the copy its run log keeps (run_log_seal)
+            event, stored = self._sealed_copies(key, writer, event)
             if writer is not None and id(writer) not in recorded:
                 recorded.add(id(writer))
                 # A shared engine's status record carries its receiving control's own counts and tokens: the
                 # record says so (an additive ``shared`` stamp, on the logged copy only), so a reader that is not
                 # that control's user is served it without them (F74, run_log_view)
-                logged = event
-                if self.shared and event_name == 'apaevt_status_update' and isinstance(copy, dict):
-                    logged = {**event, 'body': {**copy, 'shared': True}}
+                logged = stored
+                if self.shared and event_name == 'apaevt_status_update' and isinstance(stored.get('body'), dict):
+                    logged = {**stored, 'body': {**stored['body'], 'shared': True}}
                 try:
                     writer.append(logged)
                 except Exception as e:
@@ -4746,6 +4765,49 @@ class TaskEngine(DAPBase):
                 delivers=delivers,
                 engine=self if action == 'begin' else None,
             )
+
+    def _sealed_copies(
+        self, key: str, writer: Optional['RunLogWriter'], event: Dict[str, Any]
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """
+        ``(the copy the control receives, the copy its run log stores)`` of one event, from one scan; never blocks.
+
+        The server-to-client boundary for pipeline data: every held value of the receiving control reads ``***``
+        in what it receives, and is sealed in place in what its run log stores (``run_log_seal.seal_copies``,
+        under the org's run-log key read before the event was numbered), so replay gets the real value back. A
+        control holding nothing gets the event as it is; the writer escapes and stamps the stored copy itself.
+        Without a run-log key (no keyring, no org) the stored copy is the masked one: the value is not kept.
+
+        Args:
+            key: The receiving control's registry key.
+            writer: Its run-log writer, or None.
+            event: Its copy of the event.
+
+        Returns:
+            The two copies (the same object twice when the control holds nothing).
+        """
+        forms = credential_scrub.held_forms([key])
+        if not forms:
+            return event, event
+        org_id, stream = writer.seal_scope if writer is not None else ('', '')
+        sealing = run_log_seal.KEYS.cached(org_id) if org_id else None
+        try:
+            if sealing is None:
+                masked = credential_scrub.mask_strings(event, [key])
+                masked = masked if isinstance(masked, dict) else {**event, 'body': credential_scrub.WITHHELD}
+                return masked, masked
+            generation, seal_key = sealing
+            aad = run_log_seal.associated_data(org_id, stream)
+            client, stored = run_log_seal.seal_copies(
+                event, forms, lambda text: run_log_seal.seal_token(generation, seal_key, aad, text)
+            )
+            stored[run_log_seal.SEAL_STAMP] = run_log_seal.SEAL_VERSION
+            return client, stored
+        except Exception as e:
+            # Nothing that could not be masked goes out or is stored as it was
+            self.debug_message(f'An event of {key} could not be masked: {type(e).__name__}')
+            withheld = {**event, 'body': credential_scrub.WITHHELD}
+            return withheld, withheld
 
     def _stamp_control_identity(self, key: str, body: Dict[str, Any]) -> None:
         """
@@ -4945,6 +5007,11 @@ class TaskEngine(DAPBase):
             'engineKey': self.engine_key,
             'kind': event_name,
         }
+        # The ops stream is a client too, and is never stored: every holder's values read ``***`` in it, pipeline
+        # data included (an engine-level line names no single owner, so every holder's apply)
+        ops_body = credential_scrub.mask_strings(ops_body, self.masking_keys())
+        if not isinstance(ops_body, dict):
+            ops_body = {'body': credential_scrub.WITHHELD, 'engineKey': self.engine_key, 'kind': event_name}
         try:
             await self._server.broadcast_server_event(EVENT_TYPE.OPS, {'event': 'apaevt_ops', 'body': ops_body})
         except Exception as e:
