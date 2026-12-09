@@ -47,7 +47,7 @@ from arango import ArangoClient
 from arango.exceptions import ArangoError, JWTExpiredError, JWTRefreshError
 from arango.http import DefaultHTTPClient
 
-from ai.common.utils import no_cookie_session
+from ai.common.utils import no_cookie_session, refuse_key_in_clear
 from rocketlib import IGlobalBase, debug, error, warning
 
 from .IValidator import open_database
@@ -197,6 +197,12 @@ class IGlobal(IGlobalBase):
         authentication branch (user/password or token). What opens the verified
         handle is read here, and the execute gate, which is the node's setting:
         everything else a call decides is a parameter.
+
+        Raises:
+            CleartextCredentialError: The password or token would go over plain
+                http:// to a server that is not this machine; no client is built.
+            ValueError: The server could not be reached, refused the login, or
+                has no such database (one sentence naming the setting to fix).
         """
         self.graph_schema = {'collections': {}, 'graphs': [], 'views': []}
         config = self.config
@@ -208,6 +214,19 @@ class IGlobal(IGlobalBase):
         # only an explicit true turns it on; an absent or None value (a config the schema's default
         # did not fill) keeps raw AQL off
         self.allow_execute = config.get('allow_execute') is True
+
+        # Every request carries the password (Basic auth) or the token (a bearer header), readable in transit on
+        # plain http://: refused before a client holding it is built, an ArangoDB on this machine (the default
+        # endpoint) excepted. python-arango reads a comma-separated endpoint as several hosts, each sent the login
+        token_login = config.get('auth_method') == 'token'
+        if str(config.get('token' if token_login else 'password') or '').strip():
+            for host in self.endpoint.split(','):
+                refuse_key_in_clear(
+                    host.strip(),
+                    sender='The ArangoDB node',
+                    secret='its token' if token_login else 'its password',
+                    field='connection endpoint',
+                )
 
         try:
             self.client = ArangoClient(hosts=self.endpoint, http_client=_NoEnvironmentHTTPClient())

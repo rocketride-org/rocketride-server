@@ -50,7 +50,7 @@ from typing import Any, Optional
 
 import httpx
 from ai.common.database.tls import pem_file
-from ai.common.utils import clients_ignore_the_environment
+from ai.common.utils import clients_ignore_the_environment, refuse_key_in_clear
 from chromadb.api import fastapi as chroma_fastapi
 from chromadb.api.client import Client
 from chromadb.config import APIVersion, Settings
@@ -167,6 +167,8 @@ def connect(creds: Any, tenant: str, database: str) -> Client:
         The client, shared by every store the caller opens.
 
     Raises:
+        CleartextCredentialError: The connection holds a token and its URL is http:// to a server that is not
+            this machine; nothing was sent.
         Exception: It did not open, naming the tenant, the database and why.
     """
     fields = creds.fields
@@ -175,6 +177,10 @@ def connect(creds: Any, tenant: str, database: str) -> Client:
         headers['x-chroma-token'] = str(fields['apikey'])
     if fields.get('bearerToken'):
         headers['authorization'] = f'Bearer {fields["bearerToken"]}'
+    if headers:
+        # Every request carries the token: one crossing a network unencrypted is refused before anything is
+        # written or built, a Chroma on this machine excepted. Not wrapped below: it is not a failure to connect
+        refuse_key_in_clear(str(fields['url']), sender='This Chroma connection', secret='its token')
     # deferred: an engine-path import
     from ai.common.utils.outbound import connection_roots_pem, current
 

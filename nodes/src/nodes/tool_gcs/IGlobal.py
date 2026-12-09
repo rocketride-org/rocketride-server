@@ -210,7 +210,14 @@ class IGlobal(IGlobalBase):
     buckets: tuple = ()
 
     def beginGlobal(self) -> None:
-        """Fetch the node's google_storage connection and build the storage client from its service account key."""
+        """
+        Fetch the node's google_storage connection and build the storage client from its service account key.
+
+        Raises:
+            ImportError: google-cloud-storage is not installed.
+            CleartextCredentialError: The connection's custom endpoint, or its key's token_uri, is http:// to a server
+                that is not this machine; no credentials or session are built.
+        """
         if storage is None:
             raise ImportError('google-cloud-storage is not installed.')
 
@@ -218,12 +225,29 @@ class IGlobal(IGlobalBase):
         from google.api_core.client_options import ClientOptions
         from google.oauth2 import service_account
 
+        from ai.common.utils import refuse_key_in_clear
+
         creds = self.server.credentials('google_storage')
         self.buckets = tuple(creds.fields.get('scopes') or ())
         info = json.loads(creds.fields['serviceAccountKey'])
         # The SDK requires token_uri, which the connection's save check does not: Google's endpoint when it is absent
         if isinstance(info, dict) and not info.get('token_uri'):
             info['token_uri'] = GOOGLE_TOKEN_URI
+        # Every bucket call carries the service account's access token, and the token refresh sends a request signed
+        # with its key, which buys a token as it is: over plain http:// either is readable in transit, so only a
+        # server on this machine (an emulator, as the node is run in development) may take them unencrypted. Both
+        # addresses are checked before the key is loaded or any session is built
+        endpoint = creds.fields.get('customEndpoint') or GCS_API
+        refuse_key_in_clear(
+            endpoint, sender='This Google Cloud Storage connection', secret='its access token', field='custom endpoint'
+        )
+        if isinstance(info, dict):
+            refuse_key_in_clear(
+                str(info.get('token_uri') or ''),
+                sender='This Google Cloud Storage connection',
+                secret='a token request signed with its service account key',
+                field="service account key's token_uri",
+            )
         credentials = service_account.Credentials.from_service_account_info(info, scopes=_GCS_SCOPES)
         # Every request the client makes goes on _http: its JSON calls (google/cloud/_http/__init__.py:167, :394)
         # and its downloads (google/cloud/storage/blob.py:890), and its close closes it (storage/client.py:324)
@@ -232,7 +256,7 @@ class IGlobal(IGlobalBase):
             self.client = storage.Client(
                 project=project_of(self.config),
                 credentials=credentials,
-                client_options=ClientOptions(api_endpoint=creds.fields.get('customEndpoint') or GCS_API),
+                client_options=ClientOptions(api_endpoint=endpoint),
                 _http=session,
             )
         except BaseException:

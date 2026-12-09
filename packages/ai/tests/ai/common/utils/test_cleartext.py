@@ -1,0 +1,129 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""One rule for every node: a key or password goes over plain http:// only to this machine (``cleartext``)."""
+
+import pytest
+
+from ai.common.utils import CleartextCredentialError, is_loopback_host, key_in_clear, refuse_key_in_clear
+
+#: Addresses on this machine: a key may go to them over plain http://
+_LOCAL = [
+    'http://localhost:6333',
+    'http://LOCALHOST:6333/',
+    'http://localhost.:6333',
+    'http://127.0.0.1:8080/api',
+    'http://127.8.9.10/',
+    'http://[::1]:8080/',
+    'http://[::ffff:127.0.0.1]:8080/',
+    'ws://localhost:9000/socket',
+]
+
+#: Addresses elsewhere over plain http://: a key is refused
+_REMOTE = [
+    'http://qdrant.example.com:6333',
+    'http://10.0.0.5:6333',
+    'http://192.168.1.20/',
+    'http://[2001:db8::1]:8080/',
+    'http://0.0.0.0:8080/',
+    'http://localhost.example.com/',
+    'http://127.0.0.1.nip.io/',
+    'ws://chat.example.com/socket',
+    'HTTP://qdrant.example.com/',
+    'http:///no-host',
+]
+
+#: Addresses this rule does not refuse: TLS, or a scheme it does not judge
+_NOT_CLEAR = [
+    'https://qdrant.example.com:6333',
+    'wss://chat.example.com/socket',
+    'HTTPS://qdrant.example.com/',
+    'redis://cache.example.com:6379',
+    '',
+    'not a url',
+]
+
+
+@pytest.mark.parametrize('url', _LOCAL)
+def test_plain_http_to_this_machine_is_allowed(url):
+    assert not key_in_clear(url)
+    refuse_key_in_clear(url, sender='The node')
+
+
+@pytest.mark.parametrize('url', _REMOTE)
+def test_plain_http_to_another_machine_is_refused_in_words(url):
+    assert key_in_clear(url)
+    with pytest.raises(CleartextCredentialError) as raised:
+        refuse_key_in_clear(url, sender='This Qdrant connection', secret='its API key', field='URL')
+    message = str(raised.value)
+    assert message.startswith('This Qdrant connection would send its API key in clear text: its URL is http://')
+    assert 'localhost, 127.0.0.1 or ::1' in message
+    # The address is the person's own setting, but the sentence names the setting, never its value
+    assert 'example.com' not in message and '10.0.0.5' not in message
+
+
+@pytest.mark.parametrize('url', _NOT_CLEAR)
+def test_tls_and_other_schemes_are_not_judged_here(url):
+    assert not key_in_clear(url)
+    refuse_key_in_clear(url, sender='The node')
+
+
+def test_nothing_is_looked_up_on_the_network(monkeypatch):
+    """The answer comes from the text alone: a name that is not localhost is never resolved to see where it is."""
+    import socket
+
+    def no_lookup(*_args, **_kwargs):
+        raise AssertionError('a host name was looked up')
+
+    for name in ('getaddrinfo', 'gethostbyname', 'gethostbyname_ex', 'gethostbyaddr', 'getfqdn'):
+        monkeypatch.setattr(socket, name, no_lookup)
+
+    # A name that would resolve to this machine on many networks is still not this machine
+    assert key_in_clear('http://my-laptop.local:6333')
+    assert key_in_clear('http://localhost.localdomain:6333')
+    assert not key_in_clear('http://localhost:6333')
+    assert not key_in_clear('http://127.0.0.1:6333')
+    assert not is_loopback_host('my-laptop.local')
+
+
+def test_the_refusal_is_a_value_error():
+    # A node's existing ``except ValueError`` around its address checks catches it as it catches theirs
+    assert issubclass(CleartextCredentialError, ValueError)
+
+
+@pytest.mark.parametrize(
+    ('host', 'local'),
+    [
+        ('localhost', True),
+        ('127.0.0.1', True),
+        ('::1', True),
+        ('::ffff:127.0.0.1', True),
+        ('localhost.', True),
+        ('', False),
+        ('example.com', False),
+        ('::ffff:10.0.0.1', False),
+        ('0.0.0.0', False),
+    ],
+)
+def test_is_loopback_host(host, local):
+    assert is_loopback_host(host) is local

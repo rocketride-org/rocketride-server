@@ -1,0 +1,124 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+One rule for every node: a key or password goes over plain http:// only to this machine.
+
+A node that sends a credential to an address a person configured (an API key, a token, a password, a basic-auth
+pair) checks that address with :func:`refuse_key_in_clear` before anything is sent. An ``http://`` or ``ws://``
+address is allowed only when its host is this machine: ``localhost``, or a loopback address (``127.0.0.0/8``,
+``::1``, and an IPv4 loopback written as an IPv6 address). Nothing sent there leaves the host, which is how a local
+server is run in development. Anywhere else the credential would be readable in transit, and the node refuses in
+words before it sends anything.
+
+``https://`` and ``wss://`` are always allowed here (their certificate checks are the client's business), and so is
+any address when the node has no credential to send. A scheme that is neither plain nor TLS HTTP is not judged here.
+
+No engine imports: safe to load standalone in node unit tests.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+from urllib.parse import urlsplit
+
+#: The schemes that carry a request unencrypted
+CLEAR_SCHEMES = frozenset({'http', 'ws'})
+
+
+class CleartextCredentialError(ValueError):
+    """A credential would be sent over plain http:// (or ws://) to a host that is not this machine."""
+
+
+def is_loopback_host(host: str) -> bool:
+    """
+    Whether a host names this machine: ``localhost`` or a loopback address.
+
+    Args:
+        host: A URL's host as ``urlsplit`` reads it (no brackets), in any case, with or without one trailing dot.
+
+    Nothing is looked up: the answer is read from the text alone. A name other than ``localhost`` is never resolved
+    to see whether it is this machine (a lookup can be answered by anyone on the path, and the answer can change
+    between the check and the request), so such a name is not this machine.
+
+    Returns:
+        True for ``localhost``, ``127.0.0.0/8``, ``::1`` and an IPv4 loopback address written as IPv6
+        (``::ffff:127.0.0.1``); False for every other name or address, a name that resolves here included.
+    """
+    name = (host or '').strip().lower()
+    if name.endswith('.'):
+        name = name[:-1]
+    if name == 'localhost':
+        return True
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    mapped = getattr(address, 'ipv4_mapped', None)
+    return bool(address.is_loopback or (mapped is not None and mapped.is_loopback))
+
+
+def key_in_clear(url: str) -> bool:
+    """
+    Whether a credential sent to this URL would cross a network unencrypted: plain http:// to another machine.
+
+    Args:
+        url: The address the credential would be sent to.
+
+    Returns:
+        True for an ``http://`` or ``ws://`` URL whose host is not this machine (or that has no host); False for any
+        other scheme and for a loopback host.
+    """
+    try:
+        parts = urlsplit(str(url or '').strip())
+        host = parts.hostname or ''
+    except ValueError:
+        # Not a URL the client could send to either; the client's own check refuses it
+        return False
+    if parts.scheme.lower() not in CLEAR_SCHEMES:
+        return False
+    return not is_loopback_host(host)
+
+
+def refuse_key_in_clear(url: str, *, sender: str, secret: str = 'its key', field: str = 'URL') -> None:
+    """
+    Refuse, in words, a credential that would be sent over plain http:// to a host that is not this machine.
+
+    Call it where the node knows it has a credential to send, before the client is built or the request is made;
+    with no credential there is nothing to refuse.
+
+    Args:
+        url: The address the credential would be sent to.
+        sender: Who would send it, as the sentence starts: ``'This Qdrant connection'``, ``'The Masky node'``.
+        secret: What would be sent: ``'its API key'``, ``'its password'``.
+        field: The setting that holds the address, as the person sees it: ``'URL'``, ``'base URL'``, ``'host'``.
+
+    Raises:
+        CleartextCredentialError: The URL is http:// (or ws://) to another machine. The sentence names the
+            setting and never the URL or the credential.
+    """
+    if key_in_clear(url):
+        raise CleartextCredentialError(
+            f'{sender} would send {secret} in clear text: its {field} is http://, not https://, to a server that is '
+            'not this machine. Use https://, or a server on this machine (localhost, 127.0.0.1 or ::1).'
+        )

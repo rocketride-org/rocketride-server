@@ -19,7 +19,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from rocketlib import IGlobalBase
 
-from ai.common.utils import no_cookie_session
+from ai.common.utils import no_cookie_session, refuse_key_in_clear
 
 
 class _SystemTrustAdapter(HTTPAdapter):
@@ -88,6 +88,10 @@ class IGlobal(IGlobalBase):
         # Optional override for self-hosted / enterprise deployments; the
         # default is the hosted endpoint (https://api.mem0.ai).
         self.base_url = cfg.base_url.strip().rstrip('/')
+
+        # Every request carries the key as a Token header, readable in transit on plain http://: refused before the
+        # session that sends it is opened, a Mem0 server on this machine excepted
+        refuse_key_in_clear(self.base_url, sender='The Mem0 node', secret='its API key', field='base URL')
 
         # The one HTTP session every request of this configuration goes through;
         # the engine's environment never decides where the key is sent

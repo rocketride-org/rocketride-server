@@ -23,6 +23,7 @@ Covers:
 
 from __future__ import annotations
 
+import runpy
 import sys
 import types
 from pathlib import Path
@@ -30,6 +31,9 @@ from pathlib import Path
 import pytest
 
 _NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'tool_mem0'
+
+#: The clear-text rule's own file: the node's start refuses the key on plain http:// to another machine with it
+_CLEARTEXT_PATH = _NODE_DIR.parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'cleartext.py'
 
 
 # ---------------------------------------------------------------------------
@@ -76,6 +80,7 @@ def _ensure_ai_common() -> None:
     sys.modules['ai.common'].__path__ = []
     sys.modules['ai.common.utils'].normalize_tool_input = _passthrough
     sys.modules['ai.common.utils'].no_cookie_session = _stand_in_session
+    sys.modules['ai.common.utils'].refuse_key_in_clear = runpy.run_path(str(_CLEARTEXT_PATH))['refuse_key_in_clear']
 
 
 def _stand_in_session():

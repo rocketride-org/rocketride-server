@@ -53,7 +53,7 @@ The node reaches Milvus through an Agent Connections connection of the `milvus` 
 
 The connection holds:
 
-- **URL**: the cluster's address with the port it answers gRPC on, for example `https://<cluster>.zillizcloud.com` (port 443 unless the URL names another) or `http://<host>:19530` for your own Milvus. Use `http://` only on a private network: over it the key travels unencrypted.
+- **URL**: the cluster's address with the port it answers gRPC on, for example `https://<cluster>.zillizcloud.com` (port 443 unless the URL names another) or `http://localhost:19530` for your own Milvus on this machine. When the connection holds an API key or token, an `http://` URL is accepted only for a Milvus on this machine (`localhost`, `127.0.0.1` or `::1`) and `https://` is needed anywhere else: the node refuses to start, in words, rather than send the key unencrypted. A connection with no key may use `http://` anywhere.
 - **API key or token**: a Zilliz Cloud API key, or `user:password` for a Milvus with authentication on. Leave it empty for a Milvus that takes no key; the calls then carry no `authorization` at all.
 - **CA certificate**: optional, the PEM certificate of the CA that issued the cluster's certificate, for a cluster behind a private CA. The cluster's certificate is checked against it; without one, against the usual public roots.
 
