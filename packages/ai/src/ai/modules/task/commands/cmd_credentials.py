@@ -155,7 +155,8 @@ from typing import (
 from ai.account import account
 from ai.account.models import home_team, team_order
 from ai.common.dap import DAPConn, TransportBase
-from ai.connections.catalogue import catalogue_types, field_paths, listing_entry
+from ai.common.utils.outbound import ca_problem
+from ai.connections.catalogue import ca_field_paths, catalogue_types, field_paths, listing_entry
 from ai.egress.credential_types import (
     CredentialType,
     credential_types,
@@ -174,7 +175,7 @@ from ai.egress.keyring import (
     keyring_backend,
     secret_fields,
 )
-from ai.egress.login.lane import client_cert_problem, options_problem, rootcert_problem
+from ai.egress.login.lane import client_cert_problem, options_problem
 from ai.egress.origins import KEY_AGAIN, KeyElsewhere, KeyGuard, KeyNotCarried, effective_fields
 from ai.common.scopes import is_scope_pattern, scope_pattern_problem, target_refusal, usable_target
 
@@ -858,13 +859,15 @@ def _check_declared(
         if missing:
             raise _refuse(argument, f'A {kind} connection needs {", ".join(missing)} in {argument}')
 
-    # A database login's own root certificate (E6): PEM that loads, refused
-    # here so the form says so, not at the first login
-    rootcert = (fields or {}).get('sslrootcert')
-    if rootcert not in (None, ''):
-        problem = rootcert_problem(rootcert)
-        if problem is not None:
-            raise _refuse('fields', problem)
+    # Each CA field the type marks (a connection's own CA, a database login's
+    # root certificate): PEM that loads, at most 64 KB, refused here so the
+    # form says so, not at the first login or call
+    for path in ca_field_paths(resolved):
+        value = (fields or {}).get(path)
+        if value not in (None, ''):
+            problem = ca_problem(value, path)
+            if problem is not None:
+                raise _refuse('fields', problem)
     # A postgres login's options (libpq's PGOPTIONS): the lane's own check, at
     # save, so the form says so, not the first login
     options = (fields or {}).get('options')

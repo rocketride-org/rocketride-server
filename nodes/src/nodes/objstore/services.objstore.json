@@ -150,7 +150,8 @@
 			"type": "string",
 			"title": "CA certificate (optional)",
 			"description": "The PEM certificate of the CA that issued the store's own certificate, for a store behind a private CA (MinIO, Ceph, an internal gateway). It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
-			"format": "textarea"
+			"format": "textarea",
+			"role": "ca"
 		},
 		"s3.verifyCertificate": {
 			"type": "boolean",

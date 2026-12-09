@@ -151,7 +151,9 @@ class IGlobal(DatabaseGlobalBase):
         # and the connection's root certificate beside them (deferred: an engine-path import)
         from ai.common.utils.outbound import connection_context
 
-        context = connection_context(str(fields.get('sslrootcert') or ''), base='system', pinned=True)
+        context = connection_context(
+            str(fields.get('sslrootcert') or ''), base='system', pinned=True, field='sslrootcert'
+        )
         # MySQL's self-generated certificates fail Python 3.13's strict X.509 check; PyMySQL turns it off too
         context.verify_flags &= ~ssl.VERIFY_X509_STRICT
 
