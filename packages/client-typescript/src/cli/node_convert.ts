@@ -37,6 +37,8 @@
  * exactly as `tools/legacy_blocks.py` derives it) and the same warnings.
  */
 
+import { refuseUnsafeIntegers } from '../client/json-integers.js';
+
 // =============================================================================
 // TYPES & CONSTANTS
 // =============================================================================
@@ -197,44 +199,8 @@ export function loadJson(text: string): Json {
 	} catch {
 		doc = JSON.parse(stripTrailingCommas(stripComments(text)));
 	}
-	refuseUnsafeIntegers(stripComments(text));
+	refuseUnsafeIntegers(stripComments(text), 'this definition');
 	return doc;
-}
-
-/**
- * Refuse an integer literal a JavaScript number cannot hold exactly: parsing
- * rounds it, and the converted file would carry another value. The Python
- * CLI keeps such integers, so the message points there.
- *
- * @param text - The file text, comments removed.
- * @throws Error naming the first such literal.
- */
-function refuseUnsafeIntegers(text: string): void {
-	let inString = false;
-	let i = 0;
-	while (i < text.length) {
-		const ch = text[i];
-		if (inString) {
-			if (ch === '\\') i += 1;
-			else if (ch === '"') inString = false;
-			i += 1;
-			continue;
-		}
-		if (ch === '"') {
-			inString = true;
-			i += 1;
-			continue;
-		}
-		const match = /^-?\d+(?![\d.eE])/.exec(text.slice(i, i + 400));
-		if (match && (i === 0 || !/[\w.]/.test(text[i - 1]))) {
-			if (!Number.isSafeInteger(Number(match[0]))) {
-				throw new Error(`the integer ${match[0]} is larger than this converter can keep exactly; convert this file with the Python CLI (pip install rocketride)`);
-			}
-			i += match[0].length;
-			continue;
-		}
-		i += 1;
-	}
 }
 
 // =============================================================================

@@ -75,13 +75,23 @@ serving = sharing.serving
 # =============================================================================
 
 
+class _Released(list):
+    """Every ``release`` the server sends, as ``(engine, control key)``, and beside them the fingerprint each named."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        #: The ``global_key`` each release named, in order (None: every configuration of the control)
+        self.keys: List[Any] = []
+
+
 @pytest.fixture
 def released(monkeypatch) -> List[Tuple[TaskEngine, str]]:
-    """Every ``release`` the server sends, as ``(engine, control key)``, in order."""
-    sent: List[Tuple[TaskEngine, str]] = []
+    """Every ``release`` the server sends, as ``(engine, control key)``, in order; ``.keys`` the fingerprints named."""
+    sent = _Released()
 
-    async def release(self, control_id):
+    async def release(self, control_id, global_key=None):
         sent.append((self, control_id))
+        sent.keys.append(global_key)
         return True
 
     monkeypatch.setattr(TaskEngine, 'release_globals', release)
@@ -349,7 +359,7 @@ async def test_a_restart_in_place_releases_the_controls_iglobals_only_when_its_c
     engine, first_key = dev.task, dev.global_key
     seen: List[Tuple[str, Any]] = []
 
-    async def release(self, control_id):
+    async def release(self, control_id, global_key=None):
         """Record the released control beside the fingerprint it carries when the frame goes."""
         # What the control runs on when the frame goes: already the new one
         seen.append((control_id, dev.global_key))
@@ -521,6 +531,56 @@ async def test_a_changed_configuration_releases_that_controls_iglobals_and_no_ot
     await _drain(ts)
     assert released == [(engine, a.key), (engine, b.key)]
     assert other.task is engine
+    # Each release names the configuration it retires (the old fingerprint), so the engine ends
+    # only the slots built from it: slots already built from the new configuration stay
+    assert released.keys == [shared, shared]
+
+
+@pytest.mark.asyncio
+async def test_a_changed_configuration_releases_the_callers_fingerprints_built_from_it_too(catalog, engines, released):
+    """A caller with values of their own runs on a fingerprint of their own: a change retires it beside the control's."""
+    ts = _server()
+    a = await _start(ts, _pipeline())
+    engine = a.task
+    old_key = a.global_key
+    a._caller_keys[(old_key, (('ROCKETRIDE_K', 'theirs'),))] = 'c' * 64
+    caller_keys = a.caller_fingerprints()
+    assert caller_keys == ['c' * 64]
+
+    # The control's key changed: its own old key and the caller's old fingerprint go
+    a.global_key = 'a' * 64
+    ts.global_key_changed(a, old_key, caller_keys, config_changed=True)
+    await _drain(ts)
+    assert released == [(engine, a.key), (engine, a.key)]
+    assert released.keys == [old_key, 'c' * 64]
+
+    # The control's key unchanged but the stored configuration changed: the callers' go, the current key stays
+    released.clear()
+    released.keys.clear()
+    ts.global_key_changed(a, a.global_key, ['d' * 64], config_changed=True)
+    await _drain(ts)
+    assert released.keys == ['d' * 64]
+
+    # Nothing changed: nothing goes
+    released.clear()
+    released.keys.clear()
+    ts.global_key_changed(a, a.global_key, ['e' * 64], config_changed=False)
+    await _drain(ts)
+    assert released == []
+
+
+@pytest.mark.asyncio
+async def test_a_control_that_ends_releases_every_configuration_of_it(catalog, engines, released):
+    """A release naming no fingerprint: the control is gone, so every slot of it goes, whatever it was built from."""
+    ts = _server()
+    a = await _start(ts, _pipeline())
+    engine = a.task
+
+    ts._unregister_control(a)
+    await _drain(ts)
+
+    assert released == [(engine, a.key)]
+    assert released.keys == [None]
 
 
 # =============================================================================
@@ -540,6 +600,17 @@ async def test_release_globals_sends_the_servers_own_frame_to_a_running_engine(c
     assert await engine.release_globals(control.key) is True
     send.assert_awaited_once_with(
         {'command': 'rrext_process', 'arguments': {'subcommand': 'release', 'controlId': control.key}}
+    )
+
+    # Naming a configuration: the frame carries it as globalKey, the name and value every frame's
+    # _caller carries, so the engine retires only the slots built from that configuration
+    send.reset_mock()
+    assert await engine.release_globals(control.key, 'f' * 64) is True
+    send.assert_awaited_once_with(
+        {
+            'command': 'rrext_process',
+            'arguments': {'subcommand': 'release', 'controlId': control.key, 'globalKey': 'f' * 64},
+        }
     )
 
 
@@ -581,7 +652,7 @@ async def test_a_stop_never_waits_on_a_release_that_hangs(catalog, engines, monk
     await _start(ts, _other())
     gate = asyncio.Event()
 
-    async def hang(self, global_key):
+    async def hang(self, control_id, global_key=None):
         await gate.wait()
         return True
 

@@ -1,5 +1,6 @@
 ---
 title: Cloud Databases
+description: "The PostgreSQL databases RocketRide Cloud runs for the rocketride_sql, rocketride_vector and rocketride_graph nodes: limits, data removal and backups."
 ---
 
 # Cloud Databases
