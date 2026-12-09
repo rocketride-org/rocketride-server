@@ -51,12 +51,11 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
-import certifi
 import requests
 from requests.adapters import HTTPAdapter
 
 from ai.common.utils import no_cookie_session
-from ai.common.utils.outbound import ssl_context
+from ai.common.utils.outbound import roots_pem, ssl_context
 
 API_PREFIX = '/api/v1'
 DEFAULT_TIMEOUT = 30
@@ -89,8 +88,8 @@ class SystemTrustAdapter(HTTPAdapter):
 
     def __init__(self) -> None:
         """Build the verifying context once: the system's store and the operator's CA, then certifi's bundle."""
-        self._context = ssl_context(system_store=True)
-        self._context.load_verify_locations(certifi.where())
+        # roots_pem() is certifi's bundle with the operator's CA beside it, as the system's store has it here
+        self._context = ssl_context(system_store=True, extra_pem=roots_pem())
         super().__init__()
 
     def build_connection_pool_key_attributes(self, request, verify, cert=None):  # noqa: ANN001, ANN201
@@ -120,7 +119,6 @@ def open_http_session() -> requests.Session:
     closes it when the pipeline ends.
     """
     http = no_cookie_session()
-    http.trust_env = False
     http.mount('https://', SystemTrustAdapter())
     return http
 
