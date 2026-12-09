@@ -1402,6 +1402,7 @@ requests==2.34.2
     #   -r nodes/src/nodes/store_weaviate/requirements.txt
     #   -r nodes/src/nodes/telegram/requirements.txt
     #   -r nodes/src/nodes/tool_bland_ai/requirements.txt
+    #   -r nodes/src/nodes/tool_brightdata/requirements.txt
     #   -r nodes/src/nodes/tool_cognee/requirements.txt
     #   -r nodes/src/nodes/tool_crustdata/requirements.txt
     #   -r nodes/src/nodes/tool_deepl/requirements.txt
