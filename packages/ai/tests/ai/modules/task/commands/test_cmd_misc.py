@@ -2064,6 +2064,23 @@ async def test_on_rrext_validate_refuses_a_whole_pipeline_without_its_format_mar
 
 
 @pytest.mark.asyncio
+async def test_on_rrext_validate_names_the_marker_on_a_root_with_no_components_either(monkeypatch):
+    """Only the single-component form goes without the marker: a root with neither key is told, as the HTTP validate tells it."""
+    from ai.modules.task.types import TaskError
+
+    _schemas(monkeypatch)
+    seen = []
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom=(): seen.append(payload) or {})
+
+    conn = _make_conn()
+    with pytest.raises(TaskError) as refused:
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': {'source': 'q1'}}})
+
+    assert str(refused.value) == FORMAT_MARKER_MISSING
+    assert seen == []
+
+
+@pytest.mark.asyncio
 async def test_on_rrext_validate_takes_the_single_component_form_without_a_format_marker(monkeypatch):
     """The node config panel's single-component form is no pipeline: it carries no marker and is validated."""
     _schemas(monkeypatch)

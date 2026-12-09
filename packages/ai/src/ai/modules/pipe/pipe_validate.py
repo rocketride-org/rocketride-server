@@ -35,6 +35,10 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
     from ai.modules.task.types import TaskError
 
     try:
+        # A pipeline sent in its file form ({'pipeline': {...}}) is read inside the wrapper, as the DAP validate reads it
+        if isinstance(pipeline.get('pipeline'), dict):
+            pipeline = pipeline['pipeline']
+
         # Single-component form (node config panel / IComponentValidatePayload).
         # The engine dispatches on a root-level 'component'; wrapping it hides
         # that key and the engine answers "'pipeline.components' must be an array".
