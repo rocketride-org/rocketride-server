@@ -180,9 +180,7 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
         // nothing left to refuse. Caught here because this runs first
         auto ccode = task::refuseEnvMacroInText(
             R"({"vars": {"k": "$ENV[SECRET]"}, "config": {"key": "%k%"}})");
-        REQUIRE(ccode);
-        REQUIRE(ccode.code() == Ec::InvalidParam);
-        REQUIRE(ccode.message().contains("vars.k"));
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "vars.k");
         // And never what it held
         REQUIRE_FALSE(ccode.message().contains("SECRET]"));
     }
@@ -191,12 +189,16 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
         // Two spellings of the same trick: the macro is split at a different
         // place each time, and neither text contains "$env[" as written
         SECTION("split inside the word") {
-            REQUIRE(task::refuseEnvMacroInText(
-                R"({"vars": {"t": ""}, "config": {"k": "$E%t%NV[SECRET]"}})"));
+            REQUIRE_ERROR(
+                task::refuseEnvMacroInText(
+                    R"({"vars": {"t": ""}, "config": {"k": "$E%t%NV[SECRET]"}})"),
+                Ec::InvalidParam, "vars");
         }
         SECTION("the whole head supplied by the var") {
-            REQUIRE(task::refuseEnvMacroInText(
-                R"({"vars": {"t": "$ENV"}, "config": {"k": "%t%[SECRET]"}})"));
+            REQUIRE_ERROR(
+                task::refuseEnvMacroInText(
+                    R"({"vars": {"t": "$ENV"}, "config": {"k": "%t%[SECRET]"}})"),
+                Ec::InvalidParam, "vars");
         }
     }
 
@@ -207,15 +209,16 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
         auto ccode = task::refuseEnvMacroInText(
             R"({"config": {"k": "$E%trace%NV[SECRET]"}})");
         ::engine::config::vars() = engineVars;
-        REQUIRE(ccode);
-        REQUIRE(ccode.code() == Ec::InvalidParam);
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
     }
 
     SECTION("split across a vars value and the body") {
         // Neither half is the macro and neither half is in the same string:
         // the tree walk cannot see this one at all, and the text pass does
-        REQUIRE(task::refuseEnvMacroInText(
-            R"({"vars": {"head": "$EN"}, "config": {"k": "%head%V[SECRET]"}})"));
+        REQUIRE_ERROR(
+            task::refuseEnvMacroInText(
+                R"({"vars": {"head": "$EN"}, "config": {"k": "%head%V[SECRET]"}})"),
+            Ec::InvalidParam, "vars");
     }
 
     SECTION("a task that no pass can turn into the macro is let through") {
