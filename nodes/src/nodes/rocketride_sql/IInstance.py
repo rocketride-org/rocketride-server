@@ -28,6 +28,7 @@ from rocketlib import tool_function
 from ai.common.database import DatabaseInstanceBase, SqlSession
 from ai.common.database.db_instance_base import BEGIN_MODE_PROPERTIES
 from ai.common.database.door_session import DoorSqlSession
+from ai.common.door_scope_words import door_scope_word
 
 from .IGlobal import IGlobal
 
@@ -103,6 +104,7 @@ class IInstance(DatabaseInstanceBase):
         Raises:
             DoorError: The ``scope`` setting is no scope word the door accepts; nothing is sent.
         """
-        # The configuration's scope; the schema's default is @org, the database every older pipe used
-        scope = self.IGlobal.config['scope'] or ''
-        return DoorSqlSession(self.database.scope(scope), name=scope or 'unscoped')
+        # The configuration's scope; the schema's default is @org, the database every older pipe used, and an
+        # empty one is read the same (door_scope_word): an empty word to the door would be the caller's own database
+        scope = door_scope_word(self.IGlobal.config['scope'])
+        return DoorSqlSession(self.database.scope(scope), name=scope)
