@@ -312,7 +312,17 @@ class TestListMessagesSearchEscaping:
             url = urllib.parse.unquote_plus(u.call_args[0][0].full_url)
             assert '$search="say \\"hi\\" now"' in url
 
-    @pytest.mark.parametrize('query', ['réunion le lundi', 'facture le 3 mars', 'ne pas oublier', 'Q3 sales eq target'])
+    @pytest.mark.parametrize(
+        'query',
+        [
+            'réunion le lundi',
+            'facture le 3 mars',
+            'ne pas oublier',
+            'Q3 sales eq target',
+            'contains (budget forecast)',
+            'notes/any (open items)',
+        ],
+    )
     def test_words_like_le_or_ne_are_searched_not_filtered(self, query):
         inst = _instance(tier='readonly')
         with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})) as u:
