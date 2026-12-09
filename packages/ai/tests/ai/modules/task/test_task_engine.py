@@ -1751,8 +1751,8 @@ async def test_the_runtime_is_given_the_folders_of_the_nodes_its_run_loads(monke
 
 def test_filter_subprocess_env_is_an_allowlist():
     """Engine-tier configuration never reaches pipeline code: only the runtime
-    baseline, the ROCKETRIDE_* namespace, the settings the task acts on itself
-    pass, and no provider key does. The OAuth broker and the media
+    baseline and the settings the task acts on itself pass; no provider key
+    does, nor any name of the clients' ROCKETRIDE_* namespace. The OAuth broker and the media
     toolkit's FFmpeg ride the task's command line instead (R427), and the
     engine's AWS identity no longer passes by default (R436). The object store,
     its secret, the public address and the fetch-URL signing key stay with the
@@ -1797,7 +1797,6 @@ def test_filter_subprocess_env_is_an_allowlist():
         'http_proxy': 'http://proxy:3128',
         'PYTHONPATH': '/opt/rocketride/ai',
         'HF_HOME': '/cache/hf',
-        'ROCKETRIDE_OPENAI_KEY': 'sk-pipe',
         'RR_PROC_PRIVATE': '1',  # tasks must see the opt-in to act on it
         'RR_DUMPABLE': '1',  # and a task's engine the developer's opt-out (R348)
         'RR_POOL_STARTUP_BILLED': '1',  # the operator's pool start-up billing switch reaches the engine (R389)
@@ -2210,8 +2209,6 @@ _SECRET_SHAPED = [
     'PIP_PASSWD',
     'TORCH_HUB_CREDENTIALS',
     'PYTHON_SECRET',
-    'ROCKETRIDE_OPENAI_KEY',
-    'ROCKETRIDE_QDRANT_APIKEY',
 ]
 _NOT_SECRETS = [
     'TOKENIZERS_PARALLELISM',
@@ -2223,7 +2220,6 @@ _NOT_SECRETS = [
     'HF_HOME',
     'CUDA_VISIBLE_DEVICES',
     'UV_PUBLISH_USERNAME',
-    'ROCKETRIDE_QDRANT_HOST',
 ]
 
 
@@ -2334,7 +2330,7 @@ def test_a_hosted_engine_refuses_a_task_whose_index_or_proxy_carries_credentials
 _OTHER_URL_VALUED = ['PIP_CONSTRAINT', 'PIP_REQUIREMENT', 'UV_CONSTRAINT', 'UV_OVERRIDE', 'HF_ENDPOINT']
 
 
-@pytest.mark.parametrize('name', _URL_NAMES + _OTHER_URL_VALUED + ['ROCKETRIDE_REGISTRY_URL'])
+@pytest.mark.parametrize('name', _URL_NAMES + _OTHER_URL_VALUED)
 @pytest.mark.parametrize('value', _PLAIN_URLS)
 def test_a_hosted_engine_passes_an_index_or_proxy_without_credentials(name, value):
     """2: without userinfo the variable passes on every engine, by the default names and prefixes alone (no
@@ -2349,7 +2345,7 @@ def test_a_hosted_engine_passes_an_index_or_proxy_without_credentials(name, valu
     assert filter_subprocess_env(environ, hosted_or_shared_host=False) == environ
 
 
-@pytest.mark.parametrize('name', _OTHER_URL_VALUED + ['ROCKETRIDE_REGISTRY_URL', 'rocketride_mirror'])
+@pytest.mark.parametrize('name', _OTHER_URL_VALUED + ['TORCH_REGISTRY_URL', 'nltk_mirror'])
 @pytest.mark.parametrize(
     'value',
     [
@@ -2381,20 +2377,20 @@ def test_a_hosted_engine_refuses_a_credentialed_url_in_any_variable_it_would_pas
 
 
 @pytest.mark.parametrize(
-    ('name', 'value'),
+    ('name', 'value', 'passed'),
     [
         # An '@' with no scheme in a variable that is no URL-valued name: an address, not userinfo
-        ('ROCKETRIDE_ADMIN_EMAIL', 'ops@corp.example'),
-        ('ROCKETRIDE_NOTE', 'see https://docs.example/a and write to ops@corp.example'),
+        ('TORCH_ADMIN_EMAIL', 'ops@corp.example', True),
+        ('NLTK_NOTE', 'see https://docs.example/a and write to ops@corp.example', True),
         # A credentialed URL in a variable the task never gets: nothing reaches it, nothing to refuse
-        ('SOME_SERVICE_URL', 'https://u:hunter2@private.example/'),
-        ('RR_DB_URL', 'postgresql://u:hunter2@db.example/rr'),
+        ('SOME_SERVICE_URL', 'https://u:hunter2@private.example/', False),
+        ('RR_DB_URL', 'postgresql://u:hunter2@db.example/rr', False),
+        ('ROCKETRIDE_REGISTRY_URL', 'https://u:hunter2@private.example/simple', False),
     ],
 )
-def test_a_hosted_engine_refuses_no_address_and_no_variable_it_drops(name, value):
+def test_a_hosted_engine_refuses_no_address_and_no_variable_it_drops(name, value, passed):
     """M3: only a URL's userinfo in a variable the task would get counts (or any '@' in a URL-valued name)."""
     environ = {name: value, 'PATH': '/usr/bin'}
-    passed = name.startswith('ROCKETRIDE_')
 
     assert (name in filter_subprocess_env(environ, hosted_or_shared_host=True)) is passed
 
@@ -2415,11 +2411,11 @@ def test_a_stale_inherited_database_value_refuses_neither_boot_nor_start(name):
     filter_subprocess_env(stale, hosted_or_shared_host=True)
 
     # A name the task does get still refuses, and the message names it alone
-    reaching = {**stale, 'ROCKETRIDE_REGISTRY_URL': 'https://u:hunter2@private.example/simple'}
+    reaching = {**stale, 'HF_ENDPOINT': 'https://u:hunter2@private.example/simple'}
     with pytest.raises(ValueError) as raised:
         filter_subprocess_env(reaching, hosted_or_shared_host=True)
     message = str(raised.value)
-    assert message.startswith('ROCKETRIDE_REGISTRY_URL holds a URL with a user name or password in it')
+    assert message.startswith('HF_ENDPOINT holds a URL with a user name or password in it')
     assert name not in message and 'hunter2' not in message
     assert subprocess_env_refusals(reaching) == [message]
 
@@ -2473,24 +2469,24 @@ def test_pip_trusted_host_is_no_url():
     'name',
     [
         # A part that starts with a secret word
-        'ROCKETRIDE_AUTHORIZATION',
-        'ROCKETRIDE_AUTHKEY',
-        'ROCKETRIDE_SECRETKEYBASE',
+        'TORCH_AUTHORIZATION',
+        'TORCH_AUTHKEY',
+        'TORCH_SECRETKEYBASE',
         'NVIDIA_AUTHKEY',
-        'ROCKETRIDE_TOKENFILE',
+        'TORCH_TOKENFILE',
         # ... a secret word followed by digits
-        'ROCKETRIDE_OPENAI_KEY2',
-        'ROCKETRIDE_OPENAI_TOKEN1',
-        'ROCKETRIDE_DB_PASSWORD2',
+        'TORCH_OPENAI_KEY2',
+        'TORCH_OPENAI_TOKEN1',
+        'TORCH_DB_PASSWORD2',
         # ... or a part that ends with one
-        'ROCKETRIDE_OPENAIKEY',
-        'ROCKETRIDE_DBPASSWORD',
-        'ROCKETRIDE_DISCORD_BOTTOKEN',
-        'ROCKETRIDE_AZURE_ACCOUNTKEY',
+        'TORCH_OPENAIKEY',
+        'TORCH_DBPASSWORD',
+        'TORCH_DISCORD_BOTTOKEN',
+        'TORCH_AZURE_ACCOUNTKEY',
     ],
 )
 def test_a_part_that_starts_or_ends_with_a_secret_word_is_a_secret(name):
-    """M2: a prefix-admitted name (ROCKETRIDE_ and NVIDIA_ are default prefixes) with a part that starts or ends with
+    """M2: a prefix-admitted name (TORCH_ and NVIDIA_ are default prefixes) with a part that starts or ends with
     a secret word stays with a hosted engine; a self-hosted one passes it. The whole-part rule let every one of
     them through, and the starts-with rule before it the last four.
     """
@@ -2634,18 +2630,18 @@ def test_filter_subprocess_env_opt_in_names_and_prefixes():
 
 def test_filter_subprocess_env_ignores_caller_writable_opt_in():
     """ROCKETRIDE_* is writable by any authenticated client (account set_env),
-    so an opt-in spelled there must have no effect.
+    so an opt-in spelled there must have no effect (and the name itself passes no more than any other there).
     """
     env = filter_subprocess_env(
         {'ROCKETRIDE_SUBPROCESS_ENV': '*', 'RR_MASTER_KEY': 'fernet', 'PATH': '/usr/bin'}, hosted_or_shared_host=False
     )
-    assert env == {'ROCKETRIDE_SUBPROCESS_ENV': '*', 'PATH': '/usr/bin'}
+    assert env == {'PATH': '/usr/bin'}
 
 
-def test_filter_subprocess_env_star_passes_everything():
-    """A bare '*' is the explicit opt-out back to full inheritance."""
+def test_filter_subprocess_env_star_passes_everything_but_the_clients_namespace():
+    """A bare '*' is the explicit opt-out back to full inheritance, but for the clients' ROCKETRIDE_* namespace."""
     src = {'RR_SUBPROCESS_ENV': '*', 'RR_MASTER_KEY': 'fernet', 'PATH': '/usr/bin'}
-    assert filter_subprocess_env(src, hosted_or_shared_host=False) == src
+    assert filter_subprocess_env({**src, 'ROCKETRIDE_URI': 'http://x'}, hosted_or_shared_host=False) == src
 
 
 def test_filter_subprocess_env_passes_the_mocks_and_not_the_servers_own_keys():
@@ -2676,7 +2672,7 @@ def test_no_opt_in_forwards_a_datacore_credential(opt_in):
     """The datacore grant key mints a grant for ANY tenant and the broker
     token is the provisioner's bearer (rocketride-saas #975): no operator
     opt-in hands either to pipeline code. The broker's retired ROCKETRIDE_
-    spellings (R29) are kept out too, though the server refuses to start with
+    spellings are kept out too, though the server refuses to start with
     them: a process started without that check must not pass them on.
     """
     secrets = {
@@ -2701,8 +2697,10 @@ def test_no_opt_in_forwards_a_datacore_credential(opt_in):
         hosted_or_shared_host=False,
     )
     assert not {name.upper() for name in env} & secrets
-    # The ROCKETRIDE_* namespace still reaches the child, minus the token.
-    assert env.get('ROCKETRIDE_X') == '1'
+    # Nor does any other name of the clients' namespace, whatever the opt-in
+    assert 'ROCKETRIDE_X' not in env
+    # What the opt-in asked for beyond them still passes
+    assert ('RR_OTHER' in env) == (opt_in in ('RR_*', '*'))
 
 
 @pytest.mark.parametrize('opt_in', _OPT_INS + ['RR_APIKEY,RR_MCP_ENGINE_AUTH'])
@@ -2747,14 +2745,14 @@ def test_filter_subprocess_env_matches_names_case_insensitively():
 @pytest.mark.asyncio
 async def test_subprocess_env_drops_engine_credentials(monkeypatch):
     """The built env is the allowlisted view of os.environ: deployment
-    credentials stay in the engine, the pipeline namespace comes through.
+    credentials stay in the engine, and so does the clients' namespace.
     """
     monkeypatch.setenv('RR_MASTER_KEY', 'fernet')
     monkeypatch.setenv('RR_DB_URL', 'postgresql://platform')
     monkeypatch.setenv('ROCKETRIDE_OPENAI_KEY', 'sk-pipe')
     monkeypatch.setenv('PATH', '/usr/bin')
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
-    # A self-hosted engine: a hosted one keeps a secret-shaped ROCKETRIDE_* name too (_looks_like_a_secret)
+    # A self-hosted engine, which passed the namespace before
     import ai.modules.task.task_engine as engine
 
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
@@ -2763,7 +2761,7 @@ async def test_subprocess_env_drops_engine_credentials(monkeypatch):
 
     assert 'RR_MASTER_KEY' not in env
     assert 'RR_DB_URL' not in env
-    assert env['ROCKETRIDE_OPENAI_KEY'] == 'sk-pipe'
+    assert 'ROCKETRIDE_OPENAI_KEY' not in env
     assert env['PATH'] == '/usr/bin'
 
 

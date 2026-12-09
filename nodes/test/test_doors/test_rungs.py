@@ -1479,3 +1479,5 @@ async def test_the_engine_process_holds_no_server_setting(rig, rung):
     # on purpose, and none of the database plumbing it strips by hand
     assert sorted(name for name in names if name.startswith('RR_') and name not in ENGINE_RR_NAMES) == []
     assert names.isdisjoint(STRIPPED_DB_NAMES)
+    # Nor any name of the clients' namespace: the launcher's ROCKETRIDE_* values reach a config, never the process
+    assert sorted(name for name in names if name.startswith('ROCKETRIDE_')) == []
