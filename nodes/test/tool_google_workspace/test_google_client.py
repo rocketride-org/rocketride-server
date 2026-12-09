@@ -658,9 +658,13 @@ def test_the_api_transport_takes_the_operators_http_proxy_and_ca_and_says_an_htt
 
     warned = []
     monkeypatch.setattr(sys.modules['rocketlib'], 'warning', warned.append, raising=False)
+    google_client._warn_once.cache_clear()
     _outbound_setting(monkeypatch, proxy='https://proxy.corp.example:8443')
     assert google_client._new_http(5).proxy_info is None
-    assert warned and 'https://' in warned[-1]
+    assert len(warned) == 1 and 'https://' in warned[-1]
+    # Once per process: another transport (another thread, another credential) says nothing more
+    assert google_client._new_http(5).proxy_info is None
+    assert len(warned) == 1
 
     # Without PySocks, an http proxy cannot be applied either: no proxy, and it says so
     monkeypatch.setattr(httplib2, 'socks', None, raising=False)

@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import json
 import threading
 import time as _time
@@ -564,32 +565,42 @@ def _ca_certs() -> str:
         return certs.BUILTIN_CA_CERTS
 
 
+@functools.lru_cache(maxsize=None)
+def _warn_once(message: str) -> None:
+    """Say a warning once per process, however many transports (one per thread and credential) run into it.
+
+    Memoised on the message, a fixed sentence that carries nothing of a caller's.
+    """
+    from rocketlib import warning
+
+    warning(message)
+
+
 def _proxy_info() -> Any:
     """
     The operator's outbound proxy as httplib2 takes one, or None.
 
-    httplib2 speaks to an http:// proxy only, and only through PySocks: it cannot open TLS to the proxy
-    itself, so an https:// proxy is not applied to this transport, nor any proxy where PySocks is not
-    installed; it then goes direct, as before, and a warning says so.
+    httplib2 speaks to an http:// proxy only, through PySocks (in the node's requirements). It cannot
+    open TLS to the proxy itself, so an https:// proxy is not applied to this transport, nor any proxy
+    where PySocks is missing; it then goes direct, as before, and a warning says so once per process.
     """
     from urllib.parse import unquote, urlsplit
 
     import httplib2
     from ai.common.utils.outbound import current
-    from rocketlib import warning
 
     outbound = current()
     if outbound is None or not outbound.proxy:
         return None
     parts = urlsplit(outbound.proxy)
     if parts.scheme != 'http':
-        warning(
+        _warn_once(
             'tool_google_workspace: the outbound proxy is an https:// proxy, which the Google API transport '
             '(httplib2) cannot reach; its requests go direct'
         )
         return None
     if getattr(httplib2, 'socks', None) is None:
-        warning(
+        _warn_once(
             'tool_google_workspace: the Google API transport (httplib2) takes a proxy only through PySocks, '
             'which is not installed; its requests go direct'
         )
