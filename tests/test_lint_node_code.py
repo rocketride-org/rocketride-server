@@ -4758,8 +4758,6 @@ class IEndpoint:
 @pytest.mark.parametrize(
     'body',
     [
-        # Handed at construction
-        'session = aiohttp.ClientSession(**aiohttp_kwargs())',
         # Per request
         'session = aiohttp.ClientSession()\n    return session.get(url, **aiohttp_kwargs())',
         # Per request, through the module
@@ -5121,3 +5119,72 @@ def test_the_message_says_what_was_kept_and_where(tmp_path):
     )
     (finding,) = [f for f in LINT.lint_node(node) if f.rule == 'instance-shared']
     assert 'its pipe (self.instance)' in finding.message and 'self.IEndpoint' in finding.message
+
+
+def test_an_aiohttp_session_handed_the_helpers_kwargs_when_it_is_built_is_refused(tmp_path):
+    # aiohttp's ClientSession takes no ssl keyword: handed aiohttp_kwargs(), it raises once the operator names a CA.
+    # Nor does that spread count as the file spreading the kwargs for another session
+    source = """
+import aiohttp
+
+from ai.common.utils.outbound import aiohttp_kwargs
+
+
+def open_session():
+    return aiohttp.ClientSession(**aiohttp_kwargs())
+
+
+def other():
+    return aiohttp.ClientSession()
+"""
+    messages = outbound_messages(named_node(tmp_path, 'fixture_node', {'client.py': source}))
+    assert len(messages) == 2
+    assert any('takes no ssl keyword' in message and 'on each request' in message for message in messages)
+
+
+def test_cert_required_under_an_imported_alias_keeps_checking_on(tmp_path):
+    source = """
+from ssl import CERT_REQUIRED as REQUIRED
+
+import urllib3
+
+
+def pool():
+    return urllib3.PoolManager(cert_reqs=REQUIRED)
+"""
+    assert outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source})) == []
+    # Any other name still turns it off, as far as the rule can tell
+    off = source.replace('CERT_REQUIRED as REQUIRED', 'CERT_NONE as REQUIRED')
+    assert len(outbound_found(named_node(tmp_path / 'off', 'fixture_node', {'client.py': off}))) == 1
+
+
+def test_an_annotation_alone_writes_no_tls_attribute(tmp_path):
+    source = """
+import ssl
+
+
+class Client:
+    def __init__(self, context: ssl.SSLContext):
+        self.verify_mode: int
+        self.context = context
+"""
+    assert outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source})) == []
+    # An annotated assignment writes it, and is refused as a plain one is
+    written = source.replace('self.verify_mode: int\n', 'self.verify_mode: int = ssl.CERT_NONE\n')
+    assert len(outbound_found(named_node(tmp_path / 'written', 'fixture_node', {'client.py': written}))) == 1
+
+
+def test_an_unpacked_store_is_judged_target_by_target(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        self.IGlobal.current, count = self, 0
+                        self.IGlobal.count, local = 0, self
+            """
+        },
+    )
+    # The instance goes to the shared holder on the first line only; the second keeps it in a local
+    assert _instance_shared(node) == ['IInstance.py:4']
