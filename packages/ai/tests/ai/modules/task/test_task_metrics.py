@@ -5226,6 +5226,56 @@ async def test_a_missed_reading_is_billed_by_the_next_one(fake_psutil, no_gpu, m
         assert debits == {}
 
 
+async def test_a_report_due_while_a_reading_is_missing_leaves_the_gap_to_the_controls_it_ran_for(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """CodeRabbit (#3543): a shared engine's report falls due while a reading is missing; A, who ran in the gap, pays it.
+
+    A's request is in flight for three intervals, the second reading
+    missing, and a report falls due at that missing reading. Then A's
+    answer comes back and B's request runs for one interval, and the next
+    report splits. At 200 % each interval is 0.1 tokens: A pays 0.3, B 0.1.
+    On the code before, the report in the gap split the window without the
+    gap's CPU (A paid 0.1), and the next report split the gap over the
+    in-flight time since then, one interval each: A paid 0.15 more and B
+    0.15, of which 0.05 is CPU A used in the gap.
+    """
+    reading = (200.0, 256 * 1024 * 1024)
+    tm, _, _, sampler = _on_clock(
+        fake_psutil, monkeypatch, [(_TICK, reading), (_TICK, None), (_TICK, reading), (_TICK, reading)]
+    )
+    tm.org_id, tm.billing_run_id, tm.debit_remainder = 'org-1', 'run-1', False
+    tm._attribute_control = lambda key: _owned_by(key)
+    written = AsyncMock(return_value=True)
+    tm.usage_sink = task_metrics.UsageSink(post=written)
+    account = sys.modules['ai.account'].account
+    monkeypatch.setattr(account, 'apply_debit', AsyncMock(return_value=True))
+    monkeypatch.setattr(account, 'audit', AsyncMock())
+    tm.set_service_up(True)
+    # A report falls due at the missing reading (2 intervals) and at the last one (4)
+    tm._report_interval_seconds = 1.5 * _TICK
+    tm.request_began('a')
+    read = sampler.sample
+
+    async def sample():
+        """The last read starts once the gap is billed: A's answer is back and B's request goes out."""
+        if len(sampler.steps) == 1:
+            tm.request_ended('a')
+            tm.request_began('b')
+        return await read()
+
+    sampler.sample = sample
+
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+    await tm.stop_monitoring()
+
+    charged = {}
+    for call in written.await_args_list:
+        charged[call.kwargs['user_id']] = charged.get(call.kwargs['user_id'], 0.0) + call.kwargs['amount']
+    assert charged == pytest.approx({'user-a': 0.3, 'user-b': 0.1})
+
+
 async def test_a_long_gap_is_billed_whole_by_the_next_reading(fake_psutil, no_gpu, monkeypatch):
     """Five missed readings: the next reading bills the whole 5-interval gap and its own interval."""
     reading = (80.0, 256 * 1024 * 1024)

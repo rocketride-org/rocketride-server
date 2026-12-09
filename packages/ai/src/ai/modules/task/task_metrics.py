@@ -2483,7 +2483,7 @@ class TaskMetrics:
         """
         await self._write_report(self._prepare_report())
 
-    def _prepare_report(self) -> ReportWrites:
+    def _prepare_report(self, *, bill_cpu: bool = True) -> ReportWrites:
         """
         Work out one billing report under the metrics lock: settle, split and post, and say what to write.
 
@@ -2491,6 +2491,12 @@ class TaskMetrics:
         engine CPU split and posted to the usage sink (in memory), the task
         tokens, the health lines, and the owner's cumulative debit lines.
         Nothing here waits on the ledger.
+
+        Args:
+            bill_cpu: False while a sampler reading is missing: the gap's CPU is
+                not in the window yet, so the window (and the controls that
+                released the engine) waits for the first report after the next
+                reading, which splits the gap over the controls it ran for.
 
         Returns:
             The report's writes, for ``_write_report``.
@@ -2505,10 +2511,11 @@ class TaskMetrics:
             # A tree the server ended whose wait for the engine's last copy is
             # over is final first: its GPU is posted, its figures its control's
             self._settle_trees()
-            self._bill_cpu()
-            # Everything a control that released the engine used is posted
-            # now: its entry goes (never after a split that failed part way)
-            self._prune_controls()
+            if bill_cpu:
+                self._bill_cpu()
+                # Everything a control that released the engine used is posted
+                # now: its entry goes (never after a split that failed part way)
+                self._prune_controls()
         except Exception as e:
             error(f'[TaskMetrics] Error splitting the engine CPU: {e}')
 
@@ -2744,7 +2751,7 @@ class TaskMetrics:
                         # Updated whatever the report does, to avoid continuous retry
                         self._last_report_time = current_time
                         try:
-                            writes = self._prepare_report()
+                            writes = self._prepare_report(bill_cpu=billed)
                         except Exception as e:
                             # Log error but don't crash monitoring loop
                             debug(f'[TaskMetrics] Error preparing billing report: {e}')
