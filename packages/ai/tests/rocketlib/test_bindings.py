@@ -500,6 +500,18 @@ def test_10000_bindings_on_one_slot_leave_no_instance_behind(endpoint):
 # what the test asks.
 PROBES_PER_CONSTRUCTION = 12
 
+#: How many times cheaper the real construction must be than the probed one.
+#: ONE PLACE, read by the guard and by its companion: written twice, the two
+#: could disagree about which comparison is being made, and a reader could not
+#: tell which one the budget is. Raising PROBES_PER_CONSTRUCTION is how a
+#: drifting ratio is answered; lowering THIS weakens what the guard asks.
+COST_FACTOR = 4
+
+
+def _ratio_holds(cheap, expensive):
+    """The guard's own comparison: the cheap construction is COST_FACTOR times cheaper than the probed one."""
+    return cheap * COST_FACTOR < expensive
+
 
 def _per_instance_cost(endpoint, rounds=200, n=20):
     """Seconds the instance construction adds to one binding, from the fastest round of each kind."""
@@ -625,12 +637,12 @@ def test_binding_construction_stays_cheap(endpoint, monkeypatch):
     )
 
     ratio = expensive / cheap if cheap > 0 else float('inf')
-    assert cheap * 4 < expensive, (
+    assert _ratio_holds(cheap, expensive), (
         f'constructing an instance costs {cheap * 1e6:.1f} us against '
         f'{expensive * 1e6:.1f} us with the class probe done per instance '
         f'({PROBES_PER_CONSTRUCTION} probe(s) over {names} names, ratio '
-        f'{ratio:.1f}): the per-class work looks as though it is being '
-        'redone per binding'
+        f'{ratio:.1f}, which must be over {COST_FACTOR}): the per-class work '
+        'looks as though it is being redone per binding'
     )
 
 
@@ -643,9 +655,15 @@ def test_the_cheap_construction_guard_catches_an_expensive_one(endpoint, monkeyp
     # case is then no longer four times cheaper than the expensive one.
     #
     # Both measurements are taken with the probe in place, so they differ
-    # only by noise, and `cheap * 4 < expensive` cannot hold between two
+    # only by noise, and the guard's comparison cannot hold between two
     # numbers of the same size. If it ever does, this test fails and the
-    # guard above has stopped meaning anything
+    # guard above has stopped meaning anything.
+    #
+    # It asks through _ratio_holds, the same function the guard asserts on,
+    # so the two can never drift apart about WHICH comparison is being
+    # made. What that cannot do, and no test in this process can: catch a
+    # weakened COST_FACTOR, because this assertion weakens with it. The
+    # factor's own defence is the comment where it is defined
     cls = _response_class()
     original, probing, _ = _probe_per_construction(cls, probes=PROBES_PER_CONSTRUCTION)
     monkeypatch.setattr(cls, '__init__', probing)
@@ -659,10 +677,10 @@ def test_the_cheap_construction_guard_catches_an_expensive_one(endpoint, monkeyp
     # measurements; neither gets the cheap side's exemption
     floor = _timer_floor()
     assert regressed > floor and again > floor
-    assert not regressed * 4 < again, (
+    assert not _ratio_holds(regressed, again), (
         f'{regressed * 1e6:.1f} us and {again * 1e6:.1f} us are both the '
-        'expensive construction, so the guard must not read them as a '
-        'fourfold difference'
+        f'expensive construction, so the guard must not read them as a '
+        f'{COST_FACTOR}-fold difference'
     )
 
 
