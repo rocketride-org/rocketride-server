@@ -510,6 +510,89 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
                 _validate_value(f'{key}[{index}]', element, item, problems)
 
 
+def reserved_problems(view: 'ConfigView') -> List[str]:
+    """
+    The values a node's ``reserved`` declarations forbid in a resolved configuration, one sentence per declaration.
+
+    A field declares the values it may not take, and the sentence that says so::
+
+        "reserved": {"values": ["metadata", ...], "message": "Result key {keys} is reserved: ... {reserved}."}
+
+    ``{keys}`` names the forbidden values the configuration uses (quoted, sorted, once each), ``{reserved}`` the whole
+    list. Fields that carry the same declaration (a top-level field and the same field inside an array's items) are
+    answered together, in one sentence. This is not part of ``resolveConfig``: a start's resolve and the shared
+    component check pass these values, and the rule is applied where a node is about to be called (the node's own
+    validator and binding, and the server's check of the nodes a source reaches).
+
+    Args:
+        view: A resolved configuration (``resolveConfig``).
+
+    Returns:
+        The sentences, empty when no declared value is used.
+    """
+    found: Dict[Tuple[str, Tuple[str, ...]], List[str]] = {}
+    values = view.to_dict()
+    for key, value in values.items():
+        try:
+            descriptor = view.descriptor_of(key)
+        except KeyError:
+            continue
+        _collect_reserved(value, descriptor, found)
+    sentences = []
+    for (message, listed), used in found.items():
+        keys = ', '.join(repr(value) for value in sorted(set(used)))
+        sentences.append(message.replace('{keys}', keys).replace('{reserved}', ', '.join(listed)))
+    return sentences
+
+
+def _reserved_rule(descriptor: Any) -> Optional[Tuple[str, Tuple[str, ...]]]:
+    """A field's ``reserved`` declaration as (sentence, values), or None when it declares none it can use."""
+    rule = descriptor.get('reserved') if isinstance(descriptor, dict) else None
+    if not isinstance(rule, dict):
+        return None
+    listed, message = rule.get('values'), rule.get('message')
+    if not isinstance(listed, list) or not listed or not isinstance(message, str) or not message:
+        return None
+    return message, tuple(str(value) for value in listed)
+
+
+def _collect_reserved(
+    value: Any, descriptor: Dict[str, Any], found: Dict[Tuple[str, Tuple[str, ...]], List[str]]
+) -> None:
+    """Note each declared value ``value`` uses, walking into array items as the resolver validates them."""
+    rule = _reserved_rule(descriptor)
+    if rule is not None and isinstance(value, str) and value in rule[1]:
+        found.setdefault(rule, []).append(value)
+    if not isinstance(value, list):
+        return
+    item = descriptor.get('item') or descriptor.get('items')
+    if not isinstance(item, dict):
+        return
+    fields = _group_fields(item)
+    for element in value:
+        if fields is None:
+            _collect_reserved(element, item, found)
+        elif isinstance(element, dict):
+            _collect_reserved_object(element, fields, found)
+
+
+def _collect_reserved_object(
+    element: Dict[str, Any], fields: List[Dict[str, Any]], found: Dict[Tuple[str, Tuple[str, ...]], List[str]]
+) -> None:
+    """Note each declared value an array element whose item is a group of fields uses."""
+    for child in fields:
+        name = child.get('name')
+        if not name:
+            continue
+        member = element.get(str(name))
+        grouped = _group_fields(child)
+        if grouped is not None:
+            if isinstance(member, dict):
+                _collect_reserved_object(member, grouped, found)
+        else:
+            _collect_reserved(member, child, found)
+
+
 def _thawed(value: Any) -> Any:
     """A plain copy of a parameter value: read-only mappings become dicts, tuples lists, at every depth."""
     if isinstance(value, Mapping):
