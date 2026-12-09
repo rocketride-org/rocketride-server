@@ -554,17 +554,6 @@ if (result.errors.length > 0) {
 
 A whole pipeline without its format marker (`"schema": 2` at its root) is refused: the call fails with `This pipeline was saved without its format marker: add "schema": 2 to the pipeline`. Nothing converts a pipeline saved in the old node-config format any more; the single-component form carries no marker.
 
-### `convert(options): Promise<ConvertResult>`
-
-Rewrite a pipeline from the old node-config format to the current path-addressed one, server-side, from each node's migration data. The server also converts on its own at validate, start and publish, so this call exists to write the converted text back to a file; nothing is stored server-side. Options: `pipeline` (required; flat or in the `.pipe` file envelope) and `nameHint` (optional: the name a nameless pipeline takes when the conversion fills it in; pass the file's name without its extension; without one the server uses the `project_id`, and never a GUID, so an old GUID-id pipeline is then named `Pipeline`). Returns `{ pipeline, warnings, errors, touched }`: the pipeline to use (the input when `touched` is false), what was changed, dropped or filled in per component (`{ message, id? }`), and the components that could not be converted, which keep their original config. A pipeline already in the current format comes back unchanged with `touched` false. Throws when the server refuses the request.
-
-```typescript
-const result = await client.convert({ pipeline, nameHint: path.basename(file, '.pipe') });
-if (result.touched && result.errors.length === 0) {
-	await fs.writeFile(file, JSON.stringify(result.pipeline, null, 2));
-}
-```
-
 ### `getServices()` / `getService(service)`
 
 `getServices(options?: { definitions?: boolean }): Promise<ServicesResponse>` returns the server's service catalog. By default every entry is a summary (title, classType, lanes, capabilities bitmask, ...) **without** its configuration schema, plus a deduplicated `icons` table (icon id → raw SVG) that each summary's `icon` id points into. With `{ definitions: true }` every entry is the FULL definition (configuration schema included) and there is no icons table: the bulk form of `getService()`. `getService(service: string): Promise<ServiceDefinition>` returns one service's FULL definition by name (e.g. `'ocr'`, `'chat'`): the summary fields plus the dynamic configuration sections (schema + UI schema per section). An unknown service name is an error, not an `undefined` result.

@@ -63,7 +63,6 @@ Context manager: `async with RocketRideClient(...) as client:` — entering call
 | `get_services` | `async def get_services(self, *, definitions: bool = False) -> SERVICES_RESPONSE` | `SERVICES_RESPONSE` | Lightweight **summaries** of every service, plus a deduplicated `icons` table and the server `version`. With `definitions=True`, every entry is the service's **full** definition (resolved `properties` and `params` included) and there is no `icons` table; each definition carries its own `icon`. One service's full definition comes from `get_service`. |
 | `get_service` | `async def get_service(self, service: str) -> dict` | `dict` | One service's full definition (config schema included). **Raises** `ValueError` (empty name) or `RuntimeError` (unknown service); never returns `None`. |
 | `validate` | `async def validate(self, pipeline: PipelineConfig = None, *, source: str = None, app: AppPipeRef = None) -> dict` | `dict` | Validates a pipeline configuration without starting it; returns errors and warnings. Exactly one of `pipeline` or `app` (an app's own pipe by reference, loaded as `use()` loads it). A by-reference validate answers its diagnostics only: no `pipeline`, `component` or `converted` (the pipe is the publisher's; its text is the app's own file, `pipe`, in the app's source). |
-| `convert` | `async def convert(self, pipeline: PipelineConfig, name_hint: Optional[str] = None) -> dict` | `dict` | Rewrites a pipeline from the old node-config format; returns the converted pipeline, warnings, errors and whether anything changed. `name_hint` names a nameless pipeline the conversion fills in (pass the file name; never a GUID). |
 | `ping` | `async def ping(self) -> None` | - | Liveness check; raises on failure. (A legacy `token` argument is accepted but not sent.) |
 
 ### Chat
@@ -159,8 +158,6 @@ See [Deployments](/clients/python/deploy) for the model.
 | `deploy.run` | `async def run(self, project_id, source_id, team_id) -> dict` | `{token, version}` |
 | `deploy.artifact` | `async def artifact(self, project_id, version) -> PipelineConfig` | `PipelineConfig` |
 | `deploy.preview` | `async def preview(self, schedule, count=None) -> SchedulePreview` | `SchedulePreview` |
-
-The `PublishResult` from `add`/`add_pipe` carries `conversion`, the notices from converting a pipeline saved in an older format (for example a sealed block's settings the published version is frozen without); it is absent when nothing was converted. `rocketride deploy add --json` returns the same list under `conversion`.
 
 ### Credentials (`client.credentials`)
 

@@ -52,8 +52,6 @@ here, in the public types module, so callers can annotate a
 from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
-from .service import VALIDATION_ERROR
-
 
 class DeployActor(TypedDict, total=False):
     """Denormalized audit identity — survives account deletion."""
@@ -208,10 +206,6 @@ class PublishResult(TypedDict, total=False):
     artifact: DeployArtifact
     # Present only when deploy_to was given (one-step add+deploy).
     deployment: Deployment
-    # What the conversion said when the published pipeline was in an older
-    # format: one notice per component, naming what changed, was dropped or
-    # must be entered again. Absent when nothing was converted.
-    conversion: list[VALIDATION_ERROR]
 
 
 class DeployListResult(TypedDict, total=False):
