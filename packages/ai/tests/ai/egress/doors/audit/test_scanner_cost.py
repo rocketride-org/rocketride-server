@@ -30,12 +30,19 @@ doors worker (and the wire text again, with no size limit). The doors workers
 serve every tenant, so the scan must stay linear for every shape. Each shape
 below is timed at two sizes, in thread CPU time (``linear_time.py``); the larger
 one, four times the text, must cost at most about four times as much (a factor
-of 8 allowed for noise).
+of 8 allowed for noise). The full-size statement must also stay quick: within a
+fixed multiple of a plain Python pass over the same text, in the same thread CPU
+time, so the bound scales with the machine. The wire check, which has no size
+limit, is timed past the statement limit, the case it is about.
 
 Not live: the scanner only (``RR_AUDIT_SOURCE=1`` runs it from this tree's source).
 """
 
 from __future__ import annotations
+
+from statistics import median
+from time import thread_time
+from typing import Callable
 
 import pytest
 
@@ -96,12 +103,68 @@ def test_the_scanner_is_linear_on_every_shape(shape):
     assert_linear_time(_parse, make(_SMALL), make(_LARGE))
 
 
-@pytest.mark.parametrize('shape', ['many tiny tokens', 'many placeholders', 'string continuations by newline'])
-def test_the_wire_check_is_linear(shape):
-    """``one_wire_statement`` has no size limit (bound values lengthen the text): its cost stays linear too."""
+def _walk(text: str) -> None:
+    """The baseline: one plain Python pass over the text, the cheapest per-character work the interpreter does."""
+    for _ in text:
+        pass
+
+
+def _cpu(call: Callable[[str], None], text: str) -> float:
+    """
+    The thread CPU time of one ``call(text)`` (a busy machine's waits left out).
+
+    Each of three samples is a batch of calls long enough to span several CPU-clock ticks (Windows steps thread time
+    15.6 ms at a time, so one short call reads as zero), as ``linear_time.py`` batches; the median sample is divided
+    by the batch's size.
+    """
+    repetitions = 1
+    while True:
+        started = thread_time()
+        for _ in range(repetitions):
+            call(text)
+        elapsed = thread_time() - started
+        if elapsed >= 0.125:
+            break
+        repetitions *= 2
+    samples = [elapsed]
+    for _ in range(2):
+        started = thread_time()
+        for _ in range(repetitions):
+            call(text)
+        samples.append(thread_time() - started)
+    return median(samples) / repetitions
+
+
+#: The full-size scan's bound, in passes of :func:`_walk` over the same text. The costliest shape (many tiny tokens)
+#: scans in about 170 passes; 600 keeps the old bound's headroom on any machine.
+_QUICK_PASSES = 600
+
+
+@pytest.mark.parametrize('shape', sorted(_SHAPES))
+def test_the_full_statement_scans_within_a_multiple_of_a_plain_pass(shape):
+    """The largest statement a node may send scans within _QUICK_PASSES plain passes over the same text."""
     make = _SHAPES[shape]
+    large = make(_LIMIT - 64)
+    assert len(large) <= _LIMIT
+    _parse(make(1000))  # warm
+    t_large = _cpu(_parse, large)
+    t_walk = max(_cpu(_walk, large), 1e-6)
+    assert t_large < _QUICK_PASSES * t_walk, (
+        f'{shape}: {t_large:.2f}s CPU for {len(large)} characters, {t_large / t_walk:.0f} plain passes over the text'
+    )
+
+
+@pytest.mark.parametrize('shape', ['many tiny tokens', 'many placeholders', 'string continuations by newline'])
+def test_the_wire_check_is_linear_past_the_statement_limit(shape):
+    """``one_wire_statement`` has no size limit (bound values lengthen the text): past the limit it stays linear.
+
+    Both sizes are past the statement limit, the case the test is about (1.25x and 5x it).
+    """
+    make = _SHAPES[shape]
+    small, large = make(_LIMIT * 5 // 4), make(_LIMIT * 5)
+    assert len(small) > _LIMIT
 
     def wire(text):
         _st.one_wire_statement(text, 'postgresql', 'select', rules=True)
 
-    assert_linear_time(wire, make(_SMALL), make(_LARGE))
+    assert_linear_time(wire, small, large)
