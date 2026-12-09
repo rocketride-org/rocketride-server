@@ -80,6 +80,11 @@ PG_HOST = os.environ.get('DISCORD_E2E_PG_HOST', '')
 PG_USER = os.environ.get('DISCORD_E2E_PG_USER', '')
 PG_DATABASE = os.environ.get('DISCORD_E2E_PG_DATABASE', '')
 PG_PASSWORD = os.environ.get('ROCKETRIDE_DISCORD_PG_PASSWORD', '')
+#: The live server the suite drives, from the tester's environment: the suite writes these values into the
+#: pipelines it starts (no pipeline takes a placeholder, so nothing is filled in on the server)
+BOT_TOKEN = os.environ.get('ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN', '')
+GUILD_ID = os.environ.get('ROCKETRIDE_DISCORD_GUILD_ID', '')
+SUPPORT_CHANNEL_ID = os.environ.get('ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID', '')
 AI_PIPE = os.environ.get('DISCORD_E2E_AI_PIPE', '')
 
 
@@ -179,9 +184,9 @@ def _params(config: Dict[str, str], **overrides) -> Dict[str, Any]:
     driver bot allowed, events on, typing off (F09 turns it on).
     """
     params: Dict[str, Any] = {
-        'botToken': '${ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN}',
-        'guildIds': ['${ROCKETRIDE_DISCORD_GUILD_ID}'],
-        'channelIds': ['${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}'],
+        'botToken': BOT_TOKEN,
+        'guildIds': [GUILD_ID],
+        'channelIds': [SUPPORT_CHANNEL_ID],
         'allowedBotIds': [config['driverBotId']],
         'replyMode': 'reply',
         'threadAutoArchiveMinutes': 60,
@@ -716,7 +721,7 @@ def test_f07_require_mention_per_channel(engine, engine_config, driver_bot, bot_
             _params(
                 engine_config,
                 requireMention=False,
-                requireMentionChannelIds=['${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}'],
+                requireMentionChannelIds=[SUPPORT_CHANNEL_ID],
                 replyMode='thread',
             )
         ),
@@ -1605,7 +1610,7 @@ def test_f35_backfill_with_unreadable_channel(engine, engine_config, driver_bot)
                 engine_config,
                 backfillLimit=2,
                 sendResponses=False,
-                channelIds=['${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}', str(no_access)],
+                channelIds=[SUPPORT_CHANNEL_ID, str(no_access)],
             )
         ),
     )
@@ -1660,7 +1665,7 @@ def test_f37_numbers_and_lists_as_text(engine, engine_config, driver_bot):
                 threadNameMaxLength='20',
                 threadAutoArchiveMinutes='60',
                 allowedBotIds=str(engine_config['driverBotId']),
-                channelIds='["${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}"]',
+                channelIds=f'["{SUPPORT_CHANNEL_ID}"]',
             )
         ),
     )
@@ -1702,9 +1707,7 @@ def test_f38_bad_json_list(engine, engine_config, driver_bot):
 
 
 def test_f38b_bad_json_channel_list(engine, engine_config):
-    outcome = _start_raw(
-        engine, _echo(_params(engine_config, channelIds='["${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}"'))
-    )
+    outcome = _start_raw(engine, _echo(_params(engine_config, channelIds=f'["{SUPPORT_CHANNEL_ID}"')))
     text = ' '.join(str(value) for value in outcome.values())
     logged_in = 'logged in as' in outcome.get('status', '')
     _check(
@@ -1721,26 +1724,20 @@ def test_f38b_bad_json_channel_list(engine, engine_config):
 
 def test_f39_token_missing_and_invalid(engine, engine_config):
     rows = []
-    for label, token in (
-        ('missing variable', '${ROCKETRIDE_DISCORD_E2E_NO_SUCH_TOKEN}'),
-        ('invalid token', 'not-a-real-discord-token'),
-    ):
+    for label, token in (('invalid token', 'not-a-real-discord-token'),):
         outcome = _start_raw(engine, _echo(_params(engine_config, botToken=token)), settle=25)
         rows.append((label, outcome))
         engine.terminate()
     alive = engine_reachable(engine_config['engineUri'])
     texts = [' '.join(str(v) for v in outcome.values()) for _, outcome in rows]
-    clear = [
-        'ROCKETRIDE_DISCORD_E2E_NO_SUCH_TOKEN is not set' in texts[0],
-        'login failed (invalid token)' in texts[1],
-    ]
+    clear = ['login failed (invalid token)' in texts[0]]
     no_login = ['logged in as' not in text for text in texts]
     ok = all(clear) and all(no_login) and alive is not False
     _check(
         'F39',
         'botToken',
-        'missing variable; invalid token',
-        'missing: fails naming the unset variable; invalid: "login failed (invalid token)"; engine keeps serving',
+        'invalid token',
+        'invalid: "login failed (invalid token)"; engine keeps serving',
         ok,
         '; '.join(
             f'{label}: state={o.get("state")} status={o.get("status", "")[:40]!r} '
@@ -1947,8 +1944,8 @@ def _ai_pipe_for_test(path: str, config: Dict[str, str]) -> Dict[str, Any]:
     params = source['config']['parameters']
     params.update(
         {
-            'channelIds': ['${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}'],
-            'guildIds': ['${ROCKETRIDE_DISCORD_GUILD_ID}'],
+            'channelIds': [SUPPORT_CHANNEL_ID],
+            'guildIds': [GUILD_ID],
             'allowedBotIds': [config['driverBotId']],
             'allowedMentionRoleIds': [],
             'replyMode': 'thread',
