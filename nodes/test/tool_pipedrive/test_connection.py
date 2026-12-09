@@ -121,10 +121,11 @@ def test_a_connection_with_no_company_goes_to_the_shared_api(monkeypatch):
 
 def test_the_nodes_own_company_must_be_the_connections(monkeypatch):
     _server(monkeypatch)
-    # The same company, in any case, is the connection's
-    glb = _started(_config(apiToken='', companyDomain='ACME'))
-    assert glb.company_domain == 'acme'
-    glb.endGlobal()
+    # The same company, in any case or spelling the node accepts, is the connection's
+    for same in ('ACME', 'acme.pipedrive.com', 'https://Acme.pipedrive.com/'):
+        glb = _started(_config(apiToken='', companyDomain=same))
+        assert glb.company_domain == 'acme' and glb.base_url == 'https://acme.pipedrive.com/api/v1'
+        glb.endGlobal()
     # Another is refused: neither silently decides where the token goes
     with pytest.raises(Exception, match='company comes from the connection') as refused:
         _started(_config(apiToken='', companyDomain='other'))
