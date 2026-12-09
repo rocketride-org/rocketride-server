@@ -4279,12 +4279,17 @@ def outbound_found(node):
     ]
 
 
-_ARANGO = """
+_ARANGO_VALIDATOR = """
+def open_database(client, config, *, verify=False):
+    if config.get('token'):
+        return client.db(config['database'], user_token=config['token'], verify=verify)
+    return client.db(config['database'], username=config['user'], password=config['password'], verify=False)
+"""
+
+_ARANGO_GLOBAL = """
 import requests
 
-
-def open_database(client, config, verify):
-    return client.db(config['database'], username=config['user'], password=config['password'], verify=verify)
+from .IValidator import open_database
 
 
 class IGlobal:
@@ -4292,18 +4297,29 @@ class IGlobal:
         # python-arango's verify= pings and authenticates now
         self.db = open_database(self.client, self.config, verify=True)
         self.raw = self.client.db('other', user_token=self.token, verify=False)
-        # Not python-arango's db(): still warns
+        # Not python-arango's db(): still a finding
         self.page = requests.get(self.url, verify=False)
+
+    def endGlobal(self):
+        self.db = open_database(self.client, self.config, verify=True)
 """
 
 
-def test_python_arangos_db_verify_is_a_named_exception_in_graph_arango_only(tmp_path):
-    # In graph_arango, db(..., verify=) and the node's open_database(..., verify=) are not certificate checking
-    found = outbound_found(named_node(tmp_path / 'a', 'graph_arango', {'IGlobal.py': _ARANGO}))
-    assert found == [('IGlobal.py', 15, 'verify=')]
+def test_python_arangos_db_verify_is_a_named_exception_at_its_two_sites_only(tmp_path):
+    # graph_arango's open_database (IValidator.py) hands its own verify parameter to client.db, and beginGlobal
+    # (IGlobal.py) calls open_database with it: both are python-arango's ping, not certificate checking
+    sources = {'IValidator.py': _ARANGO_VALIDATOR, 'IGlobal.py': _ARANGO_GLOBAL}
+    found = outbound_found(named_node(tmp_path / 'a', 'graph_arango', sources))
+    # Still found: client.db called on another receiver in beginGlobal, a requests call, and open_database
+    # called from another function. Both of open_database's own client.db calls are the ping, whatever the value
+    assert sorted(found) == [
+        ('IGlobal.py', 11, 'verify='),
+        ('IGlobal.py', 13, 'verify='),
+        ('IGlobal.py', 16, 'verify='),
+    ]
     # The same code in any other node is not excepted
-    other = outbound_found(named_node(tmp_path / 'b', 'graph_neo4j', {'IGlobal.py': _ARANGO}))
-    assert [line for _, line, _ in other] == [6, 12, 13, 15]
+    other = outbound_found(named_node(tmp_path / 'b', 'graph_neo4j', sources))
+    assert sorted(line for _, line, _ in other) == [4, 5, 10, 11, 13, 16]
 
 
 _GOOGLE = """
@@ -4505,3 +4521,335 @@ class IGlobal:
         ('outbound-client', '.trust_env ='),
         ('outbound-client', '.verify ='),
     ]
+
+
+def _lines(found):
+    """The lines of outbound_found's sites, sorted."""
+    return sorted(line for _, line, _ in found)
+
+
+def test_a_root_call_is_read_through_the_files_imports(tmp_path):
+    # An alias, a from-import and the unverified context are the same calls under other spellings
+    source = """
+import ssl as s
+from ssl import create_default_context
+from certifi import where as roots
+import ssl
+
+
+def build():
+    a = s.create_default_context()
+    b = create_default_context(cafile=roots())
+    c = ssl._create_unverified_context()
+    return a, b, c
+"""
+    found = outbound_found(named_node(tmp_path, 'fixture_node', {'IGlobal.py': source}))
+    assert [(line, text) for _, line, text in sorted(found, key=lambda f: (f[1], f[2]))] == [
+        (9, 's.create_default_context()'),
+        (10, 'create_default_context()'),
+        (10, 'roots()'),
+        (11, 'ssl._create_unverified_context()'),
+    ]
+
+
+def test_a_contexts_own_switches_are_findings(tmp_path):
+    # Turning checking off on a context the helper built is the same as building one without it
+    source = """
+import ssl
+
+from ai.common.utils.outbound import ssl_context
+
+
+def build():
+    context = ssl_context()
+    context.verify_mode = ssl.CERT_NONE
+    context.check_hostname = False
+    return context
+"""
+    found = outbound_found(named_node(tmp_path, 'fixture_node', {'IGlobal.py': source}))
+    assert [text for _, _, text in sorted(found, key=lambda f: f[1])] == ['.verify_mode =', '.check_hostname =']
+
+
+_MYSQL = """
+import ssl
+
+from ai.common.utils.outbound import ssl_context
+
+
+class IGlobal:
+    def _tls_context(self, fields, verify_cert, verify_host):
+        context = ssl_context(system_store=True)
+        context.check_hostname = verify_host
+        context.verify_mode = ssl.CERT_REQUIRED if verify_cert else ssl.CERT_NONE
+        return context
+
+    def _other(self):
+        context = ssl_context()
+        context.check_hostname = False
+        return context
+"""
+
+
+def test_db_mysqls_tls_mode_is_a_named_exception_in_its_tls_context_only(tmp_path):
+    # The connection's sslmode, libpq's meanings, sets both switches in _tls_context
+    found = outbound_found(named_node(tmp_path / 'a', 'db_mysql', {'IGlobal.py': _MYSQL}))
+    assert found == [('IGlobal.py', 16, '.check_hostname =')]
+    other_node = outbound_found(named_node(tmp_path / 'b', 'db_postgres', {'IGlobal.py': _MYSQL}))
+    assert _lines(other_node) == [10, 11, 16]
+
+
+def test_other_libraries_spellings_of_the_switch_are_findings(tmp_path):
+    source = """
+import aiohttp
+import urllib3
+from elasticsearch import Elasticsearch
+
+from ai.common.utils.outbound import ssl_context
+
+
+async def fetch(session, url):
+    async with session.get(url, ssl=False) as resp:
+        return await resp.read()
+
+
+async def fetch_old(session, url):
+    async with session.get(url, verify_ssl=False) as resp:
+        return await resp.read()
+
+
+async def fetch_with_context(session, url):
+    async with session.get(url, ssl=ssl_context()) as resp:
+        return await resp.read()
+
+
+def search(hosts):
+    return Elasticsearch(hosts, verify_certs=False)
+
+
+def pool():
+    return urllib3.PoolManager(cert_reqs='CERT_NONE')
+
+
+def checked(hosts):
+    return Elasticsearch(hosts, verify_certs=True), urllib3.PoolManager(cert_reqs='CERT_REQUIRED')
+
+
+def from_config(hosts, config):
+    return Elasticsearch(hosts, verify_certs=config['verify'])
+"""
+    found = outbound_found(named_node(tmp_path, 'fixture_node', {'IGlobal.py': source}))
+    # ssl= given a context, and verify_certs/cert_reqs given a literal that keeps checking on, are not findings;
+    # each keyword turning checking off is, and so is a value the rule cannot read
+    assert [(line, text) for _, line, text in sorted(found, key=lambda f: f[1])] == [
+        (10, 'ssl='),
+        (15, 'verify_ssl='),
+        (25, 'verify_certs='),
+        (29, 'cert_reqs='),
+        (37, 'verify_certs='),
+    ]
+
+
+def test_a_star_import_from_ssl_or_certifi_is_a_finding(tmp_path):
+    source = """
+from ssl import *
+from certifi import *
+
+
+def build():
+    return create_default_context(cafile=where())
+"""
+    found = outbound_found(named_node(tmp_path, 'fixture_node', {'IGlobal.py': source}))
+    assert [(line, text) for _, line, text in sorted(found, key=lambda f: f[1])] == [
+        (2, 'from ssl import *'),
+        (3, 'from certifi import *'),
+    ]
+
+
+def test_a_setting_carried_in_a_dict_is_a_finding(tmp_path):
+    # A dict literal's key or a subscript written with a client setting is the same setting as the keyword
+    source = """
+import httpx
+
+
+def build(url):
+    one = httpx.Client(**{'verify': False})
+    kwargs = {'trust_env': False}
+    kwargs['verify'] = '/etc/ssl/corp.pem'
+    options = {}
+    options['ssl'] = False
+    return one, httpx.Client(**kwargs), options
+"""
+    found = outbound_found(named_node(tmp_path, 'fixture_node', {'IGlobal.py': source}))
+    assert [(line, text) for _, line, text in sorted(found, key=lambda f: f[1])] == [
+        (6, "'verify':"),
+        (7, "'trust_env':"),
+        (8, "['verify'] ="),
+        (10, "['ssl'] ="),
+    ]
+
+
+_N8N_WEBHOOK = """
+VERIFY = False
+
+
+def trigger_webhook(http, url, *, verify_tls=True):
+    kwargs = {'timeout': 10, 'verify': verify_tls}
+    return http.request('POST', url, **kwargs)
+
+
+def trigger_loose(http, url, *, verify_tls=True):
+    kwargs = {'timeout': 10, 'verify': False}
+    return http.request('POST', url, **kwargs)
+
+
+def call(http, url, *, verify_tls=True):
+    return http.request('GET', url, verify=VERIFY)
+
+
+def preflight(http, url, *, verify_tls=True):
+    verify_tls = False
+    http.get(url, verify=verify_tls)
+
+
+def preflight_other(http, url, *, verify_tls=True):
+    return requests_like.get(url, verify=verify_tls)
+"""
+
+
+def test_the_verify_tls_exceptions_hold_for_the_nodes_own_parameter_and_receiver_only(tmp_path):
+    # trigger_webhook's dict carries the node's Verify TLS parameter: excepted. A literal, a module constant
+    # bound to False, the parameter bound again, or another receiver are still findings
+    found = outbound_found(named_node(tmp_path / 'a', 'tool_n8n', {'n8n_client.py': _N8N_WEBHOOK}))
+    assert _lines(found) == [11, 16, 21, 25]
+
+
+def test_an_aiohttp_session_whose_file_never_spreads_the_helper_is_a_finding(tmp_path):
+    # The telegram shape before its fix: a session, and requests that take neither the proxy nor the CA
+    before = """
+import aiohttp
+
+
+class IEndpoint:
+    async def start(self):
+        self.session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+
+    async def send(self, url):
+        async with self.session.post(url, json={'text': 'hi'}) as resp:
+            return await resp.json()
+"""
+    found = outbound_found(named_node(tmp_path / 'before', 'telegram', {'IEndpoint.py': before}))
+    assert found == [('IEndpoint.py', 7, 'aiohttp.ClientSession()')]
+    assert 'aiohttp_kwargs' in outbound_messages(named_node(tmp_path / 'm', 'telegram', {'IEndpoint.py': before}))[0]
+
+    # After: the helper's answer kept when the session opens and spread into each request
+    after = before.replace(
+        '        self.session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())\n',
+        '        self.session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())\n'
+        '        self.outbound = aiohttp_kwargs(system_store=True)\n',
+    ).replace("json={'text': 'hi'})", "json={'text': 'hi'}, **self.outbound)")
+    after = 'from ai.common.utils.outbound import aiohttp_kwargs\n' + after
+    assert outbound_found(named_node(tmp_path / 'after', 'telegram', {'IEndpoint.py': after})) == []
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        # Handed at construction
+        'session = aiohttp.ClientSession(**aiohttp_kwargs())',
+        # Per request
+        'session = aiohttp.ClientSession()\n    return session.get(url, **aiohttp_kwargs())',
+        # Per request, through the module
+        'session = aiohttp.ClientSession()\n    return session.get(url, **outbound.aiohttp_kwargs())',
+    ],
+)
+def test_an_aiohttp_session_given_the_helpers_kwargs_passes(tmp_path, body):
+    source = f"""
+import aiohttp
+
+from ai.common.utils import outbound
+from ai.common.utils.outbound import aiohttp_kwargs
+
+
+def open_session(url):
+    {body}
+"""
+    assert outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source})) == []
+
+
+def test_a_pinned_parameter_whose_default_is_false_does_not_meet_its_exception(tmp_path):
+    # The pin reads the signature too: a default of False turns checking off for every caller that passes nothing.
+    # A caller passing False is the user's setting arriving, which is what the exception is for
+    source = """
+def call(http, url, *, verify_tls=False):
+    return http.request('GET', url, verify=verify_tls)
+
+
+def preflight(http, url, verify_tls=True):
+    http.get(url, verify=verify_tls)
+"""
+    found = outbound_found(named_node(tmp_path, 'tool_n8n', {'n8n_client.py': source}))
+    assert _lines(found) == [3]
+
+
+def test_each_aiohttp_session_is_judged_by_its_own_requests(tmp_path):
+    # Two sessions in one file: the one whose every request spreads the kwargs passes, the other does not, and a
+    # session whose first request spreads them but whose second does not is refused too
+    source = """
+import aiohttp
+
+from ai.common.utils.outbound import aiohttp_kwargs
+
+
+class Client:
+    async def start(self):
+        self.good = aiohttp.ClientSession()
+        self.bad = aiohttp.ClientSession()
+        self.half = aiohttp.ClientSession()
+
+    async def fetch(self, url):
+        a = await self.good.get(url, **aiohttp_kwargs())
+        b = await self.good.post(url, **aiohttp_kwargs())
+        c = await self.bad.get(url)
+        d = await self.half.get(url, **aiohttp_kwargs())
+        e = await self.half.post(url)
+        return a, b, c, d, e
+"""
+    found = outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source}))
+    assert _lines(found) == [10, 11]
+
+
+def test_the_real_guild_client_meets_its_named_exception(tmp_path):
+    # The exception is settled against the node's own file, not a fixture written to match it: guild_client.py's
+    # call hands the node's verify_tls parameter to requests, and nothing else in the folder is a finding
+    real = Path(__file__).parents[1] / 'nodes' / 'src' / 'nodes' / 'tool_guild'
+    found = [entry for entry in outbound_found(real)]
+    assert found == []
+
+
+def test_an_aiohttp_session_under_an_alias_is_still_seen(tmp_path):
+    source = """
+import aiohttp as ah
+
+
+def open_session():
+    return ah.ClientSession()
+"""
+    found = outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source}))
+    assert found == [('client.py', 6, 'ah.ClientSession()')]
+
+
+def test_the_message_names_the_helpers_and_the_exceptions_table(tmp_path):
+    source = """
+def build(http, url):
+    return http.get(url, verify=False)
+"""
+    (message,) = outbound_messages(named_node(tmp_path, 'fixture_node', {'client.py': source}))
+    for name in ('aiohttp_kwargs', 'roots_pem', 'with_operator_roots', 'OUTBOUND_EXCEPTIONS', 'Named exceptions'):
+        assert name in message, name
+
+
+def outbound_messages(node):
+    """The outbound-client messages for one node, in line order."""
+    warnings = []
+    found = LINT.lint_node(node, warnings)
+    return [f.message for f in sorted([*found, *warnings], key=lambda f: f.line) if f.rule == 'outbound-client']
