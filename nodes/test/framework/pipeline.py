@@ -563,7 +563,7 @@ class PipelineBuilder:
         response_components = self._build_response_components(prev_id)
         components.extend(response_components)
 
-        pipeline = {'project_id': project_id, 'source': webhook_id, 'components': components}
+        pipeline = {'schema': 2, 'project_id': project_id, 'source': webhook_id, 'components': components}
         if self.config.avoid_mocks:
             pipeline['avoidMocks'] = True
         return pipeline

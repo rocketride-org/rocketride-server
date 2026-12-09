@@ -544,6 +544,7 @@ def _source_pipeline(project_id: str, kind: str, script: str) -> Dict[str, Any]:
     """
     provider = f'test_doors_{kind}'
     return {
+        'schema': 2,
         'name': f'Doors probe, {kind} with no caller',
         'project_id': project_id,
         'source': SOURCE_ID,

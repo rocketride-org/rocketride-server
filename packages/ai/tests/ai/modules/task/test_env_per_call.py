@@ -303,7 +303,10 @@ async def test_a_private_engines_default_env_is_its_owners_referenced_values():
         shared=False,
         env_source=AsyncMock(return_value={'ROCKETRIDE_TONE': 'dry', 'ROCKETRIDE_OTHER': 'x'}),
     )
-    spec = {'components': [{'id': 'c', 'provider': 'prompt', 'config': {'instructions': '${ROCKETRIDE_TONE}'}}]}
+    spec = {
+        'schema': 2,
+        'components': [{'id': 'c', 'provider': 'prompt', 'config': {'instructions': '${ROCKETRIDE_TONE}'}}],
+    }
 
     assert await engine._default_env(spec) == {'ROCKETRIDE_TONE': 'dry'}
     assert (await engine._resolve_pipeline(spec))['components'][0]['config']['instructions'] == 'dry'
@@ -333,7 +336,10 @@ async def test_a_shared_engine_has_no_default_env():
         shared=True,
         env_source=source,
     )
-    spec = {'components': [{'id': 'c', 'provider': 'prompt', 'config': {'instructions': '${ROCKETRIDE_TONE}'}}]}
+    spec = {
+        'schema': 2,
+        'components': [{'id': 'c', 'provider': 'prompt', 'config': {'instructions': '${ROCKETRIDE_TONE}'}}],
+    }
 
     assert await engine._default_env(spec) == {}
     source.assert_not_awaited()

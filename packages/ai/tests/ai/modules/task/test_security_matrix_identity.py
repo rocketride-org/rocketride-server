@@ -161,6 +161,7 @@ def _control(
 def _pipeline(*components: str, source='parsePDF', project_id='docBrain'):
     """A minimal pipeline whose components carry the given ids."""
     return {
+        'schema': 2,
         'project_id': project_id,
         'source': source,
         'components': [{'id': cid, 'provider': 'webhook', 'config': {}} for cid in components],

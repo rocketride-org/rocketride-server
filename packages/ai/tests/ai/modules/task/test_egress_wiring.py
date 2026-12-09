@@ -152,7 +152,7 @@ def _launchable(ts: TaskServer, *, runtime: str = 'spawn', start=None):
     Returns:
         ``(engine, launches)``: ``launches`` collects each ``LaunchSpec``.
     """
-    t = engine_tests._task(pipeline={'source': 'src-id', 'components': []})
+    t = engine_tests._task(pipeline={'schema': 2, 'source': 'src-id', 'components': []})
     t._server = ts
     t._holds = {CONTROL_ID: True}
     t._status = SimpleNamespace(state=TASK_STATE.NONE.value, completed=False, startTime=None)

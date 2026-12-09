@@ -145,7 +145,7 @@ def account_stub(monkeypatch):
         # The artifact carries the source components schedule_set/source_config
         # validate against (and _deploy_run injects its source into).
         deployments_artifact=AsyncMock(
-            return_value={'project_id': 'proj-1', 'components': [{'id': 's1'}, {'id': 'webhook_1'}]}
+            return_value={'schema': 2, 'project_id': 'proj-1', 'components': [{'id': 's1'}, {'id': 'webhook_1'}]}
         ),
         deployments_mark_run=AsyncMock(),
         deployments_history=AsyncMock(
@@ -160,7 +160,7 @@ def account_stub(monkeypatch):
     return stub
 
 
-PIPE = {'project_id': 'proj-1', 'name': 'P', 'components': []}
+PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'P', 'components': []}
 # The same pipe with a store block: publishable, listed (plan 9, C.17b)
 LISTED = {**PIPE, 'store': {'tagline': 'Reads invoices', 'categories': ['finance'], 'readme': 'docs/README.md'}}
 
@@ -815,7 +815,7 @@ class TestReads:
         # nameless publish would show as a GUID forever.
         conn = _make_conn(_account_info())
         with pytest.raises(ValueError, match='pipeline.name'):
-            await conn._deploy_add_pipe({}, {'pipeline': {'project_id': 'proj-1', 'components': []}})
+            await conn._deploy_add_pipe({}, {'pipeline': {'schema': 2, 'project_id': 'proj-1', 'components': []}})
         account_stub.deployments_publish.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -958,7 +958,11 @@ class TestReads:
         _trail(account_stub, [_row(team_audience('team-1'))])
         conn = _make_conn(_account_info())
         result = await conn._deploy_artifact({}, {'projectId': 'proj-1', 'version': 3})
-        assert result['body'] == {'project_id': 'proj-1', 'components': [{'id': 's1'}, {'id': 'webhook_1'}]}
+        assert result['body'] == {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'components': [{'id': 's1'}, {'id': 'webhook_1'}],
+        }
         assert account_stub.deployments_artifact.await_args.args == ('org-1', 'acme.proj-1', 3)
 
     @pytest.mark.asyncio
@@ -1482,7 +1486,7 @@ class TestPublicDeploy:
         # Plan 2.5: declared roots reach the publisher's team or org trees,
         # and the store serves every org's callers
         self._rail(account_stub, 'ready')
-        account_stub.deployments_artifact.return_value = {'components': [], 'roots': ['@Development/kb']}
+        account_stub.deployments_artifact.return_value = {'schema': 2, 'components': [], 'roots': ['@Development/kb']}
         with pytest.raises(ValueError, match='declares roots'):
             await _make_conn(_account_info())._deploy_deploy({}, dict(self._DEPLOY))
         account_stub.deployments_deploy.assert_not_awaited()
@@ -1529,6 +1533,7 @@ class TestPublicDeploy:
         # pipeline's declared roots (plan 2.5): refused when it is set, naming
         # the id form; the same root by id is accepted
         account_stub.deployments_artifact.return_value = {
+            'schema': 2,
             'project_id': 'proj-1',
             'components': [{'id': 's1'}],
             'roots': ['@Development/kb'],
@@ -1548,6 +1553,7 @@ class TestPublicDeploy:
         assert account_stub.deployments_schedule_set.await_args.args[4] is None
         account_stub.deployments_schedule_set.reset_mock()
         account_stub.deployments_artifact.return_value = {
+            'schema': 2,
             'project_id': 'proj-1',
             'components': [{'id': 's1'}],
             'roots': ['=team/team-1/kb'],
@@ -1688,6 +1694,7 @@ SOURCE_KINDS = {'webhook': 'request', 'chat': 'request', 'filesys': 'scan', 'tel
 
 #: A deployed version with one source of each kind, and a custom node the catalog does not know
 KINDS_ARTIFACT = {
+    'schema': 2,
     'project_id': 'proj-1',
     'components': [
         {'id': 'webhook_1', 'provider': 'webhook', 'name': 'Inbox hook'},
@@ -1964,6 +1971,7 @@ CHAT_SOURCE = {
 }
 
 ARTIFACT = {
+    'schema': 2,
     'project_id': 'docBrain',
     'source': 'chat',
     'components': [
@@ -2156,7 +2164,7 @@ class TestRegistryId:
     @pytest.mark.asyncio
     async def test_add_stores_the_registry_name_and_keeps_the_short_id_in_the_file(self, account_stub):
         conn = _make_conn(_account_info())
-        pipeline = {'project_id': 'proj-1', 'name': 'P', 'source': 'webhook_1', 'components': []}
+        pipeline = {'schema': 2, 'project_id': 'proj-1', 'name': 'P', 'source': 'webhook_1', 'components': []}
         resp = await conn._deploy_add_pipe({}, {'pipeline': pipeline})
         args = account_stub.deployments_publish.await_args.args
         assert args[1] == 'acme.proj-1'

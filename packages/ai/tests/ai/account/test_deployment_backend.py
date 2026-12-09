@@ -69,7 +69,7 @@ def backend(store):
 
 ACTOR = {'userId': 'user-1', 'display': 'Rod C', 'email': 'rod@example.com'}
 OTHER = {'userId': 'user-2', 'display': 'M Harris', 'email': 'mh@example.com'}
-PIPE = {'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': []}
+PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': []}
 
 
 # ============================================================================
@@ -209,6 +209,7 @@ class TestPublish:
 
 #: A graph node on token sign-in, saved by an earlier version: its required token sealed in the block.
 SEALED_GRAPH = {
+    'schema': 2,
     'project_id': 'graph',
     'name': 'Graph',
     'source': 'graph_1',
@@ -308,6 +309,7 @@ class TestPublishOfASealedBlock:
         if node_config.node_schema('tool_notion') is None:
             pytest.skip('tool_notion service definition is not loaded')
         pipe = {
+            'schema': 2,
             'project_id': 'notes',
             'name': 'Notes',
             'components': [
@@ -342,6 +344,7 @@ class TestPublishOfASealedBlock:
         if node_config.node_schema('weaviate') is None:
             pytest.skip('weaviate service definition is not loaded')
         pipe = {
+            'schema': 2,
             'project_id': 'vectors',
             'name': 'Vectors',
             'components': [

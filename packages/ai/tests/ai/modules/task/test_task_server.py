@@ -1265,6 +1265,7 @@ async def test_monitor_ttl_drops_the_stale_entry_of_a_replaced_control(monkeypat
 def _launch_pipeline():
     """A runnable two-component pipeline whose source is ``src``."""
     return {
+        'schema': 2,
         'project_id': 'project-1',
         'source': 'src',
         'components': [
@@ -1463,7 +1464,11 @@ async def test_start_task_without_a_source_component_says_how_to_add_one():
     (the empty-config source node of pitfall 7): the refusal says how to fix the pipe.
     """
     ts = _make_server()
-    pipeline = {'project_id': 'project-1', 'components': [{'id': 'chat_1', 'provider': 'chat', 'config': {}}]}
+    pipeline = {
+        'schema': 2,
+        'project_id': 'project-1',
+        'components': [{'id': 'chat_1', 'provider': 'chat', 'config': {}}],
+    }
 
     with pytest.raises(ValueError) as excinfo:
         await ts.start_task(

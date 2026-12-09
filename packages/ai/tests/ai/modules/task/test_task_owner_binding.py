@@ -54,6 +54,7 @@ from ai.modules.task.types import EngineState, TaskError
 ADDRESS = 'acme.proj-tk.src'
 
 PIPELINE = {
+    'schema': 2,
     'project_id': 'proj-tk',
     'source': 'src',
     'components': [{'id': 'src', 'provider': 'webhook', 'config': {}}],

@@ -138,7 +138,7 @@ describe('restartOfferText', () => {
 describe('restartSource', () => {
 	it('puts the pipeline on the live control', async () => {
 		const client = fakeClient('ctl-1');
-		const pipeline = { project_id: 'p', components: [] };
+		const pipeline = { schema: 2, project_id: 'p', components: [] };
 		assert.equal(await restartSource(client, 'p', 'chat_1', pipeline), true);
 		assert.deepEqual(client.restarts, [{ token: 'ctl-1', projectId: 'p', source: 'chat_1', pipeline }]);
 	});
@@ -160,20 +160,20 @@ describe('playedSource', () => {
 	const filter = (id: string) => ({ id, config: {} });
 
 	it('is the source the Play named', () => {
-		assert.equal(playedSource({ source: 'top', components: [source('chat_1')] }, 'webhook_1'), 'webhook_1');
+		assert.equal(playedSource({ schema: 2, source: 'top', components: [source('chat_1')] }, 'webhook_1'), 'webhook_1');
 	});
 
 	it('is the pipeline source when the Play named none', () => {
-		assert.equal(playedSource({ source: 'top', components: [source('chat_1')] }), 'top');
+		assert.equal(playedSource({ schema: 2, source: 'top', components: [source('chat_1')] }), 'top');
 	});
 
 	it('is the one component configured as a source when the pipeline names none', () => {
-		assert.equal(playedSource({ components: [filter('llm_1'), source('chat_1')] }), 'chat_1');
+		assert.equal(playedSource({ schema: 2, components: [filter('llm_1'), source('chat_1')] }), 'chat_1');
 	});
 
 	it('resolves nothing, rather than an empty source, when no single source exists', () => {
-		assert.equal(playedSource({ components: [filter('llm_1')] }), undefined);
-		assert.equal(playedSource({ components: [source('a'), source('b')] }), undefined);
+		assert.equal(playedSource({ schema: 2, components: [filter('llm_1')] }), undefined);
+		assert.equal(playedSource({ schema: 2, components: [source('a'), source('b')] }), undefined);
 		assert.equal(playedSource({}, ''), undefined);
 	});
 });

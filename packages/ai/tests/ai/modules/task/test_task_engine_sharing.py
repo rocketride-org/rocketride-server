@@ -291,7 +291,7 @@ def _pipeline(*, instructions=None, parameters=None, project_id='docBrain', extr
     ]
     if extra:
         components.append(extra)
-    pipeline = {'project_id': project_id, 'name': name, 'source': 'webhook_1', 'components': components}
+    pipeline = {'schema': 2, 'project_id': project_id, 'name': name, 'source': 'webhook_1', 'components': components}
     if parameters is not None:
         pipeline['parameters'] = parameters
     return pipeline
@@ -433,6 +433,7 @@ def _tool_pipeline(*, instructions=None, project_id='docTool'):
     """A Pipeline Tool -> prompt pipeline: its source is a ``tool`` by classType and a ``request`` source by kind."""
     prompt_config = {} if instructions is None else {'instructions': instructions}
     return {
+        'schema': 2,
         'project_id': project_id,
         'name': 'Doc tool',
         'source': 'run',
@@ -471,8 +472,8 @@ def test_the_real_resolver_applies_schema_defaults():
     from ai.common.node_config import resolve_node_config
 
     defaults = resolve_node_config('webhook', {}).to_dict()
-    empty = {'source': 'w', 'components': [{'id': 'w', 'provider': 'webhook', 'config': {}}]}
-    spelled = {'source': 'w', 'components': [{'id': 'w', 'provider': 'webhook', 'config': dict(defaults)}]}
+    empty = {'schema': 2, 'source': 'w', 'components': [{'id': 'w', 'provider': 'webhook', 'config': {}}]}
+    spelled = {'schema': 2, 'source': 'w', 'components': [{'id': 'w', 'provider': 'webhook', 'config': dict(defaults)}]}
     assert (
         engine_content(empty, 'w', component_facts).config_by_index
         == engine_content(spelled, 'w', component_facts).config_by_index
