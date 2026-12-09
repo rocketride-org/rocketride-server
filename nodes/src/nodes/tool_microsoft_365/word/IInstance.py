@@ -85,8 +85,8 @@ def _replace_in_paragraph(paragraph, find: str, replace: str) -> int:
 
     - **Single run**: set that run's text directly — formatting is
       unaffected.
-    - **Multiple runs**: set the first run's text to the whole new
-      paragraph text and blank every other run. The first run's
+    - **Multiple runs**: write the new text into the first run that
+      holds text and blank the others. The first run's
       formatting wins for the entire merged text — a paragraph made of
       multiple runs (whether or not the match itself spans a run
       boundary) loses its intra-paragraph formatting (bold/italic/etc.
@@ -95,38 +95,49 @@ def _replace_in_paragraph(paragraph, find: str, replace: str) -> int:
       substitute for a real Word editing session.
 
     Each hyperlink's runs are replaced as their own group, apart from the
-    plain runs around it, so link text stays inside its link.
-    """
-    count = 0
-    for runs in _run_groups(paragraph):
-        original = ''.join(run.text for run in runs)
-        found = original.count(find)
-        if found == 0:
-            continue
-        count += found
-        _set_run_text(runs[0], original.replace(find, replace))
-        for run in runs[1:]:
-            _set_run_text(run, '')
-    return count
-
-
-def _set_run_text(run, text: str) -> None:
-    """Replace a run's text, keeping its pictures and page breaks.
-
-    ``Run.text = ...`` clears every child but ``w:rPr``; only the elements ``Run.text`` reads are removed here.
+    plain runs around it, so link text stays inside its link. Within a group,
+    a picture or page break splits the text: each side is replaced on its own
+    and stays on its side, and a match across one is not replaced.
     """
     from docx.oxml import OxmlElement
 
-    r = run._r
-    old = [e for e in r.xpath('w:br | w:cr | w:noBreakHyphen | w:ptab | w:t | w:tab') if str(e)]
-    # The new text goes where the old text started, so it stays on the same side of a break
-    at = r.index(old[0]) if old else len(r)
-    for e in old:
-        r.remove(e)
-    scratch = OxmlElement('w:r')
-    scratch.text = text
-    for i, e in enumerate(list(scratch)):
-        r.insert(at + i, e)
+    count = 0
+    for runs in _run_groups(paragraph):
+        for segment in _text_segments(runs):
+            original = ''.join(str(e) for e in segment)
+            found = original.count(find)
+            if found == 0:
+                continue
+            count += found
+            # The new text takes the place of the segment's first text element; the rest are dropped
+            parent = segment[0].getparent()
+            at = parent.index(segment[0])
+            for e in segment:
+                e.getparent().remove(e)
+            scratch = OxmlElement('w:r')
+            scratch.text = original.replace(find, replace)
+            for i, e in enumerate(list(scratch)):
+                parent.insert(at + i, e)
+    return count
+
+
+def _text_segments(runs) -> list[list]:
+    """Split the text elements ``Run.text`` reads across ``runs`` at anything else (a picture, a page break)."""
+    from docx.oxml.ns import qn
+
+    text_tags = {qn(f'w:{tag}') for tag in ('br', 'cr', 'noBreakHyphen', 'ptab', 't', 'tab')}
+    no_content_tags = {qn('w:rPr'), qn('w:lastRenderedPageBreak')}
+    segments: list[list] = [[]]
+    for run in runs:
+        for e in run._r.iterchildren():
+            if e.tag in no_content_tags:
+                continue
+            # A page break is a w:br that reads as ''
+            if e.tag in text_tags and str(e):
+                segments[-1].append(e)
+            elif segments[-1]:
+                segments.append([])
+    return [segment for segment in segments if segment]
 
 
 def _run_groups(paragraph) -> list[list]:

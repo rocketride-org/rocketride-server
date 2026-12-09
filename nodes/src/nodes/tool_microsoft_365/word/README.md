@@ -64,7 +64,9 @@ alike), scanning each paragraph's *original* text exactly once:
   computed from that one, never-mutated string. Link text is replaced
   inside its link; a match that crosses a link's edge is not replaced.
   Only top-level tables are visited, a merged cell once. Pictures and page
-  breaks in a replaced run are kept. Scanning already-replaced text instead
+  breaks in a replaced run are kept, and they split the text: the text on
+  each side is replaced on its own and stays on its side, so a match that
+  crosses a picture or page break is not replaced. Scanning already-replaced text instead
   (a run-then-paragraph two-pass approach) is how a `replace` value that
   itself contains `find` would double-count and corrupt the result — e.g.
   `find='foo'`, `replace='foobar'` on `'foo is here'` would match once,

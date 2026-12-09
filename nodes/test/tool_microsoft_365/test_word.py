@@ -374,6 +374,45 @@ class TestReplaceText:
         r = uploaded.paragraphs[1]._p.r_lst[0]
         assert [e.tag.split('}')[1] for e in r.xpath('./*[not(self::w:rPr)]')] == ['t', 'br']
 
+    def test_replace_keeps_text_on_its_side_of_a_page_break_or_picture(self):
+        # Text after a break or picture was written before it, with the text that preceded it.
+        from docx.enum.text import WD_BREAK
+        from docx.oxml import OxmlElement
+
+        def _build(doc):
+            run = doc.add_paragraph().add_run('foo')
+            run.add_break(WD_BREAK.PAGE)
+            run.add_text('tail foo')
+            paragraph = doc.add_paragraph('foo ')
+            picture = OxmlElement('w:r')
+            picture.append(OxmlElement('w:drawing'))
+            paragraph._p.append(picture)
+            paragraph.add_run('foo')
+            fo = doc.add_paragraph().add_run('fo')
+            fo.add_break(WD_BREAK.PAGE)
+            fo.add_text('o')
+            # Word's last-rendered page marker holds no content and does not split the text
+            hint = doc.add_paragraph().add_run('fo')
+            hint._r.append(OxmlElement('w:lastRenderedPageBreak'))
+            hint.add_text('o')
+
+        out, uploaded = self._replace(_docx_bytes_from(_build), 'foo', 'bar')
+        assert out == {'replacements': 5}
+        r = uploaded.paragraphs[0]._p.r_lst[0]
+        assert [(e.tag.split('}')[1], e.text) for e in r.xpath('./*[not(self::w:rPr)]')] == [
+            ('t', 'bar'),
+            ('br', None),
+            ('t', 'tail bar'),
+        ]
+        assert [(run.text, len(run._r.xpath('./w:drawing'))) for run in uploaded.paragraphs[1].runs] == [
+            ('bar ', 0),
+            ('', 1),
+            ('bar', 0),
+        ]
+        # A match across the break is not replaced
+        assert [e.text for e in uploaded.paragraphs[2]._p.xpath('./w:r/w:t')] == ['fo', 'o']
+        assert uploaded.paragraphs[3].text == 'bar'
+
     def test_replace_leaves_a_match_across_a_link_edge_alone(self):
         def _build(doc):
             self._add_hyperlink(doc.add_paragraph('See fo'), 'o page')
