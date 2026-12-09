@@ -37,6 +37,14 @@ module-level string constant. A literal written in an old shape on purpose (a te
 config a unit test only carries and never starts) says so, with its reason, in a comment holding ``old shape on purpose`` on
 the line above it or on one of its own lines. The marked literals are pinned by file (:data:`MARKED`): a new one
 fails this test until the pin is changed with it.
+
+What it cannot see, by construction:
+
+- a config whose keys the code computes (a variable or an expression as a key);
+- a config built by ``dict(...)``, by ``{**base, ...}`` or by a comprehension rather than written out;
+- a component or config changed after its literal (an assignment, ``update`` or ``pop`` on it later);
+- a component a helper function builds from its arguments, where no literal holds the provider and the config;
+- a provider named by anything but a string literal or a module-level string constant.
 """
 
 import ast
