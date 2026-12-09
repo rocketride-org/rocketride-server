@@ -116,14 +116,17 @@ class IGlobal(IGlobalBase):
         # guild_client.safe_segment.
         self.base_url = cfg.baseUrl.strip().rstrip('/')
 
-        key_id = str(cfg.apiKeyId or '').strip()
-        key_secret = str(cfg.apiKeySecret or '').strip()
+        # Decided on the values as stored, so every stored configuration starts as it did: both halves absent or
+        # empty is the connection mode; one absent or empty half was the schema's refusal before the connection
+        # existed, and still fails the start; a whitespace-only half passed the schema, so it still starts, and
+        # each call fails by name (guild_client.call), as it always did
+        raw_id, raw_secret = str(cfg.apiKeyId or ''), str(cfg.apiKeySecret or '')
+        key_id, key_secret = raw_id.strip(), raw_secret.strip()
         ca_pem = ''
-        if not key_id and not key_secret:
+        if not raw_id and not raw_secret:
             # Neither key half in the node: the key, endpoint and CA of its Guild connection, held on this instance
             key_id, key_secret, self.base_url, ca_pem = self._fetch_connection(self.base_url)
-        elif not key_id or not key_secret:
-            # Both halves were required before the connection mode existed; one alone still fails the start
+        elif not raw_id or not raw_secret:
             raise ValueError(
                 'tool_guild: set both the API Key ID and the API Key Secret, or leave both empty to use a Guild '
                 'connection'
