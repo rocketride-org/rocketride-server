@@ -221,7 +221,10 @@ test('a test node ships in no packaged build: not the archive, the index, the se
 		fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
 		fs.writeFileSync(path.join(root, file), text);
 	};
-	write('src/test_probe/services.json', '{"protocol": "test_probe://", "capabilities": ["internal", "experimental"]}');
+	write(
+		'src/test_probe/services.json',
+		'{"protocol": "test_probe://", "capabilities": ["internal", "experimental"]}'
+	);
 	write('src/test_probe/IGlobal.py', 'from nodes.embed_y import c\n');
 	write('src/test_probe/requirements.txt', 'requests\n');
 	// What an older build left: the node in the server, and its requirement file
