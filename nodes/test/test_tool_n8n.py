@@ -612,8 +612,10 @@ def _make_instance(**overrides):
 
 def test_async_requires_api_key():
     inst = _make_instance(api_key='')
-    with pytest.raises(ValueError, match='API key'):
+    with pytest.raises(ValueError, match=r"the node's API Key \(X-N8N-API-KEY\)") as raised:
         inst._run_webhook('enrich', {}, test_mode=False)
+    # The node's field, never a variable: no ROCKETRIDE_* name reaches a task
+    assert 'ROCKETRIDE_' not in str(raised.value)
 
 
 def test_async_sync_short_circuit_when_data_returned(monkeypatch):
