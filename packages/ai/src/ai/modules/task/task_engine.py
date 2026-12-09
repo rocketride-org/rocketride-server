@@ -375,6 +375,10 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         # task's own engine reads it at native start, and ignores it when the
         # task runs --hosted
         'RR_DUMPABLE',
+        # The operator's switch for the engine's media stream-descriptor hook
+        # ('0', 'false' or 'off' turns it off; on when unset): the task's own
+        # engine reads it as its store binder starts. Not a secret
+        'RR_STREAM_DESCRIPTOR',
         # The test-mock module directory (test servers only): node.py puts it
         # first on sys.path; a pipeline's avoidMocks removes it below
         'RR_MOCK',

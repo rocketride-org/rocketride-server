@@ -269,6 +269,15 @@ def test_one_line_longer_than_the_window_is_not_quoted():
     assert message.split('stderr: ', 1)[1] == stdio._STDERR_ONE_LONG_LINE
 
 
+def test_a_server_that_stops_for_a_missing_variable_is_told_where_the_variable_goes():
+    """The RocketRide MCP server needs its URI and key, which no engine passes: the error names the node's setting."""
+    message = _exited_with('ValueError: Missing required environment variable: ROCKETRIDE_URI\n')
+    hint, quoted = message.split('stderr: ', 1)
+
+    assert "this node's Environment variables" in hint and 'ROCKETRIDE_URI' in hint
+    assert 'Missing required environment variable: ROCKETRIDE_URI' in quoted
+
+
 # ---------------------------------------------------------------------------
 # A library's error text, which can name the endpoint, reaches the log sanitized
 # ---------------------------------------------------------------------------
