@@ -248,10 +248,10 @@ function captureConsole(): { logs: string[]; errors: string[]; restore: () => vo
 }
 
 // Run in bare-json mode and flush, so the captured stdout is exactly the report.
-async function runJson(files: string[], options: Record<string, unknown>, output: ReturnType<typeof captureConsole>): Promise<number> {
-	const out = new Output(true);
+async function runJson(files: string[], options: Record<string, unknown>, output: ReturnType<typeof captureConsole>, json: true | '-' = true): Promise<number> {
+	const out = new Output(json);
 	try {
-		return await executeValidate(files, { ...options, json: true }, out);
+		return await executeValidate(files, { ...options, json }, out);
 	} finally {
 		out.finish();
 		output.restore();
@@ -263,11 +263,12 @@ describe('executeValidate', () => {
 		jest.restoreAllMocks();
 	});
 
-	it('returns 0 and prints the JSON report when all files are valid', async () => {
+	// '-' is stdout, as in the Python CLI
+	it.each([true, '-'] as const)('returns 0 and prints the JSON report when all files are valid (--json %p)', async (json) => {
 		const { fakeClient } = mockClient(async () => ({ errors: [], warnings: [] }));
 		const output = captureConsole();
 
-		const exitCode = await runJson([validFile], {}, output);
+		const exitCode = await runJson([validFile], {}, output, json);
 		expect(exitCode).toBe(0);
 
 		const report = JSON.parse(output.logs.join('\n'));

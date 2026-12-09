@@ -31,7 +31,7 @@ network, and needs no client configuration of any kind.
 [Python-only commands](#python-only-commands) covers the other two): `--uri <uri>` (default:
 `ROCKETRIDE_URI` or `http://localhost:5565`), `--apikey <key>` (default:
 `ROCKETRIDE_APIKEY`), and `--json [file]` — the command's entire result
-as one JSON value on stdout (or written to `file`), built for scripts and
+as one JSON value on stdout (or written to `file`; `-` is stdout), built for scripts and
 agents; failures become an `{"error": {"message", "hint"}}` envelope with
 a non-zero exit. Deploy verbs (`deploy *`, `app deploy`) use the
 `ROCKETRIDE_DEPLOY_*` pair instead and refuse to run without it. A variable
