@@ -229,13 +229,25 @@ const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
 /**
  * Pure shell modules the barrel re-exports, served real so a test exercises the
  * shell's behaviour, not a stand-in: source (relative to packages/shell/src),
- * then the members the barrel names. The Agent tab's turn controller and the
- * workspace's cached view and dev-tool pin list are among them.
+ * then the members the barrel names. The Agent tab's turn controller, the
+ * workspace's cached view, its dev-tool pin list, its staged file system's
+ * write conflict and glob matcher, and its partition names are among them: this
+ * package's modules take each through the barrel, and a value left undefined
+ * (a base class above all) fails the module that uses it as it loads.
  */
 const SHELL_PURE = {
 	'components/chat/turns/turnController.ts': ['TurnController'],
 	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
-	'workspace/devToolPins.ts': ['BUILTIN_PIN_PREFIX', 'DEV_TOOL_PINS_KEY', 'hasDevToolPins', 'readDevToolPins'],
+	'workspace/devToolPins.ts': [
+		'BUILTIN_PIN_PREFIX',
+		'DEV_TOOL_PINS_KEY',
+		'hasDevToolPins',
+		'readDevToolPins',
+		'isStoreToolPin',
+		'pinIdOf',
+	],
+	'workspace/workspaceFs.ts': ['StaleWriteError', 'globToRegExp'],
+	'workspace/workspaceStore.ts': ['appPartition'],
 };
 
 /**
