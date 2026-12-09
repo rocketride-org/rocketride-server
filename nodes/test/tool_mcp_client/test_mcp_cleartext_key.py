@@ -4,13 +4,14 @@
 # =============================================================================
 
 """
-The MCP Client's own Authorization value (bearer token, header, Butterbase API key) goes over http:// only locally.
+The MCP Client's own credential (bearer token, credential header, Butterbase API key) goes over http:// only locally.
 
 On the node's own settings, a Streamable HTTP endpoint or a legacy SSE endpoint on http:// to another machine is
-refused when the control starts, before the HTTP client holding the Authorization value is built, whenever the
-request would carry one: the bearer token, or an Authorization header in the configured headers. An MCP server on
-this machine, https://, and a node that sends no Authorization value start as before. The connection mode (already
-https:// only) and the stdio transport (nothing over a network) are not judged here.
+refused when the control starts, before the HTTP client holding the credential is built, whenever the request would
+carry one: the bearer token, or a configured header whose name says it holds a credential (Authorization,
+Proxy-Authorization, Cookie, or a name holding key, token, secret, auth or password). An MCP server on this machine,
+https://, and a node that sends no credential start as before. The connection mode (already https:// only) and the
+stdio transport (nothing over a network) are not judged here.
 
 Engine-free at the top level, as the node's other tests: the startup runs on the stand-in HTTP client of
 test_one_http_client_per_caller, so nothing leaves the process.
@@ -65,15 +66,29 @@ def test_a_bearer_token_on_an_http_sse_endpoint_on_another_machine_is_refused(mo
     _refused(monkeypatch, config, 'SSE endpoint', TOKEN)
 
 
-@pytest.mark.parametrize('name', ['Authorization', 'authorization'])
-def test_an_authorization_header_on_an_http_endpoint_on_another_machine_is_refused(monkeypatch, name):
+@pytest.mark.parametrize(
+    'name',
+    [
+        'Authorization',
+        'authorization',
+        'Proxy-Authorization',
+        'Cookie',
+        'X-API-Key',
+        'x-auth-token',
+        'X-Client-Secret',
+        'X-Password',
+        'Api-Key',
+    ],
+)
+def test_a_credential_header_on_an_http_endpoint_on_another_machine_is_refused(monkeypatch, name):
+    """A configured header carries a credential when its name says so (ai.common.utils.is_credential_header)."""
     config = {
         'transport': 'streamable-http',
         'endpoint': f'http://{REMOTE_HOST}/mcp',
         'headers': {name: f'Bearer {TOKEN}', 'X-Trace': '1'},
     }
     message = _refused(monkeypatch, config, 'endpoint', TOKEN)
-    assert 'its Authorization header' in message
+    assert f'its {name} header' in message
 
 
 def test_a_butterbase_key_on_an_http_endpoint_on_another_machine_is_refused(monkeypatch):
@@ -114,8 +129,12 @@ def test_an_authorization_header_on_an_http_endpoint_on_this_machine_starts(monk
 # ==== (c) with no Authorization value, http:// to another machine is not refused ==========
 
 
-@pytest.mark.parametrize('headers', [None, {}, {'X-Trace': '1'}])
+@pytest.mark.parametrize(
+    'headers',
+    [None, {}, {'X-Trace': '1'}, {'X-Tenant': 'acme', 'Accept': 'application/json'}, {'X-API-Key': '  '}],
+)
 def test_an_http_endpoint_on_another_machine_with_no_token_starts(monkeypatch, headers):
+    """No credential header with a value (a header whose name holds none of the words, or an empty one): no refusal."""
     config = {'transport': 'streamable-http', 'endpoint': f'http://{REMOTE_HOST}/mcp', 'headers': headers}
     glb, http = _started(monkeypatch, config, _no_connection())
     assert http is not None and _authorization(glb) == ''

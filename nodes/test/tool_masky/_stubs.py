@@ -264,9 +264,9 @@ def install_stubs(*, real_tools_base: bool = False, stub_network: bool = True) -
     # tool_args binds ``from rocketlib import warning`` at load, so it loads after rocketlib is installed.
     utils = sys.modules['ai.common.utils']
     utils.parse_bool = parse_bool
-    # The real loopback test the node's base URL check uses (cleartext.py imports nothing of the package)
+    # The real decision the node's base URL check uses (cleartext.py imports nothing of the package)
     cleartext = _load_source('_tool_masky_test_cleartext', _COMMON / 'utils' / 'cleartext.py')
-    utils.is_loopback_host = cleartext.is_loopback_host
+    utils.key_in_clear = cleartext.key_in_clear
     tool_args = _load_source('_tool_masky_test_tool_args', _COMMON / 'utils' / 'tool_args.py')
     for name in _TOOL_ARGS_NAMES:
         setattr(utils, name, getattr(tool_args, name))

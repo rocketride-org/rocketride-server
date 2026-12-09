@@ -50,7 +50,7 @@ Public surface:
 - ``ConnectionOrigin``, ``ConnectionOriginError`` — the https host, port and
   path a connection names, and the check that holds every URL its key
   travels to them (``connection_origin``).
-- ``refuse_key_in_clear``, ``key_in_clear``, ``is_loopback_host``,
+- ``refuse_key_in_clear``, ``key_in_clear``, ``is_loopback_host``, ``is_credential_header``,
   ``CleartextCredentialError`` — one rule for every node: a key or password
   goes over plain http:// only to this machine (``cleartext``).
 
@@ -66,7 +66,13 @@ the canonical import path is ``from ai.common.utils import <name>``.
 
 from .agent_tools import langchain_messages_to_transcript, normalize_bound_tools
 from .async_close import close_async_client
-from .cleartext import CleartextCredentialError, is_loopback_host, key_in_clear, refuse_key_in_clear
+from .cleartext import (
+    CleartextCredentialError,
+    is_credential_header,
+    is_loopback_host,
+    key_in_clear,
+    refuse_key_in_clear,
+)
 from .config_utils import config_int, parse_bool
 from .connection_origin import ConnectionOrigin, ConnectionOriginError
 from .content_blocks import flatten_content_blocks
@@ -123,6 +129,7 @@ __all__ = [
     'guess_filename',
     'get_with_retry',
     'int_arg',
+    'is_credential_header',
     'is_loopback_host',
     'json_number',
     'key_in_clear',
