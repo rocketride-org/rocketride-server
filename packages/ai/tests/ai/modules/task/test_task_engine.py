@@ -1677,7 +1677,7 @@ async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch,
     monkeypatch.setattr(
         engine, 'saas_pipeline_violation', lambda *a, **k: checked.append(k['shared_host']) or gate(*a, **k)
     )
-    components = [{'id': 'src', 'provider': 'tools'}]
+    components = [{'id': 'src', 'provider': 'llm_openai'}]
     if stdio:
         components.append({'id': 'm', 'provider': 'mcp_client', 'config': {'transport': 'stdio'}})
     t = _env_task(pipeline={'components': components})
