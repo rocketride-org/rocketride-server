@@ -1534,6 +1534,8 @@ def _read_with_version(backend, collection):
     while offset is not None:
         body = _page(backend, collection, offset, version=first['version'])
         assert body['version'] == first['version']
+        # Every page moves on, as the reader requires: a next that did not would ask for the same page for ever
+        assert body['next'] is None or (isinstance(body['next'], int) and body['next'] > offset)
         pages.append(body['text'])
         offset = body['next']
     return first['version'], pages
@@ -1855,6 +1857,24 @@ def _check_stale_version_over_the_byte_cap_is_refused_as_changed(backend, collec
         assert failure.value.kind == KIND_OVERFLOW
         # Read alone only for a version that could be stale; none asked reads nothing more
         assert read_alone == (['a'] if asked else [])
+    # The version read meeting the operation's deadline is that timeout, never the overflow: the transaction ends on
+    # it as on any statement past its bound. Failing first: every failure of the read answered the overflow. Another
+    # refusal of the door's own still leaves the overflow as the answer
+    import psycopg2.extensions
+
+    for raised, kind in (
+        (DoorQueryFailure(KIND_TIMEOUT, 'the deadline passed'), KIND_TIMEOUT),
+        (psycopg2.extensions.QueryCanceledError('canceling statement due to statement timeout'), KIND_TIMEOUT),
+        (DoorQueryFailure(KIND_QUERY, 'refused'), KIND_OVERFLOW),
+    ):
+
+        def failing(self, cur, coll, object_id, raised=raised):
+            raise raised
+
+        monkeypatch.setattr(store_class, 'render_version', failing)
+        with pytest.raises(DoorQueryFailure) as failure:
+            _page(backend, collection, 3, version=version)
+        assert failure.value.kind == kind
 
 
 def test_a_stale_version_is_refused_as_changed_where_a_chunk_grew_past_the_byte_cap_on_sqlite(

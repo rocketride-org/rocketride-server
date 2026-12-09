@@ -3703,7 +3703,13 @@ class VectorBackend:
                         raise
                     try:
                         version = store.render_version(cur, collection, object_id)
-                    except Exception:  # noqa: BLE001 - the overflow is the answer when the version cannot be read
+                    except DoorQueryFailure as caught:
+                        # The operation's deadline reached while the version was read is that timeout, which the
+                        # transaction ends on (aborted inside a handle's own), never the overflow; a database error
+                        # reaches the transaction's handling the same way, by not being caught here. Only another
+                        # refusal of the door's own leaves the overflow as the answer
+                        if caught.kind == KIND_TIMEOUT:
+                            raise
                         raise failure from None
                     if version == asked:
                         raise
