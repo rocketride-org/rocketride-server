@@ -93,10 +93,17 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
     // reads one format, so a pipeline that does not say it is in that
     // format cannot be run on a guess. The sentence says what to add.
     //
-    // An int exactly 2. A bool is refused explicitly, because `true` would
-    // otherwise read as 1 and a pipeline is not marked by accident
-    if (!pipeline.isMember("schema") || pipeline["schema"].isBool()
-        || !pipeline["schema"].isInt() || pipeline["schema"].asInt() != 2)
+    // AN INTEGER EXACTLY 2, TESTED BY ITS TYPE. isInt() is not the test: it
+    // answers true for a REAL that happens to be integral and in range
+    // (jsonCpp.cpp Value::isInt, the realValue branch), so `2.0` would pass
+    // it. The stored type is asked instead, which admits intValue and
+    // uintValue and nothing else - so 2.0 (realValue), true (booleanValue),
+    // "2" (stringValue) and null (nullValue) are each refused by the same
+    // line, and a marker is something written rather than computed
+    const auto &marker = pipeline["schema"];
+    const bool integer = marker.type() == json::intValue
+                         || marker.type() == json::uintValue;
+    if (!pipeline.isMember("schema") || !integer || marker.asInt() != 2)
         return APERR(Ec::InvalidParam,
                      "this pipeline does not say which shape it is in: add "
                      "\"schema\": 2 to the pipeline, beside its components");
@@ -119,11 +126,10 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
     for (json::Value::ArrayIndex pos = 0; pos < components().size(); ++pos) {
         auto &component = components()[pos];
 
-        // [Rule 1-5] Validate basic structure of each component
+        // The component's own structure: see validateComponent
         if (auto ccode = validateComponent(component)) return ccode;
 
-
-        // [Rule 5] Check that the component's "id" is unique
+        // Each component id must be unique across the pipeline
         Text id = component["id"].asString();
         if (!ids.emplace(id, pos).second)
             return APERR(Ec::InvalidParam, "Duplicate component", id);
@@ -343,12 +349,8 @@ Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
         return APERR(Ec::InvalidParam, "Component", id,
                      "config 'type' must be a string");
 
-    // [Rule 7] A setting that exists ONLY as a sealed value cannot be run,
     return {};
 }
-
-
-
 
 /**
  * @brief Whether or not the source of the pipeline specified.

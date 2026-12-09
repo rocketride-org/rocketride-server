@@ -480,6 +480,43 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
 }
 
 //-----------------------------------------------------------------------------
+// AN OLD PROVIDER NAME IS NOW AN UNKNOWN PROVIDER
+//
+// upgradeComponent renamed a few providers as a pipeline ran - tool_falkordb
+// to graph_falkordb and db_neo4j to graph_neo4j, when those nodes moved onto
+// the graph base class - and refused the three removed Outlook services by
+// name. Nothing converts now, so a pipeline still naming one of them is
+// refused as any unknown provider is.
+//
+// This case exists so the change is visible as the person experiences it
+// rather than only as a deletion in a diff: what they get is an unknown
+// provider, and the answer is to re-save the pipeline from the editor.
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::an old provider name is not renamed any more") {
+    const auto pipelineNaming = [](TextView provider) {
+        return _ts(R"({"pipeline": {"schema": 2, "source": "s",
+            "components": [{"id": "s", "provider": ")",
+                   provider, R"(", "config": {}}]}})");
+    };
+
+    // The rename is gone: this is not turned into graph_falkordb
+    PipelineConfig renamed(pipelineNaming("tool_falkordb"));
+    auto ccode = renamed.validate(false);
+    REQUIRE(ccode);
+    REQUIRE(renamed.root()["pipeline"]["components"][0u]["provider"].asString()
+            == "tool_falkordb");
+
+    // And a removed service is refused the same ordinary way, with no
+    // special sentence of its own any more
+    PipelineConfig removed(pipelineNaming("outlook-personal"));
+    REQUIRE(removed.validate(false));
+
+    // The control: a provider the engine has still validates
+    PipelineConfig known(pipelineNaming("webhook"));
+    REQUIRE_NO_ERROR(known.validate(false));
+}
+
+//-----------------------------------------------------------------------------
 // A SEALED BLOCK IS NOT READ AT ALL: NOT OPENED, NOT CHECKED, NOT REFUSED.
 //
 // Two refusals used to live here and both are gone with the conversion work:

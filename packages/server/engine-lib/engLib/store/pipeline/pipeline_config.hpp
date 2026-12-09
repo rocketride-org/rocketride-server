@@ -45,7 +45,6 @@ public:
     Error validate(bool sourceRequired = true) noexcept;
     static Error validateComponent(const json::Value &component) noexcept;
 
-
     static void addError(json::Value &root, const Error &ccode,
                          TextView id = {}) noexcept;
     void addError(const Error &ccode, TextView id = {}) noexcept;
