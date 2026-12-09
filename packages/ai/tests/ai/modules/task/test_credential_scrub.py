@@ -128,14 +128,27 @@ def test_a_capped_traces_preview_cut_inside_a_value_has_that_tail_masked(control
 def test_an_event_takes_the_held_forms_once_however_many_strings_it_holds(control, monkeypatch):
     """The lock and the merge are paid once per event, never per string a trace or a status carries."""
     credential_scrub.register_values(control, [SECRET])
-    taken = []
-    real = credential_scrub._snapshot
-    monkeypatch.setattr(credential_scrub, '_snapshot', lambda keys: taken.append(keys) or real(keys))
+
+    class _CountingLock:
+        """The module's lock, counting each time it is taken."""
+
+        def __init__(self, lock):
+            self.lock, self.taken = lock, 0
+
+        def __enter__(self):
+            self.taken += 1
+            return self.lock.__enter__()
+
+        def __exit__(self, *exc):
+            return self.lock.__exit__(*exc)
+
+    counting = _CountingLock(credential_scrub._lock)
+    monkeypatch.setattr(credential_scrub, '_lock', counting)
     body = {'trace': {'rows': [{'text': f'row {n} {SECRET}'} for n in range(200)]}}
 
     credential_scrub.mask_event('apaevt_trace', body, [control])
 
-    assert len(taken) == 1
+    assert counting.taken == 1, counting.taken
     assert all(row['text'].endswith('***') for row in body['trace']['rows'])
 
 
