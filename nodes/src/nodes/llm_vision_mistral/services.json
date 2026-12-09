@@ -186,6 +186,27 @@
 		"description": "The Mistral AI API, with an API key.",
 		"properties": ["llm_vision_mistral.apikey"]
 	},
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node: a
+	//		dummy key, since the mocked SDK sends nothing.
+	//
+	"test": {
+		"profiles": ["mistral-large-2512"],
+		"connection": { "secretFields": { "apikey": "mistral-mock-placeholder-for-tests" } }, // gitleaks:allow
+		"outputs": ["text"],
+		"timeout": 30,
+		"cases": [
+			{
+				"name": "Vision node returns mock response for image input",
+				"image": "images/ocr_test_text.png",
+				"expect": {
+					"text": { "contains": "Mock LLM response" }
+				}
+			}
+		]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "mistral-large-3",
