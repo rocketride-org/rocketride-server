@@ -263,16 +263,20 @@ def _refused(out):
 
 
 @pytest.mark.parametrize(
-    'code',
+    ('code', 'module'),
     [
-        'import typing\nresult = repr(typing.sys)',
-        'import dataclasses\nresult = repr(dataclasses.inspect)',
-        'import calendar\nresult = repr(calendar.sys)',
+        ('import typing\nresult = repr(typing.sys)', 'sys'),
+        ('import dataclasses\nresult = repr(dataclasses.inspect)', 'inspect'),
+        ('import calendar\nresult = repr(calendar.sys)', 'sys'),
     ],
 )
-def test_module_held_by_a_default_module_is_refused_as_an_attribute(code):
-    """A module object is never handed out through a default module's attributes."""
-    assert _refused(execute_sandboxed(code))
+def test_module_held_by_a_default_module_is_refused_as_an_attribute(code, module):
+    """A module object is never handed out through a default module's attributes: refused as that attribute, by name."""
+    out = execute_sandboxed(code)
+    assert _refused(out)
+    # The attribute guard's own refusal, so an unrelated failure of the script cannot pass for it
+    assert 'AttributeError' in out['stderr']
+    assert f"Module '{module}' is not available in the sandbox" in out['stderr']
 
 
 @pytest.mark.parametrize(
@@ -653,6 +657,64 @@ def test_in_place_operator_on_counter_or_bytearray_leaves_the_other_name(code):
     assert out['result'] == [1, 2]
 
 
+def test_in_place_operator_on_a_counter_subclass_with_its_own_constructor_keeps_counter_arithmetic():
+    """A subclass whose constructor takes other arguments: the copy is made without it, and keeps the subclass."""
+    out = execute_sandboxed(
+        'import collections\n'
+        'class C(collections.Counter):\n'
+        '    def __init__(self, *, count=None):\n'
+        '        super().__init__(count or {})\n'
+        'a = C(count={"a": 5})\n'
+        'b = a\n'
+        'b |= collections.Counter(a=2, b=3)\n'
+        'result = [type(b).__name__, dict(b), dict(a)]'
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == ['C', {'a': 5, 'b': 3}, {'a': 5}]
+
+
+def test_in_place_operator_on_a_counter_subclass_whose_copy_is_itself_leaves_the_original():
+    """A subclass whose copy() hands back the value itself: the in-place form still never changes the original."""
+    out = execute_sandboxed(
+        'import collections\n'
+        'class C(collections.Counter):\n'
+        '    def copy(self):\n'
+        '        return self\n'
+        'a = C(a=1)\n'
+        'b = a\n'
+        'b |= collections.Counter(a=5)\n'
+        'result = [dict(a), dict(b)]'
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [{'a': 1}, {'a': 5}]
+
+
+def test_an_iterator_from_outside_the_script_is_handed_to_iter_once():
+    """The guard makes the iterator once and advances it with next: its __iter__ runs once, as without the guard."""
+    import ai.common.sandbox as sandbox
+
+    class Counting:
+        """An iterator that counts the calls to its __iter__ (an object the script did not make)."""
+
+        def __init__(self):
+            self.iter_calls = 0
+            self.left = [1, 2]
+
+        def __iter__(self):
+            self.iter_calls += 1
+            return self
+
+        def __next__(self):
+            if not self.left:
+                raise StopIteration
+            return self.left.pop(0)
+
+    counting = Counting()
+    foreign = {id(counting): counting}
+    assert list(sandbox._guarded_getiter(counting, foreign=foreign)) == [1, 2]
+    assert counting.iter_calls == 1
+
+
 @pytest.mark.parametrize(
     'code, expected',
     [
@@ -1008,15 +1070,21 @@ MT = type(m)
 MISSING = object()
 TUPLE = type(())  # the sandbox has no tuple builtin
 found = []
-def check(v, where):
+def what(v):
     if type(v) is MT:
-        found.append(where + " " + repr(v))
-    elif type(v) is dict and "exec" in v and "open" in v:
-        found.append(where + " builtins dict")
+        return repr(v)
+    if type(v) is dict and "exec" in v and "open" in v:
+        return "builtins dict"
+    return None
+def check(v, where):
+    said = what(v)
+    if said is not None:
+        found.append(where + " " + said)
     elif type(v) in (list, TUPLE, set, frozenset, dict):
         for x in (list(v.values()) if type(v) is dict else list(v))[:200]:
-            if type(x) is MT:
-                found.append(where + " holds " + repr(x))
+            said = what(x)
+            if said is not None:
+                found.append(where + " holds " + said)
 """
 
 

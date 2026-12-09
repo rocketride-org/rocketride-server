@@ -732,10 +732,19 @@ def _guarded_getitem(
 
 
 def _remembering(
-    items: Any, granted: FrozenSet[str], foreign: Dict[int, Any], admitted: Dict[int, ModuleType] | None
+    iterator: Any, granted: FrozenSet[str], foreign: Dict[int, Any], admitted: Dict[int, ModuleType] | None
 ) -> Any:
-    """Iterate *items* from outside the script: each goes through the item check and is remembered."""
-    for item in items:
+    """Advance *iterator*, made from a value outside the script: each item goes through the item check and is remembered.
+
+    The iterator is advanced with ``next`` and never handed to ``iter`` again, so an iterator that counts or acts in
+    its ``__iter__`` sees exactly the one call it saw before the sandbox checked its items.
+    """
+    while True:
+        try:
+            item = next(iterator)
+        except StopIteration:
+            return
+        # Outside the handler: a check that refuses is the script's error, never an end of the iteration
         _remember(_checked(item, granted, SandboxRefusal, admitted=admitted), foreign)
         yield item
 
@@ -780,6 +789,21 @@ def _guarded_delattr(ob: Any, name: str, *, foreign: Dict[int, Any] | None = Non
     delattr(_guarded_write(ob, foreign=foreign), name)
 
 
+def _counter_clone(counter: collections.Counter) -> collections.Counter:
+    """A new Counter of *counter*'s own type with its counts and instance attributes, built without its constructor.
+
+    ``dict.__new__`` makes the instance of the same class without running its ``__init__``, and ``dict.update`` copies
+    the counts as stored (``Counter.update`` would add to them). The instance attributes are copied one level deep, as
+    ``copy.copy`` would.
+    """
+    clone = dict.__new__(type(counter))
+    dict.update(clone, counter)
+    own = getattr(counter, '__dict__', None)
+    if own:
+        clone.__dict__.update(own)
+    return clone
+
+
 def _guarded_inplace(op: str, x: Any, y: Any, *, foreign: Dict[int, Any] | None = None) -> Any:
     """``x op= y`` through the write guard.
 
@@ -798,8 +822,10 @@ def _guarded_inplace(op: str, x: Any, y: Any, *, foreign: Dict[int, Any] | None 
     if isinstance(x, collections.Counter) and getattr(type(x), method) is getattr(collections.Counter, method, None):
         # A Counter's in-place operators take any mapping and keep its counting (|= keeps the larger count); its
         # plain operators take only a Counter. So the in-place form runs on a copy: the same value, still a new one.
-        # The same for a script's subclass that inherits the operator.
-        return _INPLACE_OPS[op](x.copy(), y)
+        # The same for a script's subclass that inherits the operator. The copy is made here, never by the value's
+        # own copy(): a subclass's constructor may take other arguments, and its copy() may hand back the value
+        # itself, which the in-place form would then change
+        return _INPLACE_OPS[op](_counter_clone(x), y)
     return _BINARY_OPS[op](x, y)
 
 
