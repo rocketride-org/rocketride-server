@@ -363,6 +363,29 @@ def _constraints_args(constraints_path: str, exe_dir: str) -> list[str]:
     return []
 
 
+#: How every uv install the engine runs places a package's files: copied out of uv's cache, never linked to it.
+_UV_LINK_MODE_ARGS = ['--link-mode', 'copy']
+
+
+def _link_mode_args() -> list[str]:
+    """
+    ``--link-mode copy`` for a uv install: the engine's site-packages never shares a file with uv's cache.
+
+    uv links an install's files to its own cache by default (hardlinks on
+    Windows and Linux, copy-on-write clones on macOS). A hardlinked file has
+    two names and one content, so anything that later writes the file in
+    place, a copy of another engine's packages over this one included, also
+    rewrites the cache entry, and every later install of that version, by any
+    engine on the machine, gets the rewritten files. Copying costs the disk of
+    a second copy and the time to write it; the cache is unchanged by anything
+    done to an installed file.
+
+    Returns:
+        The arguments to add to a ``uv pip install`` or ``uv pip sync``.
+    """
+    return list(_UV_LINK_MODE_ARGS)
+
+
 def _get_overrides_path() -> str:
     """Path of the combined overrides file in the engine cache."""
     return os.path.join(engine_cache_dir(), 'overrides-combined.txt')
@@ -1710,6 +1733,7 @@ def _converge_installed(lock: ConstraintsLock, constraints_path: str) -> None:
         os.path.relpath(constraints, exe_dir),
         '--excludes',
         os.path.relpath(_write_excludes_file(), exe_dir),
+        *_link_mode_args(),
     ]
     args.extend(_write_excludes_args(hook_excludes, exe_dir))
     args.extend(_override_args(exe_dir))
@@ -2437,6 +2461,7 @@ def _install_requirements_inner(requirements_path: str, constraints_path: str):
     uv_args.extend(_constraints_args(constraints_path, exe_dir))
     uv_args.extend(_write_excludes_args(hook_excludes, exe_dir))
     uv_args.extend(_override_args(exe_dir))
+    uv_args.extend(_link_mode_args())
 
     # Run uv and stream output (heartbeat is already running from the caller)
     debug(f'Install: {uv_args}')
@@ -2602,6 +2627,9 @@ def main():
             # For install/sync commands, add constraints file if available
             if sys.argv[1] in ('install', 'sync'):
                 uv_args.extend(_constraints_args(_get_constraints_path(), exe_dir))
+                # Copied, never linked to uv's cache, unless the caller chose a link mode itself
+                if not any(arg == '--link-mode' or arg.startswith('--link-mode=') for arg in sys.argv[2:]):
+                    uv_args.extend(_link_mode_args())
 
             # Run uv
             result = subprocess.run(uv_args, cwd=exe_dir)
