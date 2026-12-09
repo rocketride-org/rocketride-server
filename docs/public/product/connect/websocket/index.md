@@ -1,5 +1,6 @@
 ---
 title: WebSocket protocol
+description: "The RocketRide engine's native WebSocket protocol: connection, message format, lanes by MIME type, keepalive and timeouts, for debugging or custom clients."
 sidebar_label: WebSocket
 ---
 
@@ -29,7 +30,8 @@ send so you can debug, trace, or build your own client.
   of the control (never persist it; `execute` returns the task's `address` beside
   it).
   Cloud requires a key. The SDKs and the CLI also need one for a local engine;
-  an engine started without a key (no `RR_APIKEY`) accepts any non-empty value.
+  an engine started without a key (no `RR_APIKEY`) accepts any non-empty value,
+  and only starts that way on `127.0.0.1` or `localhost`.
 
 The default port is applied only when the URI omits one, point the client at a
 different host or port to reach a remote or self-hosted engine.
@@ -313,6 +315,9 @@ reads that lane; anything unmatched falls through to the raw/tags lane.
 | anything else, or no reader above | raw, delivered on `tags` |
 
 The prefix `lane/<name>` bypasses detection and targets a lane directly.
+
+On the `json` lane a body nested deeper than 256 levels (objects and arrays
+inside one another) fails the request.
 
 On the `text` lane the body is decoded as UTF-8 and delivered as **one** text when
 the pipe closes, however many `write` calls carried it. A node such as `question`

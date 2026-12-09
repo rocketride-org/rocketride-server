@@ -30,6 +30,9 @@ import httpx
 import pytest
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
+from ._operator_ca import built_contexts, certifi_names, common_names, no_operator_ca, operator_ca
+from ._operator_ca import private_ca as _operator_private_ca
+
 # ---------------------------------------------------------------------------
 # Stubs
 # ---------------------------------------------------------------------------
@@ -193,6 +196,9 @@ def _build_import_stubs() -> dict:
     ai_schema = types.ModuleType('ai.common.schema')
     ai_schema.Question = _StubQuestion
     ai_schema.Answer = _StubAnswer
+    # The real sanitizer, not a stand-in: the client's error text is asserted as it sanitizes it.
+    # Imported before the stub packages go in, so it comes from the real ``ai.common``.
+    ai_egress_chat = importlib.import_module('ai.common.egress_chat')
 
     return {
         'rocketlib': rocketlib,
@@ -202,6 +208,7 @@ def _build_import_stubs() -> dict:
         'ai.common.utils': ai_utils,
         'ai.common.config': ai_config,
         'ai.common.schema': ai_schema,
+        'ai.common.egress_chat': ai_egress_chat,
     }
 
 
@@ -347,21 +354,24 @@ _CALL_DEFAULTS = {
     'db_description': '',
     'max_attempts': 3,
     'max_execute_rows': 25000,
-    'allow_execute': True,
-    'allow_destructive_load': False,
     'job_timeout_secs': 30,
     'async_after_ms': 5000,
 }
 
 
 def _global(**overrides):
-    """An IGlobal as beginGlobal leaves it, plus the test's call settings and one caller's state beside it."""
+    """An IGlobal as beginGlobal leaves it, plus the test's call settings and one caller's state beside it.
+
+    The two gates are the control's (IGlobal state): execute on and destructive loads off unless a test says otherwise.
+    """
     g = iglobal_mod.IGlobal()
     g.client = SimpleNamespace()
     g.database_id = ''
     g.attached = False
     g.ttl = '24h'
     g.area = 'area-1'
+    g.allow_execute = True
+    g.allow_destructive_load = False
     # Test input carried beside the global, NOT global state: the settings the
     # next call carries and the state store the server keeps for the caller
     g.call = dict(_CALL_DEFAULTS)
@@ -614,6 +624,42 @@ def test_4xx_raises_runtime_error_with_body_snippet():
     c, _ = _client([_Resp(400, text='bad sql')])
     with pytest.raises(client_mod.HotdataError, match='bad sql'):
         c.get_query_run('run-1')
+
+
+def test_an_api_error_body_reaches_the_error_sanitized():
+    """The body can echo what the request carried: its key and URLs leave, and it is one line."""
+    body = (
+        'invalid request\n'
+        'Authorization: Bearer hd-live-0123456789abcdefghijklmnop\n'
+        'see https://api.hotdata.dev/v1/databases/db-1?token=abc'
+    )
+    c, _ = _client([_Resp(400, text=body)])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.get_query_run('run-1')
+
+    message = str(raised.value)
+    assert message.startswith('hotdata: GET /v1/query-runs/run-1 failed with HTTP 400: invalid request')
+    assert 'hd-live-0123456789' not in message and 'api.hotdata.dev' not in message
+    assert '\n' not in message
+
+
+def test_a_storage_error_body_reaches_the_error_sanitized():
+    """A storage host's error echoes the signing request: its access key id and signature leave."""
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>SignatureDoesNotMatch</Code>'
+        '<AWSAccessKeyId>AKIAIOSFODNN7EXAMPLE</AWSAccessKeyId>'
+        '<SignatureProvided>9f2b6c1d4e8a7b3c5d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e</SignatureProvided>'
+        '</Error>'
+    )
+    c, _ = _client([_slot(), _Resp(403, text=body)])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.upload_bytes(b'{"a":1}\n', 't.ndjson')
+
+    message = str(raised.value)
+    assert message.startswith('hotdata: upload PUT to bucket.storage.example failed with HTTP 403: ')
+    assert 'SignatureDoesNotMatch' in message
+    assert 'AKIAIOSFODNN7EXAMPLE' not in message and '9f2b6c1d4e8a7b3c' not in message
+    assert '\n' not in message
 
 
 # ---------------------------------------------------------------------------
@@ -1064,38 +1110,58 @@ def _private_ca() -> str:
 
 
 def test_a_connections_ca_is_trusted_beside_the_usual_roots_never_instead_of_them(monkeypatch):
-    import ssl
-
-    import certifi
-
-    # The contexts the start builds, as real ones
-    built = []
-
-    def create_default_context(*args, **kwargs):
-        context = ssl.create_default_context(*args, **kwargs)
-        built.append(context)
-        return context
-
-    monkeypatch.setattr(iglobal_mod, 'ssl', SimpleNamespace(create_default_context=create_default_context))
-    usual = ssl.create_default_context(cafile=certifi.where()).get_ca_certs()
+    # The usual roots, the server's outbound CA and the connection's own for the API client; the uploads client,
+    # which reaches the storage URL an upload names, the usual roots and the server's CA
+    operator_ca(monkeypatch, 'Hotdata test operator CA')
+    built = built_contexts(monkeypatch)
 
     g = _begun(server=_server(customEndpoint='https://hd.internal.example/', caCertificate=_private_ca()))
     try:
-        [context] = built
-        trusted = context.get_ca_certs()
-        subjects = [dict(part[0] for part in cert['subject']).get('commonName') for cert in trusted]
-        assert 'Hotdata test private CA' in subjects, 'the connection CA is trusted'
-        assert len(trusted) == len(usual) + 1, 'the usual roots are kept beside it'
+        api, uploads = built
+        assert common_names(api) == [*certifi_names(), 'Hotdata test operator CA', 'Hotdata test private CA']
+        assert common_names(uploads) == [*certifi_names(), 'Hotdata test operator CA']
     finally:
         g.endGlobal()
 
 
 def test_no_ca_keeps_the_clients_default_trust(monkeypatch):
-    def create_default_context(*_args, **_kwargs):
-        raise AssertionError('no context is built without a CA')
+    # With no CA on the connection and none on the server, no context is needed: both clients keep httpx's default
+    no_operator_ca(monkeypatch)
+    built = built_contexts(monkeypatch)
+    g = _begun()
+    try:
+        assert built == []
+    finally:
+        g.endGlobal()
 
-    monkeypatch.setattr(iglobal_mod, 'ssl', SimpleNamespace(create_default_context=create_default_context))
-    _begun().endGlobal()
+
+def test_both_clients_go_through_the_servers_outbound_proxy_trusting_its_ca(monkeypatch):
+    """With the server's outbound setting, the API client and the uploads client send through its proxy and trust its CA."""
+    from ._real_utils import real_utils
+
+    outbound = real_utils('outbound')
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+    ca = _operator_private_ca('Hotdata test operator CA')
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(proxy='http://proxy.corp.example:3128', ca_pem=ca))
+
+    # The keywords each client is built with (the node's two, which both keep no cookies)
+    built = []
+    real = httpx.Client
+
+    def recording(**kwargs):
+        if 'cookies' in kwargs:
+            built.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(httpx, 'Client', recording)
+    g = _begun()
+    try:
+        assert len(built) == 2, 'the API client and the uploads client'
+        for kwargs in built:
+            assert kwargs['trust_env'] is False and kwargs['proxy'] == 'http://proxy.corp.example:3128'
+            assert 'Hotdata test operator CA' in common_names(kwargs['verify'])
+    finally:
+        g.endGlobal()
 
 
 def test_a_refused_fetch_fails_the_start_with_its_code():
@@ -2044,13 +2110,29 @@ def test_answers_lane_keeps_a_multi_key_object_as_one_row():
     assert rows == [{'room': 'room-1', 'notes': ['C4', 'G4']}]
 
 
-def test_answers_lane_rejects_prose_with_the_text_quoted():
-    """Silently skipping would leave an empty table with nothing to explain it."""
+def test_answers_lane_rejects_prose_without_quoting_it(monkeypatch):
+    """Silently skipping would leave an empty table with nothing to explain it.
+
+    The error says what was wrong and how to fix it, and names the text by its
+    length and its first character's kind only: the text is the caller's, and
+    the error is logged.
+    """
+    logged = []
+    monkeypatch.setattr(iinstance_mod, 'error', lambda message, *_a, **_k: logged.append(str(message)))
     g = _loaded_global()
     g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
     inst = _instance(g)
-    with pytest.raises(ValueError, match='I looked at the data'):
-        inst.writeAnswers(_StubAnswer('I looked at the data and found nothing of note.'))
+    prose = 'I looked at the data: SENTINEL-QX7 is the patient and nothing else is of note.'
+    with pytest.raises(ValueError) as raised:
+        inst.writeAnswers(_StubAnswer(prose))
+
+    message = str(raised.value)
+    assert 'SENTINEL' not in message and 'looked at' not in message
+    assert f'{len(prose)} characters of text that is not JSON, starting with a letter' in message
+    assert 'Instruct the upstream node to reply with only the row(s) as JSON' in message
+    # The lane logs the error before it raises it again: the log carries no more of the text
+    assert logged
+    assert not any('SENTINEL' in line for line in logged + _WARNING_CALLS + _DEBUG_CALLS)
 
 
 def test_answers_lane_rejects_a_list_of_scalars():
@@ -2070,6 +2152,20 @@ def test_answers_lane_rejects_a_partly_malformed_batch():
         inst.writeAnswers(_StubAnswer('[{"id": 1}, "unavailable", {"id": 2}]'))
 
 
+def test_a_rows_envelope_of_scalars_is_refused_naming_the_reserved_key_not_the_callers():
+    """The error names ``rows`` itself: the payload's own key, in whatever casing, is not quoted."""
+    with pytest.raises(ValueError) as raised:
+        iinstance_mod._rows_from_payload({'ROWS': [1, 2]})
+    assert str(raised.value) == 'db_hotdata: "rows" must hold objects, not scalars or lists'
+
+
+@pytest.mark.parametrize('key', ['k' * 500, 'rows\n\x1b[31mQX7'])
+def test_a_key_that_is_not_the_envelope_is_one_row_and_no_error(key):
+    """Only a casing of ``rows`` is the envelope: a long key, or one with control characters, reaches no error."""
+    payload = {key: [1, 2]}
+    assert iinstance_mod._rows_from_payload(payload) == [payload]
+
+
 def test_answers_lane_finds_the_row_after_an_unrelated_json_value():
     """The first decodable value in the prose is often not the row. Taking it and
     giving up would discard an answer that is right there.
@@ -2082,6 +2178,21 @@ def test_answers_lane_treats_an_empty_object_as_no_rows():
     g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
     inst = _instance(g)
     inst.writeAnswers(_StubAnswer('{}'))
+
+
+def test_answers_lane_treats_an_empty_rows_envelope_as_no_rows():
+    g = _loaded_global()
+    g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
+    inst = _instance(g)
+    inst.writeAnswers(_StubAnswer('{"rows": []}'))
+
+
+def test_answers_lane_rejects_a_bare_scalar():
+    g = _loaded_global()
+    g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
+    inst = _instance(g)
+    with pytest.raises(ValueError, match='got int'):
+        inst.writeAnswers(_StubAnswer('5'))
 
 
 def test_answers_lane_ignores_blank_text():
@@ -2818,21 +2929,85 @@ def test_a_registry_full_of_pending_loads_refuses_a_new_reservation():
     assert 'fp-0' not in g.node_state.get('db_hotdata.loads')
 
 
-def test_two_calls_on_one_global_carry_their_own_gates_and_tables():
-    """One control: the destructive-load gate and the target table are each call's own."""
+def test_two_calls_on_one_global_share_its_gate_and_carry_their_own_tables():
+    """One control: the destructive-load gate is the control's, the target table each call's own."""
     uploads = []
-    g = _load_global(uploads)
+    g = _load_global(uploads, destructive=True)
     tables = []
     g.client.load_table = lambda **kw: tables.append(kw['table']) or {'row_count': 1}
     first = _instance(g)
-    first._settings = dict(g.call, allow_destructive_load=True)
     second = _instance(g)
 
     first.load_data({'table': 'orders', 'rows': [{'a': 1}], 'mode': 'replace'})
-    with pytest.raises(Exception, match='allow_destructive_load|destructive'):
-        second.load_data({'table': 'orders', 'rows': [{'a': 1}], 'mode': 'replace'})
-    assert tables == ['orders']
+    second.load_data({'table': 'customers', 'rows': [{'a': 1}], 'mode': 'replace'})
+    assert tables == ['orders', 'customers']
     assert first.IGlobal is second.IGlobal
+
+
+@pytest.mark.parametrize('mode', ['replace', 'update', 'delete'])
+def test_a_call_cannot_turn_destructive_loads_on(mode):
+    """The control's config says no: a call's settings that say allow_destructive_load=true load nothing."""
+    uploads = []
+    g = _load_global(uploads, destructive=False)
+    tables = []
+    g.client.load_table = lambda **kw: tables.append(kw['table']) or {'row_count': 1}
+    inst = _instance(g)
+    # A call's settings that say otherwise
+    inst._settings = dict(g.call, allow_destructive_load=True)
+
+    with pytest.raises(ValueError, match='allow_destructive_load'):
+        inst.load_data({'table': 'orders', 'rows': [{'a': 1}], 'mode': mode, 'key': ['a']})
+    assert tables == [] and uploads == []
+
+
+def test_a_call_cannot_turn_execute_on():
+    """The control's config says no: a call's settings that say allow_execute=true run no SQL."""
+    inst = _instance(_global(allow_execute=False))
+    ran = []
+    inst._run_sql = lambda sql, limit: ran.append(sql) or {'rows': []}
+    # A call's settings that say otherwise
+    inst._settings = dict(inst.IGlobal.call, allow_execute=True)
+
+    with pytest.raises(RuntimeError, match='allow_execute'):
+        inst.execute({'sql': 'SELECT * FROM big_table'})
+    assert ran == []
+
+
+def test_the_gates_are_the_controls_config():
+    """The control's config holds both gates (no longer params it refuses), and a call cannot send them."""
+    from rocketlib.config import ConfigError
+
+    from .framework.controls import control_config, resolved_config
+
+    config = control_config('db_hotdata', {'allow_execute': True, 'allow_destructive_load': True})
+    assert (config.allow_execute, config.allow_destructive_load) == (True, True)
+    for key in ('allow_execute', 'allow_destructive_load'):
+        with pytest.raises(ConfigError):
+            resolved_config('db_hotdata').overlay({key: True})
+
+    g = _begun(allow_execute=True, allow_destructive_load=True)
+    try:
+        assert (g.allow_execute, g.allow_destructive_load) == (True, True)
+    finally:
+        g.endGlobal()
+
+
+@pytest.mark.parametrize(
+    'cfg',
+    [
+        {},
+        {'allow_execute': None, 'allow_destructive_load': None},
+        {'allow_execute': False, 'allow_destructive_load': False},
+        {'allow_execute': 'true', 'allow_destructive_load': 1},
+    ],
+)
+def test_the_gates_are_off_unless_the_config_turns_them_on(cfg):
+    """Only an explicit true turns a gate on: a missing key, None or anything else keeps it off."""
+    g = _begun(**cfg)
+    try:
+        assert (g.allow_execute, g.allow_destructive_load) == (False, False)
+    finally:
+        g.endGlobal()
 
 
 def test_pending_envelope_is_matched_case_insensitively():

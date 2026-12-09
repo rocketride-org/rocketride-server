@@ -33,17 +33,21 @@ its service's credentials ``when`` gives it one, and beginGlobal fetches it
 (``self.server.credentials('github')``). A GitHub App and a map's rows (with
 the PAT branch's token for the repositories no row names) keep their settings
 in the pipe's config. Every credential reaches GitHub directly.
-The default repository, the read-only gate, the tool allowlist, the GraphQL
-gate and response cap and the rate-limit retry policy are each call's settings
-(``IInstance._options``). The schema validates the scalars; ``node_config``
-keeps the semantic checks it cannot express and ``IValidator`` runs the same
-readers at save time. Which credential serves a call, and the installation
+The read-only gate, the tool allowlist, the GraphQL mutation gate and the
+rate-limit retry policy are the node's configuration too, read here once
+(``node_config.read_control_options``): each widens what a call may do with
+the credential, so no call can change them. The default repository and the
+GraphQL response cap are each call's settings (``IInstance._options``). The
+schema validates the scalars; ``node_config`` keeps the semantic checks it
+cannot express and ``IValidator`` runs the same readers at save time. Which credential serves a call, and the installation
 tokens it mints, live in ``credentials``.
 """
 
 from __future__ import annotations
 
 from rocketlib import IGlobalBase
+
+from ai.common.utils import no_cookie_session
 
 from . import credentials, github_client, node_config
 
@@ -67,38 +71,95 @@ class IGlobal(IGlobalBase):
     # True when the node's token is its GitHub connection's (a PAT node with no map).
     on_connection: bool = False
 
+    # This control's compiled redaction patterns, built in beginGlobal and dropped in endGlobal.
+    redactor: github_client.Redactor | None = None
+
+    #: The one HTTP session this control's requests go through; built at start, closed at end.
+    session = None
+
+    #: Whether every write, and every GraphQL mutation, is refused (the node's setting); on until the start reads it
+    read_only: bool = True
+    #: The tools the node publishes and accepts calls for; empty means every tool (the node's setting)
+    tools: frozenset = frozenset()
+    #: Whether graphql may run a mutation when read-only mode is off (the node's setting)
+    graphql_allow_mutations: bool = False
+    #: How long, and how often, a call waits out a GitHub rate limit (the node's settings)
+    retry_policy: github_client.RetryPolicy = github_client.RetryPolicy()
+
     def beginGlobal(self) -> None:
-        """Read the auth branch and the map; on the connection, fetch its token.
+        """Read the gates, the allowlist, the retry policy, the auth branch and the map; fetch a connection's token.
 
         Raises:
-            ValueError: A missing or malformed auth field or map row (``node_config``).
+            ValueError: A missing or malformed auth field or map row, an allowlist naming a tool
+                this node does not implement, or a retry setting out of its range (``node_config``).
         """
         # The resolved config: the active authType branch flattened beside the
         # options, every scalar typed and ranged by the schema
         cfg = self.config
 
+        # The node's settings, not params: a call cannot widen them. Read before any
+        # credential is touched, so a bad value fails the start with nothing opened
+        from .IInstance import validate_tool_names
+
+        options = node_config.read_control_options(cfg)
+        self.read_only = options['readOnly']
+        self.tools = validate_tool_names(options['tools'])
+        self.graphql_allow_mutations = options['graphqlAllowMutations']
+        self.retry_policy = github_client.RetryPolicy(
+            budget_seconds=options['rateLimitBudgetSeconds'], max_retries=options['rateLimitMaxRetries']
+        )
+
         auth = node_config.read_auth(cfg)
         self.auth_type = auth['authType']
         self.credential_map = auth.get('credentialMap')
         self._credential = None
+        # This control's own redaction patterns, built from its own secrets as they appear and
+        # dropped in endGlobal: nothing of one caller's is held where another caller can reach it
+        self.redactor = github_client.Redactor()
+        # The one HTTP session every request of this control goes through. It reads nothing from
+        # the engine's environment and keeps no cookie, through a redirect as well as between
+        # calls, which the session requests builds for a single call does neither of.
+        self.session = no_cookie_session()
+        # The map's App rows were built while the configuration was read, with no control to own a
+        # session; they get this one, so their mints and installation lookups ride it too
+        if self.credential_map is not None:
+            self.credential_map.send_on(self.session)
         self.on_connection = bool(auth.get('connection'))
-        if self.on_connection:
-            # The connection's fields, as stored: its personal access token
-            creds = self.server.credentials('github')
-            self.token = creds.fields['pat']
-            self._credential = credentials.PatCredential(self.token)
-        elif 'appId' in auth:
-            self.app_id = auth['appId']
-            self.private_key_pem = auth['privateKeyPem']
-            self.installation_id = auth['installationId']
-            self._credential = credentials.AppCredential(
-                self.app_id, self.private_key_pem, self.installation_id, auth['rawKey']
-            )
-        elif 'token' in auth:
-            self.token = auth['token']
-            self._credential = credentials.PatCredential(self.token)
+        # What follows can raise -- the credential call reaches the server, and a connection whose
+        # fields are not what this node expects raises on the lookup. A start that raises never
+        # reaches endGlobal, so the session opened above would be left for the interpreter to
+        # collect, holding its connections until it did.
+        try:
+            if self.on_connection:
+                # The connection's fields, as stored: its personal access token
+                creds = self.server.credentials('github')
+                self.token = creds.fields['pat']
+                self._credential = credentials.PatCredential(self.token)
+            elif 'appId' in auth:
+                self.app_id = auth['appId']
+                self.private_key_pem = auth['privateKeyPem']
+                self.installation_id = auth['installationId']
+                self._credential = credentials.AppCredential(
+                    self.app_id, self.private_key_pem, self.installation_id, auth['rawKey'], self.session
+                )
+            elif 'token' in auth:
+                self.token = auth['token']
+                self._credential = credentials.PatCredential(self.token)
+        except BaseException:
+            session, self.session = self.session, None
+            # The map's rows were handed this session above; say so explicitly rather than leave
+            # them holding one that is about to be closed
+            if self.credential_map is not None:
+                self.credential_map.send_on(None)
+            session.close()
+            raise
 
     def endGlobal(self) -> None:
+        # The control's gates go with it, back to the narrow defaults; its retry policy is dropped
+        self.read_only = True
+        self.tools = frozenset()
+        self.graphql_allow_mutations = False
+        self.retry_policy = None
         self.auth_type = 'pat'
         self.token = ''
         self.app_id = ''
@@ -107,9 +168,15 @@ class IGlobal(IGlobalBase):
         self.credential_map = None
         self._credential = None
         self.on_connection = False
-        # The compiled redaction patterns are keyed by the secret sets they were built from;
-        # a reused engine process must not keep this pipeline's credentials in that cache.
-        github_client._secret_pattern.cache_clear()
+        # The compiled patterns are keyed by the secret sets they were built from, so they go with
+        # the control they belong to: this one's, and no other caller's
+        redactor, self.redactor = self.redactor, None
+        if redactor is not None:
+            redactor.clear()
+        # The session is this control's too, and its connections go with it
+        session, self.session = self.session, None
+        if session is not None:
+            session.close()
 
     # -----------------------------------------------------------------------
     # Per-call credentials. ``repo`` is the call's repository; ``owner`` is used

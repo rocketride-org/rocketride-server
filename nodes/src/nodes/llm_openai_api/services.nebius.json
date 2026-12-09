@@ -47,10 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"Connects to Nebius Token Factory's OpenAI-compatible inference API.",
-		"Hosts open models (Llama, Qwen, DeepSeek) for reasoning, generation, and tool-calling. This is a branded preset of the generic OpenAI-Compatible API node, so it shares the same implementation; it reaches Nebius Token Factory only, through a Nebius connection."
-	],
+	"description": ["Connects to Nebius Token Factory's OpenAI-compatible inference API.", "Hosts open models (Llama, Qwen, DeepSeek) for reasoning, generation, and tool-calling. This is a branded preset of the generic OpenAI-Compatible API node, so it shares the same implementation; it reaches Nebius Token Factory only, through a Nebius connection."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -80,6 +77,12 @@
 	//		"credentials"), not the node's.
 	//
 	"propertyDefinitions": {
+		"llm_openai_api.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"llm_openai_api.customModel": {
 			"param": true,
 			"tool": false,
@@ -114,78 +117,34 @@
 			"enum": {
 				"meta-llama/Llama-3.3-70B-Instruct": {
 					"title": "Llama 3.3 70B Instruct",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
 				},
 				"Qwen/Qwen3-235B-A22B": {
 					"title": "Qwen3 235B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
 				},
 				"deepseek-ai/DeepSeek-V3": {
 					"title": "DeepSeek V3",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": [
-						"llm_openai_api.customModel",
-						"llm_openai_api.custom.modelTotalTokens",
-						"llm_openai_api.custom.modelOutputTokens"
-					]
+					"properties": ["llm_openai_api.customModel", "llm_openai_api.custom.modelTotalTokens", "llm_openai_api.custom.modelOutputTokens"]
 				}
 			}
 		}
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Nebius Token Factory with: a keyring
-	//		connection of the shared "nebius" type (core/services.credentials.json),
-	//		which holds the API key; the type fixes the URL to Nebius's own API. The
-	//		node's config names none and holds no key: each level (a person, a
-	//		team, the workspace) chooses a connection for the node, and the node
-	//		fetches its key when the pipeline starts.
+	//		The field of this node's Nebius Token Factory connection: its API
+	//		key, the node's own field defined above on the shared LLM API key
+	//		definition. The node reads it with self.server.credentials('nebius')
+	//		when the pipeline starts. The node reaches Nebius's own API.
 	//
-	"credentials": { "type": "nebius" },
-	"legacy": {
-		"selector": "profile",
-		"default": "llama-3-3-70b",
-		"profiles": {
-			"llama-3-3-70b": {
-				"title": "Llama 3.3 70B Instruct",
-				"model": "meta-llama/Llama-3.3-70B-Instruct",
-				"modelTotalTokens": 131072
-			},
-			"qwen3-235b": {
-				"title": "Qwen3 235B",
-				"model": "Qwen/Qwen3-235B-A22B",
-				"modelTotalTokens": 131072
-			},
-			"deepseek-v3": {
-				"title": "DeepSeek V3",
-				"model": "deepseek-ai/DeepSeek-V3",
-				"modelTotalTokens": 131072
-			},
-			"custom": {
-				"model": "",
-				"modelTotalTokens": 131072
-			}
-		},
-		"dropped": ["apikey", "base_url"],
-		"renamed": {
-			"custom.model": "customModel"
-		},
-		// A base URL off Nebius's API was a server of the user's own: refused, never re-aimed at Nebius
-		"refuse": [
-			{
-				"key": "base_url",
-				"notIn": ["https://api.tokenfactory.nebius.com/v1"],
-				"message": "this node now reaches only Nebius's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
-			}
-		]
+	"credentials": {
+		"type": "nebius",
+		"label": "Nebius",
+		"description": "The Nebius Token Factory API, with an API key.",
+		"properties": ["llm_openai_api.apikey"]
 	}
 }

@@ -278,11 +278,15 @@ def _started(node, monkeypatch, upstream: _Upstream):
 def test_the_service_declares_a_twelvelabs_credential_and_no_key():
     service = _parse_service_json(str(NODE / 'services.json'))
 
-    assert service['credentials'] == {'type': 'twelvelabs'}
-    assert 'apikey' not in json.dumps([service['properties'], service['propertyDefinitions']])
-    # A pipe written with a key converts: the key is dropped, never refused
-    assert 'apikey' in service['legacy']['dropped']
-    assert all('apikey' not in profile for profile in service['legacy']['profiles'].values())
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'twelvelabs',
+        'properties': ['twelvelabs.apikey', 'twelvelabs.customEndpoint'],
+    }
+    # The node's config holds no key: the key is the connection's form field, a secret
+    assert 'apikey' not in json.dumps(service['properties'])
+    assert service['propertyDefinitions']['twelvelabs.apikey']['secret'] is True
+    # The old-format section is gone: no pipeline is converted any more
+    assert 'legacy' not in service
 
 
 def test_the_config_holds_no_key():

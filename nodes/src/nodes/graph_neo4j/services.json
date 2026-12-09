@@ -142,8 +142,6 @@
 			"type": "boolean",
 			"title": "Allow direct query execution",
 			"default": false,
-			"param": true,
-			"tool": false,
 			"description": "Permit QuestionType.EXECUTE callers to run raw Cypher without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue Cypher directly."
 		},
 		"graph_neo4j.max_execute_rows": {
@@ -184,15 +182,5 @@
 		"graph_neo4j.max_attempts",
 		"graph_neo4j.allow_execute",
 		"graph_neo4j.max_execute_rows"
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"database": "neo4j"
-			}
-		},
-		"dropped": []
-	}
+	]
 }

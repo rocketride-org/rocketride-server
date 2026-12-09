@@ -52,7 +52,6 @@ Global Resources:
 import os
 import asyncio
 import contextlib
-import inspect
 import sys
 import copy
 import json
@@ -76,6 +75,7 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Set,
     Tuple,
 )
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
@@ -102,7 +102,6 @@ from ai.constants import (
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.dap import DAPBase, DAPClient, TransportWebSocket
 from ai.common.node_config import resolve_node_config
-from ai.common.rocketride_db import DB_PROVIDERS, db_target, dsn_key, exposes_public_endpoint
 from ai.common.secret_names import CONST_SUBPROCESS_ENV_NOT_SECRETS, CONST_SUBPROCESS_ENV_SECRET_WORDS  # noqa: F401
 from ai.common.secret_names import looks_like_a_secret as _looks_like_a_secret
 from ai.common.server_env import (
@@ -134,6 +133,14 @@ from rocketride import (
 )
 from .dbg_stdio import DbgStdio
 from .launcher import Launch, Launcher, LaunchSpec
+from .task_home import (
+    CONST_TASK_HOME_NAMES,
+    CONST_TASK_HOME_PREFIXES,
+    make_task_home,
+    model_cache_env,
+    remove_task_home,
+    task_home_env,
+)
 from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAUNCH_LINE_FLAG
 from .launcher.base import LAUNCH_LINE_VERSION, LaunchLine, check_launch_line, is_secret_egress_key
 from .engine_key import (
@@ -155,7 +162,7 @@ from .pipeline import (
 )
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
-from . import node_credentials, node_doors, run_log  # noqa: F401 (node_credentials registers credential.get)
+from . import credential_scrub, node_credentials, node_doors, run_log  # noqa: F401 (node_credentials registers credential.get)
 from .task_metrics import TaskMetrics, TraceUsage
 
 # Serialized-size cap for one trace payload. Trace (and its derived flow)
@@ -233,11 +240,15 @@ class AdmittedBinding(NamedTuple):
         trace_id: The engine's bare traceId of the request tree the binding
             opened, once the engine has answered with it (``bind_tree``);
             the tree is final when the binding ends (R327).
+        dispatch: It came from the trusted in-process deploy dispatch, the one
+            start that holds no credential: what the doors tell the account's
+            ``credential_limits`` (``deploy``) when a handle opens (R7 C21).
     """
 
     control_key: str
     caller: Optional['AccountInfo']
     trace_id: Optional[int] = None
+    dispatch: bool = False
 
 
 # Environment the task subprocess inherits from the engine. The engine process
@@ -317,6 +328,16 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         'PROCESSOR_IDENTIFIER',
         'PROCESSOR_LEVEL',
         'PROCESSOR_REVISION',
+        # The model caches no prefix below admits: EasyOCR's and DocTR's
+        # download folders (the others, HF_HOME, TORCH_HOME, NLTK_DATA,
+        # UV_CACHE_DIR and PIP_CACHE_DIR, pass by their prefixes). Downloaded
+        # models and wheels, not credentials; a hosted launch always carries
+        # all seven, at the
+        # operator's folders when the engine sets none
+        # (task_home.CONST_MODEL_CACHE_NAMES). Not EasyOCR's generic
+        # MODULE_PATH fallback, which EASYOCR_MODULE_PATH comes before
+        'EASYOCR_MODULE_PATH',
+        'DOCTR_CACHE_DIR',
         # The RocketRide service the child reaches itself: its own web
         # server's CORS policy. The OAuth broker (RR_OAUTH_BROKER_URL) and the
         # media toolkit's FFmpeg (RR_MEDIA_FFMPEG, RR_MEDIA_FFMPEG_TIMEOUT) are
@@ -366,7 +387,10 @@ CONST_SUBPROCESS_ENV_PREFIXES = (
     'UV_',
     'PIP_',
     'VIRTUAL_ENV',
-    # Locale and XDG base dirs
+    # Locale and XDG base dirs. On a hosted engine no operator's
+    # XDG_* value passes, nor HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA or
+    # LOCALAPPDATA (task_home.CONST_TASK_HOME_NAMES): the launch gets a home of
+    # its own instead (TaskEngine._build_subprocess_env)
     'LC_',
     'XDG_',
     # No 'AWS_': boto3's environment chain (static keys, or the web-identity
@@ -447,7 +471,10 @@ CONST_SUBPROCESS_ENV_NEVER = frozenset(
         'RR_STORE_SECRET_KEY',
         # The fetch-URL signing key (ai.account.file_store, ai.modules.task.fetch)
         'RR_SIGNING_KEY',
-        # The parameter-token key's secret (CONST_PARAM_TOKEN_SECRET_ENV): the engine decodes for its tasks
+        # The retired parameter-token secret. Nothing reads it now that the engine no
+        # longer seals a pipeline's parameters, but a deployment that still sets it
+        # keeps the guarantee it had: the name stays blocked rather than becoming a
+        # secret that a bare '*' would start passing to tasks
         'RR_PARAM_TOKEN_SECRET',
         # The hosted server's (the SaaS extension's): its master encryption key, its
         # database and Redis URLs (both may carry credentials), its Stripe key and
@@ -463,6 +490,12 @@ CONST_SUBPROCESS_ENV_NEVER = frozenset(
         'RR_ZITADEL_SERVICE_TOKEN',
         'RR_LAMBDA_SERVICE_TOKEN',
         'RR_MODEL_SERVER_AUTH_TOKEN',
+        # The operator's outbound proxy (its URL may carry a user and password) and CA bundle (a path). The
+        # server reads both at start (ai.common.utils.outbound.read_settings) and hands them to each engine on
+        # its launch line's egress section; nothing in an engine or a node reads either from the environment
+        # (outbound.current reads the launch line, egress.cpp the same section), so a task never needs them there
+        'RR_OUTBOUND_PROXY',
+        'RR_OUTBOUND_CA_FILE',
         # The server's settings a task gets only as flags (CONST_SUBPROCESS_ENV_FLAG_ONLY, above)
         *CONST_SUBPROCESS_ENV_FLAG_ONLY,
     }
@@ -638,7 +671,7 @@ def _wide_opt_ins(opt_prefixes: Tuple[str, ...]) -> List[str]:
 
 
 #: The database names a task's environment never inherits: ``TaskEngine._build_subprocess_env`` removes each, as
-#: spelled, from what the filter passes, and sets ``ROCKETRIDE_DB_DSNS`` itself from the server's authorization. An
+#: spelled, from what the filter passes; no connection string reaches an engine (R7, the database doors). An
 #: inherited value is no task's, so the credentialed-URL check passes over it as the removal does.
 CONST_SUBPROCESS_ENV_DB_SCRUBBED = frozenset({'ROCKETRIDE_DB_DSNS', 'ROCKETRIDE_DB_DSN', 'ROCKETRIDE_DB_RESOLVE_ERROR'})
 
@@ -706,7 +739,11 @@ def filter_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host: 
 
     On a hosted or shared-host engine, whatever the opt-in: no name under
     CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES and none in
-    CONST_SUBPROCESS_ENV_HOSTED_NEVER passes; a name admitted only by a prefix
+    CONST_SUBPROCESS_ENV_HOSTED_NEVER passes; none of the operator's home
+    names passes either (HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA,
+    LOCALAPPDATA and every XDG_* name: ``task_home.CONST_TASK_HOME_NAMES``,
+    ``CONST_TASK_HOME_PREFIXES``), for the launch's own home takes their
+    place (``TaskEngine._build_subprocess_env``); a name admitted only by a prefix
     does not pass when it looks like a secret (``_looks_like_a_secret``); and
     the start is refused while an opt-in prefix would have to be narrowed, or
     a variable the task would get (or a URL-valued name,
@@ -768,6 +805,9 @@ def _passing_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host
             continue
         if hosted_or_shared_host and key.startswith(CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES):
             continue
+        # The operator's home, by name or opt-in, never: the launch's own takes its place
+        if hosted_or_shared_host and (key in CONST_TASK_HOME_NAMES or key.startswith(CONST_TASK_HOME_PREFIXES)):
+            continue
         if key in CONST_SUBPROCESS_ENV_HF_TOKENS:
             # By the operator's own opt-in only, never through the default HF_/HUGGINGFACE_ prefixes
             if key in opt_names or key.startswith(opt_prefixes):
@@ -800,30 +840,6 @@ CONST_DOTENV_DISABLED_ENV = 'PYTHON_DOTENV_DISABLED'
 CONST_HF_IMPLICIT_TOKEN_ENV = 'HF_HUB_DISABLE_IMPLICIT_TOKEN'
 
 
-# Deployment secret the engine derives the parameter token key from. Like the
-# other deployment keys it is not in the subprocess allowlist above.
-CONST_PARAM_TOKEN_SECRET_ENV = 'RR_PARAM_TOKEN_SECRET'
-
-
-def resolve_parameter_tokens(pipeline: Dict[str, Any], environ: Mapping[str, str] = os.environ) -> Dict[str, Any]:
-    """Return ``pipeline`` with its parameter tokens decoded, when a deployment secret is set.
-
-    With ``RR_PARAM_TOKEN_SECRET`` set, the engine encrypts new parameter
-    tokens (``secureParameters.token``) with a key derived from it. The task
-    subprocess never gets that variable, so the engine decodes the tokens here
-    and drops the ``secureParameters`` blocks; the subprocess then reads plain
-    values from its owner-only task file, like resolved ``${...}`` values.
-    Without the variable the pipeline is returned unchanged and the subprocess
-    decodes the tokens itself.
-    """
-    if not environ.get(CONST_PARAM_TOKEN_SECRET_ENV):
-        return pipeline
-
-    from rocketlib import resolveSecureParameters
-
-    return resolveSecureParameters(pipeline)
-
-
 def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
     """
     The first place ``pipeline`` holds the engine's ``$ENV[...]`` macro, as the hosted refusal words it, or None.
@@ -838,28 +854,6 @@ def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
     return macros[0]['message'] if macros else None
 
 
-def decoded_parameter_refusal(decoded: Dict[str, Any], env: Mapping[str, str]) -> Optional[str]:
-    """
-    On a hosted engine, why a spec whose secure parameters were just decoded is refused, or None (R468 (b)).
-
-    ``hosted_refusal`` reads the spec with its tokens still encoded, so a secure parameter's value is not seen
-    there; this asks again, with the same words, on the spec AFTER ``resolve_parameter_tokens`` decoded them,
-    and its ``${ROCKETRIDE_*}`` placeholders filled from the values the control or the engine runs with (a
-    decoded value may itself be a placeholder). Called wherever the tokens are decoded
-    (``TaskServer._engine_shape``, ``TaskEngine.start_task``).
-
-    Args:
-        decoded: The spec, its tokens decoded.
-        env: The ``ROCKETRIDE_*`` values it runs with.
-
-    Returns:
-        The refusal, or None (always None on a self-hosted engine).
-    """
-    if not _is_saas_engine():
-        return None
-    return _env_macro_refusal(resolve_pipeline_env(decoded, dict(env)))
-
-
 # Nodes a hosted (SaaS) engine refuses to launch. The canvas already hides
 # `nosaas` services, but a pipeline can reach the engine without the canvas,
 # so the engine enforces the same rule itself. Any service built on the MCP
@@ -870,6 +864,11 @@ def decoded_parameter_refusal(decoded: Dict[str, Any], env: Mapping[str, str]) -
 # case-insensitive.
 CONST_SAAS_BLOCKED_CAPABILITY = 'nosaas'
 CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
+
+# The capability pair that marks a test node (test_crash, test_doors and test_doors_source carry both; no shipped
+# node does). A test node does what no shipped node may do for a stranger, so it runs only in a development layout
+# (_development_layout), whatever engine its folder is copied onto (refused_test_node)
+CONST_TEST_NODE_CAPABILITIES = frozenset({'internal', 'experimental'})
 
 # The command-line options a pipeline's own args never set, on EVERY engine,
 # compared by name (before any '='), case-insensitively (the engine's C++
@@ -891,8 +890,8 @@ CONST_OPERATOR_ONLY_ARGS = frozenset({'--dumps'} | CONST_ENGINE_SET_ARGS)
 # And a pipeline's own model server (R451) where the engine names one itself,
 # and on a hosted or shared-host engine (the facts behind --hosted and
 # --shared-host, as for R436) always: where the operator named none, it would
-# make the engine's host connect, from inside the platform's network and
-# outside the egress proxy, to an address the tenant chose, and send it every
+# make the engine's host connect, from inside the platform's network, to an
+# address the tenant chose, and send it every
 # inference's inputs. On a single-tenant self-hosted engine that names none
 # the pipeline's author is the operator, and it stays as it was.
 CONST_SHARED_ENGINE_ONLY_ARGS = CONST_OPERATOR_ONLY_ARGS | {MODEL_SERVER_FLAG.rstrip('=')}
@@ -1257,44 +1256,6 @@ CONST_NO_PAYING_UNIT = (
     'or its payer has no organization'
 )
 
-# What a self-driven start answers when a component's config carries secure
-# parameters: its task file would carry their values (decrypted, with the
-# deployment secret set), so it is refused before any file is written (R286
-# is the proper fix)
-CONST_SELF_DRIVEN_SECURE_PARAMETERS = (
-    'Refusing to run: secure parameters (secureParameters) on scan and listener sources are not supported yet'
-)
-
-# The config key a component's secure parameters sit under (rocketlib.config.ENGINE_OWNED_KEYS)
-CONST_SECURE_PARAMETERS_KEY = 'secureParameters'
-
-
-def secure_parameter_nodes(pipeline: Any) -> List[str]:
-    """
-    The ids of the components whose config carries secure parameters, in spec order.
-
-    Read from a spec as stored (a control's ``pipeline``, which is never
-    decrypted, so the block is there whether or not the deployment secret is
-    set) or from any copy of it. A self-driven source's spec with one is
-    refused, at admission (``TaskServer._build_spec``) and by the task-file
-    writer (``TaskEngine._self_driven_configs``), until R286.
-
-    Args:
-        pipeline: A spec, or anything else (which carries none).
-
-    Returns:
-        The component ids, empty when none carries the block.
-    """
-    if not isinstance(pipeline, dict):
-        return []
-    return [
-        str(component.get('id') or '')
-        for component in pipeline.get('components', []) or []
-        if isinstance(component, dict)
-        and isinstance(component.get('config'), dict)
-        and CONST_SECURE_PARAMETERS_KEY in component['config']
-    ]
-
 
 # The label a shared engine carries where a private one carries its starting
 # control's address (the DAP name, the task file's name, its metrics): a
@@ -1338,7 +1299,9 @@ def saas_pipeline_violation(
     and ``resolve_node_config`` (the resolver on the engine-resolved schema) in
     production. The MCP transport is resolved the way the node resolves it (schema
     defaults under the component config), because the schema default is itself
-    stdio. Anything that cannot be resolved is refused. ``shared_host`` says the
+    stdio. Anything that cannot be resolved is refused, a node with no service
+    definition included: whether it is nosaas cannot be read, so the gate fails
+    closed rather than leaning on an earlier check. ``shared_host`` says the
     task will share the engine's host (the task's ``--shared-host``); only then is
     stdio MCP refused.
     """
@@ -1346,6 +1309,12 @@ def saas_pipeline_violation(
         provider = str(component.get('provider') or '')
         label = component.get('name') or component.get('id') or provider
         service = get_service(provider) if provider else None
+
+        if service is None:
+            return (
+                f'Node "{label}" ({provider}) is not known to this server, so it cannot be shown to be available on '
+                'RocketRide Cloud.'
+            )
 
         if CONST_SAAS_BLOCKED_CAPABILITY in _service_capabilities(service):
             return f'Node "{label}" ({provider}) is not available on RocketRide Cloud.'
@@ -1422,12 +1391,80 @@ def engine_env_violation(
     return None
 
 
+def _development_layout() -> bool:
+    """
+    Whether this engine runs from a source tree's build, decided as the engine itself decides it.
+
+    The rule, stated once: the folder of the running executable ends in ``dist/server`` (compared as the platform
+    compares paths: without case on Windows, exactly elsewhere), and from it ``../../nodes/src/nodes`` is a folder, or
+    ``../../rocketride-server/nodes/src/nodes`` is (a project that holds this server as its ``rocketride-server``
+    submodule). Anything else is a production layout.
+
+    Each half mirrors one of the engine's own checks:
+
+    - The folder names: ``application::projectDir`` is set only when the executable's folder's last two components
+      are ``dist`` and ``server`` (``execDir[n] != "dist"``, ``!= "server"``). A path component's type carries the
+      platform's path trait, case-insensitive on Windows and exact elsewhere, and that is what ``os.path.normcase``
+      gives here.
+    - The source tree: ``projectDir`` alone serves nothing. The engine serves nodes from
+      ``<projectDir>/nodes/src/nodes`` only when that folder exists, falling back to ``<execDir>/nodes``
+      (``IServices::init``), and takes the project's Python paths only when they all exist, the
+      ``rocketride-server`` submodule's in a project that holds it (``python/init.cpp``). The second half is that
+      existence test.
+
+    Returns:
+        True in a development layout.
+    """
+    folder = os.path.dirname(os.path.abspath(sys.executable))
+    parent, server = os.path.split(folder)
+    project, dist = os.path.split(parent)
+    if (os.path.normcase(dist), os.path.normcase(server)) != (os.path.normcase('dist'), os.path.normcase('server')):
+        return False
+    return any(
+        os.path.isdir(os.path.join(project, *root, 'nodes', 'src', 'nodes')) for root in ((), ('rocketride-server',))
+    )
+
+
+def refused_test_node(pipeline: Dict[str, Any], get_service: Callable[[str], Any]) -> Optional[str]:
+    """
+    Why the engine must refuse ``pipeline`` for naming a test node outside a development layout, or None.
+
+    A test node (both of :data:`CONST_TEST_NODE_CAPABILITIES`) ends its task process, runs whatever a script names
+    on every door, or writes its connection's secret out, on purpose: it exists for the tests that run in a source
+    tree. Packaged builds leave it out; this refuses it on any engine that is not in a development layout
+    (:func:`_development_layout`) even if its folder is copied in. The refusal is a fixed sentence, and a warning
+    names the node in the engine's log.
+
+    Args:
+        pipeline: The control's spec.
+        get_service: The service definition of a provider, or None.
+
+    Returns:
+        The refusal, or None.
+    """
+    layout = None
+    for component in pipeline.get('components', []) or []:
+        provider = str(component.get('provider') or '')
+        service = get_service(provider) if provider else None
+        if service is None or not CONST_TEST_NODE_CAPABILITIES <= set(_service_capabilities(service)):
+            continue
+        if layout is None:
+            layout = _development_layout()
+        if layout:
+            return None
+        label = component.get('name') or component.get('id') or provider
+        warning(f'Refused a pipeline that names the test node {provider}: test nodes run only in a development layout')
+        return f'Node "{label}" ({provider}) is a test node and runs only in a development layout.'
+    return None
+
+
 def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """
     Why the engine must refuse ``pipeline`` before launch, or None when it may run.
 
-    Three checks. On EVERY engine, hosted or not: a node whose engine
-    environment still sets a variable it once read (``engine_env_violation``).
+    Four checks. On EVERY engine, hosted or not: a node whose engine
+    environment still sets a variable it once read (``engine_env_violation``),
+    and a test node outside a development layout (``refused_test_node``).
     On a hosted engine only: no string holds the engine's ``$ENV[...]``
     macro (``pipeline.engine_env_macro_errors``, R468 (b)), and the hosted
     policy (nosaas nodes, the stdio MCP transport;
@@ -1454,15 +1491,15 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     def get_service(provider: str) -> Any:
         return getServiceDefinition(provider) or node_store.served(provider)
 
-    # Step 1: the engine's own environment, on every engine
+    # Step 1: the engine's own environment, and a test node outside a development layout, on every engine
     refusal = engine_env_violation(pipeline, get_service, os.environ if environ is None else environ)
+    refusal = refusal or refused_test_node(pipeline, get_service)
     if refusal or not _is_saas_engine():
         return refusal
 
     # Step 2: on a hosted engine (whose tasks all share its host), no string may hold the engine's $ENV[...]
     # macro, which the engine would expand from the task's own environment (R468 (b)); the pipeline as it
-    # will run, its ${ROCKETRIDE_*} values resolved, so a variable cannot carry one in either. Its secure
-    # parameters are still encoded here: each place that decodes them asks again (decoded_parameter_refusal)
+    # will run, its ${ROCKETRIDE_*} values resolved, so a variable cannot carry one in either
     refusal = _env_macro_refusal(pipeline)
     if refusal:
         return refusal
@@ -1495,7 +1532,8 @@ def _is_saas_engine() -> bool:
         from ai.account import account
 
         return 'saas' in (getattr(account, 'capabilities', None) or ())
-    except Exception:
+    except Exception as error:
+        warning(f'The account capabilities could not be read ({type(error).__name__}): this engine is taken as hosted')
         return True
 
 
@@ -1607,119 +1645,47 @@ def component_facts(provider: str, stored: Dict[str, Any]) -> Tuple[Dict[str, An
             keyed is refused at start (``TaskServer._engine_shape``), never
             run under a private key over its raw config.
     """
-    from rocketlib import getServiceDefinition
-
     # Step 1: the config as the node's schema resolves it (refuses an unknown
     # node or a config outside its schema before anything else is read)
     config = resolve_node_config(provider, stored).to_dict()
 
     # Step 2: the kind the service declares, read by the same rule the
     # schedule refusal reads, so the two never disagree on a source
+    return config, provider_source_kind(provider)
+
+
+def provider_source_kind(provider: str) -> str:
+    """
+    The source kind a provider's service declares, read from the catalog alone.
+
+    The kind belongs to the service, never to a component's config, so it is
+    read without resolving one: a stored config the schema no longer accepts
+    does not change what kind of source the provider is. Read by the rule
+    component_facts keys an engine by (interfaces.source_kind); a
+    service that declares none, or a provider the catalog does not know, is a
+    scan.
+
+    Args:
+        provider: The component's provider.
+
+    Returns:
+        The declared source kind.
+    """
+    from rocketlib import getServiceDefinition
+
     service = getServiceDefinition(provider) or node_store.served(provider) or {}
-    return config, source_kind(service)
+    return source_kind(service)
 
 
-# ==== RocketRide cloud databases: who may open which =========================
-
-
-def db_access(pipeline: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], bool]:
-    """
-    Every distinct ``(scope, target)`` the pipeline's DB nodes ask for, and whether it exposes a public endpoint.
-
-    Pass the resolved pipeline, the one the task runs: ``${...}`` expansion
-    rewrites every string, a node's provider included, so the raw pipeline
-    can name other nodes than the ones that start.
-
-    Targets are read through ``resolve_node_config``, the resolver the node
-    itself uses, so the server authorizes exactly the key the node will look
-    up. A malformed scope or target fails the start, and so does a config
-    that does not fit the node's schema (``ConfigError`` is a ``ValueError``).
-
-    Args:
-        pipeline: The resolved pipeline.
-
-    Returns:
-        The targets (empty without DB nodes) and the public-endpoint flag.
-    """
-    components = pipeline.get('components') or []
-    targets: List[Tuple[str, str]] = []
-    for component in components:
-        if not isinstance(component, dict) or component.get('provider') not in DB_PROVIDERS:
-            continue
-        try:
-            pair = db_target(resolve_node_config(component['provider'], component.get('config') or {}))
-        except ValueError as e:
-            raise ValueError(f'{component.get("id") or component["provider"]}: {e}') from e
-        if pair not in targets:
-            targets.append(pair)
-    return targets, exposes_public_endpoint(components)
-
-
-def db_identity(
-    *,
-    org_id: str,
-    user_id: str,
-    team_id: str,
-    run_kind: str,
-    owner_kind: str,
-    public_endpoint: bool,
-    task_id: str,
-) -> Dict[str, Any]:
-    """
-    A run's identity for ``authorize_db_target`` (SDD 4.4): an engine's at its start, a control's when it attaches.
-
-    Args:
-        org_id: The run's org.
-        user_id: The run's user ('' for a team-owned run).
-        team_id: The run's team.
-        run_kind: ``'dev'`` or ``'deploy'``.
-        owner_kind: ``'user'``, ``'team'`` or ``'org'`` (the account layer
-            decides what an org-owned run may reach; SaaS refuses it until
-            its database rule is defined).
-        public_endpoint: Whether the pipeline exposes a public endpoint.
-        task_id: The run's display id, for the audit trail.
-
-    Returns:
-        The identity dict the account layer reads.
-    """
-    return {
-        'org_id': org_id or '',
-        'user_id': user_id or '',
-        'team_id': team_id or '',
-        'run_kind': run_kind,
-        'owner_kind': owner_kind,
-        'public_endpoint': public_endpoint,
-        'path': 'pipeline',
-        'task_id': task_id,
-    }
-
-
-def db_owner(identity: Mapping[str, Any], scope: str, target: str) -> str:
-    """
-    The team or user id a ``(scope, target)`` names for the run ``identity``.
-
-    Args:
-        identity: ``db_identity`` of the run.
-        scope: ``'org'``, ``'team'`` or ``'user'``.
-        target: The node's target, or '' for the run's own.
-
-    Returns:
-        The target, or the run's own (team scope: the run's team; user scope:
-        the run's user, which a team deploy doesn't have). '' for the org scope.
-    """
-    if scope == 'org':
-        return ''
-    if target:
-        return target
-    return str((identity.get('team_id') if scope == 'team' else identity.get('user_id')) or '')
+# ==== The presenting connection =============================================
 
 
 def presenting_credential(conn: Any) -> Optional[str]:
     """
     The ``AccountInfo.auth`` of the connection a request came in on.
 
-    Used only as an argument to the database authorization
-    (``authorize_db_targets``); callers must not keep it.
+    Read per call, as an argument only (the app serving check keys its
+    cached verdict by it); callers must not keep it.
 
     Args:
         conn: The connection, or None for a request the server makes itself.
@@ -1734,88 +1700,6 @@ def presenting_credential(conn: Any) -> Optional[str]:
         return None
     auth = getattr(info, 'auth', None)
     return auth if isinstance(auth, str) else None
-
-
-def _accepts_credential(authorize: Callable[..., Any]) -> bool:
-    """True when ``authorize`` (an ``authorize_db_target``) takes ``credential=``.
-
-    Read from the signature rather than by calling and catching ``TypeError``:
-    a ``TypeError`` raised inside an implementation would otherwise be taken
-    for a missing keyword, retried without the credential and, on an
-    implementation that audits, recorded twice. A signature that cannot be
-    read counts as accepting, so a credential is never dropped on a guess.
-    """
-    try:
-        parameters = inspect.signature(authorize).parameters
-    except (TypeError, ValueError):
-        return True
-    named = parameters.get('credential')
-    if named is not None and named.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY):
-        return True
-    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
-
-
-async def authorize_db_targets(
-    identity: Mapping[str, Any], targets: List[Tuple[str, str]], *, credential: Optional[str] = None
-) -> List[Tuple[str, str, str]]:
-    """
-    Authorize every database a pipeline's DB nodes use, as the run ``identity`` (SDD 4.4).
-
-    Runs before anything is provisioned, for the engine at its start and for
-    every control that attaches to a running engine. The account layer reads
-    membership live on every call; nothing is cached here.
-
-    Args:
-        identity: ``db_identity`` of the run asking.
-        targets: From ``db_access`` on the resolved pipeline.
-        credential: The ``AccountInfo.auth`` of the connection the request
-            came in on, handed to ``authorize_db_target`` so the account layer
-            can narrow the decision to what that credential may reach. A call
-            argument only: never stored on a control or an engine, written to
-            a task file, logged, or put in the identity. ``''`` is the trusted
-            deploy dispatch; ``None`` means there was no connection to read
-            (an engine the server starts again by itself).
-
-    Returns:
-        ``(scope, target, owner)`` per distinct node ``(scope, target)``,
-        where ``owner`` is the team or user id the decision approved
-        (``decision.owner_id``), never re-derived here.
-
-    Raises:
-        PermissionError: a database was denied; carries the reason.
-    """
-    from ai.account import account
-
-    requested = [(scope, target, db_owner(identity, scope, target)) for scope, target in targets]
-    # An account implementation that predates the keyword (an older SaaS
-    # extension against this engine) gets the two-argument call it always
-    # had, instead of a TypeError that fails every DB-node start. Asked per
-    # call, not cached, so there is no module state; the warning names no
-    # credential
-    pass_credential = _accepts_credential(account.authorize_db_target)
-    if requested and not pass_credential:
-        warning(
-            'the account implementation predates credential-aware authorize_db_target; '
-            'authorizing the run databases without the presenting credential'
-        )
-    approved: Dict[Tuple[str, str], str] = {}
-    for scope, owner in dict.fromkeys((scope, owner) for scope, _, owner in requested):
-        request: Dict[str, Any] = {'scope': scope}
-        if scope == 'team':
-            request['team_id'] = owner
-        elif scope == 'user':
-            request['user_id'] = owner
-        if pass_credential:
-            decision = await account.authorize_db_target(dict(identity), request, credential=credential)
-        else:
-            decision = await account.authorize_db_target(dict(identity), request)
-        if not decision.allowed:
-            named = f' {owner!r}' if owner else ''
-            raise PermissionError(
-                f'this run may not use the RocketRide cloud {scope} database{named}: {decision.reason}'
-            )
-        approved[(scope, owner)] = decision.owner_id
-    return [(scope, target, approved[(scope, owner)]) for scope, target, owner in requested]
 
 
 # ==== Status notes ============================================================
@@ -1924,7 +1808,12 @@ class TaskEngine(DAPBase):
         _status_update_task (Optional[Task]): Background status broadcasting
         _is_terminating (bool): Termination state flag
         _termination_lock (asyncio.Lock): Atomic termination operations
+        _task_home (Optional[str]): This launch's own home folder on a hosted engine
     """
+
+    # None until a hosted launch makes its home (_build_subprocess_env), and again once its end
+    # removed it (_terminated); on the class too, so an end that finds none set removes nothing
+    _task_home: Optional[str] = None
 
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
@@ -2021,6 +1910,16 @@ class TaskEngine(DAPBase):
             self._handlers: set = set()
             super().__init__(**kwargs)
 
+        def debug_protocol(self, packet: str) -> None:
+            """A protocol line of the data channel, masked: an engine's error response may quote a credential."""
+            if getattr(self, '_call_debug_protocol', None):
+                super().debug_protocol(self._parent_task.masked_log_line(packet))
+
+        def debug_message(self, msg: str) -> None:
+            """A debug line of the data channel (a late response, an unhandled frame), masked."""
+            if getattr(self, '_call_debug_message', None):
+                super().debug_message(self._parent_task.masked_log_line(msg))
+
         async def on_receive(self, message: Dict[str, Any]) -> None:
             """Answer a request from the task in its own task; route the rest as before.
 
@@ -2075,7 +1974,7 @@ class TaskEngine(DAPBase):
         address: str,
         pipeline: Dict[str, Any],
         launch_args: Dict[str, Any] = None,
-        launch_type: LAUNCH_TYPE = LAUNCH_TYPE.LAUNCH,
+        launch_type: LAUNCH_TYPE = LAUNCH_TYPE.EXECUTE,
         provider: str = None,
         shared: bool = False,
         threads: int = CONST_DEFAULT_MAX_THREADS,
@@ -2114,7 +2013,7 @@ class TaskEngine(DAPBase):
             pipeline: The pipeline spec (placeholders unexpanded); the shape
                 alone on a shared engine
             launch_args: Launch configuration parameters (``name``, ``args``)
-            launch_type: Task creation mode (launch/attach)
+            launch_type: Task creation mode (execute or attach)
             shared: True for a shared engine: it has no single owner, so
                 unclaimed work on it reaches no one's state or files (S13)
             threads: The engine's thread count (policy outside @spec)
@@ -2201,6 +2100,20 @@ class TaskEngine(DAPBase):
         # ends it
         self._holds: Dict[str, bool] = {}
 
+        # Controls that let go of this engine while it may still print their
+        # credentials (their IGlobals' teardown, the exit message): their values
+        # keep masking this engine's text until its output ends (_end_output).
+        # The answer to their IGlobals' release does not end it: the answer
+        # comes on the data channel and the teardown on stdout, so a teardown
+        # line can still be unread when the answer lands. The cost: a shared
+        # engine keeps masking for every control it has served until its output
+        # ends, a few KB per control, and each line is scanned against all their
+        # forms. The pin token names this engine OBJECT in the masking registry
+        # (credential_scrub.pin)
+        self._lingering: Set[str] = set()
+        self._output_over = False
+        self._pin_token = secrets.token_hex(16)
+
         # Refused output lines, per kind (_refuse_frame): when the last report
         # went out, how many were refused since, the last one's description,
         # and the task due to report them when the window ends. The teardown
@@ -2216,12 +2129,6 @@ class TaskEngine(DAPBase):
 
         # Why the engine is unavailable to its holders (an ops stop), or None
         self.unavailable_reason: Optional[str] = None
-
-        # The RocketRide cloud databases this launch's process was handed, as
-        # dsn_key -> the owner the account approved (empty without DB nodes).
-        # The DSNs ride the subprocess environment, once per engine, so a
-        # control that attaches later must ask for exactly these
-        self.db_approved: Dict[str, str] = {}
 
         # Idle management. Each CONTROL ages on its own ttl (plan 7.1); the
         # ENGINE ages on its own inactivity timer (CONST_ENGINE_IDLE_TTL,
@@ -2250,6 +2157,10 @@ class TaskEngine(DAPBase):
 
         # Guard against _terminated() being called more than once
         self._terminated_called = False
+
+        # This launch's own home folder on a hosted engine
+        # which _build_subprocess_env makes and _terminated() removes
+        self._task_home = None
 
         # Set when _terminated() has finished its teardown: the final status,
         # the terminal events and the run-log close have all gone out
@@ -2378,9 +2289,10 @@ class TaskEngine(DAPBase):
             raise ValueError(f'invalid trigger: {trigger!r}')
         # owner_kind is a closed vocabulary ('Team', 'teams', ... are refused):
         # the run-log tree is chosen per CONTROL (run_log.scope_paths) and a
-        # node's storage per binding (door_scope), so here it reaches only the
-        # cloud-database identity, where the account layer decides; an
-        # org-owned run (the org rung, plan 8.3) is one of the kinds
+        # node's storage per binding (door_scope), and a node's cloud database
+        # per handle at its open, from the binding's control (R7 §7.5), so the
+        # engine keeps it only as stamped; an org-owned run (the org rung,
+        # plan 8.3) is one of the kinds
         if owner_kind not in ('', 'user', 'team', 'org'):
             raise ValueError(f'invalid owner_kind: {owner_kind!r}')
         # One run-log continuum per holding CONTROL (plan 7.5): writers by
@@ -2460,9 +2372,9 @@ class TaskEngine(DAPBase):
         """
         The engine's VIEW of the spec for the pre-launch checks: placeholders filled from the default env.
 
-        This copy is checked and authorized (DB targets, public sources) and
-        then dropped. It is never what the engine runs: the task file keeps
-        the placeholders and carries the default env beside them (plan 6.2),
+        This copy is checked and then dropped. It is never what the engine
+        runs: the task file keeps the placeholders and carries the default
+        env beside them (plan 6.2),
         so the content key is env-independent and each caller's values are
         applied at read.
 
@@ -2474,93 +2386,8 @@ class TaskEngine(DAPBase):
         """
         return resolve_pipeline_env(pipeline, await self._default_env(pipeline))
 
-    # Reason handed to the node subprocess when this engine has no database
-    # broker (a local engine, or a self-hosted one without the broker env).
-    # The node prefixes it with 'RocketRide cloud database is not available
-    # for this task:' so it must read as the continuation of that sentence.
-    _NO_CLOUD_DB_REASON = (
-        'this server has no RocketRide cloud database (no database broker is configured). '
-        'The rocketride_sql, rocketride_vector and rocketride_graph nodes need a server with a '
-        'RocketRide cloud database (RocketRide Cloud, or a self-hosted engine with a database '
-        'broker); on this server use a node that reaches a database of your own instead '
-        '(db_postgres for SQL or PostgreSQL (pgvector) with provider postgres for vectors, '
-        'each logging in with a postgres connection chosen in Settings > Agent Connections; '
-        'graph_neo4j, with its own connection settings, for graphs)'
-    )
-    _CLOUD_DB_CONFIG_ERROR_REASON = (
-        'this RocketRide Cloud server is missing required database broker configuration. '
-        'Contact the server operator to restore the database broker configuration and retry the pipeline'
-    )
-
-    def _db_identity(self, public_endpoint: bool) -> Dict[str, Any]:
-        """The run's identity for ``authorize_db_target`` (SDD 4.4)."""
-        return db_identity(
-            org_id=self.org_id,
-            user_id=self.client_id,
-            team_id=self.team_id,
-            run_kind=self._run_kind,
-            owner_kind=self._owner_kind,
-            public_endpoint=public_endpoint,
-            task_id=self.id,
-        )
-
-    async def _authorize_db_targets(
-        self, targets: List[Tuple[str, str]], public_endpoint: bool, *, credential: Optional[str] = None
-    ) -> List[Tuple[str, str, str]]:
-        """Authorize every database the pipeline's DB nodes use, as this engine's run (``authorize_db_targets``).
-
-        What was approved is kept as ``db_approved`` (``dsn_key`` -> owner):
-        the databases this engine's process was handed, which a control that
-        attaches later must match (``TaskServer._require_engine_db``).
-        ``credential`` is the presenting connection's, passed on and not kept.
-        """
-        wanted = await authorize_db_targets(self._db_identity(public_endpoint), targets, credential=credential)
-        self.db_approved = {dsn_key(scope, target): owner for scope, target, owner in wanted}
-        return wanted
-
-    async def _resolve_db_dsns(self, wanted: List[Tuple[str, str, str]]) -> Dict[str, str]:
-        """Resolve each authorized database once and key it for the nodes.
-
-        Returns:
-            The ``ROCKETRIDE_DB_DSNS`` map: ``dsn_key(scope, target)`` -> DSN.
-
-        Raises:
-            NotImplementedError: no database broker on this engine.
-            RuntimeError: a database failed to resolve; names that database.
-        """
-        from ai.account import account
-
-        dsns: Dict[Tuple[str, str], str] = {}
-        for scope, _, owner in wanted:
-            if (scope, owner) in dsns:
-                continue
-            try:
-                if scope == 'org':
-                    # Unchanged single-tenant call: the tenant is the ORG (a team
-                    # deploy has client_id='', and an org switch must not re-point
-                    # a user's nodes). client_id is the fallback with no orgs.
-                    dsns[(scope, owner)] = await account.resolve_db_dsn(self.org_id or self.client_id)
-                else:
-                    dsns[(scope, owner)] = await account.resolve_db_dsn(self.org_id, scope=scope, owner_id=owner)
-            except NotImplementedError:
-                raise
-            except Exception as e:
-                # Every node in the run gets this one reason, so it names the
-                # database that failed, not the node that reports it.
-                named = f' {owner!r}' if owner else ''
-                raise RuntimeError(f'the {scope} database{named} failed to resolve: {str(e).strip() or repr(e)}') from e
-        return {dsn_key(scope, target): dsns[(scope, owner)] for scope, target, owner in wanted}
-
-    async def _build_subprocess_env(
-        self, db_access: Tuple[List[Tuple[str, str]], bool], *, credential: Optional[str] = None
-    ) -> Dict[str, str]:
+    async def _build_subprocess_env(self) -> Dict[str, str]:
         """Build the environment for the task subprocess.
-
-        ``db_access`` is ``db_access`` of the resolved pipeline: the
-        databases to authorize and resolve, and the public-endpoint flag.
-        ``credential`` is the presenting connection's ``AccountInfo.auth``,
-        passed straight to ``_authorize_db_targets`` and nowhere else: it never
-        reaches the child's environment or the task file.
 
         The child never gets a copy of the engine's environment: it runs user
         pipeline code, so it only inherits the allowlist in
@@ -2571,25 +2398,53 @@ class TaskEngine(DAPBase):
         store and its signing key, the state store — stays behind: a node's
         files and state go through the server (plan 5.7).
 
-        Credential hygiene for the RocketRide cloud DB path (these live in the
-        ROCKETRIDE_* namespace, so the allowlist alone does not cover them):
+        No database credential reaches the child (R7 §7.4): a node's cloud
+        database, vector index and graph are reached through the server's
+        doors, which authorize each handle at its open. The names the
+        connection strings used to travel under live in the ROCKETRIDE_*
+        namespace, so the allowlist alone does not keep them out: a value of
+        one inherited from the parent environment is stripped here, so no
+        pipeline reads a DSN that points at who-knows-which tenant.
 
-        - The broker credential can resolve ANY tenant's DSN — it must never
-          reach node subprocesses, which run user pipeline code.
-        - A DSN inherited from the parent environment must not leak into
-          pipelines that didn't resolve one (and must not survive a broker
-          failure as a stale value pointing at who-knows-which tenant).
+        Identity is NOT delivered through the environment (the ROCKETRIDE_*
+        env namespace is caller-influenced by design): it rides each
+        binding's server-set caller context, and what persists is stamped by
+        the server (plan 5.7). A SHARED engine starts under the platform
+        identity (plan 7.2): its child gets this baseline and nothing of a
+        user's, and its task file carries no environment.
 
-        Children only ever get the DSNs resolved here, for pipelines
-        that actually contain one of the DB nodes. Identity is NOT delivered
-        through the environment (the ROCKETRIDE_* env namespace is
-        caller-influenced by design): it rides each binding's server-set
-        caller context, and what persists is stamped by the server (plan 5.7).
+        On a hosted engine the operator's home does not reach the child
+        either. The condition is the one just below,
+        ``_is_saas_engine() or self._shares_host()``, and ``_shares_host()``
+        answers ``_is_saas_engine()`` today, so this is ONLY a hosted server's
+        task; a self-hosted server's never takes this path. The filter passes none of
+        HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA, LOCALAPPDATA or any
+        XDG_* name, and this makes a fresh, empty home folder for the launch
+        (``task_home.make_task_home``) and points HOME, USERPROFILE and the XDG
+        config, data, cache and state folders at it, and on Windows APPDATA,
+        LOCALAPPDATA, HOMEDRIVE and HOMEPATH (``task_home.task_home_env``). The
+        folder is the engine process's, one per launch: every caller the engine
+        serves (several controls of one shape may hold it) shares it for as
+        long as that process runs, and the launch's end removes it
+        (``_terminated``). A self-hosted engine's task keeps the operator's home.
 
-        A SHARED engine starts under the platform identity (plan 7.2): its
-        child gets this baseline and nothing of a user's. Its task file
-        carries no environment, and it never has DB nodes to authorize: a
-        shape with one is owner-qualified (``TaskServer._engine_shape``).
+        The model caches stay where they are today (``task_home.model_cache_env``):
+        EASYOCR_MODULE_PATH, DOCTR_CACHE_DIR, NLTK_DATA, HF_HOME, TORCH_HOME,
+        and uv's and pip's UV_CACHE_DIR and PIP_CACHE_DIR, pass as the engine
+        sets them, and each one it leaves unset is set to its tool's default
+        under the OPERATOR's home, so a launch reads and fills the models and
+        wheels earlier launches downloaded instead of downloading them again
+        into its fresh home. They are folders of downloaded models and wheels,
+        not credentials.
+
+        Returns:
+            The child's environment.
+
+        Raises:
+            ValueError: On a hosted engine, for an opt-in it
+                would have to narrow or a credentialed URL
+                (``filter_subprocess_env``).
+            OSError: If the launch's home folder cannot be made.
         """
         # The engine's cloud identity, its tokens and anything else that looks
         # like a secret never reach a task of a hosted engine or one on the
@@ -2598,6 +2453,24 @@ class TaskEngine(DAPBase):
         # credentialed index or proxy, raises here, and the start fails naming it
         hosted_or_shared_host = _is_saas_engine() or self._shares_host()
         subprocess_env = filter_subprocess_env(os.environ, hosted_or_shared_host=hosted_or_shared_host)
+
+        # Nor does the operator's home: such a launch gets a fresh home
+        # folder of its own, which its end removes (_terminated). One still
+        # recorded from an earlier launch goes first, so no engine holds two.
+        # Made in this thread (a few mkdir calls), so no cancel can land
+        # between the folder's making and its recording here
+        if hosted_or_shared_host:
+            await self._remove_task_home()
+            self._task_home = make_task_home(self.id)
+            subprocess_env.update(task_home_env(self._task_home))
+            # But the model caches keep their folders, read from this process's
+            # own environment: a variable it sets passed the filter above as it
+            # is (a leading ~ that its tool would expand is expanded against the
+            # operator's home here), and each it leaves unset or empty names its
+            # library's default under the operator's home, not the launch's
+            # (downloaded models, shared by the launches of one container as before);
+            # an opted-in MODULE_PATH that passed stands in for an unset EASYOCR_MODULE_PATH
+            subprocess_env.update(model_cache_env(os.environ, passed=subprocess_env))
 
         # No library in the child reads a .env into it (CONST_DOTENV_DISABLED_ENV):
         # its environment is the allowlist and what is added below, whatever
@@ -2610,39 +2483,9 @@ class TaskEngine(DAPBase):
         if hosted_or_shared_host:
             subprocess_env[CONST_HF_IMPLICIT_TOKEN_ENV] = '1'
 
-        # No inherited database value (CONST_SUBPROCESS_ENV_DB_SCRUBBED): the map is set below, from the server's own
-        # authorization, or not at all
+        # The retired connection-string names never pass, whatever the parent holds (CONST_SUBPROCESS_ENV_DB_SCRUBBED)
         for name in CONST_SUBPROCESS_ENV_DB_SCRUBBED:
             subprocess_env.pop(name, None)
-
-        # Authorize and resolve every database the DB nodes use, server-side
-        # (the SaaS account context exists only in this process), and hand
-        # the DSNs to the node subprocess as a map. Scoped to pipelines that
-        # actually contain one of the DB nodes so unrelated tasks never
-        # trigger provisioning. A denial fails the task start (a malformed
-        # scope already did, in db_access). A resolution failure is
-        # non-fatal here: no DSN is delivered and every DB node reports the
-        # reason passed down.
-        targets, public_endpoint = db_access
-        if targets:
-            wanted = await self._authorize_db_targets(targets, public_endpoint, credential=credential)
-            try:
-                dsns = await self._resolve_db_dsns(wanted)
-            except NotImplementedError:
-                # Missing broker config is normal on a local engine, but on
-                # Cloud it is an operator problem, not a reason to swap nodes.
-                if _is_saas_engine():
-                    warning(f'RocketRide DB DSN not resolved: {self._CLOUD_DB_CONFIG_ERROR_REASON}')
-                    subprocess_env['ROCKETRIDE_DB_RESOLVE_ERROR'] = self._CLOUD_DB_CONFIG_ERROR_REASON
-                else:
-                    self.debug_message('RocketRide DB DSN not resolved: no database broker configured on this engine')
-                    subprocess_env['ROCKETRIDE_DB_RESOLVE_ERROR'] = self._NO_CLOUD_DB_REASON
-            except Exception as e:
-                self.debug_message(f'RocketRide DB DSN resolution failed: {e}')
-                reason = (str(e).strip().splitlines() or [repr(e)])[0]
-                subprocess_env['ROCKETRIDE_DB_RESOLVE_ERROR'] = reason
-            else:
-                subprocess_env['ROCKETRIDE_DB_DSNS'] = json.dumps(dsns)
 
         return subprocess_env
 
@@ -2657,6 +2500,19 @@ class TaskEngine(DAPBase):
             True for a task of a hosted engine.
         """
         return _is_saas_engine()
+
+    async def _remove_task_home(self) -> None:
+        """
+        Remove this launch's own home folder, if it has one; never raises but for a cancel.
+
+        The record is cleared first, so a second call removes nothing. The
+        removal runs off the event loop (a task may have filled its home's
+        cache); a failure is logged by ``task_home.remove_task_home`` and the
+        folder left.
+        """
+        home, self._task_home = self._task_home, None
+        if home:
+            await asyncio.to_thread(remove_task_home, home)
 
     def _check_pipeline(self, pipeline: Dict[str, Any]) -> None:
         """
@@ -2722,8 +2578,8 @@ class TaskEngine(DAPBase):
         cannot name exactly one such control for).
 
         The task never carries the launch's secrets (R293, R294): its
-        ``config.env`` is empty and its ``egress`` section keeps the proxy's
-        addresses without the token. They go on ``line``, which the runtime
+        ``config.env`` is empty and its ``egress`` section keeps the egress
+        service's addresses without the token. They go on ``line``, which the runtime
         writes to the engine's stdin, and the engine merges them into the task
         in memory. A task that has them says so with ``launchLine``, and the
         engine refuses it without its line. A shared engine has no env, but
@@ -2739,10 +2595,10 @@ class TaskEngine(DAPBase):
             data_path: The engine data directory as the task sees it; the
                       runtime's (``Launcher.task_data_path``), this engine's by default.
             egress: This launch's egress block (``TaskServer.egress_admit``):
-                    the proxy's addresses and the launch's token. The task
-                    gets the addresses, ``line`` the whole block. None writes
-                    no ``egress`` key: no proxy runs, or the runtime is not
-                    wired to it yet.
+                    the egress service's addresses and the launch's token.
+                    The task gets the addresses, ``line`` the whole block. None
+                    writes no ``egress`` key: no egress service runs, or the
+                    runtime is not wired to it yet.
             line: Receives the secrets the task does not carry. None drops
                   them (the task is the same either way).
 
@@ -2783,6 +2639,8 @@ class TaskEngine(DAPBase):
         config = {
             'keystore': 'kvsfile://data/keystore.json',
             'pipeline': {
+                # The pipeline format marker of every pipeline the engine loads
+                'schema': 2,
                 'version': pipeline.get('version', 1),
                 'source': pipeline.get('source'),
                 'project_id': pipeline.get('project_id'),
@@ -2826,8 +2684,8 @@ class TaskEngine(DAPBase):
             'type': 'pipeline',
         }
 
-        # Where the engine reaches its egress proxy (egress proxy plan §2,
-        # §3): the addresses here, the token that proves this launch to it on
+        # Where the engine reaches the egress service's doors listener: the
+        # addresses here, the token that proves this launch to it on
         # the launch line alone, never the engine's environment. The members
         # held back are the ones egress.cpp masks in a log line
         if egress is not None:
@@ -2868,11 +2726,6 @@ class TaskEngine(DAPBase):
         engine is not alone to would run one control's values and credential
         for another.
 
-        A config that carries secure parameters is refused first, before any
-        control is read: with the deployment secret set the server decrypts
-        them into the config (``resolve_parameter_tokens``), so the file would
-        carry their plain values (R286 is the proper fix).
-
         The digest of what is returned, the configs as written, is kept on
         the engine (``started_config``): a restart or a join with another
         configuration moves off it (``TaskServer._self_driven_config_differs``).
@@ -2885,8 +2738,7 @@ class TaskEngine(DAPBase):
             ``{component id: config}``, an entry for every component of ``pipeline``.
 
         Raises:
-            RuntimeError: Secure parameters in a component's config, or the
-                engine names no one holding control whose spec it runs.
+            RuntimeError: The engine names no one holding control whose spec it runs.
             CallerConfigError: A value does not fit its typed leaf.
         """
 
@@ -2894,18 +2746,6 @@ class TaskEngine(DAPBase):
             """The refusal of this start, logged with the engine it names."""
             self.debug_message(f'Self-driven engine "{self.engine_key}": {reason}; refusing to write its task file')
             return RuntimeError(f"Refusing to run: the source's engine {reason}, so it has no configuration to run on")
-
-        # Step 0: no secure parameters, in the spec as stored (still
-        # encrypted) or as it is written from (decrypted, or kept encrypted
-        # without the deployment secret)
-        def refuse_secure(spec: Any) -> None:
-            """Refuse the start, logged, when ``spec`` carries secure parameters."""
-            if secure_parameter_nodes(spec):
-                self.debug_message(f'Self-driven engine "{self.engine_key}": secure parameters; refusing to run')
-                raise RuntimeError(CONST_SELF_DRIVEN_SECURE_PARAMETERS)
-
-        refuse_secure(self._pipeline)
-        refuse_secure(pipeline)
 
         # Step 1: the one control its key names (a self-driven key always names one)
         named = key_control(self.engine_key)
@@ -2925,18 +2765,9 @@ class TaskEngine(DAPBase):
         except TaskError:
             raise refuse('is held by a control that is not registered') from None
 
-        # Step 3a: the spec the control holds NOW, as stored. Its config is
-        # what is written, and a restart may have put another spec on it
-        # while this start awaited (the request that builds an engine raises
-        # no restart barrier): with the deployment secret set that config
-        # is decrypted and keeps no secureParameters key, but the stored
-        # spec always does
-        refuse_secure(control.pipeline)
-
         # Step 4: its config, for every component this engine runs, of the
         # same provider in the control's spec
         configs = control.caller_config_by_id(dict(env or {}))
-        refuse_secure({'components': [{'id': key, 'config': value} for key, value in configs.items()]})
         providers = {
             str(component.get('id') or ''): component.get('provider')
             for component in (control.pipeline or {}).get('components', []) or []
@@ -3306,11 +3137,19 @@ class TaskEngine(DAPBase):
             token=args.get('token'),
         )
 
+        # Error text a caller receives can quote a credential a fetch handed out: masked before the caller sees it,
+        # with the values of the frame's own control only, never another holder's (another caller's value echoed
+        # in this caller's own input must read as it was sent); the server's own frames (no control) use every
+        # holder's. The control is the one the server stamped on the frame (caller_stamp), never a client's word
+        stamp = args.get('_caller') if isinstance(args, dict) else None
+        frame_control = stamp.get('controlId') if isinstance(stamp, dict) else None
+        keys = [frame_control] if isinstance(frame_control, str) and frame_control else self.masking_keys()
+
         # Propagate subprocess failures so callers don't silently
         # receive success for a failed operation.
         if client.did_fail(response):
             code = response.get('code')
-            message = response.get('message', 'Data request failed')
+            message = credential_scrub.mask(response.get('message', 'Data request failed'), keys)
             if code == OutOfCreditsError.code:
                 raise OutOfCreditsError(message)
             if code == SubscriptionRequiredError.code:
@@ -3321,6 +3160,12 @@ class TaskEngine(DAPBase):
                 raise TaskError(code, message)
             raise RuntimeError(message)
 
+        # A successful answer can carry a failure's text too: a close's ``error`` (the object failed) and a tool
+        # result's ``error`` member. Those members are masked like a failed answer's message; the rest of the
+        # body is the pipeline's output and is never altered
+        if isinstance(response.get('body'), dict):
+            response['body'] = credential_scrub.mask_errors(response['body'], keys)
+
         # An open answers with the binding's bare trace counter; the caller
         # gets the wire traceId (plan 7.4) - the same string its events carry
         body = response.get('body')
@@ -3328,7 +3173,7 @@ class TaskEngine(DAPBase):
             body['traceId'] = f'{launch_prefix}{body["traceId"]}'
         return response
 
-    async def release_globals(self, control_id: str) -> bool:
+    async def release_globals(self, control_id: str, global_key: Optional[str] = None) -> bool:
         """
         Tell this engine to end a control's IGlobals, every caller's, on every node.
 
@@ -3339,18 +3184,29 @@ class TaskEngine(DAPBase):
         caller keeps a client, or a credential, built from a configuration
         that is gone.
 
+        The engine keys a slot by the control, the caller and the
+        configuration's fingerprint (the ``globalKey`` every frame carries in
+        ``_caller``). A release that names ``global_key`` ends only the slots
+        built from that configuration: a configuration change retires the old
+        one, and slots already built from the new one stay. A release naming
+        none ends every slot of the control, as when the control ends; an
+        engine that knows no ``globalKey`` on the frame reads it the same way.
+
         Sent by the server itself on the engine's data channel, never through
-        the client data path: the frame names the control and nothing else, so
-        no store gate, credit check or engine start applies, and a client
-        cannot send it (``cmd_data`` refuses the subcommand). The engine ends
-        a slot no binding holds at once and a held one at its last binding's
-        release. Best effort: an engine that is not running gets nothing (a
-        stopping or stopped engine ends every IGlobal itself), and a frame
-        that fails is logged and costs only the engine's idle sweep.
+        the client data path: the frame names the control (and the retired
+        fingerprint) and nothing else, so no store gate, credit check or
+        engine start applies, and a client cannot send it (``cmd_data``
+        refuses the subcommand). The engine ends a slot no binding holds at
+        once and a held one at its last binding's release. Best effort: an
+        engine that is not running gets nothing (a stopping or stopped engine
+        ends every IGlobal itself), and a frame that fails is logged and costs
+        only the engine's idle sweep.
 
         Args:
             control_id: The control whose IGlobals end (``TaskControl.key``,
                 which is its ``control_id`` - not its display address).
+            global_key: The retired configuration's fingerprint, or None for
+                every configuration of the control.
 
         Returns:
             True when the engine answered the release; False when it was not
@@ -3363,7 +3219,10 @@ class TaskEngine(DAPBase):
 
         # Step 2: the server's own frame on the data channel; any failure is
         # logged, never raised, so no stop waits on or fails with it
-        frame = {'command': 'rrext_process', 'arguments': {'subcommand': 'release', 'controlId': control_id}}
+        arguments: Dict[str, Any] = {'subcommand': 'release', 'controlId': control_id}
+        if global_key:
+            arguments['globalKey'] = global_key
+        frame = {'command': 'rrext_process', 'arguments': arguments}
         try:
             await self._send_data(frame)
         except Exception as e:  # noqa: BLE001 - best effort: the engine's idle sweep is the backstop
@@ -3391,7 +3250,9 @@ class TaskEngine(DAPBase):
         """
         return f'{self._server.node_id}.{self.engine_id}.{trace_id}'
 
-    def admit_binding(self, correlation_id: str, control_key: str, caller: Optional['AccountInfo']) -> None:
+    def admit_binding(
+        self, correlation_id: str, control_key: str, caller: Optional['AccountInfo'], *, dispatch: bool = False
+    ) -> None:
         """
         Record a binding EaaS is about to send this engine, before its first frame goes out.
 
@@ -3403,8 +3264,10 @@ class TaskEngine(DAPBase):
                 one its ``_caller`` is minted from): whose scope a node's
                 unscoped doors reach (``door_scope``). None for a binding the
                 server opens with no caller.
+            dispatch: The request came from the trusted in-process deploy
+                dispatch, which holds no credential (``binding_is_dispatch``, R7 C21).
         """
-        self._bindings[correlation_id] = AdmittedBinding(control_key, caller)
+        self._bindings[correlation_id] = AdmittedBinding(control_key, caller, dispatch=dispatch)
         # The metrics learn it from the server's own record: it is one request
         # of that control, counted under who the control is now, so the count
         # survives the control being gone by the report. An admitted binding
@@ -3468,8 +3331,10 @@ class TaskEngine(DAPBase):
         from here (R327): the server's end of the binding, never the
         snapshot's own mark, closes it.
 
-        The file handles the binding's nodes opened through ``self.files``
-        close with it (DA-6): a handle lives no longer than its binding.
+        Its database, vector and graph door handles close with it, rolling
+        back (R7 §7.2), and the file handles its nodes opened through
+        ``self.files`` close with it too: a handle lives no longer than
+        its binding.
 
         Args:
             correlation_id: The binding's request id.
@@ -3477,10 +3342,16 @@ class TaskEngine(DAPBase):
         binding = self._bindings.pop(correlation_id, None)
         if binding is not None and binding.trace_id is not None and self._task_metrics is not None:
             self._task_metrics.end_tree(binding.trace_id)
+        # Its door handles close with it, rolling back (R7 §7.2), on the core's loop: whether or not this one runs
+        from ai.egress.doors.service import end_binding as end_door_binding
+
+        end_door_binding(self.engine_id, correlation_id)
+
+        # Its self.files handles close with it: a handle lives no longer than its binding. With no loop
+        # running (a synchronous teardown) the engine's end closes every handle (release_engine)
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            # No loop (a synchronous teardown): the engine's end closes every handle (release_engine)
             return
         loop.create_task(self._release_binding(correlation_id))
 
@@ -3544,6 +3415,76 @@ class TaskEngine(DAPBase):
         """
         return sum(1 for binding in self._bindings.values() if binding.control_key == control_key)
 
+    def pin_ref(self) -> str:
+        """
+        This engine OBJECT's pin on the controls it holds (``credential_scrub.pin``), minted once per object.
+
+        Never the engine's id: that is its control's address, the same for every engine a restart builds for the
+        control, so the old engine's unpin would take the new one's pin with it.
+        """
+        return self.__dict__.setdefault('_pin_token', secrets.token_hex(16))
+
+    def _lingering_controls(self) -> Set[str]:
+        """The controls that let go of this engine while it may still print their credentials (``_lingering``)."""
+        return self.__dict__.setdefault('_lingering', set())
+
+    def masking_keys(self) -> List[str]:
+        """
+        The controls whose credentials an engine-level line of this engine may quote.
+
+        Its holders, and the controls that let go of it while it may still print theirs (``_lingering``). An
+        engine-level line reaches only the holders of a private engine (one owner's controls) or the operations
+        stream of a shared one (``_route``, read by platform operators only), so masking it with all of them tells
+        no caller another caller's value. The server's own log lines use the same set.
+
+        Returns:
+            The control keys.
+        """
+        return [*getattr(self, '_holds', ()), *getattr(self, '_lingering', ())]
+
+    def _event_masking_keys(self, body: Any) -> List[str]:
+        """
+        The controls whose credentials mask one engine event: the controls that receive it (``_route``).
+
+        A pipe-tagged event goes to its request tree's owner alone, so it is masked with that control's values
+        alone: text from the owner's own input reaches the owner as it was sent, whatever another holder's values
+        are. Any other event goes where :meth:`masking_keys` says.
+
+        Args:
+            body: The event's body, its ``traceId`` still the engine's bare counter.
+
+        Returns:
+            The control keys.
+        """
+        trace_id = body.get('traceId') if isinstance(body, dict) else None
+        if isinstance(trace_id, int) and not isinstance(trace_id, bool):
+            owners = getattr(self._server, 'trace_owners', None)
+            owner = owners.owner(self.trace_ref(trace_id)) if owners is not None else None
+            if owner is not None and owner.control_key in getattr(self, '_holds', ()):
+                return [owner.control_key]
+        return self.masking_keys()
+
+    def masked_log_line(self, text: Any) -> Any:
+        """
+        A line this engine's channels log on the server, masked with every holder's values (:meth:`masking_keys`).
+
+        A line that cannot be masked is withheld (``credential_scrub.WITHHELD``), never logged as it is.
+        """
+        return credential_scrub.mask(text, self.masking_keys())
+
+    def _unlinger(self, control_key: str) -> None:
+        """Stop masking this engine's text with the control's values: nothing more of the control's prints here."""
+        lingering = self._lingering_controls()
+        if control_key in lingering:
+            lingering.discard(control_key)
+            credential_scrub.unpin(control_key, self.pin_ref())
+
+    def _end_output(self) -> None:
+        """The engine prints nothing more: every control that let go of it stops masking here."""
+        self._output_over = True
+        for control_key in list(self._lingering_controls()):
+            self._unlinger(control_key)
+
     def binding_control(self, correlation_id: Any) -> Optional['TaskControl']:
         """
         The control a binding of THIS engine works for: whose state and files its nodes reach (plan 5.7).
@@ -3583,46 +3524,6 @@ class TaskEngine(DAPBase):
         except TaskError:
             return None
 
-    def binding_control_key(self, correlation_id: Any) -> Optional[str]:
-        """
-        The key of the control a binding of THIS engine works for, safe to ask from another thread (R396).
-
-        ``binding_control``'s answer for the egress proxy, which asks on its
-        own thread for every request with a label (``TaskServer._egress_binding``):
-        the label's control must be the binding's, so node code serving one
-        holder of the engine never spends another holder's credential. It
-        only reads: one lookup in the bindings, or one copy of the holds'
-        keys (a single C-level step the server's loop cannot tear, where
-        iterating the holds could meet a change of their size). It takes no
-        lock and never waits.
-
-        Args:
-            correlation_id: The binding the egress request names (its
-                ``correlationId``); empty for engine-level work.
-
-        Returns:
-            The control's key (its ``=control/<hex>`` id): an open binding's
-            control. Engine-level work, and work naming a binding that is not
-            open here (one that has ended: a client or a connection kept past
-            its request; one never minted here), speaks for the one control
-            holding a private engine. None on a shared engine and on one more
-            than one control holds: there such work speaks for nobody.
-            Reading a binding that is not open as engine-level work is no
-            weaker than reading it as none, which any request may name.
-        """
-        # Step 1: a binding EaaS sent is its control's while it is open
-        if correlation_id and isinstance(correlation_id, str):
-            binding = self._bindings.get(correlation_id)
-            if binding is not None:
-                return binding.control_key
-
-        # Step 2: engine-level work (and work past its binding) speaks for the
-        # one control holding a private engine, and nobody else
-        holders = list(self._holds)
-        if self.shared or len(holders) != 1:
-            return None
-        return holders[0]
-
     def binding_caller(self, correlation_id: Any) -> Optional['AccountInfo']:
         """
         The caller of a binding of THIS engine: the account of the request that opened it (plan 5.7).
@@ -3647,6 +3548,25 @@ class TaskEngine(DAPBase):
         # Step 2: the account recorded when the binding was admitted
         binding = self._bindings.get(correlation_id)
         return binding.caller if binding is not None else None
+
+    def binding_is_dispatch(self, correlation_id: Any) -> bool:
+        """
+        Whether a binding of THIS engine came from the trusted in-process deploy dispatch (R7 C21).
+
+        The one start that holds no credential: the doors pass it to the
+        account's ``credential_limits`` as ``deploy``, the only case where an
+        empty credential is not refused.
+
+        Args:
+            correlation_id: The binding's request id; empty or absent for engine-level work.
+
+        Returns:
+            True only for an open binding admitted with ``dispatch``.
+        """
+        if not correlation_id or not isinstance(correlation_id, str):
+            return False
+        binding = self._bindings.get(correlation_id)
+        return binding is not None and binding.dispatch
 
     async def _process_exit_code(self) -> Optional[int]:
         """The task's exit code, or None if it could not be reaped (see below).
@@ -3711,7 +3631,9 @@ class TaskEngine(DAPBase):
 
         Manages subprocess termination, resource cleanup, connection management,
         and final status updates. The run's channel token is dropped here, and
-        the egress proxy revokes the launch's token.
+        the egress service revokes the launch's token. The launch's own home
+        folder is removed once the teardown is through, the process
+        waited for, whether the teardown completed or raised.
 
         Idempotent: safe to call multiple times (only the first call performs
         cleanup; subsequent calls return immediately).
@@ -3726,15 +3648,23 @@ class TaskEngine(DAPBase):
         # The launch's egress token dies first, before any teardown step can
         # raise: every end of a run comes through here (an exit, a crash, a
         # kill, a start that failed or was cancelled), and a token left
-        # registered would outlive the engine it proves (egress proxy plan §3)
+        # registered would outlive the engine it proves
         self._server.egress_revoke(self)
 
-        # Run the teardown, then signal anyone waiting in wait_terminated(),
-        # even when a teardown step raised
+        # Run the teardown, then remove the launch's home (after the
+        # teardown waited for the process, so nothing is writing to it), then
+        # signal anyone waiting in wait_terminated(), even when a teardown step
+        # raised: every end of a run comes through here
         try:
             await self._teardown()
         finally:
-            self._teardown_done.set()
+            try:
+                await self._remove_task_home()
+            finally:
+                # The process and its output are gone, whatever a step raised: the controls that let go of the
+                # engine meanwhile stop masking here
+                self._end_output()
+                self._teardown_done.set()
 
     async def _teardown(self) -> None:
         """
@@ -3854,6 +3784,14 @@ class TaskEngine(DAPBase):
             await node_doors.release_engine(self)
         except Exception as e:
             self.debug_message(f'Error closing the engine file handles: {e}')
+
+        # So do its door handles, rolling back, and its doors connections (R7 §7.2)
+        try:
+            from ai.egress.doors.service import end_engine as end_door_engine
+
+            end_door_engine(self.engine_id)
+        except Exception as e:
+            self.debug_message(f'Error closing the engine door handles: {e}')
 
         # Stop metrics tracking (final metrics and tokens already in status)
         try:
@@ -4106,11 +4044,13 @@ class TaskEngine(DAPBase):
 
     def _attribute_control(self, control_key: str) -> Optional[TraceUsage]:
         """
-        Who pays for usage booked on a control that has no request on this engine yet (R90).
+        Who a control is, for the metrics of a control none of whose trees has reached a snapshot yet.
 
-        A listener's own loop calls its provider through the egress proxy
-        with no request open; that usage is the control's, paid by the same
-        attribution its requests' trees are claimed with (``cmd_data._claim``).
+        The metrics count each binding the server admits under it
+        (``TaskMetrics.open_binding``) and give it an entry, for its requests'
+        count and its CPU share, from it (``TaskMetrics._known_control``): the
+        same attribution its requests' trees are claimed with
+        (``cmd_data._claim``). It posts nothing itself.
 
         Args:
             control_key: The control's registry key.
@@ -5085,6 +5025,18 @@ class TaskEngine(DAPBase):
         event_type = message.get('event', '')
         body = message.get('body', {})
 
+        # A log, trace, status text, error, engine output or exit message masks the credentials a fetch handed out,
+        # here, before anything stores, rebuilds or forwards it: the status, the run log, the watchers and the
+        # operations stream all see the masked text. Only the values of the controls that receive the event
+        # (_event_masking_keys), so no caller learns from a *** which text is another caller's secret. Pipeline
+        # data is never masked. A trace is capped first (cap_trace_payload, the same cap the flow below applies,
+        # which then passes it through): the scan never walks more than the 1 MB a reader can be shown, and a value
+        # the cut splits is masked at the preview's end (credential_scrub.mask_event)
+        if event_type in credential_scrub.TEXT_MEMBERS:
+            if event_type == 'apaevt_trace' and isinstance(body, dict) and body.get('trace'):
+                body['trace'] = cap_trace_payload(body['trace'])
+            credential_scrub.mask_event(event_type, body, self._event_masking_keys(body))
+
         # A trace id from the engine is its bare counter, an integer, which
         # _forward_task_event prefixes with this engine's id, so it can name a
         # request tree of this engine only. Any other value is refused: _route
@@ -5448,51 +5400,6 @@ class TaskEngine(DAPBase):
         """The registry keys of the controls holding this engine."""
         return frozenset(self._holds)
 
-    def holds_control(self, control_key: str) -> bool:
-        """
-        Whether one control holds this engine, safe to ask from another thread.
-
-        The egress proxy asks on its own thread (``TaskServer._egress_holds``):
-        one key lookup is a single read the server's loop cannot tear, where
-        copying the holds (``holds``) walks a dict the loop may be changing.
-
-        Args:
-            control_key: The control's registry key (its control id).
-
-        Returns:
-            True while the control holds this engine.
-        """
-        return control_key in self._holds
-
-    def add_control_usage(
-        self,
-        control_key: str,
-        timers: Optional[Dict[str, float]] = None,
-        counters: Optional[Dict[str, float]] = None,
-    ) -> bool:
-        """
-        Book usage measured outside the node engine on a control, in this launch's metrics.
-
-        The egress proxy's quantities come here (``TaskServer._egress_book``),
-        on the server's loop, where the metrics' report reads them.
-
-        Args:
-            control_key: The control's registry key (its control id).
-            timers: Milliseconds (or GB-s) per metric name.
-            counters: Counts per metric name.
-
-        Returns:
-            True when booked. False when this launch has no metrics (not started
-            yet, ended, or their start failed) or the metrics dropped it (the
-            control is not registered), so nothing was booked.
-        """
-        metrics = self._task_metrics
-        if metrics is None:
-            return False
-        # A control with no request on this launch yet is booked under its own
-        # attribution (_attribute_control): a listener's own-loop calls (R90)
-        return metrics.add_control_usage(control_key, timers=timers, counters=counters)
-
     @property
     def ages(self) -> bool:
         """
@@ -5519,9 +5426,20 @@ class TaskEngine(DAPBase):
             ages: The control lets its engine age (``TaskControl.ages_engine``:
                 False on the deploy rail). A hold ages only when this is True
                 and its ttl is not 0.
+
+        A NEW holder changes the holds the engine-level door handles ('')
+        were decided on (``binding_control('')`` reads them), so those
+        handles end, rolling back, and the next one is decided again, as on
+        a release. A holder taking its hold again changes
+        nothing, and neither does the first hold (no handle was decided on
+        an engine with none).
         """
-        # Step 1: the hold, with whether it lets the engine age
+        # Step 1: the hold, with whether it lets the engine age; the credentials its fetches are handed here are
+        # kept for masking while this engine may print them, past the control's end (credential_scrub.pin)
+        added = control_key not in self._holds and bool(self._holds)
         self._holds[control_key] = bool(ttl) and bool(ages)
+        self._lingering_controls().discard(control_key)
+        credential_scrub.pin(control_key, self.pin_ref())
 
         # Step 2: a new hold is activity: it restarts the engine's inactivity timer
         self.note_activity(time.monotonic())
@@ -5529,6 +5447,30 @@ class TaskEngine(DAPBase):
         # Step 3: the metrics keep what the control used here while it holds the engine
         if self._task_metrics is not None:
             self._task_metrics.hold_control(control_key)
+
+        # Step 4: a holder joined those the engine-level door handles ('' binding) were decided on:
+        # they close, rolling back, and the next one is decided again
+        if added:
+            self._end_engine_level_doors()
+
+    def _end_engine_level_doors(self) -> None:
+        """
+        End the engine-level ('' binding) door and file handles, decided on holds that just changed.
+
+        The database, vector and graph handles close on the egress core's loop, rolling back; the ``self.files`` handles
+        close too, a write still open discarded (the file keeps its old content, as at a binding's end and the
+        engine's end: a forced close never publishes a half-written file), and their owner leaves the engine's
+        set. With no loop running (a synchronous teardown) the engine's end closes the files handles
+        (``release_engine``).
+        """
+        from ai.egress.doors.service import end_binding as end_door_binding
+
+        end_door_binding(self.engine_id, '')
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.create_task(self._release_binding(''))
 
     def age_hold(self, control_key: str) -> None:
         """
@@ -5555,17 +5497,16 @@ class TaskEngine(DAPBase):
         """
         Drop a control's hold on this engine.
 
-        Every path that lets go of a hold ends here, so here the egress proxy
-        drops what it cached for the control: its labels are checked against
-        the holds again on their next request, and one naming a control this
-        engine no longer holds is refused (egress proxy plan §3).
+        Every path that lets go of a hold ends here, so a hold's end does
+        the same work whichever path let it go.
 
         The control's bindings here end with its hold: a drain lets go only
         once none is open, so what is left is a binding the server never
         heard end (a pipe the engine reaped idle). Its nodes reach no state or
         files after this, and its request tree is final (``end_binding``).
         Billing's busy never read it: a binding makes nothing busy
-        (``request_in_flight``).
+        (``request_in_flight``). The engine-level door handles, decided on
+        the holds, close too when a hold goes.
 
         Args:
             control_key: The releasing control's registry key.
@@ -5579,12 +5520,23 @@ class TaskEngine(DAPBase):
         for correlation_id in [cid for cid, binding in self._bindings.items() if binding.control_key == control_key]:
             self.end_binding(correlation_id)
 
-        # Step 2: a hold that went is what the proxy's cache must not outlive,
-        # and what the metrics forget once everything it used is posted
+        # Step 2: a hold that went is what the metrics forget once everything it used is posted
         if held:
-            self._server.egress_forget_control(control_key)
             if self._task_metrics is not None:
                 self._task_metrics.release_control(control_key)
+
+            # Step 3: the engine-level door handles ('' binding) were decided on the holds
+            # that just changed (binding_control('') reads them): they close, rolling back,
+            # and the next one is decided again; the files handles too
+            self._end_engine_level_doors()
+
+            # Step 4: an engine that may still print the control's credentials (its IGlobals end after this, its
+            # exit message comes later) keeps masking them until that is over; a stopped one prints nothing more
+            live = getattr(self, 'state', None) in (EngineState.STARTING, EngineState.RUNNING, EngineState.STOPPING)
+            if live and not getattr(self, '_output_over', False):
+                self._lingering_controls().add(control_key)
+            else:
+                credential_scrub.unpin(control_key, self.pin_ref())
         return len(self._holds)
 
     def debug_task_message(self, title: str, reason: Optional[str] = None) -> None:
@@ -5802,8 +5754,7 @@ class TaskEngine(DAPBase):
         itself, inside the engine, which the server never forwards, so with
         this False neither its loop nor its message handling is ever busy:
         a private listener engine's CPU is not billed (today's behaviour,
-        kept until Rod rules; the egress proxy's usage for it still is,
-        ``add_control_usage``). Rod's option (a), a listener billed like a
+        kept until Rod rules). Rod's option (a), a listener billed like a
         scan, is the ``!= 'listener'`` test below dropped.
 
         Args:
@@ -5838,20 +5789,16 @@ class TaskEngine(DAPBase):
             return False
         return source_kind(service) != 'listener'
 
-    async def start_task(self, *, credential: Optional[str] = None) -> None:
+    async def start_task(self) -> None:
         """
         Launch subprocess and initialize communication interfaces.
 
         Performs complete startup sequence with environment detection,
         resource allocation, and interface initialization. Every start mints
         a new channel token for the child's ``/task/data``; the child gets
-        only its SHA-256.
-
-        Args:
-            credential: The ``AccountInfo.auth`` of the connection whose
-                request starts this engine, used only to authorize the
-                engine's cloud databases (``authorize_db_targets``). Never
-                stored. None when the server starts it again by itself.
+        only its SHA-256. A start asks the account nothing about databases:
+        a node's cloud database is authorized per handle at its open, from
+        the binding's control (R7 §7.5).
 
         Raises:
             RuntimeError: If already started or critical startup failure
@@ -5890,7 +5837,6 @@ class TaskEngine(DAPBase):
             self._start_failed = False
             self._stop_reason = None
             self.dormant_reason = None
-            self.db_approved = {}
 
             # Every start is a new launch: a new engineId, so the trace ids
             # of a dormant restart never alias the previous launch's (plan 7.4)
@@ -5941,11 +5887,6 @@ class TaskEngine(DAPBase):
             # Mark the start time
             self._status.startTime = time.time()
 
-            # The cloud databases to authorize and the public-endpoint flag
-            # come from what runs, not self._pipeline: ${...} expansion can
-            # rewrite any string, a node's provider included.
-            access = db_access(resolved)
-
             # What the engine RUNS keeps its placeholders (plan 6.2): the
             # engine never fills one itself. The server fills each control's
             # config with that control's values before it reaches the engine:
@@ -5953,21 +5894,15 @@ class TaskEngine(DAPBase):
             # for a self-driven source, which gets no open for its own work,
             # in the task file the writer fills with the values this start
             # loaded (_self_driven_configs). The default env written beside
-            # the spec is not read to fill a config. Parameter tokens the
-            # subprocess has no key for are decoded. On a hosted engine the
-            # decoded values, filled from this start's values, are checked for
-            # the engine's $ENV[...] macro again, which the check above could
-            # not see inside a token (R468 (b))
-            spec = resolve_parameter_tokens(copy.deepcopy(self._pipeline))
-            refusal = decoded_parameter_refusal(spec, default_env)
-            if refusal:
-                raise ValueError(refusal)
+            # the spec is not read to fill a config. The task file is written
+            # from a copy, which the writer may change
+            spec = copy.deepcopy(self._pipeline)
 
-            # The egress proxy's addresses and this launch's token (egress proxy
-            # plan §3), registered before the task file is written; from here
-            # on any end of the run revokes it (_terminated). Held only in this
-            # local and the launch line, never on self or in the task file.
-            # None without a proxy or under a runtime not wired to it yet
+            # The egress service's addresses and this launch's token,
+            # registered before the task file is written; from here on any end
+            # of the run revokes it (_terminated). Held only in this local and
+            # the launch line, never on self or in the task file. None without
+            # the egress service or under a runtime not wired to it yet
             egress = self._server.egress_admit(self, self._launcher.name)
 
             # Serialize it for the runtime: the task file without a secret,
@@ -6062,10 +5997,10 @@ class TaskEngine(DAPBase):
 
             # Launch subprocess. Identity never travels in the environment —
             # the ROCKETRIDE_* env namespace is caller-influenced by design;
-            # it rides each binding's server-set caller context.
-            # _build_subprocess_env additionally scrubs the RocketRide DB
-            # broker credentials and injects the resolved per-tenant DSN.
-            subprocess_env = await self._build_subprocess_env(access, credential=credential)
+            # it rides each binding's server-set caller context. Neither does
+            # a database credential: _build_subprocess_env strips the retired
+            # connection-string names, and nothing writes one (R7 §7.4).
+            subprocess_env = await self._build_subprocess_env()
 
             # avoidMocks: strip RR_MOCK so node.py loads real libraries
             if self._pipeline.get('avoidMocks'):
@@ -6111,10 +6046,13 @@ class TaskEngine(DAPBase):
             # it would leave the process unread, and its exit would release
             # nothing, so a reader that cannot be set up fails the start: the
             # handler below ends what was launched
+            # Its lines are logged on the server before they are read as events: masked with the values of every
+            # control this engine holds or let go of while it may print them (the server's log, never a caller's)
             self._debug_stdio = TaskEngine.TaskDbgStdio(
                 parent_task=self,
                 id=self.id,
                 process=self._launch.process,
+                scrub=self.masked_log_line,
             )
             await self._debug_stdio.connect()
 

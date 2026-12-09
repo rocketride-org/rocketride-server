@@ -30,8 +30,37 @@ and hands the key to this chat, which talks to the Gemini API with google-genai.
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase
+from ai.common.utils import close_async_client
 from ai.common.llm_adapter import debug_usage_failure, report_llm_tokens
+
 from google import genai
+
+#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere.
+#: The client arguments here are added to the ones :func:`_http_options` builds from the outbound setting
+#: (a test adds its transport here); a node never reads a proxy, CA bundle or .netrc from the environment
+HTTP_OPTIONS = {
+    'base_url': 'https://generativelanguage.googleapis.com/',
+    'client_args': {},
+    'async_client_args': {},
+}
+
+
+def _http_options() -> dict:
+    """
+    The SDK's options for one client: the API by name, and both its clients' trust and proxy from the outbound setting.
+
+    The sync client is an httpx one: ``trust_env`` off and ``verify`` True, as before, with the operator's
+    CA as a context beside certifi's roots and the proxy when the install names them. The async path is the
+    SDK's aiohttp session when aiohttp is installed, else an httpx one: ``ssl`` is the CA context aiohttp
+    verifies with (certifi's roots, as before, with the operator's CA beside them; without one the SDK builds
+    it from SSL_CERT_FILE / SSL_CERT_DIR), and ``proxy`` the operator's proxy URL, a string both take.
+    """
+    # deferred: an engine-path import (a test may stand in for ai while the node loads)
+    from ai.common.utils.outbound import aiohttp_kwargs, httpx_kwargs
+
+    sync = {**httpx_kwargs(verify=True), **HTTP_OPTIONS['client_args']}
+    asynchronous = {**httpx_kwargs(verify=True), **aiohttp_kwargs(), **HTTP_OPTIONS['async_client_args']}
+    return {**HTTP_OPTIONS, 'client_args': sync, 'async_client_args': asynchronous}
 
 
 def _report_gemini_usage(response: Any, model: str, provider: str = 'gemini') -> None:
@@ -96,11 +125,12 @@ class Chat(ChatBase):
         """
         super().__init__(provider, connConfig, bag)
 
-        self._client = genai.Client(api_key=apikey, vertexai=False)
+        self._client = genai.Client(api_key=apikey, vertexai=False, http_options=_http_options())
 
     def close(self) -> None:
-        """Close the google-genai client the chat opened."""
+        """Close the google-genai client the chat opened: its sync HTTP client, then its async one."""
         self._client.close()
+        close_async_client(self._client.aio)
 
     def getTokens(self, value: str | None) -> int:
         """

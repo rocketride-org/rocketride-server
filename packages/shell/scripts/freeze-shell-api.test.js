@@ -32,15 +32,24 @@
 //      full freeze mints no redundant version;
 //   2. an import that names another binding or another module still differs;
 //   3. overload order is NOT cosmetic: swapping two overloads is a change.
+// And the re-mint's floors, compiled with tsc against a small contract:
+//   4. re-minting the in-progress version regenerates it from the current
+//      surface, which may lose a member only that version froze;
+//   5. a member a released version froze still cannot be lost.
 //
 // Built-in runner; loads the script's typescript devDependency, as a freeze does:
 //     node --test packages/shell/scripts/freeze-shell-api.test.js
 // =============================================================================
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { declarationTexts } = require('./freeze-shell-api');
+const ts = require(require.resolve('typescript', { paths: [path.resolve(__dirname, '..')] }));
+
+const { declarationTexts, conformanceSource, remintFloorVersion } = require('./freeze-shell-api');
 
 /**
  * A bundle body: the given import lines ahead of one declaration that uses them.
@@ -97,4 +106,71 @@ test('swapping two overloads is a change', () => {
 
 	assert.equal(before.size, 1);
 	assert.notEqual(after.get('FunctionDeclaration:pick'), before.get('FunctionDeclaration:pick'));
+});
+
+// A contract of two versions: v0 is released; v1, the in-progress one, adds
+// a type and a member (the shape of convert() and ConvertResult in v15).
+const V0 = ['export interface Pipe { id: string; }', 'export interface ShellApiV0 { start(): void; }'];
+const V1 = [
+	'export interface Pipe { id: string; }',
+	'export interface Converted { touched: boolean; }',
+	'export interface ShellApiV1 { start(): void; convert(): Converted; }',
+];
+
+/**
+ * Lay out a shell package in a temporary folder: the version files, the live
+ * surface (api.ts) and the conformance file for the floors of v0..v<floors>,
+ * then compile it with tsc and return the error texts.
+ *
+ * @param {{ versions: string[][], api: string[], floors: number }} layout
+ * @returns {string[]} The compiler's errors, empty when the surface holds.
+ */
+function compileFloors({ versions, api, floors }) {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-floors-'));
+	try {
+		const versionsDir = path.join(root, 'contract', 'versions');
+		fs.mkdirSync(versionsDir, { recursive: true });
+		fs.mkdirSync(path.join(root, 'src'));
+		versions.forEach((lines, n) => fs.writeFileSync(path.join(versionsDir, `v${n}.d.ts`), lines.join('\n')));
+		fs.writeFileSync(path.join(root, 'src', 'api.ts'), api.join('\n'));
+		const check = path.join(root, 'src', 'contract-check.generated.ts');
+		fs.writeFileSync(check, conformanceSource(floors, versionsDir));
+		const program = ts.createProgram([check], {
+			noEmit: true,
+			strict: true,
+			skipLibCheck: true,
+			types: [],
+			target: ts.ScriptTarget.ES2020,
+			module: ts.ModuleKind.CommonJS,
+		});
+		return ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+}
+
+test('re-minting the in-progress version rebuilds it from the surface and may lose a member only it froze', () => {
+	// The live surface has dropped convert() and Converted, which only v1 froze
+	const api = ['export interface Pipe { id: string; }', 'export interface ShellApiShape { start(): void; }'];
+
+	// While v1 is re-minted, only the released floors hold, and the surface passes them
+	assert.equal(remintFloorVersion(1), 0);
+	assert.deepEqual(compileFloors({ versions: [V0, V1], api, floors: remintFloorVersion(1) }), []);
+
+	// Before this rule, v1's own floors held during the re-mint and refused the loss
+	const held = compileFloors({ versions: [V0, V1], api, floors: 1 });
+	assert.ok(held.some((text) => text.includes('Converted')), held.join('\n'));
+
+	// The re-minted v1 is the current surface, and the floors regenerated for it hold
+	const reminted = ['export interface Pipe { id: string; }', 'export interface ShellApiV1 { start(): void; }'];
+	assert.deepEqual(compileFloors({ versions: [V0, reminted], api, floors: 1 }), []);
+});
+
+test('a member a released version froze is still refused while the in-progress version is re-minted', () => {
+	// The live surface has dropped Pipe, which the released v0 froze
+	const api = ['export interface ShellApiShape { start(): void; convert(): { touched: boolean }; }'];
+
+	const errors = compileFloors({ versions: [V0, V1], api, floors: remintFloorVersion(1) });
+
+	assert.ok(errors.some((text) => text.includes('Pipe')), errors.join('\n'));
 });

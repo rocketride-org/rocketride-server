@@ -3,6 +3,39 @@ from pathlib import Path
 
 import pytest
 
+
+# A store of the run's own. Without RR_STORE_URL the server code keeps its store under the
+# user's home (~/.rocketlib/store), the developer's own. The same lines sit in the conftest.py
+# of every pytest root, since no module is importable from all of them: packages/ai/tests,
+# nodes/test, packages/client-python/tests, packages/client-mcp/tests,
+# packages/server/engine-lib/rocketlib-python/tests, tools/contract_checks/test,
+# tools/sync_models/test and tests/.
+def _own_store() -> str:
+    """Name a fresh, empty store for the run when the runner named none; return it, or '' when the runner did.
+
+    Set in os.environ as this conftest loads, before xdist starts its workers, so the
+    workers and every process a test starts inherit it. A value the runner set is kept.
+    """
+    import os
+    import tempfile
+
+    if os.environ.get('RR_STORE_URL'):
+        return ''
+    os.environ['RR_STORE_URL'] = 'filesystem://' + Path(tempfile.mkdtemp(prefix='rr-test-store-')).as_posix()
+    return os.environ['RR_STORE_URL']
+
+
+_OWN_STORE = _own_store()
+
+
+@pytest.hookimpl(trylast=True, specname='pytest_configure')
+def pytest_configure_own_store(config: pytest.Config) -> None:
+    """Say once, at the top of the run, which store it uses when this conftest named it."""
+    reporter = config.pluginmanager.get_plugin('terminalreporter')
+    if _OWN_STORE and reporter is not None:
+        reporter.write_line(f'RR_STORE_URL={_OWN_STORE} (a fresh store of this run; set RR_STORE_URL to name another)')
+
+
 # Reactively strip the debugger / pytest rootdir entries that point at
 # stale dist content. Triggers only under the VS Code debug attach.
 # sys.path[0] = packages/ai  (pytest rootdir from pyproject.toml)
@@ -10,18 +43,38 @@ import pytest
 if len(sys.path) >= 2 and Path(sys.path[0]) == Path(__file__).parent.parent and sys.path[1] == '':
     del sys.path[0:2]
 
-# The sys.modules guard (F82): a test, or a test module's import, that leaves a watched module changed fails
-from ._sys_modules_guard import (  # noqa: E402,F401
-    pytest_addoption,
-    pytest_collectreport,
-    pytest_collectstart,
-    pytest_configure,
-    pytest_fixture_post_finalizer,
-    pytest_fixture_setup,
-    pytest_runtest_setup,
-    pytest_runtest_teardown,
-    pytest_sessionfinish,
+# The sys.modules guard: a test, or a test module's import, that leaves a watched module changed fails
+from ._sys_modules_guard import WATCHED, SysModulesGuard  # noqa: E402
+
+#: Leaks left for their owners: (test node id prefix, exact module name) -> why it is still expected
+SYS_MODULES_EXPECTED = {}
+
+_SYS_MODULES_GUARD = SysModulesGuard(
+    watched=WATCHED,
+    expected=SYS_MODULES_EXPECTED,
+    option='sys-modules-guard',
+    source='packages/ai/tests/_sys_modules_guard.py',
+    root=Path(__file__).parent,
 )
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Mask every credential in a test's report before it is shown or sent on (a live test's DSN, its password)."""
+    outcome = yield
+    from tests.credential_mask import mask_report
+
+    mask_report(outcome.get_result())
+
+
+def pytest_addoption(parser):
+    """The sys.modules guard's options."""
+    _SYS_MODULES_GUARD.add_options(parser)
+
+
+def pytest_configure(config):
+    """Register the sys.modules guard, once its options exist."""
+    _SYS_MODULES_GUARD.register(config)
 
 
 @pytest.fixture(autouse=True)

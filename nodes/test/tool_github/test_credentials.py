@@ -19,7 +19,7 @@ from unittest.mock import Mock, patch
 import pytest
 import requests
 
-from ._fake_github import CONNECTION_TOKEN, FakeGitHub, app, app_config, claims, dispatch, real_node
+from ._fake_github import CONNECTION_TOKEN, FakeGitHub, app, app_config, claims, dispatch, install, real_node
 from ._stubs import conn_config, flat_config, scoped_stubs
 
 SENTINEL = 'ghp_sentinel_never_echo_2592pr3'
@@ -28,7 +28,7 @@ SENTINEL = 'ghp_sentinel_never_echo_2592pr3'
 @pytest.fixture
 def github(monkeypatch):
     fake = FakeGitHub()
-    monkeypatch.setattr(requests, 'request', fake)
+    install(monkeypatch, fake)
     return fake
 
 
@@ -550,7 +550,7 @@ def test_installation_lookup_failures_name_the_repository_never_the_jwt(
     monkeypatch, github, rsa_private_key_pem, failure, expected
 ):
     if failure == 'transport':
-        monkeypatch.setattr(requests, 'request', Mock(side_effect=requests.ConnectionError('dns down')))
+        install(monkeypatch, Mock(side_effect=requests.ConnectionError('dns down')))
     elif failure == 'body':
         github.routes[('GET', '/repos/acme/api/installation')] = None
         github.installations['acme/api'] = 'not-an-id'
@@ -771,14 +771,14 @@ def test_tokens_are_cached_and_refreshed_per_installation(rsa_private_key_pem):
         expiries = {'11': [2000.0, 5000.0], '22': [3000.0]}
         minted = []
 
-        def mint(app_id, pem, installation):
+        def mint(app_id, pem, installation, session=None):
             minted.append(installation)
             return f'tok-{installation}-{len(minted)}', expiries[installation].pop(0)
 
         with (
             patch(
                 'tool_github.credentials.github_client.find_repo_installation',
-                side_effect=lambda a, p, r: installations[r],
+                side_effect=lambda a, p, r, session=None: installations[r],
             ),
             patch('tool_github.credentials.github_client.mint_installation_token', side_effect=mint),
             patch('tool_github.credentials.time.time') as clock,
@@ -811,7 +811,7 @@ def test_two_refreshes_keep_every_token_a_secret(rsa_private_key_pem):
         expiries = iter([2000.0, 3000.0, 4000.0])
         minted = []
 
-        def mint(app_id, pem, installation):
+        def mint(app_id, pem, installation, session=None):
             minted.append(f'tok-{len(minted) + 1}')
             return minted[-1], next(expiries)
 

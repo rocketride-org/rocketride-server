@@ -133,11 +133,11 @@ The node's configuration names no server and no key. It declares that it needs a
 
 Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection lists no collection at all, does not start: the refusal names the node and what is missing. The node sends the collection a call names to Qdrant with the connection's key, so the key's own permissions decide which collections it reaches: give the node a key limited to the collections the connection lists.
 
-On a self-hosted (OSS) server a connection may point at `localhost` or an address on your own network. The hosted service refuses private addresses.
+A connection may point at `localhost` or an address on your own network: the server does not check a connection's address. Which addresses a node can reach is the operator's network policy.
 
 The API key is the connection's, kept encrypted in the server's keyring. The node's client sends it in the `api-key` header of every request (a connection with no key sends none), and checks the server's certificate against the connection's CA certificate when it has one.
 
-When the node starts, it reads the server's version from `GET /` and warns, without stopping, when the server is a version this client does not support (major versions must match, minor versions differ by at most 1).
+The client's own startup version check is turned off (`check_compatibility=False`): the node sends no `GET /` before its own calls, so nothing goes to the server outside them. A server version this client does not support shows in the errors of the calls themselves.
 
 ## Notes
 

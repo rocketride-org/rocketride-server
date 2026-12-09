@@ -31,6 +31,7 @@ import type { DeployArtifact, DeployHistoryEntry, RocketRideClient } from 'rocke
 import { registryIdOf, resolveDeployTeams } from 'rocketride';
 import { mapVersionCards, mapHistoryRows, mapTeamDeploymentRows, mapScheduleRows, mapDeploymentInfo, withReviewStates } from './deployMapping';
 import { currentAccountOf } from '../developerRequired';
+import { validatedOrRefusal } from '../validationRefusal';
 import type { DeployTeamRefDTO, DeployVersionCardDTO, TeamDeploymentRowDTO, DeploymentLoadPayload } from './deployTypes';
 
 const cm = (): ConnectionManager => ConnectionManager.getInstance();
@@ -271,14 +272,9 @@ export const deploymentActions = {
 	/** Cron preview — THE single evaluator; teamId-free. */
 	preview: (cron: string, count: number) => needClient().deploy.preview(cron, count),
 	/** Validation passthrough (readonly canvas still validates). CONTRACT:
-	 *  failures render as a CLEAN canvas — never an error. */
-	validate: async (pipeline: Record<string, unknown>): Promise<{ errors: unknown[]; warnings: unknown[] }> => {
-		try {
-			return (await needClient().validate({ pipeline })) as unknown as { errors: unknown[]; warnings: unknown[] };
-		} catch {
-			return { errors: [], warnings: [] };
-		}
-	},
+	 *  never a rejection: a refusal's sentence is a pipeline-level error. */
+	validate: (pipeline: Record<string, unknown>): Promise<{ errors: unknown[]; warnings: unknown[] }> =>
+		validatedOrRefusal(async () => (await needClient().validate({ pipeline })) as unknown as { errors: unknown[]; warnings: unknown[] }),
 	/** Fetches one immutable artifact (the version drawer). */
 	artifact: (projectId: string, version: number) => needClient().deploy.artifact(projectId, version) as unknown as Promise<Record<string, unknown>>,
 };

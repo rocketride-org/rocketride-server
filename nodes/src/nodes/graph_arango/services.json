@@ -144,8 +144,8 @@
 			"title": "Max result rows",
 			"default": 25000,
 			"minimum": 1,
-			"maximum": 1000000,
-			"description": "Maximum number of rows returned by a query. Also caps the raw EXECUTE path; a query that exceeds it fails rather than streaming unbounded results.",
+			"maximum": 25000,
+			"description": "Maximum number of rows returned by a query, at most 25,000. Also caps the execute tool's raw AQL; a statement that exceeds it fails rather than streaming unbounded results.",
 			"param": true,
 			"tool": false
 		},
@@ -153,9 +153,7 @@
 			"type": "boolean",
 			"title": "Allow direct query execution",
 			"default": false,
-			"description": "Permit QuestionType.EXECUTE callers to run raw AQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue AQL directly.",
-			"param": true,
-			"tool": false
+			"description": "Permit the execute tool function to run raw AQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue AQL directly."
 		}
 	},
 	//
@@ -185,15 +183,5 @@
 		"arangodb.max_attempts",
 		"arangodb.max_execute_rows",
 		"arangodb.allow_execute"
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"database": "_system"
-			}
-		},
-		"dropped": []
-	}
+	]
 }

@@ -67,19 +67,24 @@ def _cohere_mock_on_path() -> Iterator[None]:
     to avoid cross-test pollution.
     """
     saved_path = list(sys.path)
-    saved_modules = {name: sys.modules.get(name) for name in ('cohere', 'cohere.errors')}
-    for name in ('cohere', 'cohere.errors'):
+    saved_modules = {name: mod for name, mod in sys.modules.items() if _is_cohere(name)}
+    for name in saved_modules:
         sys.modules.pop(name, None)
     sys.path.insert(0, str(_MOCKS_DIR))
     try:
         yield
     finally:
         sys.path[:] = saved_path
-        for name, mod in saved_modules.items():
-            if mod is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = mod
+        # Every cohere module the window imported (the mock's) goes, and what was there before is put back:
+        # a later test file then imports the SDK it expects, whatever ran before it
+        for name in [name for name in sys.modules if _is_cohere(name)]:
+            sys.modules.pop(name, None)
+        sys.modules.update(saved_modules)
+
+
+def _is_cohere(name: str) -> bool:
+    """Whether a sys.modules name is the cohere SDK's (or its mock's)."""
+    return name == 'cohere' or name.startswith('cohere.')
 
 
 def _load_rerank_module(module_filename: str, fq_name: str) -> types.ModuleType:
@@ -381,6 +386,11 @@ def _load_rerank_package():
 def rerank_pkg():
     try:
         with _cohere_mock_on_path():
+            # The mock SDK is imported here, inside the window, so it is this fixture's for all its tests (a test
+            # importing it first would replace what the fixture found) and goes with the window
+            import cohere  # noqa: F401
+            import cohere.errors  # noqa: F401
+
             yield _load_rerank_package()
     finally:
         for cached in [m for m in sys.modules if m.startswith('_rerank_cohere_test.pkg')]:

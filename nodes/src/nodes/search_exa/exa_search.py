@@ -69,10 +69,16 @@ class ExaSearch(ChatBase):
             bag: The endpoint bag (read-only; the backend lives on the IGlobal).
             apikey: The key of the node's Exa connection, fetched by the IGlobal.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
+
         super().__init__(provider, config, bag)
 
         # The client's base URL is Exa's API, and every request carries the key
-        self._client = httpx.Client(trust_env=False, base_url=_EXA_API_URL, headers={'x-api-key': apikey})
+        self._client = httpx.Client(
+            **httpx_kwargs(), cookies=no_cookies(), base_url=_EXA_API_URL, headers={'x-api-key': apikey}
+        )
 
     def close(self) -> None:
         """Close the HTTP client."""

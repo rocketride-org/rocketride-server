@@ -162,24 +162,12 @@ async def test_a_refused_validation_keeps_the_code():
     from rocketride.core.exceptions import CommandException
 
     try:
-        await _refusing_client().validate({'components': []})
+        await _refusing_client().validate({'schema': 2, 'components': []})
     except CommandException as e:
         assert e.code == 'NODE_NOT_ENTITLED'
         assert str(e) == 'Pipeline validation failed: acme.echo is not published to you'
     else:
         raise AssertionError('validate() did not raise')
-
-
-async def test_a_refused_conversion_keeps_the_code():
-    from rocketride.core.exceptions import CommandException
-
-    try:
-        await _refusing_client(code='INVALID_PIPELINE', message='the pipeline has no components').convert({})
-    except CommandException as e:
-        assert e.code == 'INVALID_PIPELINE' and isinstance(e, RuntimeError)
-        assert str(e) == 'Pipeline conversion failed: the pipeline has no components'
-    else:
-        raise AssertionError('convert() did not raise')
 
 
 async def test_a_refused_restart_keeps_the_code():
@@ -205,7 +193,7 @@ async def test_a_use_refused_for_other_environment_values_keeps_the_env_changed_
     )
     client = _refusing_client(code='TASK_ENV_CHANGED', message=message)
     try:
-        await client.use(pipeline={'project_id': 'docBrain', 'source': 'webhook_1', 'components': []})
+        await client.use(pipeline={'schema': 2, 'project_id': 'docBrain', 'source': 'webhook_1', 'components': []})
     except CommandException as e:
         assert e.code == 'TASK_ENV_CHANGED' and isinstance(e, RuntimeError)
         assert 'ROCKETRIDE_TONE' in str(e)
@@ -234,7 +222,7 @@ async def test_a_use_refused_for_other_environment_values_carries_the_variable_n
 
     client.request = request
     try:
-        await client.use(pipeline={'project_id': 'docBrain', 'source': 'webhook_1', 'components': []})
+        await client.use(pipeline={'schema': 2, 'project_id': 'docBrain', 'source': 'webhook_1', 'components': []})
     except CommandException as e:
         assert e.code == 'TASK_ENV_CHANGED'
         assert e.names == ('ROCKETRIDE_MODEL', 'ROCKETRIDE_TONE')
@@ -277,6 +265,9 @@ MISSING = [
         'reason': 'needs additional access',
         'scopes': ['docs'],
         'credentialId': 'row-1',
+        # The node's own sentence, carried through as the server sent it
+        'text': '"qdrant_2" (qdrant: your Qdrant connection chosen for it does not list collection docs; add it to it, '
+        'or choose another connection)',
     },
 ]
 
@@ -381,7 +372,7 @@ async def test_a_use_refused_for_credentials_carries_the_nodes_the_page_and_the_
 
     client.request = request
     try:
-        await client.use(pipeline={'project_id': 'docBrain', 'source': 'webhook_1', 'components': []})
+        await client.use(pipeline={'schema': 2, 'project_id': 'docBrain', 'source': 'webhook_1', 'components': []})
     except CommandException as e:
         assert e.code == 'TASK_AUTH_REQUIRED'
         assert e.missing == tuple(MISSING)
@@ -401,7 +392,7 @@ async def test_a_validation_refused_for_credentials_keeps_the_nodes():
 
     client.request = request
     try:
-        await client.validate({'components': []})
+        await client.validate({'schema': 2, 'components': []})
     except CommandException as e:
         assert e.missing == tuple(MISSING) and e.pipelineKey == 'dev:p'
         # A server with no public origin sends no page

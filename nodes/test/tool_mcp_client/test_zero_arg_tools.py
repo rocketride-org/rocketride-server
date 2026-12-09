@@ -65,7 +65,7 @@ def _ensure_iglobal_import_stubs():
 
 
 # Stub engine-only deps just long enough to import the node, then restore
-# sys.modules so the stubs never leak to sibling tests (see _sys_modules_guard).
+# sys.modules so the stubs never leak to sibling tests (see _sys_modules_watch).
 _CORE_STUBS = ('rocketlib', 'ai', 'ai.common')
 _saved_core = {_name: sys.modules.get(_name) for _name in _CORE_STUBS}
 _added_to_rocketlib = _ensure_iglobal_import_stubs()

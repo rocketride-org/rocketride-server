@@ -81,8 +81,6 @@
 			"description": "Max seconds to wait for a session to finish before raising. Guild's own turn timeout is 3600s; a timeout here does NOT cancel the session on Guild's side: the session id is reported so the run stays traceable."
 		},
 		"tool_guild.maxSessions": {
-			"param": true,
-			"tool": false,
 			"type": "integer",
 			"title": "Max sessions per run",
 			"default": 10,
@@ -91,8 +89,6 @@
 			"description": "Cap on Guild sessions this node may start in one pipeline run. Guild bills per automation (the free tier allows 100/month), so this bounds a runaway agent loop."
 		},
 		"tool_guild.verifyTls": {
-			"param": true,
-			"tool": false,
 			"type": "boolean",
 			"title": "Verify TLS certificate",
 			"default": true,
@@ -116,25 +112,5 @@
 				}
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Guild.ai",
-				"baseUrl": "https://app.guild.ai",
-				"apiKeyId": "",
-				"apiKeySecret": "",
-				"owner": "",
-				"workspace": "",
-				"agent": "",
-				"resultMode": "wait",
-				"timeout": 300,
-				"maxSessions": 10,
-				"verifyTls": true
-			}
-		},
-		"dropped": []
 	}
 }

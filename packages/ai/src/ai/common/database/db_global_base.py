@@ -33,21 +33,25 @@ driver-specific knowledge:
   ``password``, ``database``, ``table``.
 
 - ``_build_connection_url``: turns those flat params into a SQLAlchemy DSN
-  string, e.g. ``mysql+pymysql://user:pass@host/db``.
+  string, e.g. ``mysql+pymysql://user:pass@host/db``. Only the default
+  ``_open_engine`` calls it.
+
+``_open_engine`` is where the engine is made. The default builds it on
+``_build_connection_url``'s DSN. A node whose service declares a database
+credential overrides it instead: PostgreSQL (``postgres``) and MySQL/MariaDB
+(``mysql``, ``mariadb``) fetch their connection's fields with
+``self.server.credentials(type)`` and create the engine on them, and their
+``_build_connection_url`` raises :data:`NO_CONNECTION` because the run path
+never calls it.
 
 Everything else — schema reflection, type inference, table auto-creation —
 is handled here and is dialect-agnostic.
 
-A node whose service declares a database credential (``postgres``, ``mysql``,
-``mariadb``) holds no host, user or password: it reaches its database through
-the egress proxy's login lane, with the keyring connection chosen for its
-caller. When ``self.server`` carries that login, the engine comes from
-``self.server.db_engine`` for the node's ``database`` field, and the node's
-``_build_connection_url`` is never asked. Such a node has no DSN of its own to
-fall back on (D4): a run with no connection chosen is refused by the server
-before it starts (``TASK_AUTH_REQUIRED``, "no connection chosen"), and the
-node's ``_build_connection_url`` raises :data:`NO_CONNECTION` for one that
-reached it anyway.
+Such a node holds no host, user or password of its own. A run with no
+connection chosen is refused by the server before it starts
+(``TASK_AUTH_REQUIRED``, "no connection chosen"); a run that reaches the node
+anyway fails in its ``_open_engine``, where ``self.server.credentials(type)``
+raises ``CredentialRefused`` with the server's sentence.
 
 The IGlobal may be shared by every caller whose resolved configuration is the
 same, so it holds only what that configuration determines: the engine (the DSN
@@ -55,6 +59,12 @@ and the dialect, with no connection pool behind it), the behaviour settings and
 the reflected schema. A connection belongs to one pipe's instance
 (``db_connection.PipeConnection``); the global opens one of its own only to
 reflect the schema, and closes it when the reflection is done.
+
+The rules the server's database door (``ai.egress.doors.database``) applies
+too live here at module level, each with the node's method as its caller, so
+there is one home for each: ``format_db_error``, ``read_only_connection`` (with the
+per-dialect statements), ``table_from_data`` (the insert lane's CREATE TABLE)
+and ``execute_settings``.
 """
 
 import contextlib
@@ -65,7 +75,7 @@ import threading
 from abc import ABC, abstractmethod
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from sqlalchemy import (
     Column,
@@ -91,8 +101,9 @@ from .db_connection import exec_as_written
 
 DEFAULT_MAX_EXECUTE_ROWS = 25000
 
-#: Why a node that reaches its database only through its connection cannot connect: it runs with none. The server
-#: refuses such a run before it starts, so this is what a run the server did not resolve meets instead.
+#: What a node that reaches its database only through its connection raises from ``_build_connection_url``, which
+#: its run path never calls (it opens its engine in its own ``_open_engine``). A run with no connection chosen is
+#: refused by the server before it starts, or meets the server's refusal from ``self.server.credentials(type)``.
 NO_CONNECTION = (
     'This node has no connection chosen: it reaches its database only through a connection, '
     'so choose one for it in Agent Connections'
@@ -175,6 +186,184 @@ def _strip_statement_detail(message: str) -> str:
     return trimmed or _DB_ERROR_FALLBACK
 
 
+def format_db_error(exc: Exception) -> str:
+    """Return the driver's own message, cut at the first statement echo.
+
+    This string is user-facing: ``_executeRawQuery`` re-raises it as a
+    ``RuntimeError`` that reaches the ``execute`` tool caller, so it must
+    say what went wrong without echoing back what was run.
+
+    Read "never the statement or its parameters" as "never the statement
+    the caller sent, nor a value they bound, as a repeated block" -- the
+    exact promise is spelled out under REMOVED / PASSED THROUGH below,
+    because a driver's own primary sentence can still quote the token it
+    stopped on, and overclaiming here is how a ClickHouse leak once
+    stayed invisible.
+
+    ``str(exc)`` is the wrong answer for a SQLAlchemy ``StatementError``:
+    its repr appends ``[SQL: ...]`` and ``[parameters: ...]``, which is
+    exactly the data that must stay in the server log. So each driver
+    shape is unwrapped explicitly and only the primary message is kept:
+
+    * pymysql puts ``(errno, message)`` in ``.orig.args``
+      -> ``Error <code>: <message>``.
+    * Drivers that carry the code on ``.code`` and the text on ``.message``
+      (clickhouse-driver) are read directly -> ``Error <code>: <message>``.
+      The db_clickhouse node overrides this method for ClickHouse's own text,
+      whose echoes these markers do not cover.
+    * psycopg2 exposes the server's primary message on ``.orig.diag``;
+      its ``str()`` also carries the ``LINE n:`` echo of the statement,
+      which psycopg2 has already interpolated the bind values into.
+      ``diag.message_primary`` is returned WITHOUT the stripper, because
+      the server has already split DETAIL / HINT / CONTEXT / QUERY /
+      STATEMENT and the ``LINE n:`` echo onto ``diag`` fields of their
+      own: there is no tail left in it, so a marker firing there could
+      only be truncating the application's own wording.
+    * ODBC-backed drivers (pyodbc and friends) report
+      ``(sqlstate, message)`` where pymysql reports ``(errno, message)``,
+      so a five-character SQLSTATE in ``args[0]`` is prefixed the same way
+      an integer errno is -> ``Error <sqlstate>: <message>``. No node in
+      this repo uses such a driver today; the branch is here so the
+      generic one below cannot return the bare code.
+    * sqlite3 (and anything else) puts the bare message in ``.orig.args[0]``.
+
+    Every branch runs through ``_strip_statement_detail`` as a backstop,
+    so a driver shape not enumerated here still cannot leak the tail --
+    every branch except the ``diag.message_primary`` one above, which the
+    server has already separated from its context blocks and which
+    therefore has no tail for the stripper to find.
+
+    What this does and does not promise, stated exactly, because the
+    difference matters and is easy to overclaim:
+
+    * REMOVED: SQLAlchemy's ``[SQL: ...]`` / ``[parameters: ...]`` /
+      ``[cached since ...]`` tail, and the drivers' trailing blocks --
+      psycopg2's ``LINE n:`` echo, PostgreSQL's DETAIL / HINT / CONTEXT /
+      QUERY / STATEMENT *as lines of the message* (the five words are
+      left alone in the middle of a sentence, where they belong to the
+      application, not to the server).
+    * PASSED THROUGH: the driver's own primary sentence, as the database
+      wrote it. A syntax error can quote part of the statement: sqlite3
+      and psycopg2 name the token they rejected, but MySQL 1064 ``near '...'
+      at line N`` quotes the rest of the statement from where the parser
+      stopped, up to 80 characters, so a value bound after that point can
+      appear in it (pymysql and psycopg2 interpolate bind values
+      client-side). It can also
+      quote a value the statement merely TOUCHED rather than carried:
+      PostgreSQL's ``invalid input syntax for type integer: "<value>"``
+      names the offending row value for an ``INSERT ... SELECT`` or a
+      ``CAST``, which may come from another table.
+
+    That is accepted, not overlooked. The recipient holds
+    ``allow_execute``, so they can already read anything the database user
+    can read by writing a ``SELECT``; passing the message through does not
+    widen their read access, it only tells them why their own statement
+    failed. Blanking quoted tokens generically is not the answer either,
+    because MySQL quotes identifiers with single quotes too ("Unknown
+    column 'foo' in 'field list'"), so the redaction would delete the one
+    thing the caller needs. The full exception, statement and binds
+    included, stays in the server log.
+
+    Module-level so the server's database door words a failure exactly
+    as a node does; ``DatabaseGlobalBase._format_db_error`` calls it.
+
+    Args:
+        exc: The failure.
+
+    Returns:
+        The message the caller may read, never empty.
+    """
+    try:
+        # SQLAlchemy wraps driver exceptions in DBAPIError; the original
+        # driver exception lives in .orig.
+        orig = getattr(exc, 'orig', None)
+        if orig is None:
+            orig = exc
+
+        args = getattr(orig, 'args', ())
+        is_seq = isinstance(args, (list, tuple))
+
+        if is_seq and len(args) >= 2 and isinstance(args[0], int):
+            return _strip_statement_detail(f'Error {args[0]}: {args[1]}')
+
+        # psycopg2: diag.message_primary is the server message with the
+        # LINE/DETAIL/HINT context already split off.
+        diag = getattr(orig, 'diag', None)
+        primary = getattr(diag, 'message_primary', None) if diag is not None else None
+        if isinstance(primary, str) and primary.strip():
+            code = getattr(orig, 'pgcode', None)
+            primary = primary.strip()
+            # Returned WITHOUT the stripper. `message_primary` is the one
+            # field the server has already separated from its own context
+            # blocks -- psycopg2 puts DETAIL / HINT / CONTEXT / QUERY /
+            # STATEMENT and the `LINE n:` echo on `diag` fields of their
+            # own -- so there is no tail here to cut, and running the
+            # markers over it could only truncate an application's text
+            # (`RAISE EXCEPTION 'Order rejected. HINT: contact billing'`).
+            return f'Error {code}: {primary}' if isinstance(code, str) and code else primary
+
+        # Drivers such as clickhouse-driver carry the code on `.code` and the
+        # text on `.message`, not as an (int, str) pair in args, so the
+        # numeric branch above misses it and args[0] alone would drop the
+        # code that identifies the failure.
+        code = getattr(orig, 'code', None)
+        message = getattr(orig, 'message', None)
+        if isinstance(code, int) and isinstance(message, str) and message.strip():
+            return _strip_statement_detail(f'Error {code}: {message}')
+
+        # ODBC-backed drivers report `(sqlstate, message)`. Without this
+        # branch the generic one below returned the five-character code
+        # alone -- the half of the pair a caller cannot act on.
+        if (
+            is_seq
+            and len(args) >= 2
+            and isinstance(args[0], str)
+            and _SQLSTATE.match(args[0])
+            and isinstance(args[1], str)
+            and args[1].strip()
+        ):
+            return _strip_statement_detail(f'Error {args[0]}: {args[1]}')
+
+        # sqlite3 and the generic DBAPI shape: args[0] is the message.
+        if is_seq and args and isinstance(args[0], str) and args[0].strip():
+            return _strip_statement_detail(args[0])
+
+        if orig is not exc:
+            return _strip_statement_detail(str(orig))
+    except Exception:
+        pass
+    return _strip_statement_detail(str(exc))
+
+
+def execute_settings(raw: Mapping[str, Any]) -> Tuple[bool, int]:
+    """Read the raw-SQL gate and the row cap from a database node's configuration.
+
+    The execute tool is opt-in: callers invoking the ``execute`` tool function bypass the LLM translation and the
+    ``is_sql_safe`` gate, so the node owner must explicitly enable the capability. Strings like ``'false'`` or
+    ``'0'`` must not be truthy here, so ``bool()`` is not used directly. Module-level so a node whose IGlobal is no
+    ``DatabaseGlobalBase`` (rocketride_sql, on the database door) reads them the same way.
+
+    Args:
+        raw: The node's configuration (the resolver's view).
+
+    Returns:
+        ``(allow_execute, max_execute_rows)``; the cap is at least 1, and ``DEFAULT_MAX_EXECUTE_ROWS`` when unset
+        or unreadable.
+    """
+    # Step 1: the gate, read from a boolean or its spelling as a string
+    allow_execute = raw.get('allow_execute', False)
+    if isinstance(allow_execute, str):
+        allowed = allow_execute.strip().lower() in {'1', 'true', 'yes', 'on'}
+    else:
+        allowed = bool(allow_execute)
+    # Step 2: the cap, never below one row
+    try:
+        max_rows = max(1, int(raw.get('max_execute_rows', DEFAULT_MAX_EXECUTE_ROWS)))
+    except (TypeError, ValueError):
+        max_rows = DEFAULT_MAX_EXECUTE_ROWS
+    return allowed, max_rows
+
+
 def _sqlite_driver_leaves_transactions(dbapi_connection, connection_record) -> None:
     """Stop the sqlite3 driver from beginning and committing transactions on its own.
 
@@ -196,6 +385,413 @@ def _sqlite_begin(conn: Connection) -> None:
     conn.exec_driver_sql('BEGIN')
 
 
+def is_datetime_string(value: Any) -> bool:
+    """Return True if the value is a string in a common date or datetime format.
+
+    Args:
+        value: The value.
+
+    Returns:
+        Whether it reads as ``%Y-%m-%d`` or ``%Y-%m-%d %H:%M:%S``.
+    """
+    if not isinstance(value, str):
+        return False
+    # Check the two most common date/datetime formats found in data exports.
+    for fmt in ('%Y-%m-%d', '%Y-%m-%d %H:%M:%S'):
+        try:
+            datetime.strptime(value, fmt)
+            return True
+        except ValueError:
+            pass
+        except Exception as e:
+            warning(f'Unexpected error while checking datetime format for value "{value}": {e}')
+            return False
+    return False
+
+
+def infer_column_type(value: Any) -> type:
+    """Infer a SQLAlchemy column type from a Python value.
+
+    Args:
+        value: One value of the batch.
+
+    Returns:
+        The SQLAlchemy type class.
+    """
+    if value is None:
+        # Null values carry no type information; default to the widest type.
+        return Text
+
+    python_type = type(value)
+
+    if python_type is int:
+        return Integer
+    elif python_type is float:
+        return Float
+    elif python_type is bool:
+        # SQL databases commonly represent booleans as integer 0/1.
+        return Integer
+    elif python_type in (list, dict):
+        # Composite types are serialised to JSON strings before insertion.
+        return Text
+    elif python_type in (str, bytes):
+        if isinstance(value, str):
+            try:
+                if is_datetime_string(value):
+                    return DateTime
+            except Exception as e:
+                warning(f'Error detecting datetime format for value "{value}": {e}')
+        return Text
+    else:
+        return Text
+
+
+def table_from_data(
+    table: str, sample_data: List[Dict[str, Any]], infer: Callable[[Any], type] = infer_column_type
+) -> Optional[Tuple[SQLTable, Dict[str, Tuple[str, str]]]]:
+    """Build the table an insert lane creates from its batch: the columns' types inferred from every row.
+
+    Scans all rows to infer the broadest compatible SQLAlchemy type for each column. An auto-increment ``id``
+    primary key is always prepended so the database engine has an explicit clustered index. Nothing is sent:
+    ``DatabaseGlobalBase._createTableFromData`` runs the DDL on its connection, and the database door's session
+    compiles it for its dialect.
+
+    Args:
+        table: The table to create.
+        sample_data: The rows the column types are inferred from.
+        infer: The type of one value (``DatabaseGlobalBase._inferColumnType`` for a node, which may override it).
+
+    Returns:
+        ``(the table, its data columns as {name: (type, '')})``, or None when the batch is empty or its first row
+        is not an object.
+    """
+    if not sample_data:
+        return None
+    first_row = sample_data[0] if sample_data else {}
+    if not isinstance(first_row, dict):
+        return None
+
+    # ------------------------------------------------------------------
+    # Phase 1: infer a column type for every key in the first row,
+    # then widen (or narrow) it by scanning the remaining rows.
+    # ------------------------------------------------------------------
+    columns = []
+    for col_name, col_value in first_row.items():
+        # Seed the inferred type from the first row's value.
+        inferred_type = infer(col_value)
+        has_complex_types = isinstance(col_value, (list, dict))
+
+        for row in sample_data[1:]:
+            if not isinstance(row, dict):
+                continue
+            if col_name not in row or row[col_name] is None:
+                # Missing / null values carry no type info; skip.
+                continue
+
+            row_value = row[col_name]
+            if isinstance(row_value, (list, dict)):
+                # Complex types always serialise to Text; no need to
+                # scan further rows for this column.
+                has_complex_types = True
+                inferred_type = Text
+                break
+
+            row_type = infer(row_value)
+
+            # Type-widening / narrowing rules applied in priority order:
+            #
+            #   • Text (default from None) can be narrowed to a more
+            #     specific type when we see a concrete value.
+            #   • Integer widens to Float (Float is a numeric superset).
+            #   • Any concrete type + an actual string → must be Text.
+            #   • Two incompatible concrete types (e.g. Integer vs
+            #     DateTime) → no clean common SQL type; fall back to Text.
+            if not has_complex_types:
+                if inferred_type == Text and row_type != Text:
+                    # Tentatively narrow from the null-default; may
+                    # still widen to Text again on a later row.
+                    inferred_type = row_type
+                elif inferred_type == Integer and row_type == Float:
+                    # Float can represent all integers; widen.
+                    inferred_type = Float
+                elif row_type == Text and inferred_type != Text:
+                    # A real string value forces the column to Text.
+                    inferred_type = Text
+                elif inferred_type != Text and row_type != Text and inferred_type != row_type:
+                    # Incompatible concrete types — no narrower type
+                    # fits both, so store as Text.
+                    inferred_type = Text
+                # Matching types: no change needed.
+
+        # ------------------------------------------------------------------
+        # Phase 2: finalise the Column definition.
+        # For Text columns, prefer String(255) when values are short
+        # enough to benefit from indexing; use TEXT otherwise.
+        # ------------------------------------------------------------------
+        if inferred_type == Text:
+            if has_complex_types:
+                # JSON-serialised complex values can be arbitrarily long.
+                col = Column(col_name, Text, nullable=True)
+            else:
+                max_len = max(
+                    (len(str(row.get(col_name, ''))) for row in sample_data if isinstance(row, dict)),
+                    default=0,
+                )
+                col = Column(col_name, String(255) if max_len <= 255 else Text, nullable=True)
+        else:
+            col = Column(col_name, inferred_type(), nullable=True)
+
+        columns.append(col)
+
+    # ------------------------------------------------------------------
+    # Phase 3: the table.  Prepend an auto-increment PK so the
+    # engine always has an explicit clustered index.
+    # ------------------------------------------------------------------
+    pk_col = Column('id', Integer, primary_key=True, autoincrement=True)
+    sql_table = SQLTable(table, MetaData(), pk_col, *columns)
+
+    # The data columns only: the 'id' PK is auto-generated by the database and must not appear in insert value
+    # mappings. Built whole, so the caller publishes it in a single assignment (see _createTableFromData)
+    return sql_table, {col.name: (str(col.type), '') for col in columns}
+
+
+#: Longest a generated query may run, in seconds (``read_only_connection``): a pg_sleep or a cartesian product
+#: the LLM wrote must not hold a worker and the pipe's connection indefinitely.
+READ_QUERY_TIMEOUT = 60
+
+
+def postgres_read_only_statements(conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
+    """Return the statements that make the block's PostgreSQL transaction read-only and time-limited.
+
+    ``SET TRANSACTION READ ONLY`` opens the block's own transaction. Both settings end with it, so nothing
+    needs undoing.
+
+    Args:
+        conn: The block's connection; nothing is read from it.
+        timeout: The time limit in seconds.
+
+    Returns:
+        The statements to run before the query, and an empty list for after it.
+    """
+    # Both settings belong to the block's transaction and end with its rollback, so there is nothing to undo
+    return ['SET TRANSACTION READ ONLY', f'SET LOCAL statement_timeout = {timeout * 1000}'], []
+
+
+def mysql_read_only_statements(conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
+    """Return the statements that make a MySQL or MariaDB session read-only and time-limited, and undo it.
+
+    The session, not one transaction: DDL commits implicitly and would start a read-write one. The undo
+    statements give back the values the session had, not the server defaults.
+
+    Args:
+        conn: The block's connection, whose session settings are read.
+        timeout: The time limit in seconds.
+
+    Returns:
+        The statements to run before the query, and those to run after it.
+    """
+    # Step 1: the variables' names on this server
+    mariadb = conn.dialect.is_mariadb
+    setting, value = ('max_statement_time', timeout) if mariadb else ('max_execution_time', timeout * 1000)
+
+    # Step 2: the read-only session and the time limit, both put back as the session had them; MariaDB before
+    # 11.1 knows only the old name of the flag, 11.1 deprecated it
+    old_mariadb = mariadb and conn.dialect.server_version_info < (11, 1)
+    read_only = 'tx_read_only' if old_mariadb else 'transaction_read_only'
+    was_read_only, was_limit = conn.exec_driver_sql(f'SELECT @@SESSION.{read_only}, @@SESSION.{setting}').one()
+    begin = ['SET SESSION TRANSACTION READ ONLY', f'SET SESSION {setting} = {value}']
+    end = [
+        f'SET SESSION TRANSACTION READ {"ONLY" if was_read_only else "WRITE"}',
+        f'SET SESSION {setting} = {was_limit}',
+    ]
+    return begin, end
+
+
+def sqlite_read_only_statements(conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
+    """Return the statements that make a SQLite connection query-only, and those that put it back as it was.
+
+    Args:
+        conn: The block's connection, whose ``query_only`` flag is read.
+        timeout: Not used: SQLite gets no time limit here.
+
+    Returns:
+        The statements to run before the query, and those to run after it.
+    """
+    # The flag is read first, so a connection that was already query-only stays so after the block
+    was_query_only = conn.exec_driver_sql('PRAGMA query_only').scalar()
+    return ['PRAGMA query_only = ON'], [f'PRAGMA query_only = {"ON" if was_query_only else "OFF"}']
+
+
+#: The read-only helper per dialect name, for the dialects whose helper needs nothing of a node. ClickHouse's reads
+#: the user's settings profile and keeps the node's last warning, so only ``DatabaseGlobalBase`` serves it.
+READ_ONLY_STATEMENTS = {
+    'postgresql': postgres_read_only_statements,
+    'mysql': mysql_read_only_statements,
+    'mariadb': mysql_read_only_statements,
+    'sqlite': sqlite_read_only_statements,
+}
+
+
+def restore_session(conn: Connection, end: List[str]) -> None:
+    """End the block's transaction and run ``end``; discard the connection if that fails.
+
+    Args:
+        conn: The block's connection.
+        end: The statements that give the session back the settings it had before the block.
+    """
+    try:
+        conn.rollback()
+        for statement in end:
+            conn.exec_driver_sql(statement)
+        conn.rollback()
+    except Exception as e:
+        # The session may still be read-only or time-limited: the pipe's next statement must not run on it, so
+        # it is discarded and the pipe connects anew (PipeConnection drops an invalidated connection)
+        warning(f'Could not reset a read-only database session, discarding it: {e}')
+        conn.invalidate()
+
+
+def restore_options(conn: Connection, saved: Dict[str, Any]) -> None:
+    """Give the connection back every execution option the block changed.
+
+    SQLAlchemy cannot remove an option, so one the block added is set back to None, which no driver reads as
+    a value (clickhouse-sqlalchemy reads ``settings`` with ``.get``).
+
+    Args:
+        conn: The block's connection.
+        saved: ``conn.get_execution_options()`` as it was before the block.
+    """
+    # Step 1: only what differs is set again, so a block that changed nothing touches nothing
+    changed = {key: saved.get(key) for key, value in conn.get_execution_options().items() if saved.get(key) != value}
+    if not changed:
+        return
+    # Step 2: an invalidated connection takes no options; it is replaced before its next use anyway
+    try:
+        conn.execution_options(**changed)
+    except Exception as e:
+        warning(f'Could not restore the execution options of a read-only database session: {e}')
+
+
+@contextmanager
+def read_only_connection(
+    conn: Connection,
+    dialect: str,
+    *,
+    timeout: int = READ_QUERY_TIMEOUT,
+    statements: Optional[Mapping[str, Callable[[Connection, int], Tuple[List[str], List[str]]]]] = None,
+) -> Iterator[Connection]:
+    """Make ``conn`` refuse writes and stop a query after ``timeout`` seconds for the block, then put it back.
+
+    ``conn`` is the pipe's own connection, with no transaction of the caller's open on it: a generated query is
+    refused while one is, on every dialect (``PipeConnection.generated``). This is the database's own guarantee
+    that a generated statement cannot change it; ``is_sql_safe`` is a first pass over its shape. On PostgreSQL
+    it covers one statement only, see below.
+
+    - PostgreSQL: a READ ONLY transaction (``SET TRANSACTION READ ONLY`` as its first statement) with
+      ``SET LOCAL statement_timeout``; both end with the transaction, so nothing is left on the session.
+      SQLAlchemy's ``postgresql_readonly`` is not used: it leaves the connection set to READ WRITE
+      afterwards, also for a role whose default is read-only. Both callers run one statement and do not
+      commit, so the block is one transaction. psycopg2 sends a ``;``-chain as one string: a ``COMMIT`` or
+      ``ROLLBACK`` in it ends the transaction, so the statements after it can write, and a ``SET`` or
+      ``set_config()`` in it lifts the time limit for the statements after it. ``is_sql_safe`` rejects
+      any chain; on PostgreSQL that rule is part of the guarantee. MySQL and MariaDB (pymysql connects
+      without multi-statements), ClickHouse and SQLite refuse a ``;``-chain outright.
+    - MySQL and MariaDB (dialect ``mysql``, or ``mariadb`` for a ``mariadb+`` URL): a read-only session
+      (``SET SESSION TRANSACTION READ ONLY``, which also refuses DDL) with ``max_execution_time``
+      (``max_statement_time`` on MariaDB). ``SELECT ... INTO OUTFILE`` is not a table change and still
+      runs here: ``is_sql_safe`` refuses it, and a role without the FILE privilege cannot run it.
+    - ClickHouse: ``readonly=1`` and ``max_execution_time`` sent with each query; readonly=1 also refuses
+      table functions such as ``url()`` and ``file()`` and stops the query from changing either setting.
+      Only the settings the user's profile lets it change are sent (``_clickhouse_read_settings``). A
+      profile with readonly=2, or a ``CHANGEABLE_IN_READONLY`` constraint, lets the query change the
+      time limit itself, and only a MIN/MAX constraint in the profile makes the server refuse that. So
+      ClickHouse parses each generated query first and the node refuses one with a ``SETTINGS`` clause
+      (``DatabaseGlobalBase._generated_sql_refusal``). With readonly=2 the node may not send readonly=1,
+      so table functions run when the user holds their grants.
+    - SQLite: ``PRAGMA query_only``, with no time limit: a slow query runs to its end. No shipped node uses
+      SQLite.
+
+    Each dialect's helper (``mysql_read_only_statements`` and its siblings) reads what it needs from the
+    session and returns the statements to run before the query and after it. A rollback then ends any
+    transaction that read opened, and only after it do those statements run: MySQL and MariaDB apply a
+    session's access mode from the next transaction on, so a transaction already open would run the query
+    read-write, and on PostgreSQL the statements must open the query's transaction, so no rollback may
+    follow them.
+
+    The transaction is rolled back, and the session settings the block changed get back the values they
+    had before it (which the server, ``init_connect`` or a role may have set, so not the defaults) before
+    the pipe's next statement runs on the connection; so do the connection's execution options (ClickHouse's
+    per-query settings live there). A connection whose reset fails is discarded and the pipe connects anew.
+    What a rollback does not end stays on the pipe's connection until the pipe ends: a session-level lock
+    that a ``SELECT`` takes (PostgreSQL ``pg_advisory_lock``, MySQL ``GET_LOCK``) and MySQL user variables
+    (``@x``). Reads of server files and signals to other sessions (``pg_read_file``,
+    ``pg_terminate_backend``, ``LOAD_FILE``) are reads to the database: only a role without those
+    privileges stops them.
+
+    Module-level so the server's database door runs a generated query under exactly the node's rule;
+    ``DatabaseGlobalBase.read_only_connection`` calls it with the node's own helpers (ClickHouse's among them,
+    which need the node's settings lookup and keep its last warning).
+
+    Args:
+        conn: The pipe's connection.
+        dialect: The connection's dialect name (``conn.dialect.name``): ``postgresql``, ``mysql``, ``mariadb``,
+            ``sqlite``, or one ``statements`` names.
+        timeout: The time limit in seconds.
+        statements: The helper per dialect name; ``READ_ONLY_STATEMENTS`` when omitted.
+
+    Yields:
+        ``conn``, read-only and time-limited.
+
+    Raises:
+        RuntimeError: The connection's dialect has no read-only mode here, so no query is run.
+    """
+    # Step 1: the dialect decides how the database is told to refuse writes
+    read_only_statements = (READ_ONLY_STATEMENTS if statements is None else statements).get(dialect)
+    if read_only_statements is None:
+        raise RuntimeError(f'No read-only mode for the {dialect} dialect; the query was not run')
+    with ExitStack() as cleanup:
+        # Step 2: the connection lives on after the block, so the execution options a helper changes in place
+        # (ClickHouse's settings) are put back; registered first, so this runs last
+        cleanup.callback(restore_options, conn, conn.get_execution_options())
+        begin, end = read_only_statements(conn, int(timeout))
+        # Step 3: the lookup above may have opened a transaction, which would not be read-only (see the
+        # docstring); then, registered before the first change, so a block that fails half-way gets its
+        # session back too
+        conn.rollback()
+        cleanup.callback(restore_session, conn, end)
+        # Step 4: the read-only, time-limited mode for the block
+        for statement in begin:
+            conn.exec_driver_sql(statement)
+        yield conn
+
+
+# Two queries whose ClickHouse EXPLAIN AST trees the check knows: one with a SETTINGS clause, one without. The
+# clause sits in a subquery, which EXPLAIN AST does not apply, so readonly=1 does not refuse it
+_CLICKHOUSE_CANARY = ('SELECT * FROM (SELECT 1 SETTINGS max_threads = 1)', 'SELECT 1')
+
+
+def _clickhouse_tree_refusal(rows: List[str]) -> Optional[str]:
+    """Return why a query whose ClickHouse ``EXPLAIN AST`` tree is ``rows`` may not run as a generated query.
+
+    Each row is one node of the tree, indented by its depth, and starts with the node's type. A ``Set`` node
+    is a ``SETTINGS`` clause, wherever it stands: after the query, in a subquery or among a table function's
+    arguments. The root row counts its children: one is the query; ``INTO OUTFILE``, ``FORMAT``, a
+    ``SETTINGS`` clause after them and the options of an ``EXPLAIN`` add more, and ``PARALLEL WITH`` has one
+    per query it runs.
+
+    Args:
+        rows: The rows that ``EXPLAIN AST`` returned, one per node.
+
+    Returns:
+        The reason, or None when the tree holds none of these.
+    """
+    if not rows or not rows[0].endswith('(children 1)'):
+        return 'A generated query must be one query, without INTO OUTFILE, FORMAT, PARALLEL WITH or EXPLAIN options'
+    if any(row.split(maxsplit=1)[:1] == ['Set'] for row in rows):
+        return 'A generated query may not have a SETTINGS clause: it could change the time limit'
+    return None
+
+
 class DatabaseGlobalBase(IGlobalBase, ABC):
     """Abstract base for the IGlobal layer of any relational database node."""
 
@@ -211,12 +807,14 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
     allow_execute: bool = False
     max_execute_rows: int = DEFAULT_MAX_EXECUTE_ROWS
 
-    # Longest a generated query may run, in seconds (`read_only_connection`): a pg_sleep or a cartesian
-    # product the LLM wrote must not hold a worker and the pipe's connection indefinitely.
-    READ_QUERY_TIMEOUT: int = 60
+    # Longest a generated query may run, in seconds (`read_only_connection`); a node or a test may lower it
+    READ_QUERY_TIMEOUT: int = READ_QUERY_TIMEOUT
 
     # ClickHouse only: the last warning about the time limit, so the same one is not written for every query
     _clickhouse_warning: Optional[str] = None
+
+    # ClickHouse only: whether this server's EXPLAIN AST passed the canary (`_clickhouse_refusal`)
+    _clickhouse_tree_known: bool = False
 
     # Serialises this node's schema re-reflection: `refresh_schema`'s full
     # table walk against `_insertData`'s lazy rebuild of `schema`, and either
@@ -231,7 +829,7 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
     # node in the engine process, which the pre-refresh_schema code never did.
     # `None` here rather than a real lock so that a global which never ran
     # `beginGlobal` fails loudly instead of silently sharing class state:
-    # `DatabaseInstanceBase._reflectLock` turns that into a named RuntimeError
+    # `EngineSqlSession._reflect_lock` turns that into a named RuntimeError
     # before either caller enters its `with`.
     reflect_lock: Optional[threading.Lock] = None
 
@@ -246,9 +844,8 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         Must return a dict with exactly these keys:
             host, user, password, database, table
 
-        A node that reaches its database only through its connection (the
-        login lane) has no host, user or password, and returns ``database``
-        and ``table`` alone.
+        A node that reaches its database only through its connection has no
+        host, user or password, and returns ``database`` and ``table`` alone.
         """
 
     def _max_validation_attempts(self, config: Dict[str, Any]) -> int:
@@ -279,34 +876,26 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             password = urllib.parse.quote_plus(params['password'])
             return f"mysql+pymysql://{params['user']}:{password}@{params['host']}/{params['database']}"
 
-        Never asked while the node runs with a login credential
-        (:meth:`_open_engine`). A node that reaches its database only through
-        its connection has no DSN and raises ``RuntimeError(NO_CONNECTION)``.
+        This is the hook the default :meth:`_open_engine` uses; a node that
+        overrides :meth:`_open_engine` is never asked for it. PostgreSQL and
+        MySQL/MariaDB, which open their engine on the connection they fetch
+        (``self.server.credentials(type)``), implement it to raise
+        ``RuntimeError(NO_CONNECTION)``, because their run path never calls it.
         """
 
     # ------------------------------------------------------------------
-    # The connection: the proxy's login lane, or the node's own DSN
+    # The connection: the node's own DSN
     # ------------------------------------------------------------------
-
-    def _login_credential(self) -> Optional[Mapping[str, Any]]:
-        """Return the node's database login: its connection's resolved value when it is one, else None.
-
-        The server puts the value under ``credential`` in the node's config for a node whose service declares a
-        credential; ``self.server`` is bound to it. A login type's value names the ``protocol`` its listener
-        speaks, which an HTTP type's does not.
-
-        Returns:
-            The value, or None for a node that runs on a DSN of its own.
-        """
-        account = self.server.account
-        return account if isinstance(account, Mapping) and account.get('protocol') else None
 
     def _open_engine(self, params: Dict[str, str], **kwargs: Any) -> Engine:
-        """Return the node's engine: on the proxy's login lane when the node has a login, else on its own DSN.
+        """Return the node's engine. Like :meth:`_create_engine`, it pools nothing.
 
-        On the login lane the URL carries the connection's login and no password, the database is the node's
-        ``database`` field, and under spawn the engine's token is the password of each connection as it opens
-        (``self.server.db_engine``). Like :meth:`_create_engine`, the engine pools nothing.
+        This is the extension point for a node whose database login is a
+        credential. The default opens the engine on the DSN
+        :meth:`_build_connection_url` builds from the node's own config.
+        PostgreSQL and MySQL/MariaDB override it: they fetch their
+        connection's fields with ``self.server.credentials(type)`` and create
+        the engine on them, never calling :meth:`_build_connection_url`.
 
         Args:
             params: The node's connection params (``_connection_params``).
@@ -316,13 +905,10 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             The engine.
 
         Raises:
-            RuntimeError: A node that reaches its database only through its connection runs with none
-                (``NO_CONNECTION``, from its ``_build_connection_url``).
+            CredentialRefused: An override's credential fetch was refused with the server's sentence, such as
+                "the node has no connection of this type in this run"; ``CredentialUnavailable``, its subclass,
+                when the request could not be made.
         """
-        # Step 1: a login credential: the proxy's login lane, and nothing else
-        if self._login_credential() is not None:
-            return self.server.db_engine(params['database'], poolclass=NullPool, **kwargs)
-        # Step 2: no login: the DSN the node builds from its own config
         return self._create_engine(self._build_connection_url(params), **kwargs)
 
     # ------------------------------------------------------------------
@@ -330,143 +916,17 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
     # ------------------------------------------------------------------
 
     def _format_db_error(self, exc: Exception) -> str:
-        """Return the driver's own message, cut at the first statement echo.
+        """Return the driver's own message, cut at the first statement echo (:func:`format_db_error`).
 
-        This string is user-facing: ``_executeRawQuery`` re-raises it as a
-        ``RuntimeError`` that reaches the ``execute`` tool caller, so it must
-        say what went wrong without echoing back what was run.
+        A method so a node whose driver words its errors its own way (db_clickhouse) overrides it.
 
-        Read "never the statement or its parameters" as "never the statement
-        the caller sent, nor a value they bound, as a repeated block" -- the
-        exact promise is spelled out under REMOVED / PASSED THROUGH below,
-        because a driver's own primary sentence can still quote the token it
-        stopped on, and overclaiming here is how the ClickHouse leak dylan
-        found in review 5215826786 stayed invisible.
+        Args:
+            exc: The failure.
 
-        ``str(exc)`` is the wrong answer for a SQLAlchemy ``StatementError``:
-        its repr appends ``[SQL: ...]`` and ``[parameters: ...]``, which is
-        exactly the data that must stay in the server log. So each driver
-        shape is unwrapped explicitly and only the primary message is kept:
-
-        * pymysql puts ``(errno, message)`` in ``.orig.args``
-          -> ``Error <code>: <message>``.
-        * Drivers that carry the code on ``.code`` and the text on ``.message``
-          (clickhouse-driver) are read directly -> ``Error <code>: <message>``.
-          The db_clickhouse node overrides this method for ClickHouse's own text,
-          whose echoes these markers do not cover.
-        * psycopg2 exposes the server's primary message on ``.orig.diag``;
-          its ``str()`` also carries the ``LINE n:`` echo of the statement,
-          which psycopg2 has already interpolated the bind values into.
-          ``diag.message_primary`` is returned WITHOUT the stripper, because
-          the server has already split DETAIL / HINT / CONTEXT / QUERY /
-          STATEMENT and the ``LINE n:`` echo onto ``diag`` fields of their
-          own: there is no tail left in it, so a marker firing there could
-          only be truncating the application's own wording.
-        * ODBC-backed drivers (pyodbc and friends) report
-          ``(sqlstate, message)`` where pymysql reports ``(errno, message)``,
-          so a five-character SQLSTATE in ``args[0]`` is prefixed the same way
-          an integer errno is -> ``Error <sqlstate>: <message>``. No node in
-          this repo uses such a driver today; the branch is here so the
-          generic one below cannot return the bare code.
-        * sqlite3 (and anything else) puts the bare message in ``.orig.args[0]``.
-
-        Every branch runs through ``_strip_statement_detail`` as a backstop,
-        so a driver shape not enumerated here still cannot leak the tail --
-        every branch except the ``diag.message_primary`` one above, which the
-        server has already separated from its context blocks and which
-        therefore has no tail for the stripper to find.
-
-        What this does and does not promise, stated exactly, because the
-        difference matters and is easy to overclaim:
-
-        * REMOVED: SQLAlchemy's ``[SQL: ...]`` / ``[parameters: ...]`` /
-          ``[cached since ...]`` tail, and the drivers' trailing blocks --
-          psycopg2's ``LINE n:`` echo, PostgreSQL's DETAIL / HINT / CONTEXT /
-          QUERY / STATEMENT *as lines of the message* (the five words are
-          left alone in the middle of a sentence, where they belong to the
-          application, not to the server).
-        * PASSED THROUGH: the driver's own primary sentence, as the database
-          wrote it. A syntax error can quote part of the statement: sqlite3
-          and psycopg2 name the token they rejected, but MySQL 1064 ``near '...'
-          at line N`` quotes the rest of the statement from where the parser
-          stopped, up to 80 characters, so a value bound after that point can
-          appear in it (pymysql and psycopg2 interpolate bind values
-          client-side). It can also
-          quote a value the statement merely TOUCHED rather than carried:
-          PostgreSQL's ``invalid input syntax for type integer: "<value>"``
-          names the offending row value for an ``INSERT ... SELECT`` or a
-          ``CAST``, which may come from another table.
-
-        That is accepted, not overlooked. The recipient holds
-        ``allow_execute``, so they can already read anything the database user
-        can read by writing a ``SELECT``; passing the message through does not
-        widen their read access, it only tells them why their own statement
-        failed. Blanking quoted tokens generically is not the answer either,
-        because MySQL quotes identifiers with single quotes too ("Unknown
-        column 'foo' in 'field list'"), so the redaction would delete the one
-        thing the caller needs. The full exception, statement and binds
-        included, stays in the server log.
+        Returns:
+            The message the caller may read.
         """
-        try:
-            # SQLAlchemy wraps driver exceptions in DBAPIError; the original
-            # driver exception lives in .orig.
-            orig = getattr(exc, 'orig', None)
-            if orig is None:
-                orig = exc
-
-            args = getattr(orig, 'args', ())
-            is_seq = isinstance(args, (list, tuple))
-
-            if is_seq and len(args) >= 2 and isinstance(args[0], int):
-                return _strip_statement_detail(f'Error {args[0]}: {args[1]}')
-
-            # psycopg2: diag.message_primary is the server message with the
-            # LINE/DETAIL/HINT context already split off.
-            diag = getattr(orig, 'diag', None)
-            primary = getattr(diag, 'message_primary', None) if diag is not None else None
-            if isinstance(primary, str) and primary.strip():
-                code = getattr(orig, 'pgcode', None)
-                primary = primary.strip()
-                # Returned WITHOUT the stripper. `message_primary` is the one
-                # field the server has already separated from its own context
-                # blocks -- psycopg2 puts DETAIL / HINT / CONTEXT / QUERY /
-                # STATEMENT and the `LINE n:` echo on `diag` fields of their
-                # own -- so there is no tail here to cut, and running the
-                # markers over it could only truncate an application's text
-                # (`RAISE EXCEPTION 'Order rejected. HINT: contact billing'`).
-                return f'Error {code}: {primary}' if isinstance(code, str) and code else primary
-
-            # Drivers such as clickhouse-driver carry the code on `.code` and the
-            # text on `.message`, not as an (int, str) pair in args, so the
-            # numeric branch above misses it and args[0] alone would drop the
-            # code that identifies the failure.
-            code = getattr(orig, 'code', None)
-            message = getattr(orig, 'message', None)
-            if isinstance(code, int) and isinstance(message, str) and message.strip():
-                return _strip_statement_detail(f'Error {code}: {message}')
-
-            # ODBC-backed drivers report `(sqlstate, message)`. Without this
-            # branch the generic one below returned the five-character code
-            # alone -- the half of the pair a caller cannot act on.
-            if (
-                is_seq
-                and len(args) >= 2
-                and isinstance(args[0], str)
-                and _SQLSTATE.match(args[0])
-                and isinstance(args[1], str)
-                and args[1].strip()
-            ):
-                return _strip_statement_detail(f'Error {args[0]}: {args[1]}')
-
-            # sqlite3 and the generic DBAPI shape: args[0] is the message.
-            if is_seq and args and isinstance(args[0], str) and args[0].strip():
-                return _strip_statement_detail(args[0])
-
-            if orig is not exc:
-                return _strip_statement_detail(str(orig))
-        except Exception:
-            pass
-        return _strip_statement_detail(str(exc))
+        return format_db_error(exc)
 
     def validateConfig(self):
         """Quick save-time validation: probe the database with SELECT 1.
@@ -485,7 +945,7 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             raw = self.config
             params = self._connection_params(raw)
 
-            # Step 2: one probe connection with a short connect timeout, on the login lane or the node's DSN as
+            # Step 2: one probe connection with a short connect timeout, on the node's DSN as
             # beginGlobal opens it; the engine pools nothing, so leaving the block closes it and nothing lingers
             # after the config dialog closes
             engine = self._open_engine(params, connect_args={'connect_timeout': 5})
@@ -579,58 +1039,17 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             return False
 
     def _is_datetime_string(self, value: str) -> bool:
-        """Return True if the string matches a common date or datetime format."""
-        if not isinstance(value, str):
-            return False
-        # Check the two most common date/datetime formats found in data exports.
-        for fmt in ('%Y-%m-%d', '%Y-%m-%d %H:%M:%S'):
-            try:
-                datetime.strptime(value, fmt)
-                return True
-            except ValueError:
-                pass
-            except Exception as e:
-                warning(f'Unexpected error while checking datetime format for value "{value}": {e}')
-                return False
-        return False
+        """Return True if the string matches a common date or datetime format (:func:`is_datetime_string`)."""
+        return is_datetime_string(value)
 
     def _inferColumnType(self, value: Any) -> type:
-        """Infer a SQLAlchemy column type from a Python value."""
-        if value is None:
-            # Null values carry no type information; default to the widest type.
-            return Text
-
-        python_type = type(value)
-
-        if python_type is int:
-            return Integer
-        elif python_type is float:
-            return Float
-        elif python_type is bool:
-            # SQL databases commonly represent booleans as integer 0/1.
-            return Integer
-        elif python_type in (list, dict):
-            # Composite types are serialised to JSON strings before insertion.
-            return Text
-        elif python_type in (str, bytes):
-            if isinstance(value, str):
-                try:
-                    if self._is_datetime_string(value):
-                        return DateTime
-                except Exception as e:
-                    warning(f'Error detecting datetime format for value "{value}": {e}')
-            return Text
-        else:
-            return Text
+        """Infer a SQLAlchemy column type from a Python value (:func:`infer_column_type`)."""
+        return infer_column_type(value)
 
     def _createTableFromData(
         self, conn: Connection, table: str, sample_data: List[Dict[str, Any]]
     ) -> Optional[Dict[str, Tuple[str, str]]]:
-        """Create a table based on sample data structure.
-
-        Scans all rows to infer the broadest compatible SQLAlchemy type for
-        each column.  An auto-increment ``id`` primary key is always prepended
-        so the database engine has an explicit clustered index.
+        """Create a table based on sample data structure (:func:`table_from_data`, typed by ``_inferColumnType``).
 
         The DDL runs on ``conn`` inside the work the caller opened, and the
         column map is RETURNED rather than published: ``IGlobal.schema`` is
@@ -642,6 +1061,12 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         The DDL does not check for the table first: one that exists by the time it runs (another pipe created it
         after the caller looked) fails it, so a map comes back only for a table this call created.
 
+        The map is built whole and handed back for the caller to publish in a single assignment, for the same
+        reason ``_getTableSchema`` publishes in one: the publish runs outside ``reflect_lock``, and the table
+        already exists by then, so a second first-batch can be in ``_insertData`` right now. Filling
+        ``IGlobal.schema`` key by key let it snapshot a truthy but incomplete map and silently drop the columns
+        not yet added.
+
         Args:
             conn: The connection the caller opened its work on: the pipe's, or one of the node's own.
             table: The table to create.
@@ -651,106 +1076,15 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             The data columns as ``{name: (type, '')}``, or None when the table could not be created, an existing
             one included.
         """
-        if not sample_data:
-            return None
-
         try:
-            first_row = sample_data[0] if sample_data else {}
-            if not isinstance(first_row, dict):
+            # Step 1: the table the batch's shape asks for; nothing to create for an empty or malformed batch
+            built = table_from_data(table, sample_data, infer=self._inferColumnType)
+            if built is None:
                 return None
-
-            # ------------------------------------------------------------------
-            # Phase 1: infer a column type for every key in the first row,
-            # then widen (or narrow) it by scanning the remaining rows.
-            # ------------------------------------------------------------------
-            columns = []
-            for col_name, col_value in first_row.items():
-                # Seed the inferred type from the first row's value.
-                inferred_type = self._inferColumnType(col_value)
-                has_complex_types = isinstance(col_value, (list, dict))
-
-                for row in sample_data[1:]:
-                    if not isinstance(row, dict):
-                        continue
-                    if col_name not in row or row[col_name] is None:
-                        # Missing / null values carry no type info; skip.
-                        continue
-
-                    row_value = row[col_name]
-                    if isinstance(row_value, (list, dict)):
-                        # Complex types always serialise to Text; no need to
-                        # scan further rows for this column.
-                        has_complex_types = True
-                        inferred_type = Text
-                        break
-
-                    row_type = self._inferColumnType(row_value)
-
-                    # Type-widening / narrowing rules applied in priority order:
-                    #
-                    #   • Text (default from None) can be narrowed to a more
-                    #     specific type when we see a concrete value.
-                    #   • Integer widens to Float (Float is a numeric superset).
-                    #   • Any concrete type + an actual string → must be Text.
-                    #   • Two incompatible concrete types (e.g. Integer vs
-                    #     DateTime) → no clean common SQL type; fall back to Text.
-                    if not has_complex_types:
-                        if inferred_type == Text and row_type != Text:
-                            # Tentatively narrow from the null-default; may
-                            # still widen to Text again on a later row.
-                            inferred_type = row_type
-                        elif inferred_type == Integer and row_type == Float:
-                            # Float can represent all integers; widen.
-                            inferred_type = Float
-                        elif row_type == Text and inferred_type != Text:
-                            # A real string value forces the column to Text.
-                            inferred_type = Text
-                        elif inferred_type != Text and row_type != Text and inferred_type != row_type:
-                            # Incompatible concrete types — no narrower type
-                            # fits both, so store as Text.
-                            inferred_type = Text
-                        # Matching types: no change needed.
-
-                # ------------------------------------------------------------------
-                # Phase 2: finalise the Column definition.
-                # For Text columns, prefer String(255) when values are short
-                # enough to benefit from indexing; use TEXT otherwise.
-                # ------------------------------------------------------------------
-                if inferred_type == Text:
-                    if has_complex_types:
-                        # JSON-serialised complex values can be arbitrarily long.
-                        col = Column(col_name, Text, nullable=True)
-                    else:
-                        max_len = max(
-                            (len(str(row.get(col_name, ''))) for row in sample_data if isinstance(row, dict)),
-                            default=0,
-                        )
-                        col = Column(col_name, String(255) if max_len <= 255 else Text, nullable=True)
-                else:
-                    col = Column(col_name, inferred_type(), nullable=True)
-
-                columns.append(col)
-
-            # ------------------------------------------------------------------
-            # Phase 3: create the table.  Prepend an auto-increment PK so the
-            # engine always has an explicit clustered index.
-            # ------------------------------------------------------------------
-            pk_col = Column('id', Integer, primary_key=True, autoincrement=True)
-            metadata = MetaData()
-            _sql_table = SQLTable(table, metadata, pk_col, *columns)  # noqa: F841
-            metadata.create_all(conn, checkfirst=False)
-
-            # The data columns only.  The 'id' PK is auto-generated by the DB
-            # and must not appear in insert value mappings.
-            #
-            # Built whole and handed back for the caller to publish in a single
-            # assignment, for the same reason `_getTableSchema` publishes in
-            # one: the publish runs outside `reflect_lock`, and the table
-            # already exists by then, so a second first-batch can be in
-            # `_insertData` right now. Filling `IGlobal.schema` key by key let
-            # it snapshot a truthy but incomplete map and silently drop the
-            # columns not yet added.
-            return {col.name: (str(col.type), '') for col in columns}
+            sql_table, columns = built
+            # Step 2: the DDL on the caller's connection, inside the work it opened
+            sql_table.metadata.create_all(conn, checkfirst=False)
+            return columns
 
         except Exception as e:
             # Not yet a failure: the insert lane looks again, and a table another pipe created meanwhile serves the
@@ -855,53 +1189,11 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
     def read_only_connection(self, conn: Connection) -> Iterator[Connection]:
         """Make ``conn`` refuse writes and stop a query after ``READ_QUERY_TIMEOUT`` for the block, then put it back.
 
-        ``conn`` is the pipe's own connection, with no transaction of the caller's open on it: a generated query is
-        refused while one is, on every dialect (``PipeConnection.generated``). This is the database's own guarantee
-        that a generated statement cannot change it; ``is_sql_safe`` is a first pass over its shape. On PostgreSQL
-        it covers one statement only, see below.
-
-        - PostgreSQL: a READ ONLY transaction (``SET TRANSACTION READ ONLY`` as its first statement) with
-          ``SET LOCAL statement_timeout``; both end with the transaction, so nothing is left on the session.
-          SQLAlchemy's ``postgresql_readonly`` is not used: it leaves the connection set to READ WRITE
-          afterwards, also for a role whose default is read-only. Both callers run one statement and do not
-          commit, so the block is one transaction. psycopg2 sends a ``;``-chain as one string: a ``COMMIT`` or
-          ``ROLLBACK`` in it ends the transaction, so the statements after it can write, and a ``SET`` or
-          ``set_config()`` in it lifts the time limit for the statements after it. ``is_sql_safe`` rejects
-          any chain; on PostgreSQL that rule is part of the guarantee. MySQL and MariaDB (pymysql connects
-          without multi-statements), ClickHouse and SQLite refuse a ``;``-chain outright.
-        - MySQL and MariaDB (dialect ``mysql``, or ``mariadb`` for a ``mariadb+`` URL): a read-only session
-          (``SET SESSION TRANSACTION READ ONLY``, which also refuses DDL) with ``max_execution_time``
-          (``max_statement_time`` on MariaDB). ``SELECT ... INTO OUTFILE`` is not a table change and still
-          runs here: ``is_sql_safe`` refuses it, and a role without the FILE privilege cannot run it.
-        - ClickHouse: ``readonly=1`` and ``max_execution_time`` sent with each query; readonly=1 also refuses
-          table functions such as ``url()`` and ``file()`` and stops the query from changing either setting.
-          Only the settings the user's profile lets it change are sent (``_clickhouse_read_settings``). A
-          profile with readonly=2, or a ``CHANGEABLE_IN_READONLY`` constraint, lets the query change the
-          time limit itself; ``is_sql_safe`` refuses a ``SETTINGS`` clause, and only a MIN/MAX constraint
-          in the profile makes the server refuse it. With readonly=2 the node may not send readonly=1, so
-          table functions run when the user holds their grants.
-        - SQLite: ``PRAGMA query_only``, with no time limit: a slow query runs to its end. No shipped node uses
-          SQLite.
-
-        Each dialect's helper (``_mysql_read_only_statements`` and its siblings) reads what it needs from the
-        session and returns the statements to run before the query and after it. A rollback then ends any
-        transaction that read opened, and only after it do those statements run: MySQL and MariaDB apply a
-        session's access mode from the next transaction on, so a transaction already open would run the query
-        read-write, and on PostgreSQL the statements must open the query's transaction, so no rollback may
-        follow them.
-
-        The transaction is rolled back, and the session settings the block changed get back the values they
-        had before it (which the server, ``init_connect`` or a role may have set, so not the defaults) before
-        the pipe's next statement runs on the connection; so do the connection's execution options (ClickHouse's
-        per-query settings live there). A connection whose reset fails is discarded and the pipe connects anew.
-        What a rollback does not end stays on the pipe's connection until the pipe ends: a session-level lock
-        that a ``SELECT`` takes (PostgreSQL ``pg_advisory_lock``, MySQL ``GET_LOCK``) and MySQL user variables
-        (``@x``). Reads of server files and signals to other sessions (``pg_read_file``,
-        ``pg_terminate_backend``, ``LOAD_FILE``) are reads to the database: only a role without those
-        privileges stops them.
+        The rule is the module's :func:`read_only_connection`, run with this node's helpers, so a node (or a test)
+        that overrides one of them, or lowers ``READ_QUERY_TIMEOUT``, is served as it asks.
 
         Args:
-            conn: The pipe's connection.
+            conn: The pipe's connection, with no transaction of the caller's open on it.
 
         Yields:
             ``conn``, read-only and time-limited.
@@ -909,76 +1201,25 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         Raises:
             RuntimeError: The connection's dialect has no read-only mode here, so no query is run.
         """
-        # Step 1: the dialect decides how the database is told to refuse writes
-        dialect = conn.dialect.name
-        read_only_statements = {
+        statements = {
             'postgresql': self._postgres_read_only_statements,
             'mysql': self._mysql_read_only_statements,
             'mariadb': self._mysql_read_only_statements,
             'clickhouse': self._clickhouse_read_only_statements,
             'sqlite': self._sqlite_read_only_statements,
-        }.get(dialect)
-        if read_only_statements is None:
-            raise RuntimeError(f'No read-only mode for the {dialect} dialect; the query was not run')
-        with ExitStack() as cleanup:
-            # Step 2: the connection lives on after the block, so the execution options a helper changes in place
-            # (ClickHouse's settings) are put back; registered first, so this runs last
-            cleanup.callback(self._restore_options, conn, conn.get_execution_options())
-            begin, end = read_only_statements(conn, int(self.READ_QUERY_TIMEOUT))
-            # Step 3: the lookup above may have opened a transaction, which would not be read-only (see the
-            # docstring); then, registered before the first change, so a block that fails half-way gets its
-            # session back too
-            conn.rollback()
-            cleanup.callback(self._restore_session, conn, end)
-            # Step 4: the read-only, time-limited mode for the block
-            for statement in begin:
-                conn.exec_driver_sql(statement)
-            yield conn
+        }
+        with read_only_connection(
+            conn, conn.dialect.name, timeout=int(self.READ_QUERY_TIMEOUT), statements=statements
+        ) as read_only:
+            yield read_only
 
     def _postgres_read_only_statements(self, conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
-        """Return the statements that make the block's PostgreSQL transaction read-only and time-limited.
-
-        ``SET TRANSACTION READ ONLY`` opens the block's own transaction. Both settings end with it, so nothing
-        needs undoing.
-
-        Args:
-            conn: The block's connection; nothing is read from it.
-            timeout: The time limit in seconds.
-
-        Returns:
-            The statements to run before the query, and an empty list for after it.
-        """
-        # Both settings belong to the block's transaction and end with its rollback, so there is nothing to undo
-        return ['SET TRANSACTION READ ONLY', f'SET LOCAL statement_timeout = {timeout * 1000}'], []
+        """Return the PostgreSQL read-only statements (:func:`postgres_read_only_statements`)."""
+        return postgres_read_only_statements(conn, timeout)
 
     def _mysql_read_only_statements(self, conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
-        """Return the statements that make a MySQL or MariaDB session read-only and time-limited, and undo it.
-
-        The session, not one transaction: DDL commits implicitly and would start a read-write one. The undo
-        statements give back the values the session had, not the server defaults.
-
-        Args:
-            conn: The block's connection, whose session settings are read.
-            timeout: The time limit in seconds.
-
-        Returns:
-            The statements to run before the query, and those to run after it.
-        """
-        # Step 1: the variables' names on this server
-        mariadb = conn.dialect.is_mariadb
-        setting, value = ('max_statement_time', timeout) if mariadb else ('max_execution_time', timeout * 1000)
-
-        # Step 2: the read-only session and the time limit, both put back as the session had them; MariaDB before
-        # 11.1 knows only the old name of the flag, 11.1 deprecated it
-        old_mariadb = mariadb and conn.dialect.server_version_info < (11, 1)
-        read_only = 'tx_read_only' if old_mariadb else 'transaction_read_only'
-        was_read_only, was_limit = conn.exec_driver_sql(f'SELECT @@SESSION.{read_only}, @@SESSION.{setting}').one()
-        begin = ['SET SESSION TRANSACTION READ ONLY', f'SET SESSION {setting} = {value}']
-        end = [
-            f'SET SESSION TRANSACTION READ {"ONLY" if was_read_only else "WRITE"}',
-            f'SET SESSION {setting} = {was_limit}',
-        ]
-        return begin, end
+        """Return the MySQL and MariaDB read-only statements (:func:`mysql_read_only_statements`)."""
+        return mysql_read_only_statements(conn, timeout)
 
     def _clickhouse_read_only_statements(self, conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
         """Send the read-only settings with each ClickHouse query of the block; no statements are needed.
@@ -999,58 +1240,16 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         return [], []
 
     def _sqlite_read_only_statements(self, conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
-        """Return the statements that make a SQLite connection query-only, and those that put it back as it was.
-
-        Args:
-            conn: The block's connection, whose ``query_only`` flag is read.
-            timeout: Not used: SQLite gets no time limit here.
-
-        Returns:
-            The statements to run before the query, and those to run after it.
-        """
-        # The flag is read first, so a connection that was already query-only stays so after the block
-        was_query_only = conn.exec_driver_sql('PRAGMA query_only').scalar()
-        return ['PRAGMA query_only = ON'], [f'PRAGMA query_only = {"ON" if was_query_only else "OFF"}']
+        """Return the SQLite read-only statements (:func:`sqlite_read_only_statements`)."""
+        return sqlite_read_only_statements(conn, timeout)
 
     def _restore_session(self, conn: Connection, end: List[str]) -> None:
-        """End the block's transaction and run ``end``; discard the connection if that fails.
-
-        Args:
-            conn: The block's connection.
-            end: The statements that give the session back the settings it had before the block.
-        """
-        try:
-            conn.rollback()
-            for statement in end:
-                conn.exec_driver_sql(statement)
-            conn.rollback()
-        except Exception as e:
-            # The session may still be read-only or time-limited: the pipe's next statement must not run on it, so
-            # it is discarded and the pipe connects anew (PipeConnection drops an invalidated connection)
-            warning(f'Could not reset a read-only database session, discarding it: {e}')
-            conn.invalidate()
+        """End the block's transaction and run ``end`` (:func:`restore_session`)."""
+        restore_session(conn, end)
 
     def _restore_options(self, conn: Connection, saved: Dict[str, Any]) -> None:
-        """Give the connection back every execution option the block changed.
-
-        SQLAlchemy cannot remove an option, so one the block added is set back to None, which no driver reads as
-        a value (clickhouse-sqlalchemy reads ``settings`` with ``.get``).
-
-        Args:
-            conn: The block's connection.
-            saved: ``conn.get_execution_options()`` as it was before the block.
-        """
-        # Step 1: only what differs is set again, so a block that changed nothing touches nothing
-        changed = {
-            key: saved.get(key) for key, value in conn.get_execution_options().items() if saved.get(key) != value
-        }
-        if not changed:
-            return
-        # Step 2: an invalidated connection takes no options; it is replaced before its next use anyway
-        try:
-            conn.execution_options(**changed)
-        except Exception as e:
-            warning(f'Could not restore the execution options of a read-only database session: {e}')
+        """Give the connection back every execution option the block changed (:func:`restore_options`)."""
+        restore_options(conn, saved)
 
     def _clickhouse_read_settings(self, conn: Connection, timeout: int) -> Dict[str, float]:
         """Return the per-query settings that make a ClickHouse query read-only and time-limited.
@@ -1102,6 +1301,71 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
                 warning(message)
         return settings
 
+    def _generated_sql_refusal(self, conn: Connection, query: str) -> Optional[str]:
+        """Ask the database whether it reads a generated query as more than ``is_sql_safe`` lets through.
+
+        ``is_sql_safe`` reads the text by PostgreSQL and MySQL rules. ClickHouse reads quotes, comments and
+        spaces its own way, and its ``SETTINGS`` clause can lift the time limit under a profile with
+        readonly=2, so ClickHouse parses the query itself (``_clickhouse_refusal``). Other databases need no
+        such check, and no query is sent.
+
+        Args:
+            conn: The read-only connection the query runs on.
+            query: The generated SQL.
+
+        Returns:
+            Why the query may not run, or None.
+        """
+        check = {'clickhouse': self._clickhouse_refusal}.get(conn.dialect.name)
+        return check(conn, query) if check else None
+
+    def _clickhouse_refusal(self, conn: Connection, query: str) -> Optional[str]:
+        """Return why ClickHouse's own parse of a generated query refuses it, or None.
+
+        ``EXPLAIN AST`` parses the query without running it and returns its tree, which
+        ``_clickhouse_tree_refusal`` reads. It does apply a ``SETTINGS`` clause at the top of the query, so
+        under readonly=1 the server refuses one that changes a setting with its own error. ClickHouse prints
+        the tree after it applies the settings that rewrite a query (``select``, ``filter``, ``order``,
+        ``sort``, ``page``), so a ``SETTINGS`` clause of only these is not in it; they cannot change the time
+        limit. The first time, a canary checks that this server prints the tree the way the check reads it;
+        if it does not, every query is refused.
+
+        Args:
+            conn: The read-only connection the query runs on.
+            query: The generated SQL.
+
+        Returns:
+            Why the query may not run, or None.
+
+        Raises:
+            Exception: The driver's error when ClickHouse cannot parse the query.
+        """
+        if not self._clickhouse_tree_known:
+            with_clause, without = (
+                _clickhouse_tree_refusal(self._clickhouse_tree(conn, sql)) for sql in _CLICKHOUSE_CANARY
+            )
+            if with_clause is None or without is not None:
+                warning('ClickHouse printed EXPLAIN AST in a form the node cannot read, so no generated query runs')
+                return 'The node cannot read how this ClickHouse server parses a query'
+            self._clickhouse_tree_known = True
+        return _clickhouse_tree_refusal(self._clickhouse_tree(conn, query))
+
+    @staticmethod
+    def _clickhouse_tree(conn: Connection, query: str) -> List[str]:
+        """Return the rows of ClickHouse's ``EXPLAIN AST`` for the query, one per node of its tree.
+
+        Sent as written (``exec_as_written``), on the path that carries the block's readonly and time-limit
+        settings.
+
+        Args:
+            conn: An open ClickHouse connection.
+            query: The SQL to parse.
+
+        Returns:
+            The rows.
+        """
+        return [row[0] for row in exec_as_written(conn, f'EXPLAIN AST {query}')]
+
     def _validateQuery(self, conn: Connection, query: str) -> tuple[bool, str]:
         """Validate a SQL query using EXPLAIN without executing it.
 
@@ -1111,7 +1375,9 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
 
         ``EXPLAIN`` is standard SQL supported by MySQL and PostgreSQL; both
         engines raise an exception for syntactically or semantically invalid
-        queries, which is exactly the signal we need.
+        queries, which is exactly the signal we need. Before it, a query the
+        database's own parse refuses (``_generated_sql_refusal``) fails with
+        the reason, which the LLM gets like an EXPLAIN error.
 
         The failure message goes through ``_format_db_error`` rather than
         ``str(e)``. This error does not stop at the retry loop: it is carried
@@ -1133,13 +1399,31 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         try:
             # The plan is asked for on the pipe's connection, made read-only for the one statement
             with self.read_only_connection(conn) as read_only:
-                # Sent as written, never through text(), which reads a :name inside a literal as a bind; on
-                # ClickHouse through the path that carries the block's readonly and time-limit settings
-                exec_as_written(read_only, f'EXPLAIN {query}')
-            return True, ''
+                refusal = self._explain_generated(read_only, query)
+            return (False, refusal) if refusal else (True, '')
         except Exception as e:
             warning(f'EXPLAIN validation failed for the generated query: {e}')
             return False, self._format_db_error(e)
+
+    def _explain_generated(self, conn: Connection, query: str) -> Optional[str]:
+        """Return why the database's own parse refuses a generated query; otherwise run ``EXPLAIN`` on it.
+
+        Args:
+            conn: The read-only connection.
+            query: The generated SQL.
+
+        Returns:
+            The refusal, or None once ``EXPLAIN`` planned the query.
+
+        Raises:
+            Exception: The driver's error when the database cannot parse or plan the query.
+        """
+        refusal = self._generated_sql_refusal(conn, query)
+        if refusal is None:
+            # Sent as written, never through text(), which reads a :name inside a literal as a bind; on
+            # ClickHouse through the path that carries the block's readonly and time-limit settings
+            exec_as_written(conn, f'EXPLAIN {query}')
+        return refusal
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -1165,25 +1449,13 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         self.max_validation_attempts = max(1, self._max_validation_attempts(raw))
         self.db_description = (self._db_description(raw) or '').strip()
 
-        # The execute tool is opt-in: callers invoking the 'execute' tool
-        # function bypass the LLM translation + is_sql_safe gate, so the node
-        # owner must explicitly enable the capability. Strings like 'false' /
-        # '0' must not be truthy here, so don't use bool() directly.
-        allow_execute = raw.get('allow_execute', False)
-        if isinstance(allow_execute, str):
-            self.allow_execute = allow_execute.strip().lower() in {'1', 'true', 'yes', 'on'}
-        else:
-            self.allow_execute = bool(allow_execute)
-        try:
-            self.max_execute_rows = max(1, int(raw.get('max_execute_rows', DEFAULT_MAX_EXECUTE_ROWS)))
-        except (TypeError, ValueError):
-            self.max_execute_rows = DEFAULT_MAX_EXECUTE_ROWS
+        # The raw-SQL gate and the row cap, read as every database node reads them
+        self.allow_execute, self.max_execute_rows = execute_settings(raw)
 
         self.database = params['database']
         self.table = params['table']
 
-        # The engine, on the proxy's login lane for a node with a database
-        # login, else on the DSN the subclass builds (driver selection and any
+        # The engine, on the DSN the subclass builds (driver selection and any
         # URL-encoding are its own). It pools nothing: each pipe's instance
         # opens the connection it uses and closes it when the pipe ends.
         self.engine = self._open_engine(params)
@@ -1208,3 +1480,9 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
                 f'Table "{self.table}" does not exist in database "{self.database}". It will be created automatically when data is received. If you prefer to create it manually, please do so before running the pipeline.'
             )
             self.schema = {}
+
+    def endGlobal(self) -> None:
+        """Dispose of the engine beginGlobal opened; a node with files of its own to remove overrides this."""
+        engine, self.engine = self.engine, None
+        if engine is not None:
+            engine.dispose()

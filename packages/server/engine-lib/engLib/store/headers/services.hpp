@@ -128,11 +128,19 @@ public:
 
         //---------------------------------------------------------
         ///	@details
-        ///		Define the structure we use to keep track of the
-        ///		names and dispositions of values within parameters
-        ///		of the service.parameters.secureParameters section
+        ///		FOR EACH DECLARED PROPERTY'S CONFIG PATH, THE FLAG ITS
+        ///		DEFINITION CARRIES: `readonly` or `secret`. Written when
+        ///		the definition is registered, and read by the inventory
+        ///		that enumerates every secret a shipped node still
+        ///		declares.
+        ///
+        ///		Named for the flags, not for a section: it used to be
+        ///		described as the `service.parameters.secureParameters`
+        ///		section, which no longer exists - nothing seals a value
+        ///		and nothing opens one. The map was never that section;
+        ///		it is what the node DECLARES, which is still needed
         //---------------------------------------------------------
-        std::map<Text, PARAM_TYPE> secureParameters;
+        std::map<Text, PARAM_TYPE> flaggedPaths;
 
         //---------------------------------------------------------
         ///	@details
@@ -150,6 +158,18 @@ public:
     using ServiceDefinitionPtr = ServiceDefinition *;
     using ServiceDefinitions = std::map<iText, ServiceDefinition>;
 
+    //-----------------------------------------------------------------
+    ///	@details
+    ///		A credential type: its resolved form (the one form every node
+    ///		of the type declares, settleCredentialTypes) and the first
+    ///		file that declares it
+    //-----------------------------------------------------------------
+    struct CredentialType {
+        json::Value schema;
+        Path definitionPath;
+    };
+    using CredentialTypes = std::map<Text, CredentialType>;
+
 public:
     //-----------------------------------------------------------------
     ///	Public API
@@ -161,18 +181,30 @@ public:
     ///		getServiceSchemas, isCustomService) until it is destroyed.
     ///		Scopes nest: an inner one with services hides the outer
     ///		one's while it lives; an empty one changes nothing. Made by
-    ///		withCustomServices
+    ///		withCustomServices. It also holds the credential types the
+    ///		call's services settle (settleCallTypes), which every lookup
+    ///		of a type on the thread reads before the registered ones
+    ///		(findType, getCredentialTypes) while it lives
     //-----------------------------------------------------------------
     class CustomServicesScope {
     public:
         CustomServicesScope(CustomServicesScope &&other) noexcept
-            : m_services(_mv(other.m_services)), m_outer(other.m_outer) {
-            if (m_outer) t_custom = &m_services;
+            : m_services(_mv(other.m_services)),
+              m_types(_mv(other.m_types)),
+              m_outer(other.m_outer),
+              m_outerTypes(other.m_outerTypes) {
+            if (m_outer) {
+                t_custom = &m_services;
+                t_customTypes = &m_types;
+            }
             other.m_outer = std::nullopt;
         }
         CustomServicesScope(const CustomServicesScope &) = delete;
         ~CustomServicesScope() noexcept {
-            if (m_outer) t_custom = *m_outer;
+            if (m_outer) {
+                t_custom = *m_outer;
+                t_customTypes = m_outerTypes;
+            }
         }
 
     private:
@@ -180,13 +212,20 @@ public:
 
         CustomServicesScope() noexcept = default;
 
-        explicit CustomServicesScope(ServiceDefinitions services) noexcept
-            : m_services(_mv(services)), m_outer(t_custom) {
+        CustomServicesScope(ServiceDefinitions services,
+                            CredentialTypes types) noexcept
+            : m_services(_mv(services)),
+              m_types(_mv(types)),
+              m_outer(t_custom),
+              m_outerTypes(t_customTypes) {
             t_custom = &m_services;
+            t_customTypes = &m_types;
         }
 
         ServiceDefinitions m_services;
+        CredentialTypes m_types;
         std::optional<ServiceDefinitions *> m_outer;
+        CredentialTypes *m_outerTypes = nullptr;
     };
 
     static Error init() noexcept;
@@ -197,9 +236,9 @@ public:
     ///		Walks one directory of service definitions: every
     ///		services.*json under it (recursively) is parsed and refused
     ///		if still in the old format. Once the walk is done the
-    ///		credential types are settled (the shared ones resolved, a
-    ///		redeclared type or a reference to an undeclared one
-    ///		refused) and only then is anything
+    ///		credential types are settled (every node's form of a type
+    ///		merged, a field two define differently or a reference to an
+    ///		undeclared type refused) and only then is anything
     ///		registered, so a refused directory registers nothing.
     ///		init() runs it over the nodes tree; public so a fixture
     ///		directory can be loaded in a test
@@ -216,15 +255,13 @@ public:
     //-----------------------------------------------------------------
     ///	@details
     ///		Every credential type this thread can see, resolved, by
-    ///		name: the shared ones (services.credentials.json), the ones a
-    ///		registered node declares for itself, and the ones the
-    ///		calling thread's custom services declare. Each is
-    ///		{type, label, description, properties (expanded), origin,
-    ///		auth, allow, deny, bodyTargets, usage, includeUsage,
-    ///		clientBase, authorize, token, refresh, protocol, tiers}, the
-    ///		optional members only when the type has them (a login type
-    ///		has protocol and, optionally, tiers, and none of the HTTP
-    ///		lane's). See "Credential types" in services.cpp
+    ///		name: the registered ones (every node's form of a type
+    ///		merged) and, in front of them, the ones the calling thread's
+    ///		custom services settle (settleCallTypes). Each is {type,
+    ///		label, description,
+    ///		properties (expanded), oneOf}, description and oneOf only
+    ///		when the type has them. See "Credential types" in
+    ///		services.cpp
     //-----------------------------------------------------------------
     static ErrorOr<json::Value> getCredentialTypes() noexcept;
 
@@ -299,32 +336,22 @@ private:
     using ServiceField = json::Value;
     using ServiceFields = std::map<iText, json::Value>;
 
-    //-----------------------------------------------------------------
-    ///	@details
-    ///		A shared credential type: its resolved schema and the file
-    ///		that declares it, which a redeclaration's error names
-    //-----------------------------------------------------------------
-    struct CredentialType {
-        json::Value schema;
-        Path definitionPath;
-    };
-    using CredentialTypes = std::map<Text, CredentialType>;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		What one directory walk found, registered only once the
     ///		credential types are settled: the global property
-    ///		definitions, the shared credential type declarations (every
-    ///		file that declares a name, so a second one is named in the
-    ///		error) and the service definitions. root is the directory
-    ///		the walk starts at, which the one shared credentials file
-    ///		(core/services.credentials.json) is found under
+    ///		definitions and the service definitions, whose own forms
+    ///		settle the types. root is the directory the walk starts at.
+    ///		digests is what the build's index under root
+    ///		(index.json) names for each node, read once when the walk
+    ///		first meets a folder the node store unpacked (isThisRelease)
     //-----------------------------------------------------------------
     struct Scan {
         Path root;
         ServiceFields fields;
-        std::map<Text, std::vector<std::pair<Path, json::Value>>> types;
         ServiceDefinitions services;
+        std::optional<std::map<Text, Text>> digests;
     };
 
     //-------------------------------------------------------------
@@ -361,7 +388,9 @@ private:
         // Empty everywhere but inside an array item, where it names that
         // construct ("an array item") - "param" and "secret" are load
         // errors there: an item has no path of its own, so the array as a
-        // whole is the parameter and the encrypt walk cannot reach it.
+        // whole is the parameter and nothing addressed by path can reach
+        // inside it (the sealing walk was one such reader; the resolver
+        // still is).
         // Selector branches leave it alone (a branch leaf may be a
         // parameter; a branch inside an item is still inside the item)
         Text nestedIn;
@@ -374,8 +403,8 @@ private:
 
         // Set while a "credentials" block's fields expand. They are typed
         // in the Add credential form and kept in the keyring, never in
-        // the node's config: none is registered for the config's
-        // encrypt/decrypt, and none may be a parameter
+        // the node's config: none is registered as one of the config's
+        // secret leaves, and none may be a parameter
         bool credential = false;
     };
 
@@ -387,12 +416,20 @@ private:
     static Error readSharedFile(const json::Value &definition,
                                 const Path &definitionPath, Scan &scan);
     static Error settleCredentialTypes(Scan &scan);
-    static Error checkDeclarations(const ServiceDefinitions &services,
-                                   const CredentialTypes &pending = {});
+    static bool isThisRelease(Scan &scan, const Text &folder);
+    static ErrorOr<json::Value> resolveNodeForm(ServiceDefinition &def,
+                                                const ServiceFields &fields,
+                                                const json::Value &block);
+    static ErrorOr<json::Value> resolveCustomForm(ServiceDefinition &def,
+                                                  const json::Value &block,
+                                                  size_t *total);
+    static ErrorOr<CredentialTypes> settleCallTypes(
+        ServiceDefinitions &services, size_t *total);
+    static const CredentialType *findType(const Text &name);
+    static Error checkDeclarations(const ServiceDefinitions &services);
     static ErrorOr<json::Value> resolveCredentialType(ServiceContext &context,
                                                       const Text &name,
-                                                      const json::Value &decl,
-                                                      bool inNode);
+                                                      const json::Value &decl);
     static ErrorOr<json::Value> lookupField(ServiceContext &context,
                                             TextView fieldId);
     static ErrorOr<json::Value> expandProperty(ServiceContext &context,
@@ -429,8 +466,8 @@ private:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		The shared credential types (services.credentials.json),
-    ///		resolved, by name
+    ///		The registered credential types, resolved and merged, by
+    ///		name
     //-----------------------------------------------------------------
     inline static CredentialTypes m_credentialTypes{};
 
@@ -439,6 +476,13 @@ private:
     ///		The custom services of the call running on this thread, if any
     //-----------------------------------------------------------------
     inline static thread_local ServiceDefinitions *t_custom = nullptr;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The credential types the custom services of the call running
+    ///		on this thread settle, if any: read before m_credentialTypes
+    //-----------------------------------------------------------------
+    inline static thread_local CredentialTypes *t_customTypes = nullptr;
 };
 
 }  // namespace engine::store

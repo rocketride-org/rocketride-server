@@ -30,6 +30,11 @@ from typing import Any, Dict, Mapping
 
 from ai.common.store import StoreGlobalBase
 
+#: The channel option that keeps the node's requests off a proxy the engine's environment names:
+#: gRPC reads ``grpc_proxy``, ``https_proxy`` and ``http_proxy`` unless a channel turns that off, and
+#: pymilvus merges what the node gives it into the options of every channel it builds.
+NO_ENVIRONMENT_PROXY = {'grpc.enable_http_proxy': 0}
+
 
 class IGlobal(StoreGlobalBase):
     """The Milvus client of one caller, built from the node's ``milvus`` connection, and the stores on it."""
@@ -44,15 +49,28 @@ class IGlobal(StoreGlobalBase):
 
         token = str(creds.fields.get('apikey') or '')
         tls: Dict[str, Any] = {}
+        # deferred: an engine-path import
+        from ai.common.utils.outbound import current, roots_pem
+
         ca = str(creds.fields.get('caCertificate') or '').strip()
-        if ca:
+        operator = current()
+        if ca or (operator is not None and operator.ca_pem):
             from ai.common.database.tls import pem_file
 
-            # pymilvus reads its CA from a file, again each time it rebuilds its channel: endGlobal removes it
-            self._ca_file = pem_file(ca, prefix='rr-milvus-ca-')
+            # gRPC reads its roots from this file INSTEAD of its own. A connection that names a CA stays pinned to
+            # it, with the server's outbound CA beside it and no public root; one that names none gets the usual
+            # roots (certifi's) and the server's CA. pymilvus reads the file again each time it rebuilds its
+            # channel (and only over TLS): endGlobal removes it
+            self._ca_file = pem_file(roots_pem(extra_pem=ca, public=not ca), prefix='rr-milvus-ca-')
             tls['server_pem_path'] = self._ca_file
         try:
-            return MilvusClient(uri=creds.fields['url'], token=token, timeout=DEFAULT_TIMEOUT, **tls)
+            return MilvusClient(
+                uri=creds.fields['url'],
+                token=token,
+                timeout=DEFAULT_TIMEOUT,
+                grpc_options=dict(NO_ENVIRONMENT_PROXY),
+                **tls,
+            )
         except Exception as e:
             # A start that fails here never reaches endGlobal: the CA file goes now
             self._remove_ca_file()

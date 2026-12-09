@@ -28,9 +28,9 @@ connection for the node. The pipeline itself names no key:
 ```
 
 A pipeline saved with an `apikey` in the config of a node that now takes its key
-from a connection (such as `llm_openai` or `llm_anthropic`) still opens: the key
-is dropped when the pipeline is converted, with a warning, and the node uses its
-connection.
+from a connection (such as `llm_openai` or `llm_anthropic`) is refused when it is
+validated, started or published, naming `apikey` as a setting the node does not
+declare: remove it from the file and choose a connection for the node.
 
 A few nodes still declare their own key field (for example `tool_n8n`'s
 `apiKey`, `telegram`'s `botToken` and `llm_baidu_qianfan`'s `apikey`). Set that

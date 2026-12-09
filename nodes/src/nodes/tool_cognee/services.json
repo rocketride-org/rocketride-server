@@ -9,22 +9,37 @@
 	"prefix": "cognee",
 	"icon": "cognee.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_cognee",
-	"description": [
-		"Persistent semantic memory backed by a Cognee server, exposed as three agent tools. ",
-		"Remember plain text, recall memory results while requesting references, and check background processing. The knowledge graph captures semantic relationships; it is not an AST, import graph, or call graph.",
-		"The server's URL and its API key, if it takes one, are the node's Cognee connection's (Agent Connections): the node fetches them when the pipeline starts."
-	],
+	"description": ["Persistent semantic memory backed by a Cognee server, exposed as three agent tools. ", "Remember plain text, recall memory results while requesting references, and check background processing. The knowledge graph captures semantic relationships; it is not an AST, import graph, or call graph.", "The server's URL and its API key, if it takes one, are the node's Cognee connection's (Agent Connections): the node fetches them when the pipeline starts."],
 	"tile": ["Dataset: ${parameters.cognee.dataset}"],
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions: the dataset scope and the recall
-	//		defaults, each call's. The server's URL and its key are the node's
-	//		connection's (see "credentials"), never its config's.
+	//		Local property definitions: the dataset scope and its override
+	//		gate, the node's own, and the recall defaults, each call's. The
+	//		server's URL and its key are the node's connection's (see
+	//		"credentials"), never its config's.
 	//
 	"propertyDefinitions": {
+		"cognee.url": {
+			"type": "string",
+			"title": "URL",
+			"description": "Where the service runs, such as https://example.com.",
+			"format": "url",
+			"required": true
+		},
+		"cognee.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The Cognee API key (Cognee Cloud, or a self-hosted server with access control on). Leave it empty for a Cognee that takes no key: the node then sends none.",
+			"secret": true
+		},
+		"cognee.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your Cognee server's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
+			"format": "textarea"
+		},
 		"cognee.dataset": {
-			"param": true,
 			"type": "string",
 			"title": "Dataset",
 			"description": "Default Cognee dataset used by all agent tools. Tool calls stay in this operator-controlled scope unless per-call overrides are enabled.",
@@ -32,8 +47,6 @@
 			"minLength": 1
 		},
 		"cognee.allow_dataset_override": {
-			"param": true,
-			"tool": false,
 			"type": "boolean",
 			"title": "Allow dataset override",
 			"description": "Allow agents to select a dataset per call. Leave off when several agents should share one operator-controlled memory scope.",
@@ -74,25 +87,20 @@
 			"maximum": 600
 		}
 	},
-	"properties": [
-		"type",
-		"cognee.dataset",
-		"cognee.allow_dataset_override",
-		"cognee.search_type",
-		"cognee.top_k",
-		"cognee.request_timeout"
-	],
+	"properties": ["type", "cognee.dataset", "cognee.allow_dataset_override", "cognee.search_type", "cognee.top_k", "cognee.request_timeout"],
 	//
 	// Optional:
-	//		The connection this node reaches Cognee with: a keyring connection
-	//		of the shared "cognee" type (core/services.credentials.json), which
-	//		holds the server's URL (self-hosted, such as http://localhost:8000,
-	//		or a Cognee Cloud instance's) and its API key, if it takes one. The
-	//		node's config names none and holds neither: each level (a person, a
-	//		team, the workspace) chooses a connection for the node, and the
-	//		node fetches its URL and key when the pipeline starts.
+	//		The fields of this node's Cognee connection: where the server
+	//		runs, its API key if it takes one, and its CA if it has a private
+	//		one. They are this node's own fields, defined above; beginGlobal
+	//		reads them with self.server.credentials('cognee').
 	//
-	"credentials": { "type": "cognee" },
+	"credentials": {
+		"type": "cognee",
+		"label": "Cognee",
+		"description": "A Cognee server: its URL (your own, such as http://localhost:8000, or your Cognee Cloud instance's) and its API key, if it takes one.",
+		"properties": ["cognee.url", "cognee.apikey", "cognee.caCertificate"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "connection" is the
@@ -108,37 +116,6 @@
 			{
 				"name": "Config validation with placeholder credentials",
 				"text": "test"
-			}
-		]
-	},
-	//
-	// Optional:
-	//		A pipe saved with a URL and a key converts: the key is dropped with
-	//		a warning (a person chooses a connection for the node), and the
-	//		server's URL it stored is named, so the connection chosen is one
-	//		for that server. The profile is the old node's, as it was; its URL
-	//		and key go with "dropped".
-	//
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Cognee",
-				"base_url": "http://localhost:8000",
-				"api_key": "",
-				"dataset": "main",
-				"allow_dataset_override": false,
-				"search_type": "GRAPH_COMPLETION_DECOMPOSITION",
-				"top_k": 15,
-				"request_timeout": 120
-			}
-		},
-		"dropped": ["api_key", "base_url"],
-		"warn": [
-			{
-				"key": "base_url",
-				"message": "this pipe used the Cognee server {value}: choose a Cognee connection with that server's URL for this node in Settings > Agent Connections"
 			}
 		]
 	}

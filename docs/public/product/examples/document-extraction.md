@@ -17,6 +17,7 @@ Save this as `extract.pipe`:
 
 ```json
 {
+  "schema": 2,
   "project_id": "extraction-example",
   "source": "source_1",
   "components": [
@@ -25,7 +26,7 @@ Save this as `extract.pipe`:
       "provider": "filesys",
       "config": {
         "include": [
-          { "path": "/data/invoices" }
+          "/data/invoices"
         ]
       }
     },
@@ -41,7 +42,6 @@ Save this as `extract.pipe`:
       "id": "extract_1",
       "provider": "extract_data",
       "config": {
-        "profile": "default",
         "fields": [
           { "column": "invoice_number", "type": "text", "defval": "" },
           { "column": "total_amount",   "type": "text", "defval": "" },
@@ -57,7 +57,7 @@ Save this as `extract.pipe`:
       "id": "llm_1",
       "provider": "llm_openai",
       "config": {
-        "profile": "openai-4o-mini"
+        "model": "gpt-4o-mini"
       },
       "control": [
         { "classType": "llm", "from": "extract_1" }
@@ -85,17 +85,48 @@ Save this as `extract.pipe`:
 | `llm_1` | `llm_openai` | Answers `extract_1`'s extraction prompts over the `llm` invoke channel. |
 | `target_1` | `response_answers` | Returns the extracted JSON for each file that is sent to the pipeline (the dropper page below shows it). |
 
+To extract with Claude, replace `llm_1` with an `llm_anthropic` node and choose
+an Anthropic connection for it instead of the OpenAI one. Save and validate the
+edited `extract.pipe` before you choose: until then, Agent Connections keeps the
+OpenAI requirement it recorded for `llm_1` and refuses an Anthropic connection.
+
+```json
+{
+  "id": "llm_1",
+  "provider": "llm_anthropic",
+  "config": {
+    "profile": "claude-sonnet-4-6"
+  },
+  "control": [
+    { "classType": "llm", "from": "extract_1" }
+  ]
+}
+```
+
 ## Start the pipeline
 
-The OpenAI key is a connection, not part of the pipeline: add an OpenAI
-connection in Settings > Agent Connections and choose it for the `llm_openai`
-node. Put some PDF invoices in `/data/invoices`, then:
+The OpenAI key is a connection, not part of the pipeline. Validate the pipeline
+first. Validating records which connection each node needs, so the pipeline then
+appears in Settings > Agent Connections:
 
 ```bash
 # The key the CLI sends. Replace rr_local with the key your engine requires (its
 # RR_APIKEY). A local engine started without a key accepts any non-empty value.
 export ROCKETRIDE_APIKEY=rr_local
 
+rocketride validate ./extract.pipe
+```
+
+The first `validate` reports the file as `invalid` and exits with status 1. It
+names `llm_1` with `no OpenAI connection yet: create one` when you have no
+OpenAI connection, or `no connection chosen` when you have one but have not
+chosen it for this node. That is expected: it still records what the pipeline needs.
+
+Add an OpenAI connection in Settings > Agent Connections if you have none and
+choose it for `llm_1` (for the Claude variant, choose an Anthropic connection
+for `llm_1` instead), and validate again (it now reports `valid`). Put some PDF invoices in `/data/invoices`, then:
+
+```bash
 rocketride start --pipeline ./extract.pipe
 ```
 

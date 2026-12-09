@@ -1519,6 +1519,7 @@ class TestValidationOperations:
 
             # Pipeline with no explicit source field — webhook_1 has config.mode == 'Source'
             pipeline = {
+                'schema': 2,
                 'components': [
                     {
                         'id': 'webhook_1',
@@ -1555,6 +1556,7 @@ class TestValidationOperations:
             # 'response_1' takes input from a component id that does not exist
             # (Rule 9, 'input references unknown component id').
             invalid_pipeline = {
+                'schema': 2,
                 'components': [
                     {
                         'id': 'webhook_1',
@@ -1581,36 +1583,6 @@ class TestValidationOperations:
             if client.is_connected():
                 await client.disconnect()
 
-    @pytest.mark.asyncio
-    async def test_should_name_a_converted_guid_pipeline_after_the_hint(self):
-        """A nameless old-shape pipe with a GUID id is named after the hint, never after the GUID."""
-        client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
-        try:
-            await client.connect()
-
-            # audio_transcribe's old 'default' profile maps onto a branch (its legacy profileMap)
-            old = {
-                'project_id': 'f1ca1b37-1234-4abc-9def-1234abcd1234',
-                'components': [
-                    {
-                        'id': 'audio_1',
-                        'provider': 'audio_transcribe',
-                        'name': 'Transcribe',
-                        'config': {'profile': 'default'},
-                    }
-                ],
-            }
-
-            named = await client.convert(old, name_hint='invoice-intake')
-            unnamed = await client.convert(old)
-
-            assert named['touched'] and named['errors'] == []
-            assert named['pipeline']['name'] == 'invoice-intake'
-            assert unnamed['pipeline']['name'] == 'Pipeline'
-        finally:
-            if client.is_connected():
-                await client.disconnect()
-
 
 class TestErrorHandling:
     """Test error handling scenarios."""
@@ -1622,6 +1594,7 @@ class TestErrorHandling:
             await client.connect()
 
             invalid_pipeline = {
+                'schema': 2,
                 'components': [{'id': 'invalid_1', 'provider': 'nonexistent_provider', 'config': {}}],
                 'source': 'invalid_1',
                 'project_id': 'e612b741-748c-4b35-a8b7-186797a8ea42',

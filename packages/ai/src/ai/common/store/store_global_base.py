@@ -40,8 +40,11 @@ The collection, the score threshold and the other values a store reads are
 parameters: one control serves calls that name different collections. The
 IGlobal therefore keeps a BOUNDED cache of driver stores on that one client,
 keyed by the store-shaping values of the call's settings. It is a cache, never
-state: an evicted store is dropped and opened again on its next use, and it
-holds no connection of its own to close, because the client is the IGlobal's.
+state: an evicted store is dropped and opened again on its next use. A store
+that holds a connection of its own (a database session, an index handle) is
+not closed on eviction, since a call may still be using it: its connection is
+released when the store is collected, and ``endGlobal`` closes every store
+still cached.
 The tool namespace and the two tool switches are read per call by the tool
 mixin, so they are not part of the key.
 
@@ -287,8 +290,8 @@ class StoreGlobalBase(IGlobalBase, ABC):
                 return store
 
             # Step 4: open it from the call's settings on the caller's client and keep it, bounded.
-            # An evicted store is dropped unclosed on purpose: it holds no connection of its own,
-            # and closing one here could pull it out from under a call still using it.
+            # An evicted store is dropped unclosed on purpose: closing one here could pull it out
+            # from under a call still using it. A connection of its own goes when it is collected.
             store = self._open_store(self.config.node.provider, settings, self.IEndpoint.endpoint.bag, self.client)
             self._stores[key] = store
             while len(self._stores) > STORE_CACHE_MAX:

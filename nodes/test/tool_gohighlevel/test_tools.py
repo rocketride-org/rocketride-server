@@ -81,7 +81,13 @@ _TOOL_ARGS = (
     Path(__file__).resolve().parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'tool_args.py'
 )
 _MISSING = object()
-_SCAFFOLD = ('rocketlib', 'ai', 'ai.common', 'ai.common.utils', 'ai.common.config', 'tool_gohighlevel')
+#: The engine modules _install_scaffolding stands in
+_SCAFFOLD = ('rocketlib', 'ai', 'ai.common', 'ai.common.config', 'ai.common.utils')
+
+
+def _scaffolded(name: str) -> bool:
+    """A name this file stands in: the engine stubs, and the node package alias with every module built under it."""
+    return name in _SCAFFOLD or name == 'tool_gohighlevel' or name.startswith('tool_gohighlevel.')
 
 
 def _tool_function(**meta):
@@ -123,7 +129,7 @@ def _install_scaffolding() -> None:
     sys.modules['tool_gohighlevel'] = package
 
 
-_ORIGINAL = {name: sys.modules.get(name, _MISSING) for name in _SCAFFOLD}
+_ORIGINAL = {name: module for name, module in sys.modules.items() if _scaffolded(name)}
 try:
     _install_scaffolding()
     from tool_gohighlevel import gohighlevel_client as ghl  # noqa: E402
@@ -131,18 +137,17 @@ try:
     from tool_gohighlevel.IInstance import IInstance  # noqa: E402
     from tool_gohighlevel.tool_groups import ALL_GROUPS  # noqa: E402
 finally:
-    # The node submodules these imports created (tool_gohighlevel.gohighlevel_client,
-    # .IGlobal, .IInstance, .tool_groups, .tools.*) are removed along with the scaffold:
-    # they were built against the stubs installed above, and the offline suite imports the
-    # same names in the same pytest session, so leaving them cached would hand it whatever
-    # this file installed, with the outcome depending on collection order. The references
-    # this module holds keep the objects alive.
-    for _name in [key for key in sys.modules if key == 'tool_gohighlevel' or key.startswith('tool_gohighlevel.')]:
+    # The names this file stood in hold again what they held before: the stubs go, and so
+    # do the node submodules these imports created (tool_gohighlevel.gohighlevel_client,
+    # .IGlobal, .IInstance, .tool_groups, .tools.*), built against the stubs; a
+    # tool_gohighlevel module another test file had already loaded is left alone (removing
+    # it would hand that file's later importers a new copy). A real module the imports
+    # loaded for the first time stays cached, as any import leaves it. The references this
+    # module holds keep its own objects alive.
+    for _name in [key for key in sys.modules if _scaffolded(key) and key not in _ORIGINAL]:
         sys.modules.pop(_name, None)
     for _name, _module in _ORIGINAL.items():
-        if _module is _MISSING:
-            sys.modules.pop(_name, None)
-        else:
+        if sys.modules.get(_name, _MISSING) is not _module:
             sys.modules[_name] = _module
 
 
@@ -300,9 +305,11 @@ def _node(token: str = '', location: str = '', read_only: bool = False) -> IInst
     state.session = _LiveSession(token or TOKEN)
     state.base_url = GHL_API
     state.location_id = location or LOCATION
+    # The write gate and the tool surface are the control's, as IGlobal reads them from its config
+    state.read_only = read_only
+    state.tool_groups = ALL_GROUPS
+    state.allow_raw_request = True
     instance.IGlobal = state
-    # The write gate and the tool surface are the call's settings
-    instance._call_options = types.SimpleNamespace(read_only=read_only, tool_groups=ALL_GROUPS, allow_raw_request=True)
     return instance
 
 

@@ -26,6 +26,34 @@ namespace py = pybind11;
 
 //-------------------------------------------------------------
 /// @details
+///     Builds an owning, snapshot-marked IJson for a CHILD of a snapshot.
+///     See the declaration in IJson.hpp for why a child needs one.
+///
+///     Built by the DEFAULT constructor, the one that owns its value
+///     (m_pjson points at m_value), and the json::Value is then copied into
+///     that storage directly. NOT py::cast of a C++ temporary: IJson's copy
+///     constructor keeps the same raw pointer, so the new instance would
+///     point into the dead temporary.
+///
+///     And not through the class's Python constructors either, because
+///     those convert. There is no IJson(py::list): py::init<py::list>()
+///     compiles only because py::list converts to py::dict, which runs
+///     dict(list) in Python - raising for a list of objects and turning an
+///     empty list into an empty OBJECT. Copying the json::Value converts
+///     nothing, so an array stays an array and every value keeps its exact
+///     json type
+//-------------------------------------------------------------
+py::object snapshotChild(const json::Value &val) noexcept(false) {
+    py::object copy = py::type::of<IJson>()();
+
+    IJson &snapshot = copy.cast<IJson &>();
+    snapshot.m_value = val;
+    snapshot.m_snapshot = true;
+    return copy;
+}
+
+//-------------------------------------------------------------
+/// @details
 ///     This will take a json::Value and return the correct
 ///     python value from it
 //-------------------------------------------------------------
@@ -41,21 +69,30 @@ py::object getPythonValue(const json::Value &val) noexcept(false) {
         ret = py::cast(val.asString().c_str());
     else if (val.isBool())
         ret = py::cast(val.asBool());
-    else if (val.isInt())
-        ret = py::cast(val.asInt());
-    // An INT64 before the double test, because isDouble() is true for an
-    // integral value as well: without this, every integer too big for int32
-    // reached Python as a FLOAT (R569). A file size, a row count, an epoch
-    // in milliseconds and an id all live up there, and a float loses whole
-    // numbers above 2^53 while an id that arrives as 1.234e+18 is not even
-    // usable as a key. Unsigned is taken on its own terms too, for the top
-    // half of the uint64 range that does not fit an int64
-    else if (val.isInt64())
+    // STORED AS AN INTEGER: at any width, which is what R569 was for.
+    // Before it, the tests ran isInt() then isDouble() and every integer
+    // too big for int32 reached Python as a FLOAT - a file size, a row
+    // count, an epoch in milliseconds, an id - and a float loses whole
+    // numbers above 2^53 while an id arriving as 1.234e+18 is not usable as
+    // a key. Unsigned is taken on its own terms for the top half of the
+    // uint64 range that no int64 holds.
+    //
+    // The STORED TYPE decides, not what the value could convert to. That is
+    // the narrow part, and it matters: jsoncpp's isInt64() answers true for
+    // a whole REAL as well, so asking it first made 3e9 - a float in the
+    // document - arrive as an int and go back as an integer, a JSON type
+    // nobody chose.
+    else if (val.type() == json::intValue)
         ret = py::cast(val.asInt64());
-    else if (val.isUInt64())
+    else if (val.type() == json::uintValue)
         ret = py::cast(val.asUInt64());
-    else if (val.isDouble())
-        ret = py::cast(val.asDouble());
+    // STORED AS A REAL: exactly the rule it had before R569, left alone on
+    // purpose. isInt() is true for a whole real inside int32, so 3.0 has
+    // reached Python as 3 for years and still does; everything else is a
+    // float. Whether a whole real ought to stay a float is a separate
+    // question with its own PR, and not one to slip in here
+    else if (val.type() == json::realValue)
+        ret = val.isInt() ? py::cast(val.asInt()) : py::cast(val.asDouble());
     else if (val.isNull())
         ret = py::none();
     else
@@ -78,8 +115,8 @@ py::object getPythonValue(const json::Value &val) noexcept(false) {
 ///         }
 ///     works as you would expect
 //-------------------------------------------------------------
-void setJsonValue(json::Value &target,
-                  const py::object &value) noexcept(false) {
+static void setJsonValueDepth(json::Value &target, const py::object &value,
+                              size_t depth) noexcept(false) {
     if (value.is(py::none()))
         target = json::Value();
     else if (py::isinstance<py::str>(value))
@@ -120,6 +157,8 @@ void setJsonValue(json::Value &target,
     else if (py::isinstance<IJson>(value))
         target = *value.cast<IJson>().getJsonValue();
     else if (py::isinstance<py::dict>(value)) {
+        checkJsonDepth(depth, SetJsonValueStackLimit);
+
         // Set it as an object
         target = json::Value(json::objectValue);
 
@@ -137,12 +176,14 @@ void setJsonValue(json::Value &target,
             if (py::isinstance<IJson>(val))
                 objectValue = val.cast<json::Value>();
             else
-                setJsonValue(objectValue, val);
+                setJsonValueDepth(objectValue, val, depth + 1);
 
             // Insert the key-value pair into the object
             target[key.cast<std::string>()] = objectValue;
         }
     } else if (py::isinstance<py::list>(value)) {
+        checkJsonDepth(depth, SetJsonValueStackLimit);
+
         // Set it as an array
         target = json::Value(json::arrayValue);
 
@@ -159,12 +200,17 @@ void setJsonValue(json::Value &target,
             if (py::isinstance<IJson>(val))
                 arrayValue = item.cast<json::Value>();
             else
-                setJsonValue(arrayValue, val);
+                setJsonValueDepth(arrayValue, val, depth + 1);
 
             // Append it
             target.append(arrayValue);
         }
     } else
         throw std::invalid_argument("Unsupported value type");
+}
+
+void setJsonValue(json::Value &target,
+                  const py::object &value) noexcept(false) {
+    setJsonValueDepth(target, value, 0);
 }
 }  // namespace engine::python

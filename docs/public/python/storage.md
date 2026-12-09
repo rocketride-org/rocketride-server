@@ -42,7 +42,9 @@ read = await client.fs_read_json_versioned('config/app.json')  # VersionedJson(v
 if not isinstance(read.version, str):
     raise RuntimeError('config/app.json has no version to write against')
 try:
-    written = await client.fs_write_json_versioned('config/app.json', {**read.value, 'debug': False}, if_version=read.version)
+    written = await client.fs_write_json_versioned(
+        'config/app.json', {**read.value, 'debug': False}, if_version=read.version
+    )
     # written.version: the file's new version, for the following write
 except CommandException as e:
     if e.code != 'STORE_VERSION_MISMATCH':

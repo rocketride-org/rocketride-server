@@ -18,6 +18,19 @@
 	//		Local property definitions. The instructions are each call's.
 	//
 	"propertyDefinitions": {
+		"twelvelabs.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
+		"twelvelabs.customEndpoint": {
+			"type": "string",
+			"title": "Custom endpoint (optional)",
+			"description": "The provider's API at another address: a self-hosted or private deployment, a regional endpoint, or an emulator, such as https://api.example.internal. Empty, the provider's usual endpoint. The connection's key is sent there.",
+			"format": "url"
+		},
 		"twelvelabs.instructions": {
 			"type": "array",
 			"title": "Instructions",
@@ -33,21 +46,13 @@
 	"properties": ["type", "twelvelabs.instructions"],
 	//
 	// Optional:
-	//		The connection this node reaches TwelveLabs with: a keyring connection
-	//		of the shared "twelvelabs" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//     The fields of this node's own twelvelabs connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('twelvelabs')
 	//
-	"credentials": { "type": "twelvelabs" },
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"instructions": []
-			}
-		},
-		"dropped": ["apikey"]
+	"credentials": {
+		"type": "twelvelabs",
+		"label": "TwelveLabs",
+		"description": "The TwelveLabs API, with an API key.",
+		"properties": ["twelvelabs.apikey", "twelvelabs.customEndpoint"]
 	}
 }

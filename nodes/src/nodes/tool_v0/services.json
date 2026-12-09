@@ -17,26 +17,26 @@
 	//		Local property definitions: none. The key is the node's connection's
 	//		(see "credentials"), never its config's.
 	//
-	"propertyDefinitions": {},
+	"propertyDefinitions": {
+		"v0.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		}
+	},
 	"properties": ["type"],
 	//
 	// Optional:
-	//		The connection this node reaches the v0 Platform API with: a keyring
-	//		connection of the shared "v0" type (core/services.credentials.json),
-	//		which holds the API key. The node's config names none and holds no
-	//		key: each level (a person, a team, the workspace) chooses a
-	//		connection for the node, and the node fetches its key when the
-	//		pipeline starts.
+	//		The fields of this node's v0 connection: its API key. They are
+	//		this node's own fields, defined above; beginGlobal reads them with
+	//		self.server.credentials('v0').
 	//
-	"credentials": { "type": "v0" },
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "v0 by Vercel"
-			}
-		},
-		"dropped": ["apikey"]
+	"credentials": {
+		"type": "v0",
+		"label": "v0",
+		"description": "The v0 API, with an API key.",
+		"properties": ["v0.apikey"]
 	}
 }

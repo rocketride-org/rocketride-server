@@ -56,19 +56,16 @@
 			"description": "Enable TLS with required certificate and hostname verification."
 		},
 		"tool_redis.key_prefix": {
-			"param": true,
-			"tool": false,
 			"type": "string",
 			"title": "Key prefix",
 			"default": "rr:",
 			"description": "Required literal app/environment namespace ending in a colon, using letters, digits, colon, underscore or hyphen. Always prepended; not per-user authorization.",
 			"minLength": 1,
 			"maxLength": 128,
+			"patternDescription": "must be 1 to 128 literal ASCII characters (letters, digits, _, :, -), ending in :",
 			"pattern": "^[A-Za-z0-9:_-]{0,127}:$"
 		},
 		"tool_redis.allow_writes": {
-			"param": true,
-			"tool": false,
 			"type": "boolean",
 			"title": "Allow writes",
 			"default": false,
@@ -133,28 +130,5 @@
 				"text": "config validation"
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Redis",
-				"host": "localhost",
-				"port": 6379,
-				"db": 0,
-				"username": "",
-				"password": "",
-				"use_tls": false,
-				"key_prefix": "rr:",
-				"allow_writes": false,
-				"default_ttl_seconds": 3600,
-				"socket_connect_timeout": 3.0,
-				"socket_timeout": 5.0,
-				"max_connections": 10,
-				"max_value_bytes": 65536
-			}
-		},
-		"dropped": []
 	}
 }

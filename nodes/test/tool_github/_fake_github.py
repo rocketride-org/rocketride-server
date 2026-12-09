@@ -64,8 +64,22 @@ class Call:
     body: dict | None
 
 
+def install(monkeypatch, send) -> None:
+    """Put ``send`` where the node's requests actually go: ``requests.Session.request``.
+
+    The node sends through a session now -- the control's own, or one the shared helper builds for
+    a call with no control -- so a double on the module-level ``requests.request`` intercepts
+    nothing. Patching the class reaches both, since the helper's session is a subclass of it, and
+    it keeps each double's own signature: the bound ``self`` is dropped here rather than in every
+    one of them.
+    """
+    import requests
+
+    monkeypatch.setattr(requests.Session, 'request', lambda _self, method, url, **kwargs: send(method, url, **kwargs))
+
+
 class FakeGitHub:
-    """``requests.request`` for tests: installation lookups, token mints and routed answers."""
+    """What the node's session answers in tests: installation lookups, token mints, routed answers."""
 
     def __init__(self) -> None:
         self.installations: dict[str, int] = {}

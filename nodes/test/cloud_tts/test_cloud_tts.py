@@ -44,9 +44,13 @@ def _load_iglobal():
     Stubs the engine-only modules only while the node imports, then restores
     sys.modules so the rocketlib/ai stubs never leak to sibling tests.
     """
-    # Save prior state so the stubs are scoped to the import below.
+    # Save prior state so the stubs are scoped to the import below: rocketlib, and the node
+    # package alias with the modules built under it (built against the stubs, never left behind)
     _core = ('rocketlib',)
     _saved = {name: sys.modules.get(name) for name in _core}
+    _saved.update(
+        {name: mod for name, mod in sys.modules.items() if name == 'cloud_tts' or name.startswith('cloud_tts.')}
+    )
 
     rocketlib = types.ModuleType('rocketlib')
     rocketlib.IGlobalBase = type('IGlobalBase', (), {})
@@ -57,13 +61,19 @@ def _load_iglobal():
     pkg.__path__ = [str(_DIR)]
     sys.modules['cloud_tts'] = pkg
     try:
+        loaded = {}
         for name in ('openai_tts', 'elevenlabs_tts', 'rime_tts', 'IGlobal'):
             spec = importlib.util.spec_from_file_location(f'cloud_tts.{name}', _DIR / f'{name}.py')
             module = importlib.util.module_from_spec(spec)
             sys.modules[f'cloud_tts.{name}'] = module
             spec.loader.exec_module(module)
-        return sys.modules['cloud_tts.IGlobal']
+            loaded[name] = module
+        # The test's own copies: once the import is done the package alias is gone, so tests use these
+        return loaded
     finally:
+        for name in [name for name in sys.modules if name == 'cloud_tts' or name.startswith('cloud_tts.')]:
+            if name not in _saved:
+                _saved[name] = None
         for name, mod in _saved.items():
             if mod is None:
                 sys.modules.pop(name, None)
@@ -71,7 +81,8 @@ def _load_iglobal():
                 sys.modules[name] = mod
 
 
-_ig = _load_iglobal()
+_MODULES = _load_iglobal()
+_ig = _MODULES['IGlobal']
 
 
 class TestResolveEngine:
@@ -91,7 +102,7 @@ class TestResolveEngine:
 
 class TestEngineRegistry:
     def test_each_vendor_wired_to_its_own_synth(self):
-        from cloud_tts import elevenlabs_tts, openai_tts
+        elevenlabs_tts, openai_tts = _MODULES['elevenlabs_tts'], _MODULES['openai_tts']
 
         assert _ig._ENGINES['openai']['synthesize'] is openai_tts.synthesize
         assert _ig._ENGINES['elevenlabs']['synthesize'] is elevenlabs_tts.synthesize
@@ -128,11 +139,18 @@ class TestSharedVoiceSchema:
     @pytest.mark.parametrize('svc, kind', sorted(_CREDENTIALS.items()))
     def test_the_service_declares_its_vendors_credential_and_no_key(self, svc, kind):
         data = parse_service_json(_DIR / svc)
-        assert data['credentials'] == {'type': kind}
-        assert 'apikey' not in json.dumps([data['properties'], data['propertyDefinitions']])
-        # A pipe written with a key converts: the key is dropped, never refused
-        assert 'apikey' in data['legacy']['dropped']
-        assert all('apikey' not in profile for profile in data['legacy']['profiles'].values())
+        key = f'{data["prefix"]}.apikey'
+        assert {k: v for k, v in data['credentials'].items() if k not in ('label', 'description')} == {
+            'type': kind,
+            'properties': [key],
+        }
+        # The node's config holds no key: the key is the connection's form field, a secret (by its base)
+        assert 'apikey' not in json.dumps(data['properties'])
+        assert data['propertyDefinitions'][key]['base'] == 'llm.cloud.apikey'
+        common = parse_service_json(_DIR.parent / 'core' / 'services.common.llm.json')
+        assert common['propertyDefinitions']['llm.cloud.apikey']['secret'] is True
+        # The old-format section is gone: no pipeline is converted any more
+        assert 'legacy' not in data
 
 
 # --------------------------------------------------------------------------- #
@@ -182,14 +200,14 @@ class TestRimeVendorContract:
     """
 
     def test_posts_to_rime_endpoint(self, fake_client):
-        from cloud_tts import rime_tts
+        rime_tts = _MODULES['rime_tts']
 
         rime_tts.synthesize(fake_client, 'Hello from RocketRide', 'coda', 'astra')
         assert fake_client.last.url == _RIME_PATH
         assert fake_client.last.timeout == 120
 
     def test_body_uses_rime_field_names(self, fake_client):
-        from cloud_tts import rime_tts
+        rime_tts = _MODULES['rime_tts']
 
         rime_tts.synthesize(fake_client, 'hi', 'mistv3', 'cove')
         body = fake_client.last.json
@@ -198,27 +216,27 @@ class TestRimeVendorContract:
         assert 'model' not in body and 'model_id' not in body and 'voice' not in body
 
     def test_no_key_and_mpeg_accept(self, fake_client):
-        from cloud_tts import rime_tts
+        rime_tts = _MODULES['rime_tts']
 
         rime_tts.synthesize(fake_client, 'hi', 'coda', 'astra')
         # The only header is the format: the key rides on the node's client
         assert fake_client.last.headers == {'Accept': 'audio/mpeg'}
 
     def test_returns_response_bytes(self, fake_client):
-        from cloud_tts import rime_tts
+        rime_tts = _MODULES['rime_tts']
 
         fake_client.response = _FakeResponse(content=b'REALMP3')
         assert rime_tts.synthesize(fake_client, 'hi', 'coda', 'astra') == b'REALMP3'
 
     def test_raises_on_http_error(self, fake_client):
-        from cloud_tts import rime_tts
+        rime_tts = _MODULES['rime_tts']
 
         fake_client.response = _FakeResponse(raise_exc=RuntimeError('boom'))
         with pytest.raises(RuntimeError):
             rime_tts.synthesize(fake_client, 'hi', 'coda', 'astra')
 
     def test_text_passed_verbatim_as_json(self, fake_client):
-        from cloud_tts import rime_tts
+        rime_tts = _MODULES['rime_tts']
 
         rime_tts.synthesize(fake_client, 'Hello from RocketRide', 'coda', 'astra')
         assert fake_client.last.json['text'] == 'Hello from RocketRide'
@@ -231,7 +249,7 @@ class TestRimeDispatch:
         assert _ig._resolve_engine('TTS_RIME://X') == 'rime'
 
     def test_registry_entry_wired_to_rime_synth(self):
-        from cloud_tts import rime_tts
+        rime_tts = _MODULES['rime_tts']
 
         spec = _ig._ENGINES['rime']
         assert spec['synthesize'] is rime_tts.synthesize

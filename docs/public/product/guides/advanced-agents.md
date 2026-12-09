@@ -24,7 +24,7 @@ manager-pipeline.pipe
     ↓ invokes via tool call
     specialist-pipeline.pipe
       source_1 (webhook)
-      llm_1 (llm_openai)
+      llm_1 (llm_openai or llm_anthropic)
       target_1 (response)
 ```
 

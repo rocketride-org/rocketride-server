@@ -28,14 +28,35 @@ from typing import Any, Dict, Mapping
 
 from ai.common.store import StoreGlobalBase
 
+from .IValidator import auth_refusal
+
 
 class IGlobal(StoreGlobalBase):
     serverName: str = 'atlas'
     # The connection string carries the user name and password.
     credential_fields = ('host',)
 
+    def _build_client(self, creds: Any) -> Any:
+        """
+        Build the caller's one MongoClient from the node's connection string; the base closes it at the end.
+
+        Raises:
+            ValueError: The string names a sign-in that would use the engine's own identity or files
+                (``IValidator.auth_refusal``); no client is built.
+        """
+        uri = (self.config['host'] or '').strip()
+        # Refused before pymongo reads the string: pymongo would fetch what the engine holds and send it to the
+        # server the string names
+        refusal = auth_refusal(uri)
+        if refusal:
+            raise ValueError(refusal)
+
+        from .atlas import MongoClient
+
+        return MongoClient(uri)
+
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
-        """Return the driver's Store, imported lazily so the validator path never loads the driver."""
+        """Return the driver's Store on the caller's client, imported lazily so the validator path never loads the driver."""
         from .atlas import Store
 
-        return Store(logical_type, config, bag)
+        return Store(logical_type, config, bag, client)
