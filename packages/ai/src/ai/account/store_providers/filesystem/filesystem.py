@@ -15,7 +15,15 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 import fnmatch
-from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, run_to_end
+from ...store import (
+    IStore,
+    StorageError,
+    StorageNotFoundError,
+    StoreUnavailable,
+    VersionMismatchError,
+    run_to_end,
+    store_display_name,
+)
 
 # Import platform-specific locking
 if sys.platform == 'win32':
@@ -749,6 +757,28 @@ class FilesystemStore(IStore):
     # =========================================================================
     # Public Methods (IStore Interface Implementation)
     # =========================================================================
+
+    async def probe(self) -> None:
+        """
+        Check the store's root at a server's start, refusing only a root no store could ever work in.
+
+        A root that does not exist yet passes: the first write makes it, as it
+        always has, so a self-hosted server's first start is not refused.
+        Whether the root is writable is not checked: a read-only root still
+        serves reads. What is refused is a root that exists and is not a
+        folder (a file in its place), where no read or write can succeed. The
+        probe creates and writes nothing.
+
+        Raises:
+            StoreUnavailable: The root exists and is not a folder.
+        """
+        root = self._root_path
+        if root.exists() and not root.is_dir():
+            raise StoreUnavailable(
+                f'The store folder {store_display_name(str(root))}',
+                missing=False,
+                reason='that path is a file, not a folder',
+            )
 
     async def write_file(self, filename: str, data: str) -> None:
         """
