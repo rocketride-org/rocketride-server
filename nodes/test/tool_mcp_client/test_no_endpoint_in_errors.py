@@ -206,6 +206,9 @@ def _exited_with(stderr):
     stdio = _module('mcp_stdio_client')
     client = stdio.McpStdioClient(process=None, command='server', args=[])
     client._proc = SimpleNamespace(stdout=io.StringIO(''), stderr=io.StringIO(stderr))
+    # What the pipe readers do: stderr read to its end, then stdout's end queued
+    client._read_stderr(client._proc.stderr)
+    client._read_stdout(client._proc.stdout)
     with pytest.raises(RuntimeError) as raised:
         client._recv_response(req_id=1)
     return str(raised.value)
