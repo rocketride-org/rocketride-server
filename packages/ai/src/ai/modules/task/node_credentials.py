@@ -27,7 +27,10 @@ The server side of a node's credential fetch (``credential.get``).
 A node asks for its connection once, when its IGlobal is built. The engine sends the request on its data
 channel, naming the binding by its ``correlationId``, the node by its component id and the credential type the
 node declares. The reply is ``{type, fields}``: every field the connection holds, secrets included, as stored.
-A connection changed later reaches the node when its IGlobal is next built.
+A connection changed later reaches the node when its IGlobal is next built. A connection disabled or deleted
+ends the IGlobals built on it: every row handed out is recorded on the engine against its control
+(``TaskEngine.note_served_row``), and the change releases those controls' IGlobals there
+(``TaskServer.release_served_row``), so the node's next build asks again and is refused.
 
 Nothing in the request is trusted for identity:
 
@@ -454,6 +457,7 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     # Step 5: a record of what was served to whom, at the level the failure line uses: ids and the type only,
     # never a field's value nor the row's scopes
     who = 'control' if own else str(getattr(caller, 'userId', '') or '?')
+    task.note_served_row(account.row_id, control.key)
     debug(
         f'Task {getattr(task, "id", "?")}: {COMMAND} served: control {getattr(control, "control_id", "?")}, '
         f'node {node_id}, caller {who}, row {account.row_id}, type {type_name}'
