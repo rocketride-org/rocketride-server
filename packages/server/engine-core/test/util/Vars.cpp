@@ -118,13 +118,10 @@ TEST_CASE("util::Vars") {
                 "rock bar%var stone dog%mouse%");
     }
 
-    // NOTE FOR ANYONE ADDING TO THE TWO SECTIONS BELOW: do not call the full
-    // expansion (expand / expandInplace) on a `$ENV[...]` naming a key that
-    // is not set in this process. expandEnvInplace asserts on an unset key
-    // with the always-on ASSERTD_MSG, which aborts the test binary rather
-    // than failing a case. Both sections below are written to stay clear of
-    // that: one never reaches the environment step, and the other is stopped
-    // before it by the empty-table guard
+    // The note that used to sit here warned against expanding a $ENV[...]
+    // whose key is not set, because that aborted the test binary through an
+    // always-on assertion. That is what this change removes, and the
+    // sections below now drive it on purpose
     SECTION("the %name% step alone does not read the environment") {
         // expandVarsInplace is the substitution without the environment
         // expansion that normally follows it in the same call. A caller that
@@ -141,6 +138,46 @@ TEST_CASE("util::Vars") {
         Text text{"$%part%[SOME_KEY]"};
         vars.expandVarsInplace(text);
         REQUIRE(text == "$ENV[SOME_KEY]");
+    }
+
+    SECTION("an UNSET key leaves the text and does not abort") {
+        // This section could not exist before: expandEnvInplace guarded an
+        // unset key with the always-on ASSERTD_MSG, so running it aborted
+        // the process - the test binary here, and a release engine with
+        // every task in it in production.
+        //
+        // The name is chosen to be absent rather than trusted to be: a
+        // random suffix no environment carries
+        util::Vars vars;
+        vars.add("anything", "1");
+
+        const Text reference{"$ENV[RR_NOT_SET_7f3a1c00]"};
+        REQUIRE(vars.expand(reference) == reference);
+    }
+
+    SECTION("a multi-key form expands only when EVERY key is set") {
+        util::Vars vars;
+        vars.add("anything", "1");
+
+        // One set, one not: nothing is expanded, so the form never yields a
+        // partial concatenation. The text is left exactly as written
+        const Text partly{"$ENV[PATH,RR_NOT_SET_7f3a1c00]"};
+        REQUIRE(vars.expand(partly) == partly);
+
+        // And a single key that IS set still expands, so this section cannot
+        // pass by the expansion having stopped working altogether
+        const Text whole{"$ENV[PATH]"};
+        REQUIRE(vars.expand(whole) != whole);
+    }
+
+    SECTION("the trailing items of the list survive a refusal") {
+        // `$ENV[KEY]tail` keeps its tail when the expansion proceeds, so a
+        // refusal must not eat it either
+        util::Vars vars;
+        vars.add("anything", "1");
+
+        const Text withTail{"$ENV[RR_NOT_SET_7f3a1c00]/models"};
+        REQUIRE(vars.expand(withTail) == withTail);
     }
 
     SECTION("an empty table expands nothing, the environment included") {

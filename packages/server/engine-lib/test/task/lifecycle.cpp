@@ -315,6 +315,68 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
 }
 
 //-----------------------------------------------------------------------------
+// AN UNSET VARIABLE FAILS ITS TASK, AND NOTHING ELSE
+//
+// expandEnvInplace used to guard an unset key with ASSERTD_MSG, the always-on
+// form: in a release engine one misspelled variable name in one task's
+// configuration called std::abort() and took the process down with every
+// other task running in it. It now leaves the text exactly as written and
+// records the key's name, and the task that carries it is failed here.
+//
+// ANCHORED, not the wider matcher the hosted refusal uses: this is exactly
+// what the engine tried and failed to expand. A note that mentions the macro
+// in prose, or a value carrying it mid-string, is not something the engine
+// tried to expand and must keep running.
+//-----------------------------------------------------------------------------
+TEST_CASE("task::a macro the expansion could not read fails that task") {
+    const auto failure = [](TextView body) {
+        auto parsed = json::parseData(body);
+        REQUIRE_NO_ERROR(parsed);
+        // The expansion the engine makes, with an unset key in it
+        parsed->expandTree(::engine::config::vars());
+        return *parsed;
+    };
+
+    SECTION("the sentence names the member and the key, never a value") {
+        auto tree = failure(
+            R"({"config": {"apikey": "$ENV[RR_NOT_SET_7f3a1c00]"}})");
+        Text where, key;
+        REQUIRE(task::unexpandedEnvAt(tree, where, key));
+        REQUIRE(where == "config.apikey");
+        REQUIRE(key == "RR_NOT_SET_7f3a1c00");
+    }
+
+    SECTION("at any depth, and inside an array") {
+        auto tree = failure(
+            R"({"a": {"b": [{"c": "$ENV[RR_NOT_SET_7f3a1c00]"}]}})");
+        Text where, key;
+        REQUIRE(task::unexpandedEnvAt(tree, where, key));
+        REQUIRE(where == "a.b.0.c");
+    }
+
+    SECTION("ONLY what the engine tried to expand") {
+        // The anchored trigger, which is the whole reason this is not the
+        // hosted refusal's wider matcher. None of these is something the
+        // engine tried to expand, and all of them run today
+        for (auto body : {
+                 R"({"note": "set $ENV[HOME] before running"})",
+                 R"({"note": "costs $ENV"})",
+                 R"({"note": "$ENV[unclosed"})",
+             }) {
+            auto tree = failure(body);
+            Text where, key;
+            REQUIRE_FALSE(task::unexpandedEnvAt(tree, where, key));
+        }
+    }
+
+    SECTION("a task whose macros all expanded is not failed") {
+        auto tree = failure(R"({"config": {"k": "plain", "n": 7}})");
+        Text where, key;
+        REQUIRE_FALSE(task::unexpandedEnvAt(tree, where, key));
+    }
+}
+
+//-----------------------------------------------------------------------------
 // THE DOUBLED PERCENT, WHICH NO CHECK CATCHES AND THE LATCH DOES
 //
 // `$E%%trace%%NV[X]` is the fourth route found in review. The %name% loop
