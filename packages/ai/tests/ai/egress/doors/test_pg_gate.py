@@ -1638,9 +1638,12 @@ def test_prefer_standby_never_dials_a_dead_host_again_in_its_second_pass(scripts
 
 
 def test_one_upstream_silent_in_its_handshake_never_holds_up_another_gate(scripts, gated):
+    # An ordering, not a duration: the other gate connects and answers while the silent handshake is provably still
+    # pending (its connect neither returned nor timed out), so a loaded machine cannot turn it red. The silent
+    # upstream then lets go, and the stalled connect ends in an error with its gate gone.
     silent = scripts(silent_tls=True)
     normal = scripts()
-    stalled = open_gate(silent.dsn(sslmode='require'), connect_timeout=2, party='org-a', memory=DoorMemory())
+    stalled = open_gate(silent.dsn(sslmode='require'), connect_timeout=30, party='org-a', memory=DoorMemory())
     box: Dict[str, Any] = {}
 
     def connect_stalled() -> None:
@@ -1653,13 +1656,15 @@ def test_one_upstream_silent_in_its_handshake_never_holds_up_another_gate(script
     thread.start()
     try:
         assert silent.stalled.wait(5)
-        started = time.monotonic()
         conn, _ = gated(normal)
         cur = conn.cursor()
         cur.execute('SELECT 1')
         assert cur.fetchall() == [('1',)]
-        assert time.monotonic() - started < 1.5
+        # The other gate was served while the stalled one still waits in its handshake
+        assert thread.is_alive() and 'error' not in box
+        silent.release.set()
         thread.join(10)
+        assert not thread.is_alive()
         assert isinstance(box.get('error'), psycopg2.OperationalError)
         assert not stalled.alive
     finally:
