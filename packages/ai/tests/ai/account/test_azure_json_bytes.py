@@ -237,6 +237,24 @@ async def test_text_written_any_way_is_stored_as_utf8_and_read_back_by_every_rea
 
 
 @pytest.mark.asyncio
+async def test_a_blob_an_earlier_version_wrote_through_text_reads_back_as_stored_not_as_first_given(blobs):
+    """An earlier write_bytes stored each byte above 0x7F as two; read_bytes now returns those stored bytes.
+
+    A decision, not an accident: no deployment keeps its store on Azure, so
+    no conversion is written, and such a blob has to be written again. The
+    read returns what is stored, never a guess at what was meant.
+    """
+    given = bytes(range(256))
+    blobs['p/old.bin'] = given.decode('latin-1').encode('utf-8')  # how the old write_bytes stored it
+
+    stored = await _backend().read_bytes('old.bin')
+
+    assert stored == blobs['p/old.bin']
+    assert stored != given
+    assert len(stored) == 128 + 2 * 128
+
+
+@pytest.mark.asyncio
 async def test_read_bytes_of_a_missing_blob_is_not_found(blobs):
     """A missing blob is StorageNotFoundError from read_bytes, as from read_file."""
     from ai.account.store import StorageNotFoundError
