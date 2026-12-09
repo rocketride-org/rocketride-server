@@ -78,6 +78,7 @@ import { getComponentFromNode } from '../../util/graph';
 
 import { applyGrantToConfig, buildGoogleGrant, nodeIdFromState, useOAuthCallbacks } from './useOAuthCallbacks';
 import { probeDisabled, probeTarget } from './probeTarget';
+import { formProblemsText } from './formProblemsText';
 import { Banner, Button, ConfirmDialog, ConnectionTestView, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, dottedNames, effectiveValue, flattenLeaves, getAtPath, hasConfigurableSchema, useClient, validateConfig, withoutCredentialFields, withoutStaleCredentialValues, validationProblemFromResponse } from 'shell';
 import type { IConfigProblem, IConfigTree, IConnectionTestResult, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shell';
 
@@ -398,7 +399,8 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	const onError = useCallback(
 		(problems: IConfigProblem[]) => {
 			updateNode(node.id, { formDataErrors: problems, formDataValid: false });
-			setValidationError(problems.length === 1 ? 'One field needs attention.' : `${problems.length} fields need attention.`);
+			// A key the schema does not declare has no field to show it, so the text names it
+			setValidationError(formProblemsText(problems));
 		},
 		[node.id, updateNode]
 	);
