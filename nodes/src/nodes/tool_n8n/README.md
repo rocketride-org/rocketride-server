@@ -93,7 +93,10 @@ or 120-second async defaults.
 
 Webhook authentication is independent of the public API key. Match it to the
 target Webhook node, supplying the relevant header, basic credentials, or
-bearer/JWT token only for its selected mode. Keep TLS verification enabled
+bearer/JWT token only for its selected mode. When an API key or a webhook
+credential is set, an `http://` Base URL is accepted only for an n8n on this
+machine (`localhost`, `127.0.0.1` or `::1`); any other instance needs
+`https://`. Keep TLS verification enabled
 unless a self-signed local HTTPS instance requires otherwise: the node verifies
 certificates against the system's certificate store and the bundled public CA
 list, so an instance behind a private CA that the system trusts works with
@@ -111,7 +114,7 @@ activate or deactivate workflows.
 - **Triggering is webhook-only.** The target workflow needs a **Webhook** trigger node. Manual/cron/event-triggered workflows can't be triggered over HTTP directly — wrap them with a webhook **dispatcher** (Execute Sub-Workflow); see the [n8n integration guide](https://docs.rocketride.ai/connect/n8n).
 - **Activate the workflow.** A production webhook (`/webhook/...`) only exists once the workflow is **activated/published** in n8n — otherwise the call 404s and the node tells you to activate it. While editing, set `test_mode` to use the editor's one-shot `/webhook-test/...` route.
 - **Return a result.** For `sync` mode, the workflow must end in a **"Respond to Webhook"** node (or set the Webhook node to respond when the last node finishes); otherwise n8n only returns a "workflow started" ack and the node warns you.
-- **Docker reachability.** If RocketRide runs in a container, `localhost` points at the container, not your machine. Use `http://host.docker.internal:5678` (Docker Desktop, or add `extra_hosts: ["host.docker.internal:host-gateway"]` on Linux), or run n8n on the same Docker network and use `http://n8n:5678`. The node detects this and suggests the fix.
+- **Docker reachability.** If RocketRide runs in a container, `localhost` points at the container, not your machine. Use `host.docker.internal:5678` (Docker Desktop, or add `extra_hosts: ["host.docker.internal:host-gateway"]` on Linux), or run n8n on the same Docker network and use `n8n:5678`. Either is another machine to the node, so with an API key or a webhook credential set it must be `https://` (put n8n behind TLS); plain `http://` there works only with no credential. The node detects this and suggests the fix.
 
 ### Round-trips (n8n → RocketRide)
 
@@ -139,7 +142,7 @@ The node reads no environment variable: set **n8n Base URL** and **API Key (X-N8
 |---|---|---|---|
 | `tool_n8n.apiKey` | `string` | **API Key (X-N8N-API-KEY)**<br/>n8n public API key. Needed only to list/inspect workflows and poll executions — not for triggering webhooks. | `""` |
 | `tool_n8n.asyncTimeout` | `integer` | **Execution timeout (seconds)**<br/>Max seconds to wait for an async execution to finish before raising an error. | `120` |
-| `tool_n8n.baseUrl` | `string` | **n8n Base URL**<br/>Base URL of your n8n instance, e.g. http://localhost:5678 or https://n8n.example.com. If RocketRide runs in Docker, use http://host.docker.internal:5678 (or the n8n container name) — 'localhost' would point at the container. | `"http://localhost:5678"` |
+| `tool_n8n.baseUrl` | `string` | **n8n Base URL**<br/>Base URL of your n8n instance, e.g. http://localhost:5678 or https://n8n.example.com. With an API key or a webhook credential set, http:// is accepted only for an n8n on this machine; any other address needs https://. If RocketRide runs in Docker, 'localhost' points at the container: reach n8n at https://host.docker.internal:5678 or by its container name over https://. | `"http://localhost:5678"` |
 | `tool_n8n.mode` | `string` | **Result mode**<br/>Sync requires the workflow to end in a 'Respond to Webhook' node. Async polls the execution via the public API (API key required). | `"sync"` |
 | `tool_n8n.payloadMode` | `string` | **Payload shape (pipeline step)**<br/>How lane input is sent to the workflow. 'structured' preserves document boundaries + metadata; 'simple' (default) flattens to a single string for back-compat. | `"simple"` |
 | `tool_n8n.readOnly` | `boolean` | **Read-only mode**<br/>When ON, write operations (activate/deactivate workflow) are blocked. | `true` |

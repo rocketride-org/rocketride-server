@@ -470,9 +470,10 @@ def _unreachable_message(base_url: str, exc: Exception) -> str:
     if host in _LOCAL_HOSTS and _in_container():
         return (
             f'{base} RocketRide appears to be running in a container, so "{host}" points at the '
-            'container itself, not your machine. Use http://host.docker.internal:5678 (Docker '
+            'container itself, not your machine. Use host.docker.internal:5678 (Docker '
             'Desktop, or add `extra_hosts: ["host.docker.internal:host-gateway"]` on Linux), or '
-            'put n8n on the same Docker network and use http://n8n:5678.'
+            'put n8n on the same Docker network and use n8n:5678; with an API key or a webhook '
+            'credential set, either must be https://, as it is another machine to the node.'
         )
     return f'{base} Is n8n running and is the Base URL correct?'
 

@@ -47,7 +47,7 @@ class IGlobal(IGlobalBase):
         The parser goes to the connection's custom endpoint when it names one, else to Reducto's public API.
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
-        from ai.common.utils import no_cookies
+        from ai.common.utils import no_cookies, refuse_key_in_clear
         from ai.common.utils.outbound import httpx_kwargs
 
         debug('Reducto Global: Starting global initialization')
@@ -64,13 +64,20 @@ class IGlobal(IGlobalBase):
 
         creds = self.server.credentials('reducto')
         base_url = str(creds.fields.get('customEndpoint') or '').strip().rstrip('/') or REDUCTO_API_BASE
+        apikey = creds.fields['apikey']
+        if apikey:
+            # Every upload and parse carries the key: one crossing a network unencrypted is refused before the
+            # client exists, a Reducto on this machine excepted
+            refuse_key_in_clear(
+                base_url, sender='This Reducto connection', secret='its API key', field='custom endpoint'
+            )
 
         # One httpx client, shared by every parse's Reducto client
         self._http_client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
 
         # Initialize the parser on the connection
         debug('Reducto Global: Initializing parser')
-        self.parser = Parser(self.config.node.provider, bag, creds.fields['apikey'], base_url, self._http_client)
+        self.parser = Parser(self.config.node.provider, bag, apikey, base_url, self._http_client)
 
     def ensureDependencies(self):
         """Ensure the dependencies are installed."""

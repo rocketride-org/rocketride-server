@@ -211,8 +211,14 @@ class Chat(ChatBase):
             base_url: The server's API base: the connection's URL, or ``NEBIUS_URL``.
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
-        from ai.common.utils import no_cookies
+        from ai.common.utils import no_cookies, refuse_key_in_clear
         from ai.common.utils.outbound import httpx_kwargs
+
+        if apikey:
+            # Before any client holds the key: a key crossing a network unencrypted is refused, a server on this
+            # machine (LM Studio, vLLM or Ollama run locally) excepted; a server that takes no key is sent the
+            # dummy one, which is no secret. The Nebius URL is https://, so the preset never stops here
+            refuse_key_in_clear(base_url, sender='This OpenAI-compatible connection', secret='its API key')
 
         # Init the base
         super().__init__(provider, connConfig, bag)

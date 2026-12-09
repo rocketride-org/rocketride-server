@@ -63,8 +63,14 @@ class Chat(ChatBase):
             url: The connection's region host, such as https://dashscope-intl.aliyuncs.com.
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
-        from ai.common.utils import no_cookies
+        from ai.common.utils import no_cookies, refuse_key_in_clear
         from ai.common.utils.outbound import httpx_kwargs
+
+        base_url = url.rstrip('/').removesuffix(DASHSCOPE_PATH) + DASHSCOPE_PATH
+        if apikey:
+            # Before any client holds the key: a key crossing a network unencrypted is refused, a server on this
+            # machine excepted
+            refuse_key_in_clear(base_url, sender='This Qwen connection', secret='its API key')
 
         # Init the base
         super().__init__(provider, connConfig, bag)
@@ -87,7 +93,7 @@ class Chat(ChatBase):
             self._llm = ChatOpenAI(
                 model=UNBOUND_MODEL,
                 api_key=apikey,
-                base_url=url.rstrip('/').removesuffix(DASHSCOPE_PATH) + DASHSCOPE_PATH,
+                base_url=base_url,
                 temperature=0,
                 stream_usage=True,
                 http_client=self._http_client,

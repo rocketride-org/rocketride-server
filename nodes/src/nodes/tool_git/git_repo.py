@@ -325,14 +325,35 @@ class _TokenCallbacks(_Callbacks):
         username_from_url: Optional[str],
         allowed_types: int,
     ) -> pygit2.UserPass:
-        """Return a UserPass for libgit2; a URL on another host, or a call with redirects not turned off, is refused."""
+        """Return a UserPass for libgit2, or refuse.
+
+        A URL on another host, a token on plain http:// to another machine, and a call with redirects not turned
+        off are refused.
+        """
         _refuse_other_host(url, self._hosts)
+        if self._token:
+            self._refuse_token_in_clear(url)
         self._refuse_unguarded_call()
         if not (allowed_types & _GIT_CREDENTIAL_USERPASS_PLAINTEXT):
             raise GitError(
                 'Server does not accept token/password authentication. Set authType="ssh" and configure sshKey instead.'
             )
         return pygit2.UserPass(self._username, self._token)
+
+    @staticmethod
+    def _refuse_token_in_clear(url: str) -> None:
+        """Raise GitError when *url* is plain http:// to a server that is not this machine.
+
+        The token goes as HTTP Basic auth, readable in transit on plain http://. The configured remote URL is
+        refused when the node starts; this call is where a configured local repository's own remotes are judged.
+        """
+        # Deferred: the real-pygit2 tests load this file without the engine's packages
+        from ai.common.utils import refuse_key_in_clear
+
+        try:
+            refuse_key_in_clear(url, sender='The Git node', secret='its token', field='remote URL')
+        except ValueError as exc:
+            raise GitError(str(exc)) from None
 
 
 class _ConnectionCallbacks(_TokenCallbacks):

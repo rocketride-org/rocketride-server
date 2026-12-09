@@ -530,6 +530,18 @@ class IGlobal(IGlobalBase):
             # node never opens, so a malformed value stops nothing the node does
             warning(f'tool_tenki: {problem}')
 
+        # Step 4b: the key crossing a network unencrypted is refused before the connection that carries it is built;
+        # a Luxor on this machine (how the node is run in development) is excepted: the rule every node keeps. The
+        # gateway is checked only when it is configured: the one derived from an http:// API URL is ws://, and the
+        # API URL's own check covers it. Imported here so the node's tests that stand in for the utils still load it
+        from ai.common.utils import refuse_key_in_clear
+
+        refuse_key_in_clear(base_url, sender='The Luxor Sandbox node', secret='its API key', field='API URL')
+        if gateway_url:
+            refuse_key_in_clear(
+                gateway_url, sender='The Luxor Sandbox node', secret='its API key', field='sandbox gateway URL'
+            )
+
         # Step 5: the client, and the name a caller's session of this configuration is kept under, hashed so
         # no key appears in the caller's state. The control-plane connection, which carries the key, is built by
         # the node so it can follow no proxy from the engine host's environment; the SDK's data-plane channel

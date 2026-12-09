@@ -49,7 +49,10 @@ pipe saved before connections existed still opens: the `apikey` it stored is
 dropped when it is converted.
 
 `TWELVELABS_BASE_URL` is no longer read by the node: set the address as the
-**Custom endpoint** of the node's TwelveLabs connection. The node builds the
+**Custom endpoint** of the node's TwelveLabs connection. Since the connection's
+key is sent there, an `http://` custom endpoint is accepted only for a server on
+this machine (`localhost`, `127.0.0.1` or `::1`); any other needs `https://`.
+The node builds the
 SDK's base client, which reads no environment, so the variable changes nothing
 the node sends (the SDK's `TwelveLabs` wrapper would have sent the requests to
 that address). With the server's pre-launch check (shipping
