@@ -230,6 +230,17 @@ export interface IConnection {
 	fields: Record<string, unknown>;
 	/** The paths of the secret fields it holds (their values never leave the keyring). */
 	secretsSet: string[];
+	/**
+	 * The paths of the secret fields it holds, as the server read them from its
+	 * secret: answered only for one connection (`rrext_credentials` `get`,
+	 * {@link AgentConnectionsApi.getConnection}), never by a listing. Absent
+	 * when not asked, or when not known (`heldUnknown`).
+	 */
+	secretFieldsHeld?: string[];
+	/** Set when the server could not say which secret fields it holds: not active, or a saved secret that does not open. */
+	heldUnknown?: true;
+	/** Why `heldUnknown`, in the server's words. */
+	heldUnknownReason?: string;
 	/** The last few characters of its main secret, for telling keys apart; absent when the server gives none. */
 	secretHint?: string;
 	/** The account a sign-in connection signed in as. */
@@ -297,8 +308,14 @@ export interface IUpdateConnectionInput {
 	name?: string;
 	/** New non-secret fields, replacing the old. */
 	fields?: Record<string, unknown>;
-	/** Replaced secret fields. */
+	/** Secret fields to set: each replaces its own, and every other held one is kept. */
 	secretFields?: Record<string, string>;
+	/**
+	 * Held optional secret fields to remove, by path, at least one, none of
+	 * them in `secretFields` (`rrext_credentials` `update`'s
+	 * `clearSecretFields`). A required one is refused: it can only be replaced.
+	 */
+	clearSecretFields?: string[];
 	/**
 	 * Beside `secretFields`, on a type with sending fields: where the person
 	 * sees the key go, those fields by name (`{ url: 'https://...' }`, a
@@ -379,4 +396,11 @@ export interface AgentConnectionsApi {
 	testConnection(target: ConnectionTestTarget): Promise<IConnectionTestResult>;
 	/** Adds to what a connection allows the scopes a node needs (`rrext_credentials` `allow`); nothing is removed. */
 	allowAccess(connectionId: string, scopes: string[]): Promise<IConnection>;
+	/**
+	 * One connection, as the list shows it, with which secret fields it holds
+	 * (`secretFieldsHeld`) or why that is not known (`heldUnknown`)
+	 * (`rrext_credentials` `get`). Optional: a seam without it leaves the form
+	 * offering no Remove, as before.
+	 */
+	getConnection?(connectionId: string): Promise<IConnection>;
 }
