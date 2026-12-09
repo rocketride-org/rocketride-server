@@ -225,7 +225,7 @@ class IInstance(IInstanceBase):
                     else:
                         debug('LlamaParse Instance: OMET tag has no value attribute')
                 except (json.JSONDecodeError, UnicodeDecodeError) as e:
-                    debug(f'LlamaParse Instance: Could not parse OMET metadata: {e}')
+                    debug(f'LlamaParse Instance: Could not parse OMET metadata: {type(e).__name__}')
                     self._current_metadata = None
 
             # Begin tag - start of a data stream
@@ -261,7 +261,7 @@ class IInstance(IInstanceBase):
                             )
 
                     except Exception as e:
-                        debug(f'LlamaParse Instance: asBytes access failed: {e}')
+                        debug(f'LlamaParse Instance: asBytes access failed: {type(e).__name__}')
 
                         # Method 2: Try to get size at least for logging
                         try:
@@ -273,7 +273,7 @@ class IInstance(IInstanceBase):
                             debug(f'LlamaParse Instance: Even size access failed: {e2}')
 
                 except Exception as e:
-                    debug(f'LlamaParse Instance: Complete SDAT tag processing failed: {e}')
+                    debug(f'LlamaParse Instance: Complete SDAT tag processing failed: {type(e).__name__}')
 
             # End tag - end of data stream, process the accumulated data
             elif tag_id_str.endswith('SEND'):
@@ -297,7 +297,7 @@ class IInstance(IInstanceBase):
                     self._document_data = b''  # clear buffer
                     debug('LlamaParse Instance: Completed processing tag stream')
                 except Exception as e:
-                    debug(f'LlamaParse Instance: Error processing document data: {e}')
+                    debug(f'LlamaParse Instance: Error processing document data: {type(e).__name__}')
 
             # Object begin/end tags - just log them
             elif tag_id_str.endswith('OBEG'):
@@ -474,7 +474,7 @@ class IInstance(IInstanceBase):
                     self.instance.writeTable(table)
 
         except Exception as e:
-            debug(f'LlamaParse Instance: Error extracting tables: {str(e)}')
+            debug(f'LlamaParse Instance: Error extracting tables: {type(e).__name__}')
 
     def extract_tables_from_structured_data(self, structured_data: list):
         """Extract tables from structured data and write them to the table lane."""
@@ -500,7 +500,7 @@ class IInstance(IInstanceBase):
             debug(f'LlamaParse Instance: Processed {tables_found} structured tables')
 
         except Exception as e:
-            debug(f'LlamaParse Instance: Error extracting structured tables: {str(e)}')
+            debug(f'LlamaParse Instance: Error extracting structured tables: {type(e).__name__}')
 
     def _convert_table_to_markdown(self, table_item: dict) -> str:
         """Convert a structured table item to markdown format."""
@@ -531,7 +531,7 @@ class IInstance(IInstanceBase):
             return '\n'.join(markdown_lines)
 
         except Exception as e:
-            debug(f'LlamaParse Instance: Error converting table to markdown: {str(e)}')
+            debug(f'LlamaParse Instance: Error converting table to markdown: {type(e).__name__}')
             return ''
 
     def writeText(self, text: str):

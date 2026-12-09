@@ -968,3 +968,122 @@ def test_no_log_line_holds_the_documents_text_metadata_or_the_calls_instructions
     assert 'Extracted 1 structured items' in lines
     assert f'    system_prompt_append:           {len(settings["system_prompt_append"])} characters' in lines
     assert any(line.startswith('First document metadata keys:') and "'note'" in line for line in lines)
+
+
+# =============================================================================
+# A parse that outlasts the node's wait is stopped, its client closed
+# =============================================================================
+
+
+class _StuckLlamaParse(_LlamaParse):
+    """
+    The stand-in, polling a job that never finishes and minding no timeout of its own: an SDK that hangs.
+
+    It handles no error either, so whatever the node does to stop it ends the parse.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        #: The SDK wait each load ran with, in order (shared with the request copies, as ``sent_through`` is)
+        self.max_timeouts: List[Any] = []
+
+    async def _aload_data(self, data: bytes, extra_info: Dict[str, Any]) -> Any:
+        client = self.custom_client
+        client.base_url = self.base_url
+        client.headers['Authorization'] = f'Bearer {self.api_key}'
+        self.sent_through.append(client)
+        self.max_timeouts.append(self.max_timeout)
+        await client.post('/api/parsing/upload', files={'file': (extra_info['file_name'], data, 'application/pdf')})
+        while True:
+            await client.get('/api/parsing/job/job-1')
+            await asyncio.sleep(0.01)
+
+
+class _RecordingProcess(ProcessApi):
+    """The process API, keeping each thread it starts, so a test can see whether the worker ended."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.threads: List[threading.Thread] = []
+
+    def thread(self, fn: Any, *args: Any, **kwargs: Any) -> threading.Thread:
+        started = super().thread(fn, *args, **kwargs)
+        self.threads.append(started)
+        return started
+
+
+def test_a_parse_that_outlasts_the_wait_is_stopped_and_its_client_closed(parser_module, monkeypatch):
+    """
+    The node stops waiting, then stops the parse: the worker ends within the grace, its client closed.
+
+    The SDK's own wait is held to the node's, the worker ends quietly (no
+    unhandled exception on its thread), and nothing is left for the IGlobal.
+    """
+    monkeypatch.setattr(parser_module, 'PARSE_WAIT_SECONDS', 0.5)
+    monkeypatch.setattr(parser_module, 'STOP_GRACE_SECONDS', 5)
+    unhandled: List[Any] = []
+    monkeypatch.setattr(threading, 'excepthook', unhandled.append)
+    process = _RecordingProcess()
+
+    with _Upstream() as upstream:
+        client = _StuckLlamaParse(**parser_module.llama_parse_args({}, _KEY, upstream.url(_BASE)))
+        parser = parser_module.Parser('llamaparse', {}, client, process)
+        started = time.monotonic()
+        result = parser.parse(b'%PDF-1.7 a', 'a.pdf')
+        elapsed = time.monotonic() - started
+        (worker,) = process.threads
+
+        # The worker ended inside the grace, so no poll goes out after the parse returned
+        assert not worker.is_alive()
+        polls = len(upstream.requests)
+        assert polls >= 2
+
+    assert result['text'] == '' and 'timeout' in result['parsing_metadata']['error']
+    assert elapsed < 0.5 + 5
+    (http,) = client.sent_through
+    assert http.is_closed
+    assert client.max_timeouts == [0.5]
+    assert unhandled == []
+    assert parser._abandoned == []
+
+
+def test_a_stopped_parse_sends_no_request_after_the_stop(parser_module):
+    """Once stopped, the request's client refuses to send: nothing more leaves with the key or the file."""
+    stop = parser_module.RequestStop()
+
+    async def send() -> None:
+        async with httpx.AsyncClient(trust_env=False, event_hooks={'request': [stop.on_request]}) as http:
+            await http.get(upstream.url('/before'))
+            stop.stop()
+            with pytest.raises(parser_module.RequestStopped):
+                await http.get(upstream.url('/after'))
+
+    with _Upstream() as upstream:
+        asyncio.run(send())
+
+    assert [request['path'] for request in upstream.requests] == ['/before']
+    assert stop.stopped
+
+
+def test_endglobal_stops_again_a_parse_the_node_gave_up_on(parser_module):
+    """A worker that outlived the grace is stopped again when the IGlobal drops its parser; the key goes too."""
+    global_module = importlib.import_module('nodes.llamaparse.IGlobal')
+    parser = parser_module.Parser('llamaparse', {}, _Answering(), _process())
+    stop = parser_module.RequestStop()
+    parser._abandoned.append((stop, SimpleNamespace(is_alive=lambda: True)))
+    owner = SimpleNamespace(_parsers=OrderedDict(key=parser), _apikey=_KEY, _base_url=_URL)
+
+    global_module.IGlobal.endGlobal(owner)
+
+    assert stop.stopped
+    assert parser._abandoned == []
+    assert owner._parsers is None and owner._apikey is None
+
+
+@pytest.mark.parametrize(
+    ('size_mb', 'wait'),
+    [(1, 300), (51, 600), (101, 600), (501, 900)],
+)
+def test_the_wait_is_never_shorter_than_a_large_files_raised_sdk_timeouts(parser_module, size_mb, wait):
+    """A file over LARGE_FILE_MB waits at least LARGE_FILE_TIMEOUT_SECONDS, so the node never gives up first."""
+    assert parser_module.parse_wait_seconds(size_mb) == wait
