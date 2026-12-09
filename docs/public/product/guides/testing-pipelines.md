@@ -166,10 +166,12 @@ The model tests also need an Anthropic connection for `llm_1`. Set it up once:
 
    The first validate reports that `llm_1` needs a connection and exits with
    `1`. That is expected.
-2. In Settings > Agent Connections (in the VS Code extension or the RocketRide
-   web app connected to the same engine, including one running in Docker; the
+2. In Settings > Agent Connections, add an Anthropic connection and choose it
+   for `llm_1` of this pipeline. Use the VS Code extension or the RocketRide web
+   app connected to the same engine, including one running in Docker (the
    engine serves the web app at its own address, http://localhost:5565 with the
-   Docker quickstart), add an Anthropic connection and choose it for `llm_1` of this pipeline.
+   Docker quickstart). Sign in as the same user and organization as the CLI: a
+   pipeline that is not published is listed only to the user who validated it.
 3. Validate again; it now reports `valid`.
 4. Set `RUN_MODEL_TESTS=1` and run the file.
 
@@ -196,8 +198,11 @@ Also compare the old and new `source` values in CI:
 
 ```bash
 rocketride diff --git main rag.pipe
-diff <(git show main:rag.pipe | jq .source) <(jq .source rag.pipe)
+old=$(git show main:./rag.pipe | jq -e .source) && new=$(jq -e .source rag.pipe) && [ "$old" = "$new" ]
 ```
+
+The second command needs `jq`. It fails when `jq` is missing, when either file
+has no `source`, or when the values differ.
 
 ```text
 Pipeline diff: 1 node changed
