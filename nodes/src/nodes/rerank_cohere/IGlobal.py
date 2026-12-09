@@ -33,10 +33,7 @@ class IGlobal(IGlobalBase):
     """
     The control's Cohere rerank client.
 
-    The node holds no key: its service declares a ``cohere`` credential, so
-    the server resolves the connection its caller's levels chose, and the
-    client reaches Cohere through the egress proxy, which writes the
-    connection's key into each request.
+    The node fetches its key when the pipeline starts.
     """
 
     _reranker = None
@@ -50,13 +47,10 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self):
         """
-        Build the control's rerank client on the node's connection at the egress proxy.
+        Fetch the node's Cohere connection and build the rerank client from its key.
 
         The model (pinned by a named entry, or the custom one's name), the
         result count and the score threshold are each call's settings.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         self._ensure_dependencies()
 
@@ -64,11 +58,8 @@ class IGlobal(IGlobalBase):
         from .rerank_client import RerankClient
 
         bag = self.IEndpoint.endpoint.bag
-
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
-
-        self._reranker = RerankClient(self.config.node.provider, bag, credential)
+        creds = self.server.credentials('cohere')
+        self._reranker = RerankClient(self.config.node.provider, bag, creds.fields['apikey'])
 
     def endGlobal(self):
         """Close the rerank client's HTTP client and let it go."""

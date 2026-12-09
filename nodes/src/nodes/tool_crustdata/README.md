@@ -14,12 +14,12 @@ The node is marked `experimental`. Its request and response shapes are read from
 
 ## As a tool
 
-The server-name prefix is `crustdata`, producing these registered functions.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_crustdata_1.company_search` for a node with id `tool_crustdata_1`).
 
 | Function | Description |
 |---|---|
-| `crustdata.company_search` | Search Crustdata for companies matching one or more filters (industry, region, headcount, funding, current company, and more). Returns structured company records: firmographics, funding history, headcount, and hiring signals. Use it to find prospects or research accounts by criteria, not to look up one already-known company by name. |
-| `crustdata.person_search` | Search Crustdata for people matching one or more filters (current company, current title, region, and more). Returns structured profiles: name, title, work history, education, and verified contact info where available. Use it to find or enrich people by criteria. |
+| `company_search` | Search Crustdata for companies matching one or more filters (industry, region, headcount, funding, current company, and more). Returns structured company records: firmographics, funding history, headcount, and hiring signals. Use it to find prospects or research accounts by criteria, not to look up one already-known company by name. |
+| `person_search` | Search Crustdata for people matching one or more filters (current company, current title, region, and more). Returns structured profiles: name, title, work history, education, and verified contact info where available. Use it to find or enrich people by criteria. |
 
 Both functions require `filters`, a non-empty array whose ordinary conditions have `{field, type, value}`. `field` is a dotted path such as `basic_info.primary_domain` (company) or `experience.employment_details.current.title` (person). Company operators are `=`, `!=`, `<`, `=<`, `>`, `=>`, `in`, `not_in`, `is_null`, `is_not_null`, `(.)` (fuzzy all-words with typo tolerance), `[.]` (exact phrase), `geo_distance`, and `geo_exclude`. Person search additionally exposes `has_all` and `(!)`; its `(.)` match is all-words without typo tolerance. Note `=<` and `=>` rather than `<=` and `>=`, and that the geo operators take a `{location, distance, unit}` object as their `value`.
 
@@ -41,9 +41,7 @@ Keep it small when responses feed straight into an agent's context — raw Crust
 
 ## Authentication
 
-The node has no `apikey` field and holds no key. Its service declares a `crustdata` credential, so the key is the one held by an **Agent Connections** connection of the Crustdata type: add one in Settings → Agent Connections with your Crustdata API key (issued from <https://crustdata.com>), then choose it for the node (for yourself, your team or the workspace). The node reaches Crustdata through the egress proxy, which writes the connection's key into the `Authorization: Bearer <key>` header of each request; the node sends only the `x-api-version: 2025-11-01` header that every request to this API carries, and reads neither `CRUSTDATA_API_KEY` nor `ROCKETRIDE_CRUSTDATA_APIKEY`. A pipeline started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before connections existed still opens: the `apikey` it stored is dropped when it is converted.
-
-A request the egress proxy refuses itself (a path or method the connection does not allow, a private address the server does not reach) fails as `Crustdata search request refused by the egress proxy: <reason>`, the proxy's own sentence, which names the connection's type and what was refused, never the key or the proxy's address. Any other failure is the provider's.
+The node has no `apikey` field and holds no key. Its service declares a `crustdata` credential, so the key is the one held by an **Agent Connections** connection of the Crustdata type: add one in Settings → Agent Connections with your Crustdata API key (issued from <https://crustdata.com>), then choose it for the node (for yourself, your team or the workspace). The node fetches its key when the pipeline starts; every request also carries the `x-api-version: 2025-11-01` header, and the node reads neither `CRUSTDATA_API_KEY` nor `ROCKETRIDE_CRUSTDATA_APIKEY`. A pipeline started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before connections existed still opens: the `apikey` it stored is dropped when it is converted.
 
 ## Notes
 
@@ -61,7 +59,7 @@ Pass a response's `next_cursor` back as the next call's `cursor`. For company se
 
 ### Request handling
 
-Calls go out through an httpx client on the node's connection at the egress proxy; no Crustdata SDK is used. Each request times out after 30 seconds and is retried with exponential backoff (up to four attempts) on timeouts, connection errors, HTTP 429 and 5xx responses. Other 4xx responses fail immediately without a retry, and a redirect is not followed: a 3xx comes back as `success: false`.
+Calls go out through an httpx client built from the connection's key; no Crustdata SDK is used. Each request times out after 30 seconds and is retried with exponential backoff (up to four attempts) on timeouts, connection errors, HTTP 429 and 5xx responses. Other 4xx responses fail immediately without a retry, and a redirect is not followed: a 3xx comes back as `success: false`.
 
 ## Upstream docs
 

@@ -27,24 +27,12 @@ from ai.common.chat import ChatBase
 
 
 class IGlobal(IGlobalBase):
-    """
-    Global lifecycle handler for the OpenAI Vision node.
-
-    The node holds no key: its service declares an ``openai`` credential, so
-    the server resolves the connection its caller's levels chose, and the chat
-    reaches OpenAI through the egress proxy, which writes the connection's key
-    into each request.
-    """
+    """Global lifecycle handler for the OpenAI Vision node: its chat uses the key of its ``openai`` connection."""
 
     _chat: ChatBase | None = None
 
     def beginGlobal(self):
-        """
-        Build the control's chat on the node's connection at the egress proxy.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
+        """Fetch the node's OpenAI connection and build the chat from its key."""
         from depends import depends  # type: ignore
 
         requirements = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt')
@@ -54,13 +42,13 @@ class IGlobal(IGlobalBase):
 
         bag = self.IEndpoint.endpoint.bag
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The node's connection: the key comes from its fields
+        creds = self.server.credentials('openai')
 
-        self._chat = Chat(self.config.node.provider, self.config, bag, credential, process=self.process)
+        self._chat = Chat(self.config.node.provider, self.config, bag, creds.fields['apikey'], process=self.process)
 
     def endGlobal(self):
-        """Close the chat's clients and let it go."""
+        """Close the chat: the clients of its attempts still out are closed and their threads waited for."""
         chat, self._chat = getattr(self, '_chat', None), None
         if chat is not None:
             chat.close()

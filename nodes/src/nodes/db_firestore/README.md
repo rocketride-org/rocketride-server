@@ -12,7 +12,7 @@ user-facing data.
 
 ## What it does
 
-The node opens a Firestore client against one project and database when the pipeline starts and keeps it open for the run. It holds no key: every call goes through the egress proxy on the node's Firestore connection (see Authentication). It has no data lanes and no invoke connections: its whole surface is two document operations offered to a connected agent. Reach for it when the work is document-at-a-time reads and writes against Firestore; it does not expose collection queries, listing, or deletes.
+The node opens a Firestore client against one project and database when the pipeline starts and keeps it open for the run. It holds no key: it fetches its Firestore connection's key when the pipeline starts (see Authentication). It has no data lanes and no invoke connections: its whole surface is two document operations offered to a connected agent. Reach for it when the work is document-at-a-time reads and writes against Firestore; it does not expose collection queries, listing, or deletes.
 
 Configuration names a default collection, so an agent can be pointed at one collection and then call the tools without repeating it.
 
@@ -25,7 +25,7 @@ The registered tool names are the bare method names below; an agent catalog name
 | `get_document` | Fetch a single document by ID and return its fields. |
 | `set_document` | Create or merge a document from a JSON object. |
 
-`get_document` requires `document_id` and accepts an optional `collection`. It returns the document's fields as an object. A document that does not exist, an unconnected client, or a Firestore failure comes back as an object with a single `error` key rather than as a raised exception. A Firestore failure is one fixed sentence that names the cause and where to fix it ("Failed to get document: Firestore: the database does not exist: check the node's Database ID and Project ID"; a refused key or sign-in, which points to the connection chosen for the node in Agent Connections; permission denied, with Google's or the egress proxy's words; could not reach Google), never the SDK's text; a 4xx that is none of those carries Google's own message, one line with no URL or key.
+`get_document` requires `document_id` and accepts an optional `collection`. It returns the document's fields as an object. A document that does not exist, an unconnected client, or a Firestore failure comes back as an object with a single `error` key rather than as a raised exception. A Firestore failure is one fixed sentence that names the cause and where to fix it ("Failed to get document: Firestore: the database does not exist: check the node's Database ID and Project ID"; a refused key or sign-in, which points to the connection chosen for the node in Agent Connections; permission denied, with Google's words; could not reach Google), never the SDK's text; a 4xx that is none of those carries Google's own message, one line with no URL or key.
 
 `set_document` requires `data`, a JSON object to store, and accepts optional `collection` and `document_id`. With a `document_id` it writes with merge semantics, so listed fields are updated and unlisted fields on an existing document are left alone. With no `document_id` Firestore generates one and the returned message names it. Both success and failure are returned as a plain sentence, so an agent should read the returned text to confirm the write.
 
@@ -43,7 +43,7 @@ The collection is also a per-call parameter: a pipeline may expose it in its `pa
 
 ### Project ID
 
-The Google Cloud project whose Firestore database the node reads and writes. The node does not start without it ("Firestore: no Google Cloud project: set the node's Project ID"), and saving the node warns in the same words: it holds no key file to read the project from, as it once could when the field was blank. The connection's service account must have access to this project.
+The Google Cloud project whose Firestore database the node reads and writes. Left blank, the node takes the project the connection's service account key names (its `project_id`) when the pipeline starts. A start with neither fails with "Firestore: no Google Cloud project: set the node's Project ID". Saving the node says nothing about a blank Project ID: saving never reads the connection, and a blank one is valid. The connection's service account must have access to this project.
 
 ### Database ID
 
@@ -58,26 +58,21 @@ Neither field names an account variable any more. Before the node moved to a con
 The node holds no key. It reaches Firestore through a **Firestore connection**
 (Settings > Agent Connections): a Google Cloud service account's JSON key file,
 kept encrypted in the server's keyring. Choose the connection for the node (for
-yourself, your team or the workspace). The egress proxy trades the key for a
-short-lived token with the `https://www.googleapis.com/auth/datastore` scope,
-keeps it until shortly before it expires, and writes it into each call's
-metadata on the proxy's gRPC lane; neither the key nor the token reaches the
-engine. A pipeline started with no connection chosen for the node is refused
-by the server before the engine starts (`TASK_AUTH_REQUIRED`, "no connection
-chosen"), naming the node.
+yourself, your team or the workspace). The node fetches the key when the
+pipeline starts and signs in with it, with the
+`https://www.googleapis.com/auth/datastore` scope. A pipeline started with no
+connection chosen for the node is refused by the server before the engine
+starts (`TASK_AUTH_REQUIRED`, "no connection chosen"), naming the node.
 
-The connection reaches only the calls this node makes: the start's collection
-listing, a document written or added, and a document read. Any other Firestore
-call is refused by the proxy. It does not judge the project or the database a
-call names (the proxy cannot read them inside a gRPC message), so the service
-account's IAM is what bounds them: grant it only the projects and the
-databases it needs, with enough to read and write the documents the agent
+The node makes only these calls: the start's collection listing, a document
+written or added, and a document read. The service account's IAM is what
+bounds the projects and databases it reaches: grant it only the projects and
+the databases it needs, with enough to read and write the documents the agent
 will touch. Listing collections is not required; see the startup probe under
 Notes.
 
-A key Google refuses fails the start, or the call, in one sentence. The egress
-proxy trades the connection's key for its token, and its refusal keeps Google's
-error code, which the node reads. A refusal with `invalid_grant` is said as
+A key Google refuses fails the start, or the call, in one sentence, by
+Google's error code. A refusal with `invalid_grant` is said as
 "Firestore: Google refused the service account's sign-in (invalid_grant):
 check the key of the connection chosen for this node in Agent Connections, and
 that the RocketRide server's clock is right". Any other (`invalid_client`, a
@@ -85,7 +80,7 @@ deleted or disabled key) is said as "Firestore: Google refused the service
 account key: check the connection chosen for this node in Agent Connections".
 
 To troubleshoot `invalid_grant`: Google answers it both for a revoked or wrong
-key and for a sign-in dated wrong. The proxy signs the sign-in with the
+key and for a sign-in dated wrong. The node signs the sign-in with the
 connection's key, dated by the RocketRide server's clock, so when the key is
 right, check that the server host's clock is synchronised.
 
@@ -103,9 +98,9 @@ way. One that holds only the fields a pipe saved after the change holds
 converts with no message. Its run is then refused by the server before the
 engine starts, for having no connection chosen for the node, naming the node:
 choose a Firestore connection for it. Once one is chosen, the node's own start
-checks the Project ID first, before it opens a client on the connection: an
-empty one fails the start with "Firestore: no Google Cloud project: set the
-node's Project ID". A
+fetches the connection and settles the project before it opens a client: an
+empty Project ID takes the project the key names, and with neither the start
+fails with "Firestore: no Google Cloud project: set the node's Project ID". A
 pipe saved with a service account key in the node's settings and the service
 account Authentication Type converts with a notice saying to make the connection from that key file (and,
 when its Project ID is empty, to set it to the key file's `project_id`); the
@@ -115,19 +110,19 @@ key is dropped from the node.
 `firestore` connection reaches `firestore.googleapis.com` only, and
 `FIRESTORE_EMULATOR_HOST` no longer reroutes the node: when it is set in the
 engine's environment the node names the variable at start (never its value)
-and still sends every call through its connection. This is a stated loss,
+and still sends every call to Firestore with its connection. This is a stated loss,
 accepted by Rod (2026-12-05); reaching the emulator through a connection is
 plan row R483.
 
 Saving the node never contacts Google, opens a connection or reads a key; it
-checks the configuration's shape, warns when the Project ID or the collection
-is blank, and leaves the rest to the start.
+checks the configuration's shape, warns when the collection is blank, and
+leaves the rest to the start (a blank Project ID included).
 
 ## Limitations
 
 Declared `noremote`: this node runs on the local engine host only and is not
-available for remote execution. It reaches Firestore through the server's
-egress proxy, which needs network access to Google Cloud APIs. The Firestore
+available for remote execution. It reaches Firestore directly, so the engine
+host needs network access to Google Cloud APIs. The Firestore
 emulator and private endpoints are not reachable through a connection yet: a
 connection of the `firestore` type reaches `firestore.googleapis.com` only.
 

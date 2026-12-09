@@ -522,9 +522,13 @@ std::atomic<bool> g_installed{false};
 std::atomic<bool> g_stopped{false};
 std::atomic<bool> g_uninstalled{false};
 
+/// For the tests (testing::setForwardHook): run before each batch goes out
+std::atomic<void (*)()> g_forwardHook{nullptr};
+
 /// Write the lines a read completed on to the real stream
 void forward(Stream &stream, std::string &out) noexcept {
     if (out.empty()) return;
+    if (const auto hook = g_forwardHook.load()) hook();
     // Once stopped, nothing more goes out, and no lock is taken: the
     // process is ending. On stdout the stop is checked again under the
     // console lock, which close() takes to stop: a batch never lands after
@@ -611,7 +615,16 @@ void readLoop(Stream &stream) noexcept {
         if (splitter.pending() && (!wasHeld || !out.empty()))
             lineStarted = std::chrono::steady_clock::now();
         stream.pending = splitter.pending();
+        const bool wrote = !out.empty();
         forward(stream, out);
+        // The time the batch took to go out is not the held line's: a real
+        // stream read slowly holds this thread in forward() (back-pressure),
+        // and the line's PartialMs counted across it would end a line whose
+        // rest is already waiting in the pipe. Its PartialMs start again once
+        // the batch is out, so a line held while output is blocked is
+        // delivered whole (R572)
+        if (wrote && splitter.pending())
+            lineStarted = std::chrono::steady_clock::now();
         stream.busy = false;
     }
 
@@ -837,6 +850,32 @@ void uninstall() noexcept {
 }
 
 bool installed() noexcept { return g_installed.load(); }
+
+namespace testing {
+
+void setForwardHook(void (*hook)()) noexcept { g_forwardHook.store(hook); }
+
+int startReader(int realFd) noexcept {
+    // Never destroyed, as the sink's own streams are not: its reader and
+    // writer are detached threads that may outlive the test
+    auto *stream = new Stream;
+    stream->realFd = realFd;
+    int writeFd = -1;
+    if (!stream->reader.open(writeFd)) {
+        delete stream;  // no thread was started on it
+        return -1;
+    }
+    stream->forwarder.start(realFd);
+    try {
+        std::thread([stream] { readLoop(*stream); }).detach();
+    } catch (...) {
+        closeFd(writeFd);
+        return -1;
+    }
+    return writeFd;
+}
+
+}  // namespace testing
 
 }  // namespace sink
 }  // namespace engine::monitor

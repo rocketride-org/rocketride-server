@@ -65,6 +65,7 @@ FORGED = ('>EXIT*0*bye', '>SSE*{"traceId":8}')
 
 PIPELINE = {
     'pipeline': {
+        'schema': 2,
         'source': 'prompt_1',
         'components': [
             {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},

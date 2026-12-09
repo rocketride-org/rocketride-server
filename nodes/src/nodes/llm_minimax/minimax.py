@@ -24,21 +24,27 @@
 """
 MiniMax binding for the ChatLLM.
 
-The node reaches the MiniMax API through the egress proxy, on the connection
-its caller's levels chose (its service declares a ``minimax`` credential).
-The connection holds the key and the region (International,
-``api.minimax.io``, or China, ``api.minimaxi.com``); the chat's clients are
-aimed at the connection's proxy URL (which ends in the type's ``/v1``) with a
-placeholder key, and the proxy writes the connection's own key into each request.
+The node's IGlobal fetches its ``minimax`` connection when the pipeline starts
+and hands its key and region to this chat, which talks to that region's
+MiniMax API.
 """
 
 import re
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
-from ai.common.egress_chat import EgressChat
+from ai.common.provider_errors import first_use_error
+from rocketlib import warning
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from ai.common.llm_adapter import report_usage_metadata
-from ai.egress.client import Credential
 from langchain_openai import ChatOpenAI
+from openai import DefaultHttpxClient
+from openai import DefaultAsyncHttpxClient
+
+#: The MiniMax API of each region of the ``minimax`` type; a connection with no region is International.
+MINIMAX_URLS = {
+    'global': 'https://api.minimax.io/v1',
+    'china': 'https://api.minimaxi.com/v1',
+}
 
 # MiniMax M2-series models return chain-of-thought wrapped in <think>...</think>
 # inside the `content` field (per the OpenAI-compatible spec at
@@ -47,39 +53,107 @@ from langchain_openai import ChatOpenAI
 _THINK_BLOCK_RE = re.compile(r'<think>.*?</think>\s*', re.DOTALL | re.IGNORECASE)
 
 
-class Chat(EgressChat, ChatBase):
+class Chat(ChatBase):
     """
     Creates a MiniMax chat bot.
 
-    One ``ChatOpenAI`` aimed at the egress proxy for the node's connection;
-    the model and its output window are the call's (``call_kwargs``), so one
-    client serves every model. The chat holds no key: the proxy writes the
-    connection's own in.
+    One ``ChatOpenAI`` on the region's MiniMax API, built from the
+    connection's key; the model and its output window are the call's
+    (``call_kwargs``), so one client serves every model.
     """
 
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str, region: str):
         """Initialize the MiniMax chat bot.
 
         Args:
             provider (str): Provider name
             connConfig (Dict[str, Any]): Node configuration
             bag (Dict[str, Any]): The endpoint bag (read-only; the chat lives on the IGlobal)
-            credential (Credential): The node's connection at the egress proxy
-                (``self.server.credential()`` in the IGlobal); its ``url``
-                already ends in the type's ``/v1``.
+            apikey (str): The key of the node's MiniMax connection, fetched by the IGlobal.
+            region (str): The connection's region (``MINIMAX_URLS``).
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # The client sends to the proxy's URL for the connection, through the
-        # two httpx clients EgressChat builds; the SDK requires a key, so it
-        # gets a placeholder, which the proxy replaces with the connection's own
-        self._egress_begin(credential)
+        # The region's API, looked up before any client is built, so an unknown region
+        # leaves nothing open
+        base_url = MINIMAX_URLS.get(region)
+        if base_url is None:
+            raise ValueError(
+                f'MiniMax: the connection names the region {region!r}, which is neither '
+                f'{" nor ".join(repr(name) for name in MINIMAX_URLS)}: '
+                'check the connection chosen for this node in Agent Connections'
+            )
 
-        # Get the llm: one for every call, each request binds its model and max_tokens
-        self._llm = ChatOpenAI(model=UNBOUND_MODEL, temperature=0, **self._chat_openai_kwargs())
+        # Every client is built inside the try: a chat that fails to build closes the
+        # clients it built, as the engine calls no endGlobal after a failed start
+        self._http_client = None
+        self._http_async_client = None
+        try:
+            # The chat's own HTTP client, closed by close(): without one LangChain hands every
+            # chat on the same URL one shared client.
+            self._http_client = DefaultHttpxClient(**httpx_kwargs(), cookies=no_cookies())
+            # Its own async client as well, for the SDK's async calls, which reads nothing from the
+            # environment either; close() closes both clients
+            self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(), cookies=no_cookies())
+
+            # Get the llm: one for every call, each request binds its model and max_tokens;
+            # a stream asks for its usage, so its tokens are counted
+            self._llm = ChatOpenAI(
+                model=UNBOUND_MODEL,
+                base_url=base_url,
+                api_key=apikey,
+                temperature=0,
+                stream_usage=True,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+                openai_proxy=None,
+            )
+            # No organization, project or extra header from the engine's environment rides on the key
+            openai_ignores_the_environment(self._llm)
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
+        # A start that failed may have built neither client. A sync close that fails is logged by its
+        # type alone and the async client is still closed: close never raises, so the error that ended
+        # a failed start is the one that goes up
+        try:
+            if self._http_client is not None:
+                self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)
+
+    def map_exception(self, error: Exception) -> Exception:
+        """
+        Name what went wrong on a call in one sentence, and where to fix it.
+
+        The sentence is ``ai.common.provider_errors.first_use_error``'s: a
+        refused key, a model that does not exist, an unreachable / timed-out /
+        TLS-refused API, a rate limit, or any other answer named by its HTTP
+        status; every answer but a 401 adds the provider's own message,
+        sanitized; never a host, URL or key. It is asked for only after the
+        base's retries are spent. An error that is not an answer from the API
+        keeps the base's handling.
+
+        Args:
+            error: The exception the call raised.
+
+        Returns:
+            A ``ValueError`` with the sentence, caused by ``error``; else what
+            ``ChatBase.map_exception`` returns.
+        """
+        return first_use_error(error, 'MiniMax', 'MiniMax') or super().map_exception(error)
 
     def _chat(self, prompt: str) -> str:
         """
@@ -94,28 +168,6 @@ class Chat(EgressChat, ChatBase):
         llm = self.bound_llm()
         results = llm.invoke(prompt)
         # This override bypasses LangChainAdapter.collect(), the capture point that
-        # meters every other non-streaming call, so report from here or the call bills zero.
-        report_usage_metadata(getattr(results, 'usage_metadata', None), llm)
+        # meters every other non-streaming call, so report from here or the call is not counted.
+        report_usage_metadata(getattr(results, 'usage_metadata', None), llm, provider=self.usage_provider)
         return _THINK_BLOCK_RE.sub('', results.content)
-
-    def map_exception(self, error: Exception) -> Exception:
-        """
-        Name what went wrong on a call in one sentence, and where to fix it.
-
-        The sentence is the one every egress chat shows
-        (``EgressChat.first_use_error``: the proxy's own refusal, a refused
-        key, a model that does not exist, an unreachable / timed-out /
-        TLS-refused API, a rate limit, or any other answer named by its HTTP
-        status; every answer but a 401 adds the provider's own
-        message, sanitized; never a host, URL or key). It is
-        asked for only after the base's retries are spent. An error that is
-        not an answer from the API keeps the base's handling.
-
-        Args:
-            error: The exception the call raised.
-
-        Returns:
-            A ``ValueError`` with the sentence, caused by ``error``; else what
-            ``ChatBase.map_exception`` returns.
-        """
-        return self.first_use_error(error, 'MiniMax', 'MiniMax') or super().map_exception(error)

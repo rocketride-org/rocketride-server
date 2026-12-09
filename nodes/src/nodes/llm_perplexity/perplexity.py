@@ -27,10 +27,8 @@ Perplexity AI node for the RocketRide Data Toolchain.
 This node provides access to Perplexity AI's advanced language models
 including sonar models with real-time web search capabilities.
 
-The node reaches Perplexity through the egress proxy, on the connection its
-caller's levels chose (its service declares a ``perplexity`` credential): the
-client is aimed at the connection's proxy URL with a placeholder key, and the
-proxy writes the connection's own key into each request.
+The node's IGlobal fetches its ``perplexity`` connection when the pipeline
+starts and hands the key to this chat, which talks to the Perplexity API.
 """
 
 import os
@@ -44,24 +42,28 @@ depends(requirements)
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase, UNBOUND_MODEL
-from ai.common.egress_chat import EgressChat
+from rocketlib import warning
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from ai.common.llm_adapter import report_usage_metadata
 from ai.common.validation import validate_prompt
-from ai.egress.client import Credential
 from langchain_openai import ChatOpenAI
+from openai import DefaultHttpxClient
+from openai import DefaultAsyncHttpxClient
+
+#: The Perplexity API (OpenAI-compatible).
+PERPLEXITY_URL = 'https://api.perplexity.ai'
 
 
-class Chat(EgressChat, ChatBase):
+class Chat(ChatBase):
     """
     Perplexity AI chat node with search-enhanced language models.
 
-    One ``ChatOpenAI`` aimed at the egress proxy for the node's connection.
-    The chat holds no key: the proxy writes the connection's own in.
+    One ``ChatOpenAI`` on the Perplexity API, built from the connection's key.
     """
 
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str):
         """
         Initialize the Perplexity AI node.
 
@@ -69,26 +71,59 @@ class Chat(EgressChat, ChatBase):
             provider: The node's logical type.
             connConfig: The control's resolved configuration.
             bag: The endpoint bag.
-            credential: The node's connection at the egress proxy
-                (``self.server.credential()`` in the IGlobal); its ``url`` is
-                Perplexity's API base (the type has no clientBase).
+            apikey: The key of the node's Perplexity connection, fetched by the IGlobal.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # The client sends to the proxy's URL for the connection, through the
-        # two httpx clients EgressChat builds; the SDK requires a key, so it
-        # gets a placeholder, which the proxy replaces with the connection's own
-        self._egress_begin(credential)
+        # Every client is built inside the try: a chat that fails to build closes the
+        # clients it built, as the engine calls no endGlobal after a failed start
+        self._http_client = None
+        self._http_async_client = None
+        try:
+            # The chat's own HTTP client, closed by close(): without one LangChain hands every
+            # chat on the same URL one shared client.
+            self._http_client = DefaultHttpxClient(**httpx_kwargs(), cookies=no_cookies())
+            # Its own async client as well, for the SDK's async calls, which reads nothing from the
+            # environment either; close() closes both clients
+            self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(), cookies=no_cookies())
 
-        # Initialize the language model on the connection: one for every call,
-        # each request binds its model, max_tokens and the timeout its model needs
-        self._llm = ChatOpenAI(
-            model=UNBOUND_MODEL,
-            temperature=0,
-            max_retries=0,  # We handle retries ourselves
-            **self._chat_openai_kwargs(),
-        )
+            # Initialize the language model with Perplexity API settings: one for
+            # every call, each request binds its model, max_tokens and the timeout
+            # its model needs; a stream asks for its usage, so its tokens are counted
+            self._llm = ChatOpenAI(
+                model=UNBOUND_MODEL,
+                api_key=apikey,
+                base_url=PERPLEXITY_URL,
+                temperature=0,
+                max_retries=0,  # We handle retries ourselves
+                stream_usage=True,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+                openai_proxy=None,
+            )
+            # No organization, project or extra header from the engine's environment rides on the key
+            openai_ignores_the_environment(self._llm)
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
+        # A start that failed may have built neither client. A sync close that fails is logged by its
+        # type alone and the async client is still closed: close never raises, so the error that ended
+        # a failed start is the one that goes up
+        try:
+            if self._http_client is not None:
+                self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)
 
     def call_kwargs(self) -> Dict[str, Any]:
         """Return this call's request values, its model's timeout included (sent per request)."""
@@ -224,8 +259,8 @@ class Chat(EgressChat, ChatBase):
                 results = llm.invoke(prompt)
 
                 # This override bypasses LangChainAdapter.collect(), the capture point that
-                # meters every other provider, so report from here or the call bills zero.
-                report_usage_metadata(getattr(results, 'usage_metadata', None), llm)
+                # meters every other provider, so report from here or the call is not counted.
+                report_usage_metadata(getattr(results, 'usage_metadata', None), llm, provider=self.usage_provider)
 
                 # Create and return the answer
                 answer = Answer(expectJson=question.expectJson)

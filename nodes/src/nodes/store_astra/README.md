@@ -50,7 +50,7 @@ Configure the collection, the retrieval score and the tool-server name; where th
 
 The node reaches Astra DB through an Agent Connections connection of the `astra` type, which each level (a person, a team, the workspace) chooses for the node in Settings > Agent Connections. The node's config holds no endpoint and no token; a run whose node has no Astra DB connection chosen is refused at start. The connection holds:
 
-- **URL**: the Data API endpoint, for example `https://<database-id>-<region>.apps.astra.datastax.com`, a custom domain, or your own Data API server such as `http://localhost:8080`. An `http://` URL is reached only on a private address and only where the RocketRide server allows private addresses.
+- **URL**: the Data API endpoint, for example `https://<database-id>-<region>.apps.astra.datastax.com`, a custom domain, or your own Data API server such as `http://localhost:8080`. The node sends to the address the connection holds, whatever it is; nothing in RocketRide decides which addresses a connection may name, so which hosts the engine can reach is the operator's network policy. An `http://` URL carries the application token unencrypted, so use one only where the server is on the same machine or on a network you trust.
 - **Application token**: the database's application token (`AstraCS:...`), or the token your own Data API server expects.
 - **Collections**: the collections the connection may reach, in the database's `default_keyspace`. With none listed it reaches none.
 
@@ -60,7 +60,7 @@ A pipe saved before the node took a connection converts when it is opened, valid
 
 ### Collection
 
-The collection is a parameter: a call may name another one, and each call's collection must be one the connection lists. It must start with a letter or number, and the remaining characters may only be letters, numbers, or underscores; startup rejects any other name. This matters before the first write because that write creates the collection—correct the name rather than expecting a later query to create it.
+The collection is a parameter: a call may name another one. The node sends it to the Data API with the connection's token, so the token's own permissions decide which collections it reaches: list the node's collections on the connection, and give the token only those. It must start with a letter or number, and the remaining characters may only be letters, numbers, or underscores; startup rejects any other name. This matters before the first write because that write creates the collection—correct the name rather than expecting a later query to create it.
 
 ### Similarity and embedding dimension
 
@@ -86,9 +86,9 @@ The name defaults to `astra` and labels this store in tool-response messages. Pi
 
 ## Authentication
 
-The application token is the connection's (see Connection), kept encrypted in the server's keyring: the node reads none from its config, the environment or a file. The node's Data API client sends its requests to the egress proxy with a label naming the run and the node, and the proxy writes the token into the `Token` header on the way out.
+The application token is the connection's (see Connection), kept encrypted in the server's keyring: the node reads none from its config, the environment or a file. When a caller's control starts, the node is served that caller's connection and builds one Data API client from it, which sends the token in the `Token` header of every request, straight to the connection's endpoint.
 
-The proxy forwards only the requests this node makes: commands on a collection the connection lists (`/api/json/v1/default_keyspace/<collection>`) and commands on the keyspace (`/api/json/v1/default_keyspace`), where it refuses a body that creates or drops a collection or a table the connection does not list. Anything else is refused before it leaves the server, and the node reports the proxy's reason. The keyspace's collection listing, which the node uses to see whether its collection exists, names every collection in the keyspace.
+The client is the caller's, and its handles' HTTP clients are closed when the control ends. The node does not check a call's collection against the connection's list: Astra checks the token. A connection edited while a control is running is served to that caller's next control.
 
 ## Notes
 

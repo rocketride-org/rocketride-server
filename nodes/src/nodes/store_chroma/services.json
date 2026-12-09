@@ -143,6 +143,38 @@
 	//      are read from them.
 	//
 	"propertyDefinitions": {
+		"chroma.url": {
+			"type": "string",
+			"title": "URL",
+			"description": "Where the service runs, such as https://example.com.",
+			"format": "url",
+			"required": true
+		},
+		"chroma.apikey": {
+			"type": "string",
+			"title": "API key or token (optional)",
+			"description": "A Chroma Cloud API key, or the token your own server's token authentication takes in its X-Chroma-Token header. Leave it empty for a server that takes no token.",
+			"secret": true
+		},
+		"chroma.bearerToken": {
+			"type": "string",
+			"title": "Bearer token (optional)",
+			"description": "For your own server whose token authentication reads the Authorization header (CHROMA_AUTH_TOKEN_TRANSPORT_HEADER=Authorization): the token, sent as Authorization: Bearer <token>. Leave it empty otherwise.",
+			"secret": true
+		},
+		"chroma.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your Chroma server's own certificate, for a server behind a private CA. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
+			"format": "textarea"
+		},
+		"chroma.scopes": {
+			"type": "array",
+			"title": "Tenants and databases",
+			"description": "The tenants and databases this connection may reach: a node's tenant and its database must both be listed (default_tenant and default_database on a server that has no others). With none listed it reaches none. Every collection in a listed database is reachable.",
+			"item": { "name": "scope", "type": "string", "title": "Tenant or database" },
+			"default": []
+		},
 		"chroma.score": {
 			"base": "vector.score",
 			"default": 0.5,
@@ -194,22 +226,14 @@
 	"properties": ["chroma.tenant", "chroma.database", "chroma.score", { "base": "vector.collection", "param": true, "tool": false }, "chroma.top_k", "chroma.serverName"],
 	//
 	// Optional:
-	//     The connection this node reaches Chroma with: a keyring connection
-	//     of the shared "chroma" type (core/services.credentials.json), which
-	//     holds the server's URL (Chroma Cloud, or your own server over http
-	//     or https), its token if it takes one, a private CA if its
-	//     certificate needs one, and the tenants and databases it may reach.
-	//     The node's config names none of it: each level (a person, a team,
-	//     the workspace) chooses a connection for the node. The node's tenant
-	//     and database are its scopes, so they are configuration, and the
-	//     connection must list both. The collection stays a per-call
-	//     parameter and is no scope: Chroma names a collection by its id in
-	//     every call that reads or writes it, so the proxy cannot judge one,
-	//     and every collection of a listed database is reachable (as before,
-	//     when the key reached every collection)
+	//     The fields of this node's own chroma connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('chroma')
 	//
 	"credentials": {
 		"type": "chroma",
+		"label": "Chroma",
+		"description": "A Chroma server over its HTTP API: Chroma Cloud (https://api.trychroma.com) or your own (such as http://localhost:8000), its token if it takes one, and the tenants and databases the connection may reach. The connection reaches every collection in a listed database that its token can.",
+		"properties": ["chroma.url", "chroma.apikey", "chroma.bearerToken", "chroma.caCertificate", "chroma.scopes"],
 		"scopes": [{ "field": "tenant" }, { "field": "database" }]
 	},
 	"legacy": {
@@ -240,14 +264,7 @@
 		// goes without a word; where the pipe connected, and how, is named, so the
 		// connection is made for that server: the host type too, since a local pipe
 		// that kept the defaults stored no host. The tenant and database stay
-		"dropped": [
-			"mode",
-			"provider",
-			"host",
-			"port",
-			"apikey",
-			"ssl"
-		],
+		"dropped": ["mode", "provider", "host", "port", "apikey", "ssl"],
 		"warn": [
 			{
 				"key": "profile",

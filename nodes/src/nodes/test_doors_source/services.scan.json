@@ -1,0 +1,102 @@
+{
+	//
+	// Required:
+	//		The displayable name of this node
+	//
+	"title": "Test Doors Scan",
+	//
+	// Required:
+	//		The protocol is the endpoint protocol
+	//
+	"protocol": "test_doors_scan://",
+	//
+	// Required:
+	//		Class type of the node - what it does
+	//
+	"classType": ["source"],
+	//
+	// Required for a source:
+	//		How work reaches it: a scan reads on its own and finishes, so its
+	//		runs have no caller (a Play, a run-now, a schedule)
+	//
+	"sourceKind": "scan",
+	//
+	// Required:
+	//		"internal" keeps the source out of the catalog while a pipeline that
+	//		names it still loads it: it exists for the doors leak tests only.
+	//		"nosaas" refuses it on a hosted server, where it would feed the
+	//		probe (test_doors) a script of the pipeline's choosing; "internal"
+	//		only hides it from the catalog.
+	//
+	"capabilities": ["internal", "experimental", "nosaas", "noinclude"],
+	//
+	// Optional:
+	//		Register is either filter, endpoint or ignored if not specified
+	//
+	"register": "endpoint",
+	//
+	// Optional:
+	//		The node is the actual physical node to instantiate
+	//
+	"node": "python",
+	//
+	// Optional:
+	//		The path is the executable/script code
+	//
+	"path": "nodes.test_doors_source",
+	//
+	// Required:
+	//		The prefix map when added/removed when converting URLs <=> paths
+	//
+	"prefix": "test_doors_scan",
+	//
+	// Optional:
+	//		Description of this driver
+	//
+	"description": ["A test source for the doors probe: it sends its configured script to the pipeline once, as a ", "message with no caller, and its run ends. Used by the doors leak tests for the runs with no ", "caller (R7 §7.8); never shown in the catalog."],
+	//
+	// Optional:
+	//		The icon is the icon to display in the UI for this node
+	//
+	"icon": "util-text.svg",
+	//
+	// Optional:
+	//		What the source produces: the script, as text
+	//
+	"lanes": {
+		"_source": ["text"]
+	},
+	//
+	// Optional:
+	//		The script the source sends: the probe's JSON script, reportTo included
+	//
+	"propertyDefinitions": {
+		"test_doors_source.script": {
+			"type": "string",
+			"title": "Script",
+			"description": "The doors probe's JSON script, sent once as the run's one message",
+			"required": true
+		}
+	},
+	//
+	// Required:
+	//		Defines the properties shown in the pipeline builder side panel, in order
+	//
+	"properties": [
+		"type",
+		"source.mode",
+		{
+			"name": "parameters",
+			"title": "Script",
+			"properties": ["test_doors_source.script"]
+		}
+	],
+	"legacy": {
+		"selector": "profile",
+		"default": "default",
+		"profiles": {
+			"default": {}
+		},
+		"dropped": []
+	}
+}
