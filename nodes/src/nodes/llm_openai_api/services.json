@@ -145,7 +145,7 @@
 	//		its fields and secret fields, as rrext_credentials create takes them.
 	//
 	"test": {
-		"profiles": ["custom"],
+		"profiles": ["default"],
 		"config": { "model": "mock-model" },
 		// A dummy server and key: the mocked SDK sends nothing
 		"connection": { "fields": { "url": "https://llm.example.com/v1" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
