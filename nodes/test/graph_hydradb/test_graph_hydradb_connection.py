@@ -187,3 +187,28 @@ def test_a_refused_fetch_fails_the_start(monkeypatch):
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for name in ('IGlobal.py', 'IInstance.py', 'hydradb_client.py'):
         assert 'ai.egress' not in (NODE / name).read_text(encoding='utf-8'), name
+
+
+def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_sentence(monkeypatch, tmp_path):
+    """The client the node builds trusts only the connection's CA (and the operator's): a public one is refused, in words."""
+    import httpx
+
+    from test._operator_ca import public_stand_in_server
+    from test._real_utils import real_utils
+
+    url, server = public_stand_in_server(monkeypatch, tmp_path)
+    try:
+        for ca, reached in ((private_ca('HydraDB connection CA'), False), ('', True)):
+            fields = {'apikey': CONNECTION_KEY, 'customEndpoint': url, **({'caCertificate': ca} if ca else {})}
+            _begun(monkeypatch, fields)
+            (built,) = _Client.built
+            sent = {name: value for name, value in built.kwargs.items() if name in ('trust_env', 'transport', 'verify')}
+            with httpx.Client(**sent) as client:
+                if reached:
+                    assert client.get(url).status_code == 200
+                else:
+                    with pytest.raises(httpx.ConnectError) as refused:
+                        client.get(url)
+                    assert str(refused.value) == real_utils('outbound').PINNED_REFUSAL
+    finally:
+        server.shutdown()
