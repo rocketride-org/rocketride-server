@@ -92,6 +92,9 @@ class IGlobal(IGlobalBase):
     token: str = ''
     ssh_key: str = ''
     ssh_passphrase: str = ''
+    #: The Git connection's origin (``ai.common.utils.ConnectionOrigin``), set on the instance in the connection mode
+    #: only; None in every other mode
+    origin: Any = None
 
     def beginGlobal(self) -> None:
         """Read the repository location and the credentials; no repository is opened or cloned here."""
@@ -108,6 +111,43 @@ class IGlobal(IGlobalBase):
         self.ssh_key = str(cfg.get('sshKey') or '').strip()
         self.ssh_passphrase = str(cfg.get('sshPassphrase') or '').strip()
 
+        # Step 2: the connection mode: the user name and token are the Git connection's, given only to its origin;
+        # a configured remote URL must be on it (a local path is opened in place, its remotes checked as it pushes)
+        if self.auth_type == 'connection':
+            self.username, self.token, self.origin = self._fetch_connection()
+            if self.is_remote:
+                try:
+                    self.origin.require(self.repo_path, 'The repository URL')
+                except ValueError as exc:
+                    raise ValueError(f'tool_git: {exc}') from None
+
+    def _fetch_connection(self) -> tuple:
+        """
+        The Git connection's user name, token and origin, fetched from the server for this control.
+
+        Raises:
+            ValueError: No connection could be had (the server's words, and what to do), or the connection's URL or
+                token is unusable. Never quotes a secret.
+        """
+        # Deferred: the stubbed unit suite imports this module without the engine's packages
+        from ai.common.utils import ConnectionOrigin, ConnectionOriginError
+
+        try:
+            fields = self.server.credentials('git').fields
+        except Exception as e:
+            raise ValueError(
+                f'tool_git: Authentication is a Git connection, but none could be had ({e}); choose one for this node '
+                'in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        token = str(fields.get('connectionToken') or '').strip()
+        if not token:
+            raise ValueError("tool_git: the Git connection's token is empty")
+        try:
+            origin = ConnectionOrigin.of(str(fields.get('connectionUrl') or '').strip())
+        except ConnectionOriginError as exc:
+            raise ValueError(f'tool_git: the Git connection cannot be used: {exc}') from None
+        return str(fields.get('connectionUsername') or '').strip(), token, origin
+
     def endGlobal(self) -> None:
         """Let go of the credentials, so nothing secret is held once the node ends.
 
@@ -119,6 +159,7 @@ class IGlobal(IGlobalBase):
         self.token = ''
         self.ssh_key = ''
         self.ssh_passphrase = ''
+        self.__dict__.pop('origin', None)
 
     @property
     def is_remote(self) -> bool:
@@ -140,6 +181,7 @@ class IGlobal(IGlobalBase):
             ssh_key=self.ssh_key,
             ssh_passphrase=self.ssh_passphrase,
             credential_url=self.repo_path if self.is_remote else '',
+            origin=self.origin,
         )
 
     def bind_configured(self, git: GitRepo, clone_path: Callable[[], str]) -> None:
