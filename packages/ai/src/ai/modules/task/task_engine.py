@@ -5002,8 +5002,12 @@ class TaskEngine(DAPBase):
         # here, before anything stores, rebuilds or forwards it: the status, the run log, the watchers and the
         # operations stream all see the masked text. Only the values of the controls that receive the event
         # (_event_masking_keys), so no caller learns from a *** which text is another caller's secret. Pipeline
-        # data is never masked
+        # data is never masked. A trace is capped first (cap_trace_payload, the same cap the flow below applies,
+        # which then passes it through): the scan never walks more than the 1 MB a reader can be shown, and a value
+        # the cut splits is masked at the preview's end (credential_scrub.mask_event)
         if event_type in credential_scrub.TEXT_MEMBERS:
+            if event_type == 'apaevt_trace' and isinstance(body, dict) and body.get('trace'):
+                body['trace'] = cap_trace_payload(body['trace'])
             credential_scrub.mask_event(event_type, body, self._event_masking_keys(body))
 
         # A trace id from the engine is its bare counter, an integer, which

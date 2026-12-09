@@ -759,6 +759,40 @@ async def test_a_log_trace_or_error_from_the_engine_is_masked_before_anything_ke
 
 
 @pytest.mark.asyncio
+async def test_a_trace_over_its_cap_is_capped_before_it_is_masked(catalog, engines, monkeypatch):
+    """The scan never walks more than a reader can be shown: a 3 MB trace reaches the mask already capped."""
+    import json
+
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.task_engine import CONST_TRACE_PAYLOAD_CAP
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    task_events, server_events = _capture(ts)
+    _unlogged(control.task)
+    seen = []
+    real = credential_scrub.mask_event
+
+    def recording(event_type, body, keys):
+        if event_type == 'apaevt_trace':
+            seen.append(len(json.dumps(body.get('trace'))))
+        return real(event_type, body, keys)
+
+    monkeypatch.setattr(credential_scrub, 'mask_event', recording)
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+    trace = {'data': f'key {HANDED_OUT} ' + 'x' * 3_000_000}
+    try:
+        await control.task.on_event(
+            {'event': 'apaevt_trace', 'body': {'op': 'enter', 'pipeId': 1, 'componentId': 0, 'trace': trace}}
+        )
+    finally:
+        credential_scrub.release_control(control.key)
+
+    assert seen and seen[0] <= CONST_TRACE_PAYLOAD_CAP, seen
+    assert HANDED_OUT not in _everything_sent(task_events, server_events)
+
+
+@pytest.mark.asyncio
 async def test_status_info_is_consumed_not_shown_and_is_delivered_unaltered(catalog, engines):
     """Info values are read by what consumes them (a port, an address); masking could change them."""
     from ai.modules.task import credential_scrub

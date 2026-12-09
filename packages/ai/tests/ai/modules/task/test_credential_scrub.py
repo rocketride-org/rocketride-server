@@ -74,10 +74,69 @@ def test_a_value_is_masked_in_each_form_it_leaves_in(control, name, encode):
     assert credential_scrub.mask(line, [control]) == 'request failed: *** was refused', name
 
 
-def test_every_form_of_the_test_secret_differs_so_each_case_tests_its_own_encoding():
-    """The cases above are not one case eight times: the secret takes a distinct text in each form."""
-    texts = [encode(SECRET) for _name, encode in credential_scrub.FORMS]
-    assert len(set(texts)) == len(texts)
+def test_every_form_but_the_first_changes_the_test_secret_so_each_case_tests_an_encoding():
+    """The cases above are not the plain value again: every form but "as given" writes the test secret differently."""
+    for name, encode in credential_scrub.FORMS[1:]:
+        assert encode(SECRET) != SECRET, name
+
+
+def test_a_value_quote_escaped_by_the_repr_of_a_longer_string_is_masked(control):
+    """
+    The value's own repr picks double quotes and escapes nothing, but a longer string that also holds a double quote
+    is written single-quoted with each ' escaped: an exception's args, printed by a node, are such a string.
+    """
+    password = "Pa'ssw0rd!x"
+    credential_scrub.register_values(control, [password])
+    printed = repr(ValueError('login failed for "bob" with ' + password).args)
+    assert "Pa\\'ssw0rd!x" in printed, 'the case writes the value as the repr does'
+
+    masked = credential_scrub.mask(printed, [control])
+
+    assert 'ssw0rd' not in masked and '***' in masked
+
+
+def test_a_value_with_a_backslash_quote_escaped_by_a_longer_strings_repr_is_masked(control):
+    """The same repr doubles the value's own backslashes too."""
+    password = "C:\\s3cr'et-key"
+    credential_scrub.register_values(control, [password])
+    printed = repr(('says "no" to ' + password,))
+
+    assert 's3cr' not in credential_scrub.mask(printed, [control])
+
+
+def test_two_held_values_that_overlap_in_the_text_are_both_masked_whole(control):
+    """One pass over the original text: the first value's mask never cuts into an overlapping second value."""
+    credential_scrub.register_values(control, ['AAAA1111BBBB'])
+    credential_scrub.register_values(control, ['BBBB2222CCCC'])
+
+    assert credential_scrub.mask('x AAAA1111BBBB2222CCCC y', [control]) == 'x *** y'
+
+
+def test_a_capped_traces_preview_cut_inside_a_value_has_that_tail_masked(control):
+    """A trace over its cap keeps a preview cut at a byte count: the start of a value the cut split is masked."""
+    credential_scrub.register_values(control, [SECRET])
+    body = {
+        'trace': {'truncated': True, 'originalBytes': 2_000_000, 'preview': '{"data": "lots of text ' + SECRET[:12]}
+    }
+
+    credential_scrub.mask_event('apaevt_trace', body, [control])
+
+    assert body['trace']['preview'] == '{"data": "lots of text ***'
+    assert body['trace']['originalBytes'] == 2_000_000
+
+
+def test_an_event_takes_the_held_forms_once_however_many_strings_it_holds(control, monkeypatch):
+    """The lock and the merge are paid once per event, never per string a trace or a status carries."""
+    credential_scrub.register_values(control, [SECRET])
+    taken = []
+    real = credential_scrub._snapshot
+    monkeypatch.setattr(credential_scrub, '_snapshot', lambda keys: taken.append(keys) or real(keys))
+    body = {'trace': {'rows': [{'text': f'row {n} {SECRET}'} for n in range(200)]}}
+
+    credential_scrub.mask_event('apaevt_trace', body, [control])
+
+    assert len(taken) == 1
+    assert all(row['text'].endswith('***') for row in body['trace']['rows'])
 
 
 def test_a_member_of_a_secret_that_is_a_json_document_is_masked_on_its_own(control):
@@ -206,7 +265,7 @@ def test_the_scrubber_writes_nothing_anywhere_a_miss_and_a_failure_included(cont
         def broken(_keys):
             raise RuntimeError(f'cannot read {SECRET}')
 
-        monkeypatch.setattr(credential_scrub, '_forms_of', broken)
+        monkeypatch.setattr(credential_scrub, '_snapshot', broken)
         assert credential_scrub.mask(f'fail {SECRET}', [control]) == credential_scrub.WITHHELD
         body = {'output': f'fail {SECRET}'}
         credential_scrub.mask_event('output', body, [control])
@@ -364,8 +423,25 @@ def test_a_service_account_key_registers_a_bounded_number_of_forms(control):
     held = credential_scrub.held_count(control)
     assert not any(value.startswith('https://') for value in values), 'URL members are public and not held'
     # The PEM's lines come twice (the key file's own escaped lines and its member's), once when held
-    assert 30 <= len(set(values)) <= 45, len(set(values))
+    assert 25 <= len(set(values)) <= 45, len(set(values))
     assert held <= 300, held
+
+
+def test_a_key_files_public_members_are_never_held_and_its_secret_ones_are(control):
+    """
+    Only the secret members of a key file are held (its private key and that key's id): the account type, the project
+    id, the client's email and the domain read as written in every diagnostic of the control.
+    """
+    key_file = _service_account_key()
+    credential_scrub.register_values(control, credential_scrub.handed_forms([key_file], []))
+    diagnostic = (
+        'POST https://bigquery.googleapis.com/v2: 403 caller is not a service_account user of placeholder-project-123 '
+        '(svc-account@placeholder-project-123.iam.gserviceaccount.com)'
+    )
+
+    assert credential_scrub.mask(diagnostic, [control]) == diagnostic
+    key_id = json.loads(key_file)['private_key_id']
+    assert credential_scrub.mask(f'key id {key_id}', [control]) == 'key id ***'
 
 
 def test_masking_a_line_with_a_service_account_key_costs_a_bounded_ratio_of_a_plain_pass(control):

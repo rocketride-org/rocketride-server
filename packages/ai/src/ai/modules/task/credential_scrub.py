@@ -41,9 +41,11 @@ A control's values are kept while the control lives, and after it ends while an 
 them (its IGlobals' teardown, the engine's exit message): each engine pins the controls it holds (:func:`pin`)
 and lets go when that output is over (:func:`unpin`).
 
-The scan compiles nothing: each held form is looked for with a plain substring test, longest first. A regular
-expression built from the forms would put the secrets' text in the regular expression library's process-wide
-cache, which nothing here could empty.
+The scan compiles nothing: each held form is looked for with a plain substring search, and every occurrence of every
+form is found as a span of the original text before the text is cut once, so two values that overlap are both masked
+whole. A regular expression built from the forms would put the secrets' text in the regular expression library's
+process-wide cache, which nothing here could empty. The held forms are taken once per event (one lock and one merge
+of the holders' lists, :func:`_snapshot`), never once per string the event holds.
 
 What is NOT masked, by design:
 
@@ -57,8 +59,10 @@ What is NOT masked, by design:
 - **What a node transforms.** A value split, reversed, XORed, hashed, or encoded in a way :data:`FORMS` does not
   list.
 - **Dictionary keys, tuples and bytes.** Only text, and the values of mappings and lists, are walked.
-- **A key file's URL members** (its token and auth endpoints). They are public and the same in every key of their
-  kind, so they are not held. The key file's other members are held, secret or not.
+- **A key file's public members.** Only its secret members are held (:data:`SECRET_MEMBERS`: its private key and
+  that key's id, a token document's tokens, a client secret); its account type, project id, email, endpoints and
+  domain read as written.
+- **A token a node mints itself** from a fetched key file or refresh token: the server never handed it out.
 """
 
 import base64
@@ -125,6 +129,16 @@ def _quoted(value: str) -> str:
     return repr(value)[1:-1]
 
 
+def _single_quote_escaped(value: str) -> str:
+    # Inside a longer Python string that holds both quote kinds: its repr uses single quotes and escapes each one
+    return value.replace("'", "\\'")
+
+
+def _single_quote_escaped_raw(value: str) -> str:
+    # The same, with the value's own backslashes doubled first, as a repr writes them
+    return value.replace('\\', '\\\\').replace("'", "\\'")
+
+
 #: Every form one value is masked in, in one place, each with the way out it covers. A value's forms are the ones
 #: at least :data:`MIN_LENGTH` long; the forms a fetch derives from its values (a multi-line secret's lines, a JSON
 #: secret's members, an HTTP Basic pair) are read in :func:`handed_forms` and each held in all of these forms too
@@ -145,6 +159,10 @@ FORMS: Tuple[Tuple[str, Callable[[str], str]], ...] = (
     ('JSON-escaped, non-ASCII kept', _json_escaped_ascii),
     # Inside a Python repr (an exception's args, a dict printed by a node)
     ('Python-quoted', _quoted),
+    # Inside the repr of a LONGER string that also holds a double quote: single-quoted, each ' escaped, even where
+    # the value's own repr would have picked double quotes and escaped nothing
+    ('Python-quoted in a longer string', _single_quote_escaped),
+    ('Python-quoted in a longer string, backslashes doubled', _single_quote_escaped_raw),
 )
 
 
@@ -206,22 +224,47 @@ MAX_JSON_DEPTH = 8
 MAX_JSON_MEMBERS = 64
 
 
+#: The member names of a JSON secret whose values are secret, compared with case, underscores and dashes ignored:
+#: a key file's private key and its id, a token document's tokens, a client's secret. Every other member (the
+#: account type, a project id, an email, an endpoint, a domain) is public and is not held: masking it would garble
+#: every diagnostic of the control that names it ("a *** user" for "a service_account user")
+SECRET_MEMBERS = frozenset(
+    {
+        'privatekey',
+        'privatekeyid',
+        'clientsecret',
+        'refreshtoken',
+        'accesstoken',
+        'idtoken',
+        'token',
+        'secret',
+        'password',
+        'apikey',
+        'key',
+    }
+)
+
+
+def _member_name(name: Any) -> str:
+    """A member name as :data:`SECRET_MEMBERS` holds it."""
+    return re.sub(r'[_\-]', '', str(name)).lower()
+
+
 def json_members(value: str) -> List[str]:
     """
-    The string members of a secret that is a JSON object or array, each held on its own: a key file's private key, a
-    token document's refresh token, a client secret.
+    The secret members of a secret that is a JSON object or array, each held on its own: a key file's private key and
+    its id, a token document's refresh token, a client secret.
 
     A node that parses such a secret and prints one member prints none of the whole document's forms, so each
-    member of :data:`MIN_LENGTH` or more is held as well. Members are read to :data:`MAX_JSON_DEPTH` levels, at
-    most :data:`MAX_JSON_MEMBERS` of them; a value that is not a JSON object or array gives none. Non-secret members
-    of the document (a project id, a token endpoint's address) are held too: masking them in the control's own
-    text costs nothing secret.
+    secret member (:data:`SECRET_MEMBERS`, by name) of :data:`MIN_LENGTH` or more is held as well. Members are read to
+    :data:`MAX_JSON_DEPTH` levels, at most :data:`MAX_JSON_MEMBERS` of them; a value that is not a JSON object or
+    array gives none.
 
     Args:
         value: A secret value.
 
     Returns:
-        The members, in document order.
+        The secret members, in document order.
     """
     text = value.strip()
     if not text or text[0] not in '{[':
@@ -232,22 +275,20 @@ def json_members(value: str) -> List[str]:
         return []
     members: List[str] = []
 
-    def walk(node: Any, depth: int) -> None:
+    def walk(node: Any, depth: int, secret: bool) -> None:
         if len(members) >= MAX_JSON_MEMBERS or depth > MAX_JSON_DEPTH:
             return
         if isinstance(node, str):
-            # A URL member (a key file's token or auth endpoint) is public and the same in every key of its kind:
-            # holding it would only mask the endpoint in every diagnostic of the control
-            if len(node) >= MIN_LENGTH and not node.lower().startswith(('http://', 'https://')):
+            if secret and len(node) >= MIN_LENGTH:
                 members.append(node)
         elif isinstance(node, Mapping):
-            for item in node.values():
-                walk(item, depth + 1)
+            for name, item in node.items():
+                walk(item, depth + 1, secret or _member_name(name) in SECRET_MEMBERS)
         elif isinstance(node, list):
             for item in node:
-                walk(item, depth + 1)
+                walk(item, depth + 1, secret)
 
-    walk(document, 0)
+    walk(document, 0, False)
     return members[:MAX_JSON_MEMBERS]
 
 
@@ -424,19 +465,91 @@ def _holds_any(control_keys: Sequence[str]) -> bool:
     return any(key in _held and _held[key].counts for key in control_keys)
 
 
-def _forms_of(control_keys: Sequence[str]) -> Iterable[str]:
-    """The held forms of the named controls, longest first: merged from each control's ordered list, never sorted."""
+def _snapshot(control_keys: Sequence[str]) -> List[str]:
+    """
+    The held forms of the named controls, longest first, taken once: one lock and one merge for a whole event.
+
+    Each control's list is kept in order as forms come and go, so this merges them and sorts nothing. A form two
+    controls hold comes twice; the second finds its span already masked.
+    """
     with _lock:
         lists = [_held[key].ordered for key in control_keys if key in _held and _held[key].ordered]
     if len(lists) <= 1:
-        return lists[0] if lists else []
-    # A form two controls hold comes twice; the second finds nothing left to replace
-    return heapq.merge(*lists, key=_longest_first)
+        return list(lists[0]) if lists else []
+    return list(heapq.merge(*lists, key=_longest_first))
+
+
+def _mask_with(text: str, forms: Sequence[str]) -> str:
+    """
+    ``text`` with every occurrence of every form masked, in one pass over the original text.
+
+    Each form's occurrences are found as spans of the ORIGINAL text, overlapping and adjacent spans are merged, and
+    the text is cut once. Replacing form by form would let the first replacement destroy an overlapping (not
+    containing) occurrence of another, leaving part of it showing.
+    """
+    spans: List[Tuple[int, int]] = []
+    for form in forms:
+        start = text.find(form)
+        while start != -1:
+            spans.append((start, start + len(form)))
+            start = text.find(form, start + 1)
+    if not spans:
+        return text
+    spans.sort()
+    pieces: List[str] = []
+    cursor = 0
+    span_start, span_end = spans[0]
+    for start, end in spans[1:]:
+        if start <= span_end:
+            span_end = max(span_end, end)
+            continue
+        pieces.append(text[cursor:span_start])
+        pieces.append(MASK)
+        cursor = span_end
+        span_start, span_end = start, end
+    pieces.append(text[cursor:span_start])
+    pieces.append(MASK)
+    pieces.append(text[span_end:])
+    return ''.join(pieces)
+
+
+def _mask_cut_tail(text: str, forms: Sequence[str]) -> str:
+    """
+    ``text`` with a tail masked that is the start of a held form: what a cut through the middle of a value leaves.
+
+    A trace over its cap ships a preview cut at a byte count, which can fall inside a held value; the part before the
+    cut is no whole form, so :func:`_mask_with` cannot see it. The longest tail of :data:`MIN_TAIL` characters or
+    more that begins a held form is masked.
+    """
+    best = 0
+    for form in forms:
+        for length in range(min(len(form) - 1, len(text)), MIN_TAIL - 1, -1):
+            if length <= best:
+                break
+            if text.endswith(form[:length]):
+                best = length
+                break
+    return text[: len(text) - best] + MASK if best else text
+
+
+#: The shortest tail of a cut value :func:`_mask_cut_tail` masks: shorter would mask ordinary endings of a preview
+MIN_TAIL = 4
+
+
+def _walk(value: Any, forms: Sequence[str]) -> Any:
+    """``value`` with every text value inside it masked: mappings' values and lists walked, keys untouched."""
+    if isinstance(value, str):
+        return _mask_with(value, forms) if value else value
+    if isinstance(value, Mapping):
+        return {name: _walk(item, forms) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_walk(item, forms) for item in value]
+    return value
 
 
 def mask(text: Any, control_keys: Iterable[str]) -> Any:
     """
-    ``text`` with every form held for the named controls masked, longer forms first.
+    ``text`` with every form held for the named controls masked (one pass over the text: :func:`_mask_with`).
 
     Never raises, and never returns text it could not mask: a text that cannot be masked reads :data:`WITHHELD`.
 
@@ -452,17 +565,16 @@ def mask(text: Any, control_keys: Iterable[str]) -> Any:
     if not isinstance(text, str) or not text:
         return text
     try:
-        for form in _forms_of(_keys(control_keys)):
-            if form in text:
-                text = text.replace(form, MASK)
-        return text
+        return _mask_with(text, _snapshot(_keys(control_keys)))
     except Exception:
         return WITHHELD
 
 
 def mask_strings(value: Any, control_keys: Iterable[str]) -> Any:
     """
-    ``value`` with every text value inside it masked (:func:`mask`): mappings' values and lists walked, keys untouched.
+    ``value`` with every text value inside it masked: mappings' values and lists walked, keys untouched.
+
+    The held forms are taken once for the whole value (one lock and one merge, :func:`_snapshot`), never per string.
 
     Args:
         value: A text-bearing member of an event (a trace's payload, a status's notes).
@@ -475,20 +587,14 @@ def mask_strings(value: Any, control_keys: Iterable[str]) -> Any:
     if not _holds_any(keys):
         return value
     try:
-        if isinstance(value, str):
-            return mask(value, keys)
-        if isinstance(value, Mapping):
-            return {name: mask_strings(item, keys) for name, item in value.items()}
-        if isinstance(value, list):
-            return [mask_strings(item, keys) for item in value]
-        return value
+        return _walk(value, _snapshot(keys))
     except Exception:
         return WITHHELD
 
 
 def mask_errors(body: Any, control_keys: Iterable[str]) -> Any:
     """
-    ``body`` with the reply's own failure text masked (:func:`mask_strings`); everything else as it is.
+    ``body`` with the reply's own failure text masked; everything else as it is.
 
     A successful response can carry a failure's text in exactly two places: a close's ``error`` (the object's
     completion error, at the top of the body) and a tool call's result's ``error`` (``body['result']['error']``,
@@ -506,11 +612,18 @@ def mask_errors(body: Any, control_keys: Iterable[str]) -> Any:
     if not isinstance(body, Mapping) or not _holds_any(keys):
         return body
     masked = dict(body)
-    if 'error' in masked:
-        masked['error'] = mask_strings(masked['error'], keys)
-    result = masked.get('result')
-    if isinstance(result, Mapping) and 'error' in result:
-        masked['result'] = {**result, 'error': mask_strings(result['error'], keys)}
+    try:
+        forms = _snapshot(keys)
+        if 'error' in masked:
+            masked['error'] = _walk(masked['error'], forms)
+        result = masked.get('result')
+        if isinstance(result, Mapping) and 'error' in result:
+            masked['result'] = {**result, 'error': _walk(result['error'], forms)}
+    except Exception:
+        if 'error' in masked:
+            masked['error'] = WITHHELD
+        if isinstance(masked.get('result'), Mapping) and 'error' in masked['result']:
+            masked['result'] = {**masked['result'], 'error': WITHHELD}
     return masked
 
 
@@ -520,7 +633,9 @@ def mask_event(event_type: str, body: Any, control_keys: Iterable[str]) -> None:
 
     Called where the server first reads an engine's event, before anything stores, rebuilds or forwards it, so its
     status, run log, watchers and operations stream all see the masked text. Identity members (ids, keys, counters)
-    are never touched, and neither is any event that carries pipeline data.
+    are never touched, and neither is any event that carries pipeline data. The held forms are taken once for the
+    event. A trace is expected capped already (the engine caps it before this); a capped trace's preview, cut at a
+    byte count, has any tail that begins a held form masked too (:func:`_mask_cut_tail`).
 
     Args:
         event_type: The event's name.
@@ -533,9 +648,18 @@ def mask_event(event_type: str, body: Any, control_keys: Iterable[str]) -> None:
     keys = _keys(control_keys)
     if not _holds_any(keys):
         return
-    for member in members:
-        if member in body:
-            body[member] = mask_strings(body[member], keys)
+    try:
+        forms = _snapshot(keys)
+        for member in members:
+            if member in body:
+                body[member] = _walk(body[member], forms)
+        trace = body.get('trace') if event_type == 'apaevt_trace' else None
+        if isinstance(trace, dict) and trace.get('truncated') and isinstance(trace.get('preview'), str):
+            trace['preview'] = _mask_cut_tail(trace['preview'], forms)
+    except Exception:
+        for member in members:
+            if member in body:
+                body[member] = WITHHELD
 
 
 def _drop(control_key: str) -> None:
