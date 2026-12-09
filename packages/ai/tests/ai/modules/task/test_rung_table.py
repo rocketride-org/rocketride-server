@@ -36,7 +36,7 @@ from typing import List, Tuple
 
 import pytest
 
-from ai.account.models import AccountInfo, resolve_run_permissions
+from ai.account.models import AccountInfo, resolve_run_permissions, run_view
 from ai.modules.task import run_log
 from ai.modules.task.task_control import (
     Attribution,
@@ -118,6 +118,28 @@ async def test_spec_is_the_callers_own_billed_to_their_home_team(catalog, engine
     assert resolve_run_permissions(_member('user-a'), control) and not resolve_run_permissions(
         _member('user-b'), control
     )
+
+
+@pytest.mark.asyncio
+async def test_an_org_admin_sees_a_members_personal_dev_run_of_their_org_and_not_one_of_another(
+    catalog, engines, env_asked
+):
+    """A personal dev run carries its org (the launch's team's org), so the org admins of THAT org see it.
+
+    A team admin of the run's billing team does not: a personal run is the person's.
+    """
+    ts = _server()
+    control = await _start(ts, TONED, user='user-a', team='development')
+
+    assert control.owner_kind == 'user' and control.orgId == 'org-1'
+    assert run_view(_member('user-z', org_admin=True), control) == 'org'
+    other_admin = _member('user-y', org_admin=True)
+    other_admin.organization['id'] = 'org-2'
+    assert run_view(other_admin, control) is None
+    team_admin = _member('user-x')
+    for team in team_admin.organization['teams']:
+        team['permissions'] = ['team.admin', 'task.monitor']
+    assert run_view(team_admin, control) is None
 
 
 @pytest.mark.asyncio
@@ -212,12 +234,15 @@ async def test_the_org_rung_is_the_orgs_paid_by_it_with_no_ledger_team(catalog, 
     assert control.rung == 'org' and control.index_key == f'org.org-1.user-a.{ADDRESS}'
     assert _row(control) == ('org', 'org-1', 'org-1', 'user-a', '', 'development')
     assert control.owner == '=org/org-1' and env_asked == [('user-a', 'org-1', 'development')]
-    # The watchers are the org's admins; the caller uses their own control and nothing more
+    # The org's admins act on it; the caller uses their own control and acts on nothing more
     assert 'task.monitor' in resolve_run_permissions(_member('user-z', org_admin=True), control)
     assert resolve_run_permissions(member, control) == ['task.data']
     assert not resolve_run_permissions(_member('user-b'), control)
-    with pytest.raises(PermissionError):
-        await _resolve(ts, ADDRESS, member, 'task.monitor')
+    # Seeing is run_view's: the caller sees their own run (its status, its events), an org admin every run
+    # of the org, another member nothing of it
+    assert run_view(member, control) == 'own' and run_view(_member('user-z', org_admin=True), control) == 'org'
+    assert run_view(_member('user-b'), control) is None
+    assert await _resolve(ts, ADDRESS, member, 'task.monitor') is control
 
 
 @pytest.mark.asyncio

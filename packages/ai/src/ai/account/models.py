@@ -520,6 +520,81 @@ def resolve_run_permissions(account_info: AccountInfo, control: Any) -> list[str
     return ['task.data'] if caller_id and caller_id == user_id else []
 
 
+#: The views of a run ``run_view`` answers, in precedence order
+RUN_VIEW_OWN = 'own'
+RUN_VIEW_ORG = 'org'
+RUN_VIEW_TEAM = 'team'
+
+
+def run_view(account_info: Optional[AccountInfo], control: Any) -> Optional[str]:
+    """
+    What this person sees of one RUN (a TaskControl): THE one rule every surface asks.
+
+    Live event delivery, the catch-up and running snapshot, the task lists,
+    the task status, the dashboard and the run-log reader all ask this, and
+    nothing else, whether a person sees a run:
+
+    - ``'own'``: the run is theirs. It runs for them (``caller_id`` is their
+      user id), or it has no caller and they own it (their dev run, their
+      unattended ``@me`` run).
+    - ``'org'``: they are an admin (``org.admin``) of their active org and the
+      run is that org's: an org admin sees EVERY run of the org, members'
+      personal runs included, and never a run of another org. sys.admin and
+      internal (pod service) credentials see every run, as this view.
+    - ``'team'``: they hold ``team.admin`` or ``task.monitor`` on the run's
+      team (its ledger team, the owning team of a team-owned run). Never for a
+      member's personal (user-owned) run: a personal run belongs to the
+      person, who may sit in several teams.
+    - ``None``: they see nothing of it.
+
+    When several apply the first in that order answers (own, org, team).
+    Every view receives the run's events in full; the order matters where a
+    reader is served only their own lines (the run-log reader).
+
+    This decides SEEING only. Acting on a run (stop, restart, data) still
+    asks ``resolve_run_permissions``, and a key's ``endpoints`` scope is
+    applied beside this call, as it is beside that one.
+
+    Args:
+        account_info: The authenticated session (None sees nothing).
+        control: The run's TaskControl (or any object carrying
+            ``owner_kind``/``owner_id``/``run_kind``/``teamId``/``orgId``/
+            ``caller_id``).
+
+    Returns:
+        ``'own'``, ``'org'``, ``'team'`` or None.
+    """
+    if account_info is None or control is None:
+        return None
+    user_id = str(getattr(account_info, 'userId', '') or '')
+    caller_id = str(getattr(control, 'caller_id', '') or '')
+    run_kind = getattr(control, 'run_kind', 'dev')
+    owner_kind = getattr(control, 'owner_kind', '') or ('team' if run_kind == 'deploy' else 'user')
+    owner_id = str(getattr(control, 'owner_id', '') or '')
+
+    # Step 1: their own run: it runs for them, or it has no caller and is theirs
+    if user_id and (caller_id == user_id or (not caller_id and owner_kind == 'user' and owner_id == user_id)):
+        return RUN_VIEW_OWN
+
+    # Step 2: the platform's operators see every run; an org admin every run of their active org
+    sys_perms = getattr(account_info, 'sysPermissions', []) or []
+    if 'sys.admin' in sys_perms or 'internal' in sys_perms:
+        return RUN_VIEW_ORG
+    org = getattr(account_info, 'organization', None) or {}
+    org_id = str(org.get('id') or '')
+    run_org = str(getattr(control, 'orgId', '') or '') or (owner_id if owner_kind == 'org' else '')
+    if org_id and run_org == org_id and 'org.admin' in (org.get('permissions') or []):
+        return RUN_VIEW_ORG
+
+    # Step 3: the team view of a run on a team; a personal run is never a team's
+    team_id = str(getattr(control, 'teamId', '') or '')
+    if owner_kind != 'user' and team_id:
+        perms = resolve_task_permissions(account_info, team_id)
+        if 'team.admin' in perms or 'task.monitor' in perms:
+            return RUN_VIEW_TEAM
+    return None
+
+
 def resolve_org_permissions(account_info: AccountInfo) -> list[str]:
     """
     Return the caller's permissions on the ORG rung of their active org (plan 3.2, 8.3).

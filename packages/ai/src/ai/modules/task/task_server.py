@@ -139,6 +139,7 @@ from ai.account.models import (
     resolve_org_permissions,
     resolve_run_permissions,
     resolve_task_permissions,
+    run_view,
 )
 from ai.account.pipe_deploy import Pin, listing_of, resolve_pins, team_root, teams_to_probe
 from ai.account.roots import KIND_CONTROL, KIND_ME, KIND_NONE, KIND_ORG, KIND_PUBLIC, KIND_SPEC, KIND_TEAM
@@ -1638,6 +1639,13 @@ class TaskServer(DAPBase):
         nobody else; a team-owned run resolves through team membership;
         sys.admin and internal identities pass inside the resolver.
 
+        ``task.monitor`` asks to SEE the run (its status, its pipeline, a
+        subscription to its events), and seeing follows the one rule
+        ``run_view`` decides for every surface: the caller their own run (an
+        org run's caller included), the team view that team's runs, an org
+        admin every run of the org. Every other permission asks to ACT and
+        follows ``resolve_run_permissions``.
+
         Args:
             control: The candidate control.
             account_info: The request's account.
@@ -1650,6 +1658,12 @@ class TaskServer(DAPBase):
             PermissionError: No access, or the required permission is missing.
         """
         perms = resolve_run_permissions(account_info, control)
+        if require == 'task.monitor':
+            if run_view(account_info, control) is None:
+                if not perms:
+                    raise PermissionError('Access denied: no permissions for this task')
+                raise PermissionError(f'Permission {require!r} denied for this task')
+            return control
         if not perms:
             raise PermissionError('Access denied: no permissions for this task')
         if require and require not in perms:
