@@ -245,8 +245,18 @@ private:
                 // is a template over several string traits, and only the
                 // pointer-and-length constructor takes all of them
                 Text value;
-                if (plat::envValue(Text{key.data(), key.size()}, value)
-                    != plat::EnvRead::Set) {
+                const auto answer =
+                    plat::envValue(Text{key.data(), key.size()}, value);
+
+                // AN EMPTY VALUE IS MISSING HERE, as it always was. The
+                // test used to be `!plat::env(key)`, which is false for
+                // an empty value on every platform; reading the answer
+                // alone made a variable set to "" count as present on
+                // POSIX, so `$ENV[A,B]` with A="" and B="x" expanded to
+                // "x" there and was still refused on Windows. One rule
+                // for both: a key with nothing in it cannot contribute to
+                // a concatenation, so the whole form is left as written
+                if (answer != plat::EnvRead::Set || !value) {
                     missing = true;
                     break;
                 }
