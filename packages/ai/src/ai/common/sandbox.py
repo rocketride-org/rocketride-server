@@ -60,6 +60,7 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
 from __future__ import annotations
 
 import builtins
+import collections
 import functools
 import importlib
 import subprocess
@@ -793,6 +794,10 @@ def _guarded_inplace(op: str, x: Any, y: Any, *, foreign: Dict[int, Any] | None 
         raise TypeError(f"In-place '{op}' on {_NOT_THE_SCRIPTS}")
     if type(x) in (dict, list) or hasattr(x, '_guarded_writes'):
         return _INPLACE_OPS[op](x, y)
+    if type(x) is collections.Counter:
+        # A Counter's in-place operators take any mapping and keep its counting (|= keeps the larger count); its
+        # plain operators take only a Counter. So the in-place form runs on a copy: the same value, still a new one.
+        return _INPLACE_OPS[op](x.copy(), y)
     return _BINARY_OPS[op](x, y)
 
 
