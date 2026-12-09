@@ -41,9 +41,13 @@ class _Blob:
         self._blobs[self._name] = bytes(data.encode('utf-8') if isinstance(data, str) else data)
         return {'etag': '"1"', 'last_modified': None}
 
+    def exists(self, **kwargs):
+        return self._name in self._blobs
+
     def download_blob(self, offset=None, length=None, **kwargs):
         if self._name not in self._blobs:
-            raise FileNotFoundError(self._name)
+            # Worded as the service's answer, which the store reads as not found
+            raise FileNotFoundError(f'BlobNotFound: {self._name}')
         data = self._blobs[self._name]
         if offset is not None:
             data = data[offset : offset + length if length is not None else None]
@@ -61,6 +65,9 @@ def blobs(monkeypatch) -> Dict[str, bytes]:
     held: Dict[str, bytes] = {}
     storage, core = MagicMock(), MagicMock()
     core.exceptions.ResourceExistsError = _Exists
+    # The transport errors the store retries are classes, as the SDK's are, so its except clauses can name them
+    core.exceptions.ServiceRequestError = type('ServiceRequestError', (Exception,), {})
+    core.exceptions.ServiceResponseError = type('ServiceResponseError', (Exception,), {})
     monkeypatch.setitem(sys.modules, 'azure', MagicMock())
     monkeypatch.setitem(sys.modules, 'azure.storage', MagicMock())
     monkeypatch.setitem(sys.modules, 'azure.storage.blob', storage)
@@ -140,3 +147,99 @@ async def test_the_app_build_log_reads_back_through_the_handle_api_unchanged(blo
     assert (await backend.read_chunk('apps/a1/v000001/build.log', handle['context'], 0, len(stored))).decode(
         'utf-8'
     ) == log
+
+
+#: Every byte value, four times over: not UTF-8, and above Latin-1's ASCII half.
+BYTES = bytes(range(256)) * 4
+
+#: Text outside ASCII and outside Latin-1.
+TEXT = 'Café – “quoted” – 日本 – 😀'
+
+
+def _backend():
+    """A fresh AzureBlobStore over the fake account (container c, prefix p)."""
+    from ai.account.store_providers.azure import AzureBlobStore
+
+    return AzureBlobStore('azureblob://c/p', '{"connection_string":"DefaultEndpointsProtocol=https;AccountName=t"}')
+
+
+async def _handle_write(backend, name: str, data: bytes) -> None:
+    """Write ``data`` through the handle API in one chunk."""
+    handle = await backend.open_write(name)
+    await backend.write_chunk(name, handle['context'], data)
+    await backend.close_write(name, handle['context'])
+
+
+async def _version_write(backend, name: str, data: bytes) -> None:
+    """Replace a blob written before, at the version it has."""
+    await backend.write_object(name, b'before')
+    await backend.write_object_if_version(name, data, '1')
+
+
+#: Each way bytes are written to the store
+BYTE_WRITES = {
+    'write_bytes': lambda backend, name, data: backend.write_bytes(name, data),
+    'write_object': lambda backend, name, data: backend.write_object(name, data),
+    'write_bytes_if_absent': lambda backend, name, data: backend.write_bytes_if_absent(name, data),
+    'write_object_if_version': _version_write,
+    'handle': _handle_write,
+}
+
+
+async def _through_the_handle(backend, name: str) -> bytes:
+    """What the handle API (a download, the build log verb) reads back."""
+    handle = await backend.open_read(name)
+    return await backend.read_chunk(name, handle['context'], 0, handle['size'])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('write', list(BYTE_WRITES))
+async def test_bytes_written_any_way_are_stored_and_read_back_as_given(blobs, write):
+    """Whatever path writes the bytes, the blob holds them as given, and read_bytes and the handle API return them.
+
+    The base write_bytes went through text and this store uploaded it as
+    UTF-8, so every byte above 0x7F was stored as two; the base read_bytes
+    decoded the blob as UTF-8 first, so bytes that are not UTF-8 could not be
+    read with it at all.
+    """
+    backend = _backend()
+
+    await BYTE_WRITES[write](backend, 'f.bin', BYTES)
+
+    assert blobs['p/f.bin'] == BYTES
+    assert await backend.read_bytes('f.bin') == BYTES
+    assert await _through_the_handle(backend, 'f.bin') == BYTES
+
+
+#: Each way text is written to the store
+TEXT_WRITES = {
+    'write_file': lambda backend, name, text: backend.write_file(name, text),
+    'write_file_atomic': lambda backend, name, text: backend.write_file_atomic(name, text),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('write', list(TEXT_WRITES))
+async def test_text_written_any_way_is_stored_as_utf8_and_read_back_by_every_reader(blobs, write):
+    """Text is stored as its UTF-8, read_file returns the text, and read_bytes and the handle API return the UTF-8.
+
+    The base read_bytes encoded what read_file returned as Latin-1, which
+    fails on text outside Latin-1.
+    """
+    backend = _backend()
+
+    await TEXT_WRITES[write](backend, 'f.txt', TEXT)
+
+    assert blobs['p/f.txt'] == TEXT.encode('utf-8')
+    assert await backend.read_file('f.txt') == TEXT
+    assert await backend.read_bytes('f.txt') == TEXT.encode('utf-8')
+    assert await _through_the_handle(backend, 'f.txt') == TEXT.encode('utf-8')
+
+
+@pytest.mark.asyncio
+async def test_read_bytes_of_a_missing_blob_is_not_found(blobs):
+    """A missing blob is StorageNotFoundError from read_bytes, as from read_file."""
+    from ai.account.store import StorageNotFoundError
+
+    with pytest.raises(StorageNotFoundError):
+        await _backend().read_bytes('missing.bin')
