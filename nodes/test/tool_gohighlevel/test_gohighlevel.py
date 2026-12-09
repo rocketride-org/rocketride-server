@@ -2226,7 +2226,8 @@ class TestTheSurfaceIsTheNodesSetting:
         from ai.common.parameters import resolve_call_params
 
         pipeline = {
-            'components': [{'id': 'ghl_1', 'provider': 'tool_gohighlevel', 'config': {'locationId': LOCATION_ID}}]
+            'schema': 2,
+            'components': [{'id': 'ghl_1', 'provider': 'tool_gohighlevel', 'config': {'locationId': LOCATION_ID}}],
         }
         sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
         for key in _SURFACE_KEYS:
