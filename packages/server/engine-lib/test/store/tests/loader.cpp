@@ -27,7 +27,7 @@ namespace {
 // What the loader builds: a webhook source alone, so the build needs nothing
 // beyond the nodes the engine ships
 const auto LOADER_PIPELINE = R"JSON({
-    "pipeline": {
+    "pipeline": { "schema": 2,
         "source": "s1",
         "version": 1,
         "components": [{"id": "s1", "provider": "webhook", "config": {}}]
@@ -918,4 +918,257 @@ TEST_CASE("store::ILoader::toDict on an array root gives a list") {
     }
 
     loader.endLoad();
+}
+
+//-----------------------------------------------------------------------------
+// ASSIGNING BY INDEX WRITES, RETURNS, AND LEAVES NO HOLE.
+//
+// Two faults, in the same six lines.
+//
+// It RAISED after writing. The array branch of setitem fell through to the
+// function's closing `throw std::invalid_argument("Invalid type")` - the
+// object branch has always returned and this one never did - so every
+// `config[i] = x` through a node's configuration both took effect and threw.
+// A caller could only use it by catching an exception that meant nothing.
+//
+// And an out-of-range write LEFT A SPARSE ARRAY. `resize(index + 1)` reads as
+// though it fills the gap with nulls; jsoncpp's resize materialises only
+// `[newSize - 1]` (Value::resize), so the positions in between were counted by
+// size() and not stored. Every later reader met those holes: removeIndex
+// returns false for an unstored index, so a delete of one reported success and
+// removed nothing, and reading one through the non-const operator[] created it,
+// so walking such an array materialised a null per hole.
+//
+// The shape the siblings dictate, rather than a preference: `insert` at size()
+// appends, `delitem` and `remove` refuse an index at or beyond size() with
+// "list index out of range". So size() itself is the one position reachable in
+// one step, and beyond it is refused - which also makes a hole uncreatable.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense") {
+    engine::python::LockPython lock;
+    // The IJson python type is registered inside engLib's module body and
+    // nothing in this binary's startup imports it
+    py::module_::import("engLib");
+
+    json::Value value;
+    value[0u] = "zero";
+    value[1u] = "one";
+
+    const auto raises = [](py::object target, unsigned index, const char *text) {
+        try {
+            target.attr("__setitem__")(index, text);
+        } catch (const py::error_already_set &raised) {
+            return std::string(py::str(raised.value()));
+        }
+        return std::string{};
+    };
+
+    SECTION("a write WITHIN range replaces, and does not raise") {
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        // The regression this section is really about: it wrote and then
+        // threw, so an empty message here is the whole point
+        REQUIRE(raises(live, 1, "ONE").empty());
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[0u].asString() == "zero");
+        REQUIRE(value[1u].asString() == "ONE");
+    }
+
+    SECTION("a write AT size() appends, as insert at size() does") {
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        REQUIRE(raises(live, 2, "two").empty());
+        REQUIRE(value.size() == 3u);
+        REQUIRE(value[2u].asString() == "two");
+    }
+
+    SECTION("a write ONE PAST that is refused, and writes nothing") {
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        REQUIRE(raises(live, 3, "three").find("list index out of range")
+                != std::string::npos);
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[0u].asString() == "zero");
+        REQUIRE(value[1u].asString() == "one");
+    }
+
+    SECTION("a write FAR out is refused, and writes nothing") {
+        // The shape that used to leave a million holes behind
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        REQUIRE(raises(live, 999999, "far").find("list index out of range")
+                != std::string::npos);
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value.isArray());
+    }
+
+    SECTION("THE ARRAY IS DENSE AFTERWARDS, which is what the holes broke") {
+        // Every position the size counts is STORED, which is the property
+        // the gap fill broke: a hole read as null, was created by being
+        // read, and could not be removed. Proven by reading each position
+        // back rather than by deleting one - a delete through this binding
+        // is another change's business, and this section must say something
+        // on its own branch
+        py::object live = py::cast(engine::python::IJson(&value));
+        REQUIRE(raises(live, 2, "two").empty());
+        REQUIRE(value.size() == 3u);
+
+        for (json::ArrayIndex at = 0; at < value.size(); ++at) {
+            INFO("index " << at);
+            REQUIRE(value.isValidIndex(at));
+            REQUIRE_FALSE(value[at].isNull());
+        }
+
+        // And a full walk creates nothing: the size after it is the size
+        // before it. On a sparse array, reading the holes materialised them
+        const auto before = value.size();
+        py::object iterator = live.attr("__iter__")();
+        for (int step = 0; step < 8; ++step) {
+            try {
+                iterator.attr("__next__")();
+            } catch (const py::error_already_set &) {
+                break;
+            }
+        }
+        REQUIRE(value.size() == before);
+    }
+
+    SECTION("A NEGATIVE STRING INDEX IS REFUSED, where it used to EMPTY the array") {
+        // THE WORST OF WHAT THIS REFUSAL CLOSES, and it is data loss rather
+        // than a confusing message. Every link is in the code:
+        //
+        //   - getIndex returns `unsigned` (IJson.hpp), so std::stoi("-1")
+        //     comes back through that return type as 4294967295;
+        //   - the old code then asked `index >= currentSize` and called
+        //     resize(index + 1). ArrayIndex is `unsigned int`
+        //     (jsonCpp.h:329), so 4294967295 + 1 wraps to 0;
+        //   - and Value::resize(0) calls clear() (jsonCpp.cpp:3359).
+        //
+        // So `j["-1"] = x` EMPTIED the array, stored something at
+        // 4294967295, and then raised "Invalid type" - and a caller that
+        // caught that exception and carried on had lost its data. The
+        // refusal now rejects the index before anything is touched.
+        //
+        // The second assertion is the one that would have failed before:
+        // not that it raises, but that the array still has its elements
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        std::string said;
+        try {
+            live.attr("__setitem__")("-1", "negative");
+        } catch (const py::error_already_set &raised) {
+            said = std::string(py::str(raised.value()));
+        }
+
+        REQUIRE(said.find("list index out of range") != std::string::npos);
+        REQUIRE(value.isArray());
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[0u].asString() == "zero");
+        REQUIRE(value[1u].asString() == "one");
+    }
+
+    SECTION("a negative PYTHON index does not empty the array either") {
+        // The int path goes through `py::cast<unsigned>` on a negative
+        // py::int_ (IJson.hpp, getIndex), and this case deliberately does
+        // NOT assert which exception that produces: the answer belongs to
+        // pybind11's caster, and it is not worth guessing at. What is
+        // certain from the signature is that it cannot yield a negative
+        // value, so `j[-1]` cannot mean "the last element" as it does in
+        // Python - a limitation this binding shares with delitem, insert
+        // and remove, all of which take the same unsigned.
+        //
+        // So what is asserted is the invariant that holds whatever the
+        // caster does, and it is the one that matters: the array is not
+        // emptied and not altered. Whether it raises is reported in the
+        // message rather than required, so a later pybind11 upgrade that
+        // changes the exception cannot quietly change the behaviour
+        // underneath it
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        std::string said;
+        bool raised = false;
+        try {
+            live.attr("__setitem__")(-1, "negative");
+        } catch (const py::error_already_set &caught) {
+            raised = true;
+            said = std::string(py::str(caught.value()));
+        }
+
+        INFO("raised=" << raised << " said=" << said);
+        REQUIRE(value.isArray());
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[0u].asString() == "zero");
+        REQUIRE(value[1u].asString() == "one");
+    }
+
+    SECTION("a NULL value with an integer key becomes an array of one") {
+        // The branch above setitem's shape test: a null takes the kind its
+        // key implies, and index 0 is then at size()
+        json::Value empty;
+        py::object live = py::cast(engine::python::IJson(&empty));
+
+        REQUIRE(raises(live, 0, "first").empty());
+        REQUIRE(empty.isArray());
+        REQUIRE(empty.size() == 1u);
+        REQUIRE(empty[0u].asString() == "first");
+
+        // And index 1 of a one-element array is still at size(), so it
+        // appends rather than refusing
+        REQUIRE(raises(live, 1, "second").empty());
+        REQUIRE(empty.size() == 2u);
+    }
+}
+
+//-----------------------------------------------------------------------------
+// AN ENDPOINT REACHED THROUGH THE HANDLE IS A HANDLE TOO.
+//
+// `loader.target` is protected; `loader.target.target` was not. An
+// endpoint-typed member came back as pybind's own view of IServiceEndpoint -
+// non-owning, because the class carries pybind11's default holder - so a
+// caller could keep it, read it after endLoad, and hold nothing that keeps it
+// alive.
+//
+// A loader's endpoint has no target of its own (only a pipeline task sets
+// one), so this case gives it one: a second loader's endpoint, kept alive here
+// for the whole case. That is deliberate - it makes the assertion about the
+// REFUSAL rather than about freed memory, so the old code fails it
+// deterministically by answering, with nothing undefined anywhere in the case
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::an endpoint reached through the handle refuses too") {
+    engine::python::LockPython lock;
+    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+
+    ILoader loader;
+    loader.beginLoad(pipes);
+    REQUIRE(loader.endpoint());
+
+    // The target read through the handle: another loader's endpoint, named
+    // apart from the first so the read below proves WHICH endpoint answered
+    ILoader other;
+    other.beginLoad(pipes);
+    REQUIRE(other.endpoint());
+    other.endpoint()->config.name = "nested-probe";
+    loader.endpoint()->target = other.endpoint();
+
+    py::object handle = py::cast(LoaderHandle{loader.handle()});
+
+    // Taken while the load is live, and kept
+    py::object nested = handle.attr("target");
+    REQUIRE_FALSE(nested.is_none());
+    REQUIRE(py::isinstance<LoaderHandle>(nested));
+    REQUIRE(py::cast<std::string>(nested.attr("name")) == "nested-probe");
+
+    // A callable taken off the nested handle before the end, as the plain
+    // handle's case does
+    py::object getPipe = nested.attr("getPipe");
+
+    loader.endLoad();
+
+    // The point of the case: the nested endpoint is refused through the handle
+    // that handed it out, although the endpoint itself is alive and well. The
+    // read must be forced, because attr() hands back a lazy accessor
+    REQUIRE_THROWS(py::cast<std::string>(nested.attr("name")));
+    REQUIRE_THROWS(getPipe());
+    REQUIRE(other.endpoint());
+    REQUIRE(other.endpoint()->config.name == "nested-probe");
 }
