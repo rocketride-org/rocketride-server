@@ -64,12 +64,18 @@ def execute_request(
     body: Optional[Dict[str, Any]] = None,
     timeout: Optional[float] = None,
     origin: Optional[Any] = None,
+    ca_bundle: Optional[str] = None,
+    ca_pem: str = '',
 ) -> Dict[str, Any]:
     """Execute an HTTP request and return a structured response.
 
     ``origin`` is the connection's (``ai.common.utils.ConnectionOrigin``) in the connection mode: the final URL,
     every path and query parameter applied, must be on its server and under its path, or nothing is resolved, no
     credential is attached and nothing is sent. None in every other mode.
+
+    ``ca_bundle`` is the file a connection that gives its own CA verifies against (that CA and the operator's only),
+    ``ca_pem`` that CA's text: a server whose certificate does not chain to it is refused in words. None and '' in
+    every other case, which verifies as before.
 
     Raises ``requests.RequestException`` on transport-level failures, and ``ConnectionOriginError`` (a
     ``ValueError``) for a URL off the connection's origin.
@@ -106,12 +112,15 @@ def execute_request(
         req_kwargs['timeout'] = min(timeout, MAX_TIMEOUT_SECONDS)
     else:
         req_kwargs['timeout'] = DEFAULT_TIMEOUT_SECONDS
+    if ca_bundle:
+        # The connection's own CA and the operator's only: the public roots are not in the file
+        req_kwargs['verify'] = ca_bundle
 
     transport_error = None
     try:
         resp = _request_with_validated_addresses(req_kwargs, validated_addresses)
     except requests.RequestException as error:
-        transport_error = _sanitize_transport_error(error)
+        transport_error = _pinned_refusal(error, ca_pem) or _sanitize_transport_error(error)
     if transport_error is not None:
         raise transport_error
     elapsed_ms = round((time.monotonic() - start) * 1000)
@@ -132,6 +141,21 @@ def _request_with_validated_addresses(req_kwargs: Dict[str, Any], addresses: tup
     """
     with pinned_session(addresses) as session:
         return session.request(**req_kwargs)
+
+
+def _pinned_refusal(error: requests.RequestException, ca_pem: str) -> Optional[requests.RequestException]:
+    """
+    A connection that gives its own CA, met by a server whose certificate does not chain to it: the reason in words.
+
+    Returns None when the connection gives no CA or the failure is another, so the usual sanitizing applies.
+    """
+    if not ca_pem.strip():
+        return None
+    # Deferred: an engine-path import, reached only on a connection that gives its own CA
+    from ai.common.utils.outbound import pinned_refusal
+
+    sentence = pinned_refusal(error, ca_pem)
+    return requests.ConnectionError(sentence) if sentence else None
 
 
 def _sanitize_transport_error(error: requests.RequestException) -> requests.RequestException:
