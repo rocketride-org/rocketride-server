@@ -778,6 +778,34 @@ def test_iterating_none_raises_when_the_generator_is_created():
     assert out['result'] is True
 
 
+def test_iterating_a_remembered_value_that_is_not_iterable_raises_when_the_generator_is_created():
+    """``(x for x in MISSING)`` raises TypeError at once, as in Python, though MISSING is a value from a module."""
+    out = execute_sandboxed(
+        'from dataclasses import MISSING\n'
+        'hit = False\ntry:\n    g = (x for x in MISSING)\nexcept TypeError:\n    hit = True\nresult = hit'
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] is True
+
+
+def test_items_of_a_value_from_a_module_are_checked_only_when_reached(stand_in):
+    """Control: a generator over a module's tuple is made without checking its items; the refused item (a module the
+    call does not allow) stops the script only when the generator reaches it, after the item before it.
+    """
+    code = (
+        f'import {_STAND_IN} as h\n'
+        'g = (x for x in h.PAIR)\n'
+        'print("made")\n'
+        'print(next(g))\n'
+        'second = next(g)\n'
+        'result = True'
+    )
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert out['stdout'].split() == ['made', 'os']
+    assert 'SandboxRefusal' in out['stderr']
+
+
 def test_slice_of_an_object_the_script_did_not_create_is_its_own(stand_in):
     """``x = MOD.LIST[:]`` is a copy, so the script may change it."""
     out = execute_sandboxed(

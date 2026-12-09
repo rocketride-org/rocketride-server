@@ -750,7 +750,11 @@ def _guarded_getiter(
     if ob is _BUILTINS_DICT:
         raise SandboxRefusal('The builtins are not available in the sandbox')
     ob = default_guarded_getiter(ob)
-    return _remembering(ob, granted, foreign, admitted) if _not_the_scripts(ob, foreign) else ob
+    if not _not_the_scripts(ob, foreign):
+        return ob
+    # The iterator is made here, so a value that cannot be iterated fails where the script iterates it (a generator
+    # expression included), not when the generator is first consumed. The item checks stay lazy.
+    return _remembering(iter(ob), granted, foreign, admitted)
 
 
 def _guarded_write(ob: Any, *, foreign: Dict[int, Any] | None = None) -> Any:
