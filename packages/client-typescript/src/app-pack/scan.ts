@@ -90,8 +90,9 @@ export async function probeAppFolder(folder: string): Promise<ScannedApp | null>
 		// file does not actually exist so consumers can trust the path.
 		let icon: string | undefined;
 		if (manifest.icon) {
-			const iconPath = path.join(folder, manifest.icon);
-			if (fs.existsSync(iconPath)) icon = iconPath;
+			// Dropped unless it is a file inside the app folder, so a consumer that reads this
+			// path is reading something the pack will carry (appAssetFile).
+			icon = appAssetFile(folder, manifest.icon).path;
 		}
 
 		// The slug is the app's local identity; a prefix an older manifest
@@ -248,6 +249,45 @@ export async function findApp(workspaceRoot: string, ref?: string, cwd: string =
 // =============================================================================
 // ICON
 // =============================================================================
+
+/**
+ * The file a manifest asset names, or the reason it names no file.
+ *
+ * Existence was the whole test, and three things pass existence that the pack cannot carry.
+ * `../icon.png` names a real file OUTSIDE the app folder, which is not packed, so the app would
+ * be published without the icon its manifest promises. An absolute path is worse than wrong:
+ * `path.join` discards the folder when the second part is absolute (Python's `os.path.join` does
+ * the same), so the check asked about a file on the developer's machine that has nothing to do
+ * with this app, and passed wherever that file happened to exist. A folder exists too, and is
+ * not an asset.
+ *
+ * Resolved lexically, so the answer is the path the pack will use and the two SDKs agree
+ * character for character; the file test itself follows a link, as reading the asset does.
+ *
+ * @param appFolder - Absolute path of the app folder.
+ * @param declared - The path as the manifest wrote it, with or without a leading `./`.
+ * @returns The absolute path, or the reason as a fragment that follows the asset name.
+ */
+export function appAssetFile(appFolder: string, declared: string): { path?: string; why?: string } {
+	const root = path.resolve(appFolder);
+	const resolved = path.resolve(root, declared.replace(/^\.\//, ''));
+	const rel = path.relative(root, resolved);
+	if (rel === '') return { why: 'is the app folder itself, not a file' };
+	// `..foo` is a name, not a step up: only `..` and `..<sep>` leave the folder
+	if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+		return { why: 'is not inside the app folder, so the pack would not carry it' };
+	}
+	let stat: fs.Stats | undefined;
+	try {
+		stat = fs.statSync(resolved);
+	} catch {
+		stat = undefined;
+	}
+	if (!stat) return { why: 'does not exist in the app folder' };
+	if (stat.isDirectory()) return { why: 'is a folder, not a file' };
+	if (!stat.isFile()) return { why: 'is not a regular file' };
+	return { path: resolved };
+}
 
 /**
  * Icon size ceiling for the data: URI conversion. The manifest can point at
