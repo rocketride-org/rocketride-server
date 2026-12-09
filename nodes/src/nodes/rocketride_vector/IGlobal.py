@@ -63,9 +63,9 @@ class IGlobal(IGlobalBase):
         Refuse a scope that is not one of the resolver's words, before any call reaches the door.
 
         The scope is configuration, never a parameter (C3), so it is checked
-        once here. An old value (``org``, ``team``, ``user``) names its new
-        spelling; the pipe conversion's ``doorScope`` rule normally rewrites it
-        before a run, so this is the backstop for a value it could not.
+        once here. A value from before the doors (``org``, ``team``, ``user``)
+        is refused like any other: nothing rewrites a stored value, and the
+        sentence names every form the setting takes instead.
 
         Raises:
             ValueError: The configured scope is not a scope word.

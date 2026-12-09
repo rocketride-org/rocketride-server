@@ -179,7 +179,19 @@ PATTERNED: Dict[str, Any] = {
         _leaf('prefix', 'prefix', type='string', default='rr:', pattern='^[A-Za-z0-9:_-]{0,127}:$'),
         _leaf('account', 'account', type='string', pattern='^[a-z0-9]{3,24}$', minLength=3, maxLength=24),
         _leaf('note', 'note', type='string', default='', pattern='^[ -~]*$'),
-        _leaf('label', 'label', type='string', default='x', pattern='^[a-z(((]$'),
+        # A leaf that says its form in words. The database nodes' scope pattern is 737 characters,
+        # so the pattern is no answer to give a person; this is the shape that carries a sentence.
+        _leaf(
+            'named',
+            'named',
+            type='string',
+            pattern='^[a-z]+$',
+            patternDescription='must be lower-case letters, nothing else',
+        ),
+        # An unterminated character class: a pattern neither engine can compile. Parentheses would
+        # NOT do -- '^[a-z(((]$' compiles in both, because a parenthesis inside a class is a
+        # literal, and a fixture that compiles would test the opposite of what it says.
+        _leaf('label', 'label', type='string', default='x', pattern='^[a-z$'),
         _leaf('count', 'count', type='integer', default=1, minimum=0),
     ],
 }

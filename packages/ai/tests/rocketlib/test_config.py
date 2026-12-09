@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import copy
+import re
 
 import pytest
 from rocketlib.config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, resolveConfig
@@ -899,7 +900,13 @@ class TestPattern:
     def test_a_pattern_that_does_not_compile_refuses_nothing(self):
         # The schema's defect, not the value's. Refusing every save over it would be worse than
         # checking nothing; a test over every shipped schema is what catches it, where it can be
-        # fixed. `label`'s pattern has unbalanced parentheses on purpose.
+        # fixed. `label`'s pattern is an unterminated character class on purpose.
+        label = next(leaf for leaf in PATTERNED['properties'] if leaf['name'] == 'label')
+        with pytest.raises(re.error):
+            # The control: a fixture that compiles would make this case assert the opposite of
+            # what it reads as. '^[a-z(((]$' was used here first and compiles in both engines.
+            re.compile(label['pattern'])
+
         assert resolveConfig(PATTERNED, {'label': 'anything at all'})['label'] == 'anything at all'
 
     def test_the_form_and_the_length_are_both_reported(self):
@@ -908,3 +915,45 @@ class TestPattern:
         problems = str(refused.value)
         assert 'at least 3 characters' in problems, problems
         assert 'must have the form' in problems, problems
+
+    def test_a_value_longer_than_the_search_limit_is_refused_on_its_length(self):
+        """A search costs time in the length of the value, so the length is bounded first.
+
+        ``note`` names no maxLength of its own and its pattern takes a printable value of any
+        length, so this is the leaf where the resolver's own limit is the only thing bounding the
+        work -- without it, a value of any size would be searched.
+        """
+        # At the limit, nothing has changed: the value resolves as before
+        assert len(resolveConfig(PATTERNED, {'note': 'a' * 1024})['note']) == 1024
+
+        with pytest.raises(ConfigError, match=r'"note" must be at most 1024 characters') as refused:
+            resolveConfig(PATTERNED, {'note': 'a' * 1025})
+
+        # The reason is the length and not the form, which is what says the value was never
+        # searched: its pattern would have taken it
+        assert 'must have the form' not in str(refused.value)
+
+    def test_a_leaf_that_says_its_form_in_words_is_refused_in_those_words(self):
+        """A pattern is no answer to give a person: the database nodes' is 737 characters.
+
+        So the refusal prints the leaf's own sentence where it has one, and the pattern stays the
+        fallback for a form short enough to read -- `prefix`, which has no sentence, still names
+        its pattern, and the case above holds it to that.
+        """
+        with pytest.raises(ConfigError) as refused:
+            resolveConfig(PATTERNED, {'named': 'NotLowerCase'})
+
+        problem = str(refused.value)
+        assert '"named" must be lower-case letters, nothing else' in problem, problem
+        assert '^[a-z]+$' not in problem, f'the pattern was printed as well as the sentence: {problem}'
+        # The value is still never repeated, sentence or not
+        assert 'NotLowerCase' not in problem
+
+    def test_a_leaf_that_names_its_own_maxlength_reports_that_length_once(self):
+        """The leaf's bound is the search limit, so the length must not be said twice."""
+        with pytest.raises(ConfigError) as refused:
+            resolveConfig(PATTERNED, {'account': 'a' * 25})
+
+        problems = str(refused.value)
+        assert problems.count('at most 24 characters') == 1, problems
+        assert 'must have the form' not in problems, problems

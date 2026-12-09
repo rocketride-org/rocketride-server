@@ -1557,12 +1557,18 @@ def test_the_iglobal_starts_on_a_scope_word_and_holds_nothing_after():
     assert vars(glb) == before
 
 
-@pytest.mark.parametrize('old, new', [('org', '@org'), ('team', '@team'), ('user', '@me')])
-def test_the_iglobal_refuses_an_old_scope_naming_the_new_word(old, new):
+@pytest.mark.parametrize('old', ['org', 'team', 'user'])
+def test_the_iglobal_refuses_a_value_from_before_the_doors(old):
+    """No rewriting and no advice of its own: refused, with every form the setting takes named.
+
+    These three used to be told which word replaced them. Nothing converts a stored value any
+    more, so they are simply not scope words -- and the sentence names @org, which is what the
+    commonest of them has to become.
+    """
     glb = object.__new__(IGlobal)
     glb._config_restricted = {'scope': old}
 
-    with pytest.raises(ValueError, match=re.escape(f'use {new}')):
+    with pytest.raises(ValueError, match=re.escape('Database must be @org (the organization)')):
         glb.beginGlobal()
 
 
@@ -1709,15 +1715,22 @@ def test_the_validator_reports_a_bad_table(monkeypatch, syntax_only):
     assert 'Table name' in warning
 
 
-@pytest.mark.parametrize('old, word', [('org', '@org'), ('team', '@team'), ('user', '@me')])
-def test_the_validator_names_the_new_word_for_an_old_scope(monkeypatch, old, word):
-    """The word the pipe conversion's doorScope rule writes for each old value."""
-    (warning,) = _validate({'scope': old}, monkeypatch)
-    assert 'old spelling' in warning and f'use {word}.' in warning
+@pytest.mark.parametrize('old', ['org', 'team', 'user'])
+def test_a_value_from_before_the_doors_is_refused_while_the_config_resolves(monkeypatch, old):
+    """These reach the person as the leaf's own sentence, from the resolver, before this validator.
+
+    The scope leaf carries the pattern in its schema, and the resolver holds a value to it while
+    resolving the config -- which is before a validator is asked anything. So an old value is no
+    longer a warning naming its replacement: it is a refusal naming every form the setting takes.
+    """
+    with pytest.raises(ConfigError, match=r'"scope" must be @org \(the default\)'):
+        _validate({'scope': old}, monkeypatch)
 
 
 def test_the_validator_takes_a_team_by_id_and_refuses_another_identity(monkeypatch):
     # =team/<tid> is a scope; before, it was refused here
     assert _validate({'scope': '=team/t-1'}, monkeypatch) == []
-    (warning,) = _validate({'scope': '=user/u-1'}, monkeypatch)
-    assert 'not database scopes' in warning
+    # And another identity is refused by the leaf's pattern as the config resolves, which is before
+    # this validator is reached -- so it is an error now rather than a warning
+    with pytest.raises(ConfigError, match=r'"scope" must be @org \(the default\)'):
+        _validate({'scope': '=user/u-1'}, monkeypatch)

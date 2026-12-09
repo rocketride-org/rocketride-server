@@ -31,6 +31,7 @@ reads it alike; each node's tests hold its services.json to it.
 """
 
 import re
+import unicodedata
 from typing import Any, Optional
 
 #: The whitespace around a team name, as a class body: every character Python's str.strip() removes (each c
@@ -40,29 +41,48 @@ from typing import Any, Optional
 _SPACE = r'\x09-\x0d\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000'
 _SPACES = f'[{_SPACE}]*'
 
+#: The whitespace of _SPACE that is also a control character (\x09 to \x0d and \x1c to \x1f), which is the part a
+#: name cannot hold: the name class below excludes \x00-\x1f and nothing else of _SPACE, so this is exactly the
+#: whitespace a name must stop at. A trailing whitespace run is written to begin with one of these for that
+#: reason -- see the name branch.
+_CONTROL_SPACE = r'\x09-\x0d\x1c-\x1f'
+
+#: The longest team name a scope may carry, in code points of the trimmed name once it is in Unicode's composed
+#: form. It is the longest name a team that EXISTS can have -- the hosted side has always taken 64 -- and not the
+#: limit a new team's name is held to, which is shorter (account.roots.TEAM_NAME_MAX_LENGTH): a scope has to be
+#: able to name a team that is already there, whatever it was called when it was made.
+SCOPE_NAME_MAX_LENGTH = 64
+
 #: The scope words the server's resolver takes (ai.modules.task.door_scope.scope_word): @me, @team, @org or
 #: @<team name>, any case, a team by its id (=team/<tid>, the kind in any case), and '', which an
-#: old pipe may still store and the pipe conversion rewrites to @org. A team name is read trimmed, as
+#: old pipe may still store and which is read as @org. A team name is read trimmed, as
 #: account.roots.check_team_name reads it: it is not empty, . or .., never starts with @ or =, never holds /, a
 #: backslash or a control character, and is never a root word, so @spec, @public and the retired @user are refused
 #: here as the server refuses them. A team id is one segment as account.roots.check_id holds it (not empty; no /,
 #: backslash or control character; not starting with @, = or .); =user/, =org/ and every other identity are
 #: refused (C16). The same text as the setting's services.json pattern (ECMA), written without inline flags so
-#: Python reads it alike, and with no \s, which the two read otherwise (_SPACE).
+#: Python reads it alike, and with no \s, which the two read otherwise (_SPACE). The name's own length is not in
+#: the pattern: a length is counted differently by the two engines (code points here, UTF-16 units in the panel),
+#: so scope_problem counts it and the leaf carries a maxLength.
+#:
+#: The name branch ends `(?:[control whitespace][whitespace]*)?` rather than a second `[whitespace]*`, and the
+#: reason is cost. A name may hold whitespace, so a plain trailing `[whitespace]*` after it could take any
+#: character the name itself could take: for a value of n spaces the two could be split n ways, and every split
+#: is tried before the value is refused (measured at 1.76s for a 20,000-space value, 0.0048s at 1,024). What a
+#: trailing run adds that the name cannot already match is only a run that STARTS at a control character, since
+#: those are the whitespace the name class excludes -- so writing it that way takes the same strings with nothing
+#: to try twice (0.0006s at 20,000). Equivalence is not asserted: test_door_scope_words holds the two forms to
+#: the same verdict over generated values.
 SCOPE_PATTERN = (
     rf'^(|@(?!{_SPACES}(?:[Ss][Pp][Ee][Cc]|[Pp][Uu][Bb][Ll][Ii][Cc]|[Uu][Ss][Ee][Rr]){_SPACES}$)'
     rf'(?!{_SPACES}\.\.?{_SPACES}$)'
-    rf'{_SPACES}[^{_SPACE}@=/\\\x00-\x1f][^/\\\x00-\x1f]*{_SPACES}'
+    rf'{_SPACES}[^{_SPACE}@=/\\\x00-\x1f][^/\\\x00-\x1f]*(?:[{_CONTROL_SPACE}]{_SPACES})?'
     r'|=[Tt][Ee][Aa][Mm]/[^@=./\\\x00-\x1f][^/\\\x00-\x1f]*)$'
 )
 SCOPE_WORD = re.compile(SCOPE_PATTERN)
 
 #: How the scope words read, for the sentence a wrong one gets
 SCOPE_WORDS = '@org (the default), @team, @me, @<team name> or =team/<team id>; an empty scope is read as @org'
-
-#: The values of the setting before scope words, each with the word that replaced it (task_convert's doorScope
-#: rule writes the same ones), so the sentence names the new spelling
-OLD_SCOPES = {'org': '@org', 'team': '@team', 'user': '@me'}
 
 
 def scope_problem(scope: Any) -> Optional[str]:
@@ -77,18 +97,34 @@ def scope_problem(scope: Any) -> Optional[str]:
         scope: The stored ``scope`` setting (None is read as empty).
 
     Returns:
-        The sentence for the person, naming the new spelling of an old value, or None.
+        The sentence for the person, which lists every form the setting takes, or None.
     """
-    # Step 1: a word the door takes, empty included (an old pipe's empty scope, which the pipe conversion rewrites to
-    # @org before the door is asked)
+    # Step 1: a word the door takes, empty included (an old pipe may still store an empty scope, which is read
+    # as @org)
     word = '' if scope is None else scope
     if isinstance(word, str) and SCOPE_WORD.fullmatch(word):
+        # A name the pattern takes can still be longer than any team that exists, because the pattern says nothing
+        # about length. Counted the way the server reads the name: trimmed, as account.roots.team_name_key trims
+        # it, and in Unicode's composed form, so the same name counts the same however it was typed. The limit is
+        # named and the name is not -- a value this long is as likely to be something pasted into the wrong field.
+        if word.startswith('@'):
+            name = unicodedata.normalize('NFC', word[1:].strip())
+            if len(name) > SCOPE_NAME_MAX_LENGTH:
+                return (
+                    f'scope is not a scope word: a team name is at most {SCOPE_NAME_MAX_LENGTH} characters '
+                    f'({SCOPE_WORDS})'
+                )
         return None
-    # Step 2: a value from before scope words is named with the word that replaced it
-    old = word.strip().lower() if isinstance(word, str) else ''
-    if old in OLD_SCOPES:
-        return f'scope {scope!r} is not a scope word: it is now written {OLD_SCOPES[old]} ({SCOPE_WORDS})'
+    # Step 2: anything else, with every form the setting takes. A value from before scope words (`org`, `team`,
+    # `user`) is refused here like any other: it is not rewritten and it gets no advice of its own, and the
+    # sentence names @org, which is what the commonest of them has to become.
     return f'scope {scope!r} is not a scope word: write {SCOPE_WORDS}'
 
 
-__all__ = ['OLD_SCOPES', 'SCOPE_PATTERN', 'SCOPE_WORD', 'SCOPE_WORDS', 'scope_problem']
+__all__ = [
+    'SCOPE_NAME_MAX_LENGTH',
+    'SCOPE_PATTERN',
+    'SCOPE_WORD',
+    'SCOPE_WORDS',
+    'scope_problem',
+]

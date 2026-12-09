@@ -97,6 +97,14 @@ UNCHECKED_TYPES = frozenset({'constant', 'oauth2', 'upload', 'secret', 'env', 'n
 #: control). A call whose map is not cached resolves it again; nothing is lost.
 OVERLAY_CACHE_SIZE = 64
 
+#: The longest value a schema's `pattern` is searched over when the leaf names
+#: no maxLength of its own. A search costs time in the length of the value, so
+#: an unbounded value is time a saved config can take from the resolver; past
+#: this the value is refused on its length and never searched. The longest
+#: patterned setting this tree ships is 65 characters, so nothing real is near
+#: it. A leaf that wants a different bound says so with maxLength.
+_PATTERN_SEARCH_LIMIT = 1024
+
 
 # ==== Errors =================================================================
 
@@ -451,15 +459,35 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
         # while a secret pasted into the wrong field must not be -- the same rule as the bounds.
         pattern = descriptor.get('pattern')
         if isinstance(pattern, str) and pattern:
-            try:
-                matched = re.search(pattern, value) is not None
-            except re.error:
-                # A pattern that does not compile is the schema's defect, not this value's, and
-                # refusing every save over it would be worse than checking nothing. It is caught
-                # where it can be fixed instead: a test compiles every pattern every node ships.
-                matched = True
-            if not matched:
-                problems.append(f'"{key}" must have the form {pattern}')
+            # The length is bounded BEFORE the search, because a search costs time in the length of
+            # the value: a pattern written without care can cost more than linearly, and the value
+            # arrives from whoever saved the config. The bound is the leaf's own maxLength where it
+            # names one, else a limit no patterned setting in this tree comes near. Over it the
+            # value is not searched at all and the length is reported, which is the honest reason;
+            # where the leaf names a maxLength, the line above has already reported it.
+            limit = descriptor.get('maxLength', _PATTERN_SEARCH_LIMIT)
+            if len(value) > limit:
+                if 'maxLength' not in descriptor:
+                    problems.append(f'"{key}" must be at most {limit} characters')
+            else:
+                try:
+                    matched = re.search(pattern, value) is not None
+                except re.error:
+                    # A pattern that does not compile is the schema's defect, not this value's, and
+                    # refusing every save over it would be worse than checking nothing. It is caught
+                    # where it can be fixed instead: a test compiles every pattern every node ships.
+                    matched = True
+                if not matched:
+                    # A pattern is unreadable for anything but the simplest form -- the database
+                    # nodes' scope pattern is 737 characters -- and a wall of regex where the node
+                    # used to give a sentence is a worse answer than no check at all. A leaf may
+                    # say its form in words with `patternDescription`, and that is what the person
+                    # is told; the pattern is the fallback, for a form short enough to read.
+                    says = descriptor.get('patternDescription')
+                    if isinstance(says, str) and says:
+                        problems.append(f'"{key}" {says}')
+                    else:
+                        problems.append(f'"{key}" must have the form {pattern}')
     elif kind == 'array':
         if 'minItems' in descriptor and len(value) < descriptor['minItems']:
             problems.append(f'"{key}" must have at least {descriptor["minItems"]} items')

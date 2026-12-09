@@ -40,7 +40,6 @@ from typing import Any, Mapping, Optional
 
 from rocketlib import IValidatorBase, warning
 
-from ai.common.door_scope_words import OLD_SCOPES as _OLD_SCOPES
 from ai.common.door_scope_words import SCOPE_WORD
 
 # Valid unquoted PostgreSQL identifier: letter/underscore start, alphanumeric/underscore body, max 63 chars.
@@ -75,18 +74,13 @@ def scope_problem(scope: Any) -> Optional[str]:
         scope: The configured ``scope`` (None is read as the empty word).
 
     Returns:
-        The sentence to report, naming the new spelling for an old value, or None.
+        The sentence to report, which lists every form the setting takes, or None.
     """
     word = '' if scope is None else scope
     if isinstance(word, str) and SCOPE_WORD.fullmatch(word):
         return None
-    shown = word.strip().lower() if isinstance(word, str) else ''
-    if shown in _OLD_SCOPES:
-        return (
-            f'Database {word!r} is the old spelling, from before the vector door: use {_OLD_SCOPES[shown]}. '
-            'The words are @org (the organization), @team (your default team), @me (your own), @<team name> and '
-            '=team/<team id>; an empty scope is read as @org.'
-        )
+    # A value from before the doors (`org`, `team`, `user`) is refused like any other: it is not rewritten and
+    # gets no advice of its own, and the sentence below names every form it could be meant to be.
     return (
         'Database must be @org (the organization), @team (your default team), @me (your own), '
         '@<team name> (a team you are a member of) or =team/<team id> (a team by its id); an empty scope is '
