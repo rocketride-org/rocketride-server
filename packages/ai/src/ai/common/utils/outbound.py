@@ -512,6 +512,87 @@ def connection_context(ca_pem: str = '', *, base: str = 'system', pinned: bool =
     return ssl_context(system_store=base == 'system', extra_pem=ca_pem)
 
 
+#: What a pinned connection's client says when its server's certificate does not chain to the connection's CA
+PINNED_REFUSAL = (
+    "The server's certificate is not signed by this connection's CA, the only authority it trusts: if the server "
+    'uses a public certificate, clear the CA field'
+)
+
+#: OpenSSL's verify results for a chain that reaches no trusted authority. An expired certificate (10) or one
+#: naming another host (62) is signed by the right authority and keeps its own error
+_UNTRUSTED_CHAIN = frozenset({2, 19, 20, 21})
+_UNTRUSTED_TEXT = (
+    'unable to get local issuer certificate',
+    'unable to get issuer certificate',
+    'self-signed certificate in certificate chain',
+    'self signed certificate in certificate chain',
+    'unable to verify the first certificate',
+)
+
+
+def chain_untrusted(error: BaseException) -> bool:
+    """
+    Whether an error, or one it was raised from or carries, is a certificate chain that reaches no trusted authority.
+
+    Read from ``ssl.SSLCertVerificationError``'s verify code where the error keeps it, else from OpenSSL's words
+    (a driver that reports only the text). An expired certificate, or one for another host, is not this.
+
+    Args:
+        error: The error a client raised.
+
+    Returns:
+        True for an untrusted chain.
+    """
+    seen: set = set()
+    stack: list = [error]
+    while stack:
+        current_error = stack.pop()
+        if current_error is None or id(current_error) in seen:
+            continue
+        seen.add(id(current_error))
+        if isinstance(current_error, ssl.SSLCertVerificationError):
+            return current_error.verify_code in _UNTRUSTED_CHAIN
+        text = str(current_error).lower()
+        if 'certificate verify failed' in text and any(words in text for words in _UNTRUSTED_TEXT):
+            return True
+        stack.extend((current_error.__cause__, current_error.__context__))
+        stack.extend(arg for arg in getattr(current_error, 'args', ()) if isinstance(arg, BaseException))
+    return False
+
+
+def pinned_refusal(error: BaseException, ca_pem: str) -> Optional[str]:
+    """
+    The sentence for a pinned connection's client whose server's certificate does not chain to the connection's CA.
+
+    Args:
+        error: The error the client raised.
+        ca_pem: The connection's CA ('' when it gives none).
+
+    Returns:
+        :data:`PINNED_REFUSAL`, or None when the connection gives no CA or the error is another.
+    """
+    return PINNED_REFUSAL if ca_pem.strip() and chain_untrusted(error) else None
+
+
+def _pinned_transport(context: ssl.SSLContext, proxy: Any) -> Any:
+    """An httpx transport on a pinned context that says :data:`PINNED_REFUSAL` for a chain it does not trust."""
+    import httpx
+
+    class _PinnedTransport(httpx.HTTPTransport):
+        """Sends as httpx does; a connect that fails on an untrusted chain says why, in words."""
+
+        def handle_request(self, request: Any) -> Any:
+            """Send; an untrusted chain is raised again as :data:`PINNED_REFUSAL`, the original kept as its cause."""
+            try:
+                return super().handle_request(request)
+            except httpx.ConnectError as error:
+                if chain_untrusted(error):
+                    raise httpx.ConnectError(PINNED_REFUSAL, request=request) from error
+                raise
+
+    return _PinnedTransport(verify=context, proxy=proxy, trust_env=False)
+
+
 def connection_httpx_kwargs(
     ca_pem: str = '',
     *,
@@ -536,7 +617,10 @@ def connection_httpx_kwargs(
     """
     kwargs = httpx_kwargs(system_store=base == 'system', extra_pem=ca_pem, verify=verify, proxy_type=proxy_type)
     if pinned and ca_pem.strip() and kwargs.get('verify') is not False:
-        kwargs['verify'] = connection_context(ca_pem, base=base, pinned=True)
+        # One transport carries the pinned context and the operator's proxy (a client given a transport takes
+        # neither from its own keywords), and says PINNED_REFUSAL for a server its CA does not sign
+        context = connection_context(ca_pem, base=base, pinned=True)
+        return {'trust_env': False, 'transport': _pinned_transport(context, kwargs.get('proxy'))}
     return kwargs
 
 

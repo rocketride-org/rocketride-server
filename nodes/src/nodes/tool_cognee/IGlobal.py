@@ -93,7 +93,7 @@ class IGlobal(IGlobalBase):
 
         # The calls name /api/v1/...; each sends its own timeout (the call's request_timeout)
         self.client = httpx.Client(
-            **connection_httpx_kwargs(ca_pem, base='system' if ca_pem else 'certifi', verify=True),
+            **connection_httpx_kwargs(ca_pem, base='system' if ca_pem else 'certifi', pinned=True, verify=True),
             cookies=no_cookies(),
             base_url=fields['url'],
             headers=headers,
