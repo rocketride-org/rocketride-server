@@ -91,6 +91,20 @@ void MsNode::updateConfig(std::shared_ptr<MsConfig> msConfig) noexcept {
 ///		Error
 //------------------------------------------------------------------
 Error MsNode::requestToken() noexcept {
+    // THE CONNECTION IS ASKED FOR AGAIN FIRST, in connection mode, and
+    // deliberately before the token lock below: the fetch blocks on the
+    // server and takes the GIL, and holding this node's lock across it would
+    // make the engine's own Python work wait on a network round trip. Asking
+    // again is what picks up a secret rotated between two sign-ins, and the
+    // fetch re-checks the tenant, so a connection edited to another tenant
+    // between a start and a refresh is refused rather than signed in with.
+    //
+    // It costs a round trip only when the token has expired, because that is
+    // the only time this function signs in at all
+    if (m_msConfig->m_fromConnection && m_msConfig->m_refresh
+        && m_msConfig->m_expires_at <= std::time(0))
+        if (auto ccode = m_msConfig->m_refresh()) return ccode;
+
     // The sign-in and Graph endpoints, both before any secret is sent: a test
     // stand-in that is not loopback refuses the client (msEndpoint)
     auto signIn = msEndpoint("RR_TEST_MS_LOGIN_URL", GRAPH_API_OAUTH_ENDPOINT);
