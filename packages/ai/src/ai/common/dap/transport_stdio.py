@@ -377,8 +377,10 @@ class TransportStdio(TransportBase):
         holds this transport through the base reaches it by that declaration
         (``ConnectionMixin._internal_disconnect``), so the declaration is what has to be true.
 
-        Draining is set synchronously, before any suspension, so ``is_draining()`` answers True
-        from the moment the close begins rather than once the task happens to be scheduled.
+        ``_draining`` is set synchronously, before any suspension, so it reads True from the moment
+        the close begins rather than once the task happens to be scheduled. It is the flag and not
+        an accessor because this base has none: the reader of that flag is the client package's own
+        drain logic, which is where an accessor for it belongs.
 
         Safe to call more than once, which the base also asks for, and this is what makes that
         true: a second call while the first teardown is still running returns THAT task rather
