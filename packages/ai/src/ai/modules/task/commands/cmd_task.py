@@ -59,7 +59,7 @@ from ai.account.audience import deploy_scope_of
 from ai.account.base import AccountBase
 from ai.account.roots import KIND_ME, KIND_TEAM, format_root
 from ai.modules.task.address import build_address
-from ai.account.models import home_team, resolve_run_permissions
+from ai.account.models import home_team, run_view
 from ai.constants import CONST_TEARDOWN_WAIT_TIMEOUT
 from ..address import in_endpoint_scope, validate_app_id
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
@@ -656,13 +656,22 @@ class TaskCommands(DAPConn):
                 team_id, _kind = deploy_scope_of(team_id, str(info.userId or ''))
                 root = '' if team_id else '@me'
 
-            # Verify permission against the requested scope: the named team
-            # for a team lookup, the caller's default context otherwise
-            # (prior art: cmd_log._verify_log_access).
+            # The credential's own scope for the requested scope: the named
+            # team for a team lookup, the caller's grants otherwise. task.data
+            # is enough here: whose control answers is decided below by the
+            # resolver, whose task.monitor asks run_view (the caller's own
+            # control, an org run's included; a run with no caller only for
+            # whoever sees it)
             if team_id:
-                self.verify_team_permission(team_id, 'task.monitor')
+                try:
+                    self.verify_team_permission(team_id, 'task.monitor')
+                except PermissionError:
+                    self.verify_team_permission(team_id, 'task.data')
             else:
-                self.verify_permission('task.monitor')
+                try:
+                    self.verify_permission('task.monitor')
+                except PermissionError:
+                    self.verify_permission('task.data')
 
             # ONE resolver (plan 3.2): the address is the caller's developer
             # id, the short pipe id and the source, rooted at the scope the
@@ -723,18 +732,19 @@ class TaskCommands(DAPConn):
         try:
             tasks = []
 
-            # Iterate all tasks the caller may see: user-owned runs (dev and
-            # @me deploys) are OWNER-ONLY — the caller's own runs stay
-            # visible across an org switch (identity, not team, is the key)
-            # and a teammate's personal runs never appear; team-owned deploy
-            # runs list for anyone with permissions on the run's team.
+            # Iterate all tasks the caller sees, by THE one rule (run_view):
+            # their own runs (across an org switch: identity, not team, is the
+            # key; an org run they call included), the runs of a team they
+            # hold the team view of (team.admin or task.monitor on it), and
+            # as an org admin every run of the org; a teammate's personal run
+            # appears to nobody but its owner and the org's admins.
             # Authorization is PER RUN — a global verify_permission here
             # would evaluate the caller's current dev-team context and hide
             # their own private runs after an org or dev-team switch. A key
             # with an endpoints scope lists only the runs inside it.
             endpoints = getattr(self._account_info, 'endpoints', None)
             for control in self._server._task_control.values():
-                if 'task.monitor' not in resolve_run_permissions(self._account_info, control):
+                if run_view(self._account_info, control) is None:
                     continue
                 if not in_endpoint_scope(endpoints, control.address):
                     continue

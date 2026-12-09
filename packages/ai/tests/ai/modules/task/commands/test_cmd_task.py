@@ -751,6 +751,88 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
     assert response['body']['tasks'][0]['description'] == 'RocketRide DTC MCP Tool'
 
 
+def _visible_run(address, owner_kind, caller_id, *, team_id='team-1', org_id='org-1'):
+    """A running control as the task list reads it, for the visibility cases below."""
+    from rocketride import TASK_STATE
+
+    status = SimpleNamespace(state=TASK_STATE.RUNNING.value, status='running')
+    owner_id = {'user': caller_id, 'team': team_id, 'org': org_id}[owner_kind]
+    return SimpleNamespace(
+        address=address,
+        control_id=f'{abs(hash(address)):032x}'[:32],
+        userId=caller_id,
+        teamId=team_id if owner_kind != 'org' else '',
+        orgId=org_id,
+        caller_id=caller_id,
+        run_kind='dev' if owner_kind == 'user' else 'deploy',
+        owner_kind=owner_kind,
+        owner_id=owner_id,
+        owner=f'={owner_kind}/{owner_id}',
+        pinned_version=None,
+        run_identity=lambda: {'address': address, 'rung': owner_kind},
+        audience='',
+        source='src',
+        pipeline={'name': address},
+        deployment=None,
+        task=MagicMock(),
+        engine_state='running',
+        status_view=lambda: vars(status),
+        dormant=False,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'team_perms, org_admin, expected',
+    [
+        # own: a plain member lists only their own runs, their call of an org publication included
+        (['task.data'], False, {'acme.p.own_org_call'}),
+        # team: task.monitor or team.admin on team-1 adds the team's other callers, never a personal run
+        (['task.monitor'], False, {'acme.p.own_org_call', 'acme.p.teammate_team_run'}),
+        (['team.admin'], False, {'acme.p.own_org_call', 'acme.p.teammate_team_run'}),
+        # org: an org admin lists every run of org-1, a member's personal run included, never org-2's
+        (
+            [],
+            True,
+            {'acme.p.own_org_call', 'acme.p.teammate_team_run', 'acme.p.teammate_personal', 'acme.p.teammate_org_call'},
+        ),
+    ],
+)
+async def test_on_rrext_get_tasks_lists_what_run_view_sees(team_perms, org_admin, expected):
+    """The task list asks run_view: own, team and org views each list what they see, and nothing else."""
+    runs = [
+        _visible_run('acme.p.own_org_call', 'org', 'user-1'),
+        _visible_run('acme.p.teammate_team_run', 'team', 'user-2'),
+        _visible_run('acme.p.teammate_personal', 'user', 'user-2'),
+        _visible_run('acme.p.teammate_org_call', 'org', 'user-2'),
+        _visible_run('acme.p.other_org_personal', 'user', 'user-3', team_id='team-9', org_id='org-2'),
+    ]
+    server = MagicMock()
+    server._task_control = {run.address: run for run in runs}
+    organization = {
+        'id': 'org-1',
+        'permissions': ['org.admin'] if org_admin else [],
+        'teams': [{'id': 'team-1', 'permissions': team_perms}],
+    }
+    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=organization), server=server)
+
+    response = await TaskCommands.on_rrext_get_tasks(conn, {})
+
+    assert {task['address'] for task in response['body']['tasks']} == expected
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_get_tasks_lists_nothing_to_a_person_who_sees_nothing():
+    """A member of another org, its admin included, lists none of these runs."""
+    runs = [_visible_run('acme.p.org_call', 'org', 'user-2'), _visible_run('acme.p.team_run', 'team', 'user-2')]
+    server = MagicMock()
+    server._task_control = {run.address: run for run in runs}
+    organization = {'id': 'org-7', 'permissions': ['org.admin'], 'teams': []}
+    conn = _make_conn(account_info=_account_info(user_id='user-8', organization=organization), server=server)
+
+    assert (await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks'] == []
+
+
 # ---------------------------------------------------------------------------
 # A published pipeline's source is its publisher's (R176)
 # ---------------------------------------------------------------------------

@@ -57,7 +57,13 @@ import asyncio
 from typing import TYPE_CHECKING, Dict, Any, List, Optional
 from ai.common.dap import DAPConn, TransportBase
 from ai.account.audience import deploy_scope_of, parse_audience
-from ai.account.models import resolve_org_permissions, resolve_run_permissions, resolve_task_permissions
+from ai.account.models import (
+    RUN_VIEW_OWN,
+    resolve_org_permissions,
+    resolve_run_permissions,
+    resolve_task_permissions,
+    run_view,
+)
 from rocketride import EVENT_TYPE, TASK_STATE, TASK_STATUS
 from ..address import in_endpoint_scope
 from ai.account.app_deploy import _developer_id_of
@@ -335,18 +341,28 @@ class MonitorCommands(DAPConn):
         # Get the task by its registry key
         control = self._server.control_by_key(key)
 
-        # SSE events need data access, every other event monitor access, and
-        # both the credential and the run must grant it. The credential check
-        # holds a scoped key to its own permissions; the run check follows the
-        # run's owner (plan 8.3): a user-owned run delivers only to its owner,
-        # a team-owned run to the members holding the permission on that team,
-        # an org-owned run's monitor events to the org admins, while the
-        # caller it runs for holds task.data on it and receives its SSE only.
-        # A key with an endpoints scope receives only the runs inside it.
-        required = 'task.data' if event_type == EVENT_TYPE.SSE else 'task.monitor'
-        self.verify_permission(required)
-        if required not in resolve_run_permissions(self._account_info, control):
+        # Whether this person sees the run at all is THE one rule (run_view):
+        # the caller their own run in full, the team view (team.admin or
+        # task.monitor on the run's team) that team's runs, an org admin every
+        # run of the org; nobody else receives another caller's events.
+        view = run_view(self._account_info, control)
+        if view is None:
             return
+
+        # The credential keeps to its own scope (_credential_admits): its own
+        # run reaches a key holding task.monitor or task.data (a data key that
+        # opened its own run receives that run's events); another's run needs
+        # task.monitor, its SSE task.data, and SSE, a run's data, also needs
+        # task.data on the run, as before. A key with an endpoints scope
+        # receives only the runs inside it.
+        if view == RUN_VIEW_OWN:
+            if not self._credential_admits(view):
+                return
+        else:
+            required = 'task.data' if event_type == EVENT_TYPE.SSE else 'task.monitor'
+            self.verify_permission(required)
+            if event_type == EVENT_TYPE.SSE and 'task.data' not in resolve_run_permissions(self._account_info, control):
+                return
         if not in_endpoint_scope(getattr(self._account_info, 'endpoints', None), control.address):
             return
 
@@ -358,7 +374,8 @@ class MonitorCommands(DAPConn):
         # Build the base owner-scoped key: events land on the key of the
         # run's OWNER (team for @team deploys, user for dev and @me), so a
         # dev run, an @me deploy, and a @team deploy of the same pipeline
-        # never alias in the keyspace.
+        # never alias in the keyspace. Every match below, '*' included,
+        # carries only a run this connection sees (run_view above).
         project_key = owner_key(
             control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
         )
@@ -402,31 +419,57 @@ class MonitorCommands(DAPConn):
 
         return
 
+    def _credential_admits(self, view: Optional[str]) -> bool:
+        """
+        Whether this connection's credential reaches a run seen in ``view``: its own scope, beside ``run_view``.
+
+        A person's own run reaches a credential holding ``task.monitor`` or
+        ``task.data`` (a data key that opened its own run receives that run's
+        events); a run seen through the team or org view needs
+        ``task.monitor``. ``verify_permission`` is the union over the
+        person's teams, so it never decides WHICH runs are seen, only what
+        the key may carry.
+
+        Args:
+            view: The run's view (``run_view``); None, for no run named,
+                asks whether the credential could reach any run (its own).
+
+        Returns:
+            bool: True when the credential admits the view.
+        """
+        wanted = ('task.monitor',) if view not in (None, RUN_VIEW_OWN) else ('task.monitor', 'task.data')
+        for perm in wanted:
+            try:
+                self.verify_permission(perm)
+                return True
+            except PermissionError:
+                continue
+        return False
+
     def _may_monitor(self, control: 'TaskControl | None' = None) -> bool:
         """
-        Return True when this connection holds ``task.monitor``, on the given run when one is named.
+        Return True when this connection sees the named run and its credential admits that view.
 
         Catch-up events carry the same payloads as the live SUMMARY and TASK
         events, so they are held to the rule ``send_task_event`` applies to
-        those types: the credential holds ``task.monitor``, and so does the
-        caller on the run (``resolve_run_permissions``; the caller of an org
-        run holds ``task.data`` on it and nothing more). A credential without
-        it is skipped quietly, the way ``broadcast_task_event`` skips it for
-        live events: the subscription still stands (a machine key scoped to
-        ``task.data`` subscribes for its data pipe's SSE and nothing else).
+        those types: the person sees the run (``run_view``: their own, their
+        team view's, their org's as its admin) and the credential admits that
+        view (``_credential_admits``). A credential that does not is skipped
+        quietly, the way ``broadcast_task_event`` skips it for live events:
+        the subscription still stands.
 
         Args:
-            control: The run the catch-up describes; None checks the
-                credential alone.
+            control: The run the catch-up describes; None asks whether the
+                credential could reach any run (each row of the running
+                snapshot is then judged on its own).
 
         Returns:
             bool: True if the connection may receive monitor events (of that run).
         """
-        try:
-            self.verify_permission('task.monitor')
-        except PermissionError:
-            return False
-        return control is None or 'task.monitor' in resolve_run_permissions(self._account_info, control)
+        if control is None:
+            return self._credential_admits(None)
+        view = run_view(self._account_info, control)
+        return view is not None and self._credential_admits(view)
 
     async def _send_updates(
         self,
@@ -563,11 +606,10 @@ class MonitorCommands(DAPConn):
         tasks: List[Dict[str, Any]] = []
         endpoints = getattr(self._account_info, 'endpoints', None)
         for token, target in self._server._task_control.items():
-            # Skip runs the caller may not monitor (run-scoped:
-            # user-owned runs are owner-only; team runs need the
-            # permission on their team; org runs are their admins';
-            # a scoped key sees only the runs inside its endpoints)
-            if 'task.monitor' not in resolve_run_permissions(self._account_info, target):
+            # Skip runs the caller does not see (run_view: their own, the
+            # team view's, an org admin's; a scoped key sees only the runs
+            # inside its endpoints)
+            if not self._may_monitor(target):
                 continue
             if not in_endpoint_scope(endpoints, target.address):
                 continue
@@ -717,8 +759,9 @@ class MonitorCommands(DAPConn):
             # The control id the client was handed, or an address (bare or
             # rooted) resolved under the caller's account through THE
             # resolver, registered controls only (plan 3.2, 7.5; run-scoped
-            # either way: a user-owned run is subscribable only by its owner;
-            # a team-owned run by anyone with task.monitor on the run's team)
+            # either way: task.monitor there asks run_view, so a run is
+            # subscribable by whoever sees it, and delivery filters each
+            # event by the same rule)
             resolution = await self._server.resolve_target(info, token, 'task.monitor', mode=RESOLVE_ATTACH)
             control = resolution.control
 

@@ -473,13 +473,34 @@ async def test_scoped_key_cannot_subscribe_outside_its_scope():
 
 
 @pytest.mark.asyncio
-async def test_data_only_scoped_key_is_sent_no_status_or_task_list():
-    """A scoped key without task.monitor receives neither the run's status nor the task list."""
+async def test_data_only_scoped_key_is_sent_its_own_runs_status_and_task_list():
+    """A scoped key holding task.data alone receives its OWN run's status and task list (run_view 'own'), in scope only."""
     conn = await _monitor_conn(_scoped_identity(permissions=('task.data',)))
 
     await _dispatch(conn, 'rrext_monitor', {'token': ADDRESS, 'types': ['SUMMARY', 'TASK', 'SSE']})
 
-    assert [m for m in _sent(conn) if m['type'] == 'event'] == []
+    events = {m['event']: m['body'] for m in _sent(conn) if m['type'] == 'event'}
+    assert list(events) == ['apaevt_status_update', 'apaevt_task']
+    assert [task['id'] for task in events['apaevt_task']['tasks']] == ['task-in']
+
+
+@pytest.mark.asyncio
+async def test_data_only_scoped_key_is_sent_nothing_of_another_callers_run():
+    """Another caller's run of the same team, seen through no view of the key's person, sends nothing."""
+    conn = await _monitor_conn(_scoped_identity(permissions=('task.data',)))
+    for run in conn._server._task_control.values():
+        run.caller_id = 'someone-else'
+        run.userId = 'someone-else'
+
+    conn._monitors = {'*': EVENT_TYPE.SUMMARY | EVENT_TYPE.TASK}
+
+    await conn.send_task_event(
+        EVENT_TYPE.SUMMARY, f'team.team-1.owner-1.{ADDRESS}', {'event': 'apaevt_status_update', 'body': {}}
+    )
+    await conn._send_updates(None, EVENT_TYPE.NONE, EVENT_TYPE.TASK)
+
+    events = {m['event']: m['body'] for m in _sent(conn) if m['type'] == 'event'}
+    assert list(events) == ['apaevt_task'] and events['apaevt_task']['tasks'] == []
 
 
 # =============================================================================
