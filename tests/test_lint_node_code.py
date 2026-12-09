@@ -4853,3 +4853,127 @@ def outbound_messages(node):
     warnings = []
     found = LINT.lint_node(node, warnings)
     return [f.message for f in sorted([*found, *warnings], key=lambda f: f.line) if f.rule == 'outbound-client']
+
+
+# -----------------------------------------------------------------------------
+# outbound-client: urllib sends on the helper's opener
+# -----------------------------------------------------------------------------
+
+#: The Microsoft 365 client's shape before it took the helper: a module opener with no proxy from anywhere
+_GRAPH_OPENER = """
+import urllib.request
+
+
+class _AuthStrippingRedirectHandler(urllib.request.HTTPRedirectHandler):
+    pass
+
+
+_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _AuthStrippingRedirectHandler)
+
+
+def _urlopen(req, timeout=30):
+    return _opener.open(req, timeout=timeout)
+"""
+
+#: The image orientation download's shape before it took the helper: an opener per call, with no proxy either
+_MODEL_FETCH = """
+import urllib.request
+
+
+def _fetch(url, target):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(url, timeout=30) as response:
+        return response.read()
+"""
+
+
+def test_an_opener_built_with_no_proxies_takes_none_of_the_operators_either(tmp_path):
+    # An empty ProxyHandler keeps the environment out, and the operator's proxy and CA out with it
+    graph = outbound_found(named_node(tmp_path / 'graph', 'tool_microsoft_365', {'graph_client.py': _GRAPH_OPENER}))
+    model = outbound_found(named_node(tmp_path / 'model', 'image_orient', {'detect.py': _MODEL_FETCH}))
+    assert graph == [
+        ('graph_client.py', 9, 'urllib.request.build_opener()'),
+        ('graph_client.py', 9, 'urllib.request.ProxyHandler()'),
+    ]
+    assert model == [
+        ('detect.py', 6, 'urllib.request.build_opener()'),
+        ('detect.py', 6, 'urllib.request.ProxyHandler()'),
+    ]
+
+
+def test_every_spelling_of_a_urllib_opener_is_a_finding(tmp_path):
+    # Read through the file's imports, as the root calls are
+    source = """
+import urllib.request
+import urllib.request as ur
+from urllib import request
+from urllib.request import HTTPSHandler, build_opener as make
+
+
+def send(url, context):
+    urllib.request.urlopen(url)
+    ur.install_opener(ur.OpenerDirector())
+    request.urlopen(url)
+    return make(HTTPSHandler(context=context))
+"""
+    found = outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source}))
+    assert sorted((line, text) for _, line, text in found) == [
+        (9, 'urllib.request.urlopen()'),
+        (10, 'ur.OpenerDirector()'),
+        (10, 'ur.install_opener()'),
+        (11, 'request.urlopen()'),
+        (12, 'HTTPSHandler()'),
+        (12, 'make()'),
+    ]
+
+
+def test_a_star_import_from_urllib_request_is_a_finding(tmp_path):
+    source = """
+from urllib.request import *
+
+
+def send(url):
+    return urlopen(url)
+"""
+    found = outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source}))
+    assert [(line, text) for _, line, text in found] == [(2, 'from urllib.request import *')]
+
+
+def test_the_helpers_opener_passes_with_a_handler_of_the_nodes_own(tmp_path):
+    # The Microsoft 365 client's redirect handler goes to the helper; a function that answers the helper's opener
+    # (the Google client's broker opener) is clean too, and a request built by hand is not an opener
+    source = """
+import urllib.request
+
+from ai.common.utils.outbound import urllib_opener
+
+
+class _AuthStrippingRedirectHandler(urllib.request.HTTPRedirectHandler):
+    pass
+
+
+def _urlopen(req, timeout=30):
+    return urllib_opener(_AuthStrippingRedirectHandler).open(req, timeout=timeout)
+
+
+def _broker_opener():
+    return urllib_opener()
+
+
+def fetch(url):
+    with urllib_opener().open(urllib.request.Request(url), timeout=30) as response:
+        return response.read()
+"""
+    assert outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source})) == []
+
+
+def test_a_urllib_finding_says_to_send_on_the_helpers_opener(tmp_path):
+    source = """
+import urllib.request
+
+
+def send(url):
+    return urllib.request.urlopen(url)
+"""
+    (message,) = outbound_messages(named_node(tmp_path, 'fixture_node', {'client.py': source}))
+    assert 'urllib_opener' in message and "operator's outbound proxy and CA bundle" in message
