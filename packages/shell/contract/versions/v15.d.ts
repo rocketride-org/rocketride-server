@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-09T02:44:58.370Z
-// Source commit: b8b0cc9d701668793e38af05370ae3676a65f011
+// Generated:     2026-12-09T03:08:58.876Z
+// Source commit: 29d367b54151cf2f6c4248faf4cac763649f2048
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -2163,6 +2163,11 @@ export interface PipelineComponent {
     control?: PipelineControlConnection[];
 }
 /**
+ * The pipeline format marker every pipeline document carries in its root
+ * `schema` field; 2 is the current format.
+ */
+export declare const PIPELINE_FORMAT_SCHEMA = 2;
+/**
  * Pipeline configuration for RocketRide data processing workflows.
  *
  * Defines a complete pipeline with components, data flow connections,
@@ -2175,6 +2180,8 @@ export interface PipelineConfig {
     name?: string;
     /** Pipeline description */
     description?: string;
+    /** The pipeline format marker: {@link PIPELINE_FORMAT_SCHEMA} (2) for the current format. */
+    schema?: number;
     /** Pipeline version number */
     version?: number;
     /** Array of pipeline components that process data */
