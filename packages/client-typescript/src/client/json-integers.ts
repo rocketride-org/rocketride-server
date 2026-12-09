@@ -31,17 +31,19 @@
  * client -- reading the same file with Python's arbitrary-precision ints -- gets
  * the value that was written. One file, two clients, two answers.
  *
- * Both callers read a file that someone else owns, so neither may round it:
+ * The caller reads a file someone else owns, so it may not round it: `packPipe`
+ * ships the pipe's own bytes in the zip while sending a dict parsed from those
+ * same bytes beside it, so a rounded literal makes the artifact and the dict
+ * disagree about the pipeline they describe -- and the zip, which carries the
+ * exact digits, is the one the server snapshots.
  *
- * - the node converter REWRITES the file it read, so a rounded literal would be
- *   written back as the rounded value and the original digits lost;
- * - `packPipe` ships the pipe's own bytes in the zip while sending a dict parsed
- *   from those same bytes beside it, so a rounded literal makes the artifact and
- *   the dict disagree about the pipeline they describe -- and the zip, which
- *   carries the exact digits, is the one the server snapshots.
+ * `packPipe` is the only caller now. The node converter was the other one, and it
+ * had the stronger reason -- it REWROTE the file it read, so a rounded literal was
+ * written back and the original digits lost -- but it has been removed with the
+ * rest of the pipeline conversion.
  *
  * Lives here because `src/client` is the one directory both the CLI's tsconfig and
- * the package's own tsconfig compile, so one copy can serve both callers.
+ * the package's own tsconfig compile, which is why one copy could serve both.
  *
  * @module
  */
