@@ -391,12 +391,23 @@ TEST_CASE("util::a sealed environment is not read, whoever asks") {
 
     SECTION("a macro is left exactly as written, or expanded, by the latch") {
         // expand() takes its argument BY VALUE and returns the result, so
-        // the answer is what it hands back - not what was passed in. The
-        // first version of this section discarded the return and asserted
-        // on the unchanged input, which would have passed whether the
-        // environment was sealed or not; the compiler's [[nodiscard]]
-        // warning on that line is what found it
-        const Text before{"$ENV[SOME_KEY_THAT_IS_NOT_SET]"};
+        // the answer is what it hands back - not what was passed in. An
+        // earlier version discarded the return and compared the input with
+        // a copy of itself, which was true either way.
+        //
+        // THE KEY IS ONE THIS SECTION SETS ITSELF, and that is not a
+        // convenience. An unset key reaches an always-on assertion inside
+        // expandEnvInplace ("Invalid env added to vars") that calls
+        // std::abort, so a section expanding one does not fail - it takes
+        // the whole test binary down, which is what it did in the full run
+        // while passing under a filter that does not match this case's
+        // name. Removing that assertion is a separate change; this section
+        // is about the latch, so it uses a key that exists and leaves the
+        // unset path to the change that fixes it
+        const Text name{"RR_TEST_LATCH_PROBE"};
+        plat::setEnv(name, "probe-value");
+
+        const Text before{"$ENV[RR_TEST_LATCH_PROBE]"};
         const Text after = vars.expand(before);
 
         if (sealed) {
@@ -405,10 +416,10 @@ TEST_CASE("util::a sealed environment is not read, whoever asks") {
             // that runs on nothing
             REQUIRE(after == before);
         } else {
-            // Unsealed, this process reads its environment as it always has.
-            // The key is not set, so this is also B2's path and must not
-            // abort - which is that row's case, not this one's
-            SUCCEED("not sealed: the environment is this engine's own");
+            // Unsealed, this process reads its environment as it always
+            // has - asserted, rather than merely not crashing, so the
+            // section says something on the engine every developer runs
+            REQUIRE(after == "probe-value");
         }
     }
 }
