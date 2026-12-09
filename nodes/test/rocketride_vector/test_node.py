@@ -1399,10 +1399,16 @@ def test_the_instance_builds_one_store_on_its_door_for_the_config_scope(door):
     assert inst._store() is store and door.scopes == ['@Development']
 
 
-@pytest.mark.parametrize('scope', ['', '@team', '@org', '@me'])
+@pytest.mark.parametrize('scope', ['@team', '@org', '@me'])
 def test_every_scope_word_is_handed_to_the_door_as_written(door, scope):
     _instance(door, scope=scope)._store()
     assert door.scopes == [scope]
+
+
+def test_an_empty_scope_reaches_the_orgs_database_never_the_callers_own(door):
+    """An empty scope is read as @org, as the setting says: the door gets '@org', not the empty word (the caller's own)."""
+    _instance(door, scope='')._store()
+    assert door.scopes == ['@org']
 
 
 def test_two_instances_of_one_iglobal_build_their_own_stores(door):
