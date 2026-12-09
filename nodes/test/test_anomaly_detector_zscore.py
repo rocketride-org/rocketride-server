@@ -240,10 +240,19 @@ class TestEquivalence:
         """The maximum window over 3x its size (crossing recomputes) stays 4dp-exact.
 
         The detector takes all 30000 values; the oracle, a two-pass sum over up
-        to 10000 values, is compared where the window fills, on both sides of
-        each recompute (every 10000 values, the drift between them is largest
-        just before one) and at every 250th step. Comparing at every step cost
-        about 3e8 oracle operations, two minutes on a Linux runner.
+        to 10000 values, is compared at these steps, each for a reason:
+
+        - the first 50, where the window fills and the guard strings (too few
+          values) give way to the numeric branch;
+        - 25 on each side of every recompute (every 10000 values): the running
+          sums drift most just before one, and just after one they must agree
+          with the rebuilt sums;
+        - every 250th step, 40 per window, so that a drift that shows between
+          recomputes, or a step where the window stops growing and starts to
+          slide, is still caught.
+
+        Comparing at every step cost about 3e8 oracle operations, two minutes
+        on a Linux runner.
         """
         rng = random.Random(2024)
         values = [rng.gauss(0.0, 1.0) for _ in range(30000)]  # 3x window; crosses recompute
