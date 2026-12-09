@@ -4034,6 +4034,30 @@ async def test_a_spawn_stop_ends_by_its_term_and_waits_for_the_teardown(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_stop_that_lets_go_while_the_launch_starts_leaves_the_engine_running(monkeypatch):
+    """The runtime's start outlasts the stop's bound (a pod may wait its start timeout): there is no launch to signal yet.
+
+    The engine is left running, so the server keeps its key, until the launch the start brings, which the start's
+    guard kills, has ended.
+    """
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
+    t = _ending_task(None, was_running=False)
+    t._termination_lock = asyncio.Lock()
+    t._stop_count = 0
+    t._gave_up = False
+
+    await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=10)
+
+    assert t.state is EngineState.STOPPING and t._launch is None
+    assert t.left_running
+    t._launch = MagicMock(returncode=None)
+    assert t.left_running
+    t._launch.returncode = -9
+    assert not t.left_running
+
+
+@pytest.mark.asyncio
 async def test_a_spawn_stop_that_lets_go_after_its_child_ended_holds_no_key(monkeypatch):
     """The child ends on its TERM, but its teardown never starts (no output reader here): the stop lets go.
 
@@ -4052,7 +4076,7 @@ async def test_a_spawn_stop_that_lets_go_after_its_child_ended_holds_no_key(monk
     t = _ending_task(None)
     t._termination_lock = asyncio.Lock()
     t._stop_count = 0
-    t._given_up_on = None
+    t._gave_up = False
     t._launch = SubprocessLaunch(process, 0, None, SimpleNamespace(release_port=MagicMock()))
 
     try:
@@ -4789,14 +4813,14 @@ async def test_start_task_clears_the_previous_runs_crash_state(monkeypatch):
     t, _ = _startable_task(monkeypatch)
     t._crash = 'SIGSEGV (code 11)'
     t._process_killed = True
-    t._given_up_on = MagicMock(returncode=None)
+    t._gave_up = True
 
     with pytest.raises(_LaunchStop):
         await TaskEngine.start_task(t)
 
     assert t._crash is None
     assert t._process_killed is False
-    assert t._given_up_on is None
+    assert t._gave_up is False
 
 
 async def test_an_engine_that_ends_while_the_run_log_opens_ends_the_start(monkeypatch):

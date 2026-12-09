@@ -2223,8 +2223,8 @@ class TaskEngine(DAPBase):
         # Bumped by every stop_task, so a restart can tell whether a stop arrived
         # while it loaded, even on a task whose last run was already stopped
         self._stop_count = 0
-        # The launch a stop gave up on, its signals not taken (left_running)
-        self._given_up_on: Optional[Launch] = None
+        # A stop gave up: its signals not taken, or the launch still starting (left_running)
+        self._gave_up = False
         # WHY the stop was requested ('user' | 'ttl'); None until requested.
         # A ttl-window expiry is SUCCESS (the run stayed up exactly as
         # configured), so the run-log outcome derives from this.
@@ -5296,9 +5296,15 @@ class TaskEngine(DAPBase):
 
     @property
     def left_running(self) -> bool:
-        """True from a stop's give-up until the launch it gave up on has an exit code or the engine has ended."""
-        given_up_on = self._given_up_on
-        return self.state is EngineState.STOPPING and given_up_on is not None and given_up_on.returncode is None
+        """True from a stop's give-up until the launch has an exit code or the engine has ended.
+
+        A give-up while the launch was still starting counts: the launch the start brings, which the
+        start's guard kills, is the one left running.
+        """
+        if self.state is not EngineState.STOPPING or not self._gave_up:
+            return False
+        launch = self._launch
+        return launch is None or launch.returncode is None
 
     async def wait_for_running(self, *, start: bool = False) -> None:
         """
@@ -5870,7 +5876,7 @@ class TaskEngine(DAPBase):
             self._crash = None
             self._process_killed = False
             self._start_failed = False
-            self._given_up_on = None
+            self._gave_up = False
             self._stop_reason = None
             self.dormant_reason = None
 
@@ -6242,7 +6248,7 @@ class TaskEngine(DAPBase):
                         )
                         warning(message)
                         self.debug_message(message)
-                        self._given_up_on = self._launch
+                        self._gave_up = True
                         return
                     await asyncio.sleep(0.1)
 

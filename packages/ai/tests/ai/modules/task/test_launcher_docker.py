@@ -1042,7 +1042,7 @@ def _running_engine(launch):
     engine._launch = launch
     engine._termination_lock = asyncio.Lock()
     engine._stop_count = 0
-    engine._given_up_on = None
+    engine._gave_up = False
     engine.debug_message = MagicMock()
     return engine
 

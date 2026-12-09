@@ -2652,7 +2652,7 @@ async def test_an_engine_left_running_takes_its_key_back_unless_another_serves_i
     assert new is not old and new.engine_key == old.engine_key
     if newer == 'left_running':
         new.state = EngineState.STOPPING  # its own stop gave up too
-        new._given_up_on = new._launch
+        new._gave_up = True
         assert new.left_running
     elif newer == 'finished':
         new._launch.returncode = 0
