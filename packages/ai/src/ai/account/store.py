@@ -416,12 +416,12 @@ class IStore(ABC):
 
         What the handle API (``open_read`` / ``read_chunk``) reads back is
         then ``data`` itself: the twin of a write through the handle API, in
-        one request. ``write_bytes`` does not promise that on every backend:
-        the base one goes through ``write_file`` as Latin-1 text, which a
-        text backend may store re-encoded (Azure stores it as UTF-8), and it
-        is undone only by the base ``read_bytes``. Existing data written that
-        way keeps being read that way; this method is for callers that read
-        with the handle API (``FileStore.put_bytes``).
+        one request. ``write_bytes`` does not promise that on a backend that
+        keeps the base one: that goes through ``write_file`` as Latin-1 text,
+        which a text backend may store re-encoded, and it is undone only by
+        the base ``read_bytes``. The filesystem, S3 and Azure each store the
+        bytes as given in their own ``write_bytes``. This method is for
+        callers that read with the handle API (``FileStore.put_bytes``).
 
         A write that does not complete leaves the object as it was.
 
