@@ -73,7 +73,8 @@ def test_the_service_declares_an_aparavi_connection_for_a_node_with_no_url_and_n
     # The node keeps its own fields; its URL is optional now, so it can be left empty for the connection
     assert definitions['aparavi.url'].get('optional') is True and 'required' not in definitions['aparavi.url']
     assert definitions['aparavi.password']['secret'] is True
-    assert definitions['aparavi.password']['env'] == 'ROCKETRIDE_APARAVI_PASSWORD'
+    # No field declares a variable: the password is written in the setting, or the connection holds it
+    assert 'env' not in definitions['aparavi.password']
     assert services['properties'] == ['aparavi.db_description', 'aparavi.url', 'aparavi.user', 'aparavi.password']
 
 
