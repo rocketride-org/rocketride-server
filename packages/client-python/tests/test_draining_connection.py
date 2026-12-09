@@ -169,3 +169,25 @@ def test_every_transport_this_package_ships_can_say_whether_it_is_draining():
             f'{cls.__name__} cannot say whether it is draining, so the client would send into a '
             f'closing connection and wait for a reply that cannot arrive'
         )
+
+
+def test_a_transport_without_the_method_breaks_neither_question():
+    """Both questions go through one helper, so a transport that cannot answer breaks neither.
+
+    The guard in the client's request path asked with getattr while `is_attached` called the method
+    outright, which is the same break in one place and not the other: a transport implementing only
+    what it uses -- every hand-written one in these tests, and an embedder's own -- answered the
+    request path and raised AttributeError on the attached check. One helper now, asked from both.
+    """
+
+    class _Spare:
+        """A transport with the protocol and nothing else: no is_draining."""
+
+        def is_connected(self):
+            return True
+
+    subject = _Subject.__new__(_Subject)
+    subject._transport = _Spare()
+
+    assert not hasattr(subject._transport, 'is_draining'), 'the case needs a transport without it'
+    assert subject.is_attached() is True, 'a transport that cannot say it is draining is not draining'

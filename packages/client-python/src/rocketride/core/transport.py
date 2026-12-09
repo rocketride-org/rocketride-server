@@ -235,6 +235,27 @@ class TransportBase(ABC):
         """
         return getattr(self, '_draining', False)
 
+
+def transport_is_draining(transport: Any) -> bool:
+    """
+    Ask a transport whether it has begun closing, taking silence for no.
+
+    A transport here is any object with the transport protocol, not only the class above: this
+    repository drives the client with hand-written ones in its tests, and an embedder may pass its
+    own. Requiring a new method of all of them to ask a question with a safe answer would break
+    them, so it is asked and an object that cannot answer is treated as not draining. Every
+    transport this package ships does answer; a test holds TransportBase and TransportWebSocket
+    to that, so this cannot quietly become a check of nothing where it matters.
+
+    Args:
+        transport: The transport to ask, or None.
+
+    Returns:
+        bool: True only if the transport says it has begun closing.
+    """
+    draining = getattr(transport, 'is_draining', None)
+    return bool(draining()) if callable(draining) else False
+
     async def connect(self, timeout: Optional[float] = None) -> None:
         """
         Establish connection to remote endpoint (client-side).

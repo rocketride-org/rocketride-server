@@ -62,6 +62,7 @@ from ..core import (
     CONST_DEFAULT_WEB_PROTOCOL,
 )
 from ..core.constants import WIRE_PROTOCOL
+from ..core.transport import transport_is_draining
 from ..core.exceptions import AuthenticationException
 from ..types.client import ConnectResult
 
@@ -317,7 +318,7 @@ class ConnectionMixin(DAPClient):
         """
         if self._transport is None or not self._transport.is_connected():
             return False
-        return not self._transport.is_draining()
+        return not transport_is_draining(self._transport)
 
     # =========================================================================
     # PUBLIC API — AUTH
