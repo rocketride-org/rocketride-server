@@ -1254,6 +1254,25 @@ class TestCheckAndRefreshLock:
         assert depends.check_lock(str(lock)) == 1
         assert 'requirement line not in the lock: -r missing.txt' in capsys.readouterr().out
 
+    def test_an_include_naming_an_environment_variable_is_read_when_it_is_set(self, exe_dir, no_index, monkeypatch):
+        """Both pip and uv expand ``${VAR}`` in a requirements file, an include's path included, so
+        ``-r ${EXTRA}.txt`` names a real sibling and ITS lines are what the lock must cover. Kept as a
+        directive instead, it went into the uncovered file in the cache folder and was resolved again
+        from there - ``cache/extra.txt``, which is nowhere - so the install failed on a file that exists.
+        """
+        node = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n-r ${EXTRA}.txt\n')
+        _write(exe_dir / 'ai' / 'extra.txt', 'httpx\n')
+        monkeypatch.setenv('EXTRA', 'extra')
+
+        assert depends._file_lines(str(node)) == ['pyjwt', 'httpx']
+        # The file it names is one of the files whose digest decides a rerun
+        assert str(exe_dir / 'ai' / 'extra.txt') in depends._requirements_closure(str(node))
+
+        # UNSET, it names no file and is kept as its own line, exactly as the
+        # missing include above: nothing can cover it, and the check says so
+        monkeypatch.delenv('EXTRA')
+        assert depends._file_lines(str(node)) == ['pyjwt', '-r ${EXTRA}.txt']
+
 
 @pytest.mark.usefixtures('site')
 class TestConvergeInstalled:
