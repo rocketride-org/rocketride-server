@@ -50,6 +50,20 @@ from rocketride.mixins import execution as execution_module
 from rocketride.mixins.execution import ExecutionMixin
 
 
+# json5 is optional: both readers import it inside a try and fall back to the standard library, and
+# nothing the client's test task installs declares it (tests/requirements.txt does now -- see the
+# comment there -- but a developer's own environment may not have it). A case about the json5 path
+# cannot assert its way out of that: it has to say it did not run. The forced standard-library cases
+# below do not use this marker, and must not: they patch json5 to None themselves, so they run the
+# same whether or not it is installed, and they are what covers the policy on an interpreter without
+# it.
+needs_json5 = pytest.mark.skipif(
+    execution_module.json5 is None or cli_config.json5 is None,
+    reason='json5 is not importable here, so the json5 reader path does not exist to be tested; '
+    'the forced standard-library cases cover the policy itself',
+)
+
+
 def _written(tmp_path: Path, text: str) -> str:
     """A pipeline file holding exactly ``text``."""
     path = tmp_path / 'pipeline.pipe'
@@ -67,16 +81,17 @@ async def _sdk_read(path: str):
 # ---------------------------------------------------------------------------
 
 
+@needs_json5
 @pytest.mark.asyncio
 async def test_the_sdk_refuses_an_infinity_a_json5_read_turns_into_inf(tmp_path):
     """`Infinity` is JSON5 syntax, so json5 returns it as a value rather than refusing it."""
-    assert execution_module.json5 is not None, 'this case is about the json5 path'
     path = _written(tmp_path, '{"components": [], "timeout": Infinity}')
 
     with pytest.raises(ValueError, match='non-finite'):
         await _sdk_read(path)
 
 
+@needs_json5
 @pytest.mark.asyncio
 async def test_the_refusal_names_the_file_then_the_place_inside_it(tmp_path):
     """A pipeline is nested, so "somewhere there is an inf" would not be much help.
@@ -96,6 +111,7 @@ async def test_the_refusal_names_the_file_then_the_place_inside_it(tmp_path):
     assert f'{path}.components' not in message, 'the file name was joined to the document path'
 
 
+@needs_json5
 @pytest.mark.asyncio
 async def test_the_cli_reader_says_it_the_same_way(tmp_path):
     """The two readers speak alike: the file named, then the place inside the document."""
@@ -110,6 +126,7 @@ async def test_the_cli_reader_says_it_the_same_way(tmp_path):
     assert f'{path}.components' not in message, 'the file name was joined to the document path'
 
 
+@needs_json5
 @pytest.mark.asyncio
 async def test_a_non_finite_number_at_the_top_of_the_document_is_named_as_that(tmp_path):
     """With nothing above it, the walk has no path to give, so it says what it does know."""
@@ -119,6 +136,7 @@ async def test_a_non_finite_number_at_the_top_of_the_document_is_named_as_that(t
         await _sdk_read(path)
 
 
+@needs_json5
 @pytest.mark.asyncio
 async def test_an_ordinary_pipeline_still_loads_through_json5(tmp_path):
     """The control. json5 is there for comments and trailing commas, and still is."""
@@ -132,6 +150,7 @@ async def test_an_ordinary_pipeline_still_loads_through_json5(tmp_path):
     assert loaded['components'][0]['config'] == {'retries': 3, 'ratio': 0.5}
 
 
+@needs_json5
 @pytest.mark.asyncio
 async def test_a_zero_that_is_really_zero_is_not_refused(tmp_path):
     """`0.0` and `-0.0` are legitimate, and a walk that refused them would break real files."""
@@ -142,6 +161,7 @@ async def test_a_zero_that_is_really_zero_is_not_refused(tmp_path):
     assert loaded['a'] == 0.0 and loaded['b'] == 0.0 and loaded['c'] == 0.0
 
 
+@needs_json5
 @pytest.mark.asyncio
 async def test_the_json5_path_cannot_refuse_an_underflow_and_this_pins_that(tmp_path):
     """The one way this path is weaker, recorded so a change to it is deliberate.
@@ -199,6 +219,21 @@ async def test_the_stdlib_path_refuses_an_underflow_which_the_json5_path_cannot(
 
 
 @pytest.mark.asyncio
+async def test_a_zero_that_is_really_zero_is_not_refused_without_json5(tmp_path, without_json5):
+    """The zero control on the path that HAS an underflow rule, which is where it can go wrong.
+
+    `0e-9999` is the case the rule has to get right: it underflows nothing, because its mantissa is
+    zero, so a hook that only looked at the parsed result being 0.0 would refuse a legitimate
+    literal. Its twin above runs through json5, where no hook sees the literal at all.
+    """
+    path = _written(tmp_path, '{"components": [], "a": 0.0, "b": -0.0, "c": 0e-9999}')
+
+    loaded = await _sdk_read(path)
+
+    assert loaded['a'] == 0.0 and loaded['b'] == 0.0 and loaded['c'] == 0.0
+
+
+@pytest.mark.asyncio
 async def test_an_ordinary_pipeline_still_loads_without_json5(tmp_path, without_json5):
     """The control for the other path."""
     path = _written(tmp_path, json.dumps({'components': [{'id': 'a', 'config': {'ratio': 0.5}}]}))
@@ -213,9 +248,9 @@ async def test_an_ordinary_pipeline_still_loads_without_json5(tmp_path, without_
 # ---------------------------------------------------------------------------
 
 
+@needs_json5
 def test_the_cli_reader_refuses_a_non_finite_number_through_json5(tmp_path):
     """`rocketride start` and `upload` read a pipeline file through this one."""
-    assert cli_config.json5 is not None, 'this case is about the json5 path'
     path = _written(tmp_path, '{"components": [], "timeout": Infinity}')
 
     with pytest.raises(ValueError, match='non-finite'):
@@ -230,8 +265,16 @@ def test_the_cli_reader_refuses_an_underflow_without_json5(tmp_path, without_jso
         cli_config.load_pipeline_config(path)
 
 
+@needs_json5
 def test_the_cli_reader_still_loads_an_ordinary_file(tmp_path):
-    """The control."""
+    """The control, through json5."""
+    path = _written(tmp_path, '{"components": [{"id": "a"}], "ratio": 0.5}')
+
+    assert cli_config.load_pipeline_config(path)['ratio'] == 0.5
+
+
+def test_the_cli_reader_still_loads_an_ordinary_file_without_json5(tmp_path, without_json5):
+    """The same control where the reader falls back, so the marker above costs no coverage."""
     path = _written(tmp_path, '{"components": [{"id": "a"}], "ratio": 0.5}')
 
     assert cli_config.load_pipeline_config(path)['ratio'] == 0.5
