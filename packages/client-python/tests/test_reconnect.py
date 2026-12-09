@@ -275,9 +275,14 @@ async def test_an_attach_cancels_a_retry_that_is_still_sleeping():
 
     await client.attach()
 
-    assert timer.cancelled() or timer.done(), 'the sleeping retry survived an explicit attach'
-    assert client._reconnect_timer is None
+    # The field is cleared synchronously; the task itself is only "cancelling" until the loop
+    # delivers it, so asserting `cancelled()` straight after the call asks before the answer
+    # exists -- which is how this case failed the first time it ran.
+    assert client._reconnect_timer is None, 'the timer was left in place'
     assert client.attached == 1, 'the attach itself must still have happened'
+
+    await asyncio.gather(timer, return_exceptions=True)
+    assert timer.cancelled() is True, 'the sleeping retry survived an explicit attach'
 
 
 @pytest.mark.asyncio

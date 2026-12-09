@@ -153,20 +153,27 @@ class ConnectionMixin(DAPClient):
         False for a draining transport is what brings a caller here instead of returning early,
         which is why this is the place that has to be careful.
         """
+        # One connection attempt per transport, and this is the place to ask -- BEFORE the drain
+        # wait and before a transport is made. A scheduled reconnect sleeps through whatever
+        # happens next, so by the time it wakes an explicit attach may already have opened a
+        # transport, and this method would connect over it: the transport is neither None nor
+        # draining, so the branch below leaves it alone. TransportWebSocket.connect() then replaces
+        # `_websocket` and `_receive_task` without closing the first, and when that orphaned
+        # receive task ends its teardown clears this client's transport -- taking down the
+        # connection that was working.
+        #
+        # Asked here rather than after the branch below, which is where it was first written and
+        # wrong: a transport made two lines above has nothing to say about whether we are attached,
+        # and the answer there comes from whatever the constructor left behind. A DRAINING
+        # transport answers False by design (is_attached), which is what brings a caller here at
+        # all, so this returns early only for a connection that is genuinely live.
+        if self.is_attached():
+            return
         if transport_is_draining(self._transport):
             await wait_for_drain(self._transport)
         if self._transport is None or transport_is_draining(self._transport):
             self._transport = TransportWebSocket(uri=self._uri)
             self._bind_transport(self._transport)
-        # One connection attempt per transport. A scheduled reconnect sleeps through whatever
-        # happens next, so by the time it wakes an explicit attach may already have opened a
-        # transport -- and this method would then connect over it, because the transport is neither
-        # None nor draining. TransportWebSocket.connect() replaces `_websocket` and `_receive_task`
-        # without closing the first, and when that orphaned receive task ends its teardown clears
-        # this client's transport, taking down the connection that was working. Asking whether we
-        # are already attached costs nothing and makes every caller of this idempotent.
-        if self.is_attached():
-            return
         await DAPClient.connect(self, timeout)
 
     async def _internal_login(self, timeout: Optional[float] = None) -> Dict[str, Any]:
