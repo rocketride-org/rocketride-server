@@ -82,6 +82,7 @@ class Chat(ChatBase):
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         # Init the base
         super().__init__(provider, connConfig, bag)
@@ -94,8 +95,8 @@ class Chat(ChatBase):
             # The chat's own HTTP client, closed by close(): without one LangChain hands every
             # chat on the same URL one shared client. The async client the SDK takes for async
             # calls is the chat's own too, so it reads nothing from the environment either.
-            self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
-            self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
+            self._http_client = DefaultHttpxClient(**httpx_kwargs(), cookies=no_cookies())
+            self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(), cookies=no_cookies())
 
             # Raw client for the Responses API path (reasoning models), and the
             # LangChain object every other request binds its values onto. stream_usage is on:

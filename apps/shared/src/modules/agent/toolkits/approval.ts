@@ -329,7 +329,6 @@ const CLIENT_POLICY: ClientPolicy = {
 
 	// Pipelines: run, talk to, watch
 	validate: FREE,
-	convert: FREE,
 	interfaces: FREE,
 	// rocketride_client refuses a use, submit or restart with an inline pipeline, so they run only workspace files or a deployed app's pipe.
 	// On top of these rows, a use, submit or restart of a file the agent wrote or edited (a user save over it does not clear that), or of an app's pipe by reference, asks (runsCode).
@@ -498,6 +497,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'database.commit': FREE,
 	'database.rollback': FREE,
 	'database.dialect': FREE,
+	'database.dialectName': FREE,
 	'database.sequelize': never(NOT_JSON),
 	'database.transaction': never(NOT_JSON),
 

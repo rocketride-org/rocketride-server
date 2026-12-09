@@ -44,20 +44,6 @@ public:
 
     Error validate(bool sourceRequired = true) noexcept;
     static Error validateComponent(const json::Value &component) noexcept;
-    static Error validateSecureParameters(const json::Value &section) noexcept;
-    static Error upgradeComponent(json::Value &component, int version) noexcept;
-
-    Error decrypt(bool overwrite = false) noexcept;
-    static Error decryptComponent(json::Value &component,
-                                  bool overwrite = false) noexcept;
-    static Error decryptSection(json::Value &section,
-                                bool overwrite = false) noexcept;
-    Error resolveSecureParameters() noexcept;
-
-    Error encrypt() noexcept;
-    static Error encryptComponent(json::Value &component) noexcept;
-    static Error encryptSection(IServices::ServiceDefinitionPtr def,
-                                json::Value &section) noexcept;
 
     static void addError(json::Value &root, const Error &ccode,
                          TextView id = {}) noexcept;

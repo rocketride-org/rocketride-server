@@ -118,11 +118,11 @@ The source and the tools share these fields:
 - **Max response size**: the body is read up to this size and the rest is dropped.
 - **Delay between requests to one host**: politeness pacing, 250 ms by default.
 - **User agent**: some sites, such as Reddit, reject generic agents.
-- **URL allow-list**: optional regex patterns. When any are set, every URL and every redirect target must match one. A pattern is matched from the start of the URL. It must begin with the literal scheme and an exact host (or `[^/]+` for any host), closed by `/`, `\?`, `(?=/|$)` or `$`. For example, `^https://news\.ycombinator\.com/` is valid. `news\.ycombinator\.com` is rejected (a warning when the node is saved, an error when the source runs or the tool is called), because it would also match `https://evil.example/?u=news.ycombinator.com`. Patterns are matched against the URL exactly as it is sent, and a URL with a `.` or `..` path segment (also percent-encoded) is refused, so a path-scoped pattern such as `^https://api\.example\.com/public/` cannot be escaped with `/public/../private`.
+- **URL allow-list**: optional regex patterns. When any are set, every URL and every redirect target must match one. It is the node's setting in both services, never a per-call parameter, so a call cannot widen where the node reaches. A pattern is matched from the start of the URL. It must begin with the literal scheme and an exact host (or `[^/]+` for any host), closed by `/`, `\?`, `(?=/|$)` or `$`. For example, `^https://news\.ycombinator\.com/` is valid. `news\.ycombinator\.com` is rejected (a warning when the node is saved that names the pattern, an error when the source runs, and for the tool service a failed pipeline start that names the setting), because it would also match `https://evil.example/?u=news.ycombinator.com`. Patterns are matched against the URL exactly as it is sent, and a URL with a `.` or `..` path segment (also percent-encoded) is refused, so a path-scoped pattern such as `^https://api\.example\.com/public/` cannot be escaped with `/public/../private`.
 
 ### Web Scraper (`scraper_beautifulsoup://`)
 
-Leave the defaults for general page reading. Add allow-list patterns when an agent should only reach a fixed set of sites. The tool service has no **Sources (JSON)** field.
+Leave the defaults for general page reading. Add allow-list patterns when an agent should only reach a fixed set of sites. The tool service has no **Sources (JSON)** field. Timeout, Max response size, Delay between requests to one host, Max item body characters, Max characters per tool result and User agent are per-call parameters an agent cannot set; the URL allow-list is the node's setting, read when the pipeline starts.
 
 ## Notes
 

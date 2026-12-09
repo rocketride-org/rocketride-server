@@ -986,8 +986,6 @@ import type { CredentialBindingReason as Frozen_CredentialBindingReason } from '
 import type { CredentialBindingReason as Current_CredentialBindingReason } from './api';
 import type { CredentialBinding as Frozen_CredentialBinding } from '../contract/versions/v15';
 import type { CredentialBinding as Current_CredentialBinding } from './api';
-import type { ConvertResult as Frozen_ConvertResult } from '../contract/versions/v15';
-import type { ConvertResult as Current_ConvertResult } from './api';
 import type { DatabaseTransaction as Frozen_DatabaseTransaction } from '../contract/versions/v15';
 import type { DatabaseTransaction as Current_DatabaseTransaction } from './api';
 import type { CreatedPipe as Frozen_CreatedPipe } from '../contract/versions/v15';
@@ -2050,8 +2048,6 @@ const _t_CredentialBindingReason: Frozen_CredentialBindingReason = {} as Current
 void _t_CredentialBindingReason;
 const _t_CredentialBinding: Frozen_CredentialBinding = {} as Current_CredentialBinding;
 void _t_CredentialBinding;
-const _t_ConvertResult: Frozen_ConvertResult = {} as Current_ConvertResult;
-void _t_ConvertResult;
 const _t_DatabaseTransaction: Frozen_DatabaseTransaction = {} as Current_DatabaseTransaction;
 void _t_DatabaseTransaction;
 const _t_CreatedPipe: Frozen_CreatedPipe = {} as Current_CreatedPipe;

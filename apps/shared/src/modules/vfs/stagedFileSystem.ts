@@ -66,8 +66,8 @@ import { provenAbsent } from './staging';
 // The wire-shaped change-management types are OWNED by the shell's
 // WorkspaceFs leaf (both hosts and the op layer type against them);
 // re-exported here so existing importers keep their path.
-import { StaleWriteError, globToRegExp } from 'shell/src/workspace/workspaceFs';
-import type { WorkspaceFs, ChangeKind, CommitResult, StagedConflict, LayerMeta, PendingState } from 'shell/src/workspace/workspaceFs';
+import { StaleWriteError, globToRegExp } from 'shell';
+import type { WorkspaceFs, ChangeKind, CommitResult, StagedConflict, LayerMeta, PendingState } from 'shell';
 
 export { StaleWriteError };
 export type { ChangeKind, CommitResult, StagedConflict };

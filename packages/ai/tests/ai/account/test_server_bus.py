@@ -30,10 +30,12 @@ import pytest
 
 from ai.account import server_bus
 from ai.account.server_bus import (
+    TOPIC_DOORS_RETIRE_TARGET,
     TOPIC_EGRESS_FORGET_ROW,
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_TEAM,
+    TARGET_KEY_LENGTH,
     TOPICS,
     MemoryServerBus,
     ServerBusError,
@@ -42,6 +44,7 @@ from ai.account.server_bus import (
     encode_message,
     install_server_bus,
 )
+from ai.egress.doors.targets import provisioner_key
 from ai.constants import (
     CONST_SERVER_BUS_MAX_FIELD_LENGTH,
     CONST_SERVER_BUS_MAX_MESSAGE_BYTES,
@@ -104,12 +107,14 @@ def test_the_topics_are_a_closed_set_each_carrying_its_ids_only():
     assert TOPIC_HOLDS_RELEASE_DEPLOYMENT == 'holds.release_deployment'
     assert TOPIC_HOLDS_RELEASE_TEAM == 'holds.release_team'
     assert TOPIC_HOLDS_RELEASE_ORG == 'holds.release_org'
+    assert TOPIC_DOORS_RETIRE_TARGET == 'doors.retire_target'
     bound = CONST_SERVER_BUS_MAX_FIELD_LENGTH
     assert {topic: dict(fields) for topic, fields in TOPICS.items()} == {
         TOPIC_EGRESS_FORGET_ROW: {'row_id': bound},
         TOPIC_HOLDS_RELEASE_DEPLOYMENT: {'org_id': bound, 'team_id': bound, 'project_id': bound},
         TOPIC_HOLDS_RELEASE_TEAM: {'org_id': bound, 'team_id': bound},
         TOPIC_HOLDS_RELEASE_ORG: {'org_id': bound},
+        TOPIC_DOORS_RETIRE_TARGET: {'target_key': TARGET_KEY_LENGTH},
     }
     # read-only: a topic is added in the source, never at run time, and so is a field
     with pytest.raises(TypeError):
@@ -192,6 +197,52 @@ def test_a_release_on_one_topic_reaches_no_subscriber_of_another():
     bus.publish(TOPIC_HOLDS_RELEASE_ORG, {'org_id': 'org-1'}, sender=SENDER)
 
     assert team == [] and [dict(m.payload) for m in org] == [{'org_id': 'org-1'}]
+
+
+def test_a_database_retirement_of_its_key_only_travels_as_sent():
+    payload = {'target_key': 'user:org-1:u1'}
+    assert check_message(TOPIC_DOORS_RETIRE_TARGET, payload, SENDER) is None
+
+    subscribers = Subscribers()
+    heard, handler = _recorder()
+    subscribers.add(TOPIC_DOORS_RETIRE_TARGET, handler)
+    assert subscribers.deliver_encoded(encode_message(TOPIC_DOORS_RETIRE_TARGET, payload, SENDER)) == 1
+    assert [(m.topic, dict(m.payload), m.sender) for m in heard] == [(TOPIC_DOORS_RETIRE_TARGET, payload, SENDER)]
+
+
+def test_a_database_key_of_two_ids_each_at_the_field_bound_travels():
+    # Failing first: target_key was held to one field bound, so a user key of two long ids (org and user, each
+    # within the bound the other topics put on an id) was refused, and its retirement reached no other process
+    longest = provisioner_key('user', 'o' * CONST_SERVER_BUS_MAX_FIELD_LENGTH, 'u' * CONST_SERVER_BUS_MAX_FIELD_LENGTH)
+    assert len(longest) == TARGET_KEY_LENGTH > CONST_SERVER_BUS_MAX_FIELD_LENGTH
+    assert check_message(TOPIC_DOORS_RETIRE_TARGET, {'target_key': longest}, SENDER) is None
+    team = provisioner_key('team', 'o', 't' * CONST_SERVER_BUS_MAX_FIELD_LENGTH)
+    assert check_message(TOPIC_DOORS_RETIRE_TARGET, {'target_key': team}, SENDER) is None
+
+
+@pytest.mark.parametrize(
+    'payload',
+    [
+        pytest.param({'target_key': 'team:t1', 'dsn': SECRET}, id='extra-field'),
+        pytest.param({'scope': 'team', 'owner_id': 't1'}, id='other-fields'),
+        pytest.param({'target_key': ''}, id='empty'),
+        pytest.param({'target_key': 'k' * (TARGET_KEY_LENGTH + 1)}, id='too-long'),
+    ],
+)
+def test_a_database_retirement_of_another_shape_is_refused_on_publish_and_dropped_on_receipt(said, payload):
+    bus = MemoryServerBus()
+    heard, handler = _recorder()
+    bus.subscribe(TOPIC_DOORS_RETIRE_TARGET, handler)
+
+    with pytest.raises(ServerBusError) as refused:
+        bus.publish(TOPIC_DOORS_RETIRE_TARGET, payload, sender=SENDER)
+    subscribers = Subscribers()
+    subscribers.add(TOPIC_DOORS_RETIRE_TARGET, handler)
+    assert subscribers.deliver(TOPIC_DOORS_RETIRE_TARGET, payload, SENDER) == 0
+
+    assert heard == []
+    assert SECRET not in str(refused.value)
+    assert len(said) == 1 and SECRET not in said[0]
 
 
 # ==== The in-process bus =========================================================

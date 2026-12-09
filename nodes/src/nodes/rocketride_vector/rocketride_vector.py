@@ -52,8 +52,9 @@
 #   getPaths                                  -> paths
 #   render                                    -> render
 #
-# The collection, score threshold, similarity metric and HNSW settings are
-# this call's settings (per-call parameters with config defaults).
+# The score threshold, similarity metric and HNSW settings are this call's
+# settings (per-call parameters with config defaults); the collection is the
+# node's Table setting, which IInstance hands the Store from the control.
 # ------------------------------------------------------------------------------
 import json
 from typing import Any, Callable, Dict, List, Mapping, Optional
@@ -283,8 +284,9 @@ class Store(DocumentStoreBase):
         Args:
             door: The instance's vector door for the configured scope
                 (``self.vector.scope(word)``, a rocketlib ``NodeVector``).
-            config: The call's settings (``IInstance.settings``): collection,
-                score, similarity, hnsw_m and hnsw_ef_construction.
+            config: The call's settings (``IInstance.settings``) with the
+                control's collection: collection, score, similarity, hnsw_m
+                and hnsw_ef_construction.
 
         Raises:
             ValueError: The collection is not a valid table name, or the
@@ -294,7 +296,7 @@ class Store(DocumentStoreBase):
         self.door = door
 
         # The collection is interpolated into the server's DDL; it is refused
-        # here too so a bad per-call value fails before a door call is made.
+        # here too so a bad value fails before a door call is made.
         self.collection = (config['collection'] or '').strip()
         if table_problem(self.collection) is not None:
             raise ValueError(

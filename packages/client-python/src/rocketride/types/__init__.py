@@ -88,6 +88,7 @@ from .pipeline import (
     PipelineControlConnection,
     PipelineComponent,
     PipelineConfig,
+    PIPELINE_FORMAT_SCHEMA,
     PipelineTraceLevel,
     SUBMIT_RESULT,
 )
@@ -267,7 +268,6 @@ from .service import (
     CREDENTIAL_BINDING,
     CREDENTIAL_BINDING_REASON,
     CREDENTIAL_CONNECTION,
-    CONVERT_RESULT,
     PROTOCOL_CAPS,
 )
 
@@ -301,6 +301,7 @@ __all__ = [
     'PipelineControlConnection',
     'PipelineComponent',
     'PipelineConfig',
+    'PIPELINE_FORMAT_SCHEMA',
     'PipelineTraceLevel',
     'SUBMIT_RESULT',
     # Task types
@@ -352,7 +353,6 @@ __all__ = [
     'CREDENTIAL_BINDING',
     'CREDENTIAL_BINDING_REASON',
     'CREDENTIAL_CONNECTION',
-    'CONVERT_RESULT',
     'PROTOCOL_CAPS',
     # Account types
     'AccountProfile',

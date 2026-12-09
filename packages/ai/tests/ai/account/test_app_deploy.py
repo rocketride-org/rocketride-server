@@ -519,8 +519,10 @@ async def test_add_unpacks_zip_and_returns_rail_entry(registry, content_store):
 
 
 #: Two pipes of an app source zip, one in the file's wrapper form, one flat
-_SUMMARIZE_PIPE = json.dumps({'pipeline': {'project_id': 'summarize', 'source': 'chat_1', 'components': []}})
-_SHARED_PIPE = json.dumps({'project_id': 'shared', 'source': 'webhook_1', 'components': []})
+_SUMMARIZE_PIPE = json.dumps(
+    {'pipeline': {'schema': 2, 'project_id': 'summarize', 'source': 'chat_1', 'components': []}}
+)
+_SHARED_PIPE = json.dumps({'schema': 2, 'project_id': 'shared', 'source': 'webhook_1', 'components': []})
 
 
 def test_pipes_of_zip_lists_every_runnable_pipe_at_its_zip_path():
@@ -534,7 +536,7 @@ def test_pipes_of_zip_lists_every_runnable_pipe_at_its_zip_path():
         archive.writestr('app/pipelines/summarize.pipe', _SUMMARIZE_PIPE)
         archive.writestr('shared/flat.pipe', _SHARED_PIPE)
         archive.writestr('app/pipelines/broken.pipe', '{not json')
-        archive.writestr('app/pipelines/nameless.pipe', json.dumps({'pipeline': {'components': []}}))
+        archive.writestr('app/pipelines/nameless.pipe', json.dumps({'pipeline': {'schema': 2, 'components': []}}))
         archive.writestr('app/src/App.tsx', 'x')
     pipes = pipes_of_zip(zipfile.ZipFile(io.BytesIO(buffer.getvalue())))
 
@@ -560,7 +562,7 @@ def test_pipe_record_is_the_record_pipes_of_zip_gives_each_file():
         'app/pipelines/summarize.pipe': _SUMMARIZE_PIPE.encode(),
         'shared/flat.pipe': _SHARED_PIPE.encode(),
         'app/pipelines/broken.pipe': b'{not json',
-        'app/pipelines/nameless.pipe': json.dumps({'pipeline': {'components': []}}).encode(),
+        'app/pipelines/nameless.pipe': json.dumps({'pipeline': {'schema': 2, 'components': []}}).encode(),
         'app/pipelines/listed.pipe': json.dumps([{'project_id': 'not-an-object'}]).encode(),
     }
     buffer = io.BytesIO()
@@ -594,6 +596,65 @@ async def test_add_records_the_versions_pipes_and_a_client_sent_list_never_stand
     # A version with no pipes records an empty list; one deployed before the list reads as None
     assert recorded_pipes({'metadata': {'pipes': []}}) == []
     assert recorded_pipes({'metadata': {'manifest': {}}}) is None
+
+
+@pytest.mark.asyncio
+async def test_add_refuses_a_version_whose_pipe_carries_no_format_marker(registry, content_store):
+    """Its first run would refuse it: the deploy refuses the version in the run's words, naming the file."""
+    from ai.modules.task.pipeline import FORMAT_MARKER_MISSING
+
+    unmarked = json.dumps({'pipeline': {'project_id': 'summarize', 'source': 'chat_1', 'components': []}})
+    data = _app_zip(files={'pipelines/summarize.pipe': _SUMMARIZE_PIPE, 'pipelines/old.pipe': unmarked})
+    result = await handle_app_add(_FakeConn(), _add_request(data=data))
+
+    assert result['success'] is False
+    assert result['message'] == f'pipelines/old.pipe: {FORMAT_MARKER_MISSING}'
+    assert registry.publish_calls == [] and _written(content_store) == {}
+
+
+def test_the_marker_check_reads_each_entry_once_however_often_a_name_repeats(monkeypatch):
+    """A zip holding one pipe name many times is read entry by entry, never the last entry once per record."""
+    import zipfile
+
+    from ai.account.app_deploy import pipes_of_zip, unmarked_pipe
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        for _ in range(50):
+            archive.writestr('pipelines/summarize.pipe', _SUMMARIZE_PIPE)
+    archive = zipfile.ZipFile(io.BytesIO(buffer.getvalue()))
+    pipes = pipes_of_zip(archive)
+    assert len(pipes) == 50
+
+    reads = []
+    real_read = zipfile.ZipFile.read
+
+    def counted(self, name, pwd=None):
+        reads.append(name)
+        return real_read(self, name, pwd)
+
+    monkeypatch.setattr(zipfile.ZipFile, 'read', counted)
+    assert unmarked_pipe(archive, pipes) is None
+    # Fifty entries, fifty reads, each through its own ZipInfo: not fifty times fifty, and never by name
+    assert len(reads) == 50
+    assert all(isinstance(name, zipfile.ZipInfo) for name in reads)
+
+
+@pytest.mark.parametrize(
+    'raw',
+    [
+        pytest.param(json.dumps([{'schema': 2, 'project_id': 'listed', 'components': []}]), id='a list at the root'),
+        pytest.param('// a comment\n{"schema": 2, "project_id": "commented", "components": []}', id='not strict JSON'),
+    ],
+)
+@pytest.mark.asyncio
+async def test_add_never_lists_a_pipe_that_is_no_json_object_so_its_marker_is_never_read(registry, content_store, raw):
+    """No pipeline object, no runnable pipe: the deploy leaves the file out of the version's pipes and raises nothing."""
+    data = _app_zip(files={'pipelines/summarize.pipe': _SUMMARIZE_PIPE, 'pipelines/odd.pipe': raw})
+    result = await handle_app_add(_FakeConn(), _add_request(data=data))
+
+    assert result['success'] is True
+    assert [pipe['path'] for pipe in registry.publish_calls[0]['metadata']['pipes']] == ['pipelines/summarize.pipe']
 
 
 @pytest.mark.asyncio
@@ -853,7 +914,9 @@ def test_a_pipe_bundle_is_refused_by_the_same_guard(entry, message):
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w') as archive:
-        archive.writestr('docBrain.pipe', json.dumps({'project_id': 'docBrain', 'name': 'Doc Brain', 'components': []}))
+        archive.writestr(
+            'docBrain.pipe', json.dumps({'schema': 2, 'project_id': 'docBrain', 'name': 'Doc Brain', 'components': []})
+        )
         archive.writestr(entry, 'OPENAI_API_KEY=sk-secret')
     with pytest.raises(ValueError, match=f'^{re.escape(message)}$'):
         read_pipe_bundle(buffer.getvalue())
@@ -973,7 +1036,9 @@ def test_a_pipe_bundle_carrying_a_token_npmrc_is_refused_by_the_same_guard():
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w') as archive:
-        archive.writestr('docBrain.pipe', json.dumps({'project_id': 'docBrain', 'name': 'Doc Brain', 'components': []}))
+        archive.writestr(
+            'docBrain.pipe', json.dumps({'schema': 2, 'project_id': 'docBrain', 'name': 'Doc Brain', 'components': []})
+        )
         archive.writestr('.npmrc', '//registry.npmjs.org/:_authToken=npm_secret\n')
     with pytest.raises(ValueError, match=f'^{re.escape(_npmrc_refusal(".npmrc"))}$'):
         read_pipe_bundle(buffer.getvalue())

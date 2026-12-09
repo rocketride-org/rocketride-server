@@ -128,7 +128,8 @@
 			"type": "string",
 			"title": "Database",
 			"default": "@org",
-			"pattern": "^(|@(?![\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(?:[Ss][Pp][Ee][Cc]|[Pp][Uu][Bb][Ll][Ii][Cc]|[Uu][Ss][Ee][Rr])[\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$)(?![\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*\\.\\.?[\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$)[\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000@=/\\\\\\x00-\\x1f][^/\\\\\\x00-\\x1f]*[\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*|=[Tt][Ee][Aa][Mm]/[^@=./\\\\\\x00-\\x1f][^/\\\\\\x00-\\x1f]*)$",
+			"patternDescription": "must be @org (the default), @team, @me, @<team name> or =team/<team id>; an empty scope is read as @org",
+			"pattern": "^(|@(?![\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(?:[Ss][Pp][Ee][Cc]|[Pp][Uu][Bb][Ll][Ii][Cc]|[Uu][Ss][Ee][Rr])[\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$)(?![\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*\\.\\.?[\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$)[\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000@=/\\\\\\x00-\\x1f][^/\\\\\\x00-\\x1f]*(?:[\\x09-\\x0d\\x1c-\\x1f][\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*)?|=[Tt][Ee][Aa][Mm]/[^@=./\\\\\\x00-\\x1f][^/\\\\\\x00-\\x1f]*)$",
 			"description": "Whose RocketRide cloud database the node uses. @org (default): the organization's, shared by everyone in it. @team: your default team's (on a team deployment run with no caller, that team's). @me: your own (refused on a team or organization deployment run with no caller). @<team name>: a team you are a member of, by name. =team/<team id>: a team by its id: your own team, or another as that team's admin or an organization admin. An empty scope is read as @org, the organization's database, as older pipelines meant it. Each is a separate database: switching doesn't move data, and a new one starts empty."
 		}
 	},
@@ -143,45 +144,5 @@
 		"rocketridesql.allow_execute",
 		"rocketridesql.max_execute_rows",
 		"rocketridesql.scope"
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {}
-		},
-		//
-		// Keys the node read on develop without declaring them: the transaction
-		// registry's session count and idle timeout. A transaction now belongs to
-		// the pipe that began it, so the keys go, each with a warning naming its
-		// value, and the pipe loads.
-		//
-		"dropped": ["tx_max_sessions", "tx_idle_timeout"],
-		"warn": [
-			{
-				"key": "tx_max_sessions",
-				"message": "this pipe set tx_max_sessions to {value}; it was removed, with no setting in its place: a transaction now belongs to the pipe that sent begin, one per pipe, so there is no session count to set"
-			},
-			{
-				"key": "tx_idle_timeout",
-				"message": "this pipe set tx_idle_timeout to {value} seconds; it was removed, with no setting in its place: a transaction now belongs to the pipe that sent begin and is rolled back when the server reclaims that pipe after 60 seconds with no call"
-			}
-		],
-		//
-		// max_execute_rows was read undeclared on develop, with no upper bound;
-		// it is declared now, at most 25,000. A stored value past it is clamped
-		// to 25,000 with a warning naming the old value, in either format.
-		//
-		"clamped": ["max_execute_rows"],
-		//
-		// A pipe saved before the database door named its database by scope
-		// (org, team, user) and target (another team's or user's id). The
-		// task_convert rule rewrites the scope to its word (@org, @team, @me)
-		// and refuses what has no word (a target).
-		//
-		"doorScope": {
-			"scope": "scope",
-			"target": "target"
-		}
-	}
+	]
 }

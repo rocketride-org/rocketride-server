@@ -1,0 +1,2199 @@
+# rocketride-constraints-lock: 1
+# The constraints every engine installs node, ai and rocketlib requirements against.
+# Moved only by the refresh (./builder server:refresh-lock); a build checks it and resolves nothing.
+# python: 3.12
+# uv: 0.11.25
+# requirement: --extra-index-url https://download.pytorch.org/whl/cu128
+# requirement: --only-binary docopt
+# requirement: --only-binary num2words
+# requirement: accelerate
+# requirement: aiofiles
+# requirement: aiohttp>=3.14.1
+# requirement: anthropic>=2
+# requirement: antlr4-python3-runtime>=4.13.2,<4.14
+# requirement: apify-client>=3.5.1,<4
+# requirement: astrapy==2.3.2
+# requirement: authlib
+# requirement: av
+# requirement: av>=18,<19
+# requirement: azure-identity
+# requirement: azure-storage-blob
+# requirement: beautifulsoup4
+# requirement: boto3
+# requirement: boto3>=1.43.64
+# requirement: botocore>=1.43.64
+# requirement: certifi
+# requirement: cffi
+# requirement: charset-normalizer
+# requirement: chromadb-client==1.5.9
+# requirement: clickhouse-driver==0.2.9
+# requirement: clickhouse-sqlalchemy==0.3.2
+# requirement: cohere>=6.1.0,<7.0.0
+# requirement: craft-text-detector
+# requirement: crewai>=1.14.1,<2
+# requirement: croniter
+# requirement: cryptography
+# requirement: cryptography>=46.0.7,<47
+# requirement: ctranslate2>=4.8,<5
+# requirement: cython
+# requirement: daytona==0.140.0
+# requirement: deepagents
+# requirement: discord-py
+# requirement: dnspython
+# requirement: easyocr
+# requirement: einops
+# requirement: elasticsearch>=8.0.0,<9.0.0
+# requirement: environs
+# requirement: falkordb>=1.6.1,<2
+# requirement: fastapi
+# requirement: faster-whisper
+# requirement: filelock
+# requirement: filetype
+# requirement: gliner
+# requirement: google-api-core
+# requirement: google-api-python-client
+# requirement: google-auth
+# requirement: google-auth-httplib2
+# requirement: google-auth-oauthlib
+# requirement: google-auth>=2.23.3
+# requirement: google-cloud-aiplatform>=1.40.0
+# requirement: google-cloud-firestore>=2.13.0
+# requirement: google-cloud-storage>=2.13.0,<4
+# requirement: google-genai>=2,<3
+# requirement: google-re2
+# requirement: googleapis-common-protos
+# requirement: grpcio
+# requirement: grpcio-health-checking
+# requirement: grpcio-tools
+# requirement: h2
+# requirement: httpx
+# requirement: huggingface-hub
+# requirement: idna>=3.10
+# requirement: idna>=3.15
+# requirement: imageio-ffmpeg
+# requirement: imageio-ffmpeg>=0.6,<0.7
+# requirement: img2table
+# requirement: jmespath
+# requirement: json5
+# requirement: kokoro>=0.9.4
+# requirement: kornia
+# requirement: landingai-ade==1.18.1
+# requirement: langchain
+# requirement: langchain-anthropic>=1.7.13
+# requirement: langchain-aws
+# requirement: langchain-core
+# requirement: langchain-openai
+# requirement: langchain-text-splitters
+# requirement: langchain-text-splitters>=1.1.3
+# requirement: langchain-xai
+# requirement: laser-sdk==0.1.1
+# requirement: llama-cloud-services==0.6.94
+# requirement: llama-cloud==0.1.46
+# requirement: llama-index-core
+# requirement: llama-parse==0.6.94
+# requirement: luxor-ai==1.5.2
+# requirement: marshmallow
+# requirement: mcp>=2.0.0,<3
+# requirement: mediapipe>=0.10.35
+# requirement: milvus-lite; platform_system != "Windows"
+# requirement: mistral-common[sentencepiece]
+# requirement: mistralai>=3
+# requirement: neo4j
+# requirement: numpy
+# requirement: numpy>=2,<3
+# requirement: nvidia-ml-py
+# requirement: onnxruntime-gpu==1.22.0; platform_system != 'Darwin'
+# requirement: onnxruntime==1.22.0; platform_system == 'Darwin'
+# requirement: openai
+# requirement: openai>=2.38.0
+# requirement: opencv-contrib-python==4.13.0.92
+# requirement: opensearch-py==3.2.0
+# requirement: opentelemetry-api<1.46
+# requirement: packaging
+# requirement: pandas
+# requirement: pgvector
+# requirement: pillow
+# requirement: pillow>=10.1.0
+# requirement: pinecone
+# requirement: pinecone-plugin-assistant
+# requirement: pinecone-plugin-interface
+# requirement: portalocker
+# requirement: proto-plus
+# requirement: protobuf
+# requirement: protobuf>=5.29.6
+# requirement: psutil
+# requirement: psycopg2-binary
+# requirement: psycopg2-binary==2.9.12
+# requirement: pycocotools
+# requirement: pycparser
+# requirement: pydantic
+# requirement: pydantic==2.12.5
+# requirement: pygit2>=1.19.2
+# requirement: pyjwt
+# requirement: pymilvus==3.0.4
+# requirement: pymongo
+# requirement: pymysql>=1.2.0
+# requirement: pysocks
+# requirement: pyspnego
+# requirement: python-arango
+# requirement: python-doctr[torch]
+# requirement: python-docx
+# requirement: python-dotenv
+# requirement: python-mecab-ko
+# requirement: python-multipart
+# requirement: pywin32; platform_system=="Windows"
+# requirement: pyyaml
+# requirement: qdrant-client==1.17.1
+# requirement: rank-bm25
+# requirement: rank-bm25>=0.2.2,<1.0.0
+# requirement: redis
+# requirement: redis>=7.1,<8
+# requirement: reductoai==0.27.0
+# requirement: regex
+# requirement: requests
+# requirement: requests>=2.34.2
+# requirement: restrictedpython
+# requirement: rfdetr; python_version >= "3.10"
+# requirement: rtmlib>=0.0.13
+# requirement: safetensors
+# requirement: scipy
+# requirement: sentence-transformers
+# requirement: sentencepiece==0.2.1
+# requirement: smbprotocol
+# requirement: sounddevice>=0.5
+# requirement: soundfile>=0.12.0
+# requirement: soundfile>=0.13.1
+# requirement: sqlalchemy>=2.0,<2.1
+# requirement: sspilib
+# requirement: starlette>=1.5.0
+# requirement: surya-ocr
+# requirement: tenacity
+# requirement: tiktoken>=0.7.0,<1.0.0
+# requirement: timm
+# requirement: tokenizers
+# requirement: torch==2.10.0+cu128; platform_system != 'Darwin'
+# requirement: torch==2.10.0; platform_system == 'Darwin' and platform_machine == 'arm64'
+# requirement: torchvision==0.25.0+cu128; platform_system != 'Darwin'
+# requirement: torchvision==0.25.0; platform_system == 'Darwin' and platform_machine == 'arm64'
+# requirement: tqdm
+# requirement: transformers
+# requirement: transformers==4.53.3
+# requirement: tree-sitter
+# requirement: tree-sitter-c
+# requirement: tree-sitter-cpp
+# requirement: tree-sitter-javascript
+# requirement: tree-sitter-python
+# requirement: tree-sitter-typescript
+# requirement: truststore
+# requirement: twelvelabs==1.3.8
+# requirement: ujson
+# requirement: urllib3
+# requirement: uvicorn
+# requirement: validators
+# requirement: versioneer
+# requirement: weaviate-client>=4.20.0
+# requirement: websockets
+# requirement: yappi
+# override: mcp>=2.0.0,<3
+# bootstrap: setuptools==82.0.1
+# bootstrap: uv==0.11.25
+# bootstrap: wheel==0.47.0
+# body-sha256: c49eb754f5bb29e6400d3367ffb301bfceb6f0ade63fed3431537d2e9f13dd27
+--index-url https://pypi.org/simple
+--extra-index-url https://download.pytorch.org/whl/cu128
+
+absl-py==2.5.1
+    # via mediapipe
+accelerate==1.16.0
+    # via -r requirement-set.txt
+addict==2.4.0
+    # via misaki
+aiofiles==24.1.0
+    # via
+    #   -r requirement-set.txt
+    #   crewai
+    #   daytona
+aiohappyeyeballs==2.7.1
+    # via aiohttp
+aiohttp==3.14.5
+    # via
+    #   -r requirement-set.txt
+    #   aiohttp-retry
+    #   daytona-api-client-async
+    #   daytona-toolbox-api-client-async
+    #   discord-py
+    #   instructor
+    #   kubernetes
+    #   langchain-xai
+    #   llama-index-core
+aiohttp-retry==2.9.1
+    # via
+    #   daytona-api-client-async
+    #   daytona-toolbox-api-client-async
+aiosignal==1.4.0
+    # via aiohttp
+aiosqlite==0.21.0
+    # via
+    #   crewai
+    #   llama-index-core
+annotated-doc==0.0.7
+    # via
+    #   fastapi
+    #   typer
+annotated-types==0.8.0
+    # via pydantic
+anthropic==2.18.0
+    # via
+    #   -r requirement-set.txt
+    #   langchain-anthropic
+antlr4-python3-runtime==4.13.2
+    # via -r requirement-set.txt
+anyascii==0.3.3
+    # via python-doctr
+anyio==4.16.0
+    # via
+    #   anthropic
+    #   fastapi
+    #   google-genai
+    #   httpx
+    #   httpx2
+    #   landingai-ade
+    #   langsmith
+    #   mcp
+    #   openai
+    #   pinecone
+    #   reductoai
+    #   sse-starlette
+    #   starlette
+    #   watchfiles
+apify-client==3.6.0
+    # via -r requirement-set.txt
+appdirs==1.4.4
+    # via
+    #   crewai
+    #   crewai-cli
+    #   crewai-core
+astrapy==2.3.2
+    # via -r requirement-set.txt
+asttokens==3.0.2
+    # via stack-data
+asynch==0.4.1
+    # via clickhouse-sqlalchemy
+attrs==26.1.0
+    # via
+    #   aiohttp
+    #   jsonschema
+    #   phonemizer-fork
+    #   referencing
+audioop-lts==0.2.2 ; python_full_version >= '3.13'
+    # via discord-py
+authlib==1.9.11
+    # via
+    #   -r requirement-set.txt
+    #   weaviate-client
+av==18.1.1
+    # via
+    #   -r requirement-set.txt
+    #   faster-whisper
+    #   supervision
+azure-core==1.41.0
+    # via
+    #   azure-identity
+    #   azure-storage-blob
+azure-identity==1.27.1
+    # via -r requirement-set.txt
+azure-storage-blob==12.31.1
+    # via -r requirement-set.txt
+babel==2.19.0
+    # via csvw
+banks==2.5.1
+    # via llama-index-core
+bcrypt==5.1.0
+    # via chromadb
+beautifulsoup4==4.15.0
+    # via
+    #   -r requirement-set.txt
+    #   gdown
+    #   img2table
+    #   surya-ocr
+blis==1.3.4
+    # via thinc
+boto3==1.44.21
+    # via
+    #   -r requirement-set.txt
+    #   langchain-aws
+botocore==1.44.21
+    # via
+    #   -r requirement-set.txt
+    #   boto3
+    #   s3transfer
+bracex==3.2.4
+    # via wcmatch
+build==1.6.1
+    # via chromadb
+cachetools==8.0.5
+    # via pymilvus
+catalogue==2.0.10
+    # via
+    #   spacy
+    #   srsly
+    #   thinc
+cel-python==0.5.0
+    # via crewai
+certifi==2026.11.20
+    # via
+    #   -r requirement-set.txt
+    #   crewai-cli
+    #   elastic-transport
+    #   google-cloud-aiplatform
+    #   httpcore
+    #   httpx
+    #   kubernetes
+    #   langchain-core
+    #   langchain-openai
+    #   llama-cloud
+    #   mediapipe
+    #   opensearch-py
+    #   requests
+    #   weaviate-client
+cffi==2.1.1
+    # via
+    #   -r requirement-set.txt
+    #   cryptography
+    #   pygit2
+    #   sounddevice
+    #   soundfile
+charset-normalizer==3.5.3
+    # via
+    #   -r requirement-set.txt
+    #   pdfminer-six
+    #   requests
+chromadb==1.5.9
+    # via crewai
+chromadb-client==1.5.9
+    # via -r requirement-set.txt
+ciso8601==2.4.1
+    # via asynch
+click==8.5.1
+    # via
+    #   crewai
+    #   crewai-cli
+    #   llama-cloud-services
+    #   nltk
+    #   spacy
+    #   surya-ocr
+    #   uvicorn
+    #   weasel
+clickhouse-driver==0.2.9
+    # via
+    #   -r requirement-set.txt
+    #   clickhouse-sqlalchemy
+clickhouse-sqlalchemy==0.3.2
+    # via -r requirement-set.txt
+cloudpathlib==0.26.0
+    # via weasel
+cloudpickle==3.1.3
+    # via joblib
+cohere==6.1.0
+    # via -r requirement-set.txt
+colorama==0.4.6
+    # via
+    #   apify-client
+    #   build
+    #   griffecli
+    #   ipython
+    #   loguru
+    #   tqdm
+    #   typer
+    #   wasabi
+coloredlogs==15.0.1
+    # via
+    #   onnxruntime
+    #   onnxruntime-gpu
+confection==1.3.4
+    # via
+    #   spacy
+    #   thinc
+    #   weasel
+contourpy==1.4.0
+    # via matplotlib
+craft-text-detector==0.4.3
+    # via -r requirement-set.txt
+crewai==1.15.28
+    # via -r requirement-set.txt
+crewai-cli==1.15.28
+    # via crewai
+crewai-core==1.15.28
+    # via
+    #   crewai
+    #   crewai-cli
+croniter==7.0.0
+    # via -r requirement-set.txt
+cryptography==46.0.7
+    # via
+    #   -r requirement-set.txt
+    #   authlib
+    #   azure-identity
+    #   azure-storage-blob
+    #   crewai-cli
+    #   crewai-core
+    #   google-auth
+    #   joserfc
+    #   msal
+    #   pdfminer-six
+    #   pyjwt
+    #   pyspnego
+    #   smbprotocol
+csvw==4.2.0
+    # via segments
+ctranslate2==4.9.2
+    # via
+    #   -r requirement-set.txt
+    #   faster-whisper
+cuda-bindings==12.9.4 ; sys_platform == 'linux'
+    # via torch
+cuda-pathfinder==1.9.1 ; sys_platform == 'linux'
+    # via cuda-bindings
+curated-tokenizers==0.0.10
+    # via spacy-curated-transformers
+curated-transformers==0.1.1
+    # via spacy-curated-transformers
+cycler==0.12.1
+    # via matplotlib
+cymem==2.0.16
+    # via
+    #   preshed
+    #   spacy
+    #   thinc
+cython==3.3.2
+    # via -r requirement-set.txt
+dataclasses-json==0.6.7
+    # via llama-index-core
+daytona==0.140.0
+    # via -r requirement-set.txt
+daytona-api-client==0.140.0
+    # via daytona
+daytona-api-client-async==0.140.0
+    # via daytona
+daytona-toolbox-api-client==0.140.0
+    # via daytona
+daytona-toolbox-api-client-async==0.140.0
+    # via daytona
+deepagents==0.7.46
+    # via -r requirement-set.txt
+defusedxml==0.7.1
+    # via
+    #   nltk
+    #   supervision
+deprecated==1.3.1
+    # via
+    #   banks
+    #   daytona
+    #   llama-index-core
+    #   llama-index-instrumentation
+deprecation==2.1.0
+    # via
+    #   astrapy
+    #   lancedb
+dirtyjson==1.0.8
+    # via llama-index-core
+discord-py==2.7.1
+    # via -r requirement-set.txt
+distro==1.9.0
+    # via
+    #   google-genai
+    #   landingai-ade
+    #   langsmith
+    #   openai
+    #   reductoai
+dlinfo==2.0.0
+    # via phonemizer-fork
+dnspython==2.9.2
+    # via
+    #   -r requirement-set.txt
+    #   email-validator
+    #   pymilvus
+    #   pymongo
+docstring-parser==0.18.0
+    # via
+    #   anthropic
+    #   google-cloud-aiplatform
+    #   instructor
+durationpy==0.12
+    # via kubernetes
+easyocr==1.7.2
+    # via -r requirement-set.txt
+einops==0.8.2
+    # via -r requirement-set.txt
+elastic-transport==8.19.1
+    # via elasticsearch
+elasticsearch==8.19.3
+    # via -r requirement-set.txt
+email-validator==2.4.0
+    # via pydantic
+environs==14.6.0
+    # via
+    #   -r requirement-set.txt
+    #   daytona
+espeakng-loader==0.2.4
+    # via misaki
+et-xmlfile==2.0.0
+    # via openpyxl
+eval-type-backport==0.4.0
+    # via mistralai
+events==0.5
+    # via opensearch-py
+executing==2.3.0
+    # via stack-data
+faiss-cpu==1.16.1 ; sys_platform != 'win32'
+    # via milvus-lite
+falkordb==1.7.0
+    # via -r requirement-set.txt
+fastapi==0.166.0
+    # via -r requirement-set.txt
+fastavro==1.14.0
+    # via cohere
+faster-whisper==1.2.1
+    # via -r requirement-set.txt
+filelock==4.4.0
+    # via
+    #   -r requirement-set.txt
+    #   gdown
+    #   huggingface-hub
+    #   surya-ocr
+    #   torch
+    #   transformers
+filetype==1.2.0
+    # via
+    #   -r requirement-set.txt
+    #   banks
+    #   langchain-google-genai
+    #   llama-index-core
+    #   surya-ocr
+flatbuffers==25.12.19
+    # via
+    #   mediapipe
+    #   onnxruntime
+    #   onnxruntime-gpu
+fonttools==4.69.1
+    # via matplotlib
+frozenlist==1.8.0
+    # via
+    #   aiohttp
+    #   aiosignal
+fsspec==2026.9.0
+    # via
+    #   huggingface-hub
+    #   llama-index-core
+    #   torch
+gdown==6.5.2
+    # via craft-text-detector
+gliner==0.2.30
+    # via -r requirement-set.txt
+google-api-core==2.46.0
+    # via
+    #   -r requirement-set.txt
+    #   google-api-python-client
+    #   google-cloud-aiplatform
+    #   google-cloud-bigquery
+    #   google-cloud-core
+    #   google-cloud-firestore
+    #   google-cloud-resource-manager
+    #   google-cloud-storage
+google-api-python-client==2.204.0
+    # via -r requirement-set.txt
+google-auth==2.63.4
+    # via
+    #   -r requirement-set.txt
+    #   google-api-core
+    #   google-api-python-client
+    #   google-auth-httplib2
+    #   google-auth-oauthlib
+    #   google-cloud-aiplatform
+    #   google-cloud-bigquery
+    #   google-cloud-core
+    #   google-cloud-firestore
+    #   google-cloud-resource-manager
+    #   google-cloud-storage
+    #   google-genai
+google-auth-httplib2==0.4.4
+    # via
+    #   -r requirement-set.txt
+    #   google-api-python-client
+google-auth-oauthlib==1.5.0
+    # via -r requirement-set.txt
+google-cloud-aiplatform==2.11.0
+    # via -r requirement-set.txt
+google-cloud-bigquery==3.47.1
+    # via google-cloud-aiplatform
+google-cloud-core==2.9.0
+    # via
+    #   google-cloud-bigquery
+    #   google-cloud-firestore
+    #   google-cloud-storage
+google-cloud-firestore==2.34.2
+    # via -r requirement-set.txt
+google-cloud-resource-manager==1.19.0
+    # via google-cloud-aiplatform
+google-cloud-storage==3.18.0
+    # via
+    #   -r requirement-set.txt
+    #   google-cloud-aiplatform
+google-crc32c==1.9.1
+    # via
+    #   google-cloud-storage
+    #   google-resumable-media
+google-genai==2.34.0
+    # via
+    #   -r requirement-set.txt
+    #   google-cloud-aiplatform
+    #   langchain-google-genai
+google-re2==1.1.20261208
+    # via
+    #   -r requirement-set.txt
+    #   cel-python
+google-resumable-media==2.11.0
+    # via
+    #   google-cloud-bigquery
+    #   google-cloud-storage
+googleapis-common-protos==1.76.0
+    # via
+    #   -r requirement-set.txt
+    #   google-api-core
+    #   grpc-google-iam-v1
+    #   grpcio-status
+    #   opentelemetry-exporter-otlp-proto-grpc
+    #   opentelemetry-exporter-otlp-proto-http
+greenlet==3.5.6
+    # via sqlalchemy
+griffe==2.4.1
+    # via banks
+griffecli==2.4.1
+    # via griffe
+griffelib==2.4.1
+    # via
+    #   griffe
+    #   griffecli
+grpc-google-iam-v1==0.14.6
+    # via google-cloud-resource-manager
+grpcio==1.86.0
+    # via
+    #   -r requirement-set.txt
+    #   chromadb
+    #   google-api-core
+    #   google-cloud-firestore
+    #   google-cloud-resource-manager
+    #   googleapis-common-protos
+    #   grpc-google-iam-v1
+    #   grpcio-health-checking
+    #   grpcio-status
+    #   grpcio-tools
+    #   luxor-ai
+    #   milvus-lite
+    #   opensearch-protobufs
+    #   opentelemetry-exporter-otlp-proto-grpc
+    #   pymilvus
+    #   qdrant-client
+    #   weaviate-client
+grpcio-health-checking==1.86.0
+    # via -r requirement-set.txt
+grpcio-status==1.86.0
+    # via google-api-core
+grpcio-tools==1.86.0
+    # via -r requirement-set.txt
+h11==0.16.0
+    # via
+    #   astrapy
+    #   httpcore
+    #   httpcore2
+    #   uvicorn
+h2==4.4.1
+    # via
+    #   -r requirement-set.txt
+    #   httpx
+h5py==3.16.0
+    # via python-doctr
+hf-xet==1.8.2 ; platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'
+    # via huggingface-hub
+hpack==4.2.0
+    # via h2
+httpcore==1.0.9
+    # via httpx
+httpcore2==2.18.1 ; sys_platform != 'emscripten'
+    # via httpx2
+httplib2==0.32.1
+    # via
+    #   google-api-python-client
+    #   google-auth-httplib2
+httptools==0.9.0
+    # via uvicorn
+httpx==0.28.1
+    # via
+    #   -r requirement-set.txt
+    #   astrapy
+    #   chromadb
+    #   chromadb-client
+    #   cohere
+    #   crewai
+    #   crewai-cli
+    #   crewai-core
+    #   daytona
+    #   google-genai
+    #   landingai-ade
+    #   langchain-core
+    #   langgraph-sdk
+    #   llama-cloud
+    #   llama-index-core
+    #   openai
+    #   pinecone
+    #   qdrant-client
+    #   reductoai
+    #   surya-ocr
+    #   twelvelabs
+    #   weasel
+    #   weaviate-client
+httpx-sse==0.4.0
+    # via twelvelabs
+httpx2==2.18.1
+    # via
+    #   anthropic
+    #   langsmith
+    #   mcp
+    #   mistralai
+httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
+    # via httpx2
+huggingface-hub==0.36.2
+    # via
+    #   -r requirement-set.txt
+    #   accelerate
+    #   faster-whisper
+    #   gliner
+    #   kokoro
+    #   python-doctr
+    #   sentence-transformers
+    #   surya-ocr
+    #   timm
+    #   tokenizers
+    #   transformers
+humanfriendly==10.1
+    # via coloredlogs
+hyperframe==6.1.0
+    # via h2
+idna==3.21
+    # via
+    #   -r requirement-set.txt
+    #   anyio
+    #   email-validator
+    #   httpx
+    #   httpx2
+    #   requests
+    #   yarl
+imageio==2.38.2
+    # via scikit-image
+imageio-ffmpeg==0.6.0
+    # via -r requirement-set.txt
+img2table==2.0.0
+    # via -r requirement-set.txt
+impit==0.15.4
+    # via apify-client
+importlib-resources==7.1.0
+    # via chromadb
+instructor==1.15.4
+    # via crewai
+ipython==9.19.1
+    # via astrapy
+ipython-pygments-lexers==1.2.0
+    # via ipython
+isodate==0.7.2
+    # via
+    #   azure-storage-blob
+    #   csvw
+jedi==0.20.2
+    # via ipython
+jinja2==3.1.6
+    # via
+    #   banks
+    #   instructor
+    #   spacy
+    #   torch
+jiter==0.14.0
+    # via
+    #   anthropic
+    #   instructor
+    #   openai
+jmespath==1.1.0
+    # via
+    #   -r requirement-set.txt
+    #   boto3
+    #   botocore
+    #   cel-python
+joblib==1.6.0
+    # via
+    #   nltk
+    #   phonemizer-fork
+    #   scikit-learn
+joserfc==1.8.0
+    # via authlib
+json-repair==0.60.1
+    # via crewai
+json5==0.10.0
+    # via
+    #   -r requirement-set.txt
+    #   crewai
+jsonpatch==1.48
+    # via langchain-core
+jsonpath-python==1.1.6
+    # via mistralai
+jsonpointer==3.12
+    # via
+    #   jsonpatch
+    #   langchain-core
+jsonref==1.1.0
+    # via crewai
+jsonschema==4.26.0
+    # via
+    #   chromadb
+    #   chromadb-client
+    #   csvw
+    #   mcp
+    #   mistral-common
+jsonschema-specifications==2025.9.1
+    # via jsonschema
+kiwisolver==1.5.1
+    # via matplotlib
+kokoro==0.9.4
+    # via -r requirement-set.txt
+kornia==0.9.2
+    # via -r requirement-set.txt
+kornia-rs==0.2.0
+    # via kornia
+kubernetes==36.0.3
+    # via chromadb
+lance-namespace==0.13.0
+    # via lancedb
+lance-namespace-urllib3-client==0.13.0
+    # via lance-namespace
+lancedb==0.30.0
+    # via crewai
+landingai-ade==1.18.1
+    # via -r requirement-set.txt
+langchain==1.5.3
+    # via
+    #   -r requirement-set.txt
+    #   deepagents
+langchain-anthropic==1.9.0
+    # via
+    #   -r requirement-set.txt
+    #   deepagents
+langchain-aws==1.10.2
+    # via -r requirement-set.txt
+langchain-core==1.9.2
+    # via
+    #   -r requirement-set.txt
+    #   deepagents
+    #   langchain
+    #   langchain-anthropic
+    #   langchain-aws
+    #   langchain-google-genai
+    #   langchain-openai
+    #   langchain-text-splitters
+    #   langchain-xai
+    #   langgraph
+    #   langgraph-checkpoint
+    #   langgraph-prebuilt
+    #   langgraph-sdk
+langchain-google-genai==4.4.3
+    # via deepagents
+langchain-openai==1.8.8
+    # via
+    #   -r requirement-set.txt
+    #   langchain-xai
+langchain-protocol==0.0.22
+    # via
+    #   langchain-core
+    #   langgraph-sdk
+langchain-text-splitters==1.2.0
+    # via -r requirement-set.txt
+langchain-xai==1.4.1
+    # via -r requirement-set.txt
+langdetect==1.0.9
+    # via python-doctr
+langgraph==1.3.0
+    # via
+    #   deepagents
+    #   langchain
+langgraph-checkpoint==4.3.2
+    # via
+    #   langgraph
+    #   langgraph-prebuilt
+langgraph-prebuilt==1.1.3
+    # via langgraph
+langgraph-sdk==0.4.14
+    # via langgraph
+langsmith==0.16.10
+    # via
+    #   deepagents
+    #   langchain-core
+language-tags==1.3.2
+    # via csvw
+lark==1.3.1
+    # via cel-python
+laser-sdk==0.1.1
+    # via -r requirement-set.txt
+lazy-loader==0.6
+    # via scikit-image
+linkify-it-py==2.2.0
+    # via markdown-it-py
+llama-cloud==0.1.46
+    # via
+    #   -r requirement-set.txt
+    #   llama-cloud-services
+llama-cloud-services==0.6.94
+    # via
+    #   -r requirement-set.txt
+    #   llama-parse
+llama-index-core==0.14.26
+    # via
+    #   -r requirement-set.txt
+    #   llama-cloud-services
+llama-index-instrumentation==0.6.0
+    # via llama-index-workflows
+llama-index-workflows==2.26.1
+    # via llama-index-core
+llama-parse==0.6.94
+    # via -r requirement-set.txt
+loguru==0.8.0
+    # via kokoro
+luxor-ai==1.5.2
+    # via -r requirement-set.txt
+lxml==6.2.1
+    # via python-docx
+markdown-it-py==4.3.0
+    # via
+    #   mdit-py-plugins
+    #   rich
+    #   textual
+markupsafe==3.0.4
+    # via jinja2
+marshmallow==3.26.2
+    # via
+    #   -r requirement-set.txt
+    #   dataclasses-json
+    #   environs
+matplotlib==3.11.2
+    # via
+    #   mediapipe
+    #   supervision
+matplotlib-inline==0.2.2
+    # via ipython
+mcp==2.3.0
+    # via
+    #   --override override-set.txt
+    #   -r requirement-set.txt
+    #   crewai
+mcp-types==2.3.0
+    # via mcp
+mdit-py-plugins==0.7.0
+    # via textual
+mdurl==0.1.2
+    # via markdown-it-py
+mediapipe==1.3.0
+    # via -r requirement-set.txt
+milvus-lite==3.2.2 ; sys_platform != 'win32'
+    # via -r requirement-set.txt
+misaki==0.9.4
+    # via kokoro
+mistral-common==1.13.1
+    # via -r requirement-set.txt
+mistralai==3.11.0
+    # via -r requirement-set.txt
+ml-dtypes==0.7.0
+    # via onnx
+mmh3==5.3.2
+    # via chromadb
+more-itertools==11.2.1
+    # via apify-client
+mpmath==1.3.0
+    # via sympy
+msal==1.39.0
+    # via
+    #   azure-identity
+    #   msal-extensions
+msal-extensions==1.3.1
+    # via azure-identity
+msgspec==0.22.0
+    # via pinecone
+multidict==7.2.1
+    # via
+    #   aiohttp
+    #   yarl
+multipart==1.3.2
+    # via daytona
+murmurhash==1.0.16
+    # via
+    #   preshed
+    #   spacy
+    #   thinc
+mypy-extensions==1.2.0
+    # via typing-inspect
+narwhals==2.31.0
+    # via scikit-learn
+neo4j==6.4.1
+    # via -r requirement-set.txt
+nest-asyncio==1.6.0
+    # via llama-index-core
+networkx==3.7
+    # via
+    #   llama-index-core
+    #   scikit-image
+    #   torch
+ninja==1.13.2
+    # via easyocr
+nltk==3.10.4
+    # via llama-index-core
+num2words==0.5.6
+    # via misaki
+numpy==2.3.5 ; python_full_version < '3.13'
+    # via
+    #   -r requirement-set.txt
+    #   accelerate
+    #   blis
+    #   chromadb
+    #   chromadb-client
+    #   contourpy
+    #   ctranslate2
+    #   easyocr
+    #   faiss-cpu
+    #   gliner
+    #   h5py
+    #   imageio
+    #   img2table
+    #   kokoro
+    #   kornia
+    #   lancedb
+    #   langchain-aws
+    #   llama-index-core
+    #   matplotlib
+    #   mediapipe
+    #   milvus-lite
+    #   mistral-common
+    #   ml-dtypes
+    #   onnx
+    #   onnxruntime
+    #   onnxruntime-gpu
+    #   opencv-contrib-python
+    #   opencv-python
+    #   opencv-python-headless
+    #   pandas
+    #   pycocotools
+    #   python-doctr
+    #   qdrant-client
+    #   rank-bm25
+    #   rfdetr
+    #   rtmlib
+    #   scikit-image
+    #   scikit-learn
+    #   scipy
+    #   sentence-transformers
+    #   shapely
+    #   soundfile
+    #   spacy
+    #   supervision
+    #   surya-ocr
+    #   thinc
+    #   tifffile
+    #   torchvision
+    #   transformers
+numpy==2.5.5 ; python_full_version >= '3.13'
+    # via
+    #   -r requirement-set.txt
+    #   accelerate
+    #   blis
+    #   chromadb
+    #   chromadb-client
+    #   contourpy
+    #   ctranslate2
+    #   easyocr
+    #   faiss-cpu
+    #   gliner
+    #   h5py
+    #   imageio
+    #   img2table
+    #   kokoro
+    #   kornia
+    #   lancedb
+    #   langchain-aws
+    #   llama-index-core
+    #   matplotlib
+    #   mediapipe
+    #   milvus-lite
+    #   mistral-common
+    #   ml-dtypes
+    #   onnx
+    #   onnxruntime
+    #   onnxruntime-gpu
+    #   opencv-contrib-python
+    #   opencv-python
+    #   opencv-python-headless
+    #   pandas
+    #   pycocotools
+    #   python-doctr
+    #   qdrant-client
+    #   rank-bm25
+    #   rfdetr
+    #   rtmlib
+    #   scikit-image
+    #   scikit-learn
+    #   scipy
+    #   sentence-transformers
+    #   shapely
+    #   soundfile
+    #   spacy
+    #   supervision
+    #   surya-ocr
+    #   thinc
+    #   tifffile
+    #   torchvision
+    #   transformers
+nvidia-cublas-cu12==12.8.4.1 ; sys_platform == 'linux'
+    # via
+    #   nvidia-cudnn-cu12
+    #   nvidia-cusolver-cu12
+    #   torch
+nvidia-cuda-cupti-cu12==12.8.90 ; sys_platform == 'linux'
+    # via torch
+nvidia-cuda-nvrtc-cu12==12.8.93 ; sys_platform == 'linux'
+    # via torch
+nvidia-cuda-runtime-cu12==12.8.90 ; sys_platform == 'linux'
+    # via torch
+nvidia-cudnn-cu12==9.10.2.21 ; sys_platform == 'linux'
+    # via torch
+nvidia-cufft-cu12==11.3.3.83 ; sys_platform == 'linux'
+    # via torch
+nvidia-cufile-cu12==1.13.1.3 ; sys_platform == 'linux'
+    # via torch
+nvidia-curand-cu12==10.3.9.90 ; sys_platform == 'linux'
+    # via torch
+nvidia-cusolver-cu12==11.7.3.90 ; sys_platform == 'linux'
+    # via torch
+nvidia-cusparse-cu12==12.5.8.93 ; sys_platform == 'linux'
+    # via
+    #   nvidia-cusolver-cu12
+    #   torch
+nvidia-cusparselt-cu12==0.7.1 ; sys_platform == 'linux'
+    # via torch
+nvidia-ml-py==13.615.71
+    # via -r requirement-set.txt
+nvidia-nccl-cu12==2.27.5 ; sys_platform == 'linux'
+    # via torch
+nvidia-nvjitlink-cu12==12.8.93 ; sys_platform == 'linux'
+    # via
+    #   nvidia-cufft-cu12
+    #   nvidia-cusolver-cu12
+    #   nvidia-cusparse-cu12
+    #   torch
+nvidia-nvshmem-cu12==3.4.5 ; sys_platform == 'linux'
+    # via torch
+nvidia-nvtx-cu12==12.8.90 ; sys_platform == 'linux'
+    # via torch
+oauthlib==4.0.1
+    # via
+    #   crewai
+    #   requests-oauthlib
+obstore==0.8.2
+    # via daytona
+onnx==1.23.2
+    # via python-doctr
+onnxruntime==1.22.0 ; sys_platform == 'darwin'
+    # via
+    #   -r requirement-set.txt
+    #   chromadb
+    #   faster-whisper
+    #   rtmlib
+onnxruntime==1.32.0 ; sys_platform != 'darwin'
+    # via
+    #   -r requirement-set.txt
+    #   chromadb
+    #   faster-whisper
+    #   rtmlib
+onnxruntime-gpu==1.22.0 ; sys_platform != 'darwin'
+    # via -r requirement-set.txt
+openai==2.54.0
+    # via
+    #   -r requirement-set.txt
+    #   crewai
+    #   instructor
+    #   langchain-openai
+    #   surya-ocr
+opencv-contrib-python==4.13.0.92
+    # via
+    #   -r requirement-set.txt
+    #   img2table
+    #   mediapipe
+    #   rtmlib
+opencv-python==4.5.4.60
+    # via
+    #   craft-text-detector
+    #   python-doctr
+    #   rtmlib
+opencv-python-headless==5.1.0.95
+    # via easyocr
+openpyxl==3.1.5
+    # via crewai
+opensearch-protobufs==1.2.0
+    # via opensearch-py
+opensearch-py==3.2.0
+    # via -r requirement-set.txt
+opentelemetry-api==1.45.3
+    # via
+    #   -r requirement-set.txt
+    #   anthropic
+    #   chromadb
+    #   chromadb-client
+    #   crewai
+    #   crewai-core
+    #   fastapi
+    #   google-api-core
+    #   mcp
+    #   mistralai
+    #   opentelemetry-exporter-http-transport
+    #   opentelemetry-exporter-otlp-proto-grpc
+    #   opentelemetry-exporter-otlp-proto-http
+    #   opentelemetry-sdk
+    #   opentelemetry-semantic-conventions
+opentelemetry-exporter-http-transport==0.66b3
+    # via opentelemetry-exporter-otlp-proto-http
+opentelemetry-exporter-otlp-common==0.66b3
+    # via
+    #   opentelemetry-exporter-otlp-proto-grpc
+    #   opentelemetry-exporter-otlp-proto-http
+opentelemetry-exporter-otlp-proto-common==1.45.3
+    # via
+    #   opentelemetry-exporter-otlp-proto-grpc
+    #   opentelemetry-exporter-otlp-proto-http
+opentelemetry-exporter-otlp-proto-grpc==1.45.3
+    # via
+    #   chromadb
+    #   chromadb-client
+opentelemetry-exporter-otlp-proto-http==1.45.3
+    # via
+    #   crewai
+    #   crewai-core
+opentelemetry-proto==1.45.3
+    # via
+    #   opentelemetry-exporter-otlp-proto-common
+    #   opentelemetry-exporter-otlp-proto-grpc
+    #   opentelemetry-exporter-otlp-proto-http
+opentelemetry-sdk==1.45.3
+    # via
+    #   chromadb
+    #   chromadb-client
+    #   crewai
+    #   crewai-core
+    #   opentelemetry-exporter-otlp-common
+    #   opentelemetry-exporter-otlp-proto-grpc
+    #   opentelemetry-exporter-otlp-proto-http
+opentelemetry-semantic-conventions==0.66b3
+    # via
+    #   mistralai
+    #   opentelemetry-sdk
+orjson==3.13.0
+    # via
+    #   chromadb
+    #   chromadb-client
+    #   langgraph-sdk
+    #   langsmith
+    #   pinecone
+    #   pymilvus
+ormsgpack==1.13.1
+    # via langgraph-checkpoint
+overrides==7.7.0
+    # via
+    #   chromadb
+    #   chromadb-client
+packaging==26.4
+    # via
+    #   -r requirement-set.txt
+    #   accelerate
+    #   build
+    #   crewai-cli
+    #   crewai-core
+    #   deepagents
+    #   deprecation
+    #   faiss-cpu
+    #   gliner
+    #   google-cloud-aiplatform
+    #   google-cloud-bigquery
+    #   huggingface-hub
+    #   lancedb
+    #   langchain-core
+    #   langsmith
+    #   lazy-loader
+    #   llama-cloud-services
+    #   marshmallow
+    #   matplotlib
+    #   onnxruntime
+    #   onnxruntime-gpu
+    #   python-arango
+    #   scikit-image
+    #   spacy
+    #   thinc
+    #   transformers
+    #   weasel
+    #   weaviate-client
+pandas==3.1.2
+    # via
+    #   -r requirement-set.txt
+    #   pymilvus
+parso==0.8.8
+    # via jedi
+pdfminer-six==20260107
+    # via pdfplumber
+pdfplumber==0.11.11
+    # via crewai
+pendulum==3.3.0
+    # via cel-python
+pexpect==4.9.0 ; sys_platform != 'emscripten' and sys_platform != 'win32'
+    # via ipython
+pgvector==0.5.1
+    # via -r requirement-set.txt
+phonemizer-fork==3.3.2
+    # via misaki
+pillow==13.0.0
+    # via
+    #   -r requirement-set.txt
+    #   easyocr
+    #   imageio
+    #   llama-index-core
+    #   matplotlib
+    #   mistral-common
+    #   pdfplumber
+    #   python-doctr
+    #   rfdetr
+    #   scikit-image
+    #   supervision
+    #   surya-ocr
+    #   torchvision
+pinecone==10.3.0
+    # via -r requirement-set.txt
+pinecone-plugin-assistant==3.0.3
+    # via -r requirement-set.txt
+pinecone-plugin-interface==0.0.7
+    # via -r requirement-set.txt
+platformdirs==4.14.10
+    # via
+    #   banks
+    #   llama-cloud-services
+    #   llama-index-core
+    #   surya-ocr
+    #   textual
+portalocker==2.7.0
+    # via
+    #   -r requirement-set.txt
+    #   crewai
+    #   crewai-core
+    #   qdrant-client
+preshed==3.0.16
+    # via
+    #   spacy
+    #   thinc
+prompt-toolkit==3.0.53
+    # via ipython
+propcache==0.5.4
+    # via
+    #   aiohttp
+    #   yarl
+proto-plus==1.29.0
+    # via
+    #   -r requirement-set.txt
+    #   google-api-core
+    #   google-cloud-aiplatform
+    #   google-cloud-firestore
+    #   google-cloud-resource-manager
+protobuf==7.36.2
+    # via
+    #   -r requirement-set.txt
+    #   google-api-core
+    #   google-cloud-aiplatform
+    #   google-cloud-firestore
+    #   google-cloud-resource-manager
+    #   googleapis-common-protos
+    #   grpc-google-iam-v1
+    #   grpcio-health-checking
+    #   grpcio-status
+    #   grpcio-tools
+    #   luxor-ai
+    #   onnx
+    #   onnxruntime
+    #   onnxruntime-gpu
+    #   opensearch-protobufs
+    #   opentelemetry-proto
+    #   proto-plus
+    #   pymilvus
+    #   qdrant-client
+    #   weaviate-client
+psutil==7.2.2
+    # via
+    #   -r requirement-set.txt
+    #   accelerate
+    #   ipython
+psycopg2-binary==2.9.12
+    # via -r requirement-set.txt
+ptyprocess==0.7.0 ; sys_platform != 'emscripten' and sys_platform != 'win32'
+    # via pexpect
+pure-eval==0.2.4
+    # via stack-data
+pyarrow==26.0.1
+    # via
+    #   lancedb
+    #   milvus-lite
+pyasn1==0.6.5
+    # via pyasn1-modules
+pyasn1-modules==0.4.2
+    # via google-auth
+pybase64==1.5.2
+    # via
+    #   chromadb
+    #   chromadb-client
+pyclipper==1.4.0
+    # via
+    #   easyocr
+    #   python-doctr
+pycocotools==2.0.11
+    # via -r requirement-set.txt
+pycountry==26.2.16
+    # via pydantic-extra-types
+pycparser==3.12
+    # via
+    #   -r requirement-set.txt
+    #   cffi
+pydantic==2.12.5
+    # via
+    #   -r requirement-set.txt
+    #   anthropic
+    #   apify-client
+    #   banks
+    #   chromadb
+    #   chromadb-client
+    #   cohere
+    #   crewai
+    #   crewai-cli
+    #   crewai-core
+    #   daytona
+    #   daytona-api-client
+    #   daytona-api-client-async
+    #   daytona-toolbox-api-client
+    #   daytona-toolbox-api-client-async
+    #   fastapi
+    #   google-cloud-aiplatform
+    #   google-genai
+    #   instructor
+    #   lance-namespace-urllib3-client
+    #   lancedb
+    #   landingai-ade
+    #   langchain
+    #   langchain-anthropic
+    #   langchain-aws
+    #   langchain-core
+    #   langchain-google-genai
+    #   langgraph
+    #   langsmith
+    #   llama-cloud
+    #   llama-cloud-services
+    #   llama-index-core
+    #   llama-index-instrumentation
+    #   llama-index-workflows
+    #   mcp
+    #   mcp-types
+    #   mistral-common
+    #   mistralai
+    #   openai
+    #   pydantic-extra-types
+    #   pydantic-settings
+    #   qdrant-client
+    #   reductoai
+    #   rfdetr
+    #   spacy
+    #   surya-ocr
+    #   thinc
+    #   twelvelabs
+    #   typer
+    #   weasel
+    #   weaviate-client
+pydantic-core==2.41.5
+    # via
+    #   cohere
+    #   instructor
+    #   pydantic
+    #   twelvelabs
+pydantic-extra-types==2.11.1
+    # via mistral-common
+pydantic-settings==2.16.4
+    # via
+    #   chromadb
+    #   chromadb-client
+    #   crewai
+    #   crewai-cli
+    #   surya-ocr
+pydeprecate==0.16.0
+    # via
+    #   rfdetr
+    #   supervision
+pygit2==1.21.0
+    # via -r requirement-set.txt
+pygments==2.21.0
+    # via
+    #   ipython
+    #   ipython-pygments-lexers
+    #   rich
+    #   textual
+pyjwt==2.15.1
+    # via
+    #   -r requirement-set.txt
+    #   crewai
+    #   crewai-cli
+    #   crewai-core
+    #   mcp
+    #   msal
+    #   python-arango
+pymilvus==3.0.4
+    # via -r requirement-set.txt
+pymongo==4.20.2
+    # via
+    #   -r requirement-set.txt
+    #   astrapy
+pymysql==1.2.4
+    # via -r requirement-set.txt
+pyparsing==3.3.3
+    # via
+    #   httplib2
+    #   matplotlib
+    #   rdflib
+pypdfium2==5.15.2
+    # via
+    #   img2table
+    #   pdfplumber
+    #   python-doctr
+    #   surya-ocr
+pypika==0.51.1
+    # via chromadb
+pyproject-hooks==1.3.3
+    # via build
+pyreadline3==3.5.6 ; sys_platform == 'win32'
+    # via humanfriendly
+pysocks==1.7.1
+    # via
+    #   -r requirement-set.txt
+    #   requests
+pyspnego==0.13.0
+    # via
+    #   -r requirement-set.txt
+    #   smbprotocol
+python-arango==8.3.8
+    # via -r requirement-set.txt
+python-bidi==0.6.12
+    # via easyocr
+python-dateutil==2.9.0.post0
+    # via
+    #   botocore
+    #   croniter
+    #   csvw
+    #   daytona-api-client
+    #   daytona-api-client-async
+    #   daytona-toolbox-api-client
+    #   daytona-toolbox-api-client-async
+    #   elasticsearch
+    #   falkordb
+    #   google-cloud-bigquery
+    #   kubernetes
+    #   lance-namespace-urllib3-client
+    #   matplotlib
+    #   mistralai
+    #   opensearch-py
+    #   pandas
+    #   pendulum
+python-doctr==1.1.0
+    # via -r requirement-set.txt
+python-docx==1.2.0
+    # via -r requirement-set.txt
+python-dotenv==1.2.4
+    # via
+    #   -r requirement-set.txt
+    #   crewai
+    #   crewai-cli
+    #   environs
+    #   llama-cloud-services
+    #   pydantic-settings
+    #   pymilvus
+    #   surya-ocr
+    #   uvicorn
+python-mecab-ko==1.3.7
+    # via -r requirement-set.txt
+python-mecab-ko-dic==2.1.1.post2
+    # via python-mecab-ko
+python-multipart==0.0.34
+    # via
+    #   -r requirement-set.txt
+    #   mcp
+pytz==2026.6
+    # via
+    #   clickhouse-driver
+    #   neo4j
+pywin32==312 ; sys_platform == 'win32'
+    # via
+    #   -r requirement-set.txt
+    #   mcp
+    #   portalocker
+pyyaml==6.0.4
+    # via
+    #   -r requirement-set.txt
+    #   accelerate
+    #   cel-python
+    #   chromadb
+    #   chromadb-client
+    #   crewai
+    #   ctranslate2
+    #   easyocr
+    #   huggingface-hub
+    #   kubernetes
+    #   langchain-core
+    #   llama-index-core
+    #   supervision
+    #   timm
+    #   transformers
+    #   uvicorn
+qdrant-client==1.17.1
+    # via -r requirement-set.txt
+rank-bm25==0.2.2
+    # via -r requirement-set.txt
+rapidfuzz==3.14.7
+    # via python-doctr
+rdflib==7.6.0
+    # via csvw
+redis==7.4.1
+    # via
+    #   -r requirement-set.txt
+    #   falkordb
+reductoai==0.27.0
+    # via -r requirement-set.txt
+referencing==0.37.0
+    # via
+    #   jsonschema
+    #   jsonschema-specifications
+regex==2026.1.15
+    # via
+    #   -r requirement-set.txt
+    #   crewai
+    #   curated-tokenizers
+    #   misaki
+    #   nltk
+    #   segments
+    #   tiktoken
+    #   transformers
+requests==2.34.2
+    # via
+    #   -r requirement-set.txt
+    #   azure-core
+    #   clickhouse-sqlalchemy
+    #   cohere
+    #   gdown
+    #   google-api-core
+    #   google-auth
+    #   google-cloud-bigquery
+    #   google-cloud-storage
+    #   google-genai
+    #   huggingface-hub
+    #   instructor
+    #   kubernetes
+    #   langchain-xai
+    #   langsmith
+    #   llama-index-core
+    #   mistral-common
+    #   msal
+    #   opensearch-py
+    #   opentelemetry-exporter-http-transport
+    #   opentelemetry-exporter-otlp-proto-http
+    #   pinecone-plugin-assistant
+    #   pymilvus
+    #   python-arango
+    #   requests-oauthlib
+    #   requests-toolbelt
+    #   rfdetr
+    #   smart-open
+    #   spacy
+    #   supervision
+    #   tiktoken
+    #   transformers
+requests-oauthlib==2.0.0
+    # via
+    #   google-auth-oauthlib
+    #   kubernetes
+requests-toolbelt==1.0.0
+    # via
+    #   langsmith
+    #   python-arango
+restrictedpython==9.0
+    # via -r requirement-set.txt
+rfc3986==1.5.0
+    # via csvw
+rfdetr==1.13.1
+    # via -r requirement-set.txt
+rich==14.3.4
+    # via
+    #   chromadb
+    #   crewai-cli
+    #   crewai-core
+    #   instructor
+    #   textual
+    #   typer
+rpds-py==2026.9.1
+    # via
+    #   jsonschema
+    #   referencing
+rtmlib==0.0.16
+    # via -r requirement-set.txt
+s3transfer==0.19.3
+    # via boto3
+safetensors==0.8.0
+    # via
+    #   -r requirement-set.txt
+    #   accelerate
+    #   gliner
+    #   timm
+    #   transformers
+scikit-image==0.26.0
+    # via easyocr
+scikit-learn==1.9.1
+    # via sentence-transformers
+scipy==1.18.1
+    # via
+    #   -r requirement-set.txt
+    #   craft-text-detector
+    #   easyocr
+    #   python-doctr
+    #   scikit-image
+    #   scikit-learn
+    #   sentence-transformers
+    #   supervision
+segments==2.4.0
+    # via phonemizer-fork
+sentence-transformers==5.7.0
+    # via -r requirement-set.txt
+sentencepiece==0.2.1
+    # via
+    #   -r requirement-set.txt
+    #   gliner
+    #   mistral-common
+setuptools==82.0.1
+    # via
+    #   -c bootstrap-pins.txt
+    #   llama-index-core
+    #   spacy
+    #   thinc
+    #   torch
+shapely==2.2.0
+    # via
+    #   easyocr
+    #   python-doctr
+shellingham==1.5.4
+    # via typer
+six==1.17.0
+    # via
+    #   kubernetes
+    #   langdetect
+    #   python-dateutil
+smart-open==10.0.3
+    # via weasel
+smbprotocol==1.17.0
+    # via -r requirement-set.txt
+sniffio==1.3.1
+    # via
+    #   anthropic
+    #   google-genai
+    #   landingai-ade
+    #   langsmith
+    #   openai
+    #   reductoai
+sounddevice==0.5.6
+    # via
+    #   -r requirement-set.txt
+    #   mediapipe
+soundfile==0.14.0
+    # via -r requirement-set.txt
+soupsieve==4.1.4
+    # via beautifulsoup4
+spacy==3.8.18
+    # via misaki
+spacy-curated-transformers==0.3.1
+    # via misaki
+spacy-legacy==3.0.12
+    # via spacy
+spacy-loggers==1.0.5
+    # via spacy
+sqlalchemy==2.0.59
+    # via
+    #   -r requirement-set.txt
+    #   clickhouse-sqlalchemy
+    #   llama-index-core
+srsly==2.5.6
+    # via
+    #   spacy
+    #   thinc
+    #   weasel
+sse-starlette==3.7.1
+    # via mcp
+sspilib==0.6.0
+    # via
+    #   -r requirement-set.txt
+    #   pyspnego
+stack-data==0.6.3
+    # via ipython
+starlette==1.10.0
+    # via
+    #   -r requirement-set.txt
+    #   fastapi
+    #   mcp
+    #   sse-starlette
+supervision==0.33.0
+    # via rfdetr
+surya-ocr==0.24.1
+    # via -r requirement-set.txt
+sympy==1.14.0
+    # via
+    #   onnxruntime
+    #   onnxruntime-gpu
+    #   torch
+tenacity==9.1.4
+    # via
+    #   -r requirement-set.txt
+    #   chromadb
+    #   chromadb-client
+    #   google-genai
+    #   instructor
+    #   langchain-core
+    #   llama-cloud-services
+    #   llama-index-core
+termcolor==3.4.0
+    # via csvw
+textual==8.2.8
+    # via crewai-cli
+thinc==8.3.14
+    # via spacy
+threadpoolctl==3.8.0
+    # via scikit-learn
+tifffile==2026.11.26
+    # via scikit-image
+tiktoken==0.14.0
+    # via
+    #   -r requirement-set.txt
+    #   langchain-openai
+    #   llama-index-core
+    #   mistral-common
+timm==1.0.32
+    # via -r requirement-set.txt
+tinytag==2.3.2
+    # via llama-index-core
+tokenizers==0.21.4
+    # via
+    #   -r requirement-set.txt
+    #   chromadb
+    #   cohere
+    #   crewai
+    #   faster-whisper
+    #   sentence-transformers
+    #   transformers
+toml==0.10.2
+    # via
+    #   astrapy
+    #   daytona
+tomli==2.0.2
+    # via
+    #   crewai
+    #   crewai-cli
+    #   crewai-core
+tomli-w==1.1.0
+    # via
+    #   crewai
+    #   crewai-cli
+torch==2.10.0 ; platform_machine == 'arm64' and sys_platform == 'darwin'
+    # via
+    #   -r requirement-set.txt
+    #   accelerate
+    #   craft-text-detector
+    #   curated-transformers
+    #   easyocr
+    #   gliner
+    #   kokoro
+    #   kornia
+    #   python-doctr
+    #   rfdetr
+    #   sentence-transformers
+    #   spacy-curated-transformers
+    #   timm
+    #   torchvision
+torch==2.10.0+cu128 ; platform_machine != 'arm64' or sys_platform != 'darwin'
+    # via
+    #   -r requirement-set.txt
+    #   accelerate
+    #   craft-text-detector
+    #   curated-transformers
+    #   easyocr
+    #   gliner
+    #   kokoro
+    #   kornia
+    #   python-doctr
+    #   rfdetr
+    #   sentence-transformers
+    #   spacy-curated-transformers
+    #   timm
+    #   torchvision
+torchvision==0.25.0 ; platform_machine == 'arm64' and sys_platform == 'darwin'
+    # via
+    #   -r requirement-set.txt
+    #   craft-text-detector
+    #   easyocr
+    #   python-doctr
+    #   rfdetr
+    #   timm
+torchvision==0.25.0+cu128 ; platform_machine != 'arm64' or sys_platform != 'darwin'
+    # via
+    #   -r requirement-set.txt
+    #   craft-text-detector
+    #   easyocr
+    #   python-doctr
+    #   rfdetr
+    #   timm
+tqdm==4.70.1
+    # via
+    #   -r requirement-set.txt
+    #   chromadb
+    #   faster-whisper
+    #   gdown
+    #   gliner
+    #   huggingface-hub
+    #   lancedb
+    #   llama-index-core
+    #   nltk
+    #   openai
+    #   python-doctr
+    #   rfdetr
+    #   rtmlib
+    #   sentence-transformers
+    #   spacy
+    #   supervision
+    #   surya-ocr
+    #   transformers
+traitlets==5.16.1
+    # via
+    #   ipython
+    #   matplotlib-inline
+transformers==4.53.3
+    # via
+    #   -r requirement-set.txt
+    #   gliner
+    #   kokoro
+    #   sentence-transformers
+tree-sitter==0.27.0
+    # via -r requirement-set.txt
+tree-sitter-c==0.24.2
+    # via -r requirement-set.txt
+tree-sitter-cpp==0.23.4
+    # via -r requirement-set.txt
+tree-sitter-javascript==0.25.0
+    # via -r requirement-set.txt
+tree-sitter-python==0.25.0
+    # via -r requirement-set.txt
+tree-sitter-typescript==0.23.2
+    # via -r requirement-set.txt
+triton==3.6.0 ; sys_platform == 'linux'
+    # via torch
+truststore==0.10.5
+    # via
+    #   -r requirement-set.txt
+    #   httpcore2
+    #   httpx2
+twelvelabs==1.3.8
+    # via -r requirement-set.txt
+typer==0.29.3
+    # via
+    #   chromadb
+    #   instructor
+    #   spacy
+    #   weasel
+types-requests==2.33.0.20261030
+    # via cohere
+typing-extensions==4.16.0
+    # via
+    #   aiohttp
+    #   aiosignal
+    #   aiosqlite
+    #   anthropic
+    #   anyio
+    #   apify-client
+    #   astrapy
+    #   azure-core
+    #   azure-identity
+    #   azure-storage-blob
+    #   beautifulsoup4
+    #   chromadb
+    #   chromadb-client
+    #   cohere
+    #   daytona-api-client
+    #   daytona-api-client-async
+    #   daytona-toolbox-api-client
+    #   daytona-toolbox-api-client-async
+    #   elasticsearch
+    #   fastapi
+    #   google-cloud-aiplatform
+    #   google-genai
+    #   grpcio
+    #   httpx2
+    #   huggingface-hub
+    #   lance-namespace-urllib3-client
+    #   landingai-ade
+    #   langchain-core
+    #   langchain-protocol
+    #   langsmith
+    #   llama-index-core
+    #   llama-index-workflows
+    #   mcp
+    #   mcp-types
+    #   obstore
+    #   onnx
+    #   openai
+    #   opentelemetry-api
+    #   opentelemetry-exporter-otlp-proto-grpc
+    #   opentelemetry-exporter-otlp-proto-http
+    #   opentelemetry-sdk
+    #   opentelemetry-semantic-conventions
+    #   phonemizer-fork
+    #   pydantic
+    #   pydantic-core
+    #   pydantic-extra-types
+    #   pydantic-settings
+    #   python-docx
+    #   reductoai
+    #   referencing
+    #   sentence-transformers
+    #   soundfile
+    #   sqlalchemy
+    #   starlette
+    #   textual
+    #   torch
+    #   twelvelabs
+    #   typing-inspect
+    #   typing-inspection
+typing-inspect==0.9.0
+    # via
+    #   dataclasses-json
+    #   llama-index-core
+typing-inspection==0.4.5
+    # via
+    #   fastapi
+    #   mcp
+    #   mistralai
+    #   pydantic
+    #   pydantic-settings
+tzdata==2026.6
+    # via
+    #   asynch
+    #   pandas
+    #   pendulum
+    #   tzlocal
+tzlocal==5.4.5
+    # via
+    #   asynch
+    #   clickhouse-driver
+ujson==6.1.0
+    # via -r requirement-set.txt
+uritemplate==4.2.0
+    # via
+    #   csvw
+    #   google-api-python-client
+urllib3==2.8.0
+    # via
+    #   -r requirement-set.txt
+    #   botocore
+    #   daytona-api-client
+    #   daytona-api-client-async
+    #   daytona-toolbox-api-client
+    #   daytona-toolbox-api-client-async
+    #   elastic-transport
+    #   gdown
+    #   kubernetes
+    #   lance-namespace-urllib3-client
+    #   opensearch-py
+    #   python-arango
+    #   qdrant-client
+    #   requests
+    #   types-requests
+uuid-utils==0.20.0
+    # via
+    #   langchain-core
+    #   langsmith
+uuid6==2025.0.1
+    # via astrapy
+uv==0.11.25
+    # via
+    #   -c bootstrap-pins.txt
+    #   crewai-cli
+uvicorn==0.56.0
+    # via
+    #   -r requirement-set.txt
+    #   chromadb
+    #   mcp
+uvloop==0.24.0 ; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'
+    # via uvicorn
+validators==0.36.0
+    # via
+    #   -r requirement-set.txt
+    #   python-doctr
+    #   weaviate-client
+versioneer==0.30
+    # via -r requirement-set.txt
+wasabi==1.1.3
+    # via
+    #   spacy
+    #   thinc
+    #   weasel
+watchfiles==1.3.0
+    # via uvicorn
+wcmatch==13.0
+    # via deepagents
+wcwidth==0.9.6
+    # via prompt-toolkit
+weasel==1.0.1
+    # via spacy
+weaviate-client==4.25.1
+    # via -r requirement-set.txt
+websocket-client==1.9.2
+    # via
+    #   kubernetes
+    #   luxor-ai
+websockets==15.0.1
+    # via
+    #   -r requirement-set.txt
+    #   daytona
+    #   google-genai
+    #   langgraph-sdk
+    #   langsmith
+    #   uvicorn
+win32-setctime==1.2.1 ; sys_platform == 'win32'
+    # via loguru
+wrapt==2.5.2
+    # via
+    #   deprecated
+    #   llama-index-core
+    #   smart-open
+xlsxwriter==3.3.5
+    # via img2table
+xxhash==4.1.0
+    # via
+    #   langgraph
+    #   langsmith
+yappi==1.7.6
+    # via -r requirement-set.txt
+yarl==1.25.1
+    # via aiohttp
+zstandard==0.26.0
+    # via langsmith

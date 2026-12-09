@@ -1,6 +1,7 @@
 ---
 title: n8n
 sidebar_position: 4
+description: "Connect RocketRide and n8n in both directions: trigger n8n workflows from a pipeline, or call a RocketRide pipeline webhook from n8n."
 ---
 
 # n8n

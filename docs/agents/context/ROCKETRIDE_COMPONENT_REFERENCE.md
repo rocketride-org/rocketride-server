@@ -92,6 +92,7 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 	"components": [],
 	"project_id": "<unique-uuid>",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }
 ```
@@ -99,6 +100,7 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 - `components`: array of component objects. **Must be the first field.**
 - `project_id`: unique GUID per pipeline file. Must be a literal UUID, not a variable. Goes at the bottom.
 - `viewport`: editor pan/zoom state. Goes at the bottom. Use `{ "x": 0, "y": 0, "zoom": 1 }` as default.
+- `schema`: the pipeline format marker. Always `2`. Goes at the bottom.
 - `version`: pipeline format version. Always `1`. Goes at the bottom.
 - `source`: optional. ID of the entry-point component. Managed automatically by the VS Code extension.
 
@@ -425,13 +427,12 @@ every statement. No connection string reaches the task.
 - `""` (or no `scope`) is read as `@org`, the organization's database shared by every caller,
   never a database per caller. Only `@me` gives every caller a database of their own; use it
   only when callers' data must stay apart. Keep `@org` for shared data.
-- A pipeline saved with the old values is converted, with a warning, when it is next validated,
-  started or published: `org` becomes `@org`, `team` becomes `@team`, `user` becomes `@me` and
-  `""` becomes `@org`. A `target` (the old hidden field that named another team's or person's
-  database by id) is converted only with `team`: `team` with a team's id becomes
-  `=team/<that id>`. A person's id (with `user`), a target with any other scope, or a team id
-  no scope can carry is refused, with a message naming the fix. Write the scope words; never
-  write the old values or `target`.
+- A pipeline saved with the old values (`org`, `team`, `user`) is refused when it is
+  validated, started or published, with a message naming the scope word to write instead: `@org`
+  for `org`, `@team` for `team`, `@me` for `user`. An empty scope is still taken, as `@org`. The old hidden `target` (another
+  team's or person's database by id) is no setting any more and is refused by name; write
+  `=team/<id>` for a team's database. Write the scope words; never write the old values or
+  `target`.
 - A self-hosted server without a database broker serves `rocketride_sql` and `rocketride_vector`
   from a SQLite file per scope and refuses `rocketride_graph` ("the graph door needs Postgres
   with Apache AGE; set RR_DB_BROKER_URL and RR_DB_BROKER_TOKEN"). For a database of your own,

@@ -69,7 +69,9 @@ def _run_process(
     """Run ``cmd`` through ``process`` (the calling node's ``self.process``), bounded by the FFmpeg timeout."""
     timeout = min(timeout, ffmpeg_timeout()) if timeout is not None else ffmpeg_timeout()
     try:
-        return process.run(cmd, check=check, capture_output=True, text=text, timeout=timeout)
+        # ffmpeg prints the file's tags: decode them as UTF-8, replacing bad bytes, not by the engine's locale
+        codec = {'encoding': 'utf-8', 'errors': 'replace'} if text else {}
+        return process.run(cmd, check=check, capture_output=True, text=text, timeout=timeout, **codec)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f'ffmpeg timed out after {timeout:g} seconds\ncommand: {shlex.join(cmd)}') from exc
     except subprocess.CalledProcessError as exc:
@@ -338,7 +340,7 @@ def probe(path: str | Path, *, process) -> dict:
     except ImportError:
         return _probe_ffmpeg(path, process=process)
 
-    with av.open(str(path)) as container:
+    with av.open(str(path), metadata_errors='replace') as container:
         duration_ms = int(container.duration / 1000) if container.duration else 0
         video, fps = None, 0.0
         for stream in container.streams.video:

@@ -1433,10 +1433,6 @@ def validatePipeline(config: Dict[str, Any], custom: List[Dict[str, Any]] = ...)
     """Validate a pipeline configuration dict, seeing the custom service definitions too; returns it annotated with errors."""
     ...
 
-def resolveSecureParameters(pipeline: Dict[str, Any]) -> Dict[str, Any]:
-    """Return the pipeline with its secure parameter tokens replaced by the values they hold."""
-    ...
-
 def getServiceSchema(logicalType: str) -> Dict[str, Any]:
     """The RESOLVED schema (properties with `path`, `params`, `capabilities` bitmask); None for an unknown type."""
     ...
@@ -1469,8 +1465,8 @@ def isCancelled() -> bool:
     """Return whether the engine or the calling engine thread is cancelled."""
     ...
 
-def releaseGlobals(controlId: str) -> None:
-    """Release a control's IGlobals on every node - every caller's: idle ones end now, held ones at their last binding's release."""
+def releaseGlobals(controlId: str, globalKey: str = '') -> None:
+    """Release a control's IGlobals on every node - every caller's: idle ones end now, held ones at their last binding's release. A globalKey narrows the release to the slots built from that configuration; no key releases every slot of the control."""
     ...
 
 def getTask() -> Optional[Dict[str, Any]]:

@@ -25,421 +25,10 @@
 
 using namespace engine::store::pipeline;
 
-//-----------------------------------------------------------------------------
-// Publish-time encryption is keyed by the leaf PATH the service definition
-// registers and walks the component config itself as the root of the stored
-// tree (plan section 5.6.2): a root secret (a fixture's "apikey") sits
-// directly under config, a branch secret (the other fixture's "cloud.apikey",
-// flagged secret and referenced only in the cloud branch) under its branch
-// block. A secret under the UNSELECTED branch block is kept in the file, so
-// it is a stored secret and is lifted too.
-//
-// Both secrets are fixture services', seen by this test's calls only: the
-// shipped nodes that held one (chroma and weaviate under a branch, tool_deepl
-// at the root) move their keys to a connection as they convert (R121, R290),
-// after which no shipped node is left holding the secret to lift
-//-----------------------------------------------------------------------------
-namespace {
-const auto BRANCH_SECRET_SERVICES = R"([{
-    "title": "fixture_branch_secret",
-    "protocol": "fixture_branch_secret://",
-    "path": "nodes.fixture_branch_secret",
-    "prefix": "fixture_branch_secret",
-    "register": "filter", "node": "python", "classType": ["text"],
-    "capabilities": [], "lanes": {"text": ["text"]},
-    "icon": "data:image/svg+xml;base64,PHN2Zy8+",
-    "propertyDefinitions": {
-        "fixture_branch_secret.cloud.host": { "type": "string", "title": "Host" },
-        "fixture_branch_secret.local.host": { "type": "string", "title": "Host", "default": "localhost" },
-        "fixture_branch_secret.apikey": { "type": "string", "title": "API key", "secret": true }
-    },
-    "properties": [
-        {
-            "name": "profile",
-            "title": "Host type",
-            "type": "string",
-            "default": "local",
-            "enum": {
-                "local": { "title": "Local", "properties": ["fixture_branch_secret.local.host"] },
-                "cloud": {
-                    "title": "Cloud",
-                    "properties": ["fixture_branch_secret.cloud.host", "fixture_branch_secret.apikey"]
-                }
-            }
-        }
-    ]
-}, {
-    "title": "fixture_root_secret",
-    "protocol": "fixture_root_secret://",
-    "path": "nodes.fixture_root_secret",
-    "prefix": "fixture_root_secret",
-    "register": "filter", "node": "python", "classType": ["text"],
-    "capabilities": [], "lanes": {"text": ["text"]},
-    "icon": "data:image/svg+xml;base64,PHN2Zy8+",
-    "propertyDefinitions": {
-        "fixture_root_secret.apikey": { "type": "string", "title": "API key", "secret": true },
-        "fixture_root_secret.targetLang": { "type": "string", "title": "Target language" }
-    },
-    "properties": ["fixture_root_secret.apikey", "fixture_root_secret.targetLang"]
-}])"_json;
-
-const auto SECURE_PIPELINE = R"({
-    "pipeline": {
-        "source": "branch_1",
-        "version": 1,
-        "components": [
-            {
-                "id": "branch_1",
-                "provider": "fixture_branch_secret",
-                "config": {
-                    "profile": "cloud",
-                    "cloud": { "host": "cloud.example.com", "apikey": "k-cloud" },
-                    "local": { "host": "localhost" }
-                }
-            },
-            {
-                "id": "branch_2",
-                "provider": "fixture_branch_secret",
-                "config": {
-                    "profile": "local",
-                    "local": { "host": "localhost" },
-                    "cloud": { "host": "cloud.example.com", "apikey": "k-unsel" }
-                }
-            },
-            {
-                "id": "root_1",
-                "provider": "fixture_root_secret",
-                "config": { "apikey": "k-root", "targetLang": "DE" }
-            }
-        ]
-    }
-})"_json;
-}  // namespace
-
-TEST_CASE("PipelineConfig::secureParameters") {
-    // The fixture service, for this test's calls; both nodes must be loaded
-    // for the registrations to exist
-    auto scope = IServices::withCustomServices(BRANCH_SECRET_SERVICES);
-    REQUIRE_NO_ERROR(scope);
-    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_branch_secret"));
-    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_root_secret"));
-
-    PipelineConfig config(SECURE_PIPELINE);
-
-    REQUIRE_NO_ERROR(config.encrypt());
-
-    auto &branch = config.components()[0]["config"];
-    auto &unselected = config.components()[1]["config"];
-    auto &root = config.components()[2]["config"];
-
-    SECTION("a branch secret is lifted from its nested position") {
-        REQUIRE_FALSE(branch["cloud"].isMember("apikey"));
-        REQUIRE(branch["cloud"]["host"] == "cloud.example.com");
-        REQUIRE(branch["local"]["host"] == "localhost");
-        REQUIRE(branch["secureParameters"]["secure"].size() == 1u);
-        REQUIRE(branch["secureParameters"]["secure"][0] == "cloud.apikey");
-        REQUIRE(branch["secureParameters"]["token"].isString());
-    }
-
-    SECTION("a secret under the unselected branch block is lifted too") {
-        REQUIRE(unselected["profile"] == "local");
-        REQUIRE_FALSE(unselected["cloud"].isMember("apikey"));
-        REQUIRE(unselected["secureParameters"]["secure"][0] == "cloud.apikey");
-    }
-
-    SECTION("a root secret is lifted from directly under config") {
-        REQUIRE_FALSE(root.isMember("apikey"));
-        REQUIRE(root["targetLang"] == "DE");
-        REQUIRE(root["secureParameters"]["secure"][0] == "apikey");
-    }
-
-    SECTION("no plaintext secret remains anywhere in the tree") {
-        Text text = config.root().stringify();
-        REQUIRE_FALSE(text.contains("k-cloud"));
-        REQUIRE_FALSE(text.contains("k-unsel"));
-        REQUIRE_FALSE(text.contains("k-root"));
-    }
-
-    SECTION("the encrypted tree passes structural validation") {
-        REQUIRE_NO_ERROR(config.validate());
-    }
-
-    SECTION("decrypt restores every secret at its position") {
-        REQUIRE_NO_ERROR(config.decrypt());
-        REQUIRE(branch["cloud"]["apikey"] == "k-cloud");
-        REQUIRE(unselected["cloud"]["apikey"] == "k-unsel");
-        REQUIRE(root["apikey"] == "k-root");
-    }
-
-    SECTION("decrypt does not overwrite an updated value unless asked") {
-        branch["cloud"]["apikey"] = "rotated";
-        REQUIRE_NO_ERROR(config.decrypt());
-        REQUIRE(branch["cloud"]["apikey"] == "rotated");
-        REQUIRE_NO_ERROR(config.decrypt(true));
-        REQUIRE(branch["cloud"]["apikey"] == "k-cloud");
-    }
-
-    SECTION("a malformed secure section is a validation error at the root") {
-        branch["secureParameters"].removeMember("token");
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "Component branch_1 config: 'secureParameters' must "
-                      "have a 'token' string");
-    }
-}
-
-//-----------------------------------------------------------------------------
-// The validate round trip (validate -> decrypt -> encrypt) is what the
-// rrext_validate command returns to the editor: the response must carry no
-// plaintext secret, and the stored form it returns decrypts back
-//-----------------------------------------------------------------------------
-TEST_CASE("PipelineConfig::secureParameters::validateRoundTrip") {
-    auto scope = IServices::withCustomServices(BRANCH_SECRET_SERVICES);
-    REQUIRE_NO_ERROR(scope);
-    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_branch_secret"));
-    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_root_secret"));
-
-    auto response = validatePipelineOrComponent(SECURE_PIPELINE);
-    REQUIRE_NO_ERROR(response);
-    REQUIRE_FALSE(response->isMember("errors"));
-
-    SECTION("the response carries no plaintext secret") {
-        Text text = response->stringify();
-        REQUIRE_FALSE(text.contains("k-cloud"));
-        REQUIRE_FALSE(text.contains("k-unsel"));
-        REQUIRE_FALSE(text.contains("k-root"));
-
-        const auto &components = (*response)["pipeline"]["components"];
-        REQUIRE(components[0]["config"]["secureParameters"]["secure"][0] ==
-                "cloud.apikey");
-        REQUIRE(components[1]["config"]["secureParameters"]["secure"][0] ==
-                "cloud.apikey");
-        REQUIRE(components[2]["config"]["secureParameters"]["secure"][0] ==
-                "apikey");
-    }
-
-    SECTION("an already encrypted pipeline round-trips unchanged in shape") {
-        auto again = validatePipelineOrComponent(*response);
-        REQUIRE_NO_ERROR(again);
-        REQUIRE_FALSE(again->isMember("errors"));
-        REQUIRE_FALSE(again->stringify().contains("k-cloud"));
-
-        PipelineConfig config(*again);
-        REQUIRE_NO_ERROR(config.decrypt());
-        REQUIRE(config.components()[0]["config"]["cloud"]["apikey"] ==
-                "k-cloud");
-        REQUIRE(config.components()[1]["config"]["cloud"]["apikey"] ==
-                "k-unsel");
-        REQUIRE(config.components()[2]["config"]["apikey"] == "k-root");
-    }
-}
-
-//-----------------------------------------------------------------------------
-// An empty secret holds nothing secret: the encrypt leaves it in the tree,
-// unlisted. Listed, the server (which never decrypts) would read the setting
-// as holding a value while the node reads it empty: a Slack pipe saved with
-// "webhookUrl": "" read as webhook mode on the server and bot mode in the
-// node. A pipe saved that way before is unlisted by its next save (the
-// validate round trip), and a block the decrypt cannot open is kept
-//-----------------------------------------------------------------------------
-TEST_CASE("PipelineConfig::secureParameters::emptySecrets") {
-    auto scope = IServices::withCustomServices(BRANCH_SECRET_SERVICES);
-    REQUIRE_NO_ERROR(scope);
-    REQUIRE_NO_ERROR(IServices::getServiceDefinition("fixture_root_secret"));
-
-    const auto pipelineWith = [](const json::Value &config) {
-        auto root = R"({"pipeline":{"version":1,"source":"root_1","components":[
-            {"id":"root_1","provider":"fixture_root_secret","config":{}}]}})"_json;
-        root["pipeline"]["components"][0]["config"] = config;
-        return root;
-    };
-
-    SECTION("an empty, blank or null secret stays in the tree, unlisted") {
-        for (const auto &empty :
-             {json::Value(""), json::Value("  \t"), json::Value()}) {
-            json::Value config(json::objectValue);
-            config["apikey"] = empty;
-            config["targetLang"] = "DE";
-            PipelineConfig pipeline(pipelineWith(config));
-            REQUIRE_NO_ERROR(pipeline.encrypt());
-            const auto &stored = pipeline.components()[0]["config"];
-            REQUIRE_FALSE(stored.isMember("secureParameters"));
-            REQUIRE(stored.isMember("apikey"));
-            REQUIRE(stored["apikey"] == empty);
-        }
-    }
-
-    SECTION("a secret of Unicode whitespace only stays unlisted") {
-        // The server reads a text as Python's str.strip() does: a no-break
-        // space (U+00A0) or an ideographic space (U+3000) is whitespace
-        for (const auto &blank :
-             {json::Value("\xC2\xA0"), json::Value("\xE3\x80\x80"),
-              json::Value(" \xC2\xA0\t\xE3\x80\x80")}) {
-            json::Value config(json::objectValue);
-            config["apikey"] = blank;
-            config["targetLang"] = "DE";
-            PipelineConfig pipeline(pipelineWith(config));
-            REQUIRE_NO_ERROR(pipeline.encrypt());
-            const auto &stored = pipeline.components()[0]["config"];
-            REQUIRE_FALSE(stored.isMember("secureParameters"));
-            REQUIRE(stored["apikey"] == blank);
-        }
-    }
-
-    SECTION("a secret with a non-space between Unicode spaces is lifted") {
-        json::Value config(json::objectValue);
-        config["apikey"] = json::Value("\xC2\xA0" "k" "\xE3\x80\x80");
-        config["targetLang"] = "DE";
-        PipelineConfig pipeline(pipelineWith(config));
-        REQUIRE_NO_ERROR(pipeline.encrypt());
-        const auto &stored = pipeline.components()[0]["config"];
-        REQUIRE_FALSE(stored.isMember("apikey"));
-        REQUIRE(stored["secureParameters"]["secure"][0] == "apikey");
-    }
-
-    SECTION("a set secret is still lifted") {
-        PipelineConfig pipeline(
-            pipelineWith(R"({"apikey":"k-root","targetLang":"DE"})"_json));
-        REQUIRE_NO_ERROR(pipeline.encrypt());
-        const auto &stored = pipeline.components()[0]["config"];
-        REQUIRE_FALSE(stored.isMember("apikey"));
-        REQUIRE(stored["secureParameters"]["secure"][0] == "apikey");
-    }
-
-    SECTION("a pipe saved with an empty secret listed is unlisted by a save") {
-        auto sealed = crypto::paramTokenEncrypt(R"({"apikey":""})");
-        REQUIRE_NO_ERROR(sealed);
-        json::Value config(json::objectValue);
-        config["targetLang"] = "DE";
-        config["secureParameters"]["secure"] = json::Value(json::arrayValue);
-        config["secureParameters"]["secure"].append("apikey");
-        config["secureParameters"]["token"] =
-            crypto::base64Encode(InputData{*sealed});
-
-        auto response = validatePipelineOrComponent(pipelineWith(config));
-        REQUIRE_NO_ERROR(response);
-        REQUIRE_FALSE(response->isMember("errors"));
-        const auto &stored =
-            (*response)["pipeline"]["components"][0]["config"];
-        REQUIRE_FALSE(stored.isMember("secureParameters"));
-        REQUIRE(stored["apikey"] == "");
-    }
-
-    SECTION("a block the decrypt cannot open is kept, never dropped") {
-        // A token sealed with another deployment's secret: the decrypt
-        // fails, restores nothing, and the encrypt has nothing to lift
-        auto sealed = crypto::paramTokenEncrypt(R"({"apikey":"k-other"})",
-                                                "another-deployment-secret");
-        REQUIRE_NO_ERROR(sealed);
-        json::Value config(json::objectValue);
-        config["targetLang"] = "DE";
-        config["secureParameters"]["secure"] = json::Value(json::arrayValue);
-        config["secureParameters"]["secure"].append("apikey");
-        config["secureParameters"]["token"] =
-            crypto::base64Encode(InputData{*sealed});
-        const auto token = config["secureParameters"]["token"];
-
-        PipelineConfig pipeline(pipelineWith(config));
-        REQUIRE(pipeline.decrypt());
-        REQUIRE_NO_ERROR(pipeline.encrypt());
-        const auto &stored = pipeline.components()[0]["config"];
-        REQUIRE(stored["secureParameters"]["secure"][0] == "apikey");
-        REQUIRE(stored["secureParameters"]["token"] == token);
-    }
-}
-
-namespace {
-// Resolve a one-component pipeline whose secure token (base64) is `tokenB64`,
-// lifting the names already in `root`'s secure array; returns the resolved
-// component config. Shared by the no-expansion cases below.
-json::Value resolveSecureToken(json::Value root, const Text &tokenB64) {
-    root["pipeline"]["components"][0]["config"]["secureParameters"]["token"] =
-        tokenB64;
-    PipelineConfig config(_mv(root));
-    REQUIRE_NO_ERROR(config.resolveSecureParameters());
-    return config.components()[0]["config"];
-}
-
-// Sets an env var for the life of the scope, then restores it (so a failed
-// REQUIRE still restores, unlike a plain pair of setEnv calls).
-struct EnvScope {
-    Text key;
-    Text saved;
-    EnvScope(TextView k, TextView v) noexcept : key(k), saved(plat::env(k)) {
-        plat::setEnv(k, v);
-    }
-    ~EnvScope() { plat::setEnv(key, saved); }
-};
-
-// A one-component pipeline with a secure section lifting the given names; its
-// token is filled in per case. The provider is unregistered on purpose:
-// validateComponent checks structure only, so no service fixture is needed.
-const auto SECURE_APIKEY = R"({"pipeline":{"version":1,"components":[{"id":"c1",
-    "provider":"any_provider","config":{"secureParameters":{
-    "secure":["apikey"],"token":""}}}]}})"_json;
-const auto SECURE_VARS = R"({"pipeline":{"version":1,"components":[{"id":"c1",
-    "provider":"any_provider","config":{"secureParameters":{
-    "secure":["vars"],"token":""}}}]}})"_json;
-}  // namespace
-
-//-----------------------------------------------------------------------------
-// Decrypted secure-parameter content is parsed as plain DATA (json::parseData),
-// so a stored value comes back exactly as written. Parsed with the
-// vars-bootstrapping json::parse, that content was instead expanded against
-// this process's own environment, which parameter content must never reach.
-//
-// These cases are the regression guard. A deployment secret is set so both
-// token formats are exercised, and a marker variable is set so that an
-// expansion, if one ever came back, would surface in the resolved config: each
-// case asserts it does not, and that the value survives byte for byte. The twin
-// decode site (endpoint.config.cpp decryptParameters) parses the same way.
-//-----------------------------------------------------------------------------
-TEST_CASE("PipelineConfig::secureParameters::noEnvExpansion") {
-    EnvScope secret(crypto::ParamTokenSecretEnv, "deployment-secret-value");
-    EnvScope marker("MARKER_PROBE", "server-only-ABC123");
-
-    const auto plaintext =
-        R"({"vars":{"leak":"$ENV[MARKER_PROBE]"},"apikey":"%leak%"})"_tv;
-
-    SECTION("an original-format token does not expand") {
-        auto token = crypto::paramTokenEncrypt(plaintext, {});
-        REQUIRE_NO_ERROR(token);
-        REQUIRE_FALSE(crypto::isVersionedParamToken(*token));
-
-        auto cfg = resolveSecureToken(SECURE_APIKEY,
-                                      crypto::base64Encode(InputData{*token}));
-        // Byte for byte: the macro is not substituted, the env is not read
-        REQUIRE(cfg["apikey"] == "%leak%");
-        REQUIRE_FALSE(cfg.stringify().contains("server-only-ABC123"));
-        REQUIRE_FALSE(cfg.isMember("secureParameters"));
-    }
-
-    SECTION("a versioned token does not expand either") {
-        auto token =
-            crypto::paramTokenEncrypt(plaintext, "deployment-secret-value");
-        REQUIRE_NO_ERROR(token);
-        REQUIRE(crypto::isVersionedParamToken(*token));
-
-        auto cfg = resolveSecureToken(SECURE_APIKEY,
-                                      crypto::base64Encode(InputData{*token}));
-        REQUIRE(cfg["apikey"] == "%leak%");
-        REQUIRE_FALSE(cfg.stringify().contains("server-only-ABC123"));
-    }
-
-    SECTION("a vars object in the token is lifted as data, not bootstrapped") {
-        auto token = crypto::paramTokenEncrypt(
-            R"({"vars":{"leak":"$ENV[MARKER_PROBE]"}})"_tv, {});
-        REQUIRE_NO_ERROR(token);
-
-        auto cfg = resolveSecureToken(SECURE_VARS,
-                                      crypto::base64Encode(InputData{*token}));
-        REQUIRE(cfg["vars"]["leak"] == "$ENV[MARKER_PROBE]");
-        REQUIRE_FALSE(cfg.stringify().contains("server-only-ABC123"));
-    }
-}
 
 TEST_CASE("PipelineConfig") {
     PipelineConfig config(R"({
-        "pipeline": {
+        "pipeline": { "schema": 2,
             "source": "source_1",
             "version": 1,
             "components": [
@@ -514,72 +103,21 @@ TEST_CASE("PipelineConfig") {
 
     auto &pipeline = config.root()["pipeline"];
 
-    SECTION("version:missing") {
-        pipeline.removeMember("version");
-
-        REQUIRE_NO_ERROR(config.validate());
-        REQUIRE(pipeline.isMember("version"));
-        REQUIRE(pipeline["version"] == IServices::VERSION);
-    }
-
-    SECTION("version:invalid") {
-        pipeline["version"] = "one";
-
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "'pipeline.version' must be a number");
-    }
-
-    SECTION("version:unsupported") {
-        SECTION("below") { pipeline["version"] = 0; }
-
-        SECTION("avove") { pipeline["version"] = IServices::VERSION + 1; }
-
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "'pipeline.version' is unsupported");
-    }
-
-    SECTION("version:upgrade:graph") {
-        auto &component = pipeline["components"][4];
-
-        SECTION("falkordb") {
-            component["provider"] = "tool_falkordb";
-            component["config"]["type"] = "tool_falkordb";
-
-            REQUIRE_NO_ERROR(config.validate());
-            REQUIRE(component["provider"] == "graph_falkordb");
-            REQUIRE(component["config"]["type"] == "graph_falkordb");
-        }
-
-        SECTION("neo4j") {
-            component["provider"] = "db_neo4j";
-
-            REQUIRE_NO_ERROR(config.validate());
-            REQUIRE(component["provider"] == "graph_neo4j");
-            REQUIRE_FALSE(component["config"].isMember("type"));
-        }
-
-        REQUIRE(pipeline["version"] == IServices::VERSION);
-    }
-
-    SECTION("provider:removed:outlook") {
-        // The two test-only Outlook services were removed: a pipeline
-        // naming one, or "outlook" (which a version 0 pipeline upgraded
-        // to one), is refused in words that say so
-        auto &component = pipeline["components"][4];
-        const Text id = component["id"].asString();
-        for (const auto *provider :
-             {"outlook-enterprise", "outlook-personal", "outlook",
-              "Outlook-Enterprise", "OUTLOOK"}) {
-            INFO(provider);
-            component["provider"] = provider;
-            REQUIRE_ERROR(
-                config.validate(), Ec::InvalidParam,
-                _ts("Component ", id, " names provider ", provider,
-                    ": the Outlook Enterprise and Outlook Personal sources "
-                    "were removed; remove the component from the pipeline")
-                    .c_str());
-        }
-    }
+    // `pipeline.version` HAS NO SECTION HERE ANY MORE, and neither do the
+    // renames or the removed providers. Five sections used to pin them: the
+    // version stamp, the two `'pipeline.version'` refusals, the
+    // tool_falkordb/db_neo4j renames and the Outlook sentence. Every one
+    // described work this change removes - nothing converts a pipeline now -
+    // so they are gone with it rather than kept as a record of behaviour the
+    // engine no longer has.
+    //
+    // What replaces them: "an old provider name is not renamed any more",
+    // which asserts the person's actual experience of the removal - an
+    // unknown provider, with no sentence of its own - and the marker's own
+    // sections below, which are what a pipeline must now carry instead of a
+    // version the engine read. A version member a stored pipeline still
+    // carries is IGNORED, which the valid input of this case proves by
+    // carrying one.
 
     SECTION("source:missing:optional") {
         pipeline.removeMember("source");
@@ -833,56 +371,243 @@ TEST_CASE("PipelineConfig") {
         }
     }
 }
+//-----------------------------------------------------------------------------
+// THE PIPELINE MUST SAY WHICH SHAPE IT IS IN
+//
+// `schema: 2` is a member of the PIPELINE object, at its root beside
+// `components`, so in a task file it is read at config.pipeline.schema - the
+// same member the server writes and the same one the server's own rule reads.
+// A task carries no marker of its own.
+//
+// Required because nothing converts an older shape any more: the engine reads
+// one format, so a pipeline that does not say it is in that format cannot be
+// run on a guess.
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
+    // PARSED, not handed over as text. PipelineConfig's constructor takes a
+    // json::Value, so a Text argument builds a json STRING - whose root is
+    // not an object, and every one of these sections was then answered by
+    // Rule 1 ("Pipeline config must be an object") instead of the marker
+    // rule it was written for. A case that refuses for the wrong reason
+    // reads as a pass, which is exactly what happened before this ran
+    const auto pipelineWith = [](TextView marker) {
+        json::Value root;
+        REQUIRE_NO_ERROR(root.parse(
+            _ts(R"({"pipeline": {)", marker,
+                R"("source": "s",
+            "components": [{"id": "s", "provider": "webhook", "config": {}}]}})")));
+        REQUIRE(root.isObject());
+        return root;
+    };
+
+    SECTION("the marker, in the server's own words") {
+        PipelineConfig config(pipelineWith(""));
+        auto ccode = config.validate(false);
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "schema");
+
+        // THE WHOLE SENTENCE, and the server's, so the two halves of the
+        // product cannot drift into two refusals for one fault. It is
+        // ai.modules.task.pipeline.FORMAT_MARKER_MISSING, and a change to
+        // either side fails here rather than reaching a person as two
+        // different messages for the same mistake
+        REQUIRE(ccode.message().find(
+                    "This pipeline was saved without its format marker: add \"schema\": 2 to the pipeline")
+                != Text::npos);
+    }
+
+    SECTION("exactly 2, as an integer") {
+        for (auto marker : {
+                 R"("schema": 1,)",
+                 R"("schema": 3,)",
+                 R"("schema": "2",)",
+                 R"("schema": 2.0,)",
+                 R"("schema": null,)",
+                 // Above the signed int range, stored as a uintValue: this
+                 // would have reached asInt()'s own assertion rather than a
+                 // refusal, which is why the comparison is made in the
+                 // widest type
+                 R"("schema": 4294967298,)",
+             }) {
+            INFO(marker);
+            PipelineConfig config(pipelineWith(marker));
+            REQUIRE_ERROR(config.validate(false), Ec::InvalidParam, "schema");
+        }
+    }
+
+    SECTION("a BOOL is refused, which an int test alone would accept") {
+        // `true` reads as 1 through an integer accessor on this json, so
+        // without an explicit bool test a pipeline could be marked by
+        // accident. 2.0 is refused for the same reason: a marker is written,
+        // not computed
+        PipelineConfig config(pipelineWith(R"("schema": true,)"));
+        REQUIRE_ERROR(config.validate(false), Ec::InvalidParam, "schema");
+    }
+
+    SECTION("the marker present and correct: accepted") {
+        PipelineConfig config(pipelineWith(R"("schema": 2,)"));
+        REQUIRE_NO_ERROR(config.validate(false));
+    }
+
+    SECTION("a REFUSED validate leaves the pipeline byte for byte as it was") {
+        // A CHECK MUST NOT WRITE. Reading the marker through the non-const
+        // operator[] created it: `pipeline["schema"]` resolves a reference
+        // and INSERTS a null member when there is none, so a pipeline that
+        // arrived without a marker came back out of validate carrying
+        // `"schema": null` - a member its author never wrote, added by the
+        // function that refused it.
+        //
+        // Byte-equal, not member-wise: the whole root serialised before and
+        // after, so this notices anything written anywhere in it and not
+        // only the member the fault was about
+        PipelineConfig config(pipelineWith(""));
+        const std::string before = config.root().toStyledString();
+
+        REQUIRE_ERROR(config.validate(false), Ec::InvalidParam, "schema");
+
+        REQUIRE(config.root().toStyledString() == before);
+        // And said plainly, for the reader who wants the one fact
+        REQUIRE_FALSE(config.root()["pipeline"].isMember("schema"));
+    }
+}
 
 //-----------------------------------------------------------------------------
-// A secureParameters block of the wrong shape fails the config. json::Value
-// reads a member only from an object and a string only from a string, so each
-// shape is checked where it is read, and the decoded content is checked before
-// it is read by name. validateSecureParameters checks the block's own shapes,
-// but it is not the only entry to a decrypt, so the checks live here as well.
+// AN OLD PROVIDER NAME IS LEFT ALONE: NOT RENAMED, AND NOT JUDGED HERE.
+//
+// upgradeComponent renamed a few providers as a pipeline ran - tool_falkordb
+// to graph_falkordb and db_neo4j to graph_neo4j, when those nodes moved onto
+// the graph base class - and refused the three removed Outlook services by
+// name. Both are gone with it, and what this function does with such a name
+// now is NOTHING: it passes it through untouched.
+//
+// THIS CASE SAID THE WRONG THING FIRST, and the correction is the point of
+// the comment. It asserted that an old name is "refused as any unknown
+// provider is", and the first build of it showed that assertion failing on
+// tool_falkordb - which does not exist as a node here, only graph_falkordb
+// does. The reason is that `PipelineConfig::validate` NEVER looked a
+// provider up: its Rule 2 asks only that `provider` is a non-empty string
+// (pipeline_config.cpp), and the resolution against the catalogue happens
+// where a component is actually built. The refusal an old name used to meet
+// AT THIS CALL came from upgradeComponent itself, which this change
+// removes - so removing it does not move that refusal elsewhere, it takes
+// it away from this function, and a name's existence is judged by whoever
+// resolves it.
+//
+// So the assertions are what is true: the name is unchanged, and this form
+// of validate accepts it. Whoever reads a failure of this case should
+// suspect a rename coming back, not an unknown provider going unnoticed.
 //-----------------------------------------------------------------------------
-TEST_CASE("PipelineConfig::secureParameters::malformedBlockRefused") {
-    struct Shape {
-        const char *what;
-        json::Value block;
-        const char *says;
+TEST_CASE("PipelineConfig::an old provider name is not renamed any more") {
+    // Parsed, for the reason the marker case gives: the constructor takes a
+    // json::Value, and text would make a json string whose root is not an
+    // object
+    const auto pipelineNaming = [](TextView provider) {
+        json::Value root;
+        REQUIRE_NO_ERROR(root.parse(
+            _ts(R"({"pipeline": {"schema": 2, "source": "s",
+            "components": [{"id": "s", "provider": ")",
+                provider, R"(", "config": {}}]}})")));
+        REQUIRE(root.isObject());
+        return root;
     };
 
-    // A token in the original format holding the given content
-    const auto sealing = [](TextView content) {
-        auto token = crypto::paramTokenEncrypt(content, {});
-        REQUIRE_NO_ERROR(token);
-        return crypto::base64Encode(InputData{*token});
+    // THE RENAME IS GONE: this is not turned into graph_falkordb, which is
+    // the whole of what this function's removal changed about the name
+    PipelineConfig renamed(pipelineNaming("tool_falkordb"));
+    REQUIRE_NO_ERROR(renamed.validate(false));
+    REQUIRE(renamed.root()["pipeline"]["components"][0u]["provider"].asString()
+            == "tool_falkordb");
+
+    // db_neo4j the same, and it is worth naming both: they were the two
+    // renames, and a single case over one of them would not notice the
+    // other coming back
+    PipelineConfig alsoRenamed(pipelineNaming("db_neo4j"));
+    REQUIRE_NO_ERROR(alsoRenamed.validate(false));
+    REQUIRE(alsoRenamed.root()["pipeline"]["components"][0u]["provider"]
+                .asString()
+            == "db_neo4j");
+
+    // AND A REMOVED SERVICE NO LONGER HAS A SENTENCE OF ITS OWN HERE. It
+    // used to be refused by this call, by name, with an explanation; that
+    // refusal lived in upgradeComponent and went with it. The name passes
+    // through, and the component's existence is somebody else's question
+    PipelineConfig removed(pipelineNaming("outlook-personal"));
+    REQUIRE_NO_ERROR(removed.validate(false));
+    REQUIRE(removed.root()["pipeline"]["components"][0u]["provider"].asString()
+            == "outlook-personal");
+
+    // The control: a provider the engine really has validates the same way,
+    // so the three above are not passing because validate stopped working
+    PipelineConfig known(pipelineNaming("webhook"));
+    REQUIRE_NO_ERROR(known.validate(false));
+}
+
+//-----------------------------------------------------------------------------
+// A SEALED BLOCK IS NOT READ AT ALL: NOT OPENED, NOT CHECKED, NOT REFUSED.
+//
+// Two refusals used to live here and both are gone with the conversion work:
+// the block's SHAPE (an object, with a `secure` array and a `token` string),
+// and a setting listed as sealed with no plain value beside it. Nothing in
+// the engine seals a value and nothing opens one, so the block means nothing
+// to it: a stored pipeline keeps whatever it carries, and the engine ignores
+// it.
+//
+// These sections are the NEW SILENCE, in place of the cases that pinned
+// those refusals. They are deliberately the shapes that used to be refused -
+// a malformed block, and a setting listed with no value beside it - because
+// those are the pipelines whose behaviour changed, and they must now load.
+//-----------------------------------------------------------------------------
+TEST_CASE("PipelineConfig::a sealed block is ignored, whatever shape it is in") {
+    // A pipeline that is otherwise valid, so the only thing under test is
+    // what the block does to it
+    // Parsed, for the reason the marker case gives
+    const auto pipelineWith = [](TextView block) {
+        json::Value root;
+        REQUIRE_NO_ERROR(root.parse(
+            _ts(R"({"pipeline": {"schema": 2, "source": "s",
+            "components": [{"id": "s", "provider": "webhook",
+                            "config": {"secureParameters": )",
+                block, R"(}}]}})")));
+        REQUIRE(root.isObject());
+        return root;
     };
 
-    std::vector<Shape> shapes = {
-        {"the block is a string", R"("x")"_json,
-         "'secureParameters' must be an object"},
-        {"the block is an array", R"([1])"_json,
-         "'secureParameters' must be an object"},
-        {"secure is not an array", R"({"secure":"nope","token":"t"})"_json,
-         "'secureParameters.secure' must be an array"},
-        {"token is not a string", R"({"secure":[],"token":{}})"_json,
-         "'secureParameters.token' must be a string"},
-    };
+    SECTION("a MALFORMED block no longer fails the config") {
+        // Every shape the old rule refused, one at a time. Each of these
+        // used to be an error naming what was wrong with the block
+        for (auto block : {
+                 R"("a string")",
+                 R"([1])",
+                 R"({"secure": "not an array", "token": "t"})",
+                 R"({"token": "t"})",
+                 R"({"secure": [], "token": {}})",
+                 R"({"secure": []})",
+             }) {
+            INFO(block);
+            PipelineConfig config(pipelineWith(block));
+            REQUIRE_NO_ERROR(config.validate(false));
+        }
+    }
 
-    // A well-formed block whose decoded content is not an object: it is read
-    // by member name, so it has to be one
-    json::Value contentNotObject = R"({"secure":["apikey"],"token":""})"_json;
-    contentNotObject["token"] = sealing(R"([1])"_tv);
-    shapes.push_back({"the decoded content is not an object",
-                      _mv(contentNotObject),
-                      "'secureParameters.token' must hold an object"});
+    SECTION("a setting listed as sealed with NO value beside it loads") {
+        // This is the one that used to be refused with "enter the value
+        // again, or point the node at a connection". The engine no longer
+        // has an opinion: the pipeline loads, and a setting that genuinely
+        // has no value anywhere is the required-key check's business, which
+        // is not about sealed blocks and never was
+        PipelineConfig config(
+            pipelineWith(R"({"secure": ["apikey"], "token": "t"})"));
+        REQUIRE_NO_ERROR(config.validate(false));
+    }
 
-    for (const auto &shape : shapes) {
-        // The provider is unregistered on purpose: the shape is refused
-        // before anything needs a definition
-        json::Value component =
-            R"({"id":"c1","provider":"any_provider","config":{}})"_json;
-        component["config"]["secureParameters"] = shape.block;
+    SECTION("and the block is left exactly where it sits") {
+        // Ignored, not stripped: validate does not rewrite a stored
+        // pipeline to suit itself
+        PipelineConfig config(
+            pipelineWith(R"({"secure": ["apikey"], "token": "t"})"));
+        REQUIRE_NO_ERROR(config.validate(false));
 
-        INFO(shape.what);
-        REQUIRE_ERROR(PipelineConfig::decryptComponent(component),
-                      Ec::InvalidParam, shape.says);
+        auto &stored = config.root()["pipeline"]["components"][0u]["config"];
+        REQUIRE(stored.isMember("secureParameters"));
+        REQUIRE(stored["secureParameters"]["token"].asString() == "t");
     }
 }

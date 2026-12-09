@@ -237,11 +237,14 @@ class Chat(ChatBase):
                 # Fresh client per attempt, so a request ended late never shares a connection
                 # pool with the next one; built here so the chat holds it and can close it
                 # while the request is in flight. Its HTTP client reads nothing from the environment
+                # deferred: an engine-path import (a test may stand in for ai while the node loads)
+                from ai.common.utils.outbound import httpx_kwargs
+
                 client = openai_sdk.OpenAI(
                     api_key=self._api_key,
                     base_url='https://api.openai.com/v1',
                     max_retries=0,
-                    http_client=openai_sdk.DefaultHttpxClient(trust_env=False, cookies=no_cookies()),
+                    http_client=openai_sdk.DefaultHttpxClient(**httpx_kwargs(), cookies=no_cookies()),
                 )
 
                 def _invoke(client, result, exc):

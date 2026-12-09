@@ -162,13 +162,12 @@ async def run_deploy(args) -> int:
             if artifact.get('projectId'):
                 out.line(f'Project: {artifact["projectId"]}')
             out.line('Deploying activates nothing - publish a rung to serve it.')
-            out.result(
-                {
-                    'projectId': artifact.get('projectId'),
-                    'version': artifact.get('version'),
-                    'name': artifact.get('name'),
-                }
-            )
+            payload = {
+                'projectId': artifact.get('projectId'),
+                'version': artifact.get('version'),
+                'name': artifact.get('name'),
+            }
+            out.result(payload)
             return 0
 
         if subcommand == 'list':

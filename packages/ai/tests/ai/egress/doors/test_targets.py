@@ -43,7 +43,9 @@ from ai.egress.doors.targets import (
     DSN_TTL,
     TargetNotCreated,
     TargetResolver,
+    TargetRetired,
     broker_configured,
+    provisioner_key,
     store_root,
     to_sqlalchemy_url,
 )
@@ -249,10 +251,125 @@ def test_a_retired_target_is_refused_and_its_dsn_dropped():
     assert len(retired.calls) == 2
 
 
+class _HeldProvisioner(FakeProvisioner):
+    """A provisioner whose answer is held after it is made, until the test lets it through."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.answered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def resolve_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> str:
+        dsn = await super().resolve_db_dsn(client_id, scope, owner_id)
+        self.answered.set()
+        await self.release.wait()
+        return dsn
+
+
+def test_a_409_also_refuses_an_earlier_answer_for_the_same_target_still_in_flight():
+    # Failing first: two opens of one target; the first got its DSN and waited to cache it, the second met the
+    # provisioner's 409. The 409 dropped only the cached DSN, so the first answer then cached the retired one for
+    # DSN_TTL, and later opens reached the retired database without asking
+    async def run():
+        resolver = TargetResolver(environ=BROKER, clock=Clock())
+        held = _HeldProvisioner()
+        retired = FakeProvisioner(RuntimeError('retired (HTTP 409: dropping)'))
+        first = asyncio.ensure_future(resolver.target_for(held, DoorScope('org-1', '=team/t1')))
+        await held.answered.wait()
+        with pytest.raises(TargetRetired):
+            await resolver.target_for(retired, DoorScope('org-1', '=team/t1'))
+        held.release.set()
+        with pytest.raises(TargetRetired):
+            await first
+        return resolver
+
+    resolver = asyncio.run(run())
+    assert 'team:t1' not in resolver._dsns and resolver._retired == {}
+
+
+def test_a_retirement_while_the_provisioner_answers_is_neither_cached_nor_used():
+    # Failing first: an answer the provisioner gave before the account retired the target, but not yet cached when
+    # the retirement came, was cached for DSN_TTL, so opens reached the retired database until it expired
+    async def run(retire: bool):
+        resolver = TargetResolver(environ=BROKER, clock=Clock())
+        held = _HeldProvisioner()
+        opening = asyncio.ensure_future(resolver.target_for(held, DoorScope('org-1', '=team/t1')))
+        await held.answered.wait()
+        if retire:
+            resolver.retire('team:t1')
+        held.release.set()
+        try:
+            target = await opening
+        except TargetRetired as refused:
+            return None, refused, resolver
+        return target, None, resolver
+
+    target, refused, resolver = asyncio.run(run(True))
+    assert target is None and refused.key == 'team:t1' and 'retired' in str(refused)
+    assert 'team:t1' not in resolver._dsns
+    # The record of it lasts only while answers are in flight
+    assert resolver._retired == {} and resolver._asking == 0
+    # The mutation pair: the same answer with no retirement is cached and used
+    target, refused, resolver = asyncio.run(run(False))
+    assert refused is None and target.key == 'team:t1' and 'team:t1' in resolver._dsns
+    # A retirement with nothing in flight drops the DSN and records nothing
+    resolver.retire('team:t1')
+    assert 'team:t1' not in resolver._dsns and resolver._retired == {}
+
+
 def test_another_provisioner_failure_is_raised_as_the_servers_own():
     resolver = TargetResolver(environ=BROKER, clock=Clock())
     with pytest.raises(RuntimeError):
         _resolve(resolver, FakeProvisioner(RuntimeError('DB broker unreachable: timed out')), '=org/org-1')
+
+
+# ==== The provisioner's key ======================================================
+
+
+@pytest.mark.parametrize(
+    'kind, org, owner, key',
+    [
+        pytest.param('user', 'org-1', 'u1', 'user:org-1:u1', id='user'),
+        pytest.param('team', 'org-1', 't1', 'team:t1', id='team'),
+        pytest.param('team', '', 't1', 'team:t1', id='team-without-its-org'),
+        pytest.param('org', 'org-1', '', 'org-1', id='org'),
+        pytest.param('org', 'org-1', 'not-read', 'org-1', id='org-owner-not-read'),
+    ],
+)
+def test_the_provisioner_key_of_each_kind(kind, org, owner, key):
+    assert provisioner_key(kind, org, owner) == key
+
+
+@pytest.mark.parametrize(
+    'kind, org, owner',
+    [
+        pytest.param('user', '', 'u1', id='user-without-its-org'),
+        pytest.param('user', 'org-1', '', id='user-without-its-id'),
+        pytest.param('team', 'org-1', '', id='team-without-its-id'),
+        pytest.param('org', '', 'x', id='org-without-its-id'),
+        pytest.param('group', 'org-1', 'g1', id='unknown-kind'),
+        pytest.param('', 'org-1', 'u1', id='no-kind'),
+    ],
+)
+def test_the_provisioner_key_refuses_an_unknown_kind_or_a_missing_id(kind, org, owner):
+    with pytest.raises(ValueError):
+        provisioner_key(kind, org, owner)
+
+
+@pytest.mark.parametrize(
+    'owner, kind, owner_id',
+    [
+        pytest.param('=user/u1', 'user', 'u1', id='user'),
+        pytest.param('=team/t1', 'team', 't1', id='team'),
+        pytest.param('=org/org-1', 'org', '', id='org'),
+    ],
+)
+def test_a_broker_target_is_named_by_the_one_key_rule_a_retirement_uses(tmp_path, owner, kind, owner_id):
+    # The key an open caches its DSN under, and the key the account's retirement ends the handles of, are one
+    resolver = TargetResolver(environ=BROKER, root=lambda: tmp_path)
+    target = _resolve(resolver, FakeProvisioner(), owner)
+    assert target.kind == kind
+    assert target.key == provisioner_key(kind, 'org-1', owner_id)
 
 
 @pytest.mark.parametrize(

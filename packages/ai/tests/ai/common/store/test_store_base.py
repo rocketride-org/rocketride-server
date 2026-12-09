@@ -331,7 +331,7 @@ def test_lane_handlers_delegate_to_store_when_present():
 
 
 # ---------------------------------------------------------------------------
-# 5. The two tool switches: the call's setting where declared, else the class default
+# 5. The two tool switches: the config's setting where declared, else the class default
 # ---------------------------------------------------------------------------
 
 
@@ -356,29 +356,30 @@ def test_switches_default_off_on_a_managed_node_and_on_elsewhere():
 
 
 @pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])
-def test_a_managed_driver_can_be_opened_up_by_a_call(switch):
-    """A call opts in with the switch set to true on a driver that defaults to off; the next call does not."""
-    managed = _make({}, logical_type='rocketride_vector', cls=_ManagedGlobal)
+def test_a_managed_driver_is_opened_by_its_config_never_by_a_call(switch):
+    """The config opts in with the switch set to true on a driver that defaults to off; a call cannot send it."""
+    managed = _make({switch: True}, logical_type='rocketride_vector', cls=_ManagedGlobal)
     managed.beginGlobal()
     other = 'allow_write' if switch == 'expose_tools' else 'expose_tools'
 
-    opened = _instance_on(managed, **{switch: True})
+    opened = _instance_on(managed)
     assert getattr(opened, f'_vectordb_{switch}')() is True
     assert getattr(opened, f'_vectordb_{other}')() is False
-    assert getattr(_instance_on(managed), f'_vectordb_{switch}')() is False
+    with pytest.raises(ConfigError):
+        _instance_on(_make({}, logical_type='rocketride_vector', cls=_ManagedGlobal), **{switch: True})
 
 
 @pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])
 def test_an_empty_switch_keeps_the_class_default(switch):
     """An empty value names no choice: a managed driver stays off, a driver whose class default is on stays on."""
-    managed = _make({}, logical_type='rocketride_vector', cls=_ManagedGlobal)
+    managed = _make({switch: ''}, logical_type='rocketride_vector', cls=_ManagedGlobal)
     managed.beginGlobal()
-    assert getattr(_instance_on(managed, **{switch: ''}), f'_vectordb_{switch}')() is False
+    assert getattr(_instance_on(managed), f'_vectordb_{switch}')() is False
 
     # The same definition (it declares both switches) on a driver whose class default is on
-    g = _make({}, logical_type='rocketride_vector')
+    g = _make({switch: ''}, logical_type='rocketride_vector')
     g.beginGlobal()
-    assert getattr(_instance_on(g, **{switch: ''}), f'_vectordb_{switch}')() is True
+    assert getattr(_instance_on(g), f'_vectordb_{switch}')() is True
 
 
 @pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])

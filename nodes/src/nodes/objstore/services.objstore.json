@@ -45,6 +45,22 @@
 	//
 	"capabilities": ["internal", "network"],
 	//
+	// The identity of the node's stored scan state (services-schema.md, stateKeyRule): how an endpoint
+	// key pin in its stateKey setting is made from its settings, and which store it belongs to. The
+	// key is the one the node keyed by before it keyed by its connection, byte for byte (base.cpp:173-181
+	// @ ae8ec0dd78: the parameters group's url as written, "/", the access key; a target adds
+	// "/<storePath>" in the node). The access key was a secret of the pipe, so the server fills it from
+	// the run's S3 connection, whose accessKeyId is a plain field. The key named every object URL and
+	// the delta state, so a pin the rule makes holds while the run's connection is for that store (an
+	// unset url was AWS). A pin set from a ${ROCKETRIDE_*} variable has no store: a run fills it as it
+	// fills every node's config, and the store comes from that key
+	//
+	"stateKeyRule": {
+		"key": "{parameters.url}/{=accessKeyId}",
+		"store": "{parameters.url}",
+		"storeWhenEmpty": [".amazonaws.com", ".amazonaws.com.cn"]
+	},
+	//
 	// Optional:
 	//		Supported actions - if not specified, no actions are supported
 	//		engine
@@ -196,70 +212,5 @@
 		"description": "Amazon S3 or an S3-compatible store (MinIO ...): its endpoint, region and access key, and the buckets the connection may reach. Each request is signed with the key (AWS Signature Version 4); the key itself is never sent.",
 		"properties": ["s3.endpoint", "s3.region", "s3.accessKeyId", "s3.secretAccessKey", "s3.sessionToken", "s3.caCertificate", "s3.verifyCertificate", "s3.scopes"],
 		"scopes": [{ "field": "buckets" }]
-	},
-	"legacy": {
-		"profiles": {},
-		// The endpoint, the keys and the region are the connection's now: the whole parameters group goes
-		"dropped": ["exclude.path", "include.path", "parameters", "url", "accessKey", "secretKey", "region", "useSSL"],
-		// The store a pipe used is the connection's now: it is named, so the connection is made for it.
-		// The node read it from its parameters group; an old editor wrote it at the root too
-		"warn": [
-			{
-				"key": "parameters.url",
-				"message": "this pipe used the S3-compatible store {value}: choose an S3 connection with that endpoint in Settings > Agent Connections"
-			},
-			{
-				"key": "url",
-				"message": "this pipe used the S3-compatible store {value}: choose an S3 connection with that endpoint in Settings > Agent Connections"
-			},
-			// The old node never checked the store's TLS certificate, so a private-CA or self-signed
-			// store worked; the node checks it now, and the connection's two TLS fields say how to trust it
-			{
-				"key": "parameters.url",
-				"message": "this pipe reached {value} without checking its TLS certificate (the old node never checked one); its S3 connection checks it now: for a store behind a private CA, paste that CA's PEM in the connection's CA certificate (optional) field, and only for a self-signed store whose CA you cannot give, turn off Verify the store's certificate"
-			},
-			{
-				"key": "url",
-				"message": "this pipe reached {value} without checking its TLS certificate (the old node never checked one); its S3 connection checks it now: for a store behind a private CA, paste that CA's PEM in the connection's CA certificate (optional) field, and only for a self-signed store whose CA you cannot give, turn off Verify the store's certificate"
-			},
-			// The region the requests were signed for is the connection's now: a store that checks it
-			// (Wasabi, Ceph zones, R2's "auto") refuses a signature made for another
-			{
-				"key": "parameters.region",
-				"message": "this pipe used the region {value}: set the region of its S3 connection to {value} in Settings > Agent Connections"
-			},
-			{
-				"key": "region",
-				"message": "this pipe used the region {value}: set the region of its S3 connection to {value} in Settings > Agent Connections"
-			},
-			// useSSL chose the scheme of a URL written without one: the connection's endpoint names it now
-			{
-				"key": "parameters.useSSL",
-				"message": "this pipe set useSSL to {value}, which chose the scheme only of a url written without one (https:// for True, http:// for False); a url that named its scheme kept it: its S3 connection's endpoint names the scheme now, so give it the one the store answered on"
-			},
-			{
-				"key": "useSSL",
-				"message": "this pipe set useSSL to {value}, which chose the scheme only of a url written without one (https:// for True, http:// for False); a url that named its scheme kept it: its S3 connection's endpoint names the scheme now, so give it the one the store answered on"
-			}
-		],
-		// The buckets a pipe read were the first segments of its include paths: they are the node's scope now
-		"scopeFromPaths": {
-			"field": "buckets",
-			"from": "include",
-			"message": "this pipe reads the buckets {value}, now listed in its buckets: its S3 connection in Settings > Agent Connections must list them too"
-		},
-		// The old endpoint key, byte for byte (base.cpp:173-181 @ ae8ec0dd78: the parameters group's
-		// url as written, "/", the access key; a target adds "/<storePath>" in the node). The access
-		// key was a secret of the pipe, so the server fills it from the run's S3 connection, whose
-		// accessKeyId is a plain field. The key named every object URL and the delta state, so a
-		// converted node keeps it while its connection is for that store (an unset url was AWS)
-		// A value set from a ${ROCKETRIDE_*} variable stays a reference in the pin, with no store: a
-		// run fills it as it fills every node's config, and the store comes from that key (the old
-		// node keyed by the value the server filled in, so an unchanged value keeps the old key)
-		"stateKey": {
-			"key": "{parameters.url}/{=accessKeyId}",
-			"store": "{parameters.url}",
-			"storeWhenEmpty": [".amazonaws.com", ".amazonaws.com.cn"]
-		}
 	}
 }

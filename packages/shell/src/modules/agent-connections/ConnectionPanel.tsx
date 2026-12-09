@@ -228,6 +228,10 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	const [name, setName] = useState(baseline.name);
 	const [nameTouched, setNameTouched] = useState(false);
 	const [config, setConfig] = useState<IConfigTree>(baseline.config);
+	// The secrets the form holds once the person cleared one (Remove, Disconnect); null until then. Such a
+	// reset changes no config, so it is tracked here to count as an edit; the form restarts after a save
+	const [draftHeld, setDraftHeld] = useState<readonly string[] | null>(null);
+	const [formEpoch, setFormEpoch] = useState(0);
 
 	// What is happening, and what came back
 	const [busy, setBusy] = useState<'saving' | 'testing' | 'deleting' | null>(null);
@@ -253,7 +257,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 
 	// The fields render through the node-config form as a schema of their own
 	const schema = useMemo((): INodeSchema => ({ properties: formFieldsFor(fields ?? [], scopeChoice) }), [fields, scopeChoice]);
-	const dirty = connectionDraftDirty(name, config, baseline.name, baseline.config);
+	const dirty = connectionDraftDirty(name, config, baseline.name, baseline.config, draftHeld ?? undefined, baseline.connection?.secretsSet);
 	// The last test's verdict, while the form is the one it ran against: an edit to the fields or a save retires it
 	const verdict = shownVerdict(tested, config, baseline);
 	// A saved connection is tested as saved: with unsaved edits, Test waits for the save
@@ -295,6 +299,9 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 		// The named buckets kept aside start again from what the server holds, as when the form opened
 		namedScopes.current = keptScopes([], freshConfig.scopes);
 		setBaseline({ name: fresh.name, config: freshConfig, connection: fresh });
+		// The form restarts with the reload, so it cannot show a held secret as removed while the draft reads clean
+		if (draftHeld !== null) setFormEpoch((epoch) => epoch + 1);
+		setDraftHeld(null);
 		setName(fresh.name);
 		setConfig(freshConfig);
 		setRefused(null);
@@ -352,6 +359,9 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 			// The named ones kept aside follow the save: while every bucket is on, any the server added meanwhile join them
 			namedScopes.current = keptScopes(scopeChoice === 'every' ? namedScopes.current : [], savedConfig.scopes);
 			setBaseline({ name: saved.name, config: savedConfig, connection: saved });
+			// A removed secret sends nothing (a kept key is never cleared), so the form opens again on what the connection holds
+			if (draftHeld !== null) setFormEpoch((epoch) => epoch + 1);
+			setDraftHeld(null);
 			setName(saved.name);
 			setConfig(savedConfig);
 			setRefused(null);
@@ -535,7 +545,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				{type &&
 					(fields ? (
 						<OAuthEnvProvider value={NO_OAUTH}>
-							<NodeConfigForm key={type.type} ref={formRef} schema={schema} config={config} onChange={handleFormChange} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={locked} notes={notes} />
+							<NodeConfigForm key={`${type.type}-${formEpoch}`} ref={formRef} schema={schema} config={config} onChange={handleFormChange} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={locked} notes={notes} heldSecrets={current?.secretsSet} onHeldSecretsChange={setDraftHeld} />
 							{/* A storage type's reach, under its bucket list (its last field): off, the named buckets; on, every one in the account */}
 							{scopeChoice && scopeWords && (
 								<PropertyField id={EVERY_SCOPE_ID} title={everyScopeLabel(scopeWords)} description={everyScopeHelp(scopeWords)}>

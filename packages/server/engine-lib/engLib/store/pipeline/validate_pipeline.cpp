@@ -224,12 +224,14 @@ void validateWiring(PipelineConfig &pipeline) noexcept {
  *
  * @details This function can validate either an entire pipeline
  * or a single component configuration. Validation includes the following steps:
- * 1. Validation of the pipeline or component configuration structure.
- * 2. Decryption of secure values if present.
- * 3. If the configuration structure is valid, the source endpoint and
+ * 1. Validation of the pipeline or component configuration structure, which
+ *    includes refusing a setting that exists only as a sealed value.
+ * 2. If the configuration structure is valid, the source endpoint and
  *    the global filters are created and validated using self-implemented
  *    validateConfig methods.
- * 4. Encryption of secure values back into the configuration.
+ *
+ * Nothing is decrypted or re-encrypted: the engine no longer seals a
+ * pipeline's secrets, so a config is validated as stored and echoed as sent.
  *
  * @param root The root JSON value of the pipeline or component configuration.
  * @example Pipeline configuration
@@ -320,14 +322,16 @@ ErrorOr<json::Value> validatePipeline(json::Value root) noexcept {
 
     validateWiring(pipeline);
 
-    // Decrypt the pipeline configuration, collect the error if any
-    if (auto ccode = pipeline.decrypt()) pipeline.addError(ccode);
-
-    // Encrypt the pipeline configuration, collect the error if any
-    if (auto ccode = pipeline.encrypt()) pipeline.addError(ccode);
-
-    // Return the root JSON of the pipeline configuration
-    // with encrypted secure values
+    // NOTHING IS SEALED OR OPENED HERE ANY MORE. This reply used to carry the
+    // pipeline with its secrets sealed into a token: the engine decrypted the
+    // stored block and encrypted it again on the way out. No host ever stored
+    // that reply, so the sealing protected nothing it was meant to - and a
+    // secret that should not sit in a pipeline belongs in a connection.
+    // validate() already refuses a config whose setting exists ONLY as a
+    // sealed value, naming the node and the setting, so a person is told at
+    // validate and not first at a run
+    //
+    // Return the root JSON of the pipeline configuration, as it stands
     return pipeline.root();
 }
 
@@ -350,25 +354,25 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
         return APERR(Ec::InvalidParam, "Component must be an object");
 
     // A FAILED VALIDATE STOPS HERE, and does not go on to be walked. The
-    // error used to be collected and decryptComponent called on the very
-    // component just rejected, which read its fields as though they had been
-    // checked and threw inside noexcept - taking down the process and every
-    // task in it
+    // error used to be collected and the component walked anyway, its fields
+    // read as though they had been checked - a wrong-typed one threw inside
+    // noexcept and took down the process and every task in it.
+    //
+    // THIS RETURN IS LOAD-BEARING for everything below it: the walks that
+    // follow read a component's fields as though their shapes had been
+    // checked, which is true only because a failed check stops here.
+    //
+    // The gate also carries the refusal of a setting that exists ONLY as a
+    // sealed value (its rule 7), which reaches the whole-pipeline validate
+    // as well as a standalone component because both come through this one
+    // function. Nothing is opened or sealed here any more, and there is
+    // deliberately no second call of that refusal below: the gate has
+    // already made it on the same data and returned, so a second one could
+    // never fire
     if (auto ccode = PipelineConfig::validateComponent(component)) {
         PipelineConfig::addError(root, ccode);
         return root;
     }
-
-    // Only a VALIDATED component is walked. The unsealing itself is
-    // unchanged - a node's validator sees the plain values it has always
-    // seen - but it now runs after the gate rather than before it, which is
-    // the whole of the fix: these reads assume the shape validate checks
-    if (auto ccode = PipelineConfig::decryptComponent(component))
-        PipelineConfig::addError(root, ccode);
-
-    // An error from the unsealing is reported, and nothing further is read
-    // from a component it could not open
-    if (root.isMember("errors")) return root;
 
     // Get the component info
     auto id = component["id"].asString();
@@ -381,13 +385,10 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
 
     // A caller's own node has no factory on this engine: as in the pipeline
     // form, only the schema checks and the encryption apply
-    if (IServices::isCustomService(provider)) {
-        if (auto ccode = PipelineConfig::encryptComponent(component))
-            PipelineConfig::addError(root, ccode, id);
-        return root;
-    }
+    if (IServices::isCustomService(provider)) return root;
 
-    // This stub config is still needed to enpoint creation
+    // A stub job config, still needed to create the endpoint: validate opens
+    // one in config mode to run the node's own validateConfig
     json::Value jobConfig = R"({
         "type": "pipeline",
         "nodeId": "d24eca5f-apag-4029-aa90-75fd61fd856e",
@@ -406,9 +407,13 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
     // Check if the component is a source endpoint
     if (config.lookup<Text>("mode").lowerCase() == "source" ||
         def.classType.isArray() && _anyOf(def.classType, "source")) {
-        // Sometimes these are missing if the user didn't configure the source
+        // Sometimes these are missing if the user didn't configure the
+        // source. A NULL counts as missing here too: validate used to write
+        // one itself, so stored pipelines carry them (see the type rule in
+        // pipeline_config.cpp)
         if (!config.isMember("mode")) config["mode"] = "Source";
-        if (!config.isMember("type")) config["type"] = provider;
+        if (!config.isMember("type") || config["type"].isNull())
+            config["type"] = provider;
 
         // Create and open in the config mode the source endpoint
         auto endpoint = IServiceEndpoint::getSourceEndpoint(
@@ -459,10 +464,6 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
 
     // Collect errors and warnings sent to the monitor during the validation
     MONITOR_COLLECT_ERRORS(id);
-
-    // Finally, encrypt the component configuration
-    if (auto ccode = PipelineConfig::encryptComponent(component))
-        PipelineConfig::addError(root, ccode, id);
 
     return root;
 }

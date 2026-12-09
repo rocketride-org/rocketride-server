@@ -151,12 +151,25 @@ def _install_stubs() -> None:
         setattr(utils, _fn, getattr(tool_args, _fn))
 
 
+# Modules loaded from the source tree against the stubs, as in test_rocketride_graph.py
+_OWN_MODULE_PREFIXES = ('ai.common.graph', 'nodes.graph_falkordb', 'ai.common.config_utils', 'ai.common.tool_args')
+
+
+def _own_module(name: str) -> bool:
+    return any(name == p or name.startswith(p + '.') for p in _OWN_MODULE_PREFIXES)
+
+
 @contextmanager
 def _scoped_stubs() -> Iterator[None]:
     # The whole module map, not only the stubbed names: what loads inside the window (ai.common.tool_args,
     # ai.common.graph, ai.common.config_utils, nodes.graph_falkordb.*) is built against the stubs, so it leaves with
     # them and every later test of the worker sees the real modules (as test_graph_neo4j does)
     saved = dict(sys.modules)
+    # Hidden while the node loads: a copy of those modules another test file of the worker already imported (the
+    # graph door's import brings in the real graph package) would be reused by the graph package's relative imports,
+    # bound to the real schema, whose QuestionType has none of the stub's members. The finally block puts them back.
+    for name in [name for name in sys.modules if _own_module(name)]:
+        del sys.modules[name]
     _install_stubs()
     try:
         yield

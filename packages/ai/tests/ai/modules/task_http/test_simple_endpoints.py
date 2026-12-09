@@ -170,7 +170,7 @@ def test_task_execute_calls_client_use_and_returns_token(monkeypatch):
     monkeypatch.setattr(task_exec_mod, 'RocketRideClient', MagicMock(return_value=client))
 
     app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
-    pipeline = {'source': 'src', 'components': []}
+    pipeline = {'schema': 2, 'source': 'src', 'components': []}
     r = TestClient(app).post(
         '/exec?threads=8',
         json=pipeline,
@@ -197,7 +197,7 @@ def test_task_execute_forwards_trace_flag(monkeypatch):
     app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
     r = TestClient(app).post(
         '/exec?trace=debugOut',
-        json={'components': []},
+        json={'schema': 2, 'components': []},
         headers={'authorization': 'Bearer ak_test'},
     )
     assert r.status_code == 200
@@ -215,7 +215,7 @@ def test_task_execute_returns_error_envelope_on_client_failure(monkeypatch):
     app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
     r = TestClient(app).post(
         '/exec',
-        json={'components': []},
+        json={'schema': 2, 'components': []},
         headers={'authorization': 'Bearer ak_test'},
     )
     assert r.status_code == 400
@@ -262,7 +262,7 @@ def _execute_on_bind(monkeypatch, tmp_path, host):
     monkeypatch.setattr(task_exec_mod, 'RocketRideClient', _recording_client_factory(calls))
 
     app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST', host=host)
-    r = TestClient(app).post('/exec', json={'components': []}, headers={'authorization': 'Bearer ak_test'})
+    r = TestClient(app).post('/exec', json={'schema': 2, 'components': []}, headers={'authorization': 'Bearer ak_test'})
     assert r.status_code == 200
     return calls
 
@@ -300,7 +300,7 @@ def test_put_task_is_no_longer_routed():
 
     # No registration names PUT, and the router answers PUT /task with 405 (the path has other methods)
     assert not any('PUT' in call.kwargs['methods'] for call in server.add_route.call_args_list)
-    assert TestClient(app).put('/task', json={'components': []}).status_code == 405
+    assert TestClient(app).put('/task', json={'schema': 2, 'components': []}).status_code == 405
     routed = {(route.path, method) for route in app.router.routes for method in getattr(route, 'methods', ())}
     assert {('/task', 'POST'), ('/task', 'GET'), ('/task', 'DELETE')} <= routed
 
@@ -341,13 +341,13 @@ def test_task_execute_on_a_hosted_engine_refuses_a_trace_that_is_no_trace_level(
     app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
 
     _hosted(monkeypatch, True)
-    r = TestClient(app).post('/exec', params={'trace': trace}, json={'components': []}, headers=_AUTH)
+    r = TestClient(app).post('/exec', params={'trace': trace}, json={'schema': 2, 'components': []}, headers=_AUTH)
     assert r.status_code == 400
     assert words in r.text and 'OPENAI' not in r.text and 'HOME' not in r.text
     client.use.assert_not_awaited()
 
     _hosted(monkeypatch, False)
-    r = TestClient(app).post('/exec', params={'trace': trace}, json={'components': []}, headers=_AUTH)
+    r = TestClient(app).post('/exec', params={'trace': trace}, json={'schema': 2, 'components': []}, headers=_AUTH)
     assert r.status_code == 200
     assert client.use.await_args.kwargs['args'] == [f'--trace={trace}']
 
@@ -363,6 +363,6 @@ def test_task_execute_on_a_hosted_engine_forwards_a_trace_level(monkeypatch, tra
     _hosted(monkeypatch, True)
 
     app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
-    r = TestClient(app).post('/exec', params={'trace': trace}, json={'components': []}, headers=_AUTH)
+    r = TestClient(app).post('/exec', params={'trace': trace}, json={'schema': 2, 'components': []}, headers=_AUTH)
     assert r.status_code == 200
     assert client.use.await_args.kwargs['args'] == [f'--trace={trace}']

@@ -198,7 +198,7 @@
 		"postgres.sslrootcert": {
 			"type": "string",
 			"title": "Root certificate",
-			"description": "The PEM certificate of a CA (issuer) trusted beside the usual ones, such as a cloud provider's own (Amazon RDS, Cloud SQL, Supabase). verify-ca and verify-full check the database's certificate against it, and require with a CA becomes verify-ca; prefer, allow and disable do not use it, except where a hosted server makes them verify-full. Only verify-full also checks the host name. At most 64 KB.",
+			"description": "The PEM certificate of the CA (issuer) the database's certificate must come from, such as a cloud provider's own (Amazon RDS, Cloud SQL, Supabase). With it, the connection trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots; leave it empty to trust the usual roots and the server's outbound CA. verify-ca and verify-full check the database's certificate against it, and require with a CA becomes verify-ca; prefer, allow and disable do not use it, except where a hosted server makes them verify-full. Only verify-full also checks the host name. At most 64 KB.",
 			"format": "textarea"
 		},
 		"postgres.sslcert": {
@@ -302,31 +302,5 @@
 		// run for this node, fails a database without it (as its save-time probe did)
 		"needs": ["pgvector"],
 		"scopes": ["write", { "field": "database" }]
-	},
-	//
-	// The old "local" profile kept results scoring 0.5 and up, which is no value
-	// of the score field's enum: it converts to 0.6 ("Possibly related"), the
-	// threshold that, like 0.5, keeps possibly related results and drops those
-	// likely not related (0.4).
-	//
-	"legacy": {
-		"selector": "profile",
-		"default": "local",
-		"profiles": {
-			"local": {
-				"mode": "local",
-				"title": "Your own PostgreSQL server",
-				"host": "your-postgres-host.example.com",
-				"port": 5432,
-				"user": "postgres",
-				"password": "",
-				"database": "rocketride",
-				"collection": "rocketride",
-				"score": 0.6,
-				"similarity": "cosine",
-				"serverName": "postgres"
-			}
-		},
-		"dropped": ["mode", "provider", "host", "port", "user", "password"]
 	}
 }

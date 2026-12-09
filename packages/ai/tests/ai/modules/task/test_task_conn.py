@@ -201,7 +201,12 @@ async def test_on_receive_refuses_launch_as_an_unsupported_command():
     server = MagicMock()
     server.start_task = AsyncMock()
     conn = _make_conn(account_info=_make_account_info(), server=server)
-    request = {'type': 'request', 'command': 'launch', 'seq': 7, 'arguments': {'pipeline': {'components': []}}}
+    request = {
+        'type': 'request',
+        'command': 'launch',
+        'seq': 7,
+        'arguments': {'pipeline': {'schema': 2, 'components': []}},
+    }
 
     assert not hasattr(TaskConn, 'on_launch')
     await TaskConn.on_receive(conn, request)
@@ -625,7 +630,7 @@ def test_verify_plans_returns_true_when_validation_succeeds(monkeypatch):
     monkeypatch.setattr(tc_mod, 'AccountPipelineValidation', lambda: fake_validator)
 
     conn = _make_conn()
-    assert conn.verify_plans(_make_account_info(), {'source': 's', 'components': []}) is True
+    assert conn.verify_plans(_make_account_info(), {'schema': 2, 'source': 's', 'components': []}) is True
 
 
 def test_verify_plans_raises_when_validation_fails(monkeypatch):

@@ -74,7 +74,9 @@ and one subscriber where the change is applied. The three ``holds.*``
 topics carry an unpublish, a team's deletion and an org's deletion
 to every process, so each releases the runs it holds of them
 (``TaskServer.subscribe_server_bus``); ``deploy_events`` publishes them. The
-Stripe webhook broadcast and the permission-change publication are
+``doors.retire_target`` topic carries a database's retirement the same way,
+so every process ends the door handles open on it
+(``deploy_events.retire_door_targets``). The Stripe webhook broadcast and the permission-change publication are
 the expected next topics.
 """
 
@@ -114,6 +116,17 @@ TOPIC_HOLDS_RELEASE_TEAM = 'holds.release_team'
 #: every rung. Payload: ``{'org_id': <the org's id>}``.
 TOPIC_HOLDS_RELEASE_ORG = 'holds.release_org'
 
+#: An owner's database was retired (its team deleted, its user gone from the organization):
+#: every process drops the database's cached DSN and ends the door handles open on it. Payload:
+#: ``{'target_key': <the database's key, doors.targets.provisioner_key: 'user:<oid>:<uid>',
+#: 'team:<tid>' or '<oid>'>}``.
+TOPIC_DOORS_RETIRE_TARGET = 'doors.retire_target'
+
+#: The longest database key ``doors.targets.provisioner_key`` makes from ids within the field bound (the bound the
+#: other topics put on each id): a user's, ``'user:' + org_id + ':' + user_id``, two ids and six characters.
+#: One field bound would refuse a key of two long ids, and its retirement would reach no other process.
+TARGET_KEY_LENGTH = 2 * CONST_SERVER_BUS_MAX_FIELD_LENGTH + len('user::')
+
 #: The closed set of topics. Each maps its payload's fields, exactly, to the
 #: most characters each may hold; every field is a non-empty string. A
 #: message on a topic not named here, or whose payload has another field, a
@@ -132,6 +145,7 @@ TOPICS: Mapping[str, Mapping[str, int]] = MappingProxyType(
             {'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH, 'team_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}
         ),
         TOPIC_HOLDS_RELEASE_ORG: MappingProxyType({'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}),
+        TOPIC_DOORS_RETIRE_TARGET: MappingProxyType({'target_key': TARGET_KEY_LENGTH}),
     }
 )
 

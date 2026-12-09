@@ -1,5 +1,6 @@
 ---
 title: Cloud Databases
+description: "The PostgreSQL databases RocketRide Cloud runs for the rocketride_sql, rocketride_vector and rocketride_graph nodes: limits, data removal and backups."
 ---
 
 # Cloud Databases
@@ -38,14 +39,14 @@ server resolves it for every request:
 | `=team/<team id>`          | That team of the caller's organization by id, for a member of the team only (any team of the organization for an org admin)       | A person's run: one of that person's teams (any team for an org admin). A team deployment: its own team only. An org deployment: refused          |
 
 - `@org` is the database these nodes used before the setting took scope
-  words, so existing pipelines keep their data. A pipeline saved with the old
-  values is converted, with a warning, when it is next validated, started or
-  published: `org` becomes `@org`, `team` becomes `@team`, `user` becomes
-  `@me` and an empty scope becomes `@org`. A pipeline that named another
-  team's database by id (the old hidden `target` with `team`) is converted
-  to `=team/<that id>`. One that named a person's database by id (`target`
-  with `user`), or a `target` with any other scope, is refused instead, with
-  a message naming the fix.
+  words, so a pipeline that names it keeps its data. A pipeline saved with the
+  old values (`org`, `team`, `user`) is refused when it is validated, started
+  or published, with a message naming the word to write: `@org` for `org`,
+  `@team` for `team`, `@me` for `user`. An empty scope is still taken, as
+  `@org`.
+  The old hidden `target` that named another team's or person's database by id
+  is no setting any more and is refused by name; write `=team/<id>` for a
+  team's database.
 - A database is created empty on its first use. Every database comes with
   pgvector and Apache AGE installed and a graph named `rocketride`.
 - Nothing crosses an organization. An app from the store runs its pipelines

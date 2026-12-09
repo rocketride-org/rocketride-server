@@ -157,8 +157,14 @@ def test_a_config_view_that_gives_none_keeps_writes_off_and_the_default_namespac
 
 
 def test_a_key_prefix_the_node_refuses_fails_the_start(monkeypatch):
-    """The namespace is configuration: a prefix the node refuses stops the control, before any pool is built."""
-    with pytest.raises(RedisNodeError, match='key_prefix must be'):
+    """The namespace is configuration: a prefix the node refuses stops the control, before any pool is built.
+
+    The refusal is the resolver's now rather than the node's: the leaf carries the form in its
+    schema, and a config is resolved before `beginGlobal` reads it. The words are the same ones the
+    node used, because the leaf carries them as its `patternDescription`. The node's own rule is
+    still what refuses an EMPTY prefix, which is absence to the resolver -- the case below.
+    """
+    with pytest.raises(ConfigError, match=r'"key_prefix" must be 1 to 128 literal ASCII characters'):
         control_for(monkeypatch, {'key_prefix': 'bad*:'})
 
 
@@ -262,8 +268,9 @@ def validator_for(config):
 @pytest.mark.parametrize(
     'config,expected',
     [
-        # The namespace the node's checks refuse, which would fail the start
-        ({'key_prefix': 'bad*:'}, 'key_prefix must be'),
+        # A value the node's own checks refuse, which would fail the start. key_prefix is not here:
+        # its form is in the leaf's schema, so the resolver refuses it before a warning can be made
+        # (the case below).
         ({'host': 'rediss://user:secret@redis.example'}, 'rediss://host:port'),
     ],
 )
@@ -284,10 +291,27 @@ def test_validator_accepts_the_defaults(monkeypatch):
     assert warnings == []
 
 
-def test_validator_checks_only_the_shape_when_asked(monkeypatch):
+def test_the_validator_refuses_a_key_prefix_the_schema_refuses(monkeypatch):
+    """Refused, not warned about: the form is the leaf's, so the resolver answers first."""
     warnings = []
     monkeypatch.setattr(validator_module, 'warning', warnings.append)
-    validator_for({'key_prefix': 'bad*:'}).validateConfig(syntaxOnly=True)
+
+    with pytest.raises(ConfigError, match=r'"key_prefix" must be 1 to 128 literal ASCII characters'):
+        validator_for({'key_prefix': 'bad*:'}).validateConfig()
+
+    assert warnings == [], 'it was refused while the config resolved, so nothing was warned about'
+
+
+def test_validator_checks_only_the_shape_when_asked(monkeypatch):
+    """Shape mode drops the node's own judgements, not the schema's.
+
+    The example is the host, not the key prefix: a `pattern` IS the shape the schema asks for, so
+    the resolver checks it in this mode as it checks a type or a bound, and `key_prefix` would be
+    refused here rather than passed over.
+    """
+    warnings = []
+    monkeypatch.setattr(validator_module, 'warning', warnings.append)
+    validator_for({'host': 'rediss://user:secret@redis.example'}).validateConfig(syntaxOnly=True)
     assert warnings == []
     with pytest.raises(ConfigError):
         validator_for({'unknown_key': 1}).validateConfig(syntaxOnly=True)

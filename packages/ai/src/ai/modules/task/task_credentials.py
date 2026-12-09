@@ -129,6 +129,7 @@ from ai.egress.login.lane import LOGIN_TIER_REFUSAL, LOGIN_TIERS
 
 from .address import SEGMENT_PATTERN
 from .pipeline import PLACEHOLDER
+from .state_key import PIN_REFUSED, pin_store, store_holds, store_pattern
 from .types import TaskError
 
 if TYPE_CHECKING:
@@ -495,7 +496,8 @@ def credential_decl(
     Raises:
         ValueError: The block breaks a rule: not one object (a node has at
             most one credential), a type the server does not know (with
-            the reason, for a declared type it cannot read), a name that
+            the reason, for a declared type it cannot read, and with the
+            node store's, while it serves no nodes), a name that
             cannot travel in a label, a fixed name or map value the type's
             scopes field does not take (rule 3), a scope field on a type
             with no scopes field (its targets could never be allowed), or a
@@ -522,7 +524,12 @@ def credential_decl(
         refusal = table.refusal(kind)
         if refusal is not None:
             raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which the server cannot read: {refusal}')
-        raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which is no credential type the server knows')
+        # A type only a served node declares is unknown while the node store serves nothing: say why
+        from . import node_store
+
+        unserved = node_store.unavailable()
+        why = f'; the node store serves no nodes in this process: {unserved}' if unserved else ''
+        raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which is no credential type the server knows{why}')
     rule = scope_rule((schemas if schemas is not None else load_credential_types()).get(kind), kind)
 
     # Step 3: the scopes, each a fixed name, a field value or a field map.
@@ -645,9 +652,8 @@ def read_when(
     """
     A ``when``: the root settings, and the values of each, under which it holds.
 
-    A credentials block's (its declaration applies) and a conditional
-    ``legacy.dropped`` entry's (its key is dropped, ``task_convert``) are
-    read here alike. Equality against a list, of root settings only: no
+    A credentials block's ``when`` says where its declaration applies.
+    Equality against a list, of root settings only: no
     expression, no nesting. A null in a list (None) is one more value: the
     setting absent or empty once resolved (:func:`when_holds`). The engine
     checks a credentials block's shape (services.cpp, checkWhen); whether
@@ -705,12 +711,11 @@ def read_when(
                     f'{where} names "{key}", which is a parameter: '
                     'a when setting must be configuration, which no call can set'
                 )
-            # A secret setting is lifted into the pipe's encrypted secureParameters once it is
-            # saved, and the server never decrypts: only whether it is set can be read
+            # A secret's text is never compared: only whether it is set can be read
             if leaf.descriptor.get('secret') is True and values != [None]:
                 raise ValueError(
-                    f'{where} gives "{key}" {values!r}, but "{key}" is a secret setting, which a saved pipe '
-                    'keeps encrypted: only [null] (whether it is set) can be listed'
+                    f'{where} gives "{key}" {values!r}, but "{key}" is a secret setting, whose text is never compared: '
+                    'only [null] (whether it is set) can be listed'
                 )
             # A setting that never holds text never equals one
             kind = leaf.descriptor.get('type')
@@ -983,67 +988,18 @@ def applies(decl: CredentialDecl, provider: str, stored: Any) -> bool:
     return when_holds(decl.when, provider, stored)
 
 
-def secured_paths(config: Any) -> FrozenSet[str]:
-    """
-    The paths a stored config holds encrypted: its ``secureParameters.secure`` list (plain text, never decrypted).
-
-    Args:
-        config: A component's config as stored.
-
-    Returns:
-        The dotted paths; none when the config holds no well-formed block.
-    """
-    block = config.get('secureParameters') if isinstance(config, Mapping) else None
-    listed = block.get('secure') if isinstance(block, Mapping) else None
-    return frozenset(path for path in listed if isinstance(path, str)) if isinstance(listed, list) else frozenset()
-
-
-def _secret_settings(provider: str, schema: Optional[Mapping[str, Any]], keys: Iterable[str]) -> FrozenSet[str]:
-    """
-    The keys among ``keys`` that the node's schema declares ``"secret": true`` at the root.
-
-    Only such a setting's path is listed in ``secureParameters.secure`` by the engine's
-    encrypt, so only its listing says the setting is set.
-
-    Args:
-        provider: The component's provider.
-        schema: The node's resolved schema; the engine's for ``provider`` when None.
-        keys: The ``when``'s keys.
-
-    Returns:
-        Those keys; none when no schema can be read (a listing then counts for nothing, so
-        the declaration applies: fail closed).
-    """
-    if schema is None:
-        try:
-            schema = node_config.node_schema(provider)
-        except Exception:
-            schema = None
-    if not isinstance(schema, Mapping):
-        return frozenset()
-    index = _index_schema(dict(schema))
-    found = set()
-    for key in keys:
-        leaf = index.leaves.get(key)
-        if leaf is not None and leaf.descriptor.get('secret') is True:
-            found.add(key)
-    return frozenset(found)
-
-
 def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[str, Any]] = None) -> bool:
     """
     Whether a ``when`` holds on a node's config: the one place that decides one.
 
     A credentials block's ``when`` (:func:`applies`, whether the node needs
-    a connection) and a conditional ``legacy.dropped`` entry's (whether the
-    converter drops its key) are decided here alike. No ``when`` holds,
+    a connection) is decided here. No ``when`` holds,
     read from nothing, as before ``when`` existed. One holds when the
     node's resolved config (its defaults with the config's values, the
     environment not filled in) holds, for every key it lists, one of that
     key's values: a null among them (None) is held by a key absent from the
     resolved config or empty there (:func:`_empty`). A config that does not
-    resolve (a pipeline being edited, or an old one the converter reads as
-    the old node did) is read as stored: each key's root value, else its
+    resolve (a pipeline being edited) is read as stored: each key's root value, else its
     schema default. A value the config sets from the environment
     (``${ROCKETRIDE_X}``, kept unexpanded) is a set value like any other,
     compared as its text: never empty, so a null does not hold for it, and
@@ -1056,23 +1012,17 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
     rules it out, and a node that may need a connection is asked for one,
     a key that may be the connection's secret is dropped (fail closed).
 
-    A key a saved pipe holds encrypted (a ``"secret": true`` setting the
-    engine lifted into ``secureParameters``: named in its ``secure`` list,
-    absent from the tree) is PRESENT: an opaque set value, never null or
-    empty, equal to no text. The server never decrypts, and the node reads
-    the decrypted value, so a Slack pipe saved with its webhook URL stays in
-    webhook mode. :func:`read_when` lets a secret setting list only null. A
-    key the schema does not declare secret is never read so (the engine lists
-    none: a hand-edited list cannot turn a declaration off), and the engine
-    leaves an EMPTY secret in the tree unlisted, so the server reads it empty
-    as the node does.
+    A key is set only by a value in the config's tree. A ``secureParameters``
+    block is not read: the resolver skips one, unopened, so a setting that
+    lived only in it is empty here, as it is to the node. :func:`read_when` lets a secret setting list only
+    null.
 
     Args:
         when: The ``when`` pairs (:func:`read_when`).
         provider: The component's provider.
-        stored: The component's config: as the pipeline stores it, or as the converter reads an old one.
-        schema: The node's resolved schema to resolve against (the
-            converter's); the engine's for ``provider`` when None.
+        stored: The component's config as the pipeline stores it.
+        schema: The node's resolved schema to resolve against; the engine's
+            for ``provider`` when None.
 
     Returns:
         True when the ``when`` holds; always for none.
@@ -1098,15 +1048,8 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
         # its default; a key with neither cannot be determined
         values, missing = _stored_when_values(when, provider, config, schema), _UNKNOWN
 
-    # Step 4: each key whose value is determined holds one of its values. A secret key
-    # the config holds encrypted (named in secureParameters.secure, its tree holding none,
-    # as the engine's decrypt restores it) is set: opaque, never empty, no text. Only a
-    # key the schema declares secret: the engine lists no other, so a list naming one
-    # was edited by hand, and never turns a declaration off
-    secured = secured_paths(config) & _secret_settings(provider, schema, [key for key, _listed in when])
+    # Step 4: each key whose value is determined holds one of its values
     for key, listed in when:
-        if key in secured and key not in config:
-            return False
         value = values.get(key, missing)
         if value is _UNKNOWN:
             continue
@@ -2362,8 +2305,9 @@ async def check_credentials(
             # A config that does not fit its schema: the config check's error
             continue
 
-        # Step 3: an id a run's address refuses (one dot-free segment) is the
-        # conversion's to refuse, in its own words; its connection is never looked up
+        # Step 3: an id a run's address refuses (one dot-free segment) is
+        # validate's own error (component_checks.component_problems), in the start's
+        # words; its connection is never looked up
         if not SEGMENT_PATTERN.fullmatch(node_id):
             continue
 
@@ -2517,12 +2461,12 @@ class NodeCredential:
     value: Dict[str, Any] = field(hash=False)
 
 
-#: A connection-field placeholder of a pinned endpoint key (``task_convert.STATE_KEY_FIELD``).
+#: A connection-field placeholder of a pinned endpoint key (``state_key.STATE_KEY_FIELD``).
 _STATE_FIELD = re.compile(r'\{=([^{}|]+)\}')
 
-#: The connection fields a pinned endpoint key may hold: the S3 access key ID, which the old key held and every
-#: object URL showed. A pin naming any other field gives no key: the pin is in the node's config, which a pipe's
-#: author can write, so it is held to the rule the conversion writes it by (``legacy.stateKey``)
+#: The connection fields a pinned endpoint key may hold: the S3 access key ID, which the key held and every object
+#: URL showed. A pin naming any other field gives no key: the pin is in the node's config, which a pipe's author can
+#: write, so it is held to the node's own rule (its services file's ``stateKeyRule``)
 _STATE_FIELDS = frozenset({'accessKeyId'})
 
 
@@ -2557,61 +2501,61 @@ def _plain_field(type_name: str, name: str) -> bool:
     return bool(found) and not any(prop.get('secret') is True for prop in found)
 
 
-#: The connection field a converted store node's connection keeps its store's address in.
+#: The connection field a store node's connection keeps its store's address in.
 _STORE_FIELD = 'endpoint'
 
 
 def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     """
-    The old endpoint key a converted store node runs with, from its pin and its run's connection (O14/A9).
+    The endpoint key a store node runs with, from its pin and its run's connection.
 
-    The conversion pinned the node's OLD endpoint key (``task_convert``
-    ``_Component.state_key``), which named the node's delta state and the
-    authority of every object URL it produced. The pin holds while the run's
-    connection is for the store the key belongs to: the host (and a port
-    other than 80 or 443, and a base path: ``task_convert.store_pattern``,
-    the one normalisation both sides use) of the connection's store (its
-    ``endpoint`` field, else its saved origin) matches one of the pin's
-    ``store`` patterns, exactly or as a ``.suffix``; on AWS's own domains a
-    suffix holds only for an S3 service endpoint (``task_convert.store_holds``).
-    A connection for another store gets no key, so the node keys by its
-    connection and scans in full once, as a change of the old url did.
+    A store node that keeps an endpoint key from before it keyed by its
+    connection holds it as a pin (``state_key``): the key named the node's
+    delta state and the authority of every object URL it produced, so with it
+    the node neither scans in full again nor makes new URLs. The pin holds
+    while the run's connection is for the store the key belongs to: the host
+    (and a port other than 80 or 443, and a base path:
+    ``state_key.store_pattern``, the one normalisation both sides use) of the
+    connection's store (its ``endpoint`` field, else its saved origin) matches
+    one of the pin's ``store`` patterns, exactly or as a ``.suffix``; on AWS's
+    own domains a suffix holds only for an S3 service endpoint
+    (``state_key.store_holds``). A connection for another store gets no key,
+    so the node keys by its connection and scans in full once.
 
     A ``{=field}`` placeholder is filled from the connection's fields. THE
     ONE EXCEPTION to "the engine never sees the connection": the S3 key held
     the pipe's access key ID, so the key the engine gets holds the
     connection's accessKeyId, a PLAIN field of the type, exactly what the
-    engine held and what every object URL showed before the conversion.
-    Nothing else of the connection goes with it: a placeholder naming any
-    other field (:data:`_STATE_FIELDS`), or a field the type declares
-    ``"secret": true``, is never filled, and the pin then gives no key.
+    engine held and what every object URL showed. Nothing else of the
+    connection goes with it: a placeholder naming any other field
+    (:data:`_STATE_FIELDS`), or a field the type declares ``"secret": true``,
+    is never filled, and the pin then gives no key.
 
-    The pin itself must be one the conversion makes (:func:`~.task_convert.converter_pin`
-    against the node's own ``legacy.stateKey`` rule): it sits in the node's
+    The pin itself must be one the node's rule makes (``state_key.pin_store``
+    against the services file's ``stateKeyRule``): it sits in the node's
     config, which a pipe's author can write, and the key it fills is the
     endpoint's subkey: the authority of every object URL the node makes and
-    the service's ``key`` (``IServiceEndpoint::getConfig``). The converted
-    store nodes (objstore, azure) declare no ``sync`` capability, so the
+    the service's ``key`` (``IServiceEndpoint::getConfig``). The store nodes
+    with a rule (objstore, azure) declare no ``sync`` capability, so the
     engine never opens its key store under that subkey (endpoint.cpp, only
     for SYNC endpoints): a key reaches no state another caller holds. A pin
     of the author's own making (another store's key, store patterns wider
     than the key's own store) still gives no key, and a log line says so.
 
-    A pin with no ``store`` was kept from a ``${ROCKETRIDE_*}`` variable
-    (``task_convert._Component.state_key_deferred``). It arrives filled by
-    the run's own substitution, as every node's config is, and its store is
-    the one the rule makes from that key (``task_convert.pin_store``): while
-    the variable holds the value the old node ran with, the key is the old
-    one; an unset variable gives no key.
+    A pin with no ``store`` holds a key set from a ``${ROCKETRIDE_*}``
+    variable. It arrives filled by the run's own substitution, as every
+    node's config is, and its store is the one the rule makes from that key
+    (``state_key.pin_store``): while the variable holds the value it had, the
+    key is the same; an unset variable gives no key.
 
     Args:
         pin: The node's pin as the run filled it: ``{"key": template, "store": [patterns]}``,
-            or ``{"key": template}`` for one kept from a variable.
+            or ``{"key": template}`` for one set from a variable.
         account: The keyring row the node runs on (its non-secret fields only).
-        rule: The node's ``legacy.stateKey`` rule (``task_convert.state_key_rule``).
+        rule: The node's ``stateKeyRule`` (``state_key.state_key_rule``).
 
     Returns:
-        The key, or None when the pin is malformed or not one the conversion
+        The key, or None when the pin is malformed or not one the rule
         makes, the connection is for another store, or a placeholder names a field that is not the access
         key ID, or is secret, unknown or empty.
     """
@@ -2625,17 +2569,13 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     if '${' in template:
         warning('A stored endpoint key pin names a variable this run does not set; the node keys by its connection')
         return None
-    from .task_convert import PIN_NOT_CONVERTERS, pin_store
-
     patterns = pin_store(rule, pin)
     if patterns is None:
-        warning(PIN_NOT_CONVERTERS)
+        warning(PIN_REFUSED)
         return None
 
-    # Step 1: the store the key belongs to: the connection's endpoint field (both converted
-    # store types, s3 and azure_blob, keep their address there), else its saved origin
-    from .task_convert import store_holds, store_pattern
-
+    # Step 1: the store the key belongs to: the connection's endpoint field (both store
+    # types with a rule, s3 and azure_blob, keep their address there), else its saved origin
     endpoint = (account.fields or {}).get(_STORE_FIELD)
     address = endpoint.strip() if isinstance(endpoint, str) and endpoint.strip() else (account.origin or '')
     store = store_pattern(address)

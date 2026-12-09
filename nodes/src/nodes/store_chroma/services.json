@@ -165,7 +165,7 @@
 		"chroma.caCertificate": {
 			"type": "string",
 			"title": "CA certificate (optional)",
-			"description": "The PEM certificate of the CA that issued your Chroma server's own certificate, for a server behind a private CA. It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
+			"description": "The PEM certificate of the CA that issued your Chroma server's own certificate, for a server behind a private CA. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
 			"format": "textarea"
 		},
 		"chroma.scopes": {
@@ -235,65 +235,5 @@
 		"description": "A Chroma server over its HTTP API: Chroma Cloud (https://api.trychroma.com) or your own (such as http://localhost:8000), its token if it takes one, and the tenants and databases the connection may reach. The connection reaches every collection in a listed database that its token can.",
 		"properties": ["chroma.url", "chroma.apikey", "chroma.bearerToken", "chroma.caCertificate", "chroma.scopes"],
 		"scopes": [{ "field": "tenant" }, { "field": "database" }]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "local",
-		"profiles": {
-			"local": {
-				"mode": "local",
-				"title": "Your own ChromaDB server",
-				"host": "localhost",
-				"port": "8000",
-				"collection": "ROCKETRIDE",
-				"serverName": "chroma"
-			},
-			"cloud": {
-				"mode": "cloud",
-				"title": "ChromaDB Cloud Server",
-				"host": "",
-				"port": "443",
-				"apikey": "",
-				"tenant": "",
-				"database": "",
-				"collection": "ROCKETRIDE",
-				"serverName": "chroma"
-			}
-		},
-		// The server, its key and its TLS switch are the connection's now. The key
-		// goes without a word; where the pipe connected, and how, is named, so the
-		// connection is made for that server: the host type too, since a local pipe
-		// that kept the defaults stored no host. The tenant and database stay
-		"dropped": ["mode", "provider", "host", "port", "apikey", "ssl"],
-		"warn": [
-			{
-				"key": "profile",
-				"message": "this pipe used the Chroma host type {value} (local: your own server, at http://localhost:8000 unless it named another; cloud: a server over TLS unless Use TLS was off, such as Chroma Cloud at https://api.trychroma.com): choose a Chroma connection to that server in Settings > Agent Connections"
-			},
-			{
-				"key": "host",
-				"message": "this pipe connected to the Chroma server {value}: choose a Chroma connection to that server in Settings > Agent Connections"
-			},
-			{
-				"key": "port",
-				"message": "this pipe connected to Chroma on port {value}: the Chroma connection's URL names that port"
-			},
-			{
-				"key": "ssl",
-				"message": "this pipe's Use TLS was {value}: the Chroma connection's URL starts with https:// for true, http:// for false"
-			},
-			// R121 entry 4, option (a): the variable the pipe's key may have come from
-			// (its field's env marker), named by the server it went with, a field no
-			// secret: a rule on the key itself would name a key stored as is. The host
-			// type stands in for a pipe that stored no host
-			{
-				"key": "host",
-				"message": "if this pipe's key for {value} was the variable ROCKETRIDE_CHROMA_APIKEY, give its value to that Chroma connection: the pipe no longer reads the variable"
-			},
-			{
-				"key": "profile",
-				"message": "if this pipe's key for its {value} Chroma server was the variable ROCKETRIDE_CHROMA_APIKEY, give its value to that Chroma connection: the pipe no longer reads the variable"
-			}
-		]
 	}
 }

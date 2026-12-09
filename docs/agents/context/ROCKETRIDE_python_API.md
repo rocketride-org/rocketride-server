@@ -98,7 +98,7 @@ ROCKETRIDE_URI=https://api.rocketride.ai
 ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 ```
 
-**A provider key is a connection, not a variable.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and an `apikey` written there is dropped on conversion with a warning. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
+**A provider key is a connection, not a variable.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections (all but `llm_bedrock`, whose AWS `accessKey` and `secretKey` are still fields of its own config); their config has no key field, and a pipeline that writes an `apikey` there is refused at validate, start and publish, naming it as a setting the node does not declare. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
 
 **A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the node checks each call's collection against that list. The service's server and key are the connection's, chosen in Settings > Agent Connections:
 
@@ -319,7 +319,11 @@ Start a RocketRide pipeline for processing data.
 - `use_existing` (bool, optional): Attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
 - `args` (List[str], optional): Extra command-line flags appended to the run's engine process (see the note below); not a data channel
 - `ttl` (int, optional): Time-to-live in seconds for idle pipelines (server default if not provided; use 0 for no timeout)
-- `pipelineTraceLevel` (str, optional): Trace level: `'none'`, `'metadata'`, `'summary'`, or `'full'`. When set, captures every lane write and invoke call in the response under `_trace`.
+- `pipelineTraceLevel` (str, optional): Trace level: `'none'`, `'metadata'`, `'summary'`, or `'full'`. When set to anything other than `'none'`, the run emits flow events (`apaevt_flow`) and records per-object traces, from lane writes to invoke calls; read them with a `'flow'` monitor subscription or the run-log trace calls (the `use()` result has no `_trace` field).
+  - `'metadata'` records components, lanes and sizes without payloads.
+  - `'summary'` adds JSON sizes, classification counts and the final response.
+  - `'full'` adds payloads such as model requests, tool input and output, and answers.
+  - A `use()` that reuses a running control (`reused` is true, as with `use_existing=True`) keeps that control's trace level and ignores this one; terminate the run and start it again to change the level.
 - `name` (str, optional): Display name for the task. If omitted and `filepath` is given, the file's base name (minus `.pipe`) is used.
 - `env` (Dict[str, str], optional): Extra `ROCKETRIDE_*` values for placeholder substitution, merged over the client's `.env` values for this run.
 - `app_id` (str, optional): The app this pipeline is run for: its registry name `developerId.slug` (sent as `appId`; see "Running a pipeline for an app" below). Omit it outside an app.
@@ -378,6 +382,7 @@ pipeline = {
         },
     ],
     'source': 'webhook_1',
+    'schema': 2,
     'project_id': '{guid}',  # Replace with your unique GUID
 }
 
@@ -409,7 +414,7 @@ result = await client.use(pipeline=pipeline, args=['--trace=debugOut'])
 
 One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Pass exactly one of `name`, `pipeline`, `filepath` or `app` (an app's own pipe by reference, as on `use()`). `app_id` names the app a spec is run for, as on `use()` (spec calls only; a name call lists `appId` in `ignored`).
 
-- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) parses and is permission-checked but is refused as not yet supported, and `@org/...` is refused the same way until the org rung serves. The per-call `team` option is gone: write the root instead. A published rung starts from its artifact when nothing is live. `threads`/`args`/`env`/`ttl` are ignored on a name call and listed in `ignored`.
+- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then your active organization's `@org` publication, then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other), and `@org/...` or `=org/<oid>/...` (your active organization only); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) runs that registry version on the rung that answers (`@spec` refuses one): the rung's published version is an ordinary call, any other version needs `task.control` on that rung (an org admin on `@org`), and `@public` serves only `ready` versions; a pinned run is a control of its own. The per-call `team` option is gone: write the root instead. A published rung starts from its artifact when nothing is live. On a team rung, a pipe whose source runs on its own (a listener or a scan, not a webhook or other request source) is started by name only for a caller holding `task.control` on that team; with `task.data` alone the call is refused. A request source starts on `task.data`. `threads`/`args`/`env`/`ttl` are ignored on a name call and listed in `ignored`.
 - **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone. When the reused control runs with other `ROCKETRIDE_*` values than this call resolves (its `env`, or a changed saved setting), they are put on it in place, as a restart would, and the request runs with them under the same `token`.
 - Data up to `SUBMIT_INLINE_MAX` (1 MiB) travels inline in the one request; larger data, and every call with `on_sse`, streams through a pipe on the control the server answered with. Same result either way.
 - No timeout of its own, on either side: the request runs until the pipeline answers or fails (a request timeout configured on the client still applies, as your own bound). To stop a request, stream it through your own `pipe()` and call `cancel()` on it. The pipeline stays up afterwards and expires on its idle ttl.
@@ -447,15 +452,15 @@ Get the current status of a running pipeline. `token` is the control id. Returns
 
 A control a `restart()` moved off its engine reads stopped until its next request: `state` CANCELLED, `completed` true, `status` `'Stopped'`, `engine.availability` `'stopped'`, and `awaitingRequestAfterRestart: True`, which tells it apart from a run that ended. The field is absent from every other status, so read it with `status.get('awaitingRequestAfterRestart')`; the `TASK_STATUS` model defaults it to `None` and leaves it out of `model_dump()` while it is `None`. The same body reaches `summary` monitors as an `apaevt_status_update` when the restart moves the control.
 
-### `async get_task_token(project_id: str, source: str, *, team_id: str = '') -> str | None`
+### `async get_task_token(project_id: str, source: str, *, team_id: str = '') -> str`
 
-Resolve a running task's control id from its project ID and source component. The control id is what `terminate()`, `restart()`, `send()` and the status verbs take. Use it to find a control another session started (the id `use()` or `submit()` gave you stays valid across a restart). Returns `None` if no task is currently running for the given project/source.
+Resolve a running task's control id from its project ID and source component. The control id is what `terminate()`, `restart()`, `send()` and the status verbs take. Use it to find a control another session started (the id `use()` or `submit()` gave you stays valid across a restart). **Raises** when there is no such run, and when there is one you may not see: the server resolves the run and checks `task.monitor` through one path, so a missing run and a refused one both come back as an error rather than as a value. There is no "not found" return to read -- a successful answer always carries the control id.
 
 The scope IS the kind: pass `team_id` to resolve the team's DEPLOYED run; omit it to resolve your own dev run.
 
 ### `async get_task_pipeline(token: str) -> dict | None`
 
-Retrieve the unresolved pipeline for a running task. The pipeline is returned exactly as stored on the task — `${ROCKETRIDE_*}` placeholders are NOT substituted, so no secrets are included in the response. Returns `None` if the task is not found. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (the server's `PermissionError`), and the `rrext_get_tasks` row of that run carries `pipeline: None`.
+Retrieve the unresolved pipeline for a running task. The pipeline is returned exactly as stored on the task — `${ROCKETRIDE_*}` placeholders are NOT substituted, so no secrets are included in the response. **Raises** when there is no such task, and when there is one you may not see, for the reason above. `None` means something else: the control carries no pipeline, which is a control's state rather than a lookup failure. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (the server's `PermissionError`), and the `rrext_get_tasks` row of that run carries `pipeline: None`.
 
 ### `async interfaces(address: str) -> dict`
 
@@ -494,17 +499,7 @@ Validate a pipeline configuration server-side without starting it. It checks wha
 result = await client.validate(pipeline, source='webhook_1')
 ```
 
-When the pipeline is in the OLD node-config format (a `profile` key, a profile-named block, flat keys), the server converts it before validating and the result carries `converted` (the rewritten pipeline) and `conversion` (what changed, per component). A component the converter cannot map is one of the result's `errors`, naming the key.
-
-### `async convert(pipeline: PipelineConfig, name_hint: Optional[str] = None) -> CONVERT_RESULT`
-
-Rewrite a pipeline from the old node-config format to the current path-addressed one, server-side, from each node's migration data. The server also converts on its own at validate, start and publish, so this call exists to write the converted text back to a file; nothing is stored server-side. `name_hint` is the name a nameless pipeline takes when the conversion fills it in: pass the file's name without its extension; without one the server uses the `project_id`, and never a GUID (an old GUID-id pipeline is then named `Pipeline`). Returns `{'pipeline', 'warnings', 'errors', 'touched'}`: the pipeline to use (the input when `touched` is False), what was changed, dropped or filled in per component (`{'message', 'id'}`), and the components that could not be converted, which keep their original config. A pipeline already in the current format comes back unchanged with `touched` False. Raises `RuntimeError` when the server refuses the request.
-
-```python
-result = await client.convert(pipeline, name_hint=path.stem)
-if result['touched'] and not result['errors']:
-    path.write_text(json.dumps(result['pipeline'], indent=2))
-```
+A whole pipeline without its format marker (`"schema": 2` at its root) is refused: the call fails with `This pipeline was saved without its format marker: add "schema": 2 to the pipeline`. Nothing converts a pipeline saved in the old node-config format any more; the single-component form carries no marker.
 
 ### `async get_services(*, definitions: bool = False) -> SERVICES_RESPONSE`
 
@@ -1132,7 +1127,7 @@ Account management: profile, API keys, organization, members, teams, and server-
 
 - `async list_teams(org_id: str) -> list[TeamRecord]`
 - `async get_team_detail(org_id: str, team_id: str) -> TeamDetail` — full detail including member list.
-- `async create_team(org_id: str, name: str) -> None` / `async delete_team(org_id: str, team_id: str) -> None`
+- `async create_team(org_id: str, name: str) -> None` / `async delete_team(org_id: str, team_id: str) -> None`. A new team's name is at most 32 characters, counted after trimming and Unicode NFC normalization, and may not match another team's name in the organization ignoring case (or how a character is encoded); the server stores the NFC form. Teams made before this rule keep their names, however long.
 - `async add_team_member(org_id: str, *, team_id: str, user_id: str, permissions: list[str]) -> None`
 - `async update_team_member_perms(org_id: str, *, team_id: str, user_id: str, permissions: list[str]) -> None`
 - `async remove_team_member(org_id: str, *, team_id: str, user_id: str) -> None`
@@ -1269,7 +1264,8 @@ A `query` is a standalone tool call: one statement, committed when it succeeds. 
   - **Idle reap:** the server reaps a pipe that receives no call for 60 seconds and rolls its transaction back; like `tx.rollback()`, that undoes only what the database itself can roll back. The SDK sends no keepalive: keep a transaction's statements together and never hold one open across a wait for a person. After a reap the next call fails with the server's error
   - **The insert lanes join it; a generated query is refused.** Nothing on the pipe waits for the transaction to end: the node's insert lanes run inside the open transaction and see its uncommitted writes, each batch in a savepoint released when the whole batch succeeds and rolled back to when it fails, which undoes what the database itself can roll back (as for `tx.rollback()`). The node's generated-query tools (`get_data`, `get_sql`) and its questions lane are refused while the transaction is open, on every database, before the LLM is asked: send the transaction's SQL with `tx.query()`, or commit or roll back first. After a failed statement has aborted the transaction, nothing more runs in it until you roll back
 - `async database.begin_transaction(...)`, `async database.commit(*, token, session_id, ...)`, `async database.rollback(*, token, session_id, ...)` — **removed**: kept so old calls get a clear answer; each raises `ValueError` naming `transaction()`, `tx.commit()` and `tx.rollback()`, and sends nothing.
-- `async database.dialect(*, token: str, node_id: str = '') -> DatabaseDialect` — discover the underlying engine: `POSTGRES` (`'postgres'`), `MYSQL` (`'mysql'`), or `NEO4J` (`'neo4j'`). Raises `ValueError` when the node reports no dialect (i.e. it is not a database node).
+- `async database.dialect(*, token: str, node_id: str = '') -> DatabaseDialect` — discover the underlying engine: `POSTGRES` (`'postgres'`), `MYSQL` (`'mysql'`), `NEO4J` (`'neo4j'`), or `ARANGO` (`'arango'`, ArangoDB, a graph database). Raises `ValueError` when the node reports no dialect (i.e. it is not a database node).
+- `async database.dialect_name(*, token: str, node_id: str = '') -> str` — the same `dialect` call, returning the node's identifier as a plain string (`'postgres'`, `'mysql'`, `'neo4j'`, `'arango'`, or any identifier a later database node reports). Raises `ValueError` when the node reports no identifier.
 
 ```python
 async with await client.database.transaction(token=token, node_id='db_postgres_1') as tx:
@@ -1333,6 +1329,7 @@ pipeline = {
         }
     ],
     'source': str,  # Entry point component ID
+    'schema': int,  # The pipeline format marker: 2
     'project_id': str,  # Project identifier
 }
 ```

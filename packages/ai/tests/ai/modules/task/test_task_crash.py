@@ -21,7 +21,7 @@ from unittest import mock
 import pytest
 
 from ai.account.store import Store
-from ai.constants import CONST_TASK_DATA_PATH
+from ai.constants import CONST_EXIT_FRAME_WAIT_SECONDS, CONST_TASK_DATA_PATH
 from rocketride import TASK_STATE, RocketRideClient
 
 _SERVER_DIR = Path(sys.executable).resolve().parent
@@ -41,6 +41,7 @@ def _pipeline(provider: str) -> dict:
     starting the run the test is about.
     """
     return {
+        'schema': 2,
         'components': [
             {
                 'id': 'webhook_1',
@@ -314,10 +315,16 @@ async def test_a_node_that_crashes_stops_its_task_unexpectedly(server, text, win
             # itself reads it. The outcome below cannot show it: the server's RLIMIT_CORE of 1 (_no_core_file)
             # already stops a dump through a piped core_pattern, so it passed with the fix removed
             assert [line.strip() for line in lines if line.startswith('DUMPABLE ')] == ['DUMPABLE 0'], lines
-            # The crash's text reaches the caller, then its exit, without a dump holding the process between
+            # The crash's text reaches the caller, then its exit, without a dump holding the process between.
+            # What a held process would break is the server's own wait from an exit line to the exit
+            # (CONST_EXIT_FRAME_WAIT_SECONDS): past it the server reports another signal. So the exit must come
+            # inside that wait, however slow the machine; a hang still fails
             started = next(t for line, t in zip(lines, lines.times) if 'Application received system signal' in line)
             ended = next(t for line, t in zip(lines, lines.times) if line.startswith('Unexpected termination: '))
-            assert ended - started < 2.0, f'the exit came {ended - started:.2f} s after the crash text'
+            assert ended - started < CONST_EXIT_FRAME_WAIT_SECONDS, (
+                f"the exit came {ended - started:.2f} s after the crash text, past the server's "
+                f'{CONST_EXIT_FRAME_WAIT_SECONDS:g} s wait'
+            )
         if server['dumps']:
             assert len(dumps) == 1
             assert _dump_lines(lines) == [f'Crash dump: {dumps[0].name}'], lines

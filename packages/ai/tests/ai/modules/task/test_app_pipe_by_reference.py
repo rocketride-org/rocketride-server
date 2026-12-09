@@ -274,6 +274,25 @@ async def test_a_version_deployed_before_its_pipes_were_recorded_is_refused_unti
 
 
 @pytest.mark.asyncio
+async def test_an_unmarked_pipe_of_the_version_is_refused_with_the_publish_again_sentence(
+    catalog, engines, deployments, app_version
+):
+    """The pipe is a registry version's, as validate of it says: the run is told to publish again, and starts nothing."""
+    from ai.modules.task.pipeline import FORMAT_MARKER_MISSING_VERSION
+
+    ts = _server()
+    unmarked = json.dumps({'pipeline': {k: v for k, v in _pipeline().items() if k != 'schema'}}).encode('utf-8')
+    app_version.files[f'{CONTENT}/source/{PIPE}'] = unmarked
+    app_version.pipes = [{'path': PIPE, 'projectId': 'docBrain', 'sha256': hashlib.sha256(unmarked).hexdigest()}]
+
+    with pytest.raises(TaskError) as err:
+        await _execute(_conn(ts), app=_app())
+
+    assert (err.value.code, err.value.field) == (TaskError.INVALID_ARGUMENT, 'pipeline')
+    assert str(err.value) == FORMAT_MARKER_MISSING_VERSION
+    assert len(ts._task_control) == 0
+
+
 async def test_a_pipe_the_version_did_not_ship_is_refused(catalog, engines, deployments, app_version):
     """Only a recorded path: a file in the tree that is not listed, or a path the version never had, is not run."""
     ts = _server()

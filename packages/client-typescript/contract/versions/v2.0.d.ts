@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 171560ebc9d6dc413d135ba2a9bd2e9a822f1808
+// Source commit: 195a57b978eafa19c7ccab20bf51d104eb9b94ad
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1727,6 +1727,8 @@ export interface CredentialSummary {
     origin: string;
     /** Whether it can be used now. */
     status: CredentialStatus;
+    /** On a create or update answer, what the saved fields ask for that its node will not do, one sentence each (a region a custom endpoint replaces); absent when there is none. The save stands. */
+    warnings?: string[];
 }
 /** What adding a credential sends: non-secret fields and secret fields apart. Its origin is its type's: none is sent. */
 export interface CreateCredentialParams {
@@ -2132,6 +2134,11 @@ export interface PipelineComponent {
     control?: PipelineControlConnection[];
 }
 /**
+ * The pipeline format marker every pipeline document carries in its root
+ * `schema` field; 2 is the current format.
+ */
+export declare const PIPELINE_FORMAT_SCHEMA: number;
+/**
  * Pipeline configuration for RocketRide data processing workflows.
  *
  * Defines a complete pipeline with components, data flow connections,
@@ -2144,6 +2151,8 @@ export interface PipelineConfig {
     name?: string;
     /** Pipeline description */
     description?: string;
+    /** The pipeline format marker: {@link PIPELINE_FORMAT_SCHEMA} (2) for the current format. */
+    schema?: number;
     /** Pipeline version number */
     version?: number;
     /** Array of pipeline components that process data */
@@ -3397,6 +3406,26 @@ export interface ServerInfoResult {
         /** Absolute URL of the environment's web UI. */
         ui: string;
     };
+    /**
+     * The engine's build, whole, as the server reports it.
+     *
+     * The probe's `version` on the wire is this object — `rocketlib.getVersion()`
+     * returns the version string, the build's hash and its stamp — and
+     * {@link ServerInfoResult.version} above is its `version` member, the string
+     * every released SDK has declared. This carries the rest for callers who
+     * want it.
+     *
+     * Absent when the server sends a plain version string instead of the
+     * object, which is what an older server does.
+     */
+    build?: {
+        /** The engine's version, the same string as {@link ServerInfoResult.version}. */
+        version: string;
+        /** The build's hash. */
+        hash: string;
+        /** The build's stamp. */
+        stamp: string;
+    };
 }
 /**
  * MIT License
@@ -4261,10 +4290,6 @@ export interface ValidationResult {
     errors: ValidationError[];
     /** Validation warnings — pipeline may still execute. */
     warnings: ValidationError[];
-    /** The pipeline rewritten to the current config format, present when it was in the old one. */
-    converted?: Record<string, unknown>;
-    /** What the conversion changed or dropped, present when it ran. */
-    conversion?: ValidationError[];
     /**
      * Each node that needs a credential, bound or not for the caller, in the
      * pipeline's order: present when any node needs one. The errors say the
@@ -4273,23 +4298,6 @@ export interface ValidationResult {
     credentials?: CredentialBinding[];
     /** Additional fields from the engine response. */
     [key: string]: unknown;
-}
-/**
- * Result of `convert()`: a pipeline rewritten from the old node-config format.
- *
- * `pipeline` is the text to use (the input when `touched` is false); `errors`
- * names every component the converter would not guess at, which keeps its
- * original config.
- */
-export interface ConvertResult {
-    /** The converted pipeline (the input when nothing changed). */
-    pipeline: Record<string, unknown>;
-    /** What was changed, dropped or filled in, per component. */
-    warnings: ValidationError[];
-    /** Components that could not be converted. */
-    errors: ValidationError[];
-    /** Whether anything changed. */
-    touched: boolean;
 }
 /**
  * Protocol capability flags for service drivers.
@@ -6191,12 +6199,34 @@ export declare class DatabaseApi {
      * @param options.nodeId - Target database node ID.  When empty the call
      *   broadcasts to all tool-lane nodes; the first database node handles it.
      * @returns The dialect reported by the node.
-     * @throws If `token` is empty or the response is not a recognized dialect.
+     * @throws If `token` is empty or the response is not a recognized dialect. A node
+     *   that names a database this enum does not list (ArangoDB's `'arango'`, say) is
+     *   refused with a message that points to {@link DatabaseApi.dialectName}.
      */
     dialect(options: {
         token: string;
         nodeId?: string;
     }): Promise<DatabaseDialect>;
+    /**
+     * The database a pipeline node reports, as the node names it.
+     *
+     * Invokes the same `dialect` tool function as {@link DatabaseApi.dialect}, but returns
+     * the node's identifier as a plain string rather than a member of `DatabaseDialect`:
+     * `'postgres'`, `'mysql'`, `'neo4j'`, `'arango'`, or whatever identifier a later
+     * database node reports. The type is a string so that a new database never needs
+     * the return type widened.
+     *
+     * @param options.token - Pipeline token for authentication and resource access.
+     * @param options.nodeId - Target database node ID.  When empty the call
+     *   broadcasts to all tool-lane nodes; the first database node handles it.
+     * @returns The identifier the node reported.
+     * @throws If `token` is empty, or the node answered no identifier (an empty or
+     *   non-string `dialect`, as from a node that is not a database).
+     */
+    dialectName(options: {
+        token: string;
+        nodeId?: string;
+    }): Promise<string>;
     /**
      * Build a Sequelize ORM instance that transports its SQL over this RocketRide
      * pipe (via `query`, and `transaction` for a Sequelize transaction) instead of a TCP socket.
@@ -7444,6 +7474,9 @@ export declare class RocketRideClient extends DAPClient {
      * `pipeline`, as on {@link use}): the server loads it from the app's
      * version exactly as a run does, and checks its connections, and records
      * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
+     * A by-reference validate answers its diagnostics only (no `pipeline` or
+     * `component`): the pipe is the publisher's, not the caller's;
+     * its text is the app's own file (`pipe`), read from the app's source.
      *
      * @param options.pipeline - Pipeline configuration to validate (XOR with app)
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
@@ -7474,37 +7507,6 @@ export declare class RocketRideClient extends DAPClient {
         app?: AppPipeRef;
         source?: string;
     }): Promise<ValidationResult>;
-    /**
-     * Rewrite a pipeline from the old node-config format to the current one.
-     *
-     * A `.pipe` saved against the old `profile`-based node configuration is
-     * converted by the server from each node's migration data. The server also
-     * converts on its own at validate, start and publish, so this call is for
-     * writing the converted text back to a file. Nothing is stored server-side.
-     *
-     * @param options.pipeline - Pipeline configuration, flat or in the `.pipe` file envelope
-     * @param options.nameHint - The name a nameless pipeline takes when the
-     *        conversion fills it in: pass the file's name without its extension.
-     *        Without one the server uses the `project_id`, never a GUID.
-     * @returns The pipeline to use (the input when `touched` is false), what
-     *          changed per component, and the components that could not be
-     *          converted (they keep their original config)
-     * @throws CommandException if the server refuses the command (`code` says why, when it sends one)
-     *
-     * @example
-     * ```typescript
-     * const result = await client.convert({ pipeline, nameHint: 'docBrain' });
-     * if (result.touched && result.errors.length === 0) {
-     *   await save(result.pipeline);
-     * }
-     * ```
-     *
-     * `warnings` and `errors` are ALWAYS arrays.
-     */
-    convert(options: {
-        pipeline: PipelineConfig | Record<string, unknown>;
-        nameHint?: string;
-    }): Promise<ConvertResult>;
     /**
      * Start an RocketRide pipeline for processing data.
      *
@@ -7565,7 +7567,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.useExisting - Attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
      * @param options.args - Command line arguments to pass to pipeline
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
-     * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
+     * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
      * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
      *
@@ -7596,7 +7598,7 @@ export declare class RocketRideClient extends DAPClient {
         useExisting?: boolean;
         args?: string[];
         ttl?: number;
-        /** Pipeline trace level. When set, captures every lane write and invoke call in the response under '_trace'. */
+        /** Pipeline trace level. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field. */
         pipelineTraceLevel?: PipelineTraceLevel;
         /** Optional display name for the task (e.g. shown in dashboard). */
         name?: string;
@@ -7758,20 +7760,27 @@ export declare class RocketRideClient extends DAPClient {
      * The control id is what terminate, restart, send and the status verbs
      * take. Use it to find a control another session started (the id a
      * `use()` or `submit()` returned stays valid across a restart).
-     * Returns undefined if no task is currently running for the given project/source.
      *
      * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;
      * omit it to resolve your own dev run.
      *
+     * THROWS when there is no such run, and when there is one the caller may
+     * not see: the server resolves the run and checks `task.monitor` through
+     * one path, so a missing run and a refused one both come back as an error
+     * rather than as a value. There is no "not found" return to read -- a
+     * successful answer always carries the control id.
+     *
      * @param options.projectId - The project identifier.
      * @param options.source - The source component identifier.
      * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+     * @returns The control id.
+     * @throws CommandException - No such run, or one this caller may not monitor.
      */
     getTaskToken(options: {
         projectId: string;
         source: string;
         teamId?: string;
-    }): Promise<string | undefined>;
+    }): Promise<string>;
     /**
      * Returns the unresolved pipeline for a running task.
      *
@@ -7782,7 +7791,12 @@ export declare class RocketRideClient extends DAPClient {
      * A run of another organization's published pipeline is refused: only the
      * publisher's organization reads a published pipeline's source.
      *
-     * @returns The unresolved pipeline dict, or undefined if the task is not found.
+     * THROWS when there is no such task, and when there is one the caller may not
+     * see: the server resolves the control and checks `task.monitor` through one
+     * path, so a missing task and a refused one both come back as an error.
+     *
+     * @returns The unresolved pipeline dict, or undefined when the control carries
+     * no pipeline -- which is a control's state, not a lookup failure.
      */
     getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined>;
     /**

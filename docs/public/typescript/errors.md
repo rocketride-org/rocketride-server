@@ -1,6 +1,7 @@
 ---
 title: Error Handling
 sidebar_position: 9
+description: "What the RocketRide TypeScript SDK throws and when: authentication, connection, pipe and command errors, plus the exception hierarchy."
 ---
 
 # Error Handling
@@ -15,7 +16,7 @@ What the SDK throws, when, and how to catch it.
 | Transport loss and connection failures (including during login) | `ConnectionException` |
 | Data-pipe errors (open / write / close) | `PipeException` |
 | A login superseded, logged out, or detached mid-flight | `LoginAttemptCancelledError` |
-| A command the server refuses: `use()`, `validate()`, `convert()`, `restart()`, or any `call()` | `CommandException`; `code` says why, when the server sends one |
+| A command the server refuses: `use()`, `validate()`, `restart()`, or any `call()` | `CommandException`; `code` says why, when the server sends one |
 | A `submit()` the server refuses | `PipeException`, with the server's `code` |
 | Argument errors, and a refused `terminate()` or `getTaskStatus()` | plain `Error` |
 | `sendFiles` with a non-positive `maxConcurrent` | `RangeError` |

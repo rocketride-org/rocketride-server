@@ -349,16 +349,6 @@ def validatePipeline(config: dict, custom: list = []) -> dict:
 globals()['validatePipeline'] = engLib.validatePipeline  # noqa
 
 
-def resolveSecureParameters(pipeline: dict) -> dict:
-    """
-    Replace the secure parameter tokens in a pipeline with the values they hold.
-    """
-    pass
-
-
-globals()['resolveSecureParameters'] = engLib.resolveSecureParameters  # noqa
-
-
 def getServiceDefinition(logicalType: str) -> Dict:
     """
     Return a service definition given a logical name.
@@ -475,7 +465,7 @@ def isCancelled() -> bool:
     return engLib.isCancelled()
 
 
-def releaseGlobals(controlId: str) -> None:
+def releaseGlobals(controlId: str, globalKey: str = '') -> None:
     """Release a control's IGlobals on every node of this engine: every caller's.
 
     An IGlobal belongs to ONE CALLER, so this ends every caller's slot of the
@@ -492,10 +482,17 @@ def releaseGlobals(controlId: str) -> None:
 
     Args:
         controlId: The control whose IGlobals are released, for every caller.
+        globalKey: ONE configuration's slots, by the fingerprint the server
+            stamps on every frame as ``_caller.globalKey``; it names the key
+            it is RETIRING on a release that follows a configuration change.
+            Empty (the default) releases every slot of the control, which is
+            what a control leaving the registry, a dropped hold, and an older
+            server all mean. Naming it leaves a caller whose configuration did
+            not change holding its IGlobal, instead of rebuilding it.
     """
     # Bound at call time, as isCancelled is: an engine without the function
     # fails the call, never the import of rocketlib
-    engLib.releaseGlobals(controlId)
+    engLib.releaseGlobals(controlId, globalKey)
 
 
 # -----------------------------------------------------------------------------

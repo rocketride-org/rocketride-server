@@ -116,13 +116,12 @@ class IInstance(IInstanceBase):
             debug('video_composer flush: no frames, skipping encode')
             return
 
-        # Step 2: one video of them, streamed downstream and to the client; a failed encode writes nothing
+        # Step 2: one video of them, streamed downstream and to the client; a failed encode fails the object
         mp4_bytes = self._encode_video(frames)
-        if mp4_bytes:
-            debug(f'video_composer flush: encoded ok size={len(mp4_bytes)} bytes, streaming')
-            self._output_video(mp4_bytes)
-        else:
-            debug('video_composer flush: encode failed')
+        if not mp4_bytes:
+            raise RuntimeError(f'video_composer: encoding {len(frames)} frame(s) into {self._filename!r} gave no video')
+        debug(f'video_composer flush: encoded ok size={len(mp4_bytes)} bytes, streaming')
+        self._output_video(mp4_bytes)
 
     def close(self):
         """Release the object's frame buffers; output went in flush().
@@ -179,22 +178,20 @@ class IInstance(IInstanceBase):
         }
     )
 
-    def _encode_video(self, frames: list[bytes]) -> bytes | None:
-        """Encode ``frames`` to MP4 with ffmpeg; None when the settings are invalid or ffmpeg fails.
+    def _encode_video(self, frames: list[bytes]) -> bytes:
+        """Encode ``frames`` to MP4 with ffmpeg.
 
-        Runs from flush: invalid settings, a missing ffmpeg, a failed run and a
-        timeout are each logged and answered with None.
+        Raises:
+            RuntimeError: invalid settings, a missing ffmpeg, a failed run or a
+                timeout, with the cause; flush lets it fail the object.
         """
         # Validate config values before building the subprocess command.
         if self._codec not in self._ALLOWED_CODECS:
-            debug(f'video_composer _encode_video: unsupported codec={self._codec!r}')
-            return None
+            raise RuntimeError(f'video_composer: unsupported codec {self._codec!r}')
         if not (0 <= self._crf <= 51):
-            debug(f'video_composer _encode_video: crf={self._crf} out of range [0, 51]')
-            return None
+            raise RuntimeError(f'video_composer: crf {self._crf} is out of range [0, 51]')
         if not (0 < self._fps <= 240):
-            debug(f'video_composer _encode_video: fps={self._fps} out of valid range (0, 240]')
-            return None
+            raise RuntimeError(f'video_composer: fps {self._fps} is out of range (0, 240]')
 
         # The server's RR_MEDIA_FFMPEG, else the bundled ffmpeg, else the one on PATH
         ffmpeg = _ffmpeg_exe()
@@ -241,25 +238,24 @@ class IInstance(IInstanceBase):
             stdout, stderr = proc.communicate(input=stdin_data, timeout=300)
             debug(f'video_composer _encode_video: returncode={proc.returncode}')
             if proc.returncode != 0:
-                debug(f'video_composer _encode_video: stderr={stderr.decode(errors="replace")[-500:]}')
-                return None
+                raise RuntimeError(
+                    f'video_composer: ffmpeg exited with {proc.returncode}: {stderr.decode(errors="replace")[-500:]}'
+                )
             return stdout
         except subprocess.TimeoutExpired as e:
             # Stop the stuck encoder this call started; a failure to stop it is
-            # logged, never raised, so the flush of the nodes after it still runs
+            # logged, so the timeout is the error raised
             debug(f'video_composer _encode_video: timed out: {e}')
             try:
                 proc.kill()  # flush-release-ok: the timed-out encoder this flush itself started
                 proc.wait()
             except OSError as kill_error:
                 debug(f'video_composer _encode_video: could not stop ffmpeg: {kill_error}')
-            return None
+            raise RuntimeError(f'video_composer: encoding {len(frames)} frame(s) timed out: {e}') from e
         except OSError as e:
-            debug(f'video_composer _encode_video: ffmpeg not found or not executable: {e}')
-            return None
+            raise RuntimeError(f'video_composer: ffmpeg {ffmpeg!r} not found or not executable: {e}') from e
         except subprocess.SubprocessError as e:
-            debug(f'video_composer _encode_video: subprocess error: {e}')
-            return None
+            raise RuntimeError(f'video_composer: ffmpeg failed: {e}') from e
 
     # ------------------------------------------------------------------
     # Write the encoded video to downstream nodes via the engine AVI mechanism

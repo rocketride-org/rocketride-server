@@ -37,7 +37,6 @@ from rocketlib.config import ConfigError
 
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
-from ai.modules.task.task_convert import convert_pipeline
 
 from test.framework.discovery import _parse_service_json
 
@@ -247,7 +246,6 @@ def test_shared_cognee_example_topology_and_documentation():
         'search_type': 'GRAPH_COMPLETION_DECOMPOSITION',
         'top_k': 15,
         'request_timeout': 120,
-        'show_advanced': False,
         'type': 'tool_cognee',
         'name': 'Shared Cognee memory',
     }
@@ -263,8 +261,9 @@ def test_shared_cognee_example_topology_and_documentation():
     anthropic = [component for component in components if component['provider'] == 'llm_anthropic']
     assert len(anthropic) == 2
     for component in anthropic:
-        assert 'apikey' not in component['config']
-        assert 'apikey' not in component['config'][component['config']['profile']]
+        # The model is written out; the key is the connection's, nowhere in the config
+        assert component['config'] == {'model': 'claude-sonnet-4-6'}
+        assert 'apikey' not in json.dumps(component['config'])
 
     readme = (_NODE_DIR / 'README.md').read_text(encoding='utf-8').lower()
     for requirement in (
@@ -299,12 +298,8 @@ def test_the_service_declares_a_cognee_credential_and_neither_url_nor_key():
     # No environment variable feeds the node any more
     assert 'ROCKETRIDE_COGNEE_APIKEY' not in declared
     assert not any('env' in definition for definition in service['propertyDefinitions'].values())
-    # A pipe written with a URL and a key converts: both are dropped, never refused, and the URL is named
-    assert {'api_key', 'base_url'} <= set(service['legacy']['dropped'])
-    assert [rule['key'] for rule in service['legacy']['warn']] == ['base_url']
-    assert 'refuse' not in service['legacy']
-    # The old profile stays as the old node wrote it: its URL and key are there, and dropped
-    assert {'api_key', 'base_url'} <= set(service['legacy']['profiles']['default'])
+    # The old-format section is gone: no pipeline is converted any more
+    assert 'legacy' not in service
     # The test case starts the node on a keyless connection to a local server
     assert service['test']['connection'] == {'fields': {'url': 'http://localhost:8000'}}
 
@@ -313,50 +308,6 @@ def test_the_config_holds_neither_url_nor_key():
     for stored, name in (({'api_key': 'ck_REAL'}, 'api_key'), ({'base_url': 'https://cognee.example'}, 'base_url')):
         with pytest.raises(ConfigError, match=name):
             _configured_global(stored).beginGlobal()
-
-
-def _convert(config):
-    """Convert one tool_cognee component through the engine's schema: ``(result, its config as it stands)``."""
-    pipe = {
-        'name': 'T',
-        'project_id': 't',
-        'components': [{'id': 'c1', 'provider': _LOGICAL_TYPE, 'name': 'Cognee', 'config': config}],
-    }
-    result = convert_pipeline(pipe)
-    return result, result.pipeline['components'][0]['config']
-
-
-def test_a_pipe_saved_with_a_url_and_a_key_converts_naming_the_server():
-    result, kept = _convert(
-        {'api_key': '${ROCKETRIDE_COGNEE_APIKEY}', 'base_url': 'https://cognee.example/', 'dataset': 'team'}
-    )
-
-    assert not result.errors and result.touched
-    assert kept == {'dataset': 'team'}
-    assert [w['message'] for w in result.warnings] == [
-        f'removed api_key, base_url, which {_LOGICAL_TYPE} no longer takes; the rest of its config is kept as written',
-        'this pipe used the Cognee server https://cognee.example/: choose a Cognee connection with that '
-        "server's URL for this node in Settings > Agent Connections",
-    ]
-
-
-def test_a_pipe_on_the_default_local_server_converts_naming_it():
-    # The URL's user information is never named, nor a query
-    result, kept = _convert({'base_url': 'http://user:pw@localhost:8000?x=1', 'top_k': 7})
-
-    assert not result.errors
-    assert kept == {'top_k': 7}
-    assert any('used the Cognee server http://localhost:8000:' in w['message'] for w in result.warnings)
-    assert not any('pw' in w['message'] for w in result.warnings)
-
-
-def test_a_pipe_on_the_old_profile_keeps_neither_its_url_nor_its_key():
-    # The old profile's URL and key reach the converted config from no side: both are dropped
-    result, kept = _convert({'profile': 'default', 'dataset': 'team'})
-
-    assert not result.errors
-    assert 'base_url' not in json.dumps(kept) and 'api_key' not in json.dumps(kept)
-    assert kept.get('dataset') == 'team'
 
 
 # ---------------------------------------------------------------------------

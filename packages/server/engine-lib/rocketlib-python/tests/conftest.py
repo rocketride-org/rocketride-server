@@ -7,6 +7,15 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
 
+# No test process moves the packages of the engine running it. Importing rocketlib (rocketlib/types.py
+# calls load_depends at import, which test_flush_hook and test_media_normalization reach while they are
+# collected) runs the first depends() of the process, and that first call moves every installed package
+# the lock pins otherwise, for real, into the interpreter's own site-packages. Marked as already done
+# here, before any test file is collected; a case that tests the move resets it on a fake site-packages.
+import depends  # noqa: E402
+
+depends._converged = True
+
 
 # A store of the run's own. Without RR_STORE_URL the server code keeps its store under the
 # user's home (~/.rocketlib/store), the developer's own. The same lines sit in the conftest.py

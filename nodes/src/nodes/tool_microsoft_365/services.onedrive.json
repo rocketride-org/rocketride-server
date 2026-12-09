@@ -48,8 +48,6 @@
 			"type": "string",
 			"title": "Access level",
 			"description": "Graph scopes to request. readonly: list, search, read metadata, and download only. write: full read/write (upload, create folders, copy/move/rename, trash/restore, and sharing).",
-			"param": true,
-			"tool": false,
 			"default": "write",
 			"enum": [
 				["readonly", "Read-only"],
@@ -60,16 +58,12 @@
 			"type": "boolean",
 			"title": "Allow public / org-wide sharing",
 			"description": "Off by default. When off, create_sharing_link refuses 'anonymous' links and invite only accepts recipients that resolve to individual directory users (distribution lists and unresolvable addresses are refused). Turn on to allow public links and unrestricted invites.",
-			"param": true,
-			"tool": false,
 			"default": false
 		},
 		"onedrive.allowHardDelete": {
 			"type": "boolean",
 			"title": "Allow permanent delete",
 			"description": "Off by default. When off, only trash/restore are available; permanent delete is refused.",
-			"param": true,
-			"tool": false,
 			"default": false
 		}
 	},
@@ -92,44 +86,5 @@
 		"properties": ["onedrive.tenantId", "onedrive.clientId", "onedrive.clientSecret", "onedrive.scopes"],
 		"when": { "authType": ["service"] },
 		"scopes": [{ "field": "userPrincipalName" }]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "OneDrive",
-				"authType": "service",
-				"tenantId": "",
-				"clientId": "",
-				"clientSecret": "",
-				"userPrincipalName": "",
-				"userToken": "",
-				"access": "write"
-			}
-		},
-		// The app mode signed in itself before: its tenant, client ID and secret
-		// move to a Microsoft 365 users connection and leave the node, by bare
-		// name (old pipes hold them in the default profile block, current ones
-		// in the service branch). The acting user stays, as the connection's scope
-		"dropped": ["tenantId", "clientId", "clientSecret"],
-		"warn": [
-			{
-				"key": "tenantId",
-				"message": "this pipe signed in to Microsoft Graph as an app of the tenant {value}, which tool_onedrive no longer holds: create a Microsoft 365 users connection with that app's tenant, client ID and secret, list the users it may act as (this node's Acting User among them, spelled as the node spells it), and choose it for this node (Settings > Agent Connections)"
-			},
-			{
-				"key": "clientId",
-				"message": "this pipe signed in to Microsoft Graph as the app {value}: its Microsoft 365 users connection takes that client ID (Settings > Agent Connections)"
-			},
-			{
-				"key": "clientSecret",
-				"secret": true,
-				"message": "tool_onedrive no longer holds a Microsoft Entra client secret: the secret this pipe held is not read. Put it in the Microsoft 365 users connection for its app and choose that connection for this node (Settings > Agent Connections)"
-			}
-		],
-		"credential": {
-			"userToken": "user.userAuth"
-		}
 	}
 }

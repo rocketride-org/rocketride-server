@@ -41,7 +41,8 @@ trailing commas are allowed, so they cannot be read with a strict JSON parser.
 | `properties`          |    ✓     | Ordered list of properties shown in the node's config panel (see below). May be `[]` for a node with no configuration. |
 | `test`                |          | Automated test cases (see [Node Testing](testing.md)).                 |
 | `fulltest`            |          | Extended cases run only by the full test sweep (see [Node Testing](testing.md)). |
-| `legacy`              |          | Migration data for a node that existed before this format (see below). Never read by the engine, the resolver, the catalog or the UI; new nodes do not carry it. |
+| `stateKeyRule`        |          | Store nodes only: how the endpoint key that names the node's stored scan state is made from its settings, and which store it belongs to (see below). Read by the server only; new nodes do not carry it. |
+| `legacy`              |          | Data of an earlier pipeline format, no longer used to convert a pipeline (see below); being removed. New nodes do not carry it. |
 
 ---
 
@@ -113,7 +114,45 @@ Each entry is one of:
 
 - **Plain field** — `type`, `title`, `description`, `default`, plus the flags
   `hidden`, `secret`, `readonly`, `required`. Standard constraints also apply:
-  `minLength`/`maxLength` for strings, `minimum`/`maximum` for numbers.
+  `minLength`/`maxLength` for strings, `minimum`/`maximum` and
+  `exclusiveMinimum`/`exclusiveMaximum` for numbers, and `pattern` for strings.
+- **`pattern` and `patternDescription`** — `pattern` is the form a string value
+  must have, and it is enforced: the engine refuses a value its leaf's pattern
+  refuses while the config resolves, and the node panel refuses it before the
+  save. One text is read by two engines — Python here, ECMAScript with the `u`
+  flag in the panel — so write it with neither inline flags nor `\s`, `\d` or
+  `\w`, whose meanings differ between them (spell the characters out as a class
+  instead), and anchor it with `^` and `$`: the check is a search, so an
+  unanchored pattern also takes any value that merely contains an acceptable
+  part. A test over every pattern every node ships holds all of this.
+
+  `patternDescription` says the same form in words, and it is what the person
+  reads when the value is refused; without it the refusal prints the pattern
+  itself. **A pattern longer than 80 characters must have one** — the database
+  nodes' scope pattern is 737 characters, and a wall of regex is a worse answer
+  than none — and `nodes/test/test_schema_patterns.py` fails a leaf that breaks
+  this rule. Write it to follow the field's name, as the message is built that
+  way: `"patternDescription": "must be @org (the default), @team, ..."` is read
+  as `"scope" must be @org (the default), @team, ...`.
+
+  The value is also bounded before it is searched, because a search costs time
+  in the length of the value: a leaf's own `maxLength` where it has one, else
+  1,024 characters, past which the value is refused on its length and never
+  searched.
+
+  **`maxLength` bounds the value as stored, so do not use it to express a limit
+  that is really about a trimmed or normalised form of the value.** The database
+  nodes' `scope` learned this: its names are limited to 64 characters of the
+  trimmed, composed name, a `maxLength` of 65 was added to say so, and it then
+  refused `@` followed by twenty spaces and a 64-character name — 86 characters
+  as stored, and a perfectly valid name. The leaf carries no length now; the
+  limit lives where the trimming happens, and the 1,024-character cap is left to
+  do what it is for, which is bounding the search.
+
+  A `pattern` is part of the shape the schema asks for, so a validator asked for
+  the shape only (`validateConfig(syntaxOnly=True)`) still holds a value to it,
+  as it holds the value to its type and its bounds. What shape-only mode leaves
+  out is a node's own judgements, not the schema's.
 - **Enum** — `"enum": [["value", "Label"], ...]`.
 - **Enum with property sets** — when different values expose different
   sub-properties, `"enum"` is an object keyed by value instead of an array:
@@ -163,85 +202,70 @@ Each entry is one of:
 
 ---
 
-## `legacy`: converting pipelines written against the old format
+## `stateKeyRule`: the identity of a store node's stored scan state
 
-A node that shipped before `propertyDefinitions`/`properties` carries one
-`legacy` object so that a `.pipe` saved against the old `preconfig`/`fields`
-format can be rewritten into the current storage shape. It is read by exactly
-one consumer, the server-side pipeline converter (`ai.modules.task.task_convert`),
-which runs at validate, start and publish and reads it through
-`engLib.getServiceDefinition(type)` (the raw definition). The bulk catalog
-payload (`getServiceDefinitions`, what clients receive) copies display members
-only and does not carry it.
-
-```json
-"legacy": {
-    "selector": "profile",                   // the stored selector key of the old format
-    "default": "sentence",                   // the old preconfig.default
-    "profiles": { "...": "verbatim" },       // the old preconfig.profiles, unchanged
-    "dropped": ["provider", "mode"],         // old keys the new schema has no leaf for
-    "renamed": { "store_mode": { "to": "mode", "values": { "true": "vstore", "false": "index" } } },
-    "credential": { "userToken": "user.userAuth" },
-    "profileMap": { "ci_tiny": "manual" }
-}
-```
-
-`selector`, `default`, `profiles` and `dropped` are generated by
-`tools/legacy_blocks.py` from the definition as it was on `develop`; `renamed`,
-`credential` and `profileMap` are the hand-verified exceptions (six, ten and
-two nodes respectively). Do not add a `legacy` block to a new node, and do not
-edit `profiles`: it describes the old world, which does not change. The block
-and the converter are removed together once no old-format pipeline remains.
-
-A converted node's `legacy` block also says what happens to a pipe saved with
-its old key and endpoint: `dropped` drops the key (with the usual warning on a
-current-shaped config; an old profile-shaped config converts whole and its
-dropped keys go silently), `warn` names a stored endpoint or region so the
-person picks a connection for it, and `refuse` turns away a pipe saved against an endpoint the node no longer
-reaches (`in`, `notIn`, or `hostNotUnder` for a provider whose deployments each
-have a host of their own). A refuse rule's `absent` names what the old node ran
-on when the key was not stored (its default, never written): a pipe that shows
-it was saved before the conversion (an old shape, or a dropped key still held)
-and stores no value is judged as holding that one. To tell a profile-shaped pipe
-that its key was dropped, give the key a warn rule marked `"secret": true`: its
-fixed message (no `{value}`, which a secret rule may not name) is given once to
-any config, current or old, whose key holds a value, and names nothing of it.
-Like every warn rule it reads only the blocks that take effect: a key held in a
-profile the pipe does not select is removed with the converter's own warning,
-which names the keys it removed from such blocks, not with this notice.
-
-A `dropped` entry is a key, dropped always, or an object that drops its key
-only where a condition holds:
+A store node (S3 and S3-compatible stores, Azure Blob Storage) keys its delta
+state, and the authority of every object URL it makes, by an endpoint key. A
+node that keeps an endpoint key from before it keyed by its connection holds it
+as a pin in its hidden `stateKey` setting, `{"key": template, "store":
+[patterns]}`: with it the node neither scans its store in full again nor makes
+new object URLs. The services file says how such a key is made, in its
+top-level `stateKeyRule` (Azure Blob Storage's, and the S3 one's
+`storeWhenEmpty`):
 
 ```jsonc
-"dropped": ["serverbase", { "key": "token", "when": { "credentialMap": [null] } }]
+"stateKeyRule": {
+    "requires": ["parameters.accountName"],                                   // optional: no key without these
+    "key": "{parameters.accountName}/{parameters.endpointSuffix|blob.core.windows.net}",
+    "store": "{parameters.accountName}.{parameters.endpointSuffix|blob.core.windows.net}"
+}
+// S3: "storeWhenEmpty": [".amazonaws.com", ".amazonaws.com.cn"], the store when "store" fills to nothing
 ```
 
-The `when` has the grammar of [`credentials.when`](#credentialswhen-one-auth-mode-on-a-connection)
-(root settings that are no parameter, a list of texts or `null` each) and is
-decided by the same function. A current pipe is judged on its config as
-stored; an old pipe on its config as the old node read it (the profile's
-values overlaid by the profile block and the top-level keys), since an old
-pipe holds its values in a profile block, not at the root; a `when` on the
-legacy selector key reads the profile the old pipe selects. Where the `when`
-holds, the key goes at the root and from the blocks that take effect (the
-selected profile's or branch's, a root selector's default branch a current
-config does not store), never from the block of a mode the config does not
-select, which keeps its settings for a switch back; and a `warn` rule on it
-gives its notice. A key the pipe holds encrypted (its path in
-`secureParameters.secure`) goes from that list too, as a plainly dropped
-key's path does: the whole block goes when no setting the node still declares
-is left in it, and the notice names the key and the connection to make for
-it, and says to rotate the key if the pipe was shared; when such a setting
-stays, the block stays and its ciphertext with it until the pipe is saved
-again, which the notice says too. Where the `when` is false, the key is a
-setting like any other: it is placed and kept, it is no sign of the old
-format, and no notice names it. So
-the key must still be a setting of the schema (a plain entry's key usually is
-not); the CI check (`test_task_convert`'s `_dropped_entry_problems`) refuses
-a conditional entry whose key the schema does not take, or whose `when` is
-malformed. Example, tool_github: a PAT pipe with a credential map keeps its
-token as before; one without a map loses it, with its secret notice.
+In a template, `{path}` and `{path|default}` read the node's settings at
+`path` (the default when the setting is absent), and `{=field}` names a plain
+(not `"secret": true`) field of the node's connection type, which the server
+fills at a run; S3's `accessKeyId` is the only one allowed. The key then holds
+the run's connection's value, so an S3 pin keeps the old key only while the
+connection holds the access key ID the old key was made with; another ID gives
+another key, and one full scan. At each run the
+server takes a pin only when it is exactly one the rule makes: the pin's key
+is read back through `key`, and the rule over the values read must give that
+very key and those very store patterns, so a pin of an author's own making
+(another store's key, wider store patterns) gives no key, and a log line says
+so. A pin with no `store` (a key set from a `${ROCKETRIDE_*}` variable) takes
+the store the rule makes from its key, only when every way the key reads back
+through `key` makes the same store and the search ends within its bound; a key
+that reads back two ways (an Azure suffix ending in `/`) takes none, and gives
+no key. The pin then holds only while the run's
+connection is for the pin's store: its host, a port other than 80 or 443, and a
+base path; a `.suffix` pattern holds for a host under that domain, and on AWS's
+own domains only for an S3 service endpoint. Otherwise the node keys by its
+connection and scans its store in full once.
+
+The engine never reads the rule; the server reads it through
+`engLib.getServiceDefinition(type)` (`ai.modules.task.state_key`), and the bulk
+catalog payload does not carry it. A node that declares the `sync` capability
+may not carry one: the engine opens the key store every caller shares for sync
+endpoints, and a pin names an entry of it. The CI check (`test_state_key`'s
+`_state_key_rule_problems`) refuses a malformed rule, and
+`testdata/contracts/state_key_pins.json` holds the shipped stores' pins with the
+store and key each gives. Do not add a rule to a new node: a new node keys by
+its connection from the start.
+
+## `legacy`: no longer read
+
+A node that shipped before `propertyDefinitions`/`properties` may still carry a
+`legacy` object: the data a server once used to rewrite a `.pipe` saved against
+the old `preconfig`/`fields` format. The server no longer converts with it.
+One thing still reads part of it until the blocks are gone: the engine's
+definition loader normalizes the `when` conditions of its `dropped` entries
+when it loads a node (`services.cpp`). The model sync tool
+(`tools/sync_models`) no longer reads one at all. A pipeline now
+names its format in its root `schema` member (`"schema": 2`), and the server
+refuses one without it at validate, start and publish, so no old-format
+pipeline is rewritten. The blocks are being removed from the services files; do
+not add one to a node, and do not edit one.
 
 ## `credentials`: the node's connection type, and every place a type is pinned
 
@@ -337,20 +361,13 @@ keep working with none:
   never empty, so `null` does not hold for it, and no enum value is it. A
   Slack pipe whose `webhookUrl` is `${ROCKETRIDE_SLACK_WEBHOOK_URL}` is in
   webhook mode, so `{"webhookUrl": [null]}` does not apply to it.
-- **A secret setting** (`"secret": true`) is lifted into the pipe's encrypted
-  `secureParameters` when the pipe is saved, and the server never decrypts:
-  a key whose path the `secure` list names (and the tree does not hold) is
-  SET, an opaque value that no text and no `null` matches. So a `when` lists
-  only `[null]` for a secret setting (whether it is set): a Slack pipe saved
-  with its webhook URL stays in webhook mode. The engine lifts only a secret
-  that holds a value: an empty one (`null`, blank text, `[]`, `{}`) stays in
-  the tree, unlisted, so the server reads it empty as the node does. A pipe
-  an older engine saved with an empty secret listed reads as set on the
-  server and empty in the node: its node says so at start, naming the
-  setting and both remedies (a variable that resolves empty is cleared or
-  given a value; a value saved empty is fixed by saving the pipe again),
-  and its next save unlists it. Only a setting the schema declares
-  secret is read so: a hand-edited list naming another key changes nothing.
+- **A secret setting** (`"secret": true`): a `when` lists only `[null]` for
+  it (whether it is set); its text is never compared. It is set only by a
+  value in the config's tree. A `secureParameters` block an earlier version
+  sealed is never read: the conversion removes it unopened, so a
+  setting that lived only in it is empty, and a node whose mode it chose (a
+  Slack pipe saved with its webhook URL) needs its connection until the
+  setting is entered again.
 - **A config that does not resolve** (a pipe being edited) is read as
   stored: each key's root value, else the schema default; a key the schema
   declares with no default and the config does not set is empty, as the

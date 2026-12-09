@@ -77,13 +77,14 @@ from ai.common.database.statements import (
     BOUND_SETTINGS,
     PINNED_SETTINGS,
     SESSION_CLEAR,
-    SESSION_RESET,
     StatementError,
     chunk_guard,
     declare_plan,
     declare_statement,
     parse_statement,
     returning_statement,
+    session_reset,
+    transaction_head,
 )
 from ai.egress.doors import (
     MAX_HEADER_DEPTH,
@@ -423,10 +424,10 @@ def test_a_writes_statement_timeout_is_the_nodes_own_held_to_nothing_of_the_door
     # maximum is the only bound on the number
     conn = _PgConn()
     _postgres_backend(conn).call('execute', {'sql': 'UPDATE t SET a = 1', 'timeout': 3600}, None)
-    assert conn.sent[0].endswith(f'SET LOCAL statement_timeout = 3600000; {SESSION_CLEAR}')
+    assert conn.sent[0].endswith('SET LOCAL statement_timeout = 3600000')
     conn = _PgConn()
     _postgres_backend(conn).call('execute', {'sql': 'UPDATE t SET a = 1', 'timeout': 10**12}, None)
-    assert conn.sent[0].endswith(f'SET LOCAL statement_timeout = {database._PG_MAX_TIMEOUT_MS}; {SESSION_CLEAR}')
+    assert conn.sent[0].endswith(f'SET LOCAL statement_timeout = {database._PG_MAX_TIMEOUT_MS}')
     # A cancelled write names its timeout and no ceiling of the door's
     cancelled = _driver_error('canceling statement due to statement timeout', pgcode='57014')
     with pytest.raises(DoorQueryFailure) as caught:
@@ -436,7 +437,7 @@ def test_a_writes_statement_timeout_is_the_nodes_own_held_to_nothing_of_the_door
     monkeypatch.setattr(database, 'WRITE_DEADLINE', 60.0)
     conn = _PgConn()
     _postgres_backend(conn).call('execute', {'sql': 'UPDATE t SET a = 1', 'timeout': 3600}, None)
-    assert conn.sent[0].endswith(f'SET LOCAL statement_timeout = 60000; {SESSION_CLEAR}')
+    assert conn.sent[0].endswith('SET LOCAL statement_timeout = 60000')
 
 
 def test_a_timeout_too_large_for_a_float_is_a_refusal_not_an_overflow_error(door):
@@ -897,14 +898,18 @@ def test_anything_else_is_not_a_door_failure():
 #: Every setting the door pins comes first (statements.PINNED_SETTINGS), then the time limit.
 BOUNDS_5 = f'{database._PG_PINNED}; SET LOCAL statement_timeout = 5000'
 
-#: A unit of execute opens read-write, whatever the role's default, then its bounds, then clears the
-#: session of what an earlier client of the pooled server connection left, in the same message.
-UNIT_5 = f'SET LOCAL transaction_read_only = off; {SESSION_RESET}; {BOUNDS_5}; {SESSION_CLEAR}'
+#: After the committed reset and clear, the unit's or the node's own transaction: read-write first, whatever
+#: the role's default, then its isolation.
+RW_OPENED = f'{database._PG_RECOMMIT}; SET LOCAL transaction_read_only = off; {transaction_head()}'
+
+#: A unit of execute resets the session and clears what an earlier client of the pooled server connection left,
+#: committed, then opens read-write with its bounds, in the same message.
+UNIT_5 = f'{session_reset()}; {SESSION_CLEAR}; {RW_OPENED}; {BOUNDS_5}'
 
 
 def _unit_5(conn):
     """UNIT_5 for a connection whose driver reports its client settings (the reset sets them back)."""
-    return f'SET LOCAL transaction_read_only = off; {database._pg_session_reset(conn)}; {BOUNDS_5}; {SESSION_CLEAR}'
+    return f'{database._pg_session_reset(conn)}; {SESSION_CLEAR}; {RW_OPENED}; {BOUNDS_5}'
 
 
 class _PgResult:
@@ -1284,9 +1289,7 @@ def test_a_postgres_begin_pins_how_the_text_is_read(monkeypatch):
     monkeypatch.setattr(database, '_take_slot', lambda key: True)
     backend._begin({})
     assert begun == [True]
-    assert conn.sent == [
-        f'SET LOCAL transaction_read_only = off; {database._pg_session_reset(conn)}; {database._PG_PINNED}; {SESSION_CLEAR}'
-    ]
+    assert conn.sent == [f'{database._pg_session_reset(conn)}; {SESSION_CLEAR}; {RW_OPENED}; {database._PG_PINNED}']
 
 
 def test_a_postgres_execute_in_the_transaction_gets_the_bounds_unless_the_transaction_aborted():
@@ -2072,7 +2075,7 @@ def test_every_pinned_setting_is_in_every_transactions_set_local_batch():
     # A unit of execute and a begin open read-write whatever the role's default; the reads stay read-only
     conn = _PgConn()
     _postgres_backend(conn).call('execute', {'sql': 'UPDATE t SET a = 1', 'timeout': 5}, None)
-    assert conn.sent[0].startswith('SET LOCAL transaction_read_only = off; ')
+    assert f'; {RW_OPENED}; ' in conn.sent[0]
     # A read's own transaction begins after its committed reset and clear, READ ONLY in its first statement
     read_own = f'; {database._PG_RECOMMIT}; {database._PG_READ_ONLY_TRANSACTION}; '
     assert read_own in database._pg_read_only_statements(5)[0]
@@ -3778,12 +3781,15 @@ def test_uuid_arrays_and_hstores_are_written_from_their_text_as_the_codec_writes
         database._uuid_json('A' * 36)
 
 
-@pytest.mark.parametrize('mib', [8, 32, 60])
-def test_uuid_arrays_of_megabytes_are_answered_where_the_reply_fits(mib, monkeypatch):
+@pytest.mark.parametrize('kib', [128, 512, 960])
+def test_uuid_arrays_are_answered_where_the_reply_fits(kib, monkeypatch):
     # A uuid[] is written from its text with nothing kept per uuid (failing first, psycopg2's caster
     # built an object a uuid, and a later list of strings held a copy of each). Its
-    # reply is the text and two quotes a uuid: 8, 32 and 60 MiB of text are answered within the 64 MiB cap
-    size = mib * 1048576
+    # reply is the text and two quotes a uuid: 128, 512 and 960 KiB of text are answered within a 1 MiB cap. The
+    # bounds are ratios, so this cap shows what the 64 MiB one would (minutes to trace under coverage); from 128 KiB
+    # the one slice of pieces held besides the output (_PIECES) is well inside them
+    monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 1024 * 1024)
+    size = kib * 1024
     count = size // 37
     uuids = '{' + ','.join(_uuid_text(n) for n in range(count)) + '}'
     tracemalloc.start()
@@ -3792,7 +3798,7 @@ def test_uuid_arrays_of_megabytes_are_answered_where_the_reply_fits(mib, monkeyp
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert written is not None and peak < 3 * len(written), (mib, peak / len(uuids))
+    assert written is not None and peak < 3 * len(written), (kib, peak / len(uuids))
     assert len(written) == len(uuids) + 2 * count <= database.MAX_RESULT_BYTES
     assert written.startswith(f'["{_uuid_text(0)}",') and written.endswith(f',"{_uuid_text(count - 1)}"]')
     # The mutation pair: a reply one byte past its room is refused as it is written, holding no more than it wrote
@@ -5652,7 +5658,7 @@ def test_every_door_transaction_on_postgresql_14_or_later_sets_the_client_check(
         'execute', {'sql': 'UPDATE t SET a = 1', 'timeout': 5}, None
     )
     assert conn.sent == [
-        f'SET LOCAL transaction_read_only = off; {database._pg_session_reset(conn)}; {BOUNDS_5}; {_CHECK}; {SESSION_CLEAR}',
+        f'{database._pg_session_reset(conn)}; {SESSION_CLEAR}; {RW_OPENED}; {BOUNDS_5}; {_CHECK}',
         'UPDATE t SET a = 1',
     ]
     # Inside the node's transaction: its begin, each statement, and the COMMIT's own bound
@@ -5672,7 +5678,7 @@ def test_every_door_transaction_on_postgresql_14_or_later_sets_the_client_check(
     monkeypatch.setattr(database, '_take_slot', lambda key: True)
     backend._begin({})
     assert conn.sent == [
-        f'SET LOCAL transaction_read_only = off; {database._pg_session_reset(conn)}; {database._PG_PINNED}; {_CHECK}; {SESSION_CLEAR}'
+        f'{database._pg_session_reset(conn)}; {SESSION_CLEAR}; {RW_OPENED}; {database._PG_PINNED}; {_CHECK}'
     ]
     # A read, outside the transaction and inside it
     conn = _PgConn(rows=[(1,)])

@@ -575,11 +575,11 @@ class TestLoops:
         api = process.ProcessApi()
 
         async def step():
-            _burn(0.2)
+            _burn(0.5)
 
         def work():
             with process._engine_work():  # a node global built on this thread: not the request's
-                _burn(0.2)
+                _burn(0.5)
             loop = api.new_event_loop()
             try:
                 loop.run_until_complete(step())  # booked by the step meter, then kept off this thread's
@@ -592,8 +592,11 @@ class TestLoops:
             api.thread(work).join()
         finally:
             fresh._set_current_trace(previous)
-        # 200 for the step and 50 on the thread; engine work or a step counted twice would add 200
-        assert 200.0 <= fresh._trace_timer(42, 'cpu_thread') < 380.0
+        # 500 for the step and 50 on the thread; engine work or a step counted twice would add 500. _burn spins on
+        # the thread's own CPU, so load never shrinks a burn, it only adds overhead, and the clock reads in ticks
+        # (15.625 ms on Windows): one count reads 550 plus overhead, a double count at least 1050 less a tick. The
+        # bound sits between them with room on both sides, so a failure says which one it was
+        assert 500.0 <= fresh._trace_timer(42, 'cpu_thread') < 800.0
 
     def test_engine_work_left_on_a_pooled_thread_is_not_taken_off_the_next_item(self, monkeypatch):
         """N1: an exclusion recorded on a pool thread before an item runs is dropped, not subtracted from that item."""

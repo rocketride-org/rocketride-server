@@ -103,6 +103,7 @@ class IGlobal(IGlobalBase):
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         self._ensure_dependencies()
         from .slack_client import SlackClient
@@ -113,7 +114,7 @@ class IGlobal(IGlobalBase):
         if webhook_url:
             # The webhook URL is the secret (its path is the token): it is posted through the node's own
             # client, which reads no proxy or certificate setting from the environment and keeps no cookie
-            hook = httpx.Client(trust_env=False, cookies=no_cookies())
+            hook = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
         else:
             try:
                 creds = self.server.credentials('slack')
@@ -124,7 +125,7 @@ class IGlobal(IGlobalBase):
                     raise NoConnectionError(_SAVED_EMPTY) from e
                 raise
             web = httpx.Client(
-                trust_env=False,
+                **httpx_kwargs(),
                 cookies=no_cookies(),
                 base_url=SLACK_API_BASE,
                 headers={'Authorization': f'Bearer {creds.fields["token"]}'},

@@ -2526,11 +2526,13 @@ async def test_a_borrowed_pipe_goes_back_and_its_hold_is_booked_when_reading_it_
 
 @pytest.mark.asyncio
 async def test_release_ends_the_keys_iglobals_off_the_event_loop(monkeypatch):
-    """The engine call gets the key alone, on a worker thread; no pipe, no slot, no target is touched."""
+    """The engine call gets the control and an empty key, on a worker thread; no pipe, no slot, no target is touched."""
     import threading
 
     calls = []
-    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key: calls.append((key, threading.get_ident())))
+    monkeypatch.setattr(
+        data_conn, 'releaseGlobals', lambda key, global_key: calls.append((key, global_key, threading.get_ident()))
+    )
     conn = _make_conn()
     conn._pipe_map = {}
     conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
@@ -2540,10 +2542,41 @@ async def test_release_ends_the_keys_iglobals_off_the_event_loop(monkeypatch):
     )
 
     assert body == {'controlId': '=control/' + 'c' * 32, 'released': True}
-    assert [key for key, _ in calls] == ['=control/' + 'c' * 32]
-    assert calls[0][1] != threading.get_ident(), 'the engine call runs off the event loop'
+    # Two positional arguments, not one: the stub takes exactly what the
+    # engine binding takes, so a change to the call's shape fails here
+    assert [(key, global_key) for key, global_key, _ in calls] == [('=control/' + 'c' * 32, '')]
+    assert calls[0][2] != threading.get_ident(), 'the engine call runs off the event loop'
     assert conn._pipe_map == {}
     conn._server._target.getPipe.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('sent', 'forwarded'),
+    [
+        ('=config/' + 'a' * 32, '=config/' + 'a' * 32),  # the server named the retired configuration
+        (None, ''),  # a release that names none means every slot of the control
+        ('', ''),  # and so does an empty one
+        (['=config/x'], ''),  # anything that is not a string is absent, never a refusal
+    ],
+)
+async def test_release_forwards_the_global_key_the_server_sent(monkeypatch, sent, forwarded):
+    """The key the server retires rides through to the engine; a release must not fail over a key it did not need."""
+    calls = []
+    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key, global_key: calls.append((key, global_key)))
+    conn = _make_conn()
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+
+    arguments = {'subcommand': 'release', 'controlId': '=control/' + 'c' * 32}
+    if sent is not None:
+        arguments['globalKey'] = sent
+
+    body = await conn.on_rrext_process({'command': 'rrext_process', 'arguments': arguments})
+
+    # The body is the same either way: the key belongs in the log line, not
+    # in an answer no caller reads
+    assert body == {'controlId': '=control/' + 'c' * 32, 'released': True}
+    assert calls == [('=control/' + 'c' * 32, forwarded)]
 
 
 @pytest.mark.asyncio
@@ -2551,7 +2584,7 @@ async def test_release_ends_the_keys_iglobals_off_the_event_loop(monkeypatch):
 async def test_release_without_a_control_is_refused_and_ends_nothing(monkeypatch, arguments):
     """No control, an empty one or one that is not a string: refused before the engine is called."""
     calls = []
-    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key: calls.append(key))
+    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key, global_key: calls.append((key, global_key)))
     conn = _make_conn()
 
     with pytest.raises(ValueError, match='No controlId'):

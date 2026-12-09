@@ -419,8 +419,6 @@ import type { CredentialBinding as Frozen_CredentialBinding } from '../contract/
 import type { CredentialBinding as Current_CredentialBinding } from './client/index.js';
 import type { ValidationResult as Frozen_ValidationResult } from '../contract/versions/v2.0';
 import type { ValidationResult as Current_ValidationResult } from './client/index.js';
-import type { ConvertResult as Frozen_ConvertResult } from '../contract/versions/v2.0';
-import type { ConvertResult as Current_ConvertResult } from './client/index.js';
 import type { PROTOCOL_CAPS as Frozen_PROTOCOL_CAPS } from '../contract/versions/v2.0';
 import type { PROTOCOL_CAPS as Current_PROTOCOL_CAPS } from './client/index.js';
 import type { TASK_STATE as Frozen_TASK_STATE } from '../contract/versions/v2.0';
@@ -1693,12 +1691,6 @@ const _k_ValidationResult: { [K in _AllKeys<Frozen_ValidationResult>]-?: K } = {
 void _k_ValidationResult;
 const _b_ValidationResult: [_DroppedKeys<Frozen_ValidationResult, Current_ValidationResult>] extends [never] ? true : _DroppedKeys<Frozen_ValidationResult, Current_ValidationResult> = true;
 void _b_ValidationResult;
-const _t_ConvertResult: Frozen_ConvertResult = {} as Current_ConvertResult;
-void _t_ConvertResult;
-const _k_ConvertResult: { [K in _AllKeys<Frozen_ConvertResult>]-?: K } = {} as { [K in _AllKeys<Current_ConvertResult>]-?: K };
-void _k_ConvertResult;
-const _b_ConvertResult: [_DroppedKeys<Frozen_ConvertResult, Current_ConvertResult>] extends [never] ? true : _DroppedKeys<Frozen_ConvertResult, Current_ConvertResult> = true;
-void _b_ConvertResult;
 const _t_PROTOCOL_CAPS: Frozen_PROTOCOL_CAPS = {} as Current_PROTOCOL_CAPS;
 void _t_PROTOCOL_CAPS;
 const _k_PROTOCOL_CAPS: { [K in _AllKeys<Frozen_PROTOCOL_CAPS>]-?: K } = {} as { [K in _AllKeys<Current_PROTOCOL_CAPS>]-?: K };

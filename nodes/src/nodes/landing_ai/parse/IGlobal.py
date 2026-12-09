@@ -46,6 +46,7 @@ class IGlobal(IGlobalBase):
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         debug('Landing.ai Parse Global: starting global initialization')
 
@@ -58,7 +59,7 @@ class IGlobal(IGlobalBase):
         from .parse import Parser
 
         # One httpx client, shared by every parse's ADE client
-        self._http_client = httpx.Client(trust_env=False, cookies=no_cookies())
+        self._http_client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
 
         bag = self.IEndpoint.endpoint.bag
         self._parser = Parser(self.config.node.provider, bag, creds.fields['apikey'], base_url, self._http_client)

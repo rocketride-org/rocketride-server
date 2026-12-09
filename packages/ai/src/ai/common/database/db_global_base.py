@@ -704,9 +704,10 @@ def read_only_connection(
       table functions such as ``url()`` and ``file()`` and stops the query from changing either setting.
       Only the settings the user's profile lets it change are sent (``_clickhouse_read_settings``). A
       profile with readonly=2, or a ``CHANGEABLE_IN_READONLY`` constraint, lets the query change the
-      time limit itself; ``is_sql_safe`` refuses a ``SETTINGS`` clause, and only a MIN/MAX constraint
-      in the profile makes the server refuse it. With readonly=2 the node may not send readonly=1, so
-      table functions run when the user holds their grants.
+      time limit itself, and only a MIN/MAX constraint in the profile makes the server refuse that. So
+      ClickHouse parses each generated query first and the node refuses one with a ``SETTINGS`` clause
+      (``DatabaseGlobalBase._generated_sql_refusal``). With readonly=2 the node may not send readonly=1,
+      so table functions run when the user holds their grants.
     - SQLite: ``PRAGMA query_only``, with no time limit: a slow query runs to its end. No shipped node uses
       SQLite.
 
@@ -764,6 +765,33 @@ def read_only_connection(
         yield conn
 
 
+# Two queries whose ClickHouse EXPLAIN AST trees the check knows: one with a SETTINGS clause, one without. The
+# clause sits in a subquery, which EXPLAIN AST does not apply, so readonly=1 does not refuse it
+_CLICKHOUSE_CANARY = ('SELECT * FROM (SELECT 1 SETTINGS max_threads = 1)', 'SELECT 1')
+
+
+def _clickhouse_tree_refusal(rows: List[str]) -> Optional[str]:
+    """Return why a query whose ClickHouse ``EXPLAIN AST`` tree is ``rows`` may not run as a generated query.
+
+    Each row is one node of the tree, indented by its depth, and starts with the node's type. A ``Set`` node
+    is a ``SETTINGS`` clause, wherever it stands: after the query, in a subquery or among a table function's
+    arguments. The root row counts its children: one is the query; ``INTO OUTFILE``, ``FORMAT``, a
+    ``SETTINGS`` clause after them and the options of an ``EXPLAIN`` add more, and ``PARALLEL WITH`` has one
+    per query it runs.
+
+    Args:
+        rows: The rows that ``EXPLAIN AST`` returned, one per node.
+
+    Returns:
+        The reason, or None when the tree holds none of these.
+    """
+    if not rows or not rows[0].endswith('(children 1)'):
+        return 'A generated query must be one query, without INTO OUTFILE, FORMAT, PARALLEL WITH or EXPLAIN options'
+    if any(row.split(maxsplit=1)[:1] == ['Set'] for row in rows):
+        return 'A generated query may not have a SETTINGS clause: it could change the time limit'
+    return None
+
+
 class DatabaseGlobalBase(IGlobalBase, ABC):
     """Abstract base for the IGlobal layer of any relational database node."""
 
@@ -784,6 +812,9 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
 
     # ClickHouse only: the last warning about the time limit, so the same one is not written for every query
     _clickhouse_warning: Optional[str] = None
+
+    # ClickHouse only: whether this server's EXPLAIN AST passed the canary (`_clickhouse_refusal`)
+    _clickhouse_tree_known: bool = False
 
     # Serialises this node's schema re-reflection: `refresh_schema`'s full
     # table walk against `_insertData`'s lazy rebuild of `schema`, and either
@@ -1270,6 +1301,71 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
                 warning(message)
         return settings
 
+    def _generated_sql_refusal(self, conn: Connection, query: str) -> Optional[str]:
+        """Ask the database whether it reads a generated query as more than ``is_sql_safe`` lets through.
+
+        ``is_sql_safe`` reads the text by PostgreSQL and MySQL rules. ClickHouse reads quotes, comments and
+        spaces its own way, and its ``SETTINGS`` clause can lift the time limit under a profile with
+        readonly=2, so ClickHouse parses the query itself (``_clickhouse_refusal``). Other databases need no
+        such check, and no query is sent.
+
+        Args:
+            conn: The read-only connection the query runs on.
+            query: The generated SQL.
+
+        Returns:
+            Why the query may not run, or None.
+        """
+        check = {'clickhouse': self._clickhouse_refusal}.get(conn.dialect.name)
+        return check(conn, query) if check else None
+
+    def _clickhouse_refusal(self, conn: Connection, query: str) -> Optional[str]:
+        """Return why ClickHouse's own parse of a generated query refuses it, or None.
+
+        ``EXPLAIN AST`` parses the query without running it and returns its tree, which
+        ``_clickhouse_tree_refusal`` reads. It does apply a ``SETTINGS`` clause at the top of the query, so
+        under readonly=1 the server refuses one that changes a setting with its own error. ClickHouse prints
+        the tree after it applies the settings that rewrite a query (``select``, ``filter``, ``order``,
+        ``sort``, ``page``), so a ``SETTINGS`` clause of only these is not in it; they cannot change the time
+        limit. The first time, a canary checks that this server prints the tree the way the check reads it;
+        if it does not, every query is refused.
+
+        Args:
+            conn: The read-only connection the query runs on.
+            query: The generated SQL.
+
+        Returns:
+            Why the query may not run, or None.
+
+        Raises:
+            Exception: The driver's error when ClickHouse cannot parse the query.
+        """
+        if not self._clickhouse_tree_known:
+            with_clause, without = (
+                _clickhouse_tree_refusal(self._clickhouse_tree(conn, sql)) for sql in _CLICKHOUSE_CANARY
+            )
+            if with_clause is None or without is not None:
+                warning('ClickHouse printed EXPLAIN AST in a form the node cannot read, so no generated query runs')
+                return 'The node cannot read how this ClickHouse server parses a query'
+            self._clickhouse_tree_known = True
+        return _clickhouse_tree_refusal(self._clickhouse_tree(conn, query))
+
+    @staticmethod
+    def _clickhouse_tree(conn: Connection, query: str) -> List[str]:
+        """Return the rows of ClickHouse's ``EXPLAIN AST`` for the query, one per node of its tree.
+
+        Sent as written (``exec_as_written``), on the path that carries the block's readonly and time-limit
+        settings.
+
+        Args:
+            conn: An open ClickHouse connection.
+            query: The SQL to parse.
+
+        Returns:
+            The rows.
+        """
+        return [row[0] for row in exec_as_written(conn, f'EXPLAIN AST {query}')]
+
     def _validateQuery(self, conn: Connection, query: str) -> tuple[bool, str]:
         """Validate a SQL query using EXPLAIN without executing it.
 
@@ -1279,7 +1375,9 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
 
         ``EXPLAIN`` is standard SQL supported by MySQL and PostgreSQL; both
         engines raise an exception for syntactically or semantically invalid
-        queries, which is exactly the signal we need.
+        queries, which is exactly the signal we need. Before it, a query the
+        database's own parse refuses (``_generated_sql_refusal``) fails with
+        the reason, which the LLM gets like an EXPLAIN error.
 
         The failure message goes through ``_format_db_error`` rather than
         ``str(e)``. This error does not stop at the retry loop: it is carried
@@ -1301,13 +1399,31 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         try:
             # The plan is asked for on the pipe's connection, made read-only for the one statement
             with self.read_only_connection(conn) as read_only:
-                # Sent as written, never through text(), which reads a :name inside a literal as a bind; on
-                # ClickHouse through the path that carries the block's readonly and time-limit settings
-                exec_as_written(read_only, f'EXPLAIN {query}')
-            return True, ''
+                refusal = self._explain_generated(read_only, query)
+            return (False, refusal) if refusal else (True, '')
         except Exception as e:
             warning(f'EXPLAIN validation failed for the generated query: {e}')
             return False, self._format_db_error(e)
+
+    def _explain_generated(self, conn: Connection, query: str) -> Optional[str]:
+        """Return why the database's own parse refuses a generated query; otherwise run ``EXPLAIN`` on it.
+
+        Args:
+            conn: The read-only connection.
+            query: The generated SQL.
+
+        Returns:
+            The refusal, or None once ``EXPLAIN`` planned the query.
+
+        Raises:
+            Exception: The driver's error when the database cannot parse or plan the query.
+        """
+        refusal = self._generated_sql_refusal(conn, query)
+        if refusal is None:
+            # Sent as written, never through text(), which reads a :name inside a literal as a bind; on
+            # ClickHouse through the path that carries the block's readonly and time-limit settings
+            exec_as_written(conn, f'EXPLAIN {query}')
+        return refusal
 
     # ------------------------------------------------------------------
     # Lifecycle

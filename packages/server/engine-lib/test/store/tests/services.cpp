@@ -614,10 +614,16 @@ TEST_CASE("store::Services::levelNamespace") {
 }
 
 //-----------------------------------------------------------------------------
-// Secret and readonly leaves are registered by path for the stored config's
-// encrypt/decrypt - a root leaf by its name, a branch leaf by parent.branch.leaf
+// Secret and readonly leaves are registered by path as the definition's own
+// flags - a root leaf by its name, a branch leaf by parent.branch.leaf.
+//
+// Named for the flags, like the map itself: it was called after the
+// `secureParameters` section it used to feed, and that section's
+// encrypt/decrypt is gone - nothing seals a value and nothing opens one.
+// What the node DECLARES is still read, by the inventory of every secret a
+// shipped node asks for, so this is what the case is about.
 //-----------------------------------------------------------------------------
-TEST_CASE("store::Services::secureParameters") {
+TEST_CASE("store::Services::flaggedPaths") {
     const auto definitions = R"({
         "fx.mode": {
             "type": "string",
@@ -636,7 +642,7 @@ TEST_CASE("store::Services::secureParameters") {
     auto def = resolveDefinition(
         fixture(definitions, R"(["fx.token", "fx.mode", "fx.plain"])"_json));
     REQUIRE_NO_ERROR(def);
-    const auto &secure = def->secureParameters;
+    const auto &secure = def->flaggedPaths;
 
     SECTION("a secret root leaf is registered under its name") {
         REQUIRE(secure.count("token") == 1u);
@@ -702,7 +708,7 @@ TEST_CASE("store::Services::secureParameters") {
         auto overridden = resolveDefinition(fixture(
             definitions, R"([{ "base": "fx.plain", "secret": true }])"_json));
         REQUIRE_NO_ERROR(overridden);
-        REQUIRE(overridden->secureParameters.at("plain") == PARAM_TYPE::SECURE);
+        REQUIRE(overridden->flaggedPaths.at("plain") == PARAM_TYPE::SECURE);
     }
 }
 
@@ -820,8 +826,8 @@ TEST_CASE("store::Services::credentials") {
     }
 
     SECTION("its secrets are not registered for the node's config") {
-        REQUIRE(def->secureParameters.size() == 1u);
-        CHECK(def->secureParameters.count("token") == 1u);
+        REQUIRE(def->flaggedPaths.size() == 1u);
+        CHECK(def->flaggedPaths.count("token") == 1u);
     }
 
     SECTION("a parameter among its fields is a load error") {
@@ -2220,8 +2226,8 @@ TEST_CASE("store::Services::custom") {
         CHECK(cloud["properties"][0]["path"] == "host");
 
         // The secret leaf is registered by its path
-        REQUIRE((*def)->secureParameters.count("apikey"));
-        CHECK((*def)->secureParameters.at("apikey") == PARAM_TYPE::SECURE);
+        REQUIRE((*def)->flaggedPaths.count("apikey"));
+        CHECK((*def)->flaggedPaths.at("apikey") == PARAM_TYPE::SECURE);
     }
 
     SECTION("custom services: defaults") {
@@ -2532,31 +2538,38 @@ except AssertionError:
 except Exception:
     pass
 
-# Validation encrypts what the definition marks secret: a user's node secret
-# stays in the clear unless validation sees the custom definition. The value
-# lives at its path from the config root
+# VALIDATION NO LONGER MOVES A SECRET OUT OF A CONFIG. It used to lift a
+# value the definition marks secret into an encrypted secureParameters block;
+# nothing opens such a block any more, so nothing writes one either and the
+# value is kept exactly as it was saved. The secret marking therefore changes
+# nothing about what validate echoes back, which is the whole point of the
+# removal being visible here: a definition that marks the field and one that
+# does not now give the same answer
 secret = dict(custom, propertyDefinitions={'custom_py.apikey': {'type': 'string', 'title': 'Key', 'secret': True}},
               properties=['custom_py.apikey'])
 def pipeline():
-    return {'pipeline': {'source': 'c1', 'version': 1, 'components': [
+    return {'pipeline': {'schema': 2, 'source': 'c1', 'version': 1, 'components': [
         {'id': 'c1', 'provider': 'custom_py', 'config': {'apikey': 's3cret-key'}}]}}
 assert 's3cret-key' in json.dumps(rocketlib.validatePipeline(pipeline()))
 validated = json.dumps(rocketlib.validatePipeline(pipeline(), custom=[secret]))
-assert 's3cret-key' not in validated and 'secureParameters' in validated, validated
+assert 's3cret-key' in validated, validated
+assert 'secureParameters' not in validated, validated
 
 # The component form too: the node has no factory here, so only the schema
-# checks and the encryption apply
+# checks apply
 def component():
     return {'component': {'id': 'c1', 'provider': 'custom_py', 'config': {'apikey': 's3cret-key'}}}
 validated = rocketlib.validatePipeline(component(), custom=[secret])
 assert 'errors' not in validated, validated
-assert 's3cret-key' not in json.dumps(validated) and 'secureParameters' in json.dumps(validated), validated
+dumped = json.dumps(validated)
+assert 's3cret-key' in dumped, dumped
+assert 'secureParameters' not in dumped, dumped
 
 # ILoader.getPipeStack has no rocketlib wrapper; it is reached through engLib directly
 
 # The stack-only build EaaS runs at launch resolves the node the same way; the
 # source is not built there, so the custom node is a filter behind one
-source = {'pipeline': {'source': 's1', 'version': 1, 'components': [
+source = {'pipeline': {'schema': 2, 'source': 's1', 'version': 1, 'components': [
     {'id': 's1', 'provider': 'webhook', 'config': {}},
     {'id': 'c1', 'provider': 'custom_py', 'config': {}, 'input': [{'lane': 'text', 'from': 's1'}]}]}}
 try:
@@ -2625,22 +2638,26 @@ Text registeredType() {
 }
 
 //-----------------------------------------------------------------------------
-// THE GATE for removing the secureParameters sealing: every live secret field
-// a shipped node still declares.
+// EVERY LIVE SECRET FIELD A SHIPPED NODE STILL DECLARES.
 //
-// This walks the REGISTERED map (def->secureParameters, SECURE entries), which
-// is the very thing encryptSection iterates when it lifts a value out of a
-// config. That matters: a walk of the service FILES misses a secret declared
-// in a differently-named file (services.sharepoint.json) and one inherited
-// through a base definition (llm_bedrock's aws.*, pinecone's and weaviate's
-// vector.apikey), and both are registered here all the same.
+// This was the gate on removing the sealing, and now that the sealing is gone
+// it is what keeps the ground it won. Nothing moves a declared secret out of
+// a config any more: a path listed below is saved as it is, echoed by
+// validate and written to the task file in plain text.
 //
-// Once the sealing is gone, nothing moves a declared secret out of a config:
-// every path below would be saved, echoed by validate and written to the task
-// file in plain text. So emptying `allowed` is the gate on that removal, and
-// with it empty this case asserts that no shipped node declares one. A path
-// that is NOT on the list fails now: either a node declared a new secret
-// field, or the list is stale.
+// WHAT THIS CASE ACTUALLY ASSERTS, since the list is not empty: that the
+// registered paths are EXACTLY the ones listed, 48 of them today. It is an
+// inventory, not a guarantee that no shipped node declares a secret - a new
+// path appearing fails it, which is the point, but a passing run means the
+// inventory matches and not that the inventory is empty. Emptying it is a
+// separate piece of work, node by node, as each one's key moves to a
+// connection.
+//
+// It walks the REGISTERED map (def->flaggedPaths, SECURE entries) rather
+// than the service FILES, which matters: a walk of the files misses a secret
+// declared in a differently-named file (services.sharepoint.json) and one
+// inherited through a base definition (llm_bedrock's aws.*, pinecone's and
+// weaviate's vector.apikey), and both are registered here all the same.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::Services::secretFieldsRemaining") {
     auto schemas = IServices::getServiceSchemas(true);
@@ -2668,7 +2685,7 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
             unreadable.push_back(Text{type});
             continue;
         }
-        for (const auto &[path, kind] : (*def)->secureParameters)
+        for (const auto &[path, kind] : (*def)->flaggedPaths)
             if (kind == PARAM_TYPE::SECURE)
                 found.push_back(_ts(Text{type}, " ", path));
     }
