@@ -92,7 +92,8 @@ Usage Patterns:
 
 import json
 import asyncio
-from typing import Dict, Any, Optional
+from typing import Callable, Dict, Any, Optional
+from rocketride.core.redaction import traced
 from ai.constants import CONST_EXIT_FRAME_WAIT_SECONDS, CONST_TRANSPORT_PROCESS_WAIT_TIMEOUT
 from . import TransportBase
 
@@ -166,6 +167,45 @@ class TransportStdio(TransportBase):
         self._stderr_task: Optional[asyncio.Task] = None
         # The exit line being judged, while it waits for the process's real exit (_exit_frame)
         self._exit_judging: Optional[asyncio.Task] = None
+        # What masks every line this transport logs (set_scrub); None logs lines as they are
+        self._scrub: Optional[Callable[[str], str]] = None
+
+    def set_scrub(self, scrub: Optional[Callable[[str], str]]) -> None:
+        """
+        Mask every line this transport logs (its debug and protocol lines, the disconnect reason) with ``scrub``.
+
+        The engine's lines are logged here before the server reads them as events: a malformed line, an
+        unknown control line, a received event at the protocol level and the exit message all quote what the
+        engine printed, which may be a credential a fetch handed out.
+
+        Args:
+            scrub: Text in, masked text out; None logs lines as they are.
+        """
+        self._scrub = scrub
+
+    def _scrubbed(self, text: Any) -> Any:
+        """``text`` through the scrub; a scrub that fails withholds the line rather than logging it unmasked."""
+        scrub = getattr(self, '_scrub', None)
+        if scrub is None or not isinstance(text, str):
+            return text
+        try:
+            return scrub(text)
+        except Exception:
+            return '<withheld: the text could not be masked>'
+
+    def _debug_message(self, message: str) -> None:
+        """A debug line, masked (:meth:`set_scrub`)."""
+        if self._on_caller_debug_message:
+            super()._debug_message(self._scrubbed(message))
+
+    def _debug_protocol(self, message: str) -> None:
+        """A protocol line, masked (:meth:`set_scrub`)."""
+        if self._on_caller_debug_protocol:
+            super()._debug_protocol(self._scrubbed(message))
+
+    async def _transport_disconnected(self, reason: Optional[str] = None, has_error: bool = False) -> None:
+        """The disconnect, its reason masked (:meth:`set_scrub`): it quotes the exit message."""
+        await super()._transport_disconnected(self._scrubbed(reason), has_error)
 
     async def connect(self, timeout: Optional[float] = None) -> None:
         """
@@ -447,8 +487,9 @@ class TransportStdio(TransportBase):
             raise ConnectionError('Subprocess stdin not available for sending commands')
 
         try:
-            # Log outgoing message for protocol debugging
-            self._debug_protocol(f'SEND: {message}')
+            # Log outgoing message for protocol debugging (a credential.get reply's body withheld, then masked)
+            if self._on_caller_debug_protocol:
+                self._debug_protocol(traced('SEND', message))
 
             # Serialize message to JSON with newline delimiter
             json_content = json.dumps(message, separators=(',', ':'))

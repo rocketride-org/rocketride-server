@@ -75,6 +75,7 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Set,
     Tuple,
 )
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
@@ -161,7 +162,7 @@ from .pipeline import (
 )
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
-from . import node_credentials, node_doors, run_log  # noqa: F401 (node_credentials registers credential.get)
+from . import credential_scrub, node_credentials, node_doors, run_log  # noqa: F401 (node_credentials registers credential.get)
 from .task_metrics import TaskMetrics, TraceUsage
 
 # Serialized-size cap for one trace payload. Trace (and its derived flow)
@@ -1829,6 +1830,16 @@ class TaskEngine(DAPBase):
             self._handlers: set = set()
             super().__init__(**kwargs)
 
+        def debug_protocol(self, packet: str) -> None:
+            """A protocol line of the data channel, masked: an engine's error response may quote a credential."""
+            if getattr(self, '_call_debug_protocol', None):
+                super().debug_protocol(self._parent_task.masked_log_line(packet))
+
+        def debug_message(self, msg: str) -> None:
+            """A debug line of the data channel (a late response, an unhandled frame), masked."""
+            if getattr(self, '_call_debug_message', None):
+                super().debug_message(self._parent_task.masked_log_line(msg))
+
         async def on_receive(self, message: Dict[str, Any]) -> None:
             """Answer a request from the task in its own task; route the rest as before.
 
@@ -2008,6 +2019,15 @@ class TaskEngine(DAPBase):
         # the engine from aging at all; its own ttl, the run window, still
         # ends it
         self._holds: Dict[str, bool] = {}
+
+        # Controls that let go of this engine while it may still print their
+        # credentials (their IGlobals' teardown, the exit message): their values
+        # keep masking this engine's text until that is over (finish_lingering,
+        # or the engine's end). The pin token names this engine OBJECT in the
+        # masking registry (credential_scrub.pin)
+        self._lingering: Set[str] = set()
+        self._output_over = False
+        self._pin_token = secrets.token_hex(16)
 
         # Refused output lines, per kind (_refuse_frame): when the last report
         # went out, how many were refused since, the last one's description,
@@ -3032,11 +3052,19 @@ class TaskEngine(DAPBase):
             token=args.get('token'),
         )
 
+        # Error text a caller receives can quote a credential a fetch handed out: masked before the caller sees it,
+        # with the values of the frame's own control only, never another holder's (another caller's value echoed
+        # in this caller's own input must read as it was sent); the server's own frames (no control) use every
+        # holder's. The control is the one the server stamped on the frame (caller_stamp), never a client's word
+        stamp = args.get('_caller') if isinstance(args, dict) else None
+        frame_control = stamp.get('controlId') if isinstance(stamp, dict) else None
+        keys = [frame_control] if isinstance(frame_control, str) and frame_control else self.masking_keys()
+
         # Propagate subprocess failures so callers don't silently
         # receive success for a failed operation.
         if client.did_fail(response):
             code = response.get('code')
-            message = response.get('message', 'Data request failed')
+            message = credential_scrub.mask(response.get('message', 'Data request failed'), keys)
             if code == OutOfCreditsError.code:
                 raise OutOfCreditsError(message)
             if code == SubscriptionRequiredError.code:
@@ -3046,6 +3074,12 @@ class TaskEngine(DAPBase):
             if isinstance(code, str) and code:
                 raise TaskError(code, message)
             raise RuntimeError(message)
+
+        # A successful answer can carry a failure's text too: a close's ``error`` (the object failed) and a tool
+        # result's ``error`` member. Those members are masked like a failed answer's message; the rest of the
+        # body is the pipeline's output and is never altered
+        if isinstance(response.get('body'), dict):
+            response['body'] = credential_scrub.mask_errors(response['body'], keys)
 
         # An open answers with the binding's bare trace counter; the caller
         # gets the wire traceId (plan 7.4) - the same string its events carry
@@ -3297,6 +3331,85 @@ class TaskEngine(DAPBase):
         """
         return sum(1 for binding in self._bindings.values() if binding.control_key == control_key)
 
+    def pin_ref(self) -> str:
+        """
+        This engine OBJECT's pin on the controls it holds (``credential_scrub.pin``), minted once per object.
+
+        Never the engine's id: that is its control's address, the same for every engine a restart builds for the
+        control, so the old engine's unpin would take the new one's pin with it.
+        """
+        return self.__dict__.setdefault('_pin_token', secrets.token_hex(16))
+
+    def _lingering_controls(self) -> Set[str]:
+        """The controls that let go of this engine while it may still print their credentials (``_lingering``)."""
+        return self.__dict__.setdefault('_lingering', set())
+
+    def masking_keys(self) -> List[str]:
+        """
+        The controls whose credentials an engine-level line of this engine may quote.
+
+        Its holders, and the controls that let go of it while it may still print theirs (``_lingering``). An
+        engine-level line reaches only the holders of a private engine (one owner's controls) or the operations
+        stream of a shared one (``_route``, read by platform operators only), so masking it with all of them tells
+        no caller another caller's value. The server's own log lines use the same set.
+
+        Returns:
+            The control keys.
+        """
+        return [*getattr(self, '_holds', ()), *getattr(self, '_lingering', ())]
+
+    def _event_masking_keys(self, body: Any) -> List[str]:
+        """
+        The controls whose credentials mask one engine event: the controls that receive it (``_route``).
+
+        A pipe-tagged event goes to its request tree's owner alone, so it is masked with that control's values
+        alone: text from the owner's own input reaches the owner as it was sent, whatever another holder's values
+        are. Any other event goes where :meth:`masking_keys` says.
+
+        Args:
+            body: The event's body, its ``traceId`` still the engine's bare counter.
+
+        Returns:
+            The control keys.
+        """
+        trace_id = body.get('traceId') if isinstance(body, dict) else None
+        if isinstance(trace_id, int) and not isinstance(trace_id, bool):
+            owners = getattr(self._server, 'trace_owners', None)
+            owner = owners.owner(self.trace_ref(trace_id)) if owners is not None else None
+            if owner is not None and owner.control_key in getattr(self, '_holds', ()):
+                return [owner.control_key]
+        return self.masking_keys()
+
+    def masked_log_line(self, text: Any) -> Any:
+        """
+        A line this engine's channels log on the server, masked with every holder's values (:meth:`masking_keys`).
+
+        A line that cannot be masked is withheld (``credential_scrub.WITHHELD``), never logged as it is.
+        """
+        return credential_scrub.mask(text, self.masking_keys())
+
+    def _end_output(self) -> None:
+        """The engine prints nothing more: every control that let go of it stops masking here (finish_lingering)."""
+        self._output_over = True
+        for control_key in list(self._lingering_controls()):
+            self.finish_lingering(control_key)
+
+    def finish_lingering(self, control_key: str) -> None:
+        """
+        A control that let go of this engine has nothing more printed here: its values stop masking this engine's text.
+
+        Called once the engine answered the release of the control's IGlobals, when no release is sent to a running
+        engine, and for every lingering control at the engine's end. A control still holding the engine is left as
+        it is.
+
+        Args:
+            control_key: The control's registry key.
+        """
+        lingering = self._lingering_controls()
+        if control_key in lingering:
+            lingering.discard(control_key)
+            credential_scrub.unpin(control_key, self.pin_ref())
+
     def binding_control(self, correlation_id: Any) -> Optional['TaskControl']:
         """
         The control a binding of THIS engine works for: whose state and files its nodes reach (plan 5.7).
@@ -3473,6 +3586,9 @@ class TaskEngine(DAPBase):
             try:
                 await self._remove_task_home()
             finally:
+                # The process and its output are gone, whatever a step raised: the controls that let go of the
+                # engine meanwhile stop masking here
+                self._end_output()
                 self._teardown_done.set()
 
     async def _teardown(self) -> None:
@@ -4834,6 +4950,14 @@ class TaskEngine(DAPBase):
         event_type = message.get('event', '')
         body = message.get('body', {})
 
+        # A log, trace, status text, error, engine output or exit message masks the credentials a fetch handed out,
+        # here, before anything stores, rebuilds or forwards it: the status, the run log, the watchers and the
+        # operations stream all see the masked text. Only the values of the controls that receive the event
+        # (_event_masking_keys), so no caller learns from a *** which text is another caller's secret. Pipeline
+        # data is never masked
+        if event_type in credential_scrub.TEXT_MEMBERS:
+            credential_scrub.mask_event(event_type, body, self._event_masking_keys(body))
+
         # A trace id from the engine is its bare counter, an integer, which
         # _forward_task_event prefixes with this engine's id, so it can name a
         # request tree of this engine only. Any other value is refused: _route
@@ -5231,9 +5355,12 @@ class TaskEngine(DAPBase):
         nothing, and neither does the first hold (no handle was decided on
         an engine with none).
         """
-        # Step 1: the hold, with whether it lets the engine age
+        # Step 1: the hold, with whether it lets the engine age; the credentials its fetches are handed here are
+        # kept for masking while this engine may print them, past the control's end (credential_scrub.pin)
         added = control_key not in self._holds and bool(self._holds)
         self._holds[control_key] = bool(ttl) and bool(ages)
+        self._lingering_controls().discard(control_key)
+        credential_scrub.pin(control_key, self.pin_ref())
 
         # Step 2: a new hold is activity: it restarts the engine's inactivity timer
         self.note_activity(time.monotonic())
@@ -5323,6 +5450,14 @@ class TaskEngine(DAPBase):
             # that just changed (binding_control('') reads them): they close, rolling back,
             # and the next one is decided again; the files handles too
             self._end_engine_level_doors()
+
+            # Step 4: an engine that may still print the control's credentials (its IGlobals end after this, its
+            # exit message comes later) keeps masking them until that is over; a stopped one prints nothing more
+            live = getattr(self, 'state', None) in (EngineState.STARTING, EngineState.RUNNING, EngineState.STOPPING)
+            if live and not getattr(self, '_output_over', False):
+                self._lingering_controls().add(control_key)
+            else:
+                credential_scrub.unpin(control_key, self.pin_ref())
         return len(self._holds)
 
     def debug_task_message(self, title: str, reason: Optional[str] = None) -> None:
@@ -5832,10 +5967,13 @@ class TaskEngine(DAPBase):
             # it would leave the process unread, and its exit would release
             # nothing, so a reader that cannot be set up fails the start: the
             # handler below ends what was launched
+            # Its lines are logged on the server before they are read as events: masked with the values of every
+            # control this engine holds or let go of while it may print them (the server's log, never a caller's)
             self._debug_stdio = TaskEngine.TaskDbgStdio(
                 parent_task=self,
                 id=self.id,
                 process=self._launch.process,
+                scrub=self.masked_log_line,
             )
             await self._debug_stdio.connect()
 

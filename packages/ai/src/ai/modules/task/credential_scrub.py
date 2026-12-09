@@ -1,0 +1,552 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""
+What a credential fetch handed out, masked in a run's logs, traces, status text and error text.
+
+A node fetches its connection once, when its IGlobal is built (``node_credentials``), and keeps every field,
+secrets included, for the engine's life. A node that prints one, or an SDK that quotes one in an exception,
+would otherwise send it on as plain text: to its holders' statuses, run logs and watchers, to the operations
+stream, to a caller's error reply and to the server's own log. This module masks it on all of those paths.
+
+Scrubbing protects against accidents (a node that logs its key, an SDK that puts it in an error), not a hostile
+node, which can reverse, XOR or split a value. So it masks text the server writes or forwards as logs, traces,
+statuses and errors, and never alters pipeline data (a node's output, its data frames, a request's answer), where
+masking could corrupt legitimate data that happens to equal a secret.
+
+The registry is the server's one deliberate plaintext copy of what it handed out: in memory only, per server
+process and per control. Nothing in this module logs, prints or raises with a value or a form of one, whether a
+line was masked, missed or could not be masked: a line that cannot be masked is withheld whole (:data:`WITHHELD`).
+
+A control's values are kept while the control lives, and after it ends while an engine it held may still print
+them (its IGlobals' teardown, the engine's exit message): each engine pins the controls it holds (:func:`pin`)
+and lets go when that output is over (:func:`unpin`).
+
+The scan compiles nothing: each held form is looked for with a plain substring test, longest first. A regular
+expression built from the forms would put the secrets' text in the regular expression library's process-wide
+cache, which nothing here could empty.
+"""
+
+import base64
+import bisect
+import heapq
+import json
+import re
+import threading
+import urllib.parse
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+
+#: The shortest form masked; a shorter one would mask common text
+MIN_LENGTH = 8
+
+#: The shortest line of a multi-line secret held on its own (a PEM body line is 64 characters): engine output
+#: arrives a line per event, so such a value is never whole in one string
+MIN_LINE_LENGTH = 16
+
+#: The longest plain field paired with a secret as an HTTP Basic user
+MAX_BASIC_USER = 256
+
+#: What a masked value reads as
+MASK = '***'
+
+#: What a text that could not be masked reads as: withheld whole, never logged or forwarded as it was
+WITHHELD = '<withheld: the text could not be masked>'
+
+#: The fetches kept per control. Past it the oldest goes (its values are then no longer masked in that control's
+#: text); a node fetches once per IGlobal, so a control reaches it only by rebuilding IGlobals that many times
+MAX_GROUPS_PER_CONTROL = 256
+
+
+def _as_given(value: str) -> str:
+    return value
+
+
+def _url_encoded(value: str) -> str:
+    return urllib.parse.quote(value, safe='')
+
+
+def _form_encoded(value: str) -> str:
+    return urllib.parse.quote_plus(value, safe='')
+
+
+def _base64(value: str) -> str:
+    return base64.b64encode(value.encode('utf-8')).decode('ascii')
+
+
+def _base64_url_safe(value: str) -> str:
+    return base64.urlsafe_b64encode(value.encode('utf-8')).decode('ascii')
+
+
+def _json_escaped(value: str) -> str:
+    return json.dumps(value)[1:-1]
+
+
+def _json_escaped_ascii(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)[1:-1]
+
+
+def _quoted(value: str) -> str:
+    return repr(value)[1:-1]
+
+
+#: Every form one value is masked in, in one place, each with the way out it covers. A value's forms are the ones
+#: at least :data:`MIN_LENGTH` long; the forms a fetch derives from its values (a multi-line secret's lines, a JSON
+#: secret's members, an HTTP Basic pair) are read in :func:`handed_forms` and each held in all of these forms too
+FORMS: Tuple[Tuple[str, Callable[[str], str]], ...] = (
+    # Printed, logged, or inside quotes of any kind ("...", '...', `...`)
+    ('as given', _as_given),
+    # In a URL's path or query (percent-encoding, as a client library builds a query string)
+    ('URL-encoded', _url_encoded),
+    # In a form body or a query a library encodes with + for a space
+    ('form-encoded', _form_encoded),
+    # In a header or a document that carries it in base64 (a token header, a JSON key file's field)
+    ('base64', _base64),
+    # In a JWT segment or a URL-safe token
+    ('base64, URL-safe', _base64_url_safe),
+    # Inside a JSON string (a request body echoed in an error, a structured log line)
+    ('JSON-escaped', _json_escaped),
+    # Inside a JSON string whose writer keeps non-ASCII characters as they are
+    ('JSON-escaped, non-ASCII kept', _json_escaped_ascii),
+    # Inside a Python repr (an exception's args, a dict printed by a node)
+    ('Python-quoted', _quoted),
+)
+
+
+def forms_of(value: str) -> Set[str]:
+    """
+    The forms one value is masked in (:data:`FORMS`), each at least :data:`MIN_LENGTH` long.
+
+    Args:
+        value: The value.
+
+    Returns:
+        Each distinct form; none for a value shorter than :data:`MIN_LENGTH`.
+    """
+    if not isinstance(value, str) or len(value) < MIN_LENGTH:
+        return set()
+    forms = {encode(value) for _name, encode in FORMS}
+    return {form for form in forms if len(form) >= MIN_LENGTH}
+
+
+def basic_form(user: Optional[str], password: Optional[str]) -> Optional[str]:
+    """
+    How a user and password appear in an HTTP Basic header: ``user:password`` (held in every form, base64 among them).
+
+    Args:
+        user: The user, or None.
+        password: The password, or None.
+
+    Returns:
+        The pair, or None when either is missing.
+    """
+    if not isinstance(user, str) or not user or not isinstance(password, str) or not password:
+        return None
+    return f'{user}:{password}'
+
+
+def lines_of(value: str) -> List[str]:
+    """
+    The lines of a multi-line secret worth holding on their own: a PEM key's body lines, a JSON key's lines.
+
+    Lines are split at real line breaks and at JSON-escaped ones (``\\n``, a key quoted inside JSON). A line
+    shorter than :data:`MIN_LINE_LENGTH` is left out, and so is a PEM armour line (``-----BEGIN ...``), which is
+    the same in every key.
+
+    Args:
+        value: A secret value.
+
+    Returns:
+        The lines; none for a one-line value.
+    """
+    if '\n' not in value and '\\n' not in value:
+        return []
+    # A real break (CR LF or LF), or a JSON-escaped one: a backslash and n, optionally after a backslash and r
+    lines = (line.strip() for line in re.split(r'\r?\n|(?:\\r)?\\n', value))
+    return [line for line in lines if len(line) >= MIN_LINE_LENGTH and not line.startswith('-----')]
+
+
+#: How deep, and how many string members, :func:`json_members` reads in one secret that is a JSON document
+MAX_JSON_DEPTH = 8
+MAX_JSON_MEMBERS = 64
+
+
+def json_members(value: str) -> List[str]:
+    """
+    The string members of a secret that is a JSON object or array, each held on its own: a key file's private key, a
+    token document's refresh token, a client secret.
+
+    A node that parses such a secret and prints one member prints none of the whole document's forms, so each
+    member of :data:`MIN_LENGTH` or more is held as well. Members are read to :data:`MAX_JSON_DEPTH` levels, at
+    most :data:`MAX_JSON_MEMBERS` of them; a value that is not a JSON object or array gives none. Non-secret members
+    of the document (a project id, a token endpoint's address) are held too: masking them in the control's own
+    text costs nothing secret.
+
+    Args:
+        value: A secret value.
+
+    Returns:
+        The members, in document order.
+    """
+    text = value.strip()
+    if not text or text[0] not in '{[':
+        return []
+    try:
+        document = json.loads(text)
+    except ValueError:
+        return []
+    members: List[str] = []
+
+    def walk(node: Any, depth: int) -> None:
+        if len(members) >= MAX_JSON_MEMBERS or depth > MAX_JSON_DEPTH:
+            return
+        if isinstance(node, str):
+            if len(node) >= MIN_LENGTH:
+                members.append(node)
+        elif isinstance(node, Mapping):
+            for item in node.values():
+                walk(item, depth + 1)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item, depth + 1)
+
+    walk(document, 0)
+    return members[:MAX_JSON_MEMBERS]
+
+
+def handed_forms(secrets: Iterable[Any], plain: Iterable[Any]) -> List[str]:
+    """
+    Everything one fetch's secrets may appear as, before encoding: each secret, each string member of one that is a
+    JSON document (:func:`json_members`), each line of a multi-line one (:func:`lines_of`), and each plain field
+    paired with each secret as an HTTP Basic pair (:func:`basic_form`; a client may send any two of a connection's
+    fields as ``user:password``). :func:`register_values` holds each of them in every form of :data:`FORMS`.
+
+    Args:
+        secrets: The secret values handed out.
+        plain: The other field values handed out (users, client ids, hosts).
+
+    Returns:
+        The values to register.
+    """
+    given = [value for value in secrets if isinstance(value, str) and value]
+    secrets = list(dict.fromkeys(given + [member for value in given for member in json_members(value)]))
+    users = {
+        value
+        for value in plain
+        if isinstance(value, str) and value and '\n' not in value and len(value) <= MAX_BASIC_USER
+    }
+    values: List[str] = list(secrets)
+    for secret in secrets:
+        values.extend(lines_of(secret))
+        # Every secret is paired, a multi-line one too: a one-line password may hold a literal backslash-n, which
+        # reads as a JSON-escaped break, and it must still be masked in a Basic header
+        values.extend(basic_form(user, secret) for user in users if user != secret)
+    return [value for value in values if value]
+
+
+@dataclass
+class _Held:
+    """
+    One control's held forms.
+
+    Attributes:
+        groups: Each fetch's forms, oldest first. A fetch handing out the same forms again moves its group last.
+        counts: How many groups hold each form, so a form two groups share goes with the last of them.
+        ordered: Every held form, longest first. Replaced, never changed in place, so a reader holding it is safe;
+            kept in order as forms come and go, never sorted again.
+    """
+
+    groups: 'OrderedDict[FrozenSet[str], None]' = field(default_factory=OrderedDict)
+    counts: Dict[str, int] = field(default_factory=dict)
+    ordered: List[str] = field(default_factory=list)
+
+
+#: The held forms, per control
+_held: Dict[str, _Held] = {}
+_lock = threading.Lock()
+
+#: The engines each control held whose output may still quote its values, and the controls that ended meanwhile
+_pins: Dict[str, Set[str]] = {}
+_retired: Set[str] = set()
+
+#: The engine events whose text is a log, a trace, an error, a status shown as text or the engine's exit, and the
+#: members of each that hold it. Pipeline data (data frames, node-to-UI messages, a request's answer) is never
+#: masked, and neither is ``apaevt_status_info``: its values are consumed by what reads them (a port, an address),
+#: not shown, and masking could change them
+TEXT_MEMBERS: Dict[str, Tuple[str, ...]] = {
+    'apaevt_status_message': ('message',),
+    'apaevt_status_warning': ('message',),
+    'apaevt_status_error': ('message',),
+    'apaevt_status_object': ('object',),
+    'apaevt_status_download': ('info',),
+    'apaevt_status_user': ('notes',),
+    'apaevt_trace': ('trace',),
+    'apaevt_exit': ('message',),
+    'output': ('output',),
+}
+
+
+def _longest_first(form: str) -> int:
+    """The order held forms are kept in: longer first, so a longer form is masked before a shorter one inside it."""
+    return -len(form)
+
+
+def _remove_group(held: _Held, forms: FrozenSet[str]) -> None:
+    """Let go of one group's forms; a form another group still holds stays. The caller holds the lock."""
+    gone = set()
+    for form in forms:
+        left = held.counts[form] - 1
+        if left:
+            held.counts[form] = left
+        else:
+            del held.counts[form]
+            gone.add(form)
+    if gone:
+        # A filter keeps the order: nothing is sorted
+        held.ordered = [form for form in held.ordered if form not in gone]
+
+
+def register_values(control_key: str, values: Iterable[Any]) -> None:
+    """
+    Hold the values a fetch handed out, so the logs, traces, statuses and errors of the control's engines mask them.
+
+    One fetch's forms are one group, kept while the control's values are. A control keeps at most
+    :data:`MAX_GROUPS_PER_CONTROL` groups; past it the oldest goes. New forms are put in their place in the
+    control's longest-first list, which is never sorted again.
+
+    Args:
+        control_key: The control the fetch was answered for.
+        values: The values handed out (:func:`handed_forms`); each is held in every form of :data:`FORMS`.
+    """
+    forms: Set[str] = set()
+    for value in values:
+        forms |= forms_of(value)
+    if not forms or not control_key:
+        return
+    group = frozenset(forms)
+    with _lock:
+        held = _held.setdefault(control_key, _Held())
+        if group in held.groups:
+            # The same values handed out again: the group moves to the newest place
+            held.groups.move_to_end(group)
+            return
+        held.groups[group] = None
+        new = [form for form in group if form not in held.counts]
+        for form in group:
+            held.counts[form] = held.counts.get(form, 0) + 1
+        if new:
+            # A new list, so a reader holding the old one is never changed under it
+            ordered = list(held.ordered)
+            for form in new:
+                bisect.insort(ordered, form, key=_longest_first)
+            held.ordered = ordered
+        while len(held.groups) > MAX_GROUPS_PER_CONTROL:
+            oldest = next(iter(held.groups))
+            del held.groups[oldest]
+            _remove_group(held, oldest)
+
+
+def _keys(control_keys: Iterable[str]) -> Tuple[str, ...]:
+    """The control keys as a tuple; one key given as text is that one key, never its characters."""
+    return (control_keys,) if isinstance(control_keys, str) else tuple(control_keys)
+
+
+def _holds_any(control_keys: Sequence[str]) -> bool:
+    """Whether any of the named controls holds a form (a quick test before any text is walked)."""
+    return any(key in _held and _held[key].counts for key in control_keys)
+
+
+def _forms_of(control_keys: Sequence[str]) -> Iterable[str]:
+    """The held forms of the named controls, longest first: merged from each control's ordered list, never sorted."""
+    with _lock:
+        lists = [_held[key].ordered for key in control_keys if key in _held and _held[key].ordered]
+    if len(lists) <= 1:
+        return lists[0] if lists else []
+    # A form two controls hold comes twice; the second finds nothing left to replace
+    return heapq.merge(*lists, key=_longest_first)
+
+
+def mask(text: Any, control_keys: Iterable[str]) -> Any:
+    """
+    ``text`` with every form held for the named controls masked, longer forms first.
+
+    Never raises, and never returns text it could not mask: a text that cannot be masked reads :data:`WITHHELD`.
+
+    Args:
+        text: A log line, a trace's text, a status's text or an error's text. Anything that is not text is
+            returned as it is.
+        control_keys: The controls whose runs the text may belong to: the controls the engine that wrote it holds.
+            Never every control on the server, so no control's values are tried against another's text.
+
+    Returns:
+        The text, each held form replaced by :data:`MASK`.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        for form in _forms_of(_keys(control_keys)):
+            if form in text:
+                text = text.replace(form, MASK)
+        return text
+    except Exception:
+        return WITHHELD
+
+
+def mask_strings(value: Any, control_keys: Iterable[str]) -> Any:
+    """
+    ``value`` with every text value inside it masked (:func:`mask`): mappings' values and lists walked, keys untouched.
+
+    Args:
+        value: A text-bearing member of an event (a trace's payload, a status's notes).
+        control_keys: As :func:`mask`.
+
+    Returns:
+        The masked copy; numbers, flags and bytes as they are. A member that cannot be walked reads :data:`WITHHELD`.
+    """
+    keys = _keys(control_keys)
+    if not _holds_any(keys):
+        return value
+    try:
+        if isinstance(value, str):
+            return mask(value, keys)
+        if isinstance(value, Mapping):
+            return {name: mask_strings(item, keys) for name, item in value.items()}
+        if isinstance(value, list):
+            return [mask_strings(item, keys) for item in value]
+        return value
+    except Exception:
+        return WITHHELD
+
+
+#: How deep :func:`mask_errors` looks for ``error`` members in a response body
+MAX_ERROR_DEPTH = 16
+
+
+def mask_errors(body: Any, control_keys: Iterable[str], depth: int = 0) -> Any:
+    """
+    ``body`` with the text under every ``error`` member masked (:func:`mask_strings`); everything else as it is.
+
+    A successful response can carry a failure's text: a close's ``error`` (the object's completion error), and a
+    tool call's result, whose ``error`` member is the node's own account of what went wrong. Either may quote a
+    credential a fetch handed out. The rest of a body is the pipeline's output and is never altered.
+
+    Args:
+        body: A successful response's body.
+        control_keys: As :func:`mask`: the frame's own control.
+        depth: How deep this call is; members below :data:`MAX_ERROR_DEPTH` are left as they are.
+
+    Returns:
+        The body, its ``error`` members masked in new containers (the body itself is not changed).
+    """
+    keys = _keys(control_keys)
+    if depth > MAX_ERROR_DEPTH or not _holds_any(keys):
+        return body
+    if isinstance(body, Mapping):
+        return {
+            name: mask_strings(item, keys) if name == 'error' else mask_errors(item, keys, depth + 1)
+            for name, item in body.items()
+        }
+    if isinstance(body, list):
+        return [mask_errors(item, keys, depth + 1) for item in body]
+    return body
+
+
+def mask_event(event_type: str, body: Any, control_keys: Iterable[str]) -> None:
+    """
+    Mask, in place, the text members of an engine event that is a log, a trace, an error or an exit (:data:`TEXT_MEMBERS`).
+
+    Called where the server first reads an engine's event, before anything stores, rebuilds or forwards it, so its
+    status, run log, watchers and operations stream all see the masked text. Identity members (ids, keys, counters)
+    are never touched, and neither is any event that carries pipeline data.
+
+    Args:
+        event_type: The event's name.
+        body: The event's body, changed in place.
+        control_keys: The controls whose values the event may quote.
+    """
+    members = TEXT_MEMBERS.get(event_type)
+    if not members or not isinstance(body, dict):
+        return
+    keys = _keys(control_keys)
+    if not _holds_any(keys):
+        return
+    for member in members:
+        if member in body:
+            body[member] = mask_strings(body[member], keys)
+
+
+def _drop(control_key: str) -> None:
+    """Forget a control's forms; the caller holds the lock."""
+    _held.pop(control_key, None)
+    _retired.discard(control_key)
+
+
+def pin(control_key: str, engine: str) -> None:
+    """
+    Keep a control's values while ``engine`` may print them, even after the control ends.
+
+    Args:
+        control_key: The control's registry key.
+        engine: The engine object's pin token (``TaskEngine.pin_ref``).
+    """
+    with _lock:
+        _pins.setdefault(control_key, set()).add(engine)
+
+
+def unpin(control_key: str, engine: str) -> None:
+    """
+    ``engine`` prints nothing more of the control's: its values go if the control has ended and no engine pins it.
+
+    Args:
+        control_key: The control's registry key.
+        engine: The engine object's pin token.
+    """
+    with _lock:
+        engines = _pins.get(control_key)
+        if engines is not None:
+            engines.discard(engine)
+            if not engines:
+                del _pins[control_key]
+        if control_key in _retired and control_key not in _pins:
+            _drop(control_key)
+
+
+def release_control(control_key: str) -> None:
+    """
+    The control ended: drop its values now, or once the last engine that pins it lets go (:func:`unpin`).
+
+    Args:
+        control_key: The control's registry key.
+    """
+    with _lock:
+        if _pins.get(control_key):
+            _retired.add(control_key)
+        else:
+            _drop(control_key)
+
+
+def held_count(control_key: str) -> int:
+    """How many forms a control holds, for tests (never the forms themselves)."""
+    with _lock:
+        held = _held.get(control_key)
+        return len(held.counts) if held is not None else 0
