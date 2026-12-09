@@ -197,7 +197,8 @@ def test_with_the_sdks_own_default_a_large_file_parses_and_every_job_is_told_the
     parser_module = importlib.import_module('nodes.llamaparse.parser')
     large = bytes((parser_module.LARGE_FILE_MB + 1) * 1024 * 1024)
     assert _parse(alice, 'big.pdf', large) == ['big.pdf parsed']
-    assert _parse(alice, 'small.pdf', b'%PDF-1.7') == ['small.pdf parsed']
+    # One instance parses both, and its text lane keeps everything the instance wrote
+    assert _parse(alice, 'small.pdf', b'%PDF-1.7') == ['big.pdf parsed', 'small.pdf parsed']
 
     first, second = _FakeLlamaParse.loads
     assert first['job_timeout_in_seconds'] == parser_module.LARGE_FILE_TIMEOUT_SECONDS
