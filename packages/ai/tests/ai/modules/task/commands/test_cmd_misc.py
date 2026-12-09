@@ -3024,7 +3024,9 @@ async def test_on_rrext_validate_echoed_config_resolves_for_every_component(monk
     conn = _validate_conn(monkeypatch, schemas=True)
     components = [
         {'id': 'src_1', 'provider': 'webhook', 'config': {'type': 'webhook'}},
-        {'id': 'chunk_1', 'provider': 'chunker', 'config': {'type': 'chunker'}},
+        # A node that is no source holds no 'type': the reply is the pipeline as sent, so what is sent must be a
+        # config the node starts from
+        {'id': 'chunk_1', 'provider': 'chunker', 'config': {}},
         # The third carries NO type of its own, which is the shape that used
         # to come back with a null one
         {'id': 'out_1', 'provider': 'response_text', 'config': {}},
