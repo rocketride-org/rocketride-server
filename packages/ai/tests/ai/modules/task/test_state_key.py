@@ -132,10 +132,11 @@ def _connection(case):
     )
 
 
-def test_the_pins_table_names_every_shared_case():
-    """One pin per case of state_key_cases.json, by name, so neither table drifts from the other."""
+def test_the_pins_table_names_every_shared_case_with_its_key():
+    """One pin per case of state_key_cases.json, by name, giving that case's key, so neither table drifts."""
     cases = json.loads((REPO / 'testdata' / 'contracts' / 'state_key_cases.json').read_text(encoding='utf-8'))['cases']
-    assert sorted(case['name'] for case in _PINS) == sorted(case['name'] for case in cases)
+    expected = {case['name']: case['stateKey'] for case in cases}
+    assert {case['name']: case['stateKey'] for case in _PINS} == expected
 
 
 @pytest.mark.parametrize('case', _PINS, ids=[case['name'] for case in _PINS])
