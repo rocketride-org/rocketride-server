@@ -66,6 +66,15 @@ What is NOT masked, by design:
 Masked though public, by design: every string under a secret member is held, so a non-URL member nested inside one (a
 token document's ``token_type`` under its ``token``) is masked in that control's text too.
 - **A token a node mints itself** from a fetched key file or refresh token: the server never handed it out.
+- **An operator proxy password shorter than** :data:`MIN_LENGTH`: the operator's group (below) follows the same
+  rule as every other.
+
+The operator's own outbound credentials are held too, in one group every control reads (:data:`OPERATOR_KEY`): the
+password of ``RR_OUTBOUND_PROXY``, which every engine holds and hands to its nodes' clients inside the proxy URL, and
+the passwords in the server's ambient ``HTTP_PROXY``, ``HTTPS_PROXY`` and ``ALL_PROXY`` (either case). Each is held as
+written decoded, percent-encoded as the outbound helpers write it, as aiohttp's URL library re-quotes it in an error's
+text (:func:`_yarl_requoted`), and inside its ``user:password`` pair (its base64 is the Proxy-Authorization header).
+Registered once, when the server starts (:func:`register_operator`); what reaches an engine does not change.
 """
 
 import base64
@@ -460,8 +469,86 @@ def register_values(control_key: str, values: Iterable[Any]) -> None:
 
 
 def _keys(control_keys: Iterable[str]) -> Tuple[str, ...]:
-    """The control keys as a tuple; one key given as text is that one key, never its characters."""
-    return (control_keys,) if isinstance(control_keys, str) else tuple(control_keys)
+    """
+    The control keys as a tuple, the operator's group (:data:`OPERATOR_KEY`) always among them.
+
+    One key given as text is that one key, never its characters. The operator's outbound credentials are in every
+    engine and reach every control's clients, so every text is masked with them, whichever controls it belongs to.
+    """
+    keys = (control_keys,) if isinstance(control_keys, str) else tuple(control_keys)
+    return keys if OPERATOR_KEY in keys else (*keys, OPERATOR_KEY)
+
+
+#: The group the operator's own outbound credentials are held in, read beside every control's (:func:`_keys`)
+OPERATOR_KEY = 'operator:outbound'
+
+#: The proxy variables of the server's own environment whose passwords join the operator's group, in either case
+AMBIENT_PROXY_VARIABLES = frozenset({'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'})
+
+#: What aiohttp's URL library (yarl) leaves decoded when it re-quotes a URL's user information: the unreserved
+#: characters and these sub-delimiters. Every other character stays percent-encoded
+_YARL_KEPT = "!$'()*,"
+
+
+def _yarl_requoted(value: str) -> str:
+    """
+    ``value`` as aiohttp prints it inside a URL's user information: ``Prx!pw/2026`` reads ``Prx!pw%2F2026``.
+
+    The outbound helpers write a proxy password fully percent-encoded (``Prx%21pw%2F2026``), and yarl, which every
+    aiohttp error's URL goes through, decodes back the characters it allows there. That spelling matches neither the
+    value as given nor its percent-encoded form, so it is held as a value of its own.
+    """
+    return urllib.parse.quote(value, safe=_YARL_KEPT)
+
+
+def proxy_login(url: Any) -> Optional[Tuple[str, str]]:
+    """
+    The user and password a proxy URL carries, decoded; None for a URL with no password, or one that does not parse.
+
+    Args:
+        url: A proxy URL (``http://user:password@host:port``).
+
+    Returns:
+        ``(user, password)``, or None.
+    """
+    if not isinstance(url, str) or '@' not in url:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url.strip())
+        user, password = parts.username, parts.password
+    except ValueError:
+        return None
+    if not password:
+        return None
+    return urllib.parse.unquote(user or ''), urllib.parse.unquote(password)
+
+
+def register_operator(proxy_auth: str, environ: Mapping[str, str]) -> None:
+    """
+    Hold the operator's outbound proxy password, and those of the server's ambient proxy variables, for every control.
+
+    Called once when the server starts; a later call replaces the group (a restart reads the setting again).
+
+    Args:
+        proxy_auth: The outbound setting's ``user:password`` as the server holds it (percent-encoded); '' for none.
+        environ: The server's environment, for ``HTTP_PROXY``, ``HTTPS_PROXY`` and ``ALL_PROXY`` in either case.
+    """
+    logins: List[Tuple[str, str]] = []
+    if proxy_auth and ':' in proxy_auth:
+        user, _, password = proxy_auth.partition(':')
+        logins.append((urllib.parse.unquote(user), urllib.parse.unquote(password)))
+    for name, value in environ.items():
+        if str(name).upper() in AMBIENT_PROXY_VARIABLES:
+            login = proxy_login(value)
+            if login is not None:
+                logins.append(login)
+    values: List[str] = []
+    for user, password in logins:
+        values.extend(handed_forms([password], [user] if user else []))
+        values.append(_yarl_requoted(password))
+    with _lock:
+        _held.pop(OPERATOR_KEY, None)
+    register_values(OPERATOR_KEY, values)
 
 
 def _holds_any(control_keys: Sequence[str]) -> bool:
