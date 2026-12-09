@@ -919,3 +919,129 @@ TEST_CASE("store::ILoader::toDict on an array root gives a list") {
 
     loader.endLoad();
 }
+
+//-----------------------------------------------------------------------------
+// ASSIGNING BY INDEX WRITES, RETURNS, AND LEAVES NO HOLE.
+//
+// Two faults, in the same six lines.
+//
+// It RAISED after writing. The array branch of setitem fell through to the
+// function's closing `throw std::invalid_argument("Invalid type")` - the
+// object branch has always returned and this one never did - so every
+// `config[i] = x` through a node's configuration both took effect and threw.
+// A caller could only use it by catching an exception that meant nothing.
+//
+// And an out-of-range write LEFT A SPARSE ARRAY. `resize(index + 1)` reads as
+// though it fills the gap with nulls; jsoncpp's resize materialises only
+// `[newSize - 1]` (Value::resize), so the positions in between were counted by
+// size() and not stored. Every later reader met those holes: removeIndex
+// returns false for an unstored index, so a delete of one reported success and
+// removed nothing, and reading one through the non-const operator[] created it,
+// so walking such an array materialised a null per hole.
+//
+// The shape the siblings dictate, rather than a preference: `insert` at size()
+// appends, `delitem` and `remove` refuse an index at or beyond size() with
+// "list index out of range". So size() itself is the one position reachable in
+// one step, and beyond it is refused - which also makes a hole uncreatable.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense") {
+    engine::python::LockPython lock;
+    // The IJson python type is registered inside engLib's module body and
+    // nothing in this binary's startup imports it
+    py::module_::import("engLib");
+
+    json::Value value;
+    value[0u] = "zero";
+    value[1u] = "one";
+
+    const auto raises = [](py::object target, unsigned index, const char *text) {
+        try {
+            target.attr("__setitem__")(index, text);
+        } catch (const py::error_already_set &raised) {
+            return std::string(py::str(raised.value()));
+        }
+        return std::string{};
+    };
+
+    SECTION("a write WITHIN range replaces, and does not raise") {
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        // The regression this section is really about: it wrote and then
+        // threw, so an empty message here is the whole point
+        REQUIRE(raises(live, 1, "ONE").empty());
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[0u].asString() == "zero");
+        REQUIRE(value[1u].asString() == "ONE");
+    }
+
+    SECTION("a write AT size() appends, as insert at size() does") {
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        REQUIRE(raises(live, 2, "two").empty());
+        REQUIRE(value.size() == 3u);
+        REQUIRE(value[2u].asString() == "two");
+    }
+
+    SECTION("a write ONE PAST that is refused, and writes nothing") {
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        REQUIRE(raises(live, 3, "three").find("list index out of range")
+                != std::string::npos);
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[0u].asString() == "zero");
+        REQUIRE(value[1u].asString() == "one");
+    }
+
+    SECTION("a write FAR out is refused, and writes nothing") {
+        // The shape that used to leave a million holes behind
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        REQUIRE(raises(live, 999999, "far").find("list index out of range")
+                != std::string::npos);
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value.isArray());
+    }
+
+    SECTION("THE ARRAY IS DENSE AFTERWARDS, which is what the holes broke") {
+        // An appended index can be deleted again. On a sparse array this
+        // was the silent failure: the bounds check passed, removeIndex
+        // found no stored entry and removed nothing, and the delete
+        // reported success
+        py::object live = py::cast(engine::python::IJson(&value));
+        REQUIRE(raises(live, 2, "two").empty());
+        REQUIRE(value.size() == 3u);
+
+        live.attr("__delitem__")(2);
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[1u].asString() == "one");
+
+        // And every position is readable without creating it: the size
+        // after a full walk is the size before it
+        py::object iterator = live.attr("__iter__")();
+        for (int step = 0; step < 8; ++step) {
+            try {
+                iterator.attr("__next__")();
+            } catch (const py::error_already_set &) {
+                break;
+            }
+        }
+        REQUIRE(value.size() == 2u);
+    }
+
+    SECTION("a NULL value with an integer key becomes an array of one") {
+        // The branch above setitem's shape test: a null takes the kind its
+        // key implies, and index 0 is then at size()
+        json::Value empty;
+        py::object live = py::cast(engine::python::IJson(&empty));
+
+        REQUIRE(raises(live, 0, "first").empty());
+        REQUIRE(empty.isArray());
+        REQUIRE(empty.size() == 1u);
+        REQUIRE(empty[0u].asString() == "first");
+
+        // And index 1 of a one-element array is still at size(), so it
+        // appends rather than refusing
+        REQUIRE(raises(live, 1, "second").empty());
+        REQUIRE(empty.size() == 2u);
+    }
+}
