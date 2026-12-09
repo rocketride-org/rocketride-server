@@ -100,7 +100,7 @@ class IGlobal(IGlobalBase):
         # call of this control
         self._http_client = httpx.Client(
             # Nothing from the environment, the operator's outbound proxy, and those roots
-            **connection_httpx_kwargs(ca, base='system' if ca else 'certifi'),
+            **connection_httpx_kwargs(ca, base='system' if ca else 'certifi', pinned=True),
             cookies=no_cookies(),
             base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
             headers={'Authorization': f'Bearer {fields["apikey"]}'},
