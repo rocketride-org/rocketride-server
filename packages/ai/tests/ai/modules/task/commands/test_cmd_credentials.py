@@ -1757,6 +1757,43 @@ async def test_a_database_connections_bad_root_certificate_is_refused_in_the_for
 
 
 @pytest.mark.asyncio
+async def test_every_ca_field_a_type_marks_is_checked_when_saved_whatever_it_is_called(keyring, monkeypatch):
+    """A type's CA fields are found by "role": "ca", not by name: a marked one is checked, an unmarked one is not."""
+    from ....egress.types_fixture import bearer, field
+
+    schemas = {}
+    for name, role in (('marked', {'role': 'ca'}), ('unmarked', {})):
+        schema = bearer()
+        schema['properties'] = [*schema['properties'], {**field('serverCa'), 'format': 'textarea', **role}]
+        schemas[name] = {**schema, 'type': name}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    root = _pem_root()
+    oversized = root + '\n' * (64 * 1024)
+
+    def create(kind, value):
+        fields = {'url': 'https://own.example.com', 'serverCa': value}
+        return _call(_conn(), 'create', **_create_args(type=kind, fields=fields, secretFields={'apikey': APIKEY}))
+
+    for value, refusal in (
+        (oversized, "serverCa is over 64 KB: a connection's CA is its own server's certificate chain"),
+        ('not a certificate', 'serverCa is not the PEM text of a certificate'),
+    ):
+        with pytest.raises(TaskError) as refused:
+            await create('marked', value)
+        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+        assert str(refused.value).startswith(refusal)
+    assert keyring.created == []
+    assert 'RR_OUTBOUND_CA_FILE' in cmd_credentials.ca_problem(oversized, 'serverCa')
+
+    # Within the limit, the marked field is kept; the unmarked one is not a CA field, so it is not checked
+    await create('marked', root)
+    await create('unmarked', 'not a certificate')
+    assert [row['fields']['serverCa'] for row in keyring.created] == [root, 'not a certificate']
+
+
+@pytest.mark.asyncio
 async def test_a_database_connections_client_certificate_is_loaded_with_its_key_in_the_form(keyring, monkeypatch):
     """R121 store_postgres item 6: a certificate and key that would not load together are refused when saved."""
     from ....egress.test_login_lane import _client_pair
