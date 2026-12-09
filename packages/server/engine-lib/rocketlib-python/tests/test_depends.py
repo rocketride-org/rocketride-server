@@ -894,6 +894,8 @@ def uv_runs(monkeypatch):
     monkeypatch.setattr(depends.subprocess, 'run', fake_run)
     monkeypatch.setattr(depends, '_uv_available', lambda: True)
     monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+    # The uv this engine has is the pinned one, unless a test says otherwise
+    monkeypatch.setattr(depends, '_uv_version', lambda: depends._BOOTSTRAP_TOOL_VERSIONS['uv'])
     monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
     monkeypatch.setattr(
         depends, '_compile_constraints', lambda *a, **k: (_ for _ in ()).throw(AssertionError('full compile'))
@@ -1205,6 +1207,29 @@ class TestCheckAndRefreshLock:
         assert lock.python == depends._python_minor() and lock.text.endswith('pyjwt==2.13.0\n')
         assert lock.bootstrap == set(depends._bootstrap_pins())
         assert depends.check_lock(str(out)) == 0
+
+    def test_refresh_refuses_with_another_uv_before_resolving_anything(self, exe_dir, uv_runs, monkeypatch):
+        """The header names the pinned uv as the resolver: a refresh run by another uv would record a falsehood."""
+        _write(exe_dir / 'ai' / 'requirements.txt', 'PyJWT\n')
+        monkeypatch.setattr(depends, '_uv_version', lambda: '0.9.0')
+        out = exe_dir / 'committed' / 'constraints.lock'
+
+        with pytest.raises(RuntimeError) as refused:
+            depends.refresh_lock(str(out))
+
+        pinned = depends._BOOTSTRAP_TOOL_VERSIONS['uv']
+        assert f'resolved with uv {pinned}, and this engine has uv 0.9.0' in str(refused.value)
+        assert f'uv=={pinned}' in str(refused.value)
+        assert uv_runs == [] and not out.exists()
+
+    def test_check_fails_for_a_local_include_that_is_not_there(self, exe_dir, no_index, capsys):
+        """A missing include cannot be covered: it is kept as its own line, never read as an empty file."""
+        node = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n-r missing.txt\n')
+        lock = _lock(exe_dir, ['pyjwt'])
+
+        assert depends._file_lines(str(node)) == ['pyjwt', '-r missing.txt']
+        assert depends.check_lock(str(lock)) == 1
+        assert 'requirement line not in the lock: -r missing.txt' in capsys.readouterr().out
 
 
 @pytest.mark.usefixtures('site')
