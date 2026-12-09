@@ -32,6 +32,7 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const os = require('os');
 const { spawn: spawnProcess } = require('child_process');
 const AdmZip = require('adm-zip');
 const { stripComments } = require('jsonc-parser');
