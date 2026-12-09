@@ -24,7 +24,7 @@
 
 /**
  * Deploy lifecycle commands: `deploy add/list/get/versions/history/
- * publish/run/artifact/enable/disable/remove/log` plus the `deploy
+ * failures/publish/run/artifact/enable/disable/remove/log` plus the `deploy
  * schedule` subgroup.
  *
  * CLI verbs follow the platform vocabulary — deploy = version to server,
@@ -37,7 +37,7 @@
 import * as fs from 'fs';
 import { Command } from 'commander';
 import { resolveTeamArg } from '../../client/deploy-helpers';
-import { Deployment, DeployHistoryEntry } from '../../client/types';
+import { Deployment, DeployFailure, DeployFailureData, DeployHistoryEntry } from '../../client/types';
 import { Output } from '../output';
 import { addDeployConnectionOptions, connectDeploy, promptLine, runCliCommand, formatWhen } from '../common';
 
@@ -98,6 +98,24 @@ function printHistoryEntry(out: Output, entry: DeployHistoryEntry): void {
 	}
 	if (data?.message) {
 		out.line(`  ${data.message}`);
+	}
+}
+
+/**
+ * Print one failure row: when, version, kind and sentence, then the real text or who started the engine.
+ *
+ * @param out - The output channel.
+ * @param entry - The failure row (a history row with its `data` record).
+ */
+function printFailure(out: Output, entry: DeployFailure): void {
+	const data: DeployFailureData = entry.data ?? {};
+	const version = typeof entry.version === 'number' ? `  v${entry.version}` : '';
+	const more = data.repeated ? `  (and ${data.repeated} more)` : '';
+	out.line(`${formatWhen(entry.at)}${version}  ${data.kind ?? '?'}  ${data.sentence ?? ''}${more}`);
+	if (data.text) {
+		out.line(`  ${data.text}`);
+	} else if (data.startedBy) {
+		out.line(`  Started by ${data.startedBy}`);
 	}
 }
 
@@ -351,6 +369,40 @@ Examples:
 			});
 		});
 	addDeployConnectionOptions(historyCmd);
+
+	// ── deploy failures ──────────────────────────────────────────────────
+	// The version is positional, as on `artifact` and `delete`: the program
+	// takes --version anywhere on the line (it prints the CLI's own).
+	const failuresCmd = deployCmd
+		.command('failures <project> [version]')
+		.description("Show why a project's deployed engine failed or its schedule was refused")
+		.action(async (project, version, options) => {
+			await runCliCommand(options, async (out) => {
+				// The WHOLE argument must be a registry number (an optional v prefix), the rule `deploy delete` uses
+				let registryVersion: number | undefined;
+				if (version !== undefined) {
+					const digits = /^v?(\d+)$/i.exec(version.trim());
+					registryVersion = digits ? Number(digits[1]) : Number.NaN;
+					if (!Number.isSafeInteger(registryVersion) || registryVersion < 1) {
+						return out.fail(`Invalid version '${version}'`, 'name the registry version number, e.g. 3');
+					}
+				}
+				const client = await connectDeploy(options, out);
+				if (!client) return 1;
+				const envelope = await client.deploy.failures(project, { version: registryVersion });
+				const rows = envelope.rows || [];
+				if (rows.length === 0) {
+					out.line('No failures found');
+				} else {
+					for (const row of rows) {
+						printFailure(out, row);
+					}
+				}
+				out.result({ failures: rows, total: envelope.total });
+				return 0;
+			});
+		});
+	addDeployConnectionOptions(failuresCmd);
 
 	// ── deploy publish ───────────────────────────────────────────────────
 	// The rung bind: points a team at an existing registry version. The
