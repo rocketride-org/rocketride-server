@@ -164,6 +164,8 @@ def _load_client():
         """
         session = fake.Session()
         session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        # The helper also turns the environment off itself, so the node no longer does
+        session.trust_env = False
         return session
 
     utils = types.ModuleType('ai.common.utils')
@@ -608,6 +610,8 @@ def _build_engine_stubs():
         """
         session = req.Session()
         session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        # The helper also turns the environment off itself, so the node no longer does
+        session.trust_env = False
         return session
 
     u.no_cookie_session = _no_cookie_session
