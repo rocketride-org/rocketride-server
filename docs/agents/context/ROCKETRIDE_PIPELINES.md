@@ -1226,7 +1226,8 @@ Neither node holds a host, user or password: each logs in with a
 `postgres` connection that holds the server's address and login and allows the write tier and
 the node's `database` (a scope field: a literal, never `${...}`, rule 5 of the substitution
 rules). A run with no connection chosen for the node is refused (`TASK_AUTH_REQUIRED`), and a
-pipeline's old `host`/`port`/`user`/`password` are dropped on conversion.
+pipeline that still writes the old `host`/`port`/`user`/`password` is refused at validate, start
+and publish, naming each as a setting the node does not declare.
 
 Wiring is identical to `qdrant` (Starter 2 / Pattern 3) — only the config block changes:
 `{ "database": "rocketride", "collection": "documents", "similarity": "cosine" }`. Both can also
