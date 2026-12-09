@@ -154,6 +154,13 @@ class TransportStdio(TransportBase):
     #: message parser do -- reads None rather than raising when ``disconnect()`` is called on it.
     _drain_task: Optional[asyncio.Task] = None
 
+    #: The task that ASKED for the teardown in flight, or None between closes. The teardown may not
+    #: wait for it: a stream task whose stream closed reports that through ``_transport_disconnected``,
+    #: the owner's own teardown runs on that call and reaches ``disconnect()``, so that task is parked
+    #: on the teardown it asked for. Declared on the class as well, like ``_drain_task``, so a double
+    #: that skips this init reads None instead of raising.
+    _drain_asked_by: Optional[asyncio.Task] = None
+
     def __init__(self, subprocess: Optional[asyncio.subprocess.Process] = None) -> None:
         """
         Initialize the stdio transport.
@@ -169,6 +176,7 @@ class TransportStdio(TransportBase):
         super().__init__()
         self._process = subprocess
         self._drain_task: Optional[asyncio.Task] = None
+        self._drain_asked_by: Optional[asyncio.Task] = None
         self._stdout_task: Optional[asyncio.Task] = None
         self._stderr_task: Optional[asyncio.Task] = None
         # The exit line being judged, while it waits for the process's real exit (_exit_frame)
@@ -409,6 +417,11 @@ class TransportStdio(TransportBase):
         """
         self._draining = True
         if self._drain_task is None or self._drain_task.done():
+            # Who asked, read here because this half runs in the CALLER's task: the teardown below
+            # must neither wait for that task nor cancel it (see ``_do_disconnect``). Recorded only
+            # when a teardown is started, so a second caller joining the one in flight is not
+            # mistaken for the one it is waiting on.
+            self._drain_asked_by = asyncio.current_task()
             self._drain_task = asyncio.create_task(self._do_disconnect())
         return self._drain_task
 
@@ -418,29 +431,37 @@ class TransportStdio(TransportBase):
 
         The body ``disconnect()`` runs as a task. A transport that is already disconnected has
         nothing to do here, so a close that arrives twice is not an error.
-        """
-        if not self._connected:
-            return
 
+        The task that asked for the close is left strictly alone, which is what keeps this from
+        deadlocking; ``_drain_asked_by`` says why.
+        """
         try:
+            if not self._connected:
+                return
+
             self._debug_message('Disconnecting stdio transport')
 
-            # Cancel monitoring tasks
-            if self._stderr_task and not self._stderr_task.done():
-                self._stderr_task.cancel()
+            # Cancel monitoring tasks -- except the one that asked for this close, which is
+            # neither cancelled nor waited for. Waiting for it is a two-way wait: it is parked on
+            # this task, and awaiting a task makes the waiter its canceller, so the cancel below
+            # travels back into THIS task (it shows as state 'cancelling') and the pair never
+            # moves. Cancelling it is worse than the wait: the owner's teardown is running on that
+            # task -- the stream closed, it called ``_transport_disconnected``, and the chain from
+            # there writes the run's terminal state, sends the final status and closes the run log
+            # -- so a cancel would trade a stuck close for a run that never properly ends. It needs
+            # neither: it has already left its read loop, and this teardown is what it waits for.
+            for label, stream_task in (('stderr', self._stderr_task), ('stdout', self._stdout_task)):
+                if stream_task is None or stream_task.done():
+                    continue
+                if stream_task is self._drain_asked_by:
+                    self._debug_message(f'Left the {label} monitoring task alone: it asked for this close')
+                    continue
+                stream_task.cancel()
                 try:
-                    await self._stderr_task
+                    await stream_task
                 except asyncio.CancelledError:
                     pass
-                self._debug_message('Cancelled stderr monitoring task')
-
-            if self._stdout_task and not self._stdout_task.done():
-                self._stdout_task.cancel()
-                try:
-                    await self._stdout_task
-                except asyncio.CancelledError:
-                    pass
-                self._debug_message('Cancelled stdout monitoring task')
+                self._debug_message(f'Cancelled {label} monitoring task')
 
             # Terminate subprocess if still running
             if self._process and self._process.returncode is None:
@@ -474,6 +495,11 @@ class TransportStdio(TransportBase):
 
             # Trigger on_disconnected callback (error)
             await self._transport_disconnected(f'Disconnect error: {e}', has_error=True)
+
+        finally:
+            # Whatever happened, including the early return above, the identity goes: a stale one
+            # would have the NEXT close skip a task that is not waiting for it at all.
+            self._drain_asked_by = None
 
     async def send(self, message: Dict[str, Any]) -> None:
         """

@@ -929,3 +929,123 @@ async def test_a_disconnect_of_a_transport_already_closed_does_nothing():
     await asyncio.wait_for(stub.disconnect(), timeout=5)
 
     assert stub.disconnects == []
+
+
+# ---------------------------------------------------------------------------
+# A teardown does not wait for the task that asked for it
+# ---------------------------------------------------------------------------
+
+
+async def _forever() -> None:
+    """A stream task that is reading and will not finish on its own."""
+    await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_the_teardown_leaves_the_stream_task_that_asked_for_it_alone():
+    """The close a reader asks for must not wait for that reader, and must not cancel it either.
+
+    This is the shape every real close takes: the process dies, ``_read_stream`` leaves its loop
+    and reports the close through ``_transport_disconnected``, and the owner's teardown runs ON
+    that call and reaches ``disconnect()``. So the asking task is parked on the teardown task.
+
+    Waiting for it is a two-way wait, and the cancel makes it worse rather than breaking it:
+    awaiting a task makes the waiter its canceller, so cancelling the asker travels back into the
+    teardown task itself. Cancelling it is also wrong on its own terms -- the chain that writes the
+    run's terminal state is running on that task -- so the teardown leaves it strictly alone.
+    """
+    process = _Running()
+    stub = _Closing(process)
+
+    async def reader() -> None:
+        # The reader's own last act, exactly as the EOF path reaches it
+        await stub.disconnect()
+
+    asking = asyncio.ensure_future(reader())
+    stub._stdout_task = asking  # registered before the task is first scheduled
+
+    # Its own bound: on the unguarded code this never returns, and the case fails here
+    await asyncio.wait_for(asking, timeout=5)
+
+    assert process.terminated == 1, 'the subprocess was never terminated'
+    assert not asking.cancelled(), 'the asking task carries the owner teardown; cancelling it ends the run badly'
+    assert stub._connected is False
+    assert stub._drain_asked_by is None, 'the identity is cleared, or the next close skips the wrong task'
+
+
+@pytest.mark.asyncio
+async def test_the_stderr_reader_asking_is_left_alone_too():
+    """Either stream can be the one that noticed, so the rule cannot be about stdout alone."""
+    process = _Running()
+    stub = _Closing(process)
+
+    async def reader() -> None:
+        await stub.disconnect()
+
+    asking = asyncio.ensure_future(reader())
+    other = asyncio.ensure_future(_forever())
+    stub._stderr_task = asking
+    stub._stdout_task = other
+
+    await asyncio.wait_for(asking, timeout=5)
+
+    assert process.terminated == 1
+    assert not asking.cancelled()
+    # Held in a local: a finished teardown drops both task fields, so reading them here reads None
+    assert other.cancelled(), 'the OTHER reader is still cancelled and waited for'
+
+
+@pytest.mark.asyncio
+async def test_a_second_caller_does_not_take_the_askers_place():
+    """A caller joining the teardown in flight gets that task, and does not become "the asker".
+
+    The identity is recorded only where the teardown is STARTED. Were it recorded on every call,
+    the second caller would be mistaken for the one the teardown must not touch, and the reader it
+    does have to cancel would be waited for instead.
+    """
+    process = _Running()
+    stub = _Closing(process)
+
+    async def reader() -> None:
+        await stub.disconnect()
+
+    asking = asyncio.ensure_future(reader())
+    other = asyncio.ensure_future(_forever())
+    stub._stdout_task = asking
+    stub._stderr_task = other
+
+    # Let the reader start the teardown, then join it from a task of no special standing
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    joined = stub.disconnect()
+
+    await asyncio.wait_for(asyncio.gather(asking, joined), timeout=5)
+
+    assert process.terminated == 1, 'one teardown, one termination'
+    assert not asking.cancelled()
+    assert other.cancelled(), 'the second caller did not displace the asker'
+
+
+@pytest.mark.asyncio
+async def test_a_close_asked_by_another_task_still_cancels_both_readers():
+    """The guard is about one task, not about the waits: an ordinary close is unchanged.
+
+    Nothing is parked on the teardown here, so both readers are cancelled and waited for, which is
+    what makes the transport safe to reuse after a close.
+
+    Deliberately asserts nothing the guard alone can satisfy, so that it passes on the code before
+    the guard as well: it is the control for the three cases that deadlock there, and a control
+    that fails for its own reasons tells you nothing about them.
+    """
+    process = _Running()
+    stub = _Closing(process)
+    out = asyncio.ensure_future(_forever())
+    err = asyncio.ensure_future(_forever())
+    stub._stdout_task = out
+    stub._stderr_task = err
+
+    await asyncio.wait_for(stub.disconnect(), timeout=5)
+
+    assert out.cancelled(), 'a reader nobody waits on is still cancelled'
+    assert err.cancelled()
+    assert process.terminated == 1
