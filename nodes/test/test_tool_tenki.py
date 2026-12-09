@@ -138,7 +138,14 @@ shims = importlib.import_module('nodes.tool_tenki.sdk_shims')
 for _name in _added:
     sys.modules.pop(_name, None)
 
-_SERVICES = json.loads((_NODES_SRC / 'nodes' / 'tool_tenki' / 'services.json').read_text())
+# JSON with ``//`` comment lines (the connection block's), which the engine reads and plain json does not.
+_SERVICES = json.loads(
+    '\n'.join(
+        line
+        for line in (_NODES_SRC / 'nodes' / 'tool_tenki' / 'services.json').read_text(encoding='utf-8').splitlines()
+        if not line.strip().startswith('//')
+    )
+)
 
 
 def _raise(error):
@@ -998,16 +1005,6 @@ def test_a_blank_endpoint_stops_startup_before_a_client_exists(monkeypatch, logs
     """The schema minLength counts whitespace; an empty endpoint would let the SDK read TENKI_API_ENDPOINT."""
     glb, built = _global(monkeypatch, {'apikey': _KEY, 'base_url': '   '})
     with pytest.raises(Exception, match='base_url is required'):
-        glb.beginGlobal()
-    assert built == []
-
-
-def test_a_blank_key_is_a_schema_error_before_a_client_exists(monkeypatch, logs):
-    """The schema requires the key (a ${ROCKETRIDE_TENKI_KEY} reference per call); the resolver names the leaf."""
-    from rocketlib.config import ConfigError
-
-    glb, built = _global(monkeypatch, {})
-    with pytest.raises(ConfigError, match='"apikey" is required'):
         glb.beginGlobal()
     assert built == []
 
@@ -2941,7 +2938,8 @@ def test_the_session_field_lists_every_value_the_node_reports():
 
 def test_every_field_the_editor_offers_is_read_by_the_node_and_only_the_key_is_secret():
     source = (_NODES_SRC / 'nodes' / 'tool_tenki' / 'IGlobal.py').read_text()
-    fields = _SERVICES['propertyDefinitions']
+    # The node's own settings; the connection's fields (tenki_connection.*) are checked in test_tool_tenki_connection.py
+    fields = {name: field for name, field in _SERVICES['propertyDefinitions'].items() if name.startswith('tenki.')}
     unread = [
         name
         for name in fields
@@ -2949,7 +2947,8 @@ def test_every_field_the_editor_offers_is_read_by_the_node_and_only_the_key_is_s
     ]
     assert unread == []
     assert [name for name, field in fields.items() if field.get('secret')] == ['tenki.apikey']
-    assert fields['tenki.apikey']['required'] is True and fields['tenki.apikey']['env'] == 'ROCKETRIDE_TENKI_KEY'
+    # Optional, so a node can leave it empty and run on its connection; no environment name
+    assert 'required' not in fields['tenki.apikey'] and 'env' not in fields['tenki.apikey']
     arrays = {name for name, field in fields.items() if field['type'] == 'array'}
     assert arrays == {'tenki.secret_policies', 'tenki.allow_domains', 'tenki.toolGroups'}
     assert set(_SERVICES['properties']) == {'type', *fields}
