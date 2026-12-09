@@ -232,7 +232,7 @@ def trace_binding() -> str:
 _RELEASE_TOKEN = re.compile(r'[0-9a-f]{32}')
 
 
-def _flush_above_descriptors() -> None:
+def _flush_above_descriptors() -> bool:
     """
     Write out the text held above fd 1 and fd 2: Python's streams, then the C runtime's buffers.
 
@@ -241,28 +241,38 @@ def _flush_above_descriptors() -> None:
     written to a descriptor follows every byte written to it before. Only
     text still held above them (a stream node code set up with a buffer of
     its own, the C runtime's buffer of native code) could come after a line
-    written with ``os.write``, so it goes out first. Each step is best
-    effort: one that fails leaves its text where it was.
+    written with ``os.write``, so it goes out first. Every step is tried; one
+    that fails leaves its text where it was, and says so. A closed stream
+    holds nothing and is passed over.
+
+    Returns:
+        True when every buffer was written out; False when one may still hold text.
     """
+    drained = True
     for stream in {
         id(s): s for s in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__) if s is not None
     }.values():
+        if getattr(stream, 'closed', False) is True:
+            continue
         try:
             stream.flush()
         except Exception:
-            pass
-    _flush_c_stdio()
+            drained = False
+    return _flush_c_stdio() and drained
 
 
-def _flush_c_stdio() -> None:
+def _flush_c_stdio() -> bool:
     """
     Flush the C runtime's ``stdout`` and ``stderr``, the buffers native code prints into, and no other stream.
 
     Never ``fflush(NULL)``: that takes the lock of every open stream, and a
     thread blocked reading one (the engine's stdin) would hold the release
     up. The shared C runtime is the one the engine, Python and native node
-    code load (``ucrtbase`` on Windows, the C library elsewhere). Best
-    effort: a runtime this cannot reach keeps its buffer.
+    code load (``ucrtbase`` on Windows, the C library elsewhere).
+
+    Returns:
+        True when both were flushed; False when a flush failed or the runtime could not be reached, so its
+        buffer may still hold text.
     """
     try:
         if sys.platform == 'win32':
@@ -275,11 +285,14 @@ def _flush_c_stdio() -> None:
             names = ('__stdoutp', '__stderrp') if sys.platform == 'darwin' else ('stdout', 'stderr')
             streams = [ctypes.c_void_p.in_dll(libc, name).value for name in names]
         libc.fflush.argtypes = [ctypes.c_void_p]
+        drained = True
         for stream in streams:
-            if stream:
-                libc.fflush(stream)
+            # fflush answers 0, or EOF when it could not write the buffer out
+            if stream and libc.fflush(stream):
+                drained = False
+        return drained
     except Exception:
-        pass
+        return False
 
 
 def _write_release_mark(token: str) -> None:
@@ -294,10 +307,17 @@ def _write_release_mark(token: str) -> None:
     accident and imitation, not against a node that already holds the
     credential.
 
+    No mark is written while a buffer above the descriptors may still hold
+    text (a flush failed): a mark tells the server the control's text has
+    all come out, and that text would come after it, when a later flush
+    succeeds. With no mark, the server keeps masking the control until the
+    engine's output ends.
+
     Args:
         token: The release's token, already checked (``_RELEASE_TOKEN``).
     """
-    _flush_above_descriptors()
+    if not _flush_above_descriptors():
+        return
     line = f'{CONST_RELEASE_MARK_PREFIX}{token}\n'.encode('ascii')
     for fd in (1, 2):
         rest = line

@@ -2635,7 +2635,7 @@ def _descriptors(monkeypatch, held_stdout=''):
             stdout=stdout, stderr=_HeldStream(2, events), __stdout__=None, __stderr__=None, platform='linux'
         ),
     )
-    monkeypatch.setattr(data_conn, '_flush_c_stdio', lambda: events.append(('fflush', None)))
+    monkeypatch.setattr(data_conn, '_flush_c_stdio', lambda: events.append(('fflush', None)) or True)
     monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key, global_key: events.append(('release', key)))
     return events, stdout
 
@@ -2755,6 +2755,80 @@ async def test_a_mark_waits_for_the_controls_last_pipe_and_follows_the_teardown_
     ]
     pipes.returned(caller)  # a return with nothing out writes nothing more
     assert len(events) == 5
+
+
+class _StuckStream(_HeldStream):
+    """A stream whose flush fails and keeps its text: the text reaches the descriptor only at a later flush."""
+
+    def flush(self):
+        if self.held:
+            raise OSError('the buffer could not be written out')
+
+
+@pytest.mark.asyncio
+async def test_no_mark_is_written_while_a_python_streams_teardown_text_is_still_held(monkeypatch):
+    """
+    A flush that fails keeps the control's teardown text above the descriptor, where a later flush (another
+    control's release, the exit) writes it out: a mark now would tell the server that text was all out, and it
+    would stop masking it. No mark: the server keeps masking the control until the engine's output ends.
+    """
+    events, _ = _descriptors(monkeypatch)
+    data_conn.sys.stdout = _StuckStream(1, events, 'endGlobal closed session placeholder-KEY\n')
+
+    body = await _release_marked(_RELEASE_ID)
+
+    assert body == {'controlId': _MARKED, 'released': True}
+    assert not [event for event in events if event[0] == 'write' and event[2] == _MARK_LINE]
+
+
+@pytest.mark.asyncio
+async def test_no_mark_is_written_while_the_c_runtimes_buffer_may_still_hold_text(monkeypatch):
+    events, _ = _descriptors(monkeypatch)
+    monkeypatch.setattr(data_conn, '_flush_c_stdio', lambda: events.append(('fflush', None)) and False)
+
+    await _release_marked(_RELEASE_ID)
+
+    assert events == [('release', _MARKED), ('fflush', None)]
+
+
+@pytest.mark.asyncio
+async def test_a_closed_stream_holds_nothing_and_withholds_no_mark(monkeypatch):
+    events, _ = _descriptors(monkeypatch)
+    closed = _StuckStream(1, events, 'never written')
+    closed.closed = True
+    data_conn.sys.stdout = closed
+
+    await _release_marked(_RELEASE_ID)
+
+    assert events[-2:] == [('write', 1, _MARK_LINE), ('write', 2, _MARK_LINE)]
+
+
+@pytest.mark.parametrize(
+    ('answer', 'drained'),
+    [(0, True), (-1, False)],
+)
+def test_the_c_runtime_flush_says_whether_its_buffers_went_out(monkeypatch, answer, drained):
+    lib = SimpleNamespace(fflush=_CFunction(lambda stream: answer))
+    monkeypatch.setattr(data_conn, 'sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setattr(
+        data_conn,
+        'ctypes',
+        SimpleNamespace(
+            CDLL=lambda name: lib,
+            c_uint=int,
+            c_void_p=SimpleNamespace(in_dll=lambda library, name: SimpleNamespace(value=0x10)),
+        ),
+    )
+    assert data_conn._flush_c_stdio() is drained
+
+
+def test_a_c_runtime_this_cannot_reach_counts_as_not_drained(monkeypatch):
+    def unreachable(name):
+        raise OSError('no such library')
+
+    monkeypatch.setattr(data_conn, 'sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setattr(data_conn, 'ctypes', SimpleNamespace(CDLL=unreachable))
+    assert data_conn._flush_c_stdio() is False
 
 
 def test_a_closed_pipe_counts_back_after_its_put_back_and_its_hold(monkeypatch):
