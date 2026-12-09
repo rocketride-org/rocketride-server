@@ -149,6 +149,11 @@ class TransportStdio(TransportBase):
         ```
     """
 
+    #: The teardown this transport is running, or None between closes. Declared on the class as
+    #: well as set in ``__init__`` so a subclass that skips the parent init -- the doubles for the
+    #: message parser do -- reads None rather than raising when ``disconnect()`` is called on it.
+    _drain_task: Optional[asyncio.Task] = None
+
     def __init__(self, subprocess: Optional[asyncio.subprocess.Process] = None) -> None:
         """
         Initialize the stdio transport.
@@ -163,6 +168,7 @@ class TransportStdio(TransportBase):
         """
         super().__init__()
         self._process = subprocess
+        self._drain_task: Optional[asyncio.Task] = None
         self._stdout_task: Optional[asyncio.Task] = None
         self._stderr_task: Optional[asyncio.Task] = None
         # The exit line being judged, while it waits for the process's real exit (_exit_frame)
@@ -356,16 +362,28 @@ class TransportStdio(TransportBase):
             self._stdout_task = None
             self._stderr_task = None
 
-    async def disconnect(self) -> None:
+    def disconnect(self) -> asyncio.Task:
         """
-        Disconnect and terminate subprocess monitoring.
+        Initiate a graceful disconnect and return the Task.
 
-        This method gracefully stops subprocess monitoring, cancels any
-        background stream tasks, and cleans up resources. It can be called
-        to terminate subprocess monitoring early.
+        The base declares this return, and documents the two shapes callers use:
 
-        The method is safe to call multiple times - subsequent calls will
-        be ignored if already disconnected.
+            transport.disconnect()          # fire-and-forget
+            await transport.disconnect()    # wait for the whole teardown
+
+        This transport was an ``async def`` returning None, which made the first shape a
+        coroutine nobody awaited: the subprocess was never terminated, the stream tasks were
+        never cancelled, and the only sign was an un-awaited-coroutine warning. A client that
+        holds this transport through the base reaches it by that declaration
+        (``ConnectionMixin._internal_disconnect``), so the declaration is what has to be true.
+
+        Draining is set synchronously, before any suspension, so ``is_draining()`` answers True
+        from the moment the close begins rather than once the task happens to be scheduled.
+
+        Safe to call more than once, which the base also asks for, and this is what makes that
+        true: a second call while the first teardown is still running returns THAT task rather
+        than starting another, so two callers cannot terminate the same subprocess twice and
+        either of them can await the one teardown that is happening.
 
         Connection lifecycle callbacks will be triggered:
         - on_disconnected: Called with graceful disconnection reason
@@ -383,6 +401,21 @@ class TransportStdio(TransportBase):
             After disconnection, the transport cannot be used for communication
             until a new subprocess is accepted via accept() or connect().
             The on_disconnected callback will be triggered.
+
+        Returns:
+            asyncio.Task: the teardown, already running.
+        """
+        self._draining = True
+        if self._drain_task is None or self._drain_task.done():
+            self._drain_task = asyncio.create_task(self._do_disconnect())
+        return self._drain_task
+
+    async def _do_disconnect(self) -> None:
+        """
+        Stop monitoring, cancel the stream tasks, terminate the subprocess, and report it.
+
+        The body ``disconnect()`` runs as a task. A transport that is already disconnected has
+        nothing to do here, so a close that arrives twice is not an error.
         """
         if not self._connected:
             return
