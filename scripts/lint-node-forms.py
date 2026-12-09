@@ -75,6 +75,10 @@ rule:
                        resolve without the central file. A name only that file
                        defines stops the engine at the first one it meets, so
                        every one of them is listed at once.
+  env-variable         a field that declares ``"env"``: the variable a pipeline
+                       was to read its value from (``${ROCKETRIDE_<NAME>}``). No
+                       pipeline takes one: a secret is the node's connection's,
+                       any other value is written in the node's setting.
 
 The last rule is what the cut is gated on: the central file goes, and a name
 resolves to the file's own ``propertyDefinitions`` or to the global name space,
@@ -843,6 +847,45 @@ def unresolved_properties(parsed: dict) -> list[Finding]:
     return out
 
 
+def env_declarations(parsed: dict) -> list[Finding]:
+    """
+    Every ``"env"`` a service file declares on a field, anywhere in it.
+
+    A field's ``"env"`` named the variable a pipeline was to fill it from, as ``${ROCKETRIDE_<NAME>}``; the node
+    form offered the placeholder and the integrations catalog wrote it into pipelines. No pipeline takes a
+    placeholder, so no field declares one.
+
+    Args:
+        parsed: ``{name: parsed file}``.
+
+    Returns:
+        One finding per declaration, naming where it is and the variable.
+    """
+    out: list[Finding] = []
+
+    def walk(node, where: str, name: str) -> None:
+        if isinstance(node, dict):
+            value = node.get('env')
+            if isinstance(value, str):
+                out.append(
+                    Finding(
+                        'env-variable',
+                        name,
+                        f'{where or "the file"} declares "env": "{value}": no pipeline takes a variable; a secret '
+                        "is the node's connection's, any other value is written in the node's setting",
+                    )
+                )
+            for key, child in node.items():
+                walk(child, f'{where}.{key}' if where else str(key), name)
+        elif isinstance(node, list):
+            for index, child in enumerate(node):
+                walk(child, f'{where}[{index}]', name)
+
+    for name in sorted(parsed):
+        walk(parsed[name], '', name)
+    return out
+
+
 def parse_all(root, rev: str | None = None, problems: list | None = None) -> dict:
     """
     Every service file under one repository root, parsed.
@@ -887,6 +930,7 @@ def lint(root, rev: str | None = None, secrets: dict | None = None) -> list[Find
             continue
         out.extend(check_form(name, service, context, forms))
     out.extend(unresolved_properties(parsed))
+    out.extend(env_declarations(parsed))
     return out
 
 

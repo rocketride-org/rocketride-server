@@ -765,3 +765,46 @@ def test_every_catalog_form_passes_the_lint():
     found = LINT.lint(ROOT)
 
     assert not found, '\n'.join(f'  {finding}' for finding in found)
+
+
+# =============================================================================
+# No field declares a variable
+# =============================================================================
+
+
+def test_a_field_that_declares_a_variable_is_refused_wherever_it_sits(tmp_path):
+    """An "env" on a field, at the top, in a definition or inside a branch, is reported with where and which."""
+    service = form()
+    service['propertyDefinitions']['thing.key']['env'] = 'ROCKETRIDE_THING_KEY'
+    service['propertyDefinitions']['thing.mode'] = {
+        'type': 'string',
+        'enum': {'cloud': {'properties': [{'name': 'token', 'type': 'string', 'env': 'ROCKETRIDE_THING_TOKEN'}]}},
+    }
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    found = [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'env-variable']
+
+    assert [(finding.file, finding.detail.split(' declares ')[0]) for finding in found] == [
+        ('a_node/services.json', 'propertyDefinitions.thing.key'),
+        ('a_node/services.json', 'propertyDefinitions.thing.mode.enum.cloud.properties[0]'),
+    ]
+    assert 'ROCKETRIDE_THING_KEY' in found[0].detail and "the node's connection" in found[0].detail
+
+
+def test_a_member_named_env_that_holds_no_variable_name_is_not_a_declaration(tmp_path):
+    """A default holding an environment map (an MCP server's, say) is a value, not a variable declaration."""
+    service = form()
+    service['propertyDefinitions']['thing.servers'] = {'type': 'object', 'default': {'env': {'PATH': '/usr/bin'}}}
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    assert [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'env-variable'] == []
+
+
+def test_no_service_file_in_the_tree_declares_a_variable():
+    """Before: 59 declarations in 31 files. A pipeline takes no ${ROCKETRIDE_...}, so no field offers one."""
+    found = sorted(
+        f'{finding.file}: {finding.detail.split(" declares ")[0]}'
+        for finding in LINT.env_declarations(LINT.parse_all(ROOT))
+    )
+
+    assert found == []

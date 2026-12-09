@@ -110,7 +110,6 @@
 			"title": "Bearer token",
 			"description": "Sent as \"Authorization: Bearer <token>\". Use a placeholder such as ${ROCKETRIDE_GITHUB_TOKEN} so the secret never leaves the engine.",
 			"secret": true,
-			"env": "ROCKETRIDE_HTTP_REQUEST_TOKEN",
 			"required": true
 		},
 		"http_request.authUsername": {
@@ -123,7 +122,6 @@
 			"title": "Basic auth password",
 			"description": "A ${ROCKETRIDE_*} placeholder keeps it on the engine. May be empty.",
 			"secret": true,
-			"env": "ROCKETRIDE_HTTP_REQUEST_PASSWORD",
 			"optional": true
 		},
 		"http_request.authHeaderName": {
@@ -137,7 +135,6 @@
 			"title": "API key value",
 			"description": "Value sent in the API key header. A ${ROCKETRIDE_*} placeholder keeps it on the engine.",
 			"secret": true,
-			"env": "ROCKETRIDE_HTTP_REQUEST_APIKEY",
 			"required": true
 		},
 		"http_request.apiUrl": {

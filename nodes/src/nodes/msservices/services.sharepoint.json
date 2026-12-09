@@ -60,7 +60,6 @@
 			"title": "Client secret",
 			"description": "Application client secret.",
 			"secret": true,
-			"env": "ROCKETRIDE_SHAREPOINT_CLIENT_SECRET",
 			"required": true
 		}
 	},

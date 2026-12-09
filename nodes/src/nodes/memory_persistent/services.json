@@ -46,7 +46,6 @@
 		"memory_persistent.redis_host": {
 			"type": "string",
 			"title": "Redis Host",
-			"env": "ROCKETRIDE_MEMORY_PERSISTENT_REDIS_HOST",
 			"description": "Redis server hostname",
 			"default": "localhost",
 			"minLength": 1
@@ -54,7 +53,6 @@
 		"memory_persistent.redis_port": {
 			"type": "integer",
 			"title": "Redis Port",
-			"env": "ROCKETRIDE_MEMORY_PERSISTENT_REDIS_PORT",
 			"description": "Redis server port",
 			"default": 6379,
 			"minimum": 1,
@@ -64,8 +62,7 @@
 			"type": "string",
 			"title": "Redis Password",
 			"description": "Redis server password (leave empty for no auth)",
-			"secret": true,
-			"env": "ROCKETRIDE_MEMORY_PERSISTENT_REDIS_PASSWORD"
+			"secret": true
 		},
 		"memory_persistent.session_ttl_hours": {
 			"type": "number",

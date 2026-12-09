@@ -102,8 +102,7 @@
 			"type": "string",
 			"title": "Password",
 			"description": "Password to connect to the ClickHouse server",
-			"secret": true,
-			"env": "ROCKETRIDE_DB_CLICKHOUSE_PASSWORD"
+			"secret": true
 		},
 		"clickhouse.database": {
 			"type": "string",
