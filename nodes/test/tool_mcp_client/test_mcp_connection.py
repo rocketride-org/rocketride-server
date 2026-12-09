@@ -26,7 +26,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from .test_one_http_client_per_caller import _Client, _Config
+from test_one_http_client_per_caller import _Client, _Config
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_mcp_client'
 
