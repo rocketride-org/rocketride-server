@@ -4373,7 +4373,7 @@ def test_n8ns_own_verify_tls_setting_is_a_named_exception_in_its_two_request_cal
     # In tool_n8n/n8n_client.py, call's request and preflight's get carry the node's Verify TLS setting
     found = outbound_found(named_node(tmp_path / 'a', 'tool_n8n', {'n8n_client.py': _N8N}))
     assert found == [('n8n_client.py', 14, 'verify=')]
-    # Another file of the node, or another node, still warns on all three
+    # Another file of the node, or another node, still finds all three
     other_file = outbound_found(named_node(tmp_path / 'b', 'tool_n8n', {'IInstance.py': _N8N}))
     assert [line for _, line, _ in other_file] == [6, 10, 14]
     other_node = outbound_found(named_node(tmp_path / 'c', 'tool_zapier', {'n8n_client.py': _N8N}))
