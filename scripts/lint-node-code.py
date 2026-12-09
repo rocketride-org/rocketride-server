@@ -125,7 +125,7 @@ import sys
 import tokenize
 from dataclasses import dataclass
 from pathlib import Path
-from typing import AbstractSet, Dict, FrozenSet, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import AbstractSet, Dict, FrozenSet, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 # =============================================================================
 # Vocabulary
@@ -413,6 +413,48 @@ OUTBOUND_HELPERS = frozenset(
 
 #: The definitions whose body is a scope of its own (a comprehension's variables are counted in the scope around it).
 OUTBOUND_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
+class OutboundException(NamedTuple):
+    """One named exception to outbound-client: a site that matches is not a client's own trust or environment."""
+
+    #: The node folder the exception holds in.
+    node: str
+    #: The file's name within it, or None for any of its files.
+    file: Optional[str]
+    #: The calls it covers: a dotted name (``certifi.where``) matches exactly, a bare one (``db``) is also any
+    #: ``<something>.db``.
+    calls: Tuple[str, ...]
+    #: The keyword it covers, or None for the call itself (a call OUTBOUND_ROOT_CALLS names).
+    keyword: Optional[str]
+    #: The function the site must sit in, or None for anywhere in the file.
+    function: Optional[str]
+    #: Why the site is not what the rule is about, said where a reader of the rule looks.
+    reason: str
+
+
+#: The outbound-client rule's named exceptions. Each is as narrow as its reason: one node, the calls the reason is
+#: about, and where it says so, one file and one function. The same code anywhere else still warns.
+OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
+    OutboundException(
+        node='graph_arango',
+        file=None,
+        calls=('db', 'open_database'),
+        keyword='verify',
+        function=None,
+        reason="python-arango's db(..., verify=) pings the server and authenticates now; it is not certificate "
+        'checking (the node passes it through its own open_database)',
+    ),
+    OutboundException(
+        node='tool_google_workspace',
+        file='google_client.py',
+        calls=('certifi.where',),
+        keyword=None,
+        function='_ca_certs',
+        reason="the roots of the Google API transports, which reach only Google's own public API and token hosts: "
+        "certifi's, the ones httplib2 picks itself when the environment names none",
+    ),
+)
 
 #: Rules whose findings are printed and not yet counted: a run with only these exits 0.
 WARN_RULES = frozenset({'outbound-client'})
@@ -2295,6 +2337,44 @@ class FileLint:
         found = self.scope_bindings(self.scope_of(use, parents), use.id, parents)
         return bool(found) and all(kind == 'value' and self.helper_trust(value, parents) for kind, value in found)
 
+    def outbound_excepted(
+        self, call: ast.Call, name: Optional[str], keyword: Optional[str], parents: Dict[ast.AST, ast.AST]
+    ) -> bool:
+        """
+        Whether a site is one of OUTBOUND_EXCEPTIONS: its node, file, call, keyword and enclosing function all match.
+
+        Args:
+            call: The call at the site.
+            name: The call's dotted name.
+            keyword: The keyword at the site, or None for the call itself.
+            parents: Each node's parent in this file's tree.
+
+        Returns:
+            True when a named exception covers the site.
+        """
+        if not name:
+            return False
+        node, _, file = self.rel.partition('/')
+        function = None
+        current = parents.get(call)
+        while current is not None and not isinstance(current, ast.Module):
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                function = current.name
+                break
+            current = parents.get(current)
+        for exception in OUTBOUND_EXCEPTIONS:
+            if exception.node != node or exception.keyword != keyword:
+                continue
+            if exception.file is not None and exception.file != file:
+                continue
+            if exception.function is not None and exception.function != function:
+                continue
+            if any(
+                name == covered or ('.' not in covered and name.endswith('.' + covered)) for covered in exception.calls
+            ):
+                return True
+        return False
+
     def outbound_client(self) -> None:
         """A client's environment, trust roots or verification written in node code, not taken from outbound.
 
@@ -2316,7 +2396,8 @@ class FileLint:
                 continue
             name = dotted_name(node.func)
             if name in OUTBOUND_ROOT_CALLS:
-                self.add('outbound-client', node, f'{name}() in node code: {OUTBOUND_ADVICE}')
+                if not self.outbound_excepted(node, name, None, parents):
+                    self.add('outbound-client', node, f'{name}() in node code: {OUTBOUND_ADVICE}')
                 continue
             helper = None
             for keyword in node.keywords:
@@ -2335,6 +2416,9 @@ class FileLint:
                     if self.bound_only_from_helpers(keyword.value, parents):
                         # The same, through a name its own scope binds only from a helper's call
                         continue
+                if self.outbound_excepted(node, name, keyword.arg, parents):
+                    # A named exception (OUTBOUND_EXCEPTIONS): not a client's own trust or environment
+                    continue
                 self.add('outbound-client', keyword.value, f'{keyword.arg}= in node code: {OUTBOUND_ADVICE}')
 
     # -------------------------------------------------------------------------
