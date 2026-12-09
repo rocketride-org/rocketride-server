@@ -3782,6 +3782,39 @@ def test_uuid_arrays_and_hstores_are_written_from_their_text_as_the_codec_writes
         database._uuid_json('A' * 36)
 
 
+def _assert_uuid_array_answered_where_it_fits(array_json, size: int) -> None:
+    """
+    A uuid[] of ``size`` bytes of text is answered within three times its reply at peak, and refused one byte short.
+
+    Args:
+        array_json: The writer (``database._array_json``, or a stand-in with its signature).
+        size: The array's text size in bytes.
+    """
+    count = size // 37
+    uuids = '{' + ','.join(_uuid_text(n) for n in range(count)) + '}'
+    tracemalloc.start()
+    try:
+        written = array_json(uuids, database.MAX_RESULT_BYTES, _UUID_ARRAY_PLAN, None)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert written is not None
+    assert peak < 3 * len(written), f'{size} bytes: peak {peak / len(written):.2f} times the reply'
+    assert len(written) == len(uuids) + 2 * count <= database.MAX_RESULT_BYTES
+    assert written.startswith(f'["{_uuid_text(0)}",') and written.endswith(f',"{_uuid_text(count - 1)}"]')
+    # The mutation pair: a reply one byte past its room is refused as it is written, holding no more than it wrote
+    room = len(written) - 1
+    del written
+    tracemalloc.start()
+    try:
+        refused = array_json(uuids, room, _UUID_ARRAY_PLAN, None)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert refused is None
+    assert peak < 3 * len(uuids), f'{size} bytes refused: peak {peak / len(uuids):.2f} times the text'
+
+
 #: The one cap the quick sizes are answered within: the bounds are ratios, so a 1 MiB cap shows what the 64 MiB one
 #: would (minutes to trace under coverage)
 _QUICK_CAP = 1024 * 1024
@@ -3793,7 +3826,7 @@ _QUICK_CAP = 1024 * 1024
         (128 * 1024, _QUICK_CAP),
         (512 * 1024, _QUICK_CAP),
         (960 * 1024, _QUICK_CAP),
-        pytest.param(60 * 1048576, None, marks=pytest.mark.slow),
+        *(pytest.param(mib * 1048576, None, marks=pytest.mark.slow) for mib in (8, 32, 60)),
     ],
 )
 def test_uuid_arrays_are_answered_where_the_reply_fits(size, cap, monkeypatch):
@@ -3801,31 +3834,23 @@ def test_uuid_arrays_are_answered_where_the_reply_fits(size, cap, monkeypatch):
     # built an object a uuid, and a later list of strings held a copy of each). Its
     # reply is the text and two quotes a uuid: 128, 512 and 960 KiB of text are answered within a 1 MiB cap. The
     # bounds are ratios, so this cap shows what the 64 MiB one would; from 128 KiB the one slice of pieces held
-    # besides the output (_PIECES) is well inside them. The slow step answers 60 MiB within the real 64 MiB cap, a
-    # reply near it answered for real, not only shown to add up
+    # besides the output (_PIECES) is well inside them. The slow step answers 8, 32 and 60 MiB within the real 64 MiB
+    # cap (60 MiB a reply near it), where each took minutes under tracemalloc on a small runner
     if cap is not None:
         monkeypatch.setattr(database, 'MAX_RESULT_BYTES', cap)
-    count = size // 37
-    uuids = '{' + ','.join(_uuid_text(n) for n in range(count)) + '}'
-    tracemalloc.start()
-    try:
-        written = database._array_json(uuids, database.MAX_RESULT_BYTES, _UUID_ARRAY_PLAN, None)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert written is not None and peak < 3 * len(written), (size, peak / len(uuids))
-    assert len(written) == len(uuids) + 2 * count <= database.MAX_RESULT_BYTES
-    assert written.startswith(f'["{_uuid_text(0)}",') and written.endswith(f',"{_uuid_text(count - 1)}"]')
-    # The mutation pair: a reply one byte past its room is refused as it is written, holding no more than it wrote
-    room = len(written) - 1
-    del written
-    tracemalloc.start()
-    try:
-        refused = database._array_json(uuids, room, _UUID_ARRAY_PLAN, None)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert refused is None and peak < 3 * len(uuids), peak
+    _assert_uuid_array_answered_where_it_fits(database._array_json, size)
+
+
+def test_a_uuid_array_writer_that_keeps_each_uuid_fails_the_peak_ratio():
+    # The check above, on a stand-in shaped like the old path: a string kept per uuid, then the reply built from them.
+    # Memory kept a uuid costs more than the uuid's own text, so the peak passes three times the reply
+    def keeping_each_uuid(text, room, plan, _context):
+        kept = text[1:-1].split(',')
+        written = '[' + ','.join([f'"{uuid}"' for uuid in kept]) + ']'
+        return written if len(written) <= room else None
+
+    with pytest.raises(AssertionError, match='times the reply'):
+        _assert_uuid_array_answered_where_it_fits(keeping_each_uuid, 1048576)
 
 
 def test_an_hstore_is_written_pair_by_pair_with_no_dict_and_no_four_times_bound():
