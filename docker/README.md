@@ -15,7 +15,7 @@
 # Change into the docker directory
 cd docker
 
-# Copy the environment template, then set RR_APIKEY in .env
+# Copy the environment template, then set ROCKETRIDE_APIKEY in .env
 # (the engine in Docker refuses to start without it)
 cp .env.example .env
 
@@ -97,7 +97,7 @@ All configurable values are set via environment variables. See `.env.example`
 for the full list. Copy it to `.env` and customise as needed.
 
 **Security note**: Default passwords in `.env.example` are placeholder values.
-Change all passwords before any non-local deployment. Set `RR_APIKEY` to a random
+Change all passwords before any non-local deployment. Set `ROCKETRIDE_APIKEY` to a random
 value (`openssl rand -hex 32`); clients send the same value as `ROCKETRIDE_APIKEY`.
 
 ## Volumes
