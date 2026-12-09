@@ -67,14 +67,27 @@ ROCKETRIDE_CORE_API bool printableEnvKeys(TextView keys) noexcept;
 ///		The `$ENV[...]` text, as it sits
 ///	@param[in]	length
 ///		Its length in characters
-///	@param[in]	keyMissing
-///		True when a named variable is not set in this process, which is the
-///		second reason an expansion may not proceed
+///	@param[in]	why
+///		Which of the three reasons an expansion may not proceed
 ///	@returns
 ///		True when the expansion must not proceed
 //-----------------------------------------------------------------------------
+
+//-----------------------------------------------------------------------------
+/// @details
+///		WHY AN ENVIRONMENT READ DID NOT PROCEED. A `bool keyMissing` carried
+///		this before and could only say two things; a value that is SET and
+///		too long to read is neither of them, and reporting it as "no value
+///		is set" sent a person looking for a variable that is right there
+//-----------------------------------------------------------------------------
+enum class EnvRefusal {
+    Sealed,   ///< A hosted engine does not read its environment after start
+    NotSet,   ///< No variable of that name in this process
+    TooLong   ///< Set, and past plat::EnvValueMax
+};
+
 ROCKETRIDE_CORE_API bool refuseEnvRead(const char *text, size_t length,
-                                       bool keyMissing) noexcept;
+                                       EnvRefusal why) noexcept;
 
 // Vars is a contextual macro expansion utility to expand
 // custom keys enclosed by %'s
@@ -204,7 +217,8 @@ private:
             // is thrown either - this is noexcept and its callers are
             // everywhere - so the record is the log line and the refusal
             // belongs to whoever can fail the task
-            if (refuseEnvRead(val.data(), val.size(), false)) return val;
+            if (refuseEnvRead(val.data(), val.size(), EnvRefusal::Sealed))
+                return val;
 
             string::Str<ChrT, TraitsT, AllocT> res(val.get_allocator());
 
@@ -217,23 +231,35 @@ private:
             // name in one task's configuration called std::abort() and took
             // the process down with every other task running in it.
             //
-            // Nothing is expanded unless all of them are set, so the
-            // multi-key form keeps the meaning it had - a concatenation of
-            // every value, never a partial one
-            bool missing = false;
+            // AND A KEY THAT IS SET BUT TOO LONG IS ITS OWN ANSWER, not
+            // "no value is set". The read used to lose a value of 1,024
+            // characters or more on Windows, so `$ENV[PATH]` was reported
+            // as unset on a machine whose PATH is 1,451 characters; the
+            // read now reports the three outcomes apart and this says
+            // which one it met. The first key to fail decides, because
+            // nothing is expanded unless all of them are read - the
+            // multi-key form keeps the meaning it had, a concatenation of
+            // every value and never a partial one
+            auto worst = plat::EnvRead::Set;
             for (auto key : string::extract(keys, '[', ']').split(',')) {
-                auto env = plat::env(key);
-                if (!env) {
-                    missing = true;
-                    break;
-                }
-                res += env;
+                // Built from the characters, not converted as a view: this
+                // is a template over several string traits, and only the
+                // pointer-and-length constructor takes all of them
+                Text value;
+                worst = plat::envValue(Text{key.data(), key.size()}, value);
+                if (worst != plat::EnvRead::Set) break;
+                res += value;
             }
 
             // Left exactly as written, and recorded once. The task-side
             // check fails the task that carries it, naming the member
-            if (missing || !res)
-                if (refuseEnvRead(val.data(), val.size(), true)) return val;
+            if (worst == plat::EnvRead::TooLong) {
+                if (refuseEnvRead(val.data(), val.size(), EnvRefusal::TooLong))
+                    return val;
+            } else if (worst != plat::EnvRead::Set || !res) {
+                if (refuseEnvRead(val.data(), val.size(), EnvRefusal::NotSet))
+                    return val;
+            }
 
             val = res.append(trailing);
         }
