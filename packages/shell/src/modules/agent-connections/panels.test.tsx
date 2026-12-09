@@ -1226,6 +1226,9 @@ test('a held optional secret is removed on save, said above the form until then,
 	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h' });
 	await settle();
 	assert.deepEqual(api.secretsOf(created.id), {});
+	// The held list is read again after the save: once that read answers, the form holds none
+	panel.render();
+	await settle();
 	tree = panel.render();
 	assert.deepEqual((propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).heldSecrets, []);
 });
