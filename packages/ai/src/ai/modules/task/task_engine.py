@@ -3494,6 +3494,12 @@ class TaskEngine(DAPBase):
         binding = self._bindings.pop(correlation_id, None)
         if binding is not None and binding.trace_id is not None and self._task_metrics is not None:
             self._task_metrics.end_tree(binding.trace_id)
+        # Its streams' held-back tails go out now (masked when they could be the start of a held value)
+        if binding is not None and binding.trace_id is not None and self.__dict__.get('_held_sse_tails'):
+            try:
+                asyncio.get_running_loop().create_task(self._flush_sse_tails(binding.trace_id))
+            except RuntimeError:
+                self._sse_tails().clear()
         # Its door handles close with it, rolling back (R7 §7.2), on the core's loop: whether or not this one runs
         from ai.egress.doors.service import end_binding as end_door_binding
 
@@ -4778,6 +4784,79 @@ class TaskEngine(DAPBase):
             withheld = {**event, 'body': credential_scrub.WITHHELD}
             return withheld, withheld
 
+    def _sse_tails(self) -> Dict[Tuple[Any, Any, Tuple[Any, ...]], Tuple[str, Dict[str, Any]]]:
+        """Each streamed text's held-back tail, by (trace, message type, member path), with the last message's shape."""
+        return self.__dict__.setdefault('_held_sse_tails', {})
+
+    def _hold_back_sse(self, message: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        A streamed node-to-UI message with each text's tail held back while it could still start a held value.
+
+        Per stream (the request tree, the message type and the member's path in ``data``), the text the last
+        message held back is put in front of this one's, and the longest tail that is the start of a held value of
+        the tree's owner (but not a whole one) is held back again; the rest goes out at once, and a whole value in it
+        is masked (or sealed, for the run log) as every value is. A stream of a control that holds no value, with
+        nothing held back, goes out unchanged. What a tree still holds back when it ends goes out then
+        (:meth:`_flush_sse_tails`).
+
+        Args:
+            message: The ``apaevt_sse`` event.
+
+        Returns:
+            The message to forward (a copy when anything was held back or put back).
+        """
+        body = message.get('body')
+        data = body.get('data') if isinstance(body, dict) else None
+        if not isinstance(data, Mapping):
+            return message
+        trace, kind = body.get('traceId'), body.get('type')
+        tails = self._sse_tails()
+        forms = credential_scrub.held_forms(self._event_masking_keys(body))
+        if not forms and not any(held[0] == trace and held[1] == kind for held in tails):
+            return message
+
+        def walk(value: Any, path: Tuple[Any, ...]) -> Any:
+            if isinstance(value, str):
+                stream = (trace, kind, path)
+                text = tails.pop(stream, ('', None))[0] + value
+                tail = credential_scrub.held_prefix_tail(text, forms)
+                if tail:
+                    tails[stream] = (tail, message)
+                    return text[: len(text) - len(tail)]
+                return text
+            if isinstance(value, Mapping):
+                return {name: walk(item, path + (name,)) for name, item in value.items()}
+            if isinstance(value, list):
+                return [walk(item, path + (index,)) for index, item in enumerate(value)]
+            return value
+
+        return {**message, 'body': {**body, 'data': walk(data, ())}}
+
+    async def _flush_sse_tails(self, trace: Any) -> None:
+        """
+        A request tree ended: each of its streams' held-back tails goes out, in a last message of the same shape.
+
+        A tail of :data:`credential_scrub.MIN_TAIL` characters or more is the start of a held value the stream never
+        finished: it goes out ``***``, as a cut value's tail does; a shorter one as it is.
+
+        Args:
+            trace: The tree's bare trace counter.
+        """
+        tails = self._sse_tails()
+        for stream in [stream for stream in tails if stream[0] == trace]:
+            tail, template = tails.pop(stream)
+            if template is None:
+                continue
+            text = credential_scrub.MASK if len(tail) >= credential_scrub.MIN_TAIL else tail
+            data: Any = text
+            for name in reversed(stream[2]):
+                data = {name: data} if not isinstance(name, int) else [data]
+            body = {**template.get('body', {}), 'data': data if isinstance(data, dict) else {'text': text}}
+            try:
+                await self._forward_task_event(EVENT_TYPE.SSE, {**template, 'body': body})
+            except Exception as e:
+                self.debug_message(f'A held-back streamed tail could not be sent: {type(e).__name__}')
+
     def _stamp_control_identity(self, key: str, body: Dict[str, Any]) -> None:
         """
         Stamp the receiving control's identity on its copy of an event.
@@ -5614,7 +5693,9 @@ class TaskEngine(DAPBase):
             await self._forward_task_event(EVENT_TYPE.FLOW, flow, numbered=fold)
         # Handle real-time node-to-UI SSE messages (pass-through, no status tracking)
         elif event_type == 'apaevt_sse':
-            await self._forward_task_event(EVENT_TYPE.SSE, message)
+            # A streamed value can arrive a few characters per message: each text holds back only the tail that
+            # could still start one of its owner's held values, so the masking below sees every value whole
+            await self._forward_task_event(EVENT_TYPE.SSE, self._hold_back_sse(message))
 
         # Handle debug output
         elif event_type == 'output':
