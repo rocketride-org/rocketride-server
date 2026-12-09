@@ -102,6 +102,14 @@ directory and never imports it. One check per rule of the contract:
                    defined in a node's ``close`` or a method it calls through
                    ``self.<m>()``: the rules above do not follow them, so each
                    is refused instead of modelled.
+  outbound-client  a ``trust_env=`` or ``verify=`` keyword, or a call to
+                   ``certifi.where``, ``ssl.create_default_context`` or
+                   ``ssl.SSLContext``, in node code: a client's environment,
+                   trust roots and verification come from
+                   ``ai.common.utils.outbound``, so the operator's outbound
+                   proxy and CA bundle apply. WARNS only (printed as
+                   ``warning:``, not counted in the exit) until every node
+                   takes them from there.
 
 The checks are best-effort static analysis: they refuse the patterns, they do
 not prove their absence. The runtime half is the two-replica test (plan 4.3).
@@ -117,7 +125,7 @@ import sys
 import tokenize
 from dataclasses import dataclass
 from pathlib import Path
-from typing import AbstractSet, Dict, FrozenSet, Iterable, Iterator, List, Optional, Set
+from typing import AbstractSet, Dict, FrozenSet, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 # =============================================================================
 # Vocabulary
@@ -164,6 +172,64 @@ MEMO_DECORATORS = {'lru_cache', 'cache', 'cached'}
 
 #: Names whose value is the node's configuration (the taint sources).
 CONFIG_NAMES = {'config', 'settings', 'connConfig'}
+
+#: What a credential reaches node code through: the server's call for one, the fields it holds, the
+#: node's own list of them, and the names a node keeps them under. A memoised function called with a
+#: value from any of these holds a credential for the life of the process, keyed across controls --
+#: the same rule as the config one, and worse, because the key is the secret itself.
+CREDENTIAL_NAMES = {'credentials', 'creds', 'secrets', 'apikey', 'api_key', 'token', 'secret'}
+
+#: A name that is a credential only when it is read off one: a schema's own ``fields`` is a schema's,
+#: so ``SCHEMA.fields`` is nothing of the kind, while ``creds.fields['pat']`` is.
+CREDENTIAL_OF_A_CREDENTIAL = {'fields'}
+
+#: The HTTP clients a node builds for itself, by the name the call is written with: httpx's and
+#: httpx2's own, and the wrappers the OpenAI and Anthropic SDKs offer around them. Every one of
+#: these takes ``trust_env`` and ``cookies``, so every one of them is given both.
+HTTPX_CLIENTS = {'Client', 'AsyncClient', 'DefaultHttpxClient', 'DefaultAsyncHttpxClient'}
+
+#: The two of those that are an httpx client whoever offers them: the OpenAI and Anthropic SDKs
+#: both export the same wrapper, and neither name means anything else.
+HTTPX_WRAPPERS = {'DefaultHttpxClient', 'DefaultAsyncHttpxClient'}
+
+#: The modules whose ``Client`` and ``AsyncClient`` are HTTP clients. A ``Client`` from anywhere
+#: else (google-cloud-storage's, firestore's) is a different thing and takes neither argument.
+HTTPX_MODULES = {'httpx', 'httpx2'}
+
+#: What a cookie argument may name for the store to be one that keeps nothing: the shared helpers,
+#: and aiohttp's jar that holds nothing by construction. A jar spelled out in the node is read for
+#: its POLICY instead (see ``refusing_policy``), because ``CookieJar()`` takes the library's
+#: default, whose ``allowed_domains`` is unset and admits every domain.
+NO_COOKIE_SOURCES = {'no_cookies', 'cookies_refused', 'no_cookie_session', 'DummyCookieJar'}
+
+#: The jars a node may build itself, which answer the rule only with the refusing policy on them.
+COOKIE_JARS = {'CookieJar', 'FileCookieJar', 'MozillaCookieJar', 'LWPCookieJar'}
+
+#: A header that carries a credential and is NOT ``Authorization``, which httpx and httpx2 drop by
+#: themselves when a redirect leaves the origin. One of these on a client that follows redirects
+#: travels to whatever host the redirect names unless the node takes it off itself.
+CREDENTIAL_HEADERS = ('api-key', 'apikey', 'api_key', 'x-api', 'token', 'secret', 'x-auth', 'cookie', 'session')
+
+#: The ways ``requests`` sends without a session. Each builds a session for the one call, with the
+#: environment read and the default cookie policy, and throws it away -- so a node that reaches for
+#: one gets neither of the two rules a node's client follows, and gets no session to set them on.
+REQUESTS_VERBS = {'get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'request'}
+
+#: How a ``requests`` session is built. ``requests.session()`` is the lower-case factory the
+#: library still exports, and it returns the same class as ``requests.Session()`` -- so a rule that
+#: read only the capital would be answered by six characters.
+REQUESTS_SESSIONS = {'Session', 'session'}
+
+#: The submodules that carry the same API as the package: ``requests.api`` holds the verbs and
+#: ``requests.sessions`` holds the session. The others -- ``codes``, ``adapters``, ``utils``,
+#: ``models``, ``exceptions`` -- hold other things, and reading a name off one of them is not a
+#: request: ``requests.codes.get('ok')`` is a lookup in a table of status names.
+REQUESTS_API_SUBMODULES = {'api', 'sessions'}
+
+#: The tags that say a name IS the library's. A binding inside an import guard's handler must not
+#: take one of these away: ``except ImportError: import shim as requests`` is a fallback for the
+#: library being absent, and reading it as the truth about the name silenced every call below it.
+LIBRARY_TAGS = {'httpx-client', 'httpx-module', 'requests-module', 'requests-session', 'requests-verb'}
 
 #: The caller's identity fields (plan 4.1 rule 7): who a call is for. Whatever a
 #: node persists by identity is keyed by the SERVER (self.state / self.files).
@@ -328,6 +394,104 @@ FLUSH_RELEASE_OK = '# flush-release-ok:'
 #: to write instead: each is refused as unsupported-construct (``TryStar`` is ``except*``, Python 3.11+).
 UNSUPPORTED_STATEMENTS = {'Match': 'match statements; use if/elif', 'TryStar': 'except*; use except'}
 
+#: Calls that pick a client's trust roots, and client keywords or attributes that pick its environment or
+#: verification: node code takes them from ai.common.utils.outbound, so the operator's proxy and CA apply.
+OUTBOUND_ROOT_CALLS = {'certifi.where', 'ssl.create_default_context', 'ssl.SSLContext'}
+OUTBOUND_KEYWORDS = {'trust_env', 'verify'}
+OUTBOUND_ADVICE = (
+    "take a client's settings from ai.common.utils.outbound (httpx_kwargs, requests_kwargs, ssl_context), "
+    "so the operator's outbound proxy and CA bundle apply"
+)
+
+#: The module whose httpx_kwargs a client may be given (**httpx_kwargs(...)) in place of trust_env=False.
+OUTBOUND_MODULE = 'ai.common.utils.outbound'
+#: The helpers of ai.common.utils.outbound whose keywords and values ARE the outbound settings: a
+#: ``verify=`` given to one of them, or one of them given as a client's ``verify=``, is taken from there
+OUTBOUND_HELPERS = frozenset(
+    {'httpx_kwargs', 'requests_kwargs', 'aiohttp_kwargs', 'ssl_context', 'roots_pem', 'with_operator_roots'}
+)
+
+#: The definitions whose body is a scope of its own (a comprehension's variables are counted in the scope around it).
+OUTBOUND_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
+class OutboundException(NamedTuple):
+    """One named exception to outbound-client: a site that matches is not a client's own trust or environment."""
+
+    #: The node folder the exception holds in.
+    node: str
+    #: The file's name within it, or None for any of its files.
+    file: Optional[str]
+    #: The calls it covers: a dotted name (``certifi.where``) matches exactly, a bare one (``db``) is also any
+    #: ``<something>.db``.
+    calls: Tuple[str, ...]
+    #: The keyword it covers, or None for the call itself (a call OUTBOUND_ROOT_CALLS names).
+    keyword: Optional[str]
+    #: The function the site must sit in, or None for anywhere in the file.
+    function: Optional[str]
+    #: Why the site is not what the rule is about, said where a reader of the rule looks.
+    reason: str
+
+
+#: The outbound-client rule's named exceptions. Each is as narrow as its reason: one node, the calls the reason is
+#: about, and where it says so, one file and one function. The same code anywhere else still warns.
+OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
+    OutboundException(
+        node='graph_arango',
+        file=None,
+        calls=('db', 'open_database'),
+        keyword='verify',
+        function=None,
+        reason="python-arango's db(..., verify=) pings the server and authenticates now; it is not certificate "
+        'checking (the node passes it through its own open_database)',
+    ),
+    OutboundException(
+        node='tool_google_workspace',
+        file='google_client.py',
+        calls=('certifi.where',),
+        keyword=None,
+        function='_ca_certs',
+        reason="the roots of the Google API transports, which reach only Google's own public API and token hosts: "
+        "certifi's, the ones httplib2 picks itself when the environment names none",
+    ),
+    OutboundException(
+        node='tool_n8n',
+        file='n8n_client.py',
+        calls=('request',),
+        keyword='verify',
+        function='call',
+        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+    ),
+    OutboundException(
+        node='tool_n8n',
+        file='n8n_client.py',
+        calls=('get',),
+        keyword='verify',
+        function='preflight',
+        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+    ),
+    OutboundException(
+        node='tool_guild',
+        file='guild_client.py',
+        calls=('request',),
+        keyword='verify',
+        function='call',
+        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+    ),
+    OutboundException(
+        node='store_weaviate',
+        file='weaviate.py',
+        calls=('AdditionalConfig',),
+        keyword='trust_env',
+        function='_additional_config',
+        reason="the weaviate SDK's own knob that keeps its clients off the environment; the operator's proxy "
+        '(Proxies) and CA (the gRPC roots) are given to the same AdditionalConfig from ai.common.utils.outbound',
+    ),
+)
+
+#: Rules whose findings are printed and not yet counted: a run with only these exits 0.
+WARN_RULES = frozenset({'outbound-client'})
+
 
 # =============================================================================
 # Findings
@@ -482,6 +646,328 @@ def call_name(node: ast.AST) -> Optional[str]:
     return None
 
 
+def dotted_name(node: ast.AST) -> Optional[str]:
+    """The name an expression spells, dots included (``certifi.where`` for ``certifi.where``); None for any other."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = dotted_name(node.value)
+        return f'{base}.{node.attr}' if base else None
+    return None
+
+
+def own_statements(body: List[ast.stmt]) -> Iterator[ast.stmt]:
+    """Every statement of ONE scope: into if / try / with / for, never into a nested def or class.
+
+    A name imported inside a function is that function's, so the statements a scope's own imports
+    can be read from are these and no others.
+    """
+    for stmt, _guard in own_statements_guarded(body):
+        yield stmt
+
+
+def own_statements_guarded(body: List[ast.stmt], guard: bool = False) -> Iterator[tuple]:
+    """``own_statements``, saying of each whether it stands in an import guard's handler.
+
+    A name bound in ``except ImportError:`` is not a shadow, it is a fallback:
+
+        try:
+            from requests import get
+        except ImportError:
+            get = None
+
+    That ``get = None`` says what to do when the library is absent, not that this file's ``get``
+    is something else -- so it must not take the import's meaning away, or every call below it
+    goes unreported. A binding anywhere else IS a shadow and does take it away, which is what
+    tells this apart from ``for requests in things`` or a local ``requests = {}``.
+    """
+    for stmt in body:
+        yield stmt, guard
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for field in ('body', 'orelse', 'finalbody'):
+            yield from own_statements_guarded(getattr(stmt, field, None) or [], guard)
+        for handler in getattr(stmt, 'handlers', None) or []:
+            yield from own_statements_guarded(handler.body, guard or catches_missing_import(handler))
+
+
+def catches_missing_import(handler: ast.excepthandler) -> bool:
+    """Whether this handler is one an import guard uses.
+
+    ``ImportError`` and ``ModuleNotFoundError`` name it outright, and a handler that catches
+    everything catches a missing import too: ``except Exception``, ``except BaseException`` and a
+    bare ``except:`` are all written as import guards in the wild. Reading only the two exact names
+    left those spellings as ordinary rebindings, so a ``requests = None`` fallback under one of
+    them took the module's meaning away and every call in the file went unreported -- silence where
+    the rule had reported, which is worse than the false positive it was fixing.
+    """
+    if handler.type is None:
+        return True
+    names = {'ImportError', 'ModuleNotFoundError', 'Exception', 'BaseException'}
+    for sub in ast.walk(handler.type):
+        if isinstance(sub, ast.Name) and sub.id in names:
+            return True
+        if isinstance(sub, ast.Attribute) and sub.attr in names:
+            return True
+    return False
+
+
+def _is_type_checking_test(test: ast.expr) -> bool:
+    """Whether an ``if``'s test is the ``TYPE_CHECKING`` flag, by either spelling.
+
+    ``TYPE_CHECKING`` is False whenever the program actually runs; only a type checker reads the
+    branch as taken. Both ``from typing import TYPE_CHECKING`` and ``typing.TYPE_CHECKING`` are
+    read. A negated or compound test (``if not TYPE_CHECKING``, ``if TYPE_CHECKING and x``) is
+    deliberately NOT read as one: this answer takes a name's run-time binding away, so it is only
+    given for the shape whose meaning is beyond doubt.
+    """
+    if isinstance(test, ast.Name):
+        return test.id == 'TYPE_CHECKING'
+    if isinstance(test, ast.Attribute):
+        return test.attr == 'TYPE_CHECKING'
+    return False
+
+
+def _collect_import_names(
+    body: List[ast.stmt], type_only: bool, under_guard: set, at_run_time: set, aliases: tuple
+) -> None:
+    """Sort this scope's imported names into those only a type checker sees and those that run."""
+    for stmt in body:
+        # A name assigned from importlib is bound at RUN TIME, as surely as an import statement
+        # binds one -- it is the same library under the same name, which is why the rule below
+        # gives it the module's tag. Counting only statements here made the two rules in this
+        # change contradict each other: `if TYPE_CHECKING: import requests` beside
+        # `requests = importlib.import_module('requests')` in a try with a None fallback went
+        # silent, where the same file without the TYPE_CHECKING lines was reported.
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and _import_module_root(getattr(stmt, 'value', None), aliases):
+            targets = [stmt.target] if isinstance(stmt, ast.AnnAssign) else stmt.targets
+            for target in targets:
+                (under_guard if type_only else at_run_time).update(assigned_names(target))
+            continue
+        if isinstance(stmt, ast.Import):
+            (under_guard if type_only else at_run_time).update(
+                alias.asname or alias.name.split('.')[0] for alias in stmt.names
+            )
+            continue
+        if isinstance(stmt, ast.ImportFrom):
+            (under_guard if type_only else at_run_time).update(alias.asname or alias.name for alias in stmt.names)
+            continue
+        # A nested function or class is its own scope, as in own_statements_guarded
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(stmt, ast.If) and _is_type_checking_test(stmt.test):
+            # The body is type-only; the `else` is what runs, so it keeps the enclosing answer
+            _collect_import_names(stmt.body, True, under_guard, at_run_time, aliases)
+            _collect_import_names(stmt.orelse, type_only, under_guard, at_run_time, aliases)
+            continue
+        for field in ('body', 'orelse', 'finalbody'):
+            _collect_import_names(getattr(stmt, field, None) or [], type_only, under_guard, at_run_time, aliases)
+        for handler in getattr(stmt, 'handlers', None) or []:
+            _collect_import_names(handler.body, type_only, under_guard, at_run_time, aliases)
+
+
+def type_only_imports(body: List[ast.stmt]) -> set:
+    """Names this scope imports ONLY under a ``TYPE_CHECKING`` guard, so nothing binds them at all.
+
+    The distinction this draws is between two bindings that look identical and mean opposite
+    things::
+
+        if TYPE_CHECKING:          try:
+            import requests            import requests
+        else:                      except OSError:
+            requests = None            requests = None
+
+    On the left, the ``else`` is the only branch that ever runs: the name is None every time the
+    program executes, a call through it raises ``AttributeError``, and no request is made and no
+    credential goes anywhere -- which is what these rules are about, so silence is the right
+    answer. On the right the import normally SUCCEEDS; the fallback is for the rare failure, so
+    the name does hold the library and the call below it really does reach out.
+
+    Keying on the value alone cannot tell them apart, and a pinned fixture for the left-hand shape
+    is what caught it: ``test_a_type_checking_guard_leaves_the_name_none_at_run_time``, whose
+    docstring says that if it ever starts reporting, that is a change of mind and not a bug fix.
+    """
+    under_guard: set = set()
+    at_run_time: set = set()
+    _collect_import_names(body, False, under_guard, at_run_time, importlib_aliases(body))
+    return under_guard - at_run_time
+
+
+def http_bindings(body: List[ast.stmt], inherited: Dict[str, str], aliases: Optional[tuple] = None) -> Dict[str, str]:
+    """What each name in this scope is bound to, as far as the HTTP-client rules care.
+
+    One word can be two classes in one file -- httpx's ``Client`` in one function and a storage
+    SDK's in another -- so what a call builds is decided by the import visible where the call is
+    written, not by the file's imports as a set. A name bound to anything else is recorded too, so
+    that it shadows a binding of the same name from an enclosing scope.
+    """
+    bound = dict(inherited)
+    #: Names nothing binds at run time, so a None beside them is the whole truth, not a fallback
+    type_only = type_only_imports(body)
+    #: What `importlib` and its `import_module` are called in this FILE, so the rule below can
+    #: ask whether a call IS importlib's rather than whether it is spelled like it. The file's,
+    #: not this scope's: `import importlib` sits at the top and the call is inside a function, so
+    #: a scope-local answer found no alias and silently tagged nothing at all.
+    if aliases is None:
+        aliases = importlib_aliases(body)
+    for stmt, guarded in own_statements_guarded(body):
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                root = alias.name.split('.')[0]
+                name = alias.asname or root
+                # A guard's handler may import a stand-in under the same name. That says what to
+                # use when the library is absent, not what the name means, so it does not take a
+                # library tag away -- the same reading the shadow branch below already applies.
+                if guarded and bound.get(name) in LIBRARY_TAGS:
+                    continue
+                bound[name] = (
+                    'httpx-module' if root in HTTPX_MODULES else 'requests-module' if root == 'requests' else 'other'
+                )
+        elif isinstance(stmt, ast.ImportFrom):
+            module = (stmt.module or '').split('.')[0]
+            for alias in stmt.names:
+                name = alias.asname or alias.name
+                # As above: a fallback import in a guard's handler does not unmake the library's.
+                if guarded and bound.get(name) in LIBRARY_TAGS:
+                    continue
+                if alias.name in HTTPX_WRAPPERS:
+                    bound[name] = 'httpx-client'
+                elif module in HTTPX_MODULES and alias.name in HTTPX_CLIENTS:
+                    bound[name] = 'httpx-client'
+                elif module == 'requests' and alias.name in REQUESTS_SESSIONS:
+                    bound[name] = 'requests-session'
+                elif module == 'requests' and alias.name in REQUESTS_VERBS:
+                    bound[name] = 'requests-verb'
+                elif module == 'requests' and alias.name in REQUESTS_API_SUBMODULES:
+                    # `from requests import sessions` then `sessions.Session()`: the submodule
+                    # carries the same API, so the name it is imported under carries it too
+                    bound[name] = 'requests-module'
+                else:
+                    bound[name] = 'other'
+        elif isinstance(stmt, ast.ClassDef):
+            # class Ours(requests.Session) builds a session as surely as requests.Session does, and
+            # a rule that read only the library's own name would be answered by a subclass.
+            #
+            # The bases are resolved BEFORE the class's own name is bound, because a class may be
+            # named after what it extends: `class Session(Session)` is a subclass of the imported
+            # one, and binding the word first made the base resolve to the class being defined.
+            tag = 'other'
+            for base in stmt.bases:
+                if isinstance(base, ast.Name) and bound.get(base.id) == 'requests-session':
+                    tag = 'requests-session'
+                elif (
+                    isinstance(base, ast.Attribute)
+                    and base.attr in REQUESTS_SESSIONS
+                    # the same receiver test the call check uses, so the two cannot disagree
+                    and bound.get(module_receiver(base.value, bound) or '') == 'requests-module'
+                ):
+                    tag = 'requests-session'
+            # And a stand-in class defined in a guard's handler does not unmake the library's name
+            # either: `except ImportError: class Session: ...` is what to use when it is absent.
+            if guarded and bound.get(stmt.name) in LIBRARY_TAGS:
+                continue
+            bound[stmt.name] = tag
+        else:
+            # Anything else that binds a name SHADOWS an import of that name, and the shadow is
+            # what the call site means: `from requests import get` beside a `def get(...)`, or a
+            # local assignment, is the node's own `get` -- reporting it would fail valid code.
+            shadowed = []
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                shadowed.append(stmt.name)
+            for target in write_targets(stmt):
+                shadowed.extend(assigned_names(target))
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                shadowed.extend(assigned_names(stmt.target))
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    if item.optional_vars is not None:
+                        shadowed.extend(assigned_names(item.optional_vars))
+            value = getattr(stmt, 'value', None)
+            for name in shadowed:
+                # A binding in an import guard's handler is a fallback, not a shadow: it says what
+                # to do when the library is absent. Taking the import's meaning away there left
+                # every call below it unreported, for `requests` and for `from requests import get`
+                # alike. Reading the handler rather than the tag is what tells this apart from a
+                # real shadow of the same word -- `for requests in things` and a local
+                # `requests = {}` still mean the node's own, and are still not reported.
+                if guarded:
+                    continue
+                # Nor does assigning None to the library's own name, wherever it is written. That
+                # is a fallback whatever handler holds it, which is what the handler list cannot
+                # say: `except OSError: requests = None`, or `except _IMPORT_ERRORS:` naming a
+                # tuple constant, is as much a fallback as `except ImportError:` and used to take
+                # the tag away, leaving every call below it silent. Nothing is lost by keeping the
+                # tag: if the import really failed, `requests.get(...)` fails on None at run time,
+                # and a finding on the call is the right answer either way.
+                #
+                # EXCEPT when nothing binds the name at run time in the first place. Under a
+                # `if TYPE_CHECKING:` guard the `else` is the only branch that ever executes, so
+                # the name is None on every run, no call through it can reach the library, and
+                # there is no credential going anywhere to report. That shape and an import
+                # guard's fallback are written identically and mean opposite things, which is why
+                # this asks type_only_imports rather than reading the value again.
+                if bound.get(name) in LIBRARY_TAGS and _is_none_literal(value) and name not in type_only:
+                    continue
+                # A name bound from importlib carries what it imported: `requests =
+                # importlib.import_module('requests')` is the library under its own name, and the
+                # call below it is a call on the library.
+                imported = _import_module_root(value, aliases)
+                if imported is not None:
+                    bound[name] = (
+                        'httpx-module'
+                        if imported in HTTPX_MODULES
+                        else 'requests-module'
+                        if imported == 'requests'
+                        else 'other'
+                    )
+                    continue
+                # Nor does a binding shadow the name its own value reads: `session = session()`
+                # calls the imported one and then rebinds the word to what it returned.
+                if value is not None and any(isinstance(sub, ast.Name) and sub.id == name for sub in ast.walk(value)):
+                    continue
+                bound[name] = 'other'
+    return bound
+
+
+def literal_keys(mapping: ast.Dict) -> Set[str]:
+    """The string keys of a dictionary literal, lower-cased; the others cannot be read."""
+    return {key.value.lower() for key in mapping.keys if isinstance(key, ast.Constant) and isinstance(key.value, str)}
+
+
+def header_mappings(body: List[ast.stmt], visible: Dict[str, Set[str]]) -> Dict[str, Set[str]]:
+    """The header names each name in this scope is bound to, where that can be read at all.
+
+    ``headers = {...}`` on the line above the call is the same mapping as one written inline, and
+    a rule that read only the inline form would report the shorter half of the same code. A name
+    assigned more than once is dropped instead of guessed at: this walker is not flow-sensitive,
+    so the second assignment could be anything, and a finding on a guess is worse than a miss.
+    """
+    bound: Dict[str, Set[str]] = dict(visible)
+    assigned: Dict[str, int] = {}
+    for stmt in own_statements(body):
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else []
+        if isinstance(stmt, ast.AnnAssign):
+            targets = [stmt.target]
+        for target in targets:
+            if isinstance(target, ast.Name):
+                assigned[target.id] = assigned.get(target.id, 0) + 1
+                value = getattr(stmt, 'value', None)
+                bound[target.id] = literal_keys(value) if isinstance(value, ast.Dict) else set()
+            # headers['x-api-key'] = key, which builds the same mapping a line later
+            elif (
+                isinstance(target, ast.Subscript)
+                and isinstance(target.value, ast.Name)
+                and target.value.id in bound
+                and isinstance(target.slice, ast.Constant)
+                and isinstance(target.slice.value, str)
+            ):
+                bound[target.value.id] = bound[target.value.id] | {target.slice.value.lower()}
+    for name, times in assigned.items():
+        if times > 1:
+            bound.pop(name, None)
+    return bound
+
+
 def root_name(node: ast.AST) -> Optional[str]:
     """Return the left-most Name of an attribute / subscript / call chain."""
     while True:
@@ -504,13 +990,33 @@ def is_mutable(expr: Optional[ast.AST]) -> bool:
     return call_name(expr) in MUTABLE_FACTORIES
 
 
+def mentions_names(expr: ast.AST, names: Set[str], tainted: Set[str]) -> bool:
+    """True when ``expr`` reads one of ``names``, as an attribute or a name, or a tainted name."""
+    for sub in ast.walk(expr):
+        if isinstance(sub, ast.Attribute) and sub.attr in names:
+            return True
+        if isinstance(sub, ast.Name) and (sub.id in names or sub.id in tainted):
+            return True
+    return False
+
+
 def mentions_config(expr: ast.AST, tainted: Set[str]) -> bool:
     """True when ``expr`` reads the node's configuration or a name derived from it."""
+    return mentions_names(expr, CONFIG_NAMES, tainted)
+
+
+def mentions_credential(expr: ast.AST, tainted: Set[str]) -> bool:
+    """True when ``expr`` reads a credential the node fetched, or a name derived from one.
+
+    ``fields`` counts only when it is read off a credential: a schema with its own ``fields``
+    tuple is not one, and a lint that said so would refuse code that holds no credential at all.
+    """
+    if mentions_names(expr, CREDENTIAL_NAMES, tainted):
+        return True
     for sub in ast.walk(expr):
-        if isinstance(sub, ast.Attribute) and sub.attr in CONFIG_NAMES:
-            return True
-        if isinstance(sub, ast.Name) and (sub.id in CONFIG_NAMES or sub.id in tainted):
-            return True
+        if isinstance(sub, ast.Attribute) and sub.attr in CREDENTIAL_OF_A_CREDENTIAL:
+            if mentions_names(sub.value, CREDENTIAL_NAMES, tainted):
+                return True
     return False
 
 
@@ -552,6 +1058,161 @@ def assigned_value(stmt: ast.AST) -> Optional[ast.AST]:
     if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
         return stmt.value
     return None
+
+
+def _is_none_literal(value: Optional[ast.AST]) -> bool:
+    """Whether a binding's value is the literal ``None``: the shape every import fallback uses."""
+    return isinstance(value, ast.Constant) and value.value is None
+
+
+def importlib_aliases(body: List[ast.stmt]) -> tuple:
+    """The names in this file that mean ``importlib``, and those that mean its ``import_module``.
+
+    Read so that the rule below can ask whether a call IS importlib's, rather than whether it is
+    spelled like it. ``import importlib.util`` binds ``importlib`` as well, and either name may be
+    aliased.
+    """
+    modules, functions = set(), set()
+    for stmt in ast.walk(ast.Module(body=list(body), type_ignores=[])):
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                if alias.name.split('.')[0] != 'importlib':
+                    continue
+                # `import importlib as il` binds il; `import importlib.util` binds importlib
+                modules.add(alias.asname or alias.name.split('.')[0])
+        elif isinstance(stmt, ast.ImportFrom) and (stmt.module or '') == 'importlib':
+            for alias in stmt.names:
+                if alias.name == 'import_module':
+                    functions.add(alias.asname or alias.name)
+    return frozenset(modules), frozenset(functions)
+
+
+def _import_module_root(value: Optional[ast.AST], aliases: tuple = ((), ())) -> Optional[str]:
+    """The root module an ``importlib.import_module('x.y')`` call imports, when it can be read.
+
+    A name bound from one of these is the module, under whatever name the node chose for it, so it
+    carries the module's tag. Only a constant argument can be read; ``import_module(name)`` with a
+    variable says nothing, and returns None here so the binding is treated as any other.
+
+    The callee must RESOLVE to importlib's function, not merely be spelled like it. Any callee
+    named ``import_module`` used to qualify, so a node's own helper of that name --
+    ``table = import_module('requests')`` over a mapping of readers -- tagged an ordinary
+    dictionary as the requests module and reported ``table.get('ok')`` as an HTTP call. A lint that
+    reports working code gets switched off, which costs more than the rule earns.
+    """
+    if not isinstance(value, ast.Call) or not value.args:
+        return None
+    modules, functions = aliases
+    func = value.func
+    if isinstance(func, ast.Attribute):
+        # `importlib.import_module(...)`, or an alias of importlib
+        if func.attr != 'import_module' or not isinstance(func.value, ast.Name) or func.value.id not in modules:
+            return None
+    elif isinstance(func, ast.Name):
+        # a bare name, only when `from importlib import import_module` bound it
+        if func.id not in functions:
+            return None
+    else:
+        return None
+    first = value.args[0]
+    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+        return first.value.split('.')[0]
+    return None
+
+
+def module_receiver(expr: ast.AST, bound: Dict[str, str]) -> Optional[str]:
+    """The module name a receiver chain is rooted at, when the chain is nothing but names.
+
+    ``requests.get``, ``requests.api.get`` and ``requests.sessions.Session`` all name something the
+    library exports, so each is read as the module's. Anything else in the chain means the receiver
+    is no longer the module:
+
+    * a call -- ``requests.Session().get(...)`` is a method on a session the node BUILT, which is
+      the right thing to do and is already answered by the finding on the constructor;
+    * a subscript, which is a lookup in something the module happens to hold;
+    * ``__dict__``, which is the module's mapping rather than its API: ``requests.__dict__.get``
+      is a dictionary read, not a request.
+
+    An intermediate link has to be a submodule that carries the same API: ``requests.api.get`` and
+    ``requests.sessions.Session`` are the library's, while ``requests.codes.get('ok')`` is a
+    lookup in a table of status names and ``requests.Session.request`` is a method read off a
+    class. Only :data:`REQUESTS_API_SUBMODULES` pass.
+
+    That restriction is about ``requests``, whose API is those two submodules and nothing else.
+    Applying it to every root took away what the rule used to report: httpx's client is reached
+    through private submodules -- ``httpx._client.Client()`` -- that no fixed list can enumerate,
+    so for a root that is not ``requests`` the chain's links are not restricted.
+
+    Args:
+        expr: the receiver of the call or attribute being read.
+        bound: what each name in scope is bound to, which says whether the root is ``requests``.
+
+    Returns:
+        The root name, or None when the chain is not a plain one rooted at a name, or when it is
+        rooted at ``requests`` and reaches through something that is not part of its API.
+    """
+    # This is handed the RECEIVER, not the name being called, so every link in it is an intermediate.
+    links = []
+    while isinstance(expr, ast.Attribute):
+        links.append(expr.attr)
+        expr = expr.value
+    if not isinstance(expr, ast.Name):
+        return None
+    if bound.get(expr.id) == 'requests-module' and any(link not in REQUESTS_API_SUBMODULES for link in links):
+        return None
+    return expr.id
+
+
+def own_expressions(stmt: ast.stmt) -> Iterator[ast.AST]:
+    """Yield the expression nodes that belong to ``stmt`` itself, not to statements inside it.
+
+    Iterative, and stopping at each nested statement, so walking a chain of several hundred
+    ``elif``s costs what its own tests cost rather than the square of the chain.
+    """
+    todo = [sub for sub in ast.iter_child_nodes(stmt) if not isinstance(sub, (ast.stmt, ast.excepthandler))]
+    while todo:
+        current = todo.pop()
+        yield current
+        todo.extend(sub for sub in ast.iter_child_nodes(current) if not isinstance(sub, (ast.stmt, ast.excepthandler)))
+
+
+def definition_header(node: ast.AST) -> List[ast.AST]:
+    """The parts of a def, lambda or class that run in the scope around it: decorators, defaults, annotations, bases."""
+    parts: List[Optional[ast.AST]] = list(getattr(node, 'decorator_list', []))
+    if isinstance(node, ast.ClassDef):
+        parts.extend(node.bases)
+        parts.extend(keyword.value for keyword in node.keywords)
+    else:
+        arguments = node.args
+        parts.extend(arguments.defaults)
+        parts.extend(arguments.kw_defaults)
+        if not isinstance(node, ast.Lambda):
+            params = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg]
+            parts.extend(param.annotation for param in params if param is not None)
+            parts.append(node.returns)
+    return [part for part in parts if part is not None]
+
+
+def outbound_imports(imported: ast.AST, base: str) -> Set[str]:
+    """The dotted names, starting with ``base``, through which one import brings ai.common.utils.outbound's helpers."""
+    names: Set[str] = set()
+    if isinstance(imported, ast.ImportFrom) and imported.level == 0:
+        for alias in imported.names:
+            if (alias.asname or alias.name) != base:
+                continue
+            if imported.module == OUTBOUND_MODULE and alias.name in OUTBOUND_HELPERS:
+                names.add(base)
+            elif imported.module == OUTBOUND_MODULE.rsplit('.', 1)[0] and alias.name == 'outbound':
+                names.update(f'{base}.{helper}' for helper in OUTBOUND_HELPERS)
+    elif isinstance(imported, ast.Import):
+        for alias in imported.names:
+            if alias.name != OUTBOUND_MODULE:
+                continue
+            if alias.asname == base:
+                names.update(f'{base}.{helper}' for helper in OUTBOUND_HELPERS)
+            elif alias.asname is None and base == OUTBOUND_MODULE.split('.')[0]:
+                names.update(f'{OUTBOUND_MODULE}.{helper}' for helper in OUTBOUND_HELPERS)
+    return names
 
 
 def own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
@@ -650,20 +1311,30 @@ def function_scopes(node: ast.AST, enclosing: frozenset = frozenset()) -> Iterat
             yield from function_scopes(sub, bound)
 
 
-def function_taint(func: ast.AST) -> Set[str]:
-    """Return the names of ``func`` assigned from config, iterated until no new name is tainted."""
+def taint_from(func: ast.AST, names: Set[str]) -> Set[str]:
+    """The names of ``func`` assigned from ``names``, iterated until no new name is tainted."""
     tainted: Set[str] = set()
     while True:
         before = len(tainted)
         for sub in ast.walk(func):
             value = assigned_value(sub)
-            if value is not None and mentions_config(value, tainted):
+            if value is not None and mentions_names(value, names, tainted):
                 for t in write_targets(sub):
                     tainted.update(assigned_names(t))
-            elif isinstance(sub, (ast.For, ast.comprehension)) and mentions_config(sub.iter, tainted):
+            elif isinstance(sub, (ast.For, ast.comprehension)) and mentions_names(sub.iter, names, tainted):
                 tainted.update(assigned_names(sub.target))
         if len(tainted) == before:
             return tainted
+
+
+def function_taint(func: ast.AST) -> Set[str]:
+    """Return the names of ``func`` assigned from config, iterated until no new name is tainted."""
+    return taint_from(func, CONFIG_NAMES)
+
+
+def credential_taint(func: ast.AST) -> Set[str]:
+    """Return the names of ``func`` assigned from a credential the node fetched."""
+    return taint_from(func, CREDENTIAL_NAMES | CREDENTIAL_OF_A_CREDENTIAL)
 
 
 def is_caller_record(expr: ast.AST) -> bool:
@@ -1532,10 +2203,13 @@ class FileLint:
         self.params = params
         self.providers = providers
         self.findings: List[Finding] = []
+        # Findings of a rule that only warns (WARN_RULES): kept apart, so a caller counting findings sees none
+        self.warnings: List[Finding] = []
 
     def add(self, rule: str, node: ast.AST, message: str) -> None:
-        """Record one finding at ``node``'s line."""
-        self.findings.append(Finding(rule, self.rel, getattr(node, 'lineno', 0), message))
+        """Record one finding at ``node``'s line; one of a rule that only warns, among the warnings."""
+        found = Finding(rule, self.rel, getattr(node, 'lineno', 0), message)
+        (self.warnings if rule in WARN_RULES else self.findings).append(found)
 
     def run(self) -> List[Finding]:
         """Run every rule; return the findings in line order."""
@@ -1543,6 +2217,8 @@ class FileLint:
         self.bag_write()
         self.class_mutable()
         self.print_logging()
+        self.urllib_proxy()
+        self.http_client()
         self.global_unclosed()
         self.param_in_global()
         self.caller_write()
@@ -1556,7 +2232,225 @@ class FileLint:
         self.model_load()
         self.other_node_import()
         self.unsupported_construct()
+        self.outbound_client()
         return sorted(self.findings, key=lambda f: (f.line, f.rule))
+
+    # -------------------------------------------------------------------------
+    # outbound-client (warns until every node takes ai.common.utils.outbound)
+    # -------------------------------------------------------------------------
+
+    def scope_of(self, node: ast.AST, parents: Dict[ast.AST, ast.AST]) -> ast.AST:
+        """
+        The scope a node runs in: the innermost function, lambda or class whose BODY holds it, or the module.
+
+        A definition's header (its decorators, defaults, annotations, a class's bases and keywords) runs in
+        the scope around the definition, so a node there belongs to that outer scope.
+        """
+        child, scope = node, parents.get(node)
+        while scope is not None and not isinstance(scope, ast.Module):
+            if isinstance(scope, OUTBOUND_SCOPES):
+                body = [scope.body] if isinstance(scope, ast.Lambda) else scope.body
+                if any(child is statement for statement in body):
+                    return scope
+            child, scope = scope, parents.get(scope)
+        return self.tree
+
+    def scope_bindings(
+        self, scope: ast.AST, name: str, parents: Dict[ast.AST, ast.AST]
+    ) -> List[Tuple[str, Optional[ast.AST]]]:
+        """
+        Every binding of ``name`` in one scope, as (kind, node): ``value`` with the value an assignment or a
+        walrus gives a plain name, ``import`` with the import, ``other`` for any other binding.
+
+        Counted: parameters, assignments (plain, annotated, augmented, unpacking), for, with and except
+        targets, comprehension variables, walrus targets, match captures, imports, a nested def or class of
+        that name, and a global or nonlocal declaration. The walk is iterative and never enters a nested
+        body, but it does read a nested definition's header, which runs in this scope.
+        """
+        key = (id(scope), name)
+        cached = self._bindings.get(key)
+        if cached is not None:
+            return cached
+        found: List[Tuple[str, Optional[ast.AST]]] = []
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            arguments = scope.args
+            params = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg]
+            found.extend(('other', None) for param in params if param is not None and param.arg == name)
+        todo: List[ast.AST] = [scope.body] if isinstance(scope, ast.Lambda) else list(getattr(scope, 'body', []))
+        while todo:
+            sub = todo.pop()
+            if isinstance(sub, OUTBOUND_SCOPES):
+                if getattr(sub, 'name', None) == name:
+                    found.append(('other', None))
+                todo.extend(definition_header(sub))
+                continue
+            todo.extend(ast.iter_child_nodes(sub))
+            if isinstance(sub, ast.Name) and sub.id == name and isinstance(sub.ctx, (ast.Store, ast.Del)):
+                holder = parents.get(sub)
+                if isinstance(holder, ast.Assign) and any(sub is target for target in holder.targets):
+                    found.append(('value', holder.value))
+                elif (
+                    isinstance(holder, (ast.NamedExpr, ast.AnnAssign))
+                    and holder.target is sub
+                    and holder.value is not None
+                ):
+                    found.append(('value', holder.value))
+                else:
+                    found.append(('other', None))
+            elif isinstance(sub, ast.ExceptHandler) and sub.name == name:
+                found.append(('other', None))
+            elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+                found.extend(
+                    ('import', sub) for alias in sub.names if (alias.asname or alias.name.split('.')[0]) == name
+                )
+            elif isinstance(sub, (ast.Global, ast.Nonlocal)) and name in sub.names:
+                found.append(('other', None))
+            elif isinstance(sub, (ast.MatchAs, ast.MatchStar)) and sub.name == name:
+                found.append(('other', None))
+            elif isinstance(sub, ast.MatchMapping) and sub.rest == name:
+                found.append(('other', None))
+        self._bindings[key] = found
+        return found
+
+    def is_outbound_helper(self, call: ast.Call, parents: Dict[ast.AST, ast.AST]) -> bool:
+        """
+        Whether a call, where it stands, calls one of ai.common.utils.outbound's helpers (OUTBOUND_HELPERS).
+
+        The name is looked up as Python does: the call's own scope, then each enclosing function (a class
+        body is skipped), then the module. The first scope that binds it decides, and it is the helper
+        only when every binding there is an import that brings it (``from ai.common.utils.outbound import
+        ssl_context``, ``from ai.common.utils import outbound`` for ``outbound.ssl_context``, ``import
+        ai.common.utils.outbound``). A parameter, an assignment or a node's own function of that name is
+        not the helper.
+        """
+        name = dotted_name(call.func)
+        if not name:
+            return False
+        base = name.split('.')[0]
+        scope = self.scope_of(call, parents)
+        local = True
+        while True:
+            if local or not isinstance(scope, ast.ClassDef):
+                found = self.scope_bindings(scope, base, parents)
+                if found:
+                    if any(kind != 'import' for kind, _ in found):
+                        return False
+                    brought = [imported for _, imported in found if name in outbound_imports(imported, base)]
+                    # Another plain ``import ai.x`` binds the same package name and changes nothing
+                    others = [
+                        imported
+                        for _, imported in found
+                        if imported not in brought
+                        and not (
+                            isinstance(imported, ast.Import) and all(alias.asname is None for alias in imported.names)
+                        )
+                    ]
+                    return bool(brought) and not others
+            if isinstance(scope, ast.Module):
+                return False
+            scope = self.scope_of(scope, parents)
+            local = False
+
+    def helper_trust(self, value: Optional[ast.AST], parents: Dict[ast.AST, ast.AST]) -> bool:
+        """Whether a value is an outbound helper's call that keeps certificate checking on (no literal False given)."""
+        if not isinstance(value, ast.Call) or not self.is_outbound_helper(value, parents):
+            return False
+        given = [*value.args, *(keyword.value for keyword in value.keywords if keyword.arg in OUTBOUND_KEYWORDS)]
+        return not any(isinstance(arg, ast.Constant) and arg.value is False for arg in given)
+
+    def bound_only_from_helpers(self, use: ast.Name, parents: Dict[ast.AST, ast.AST]) -> bool:
+        """
+        Whether the scope that reads ``use`` binds that name only from an outbound helper's call.
+
+        The scope is the one the read runs in (see scope_of): a binding elsewhere in the file never vouches
+        for it, and a scope that binds the name nowhere (a closure's or a global's read) is not known to
+        hold the helper's trust. Every binding there must be an assignment or walrus whose value is a
+        helper's call that keeps checking on (see helper_trust).
+        """
+        found = self.scope_bindings(self.scope_of(use, parents), use.id, parents)
+        return bool(found) and all(kind == 'value' and self.helper_trust(value, parents) for kind, value in found)
+
+    def outbound_excepted(
+        self, call: ast.Call, name: Optional[str], keyword: Optional[str], parents: Dict[ast.AST, ast.AST]
+    ) -> bool:
+        """
+        Whether a site is one of OUTBOUND_EXCEPTIONS: its node, file, call, keyword and enclosing function all match.
+
+        Args:
+            call: The call at the site.
+            name: The call's dotted name.
+            keyword: The keyword at the site, or None for the call itself.
+            parents: Each node's parent in this file's tree.
+
+        Returns:
+            True when a named exception covers the site.
+        """
+        if not name:
+            return False
+        node, _, file = self.rel.partition('/')
+        # The function the call runs in, not the one it is written under: a default or a decorator runs in the
+        # scope around its def (scope_of), so a default of _ca_certs is module code and one of a function
+        # nested in _ca_certs is _ca_certs's own
+        scope = self.scope_of(call, parents)
+        function = scope.name if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+        for exception in OUTBOUND_EXCEPTIONS:
+            if exception.node != node or exception.keyword != keyword:
+                continue
+            if exception.file is not None and exception.file != file:
+                continue
+            if exception.function is not None and exception.function != function:
+                continue
+            if any(
+                name == covered or ('.' not in covered and name.endswith('.' + covered)) for covered in exception.calls
+            ):
+                return True
+        return False
+
+    def outbound_client(self) -> None:
+        """A client's environment, trust roots or verification written in node code, not taken from outbound.
+
+        The outbound helpers' own keywords (``httpx_kwargs(verify=True)``) and a client's ``verify=`` given
+        one of them (``verify=ssl_context(extra_pem=ca)``), directly or through a name its own scope binds
+        only from one, ARE taken from there, so neither warns. A literal False still warns, given to a
+        helper or passed through one (``with_operator_roots(False)``): that turns certificate checking off.
+        """
+        parents = {child: node for node in ast.walk(self.tree) for child in ast.iter_child_nodes(node)}
+        self._bindings: Dict[Tuple[int, str], List[Tuple[str, Optional[ast.AST]]]] = {}
+        for node in ast.walk(self.tree):
+            if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    if isinstance(target, ast.Attribute) and target.attr in OUTBOUND_KEYWORDS:
+                        self.add('outbound-client', target, f'.{target.attr} = in node code: {OUTBOUND_ADVICE}')
+                continue
+            if not isinstance(node, ast.Call):
+                continue
+            name = dotted_name(node.func)
+            if name in OUTBOUND_ROOT_CALLS:
+                if not self.outbound_excepted(node, name, None, parents):
+                    self.add('outbound-client', node, f'{name}() in node code: {OUTBOUND_ADVICE}')
+                continue
+            helper = None
+            for keyword in node.keywords:
+                if keyword.arg not in OUTBOUND_KEYWORDS:
+                    continue
+                if helper is None:
+                    helper = self.is_outbound_helper(node, parents)
+                if helper and not (isinstance(keyword.value, ast.Constant) and keyword.value.value is False):
+                    # The helper's own keyword: the settings it answers, not a client's own. A literal
+                    # False turns certificate checking off, so that one still warns
+                    continue
+                if keyword.arg == 'verify' and self.helper_trust(keyword.value, parents):
+                    # The trust a helper built: the operator's roots are in it
+                    continue
+                if keyword.arg == 'verify' and isinstance(keyword.value, ast.Name):
+                    if self.bound_only_from_helpers(keyword.value, parents):
+                        # The same, through a name its own scope binds only from a helper's call
+                        continue
+                if self.outbound_excepted(node, name, keyword.arg, parents):
+                    # A named exception (OUTBOUND_EXCEPTIONS): not a client's own trust or environment
+                    continue
+                self.add('outbound-client', keyword.value, f'{keyword.arg}= in node code: {OUTBOUND_ADVICE}')
 
     # -------------------------------------------------------------------------
     # module-cache
@@ -1639,6 +2533,7 @@ class FileLint:
         if memo:
             for func in functions(self.tree):
                 tainted = function_taint(func)
+                credentials = credential_taint(func)
                 for sub in ast.walk(func):
                     if call_name(sub) in memo:
                         args = list(sub.args) + [k.value for k in sub.keywords]
@@ -1648,6 +2543,14 @@ class FileLint:
                                 sub,
                                 f'"{call_name(sub)}" is memoised for the life of the process and called with '
                                 'config: the cache is keyed across controls',
+                            )
+                        elif any(mentions_credential(a, credentials) for a in args):
+                            self.add(
+                                'module-cache',
+                                sub,
+                                f'"{call_name(sub)}" is memoised for the life of the process and called with '
+                                "a credential: the cache is keyed across controls, by the caller's own secret; "
+                                'keep the store on the IGlobal and drop it in endGlobal',
                             )
 
     # -------------------------------------------------------------------------
@@ -1711,6 +2614,323 @@ class FileLint:
                 self.add('print-logging', sub, 'logging in node code: use rocketlib debug / warning / error')
             elif isinstance(sub, ast.ImportFrom) and (sub.module or '').split('.')[0] == 'logging' and not sub.level:
                 self.add('print-logging', sub, 'logging in node code: use rocketlib debug / warning / error')
+
+    # -------------------------------------------------------------------------
+    # http-client
+    # -------------------------------------------------------------------------
+
+    def http_client(self) -> None:
+        """Every HTTP client a node builds reads nothing from the environment and keeps no cookies.
+
+        A node's client carries its connection's credential, lives as long as the caller that
+        built it, and sends every one of that caller's requests. So it is given
+        ``trust_env=False`` -- no proxy, no .netrc and no trust roots from the engine's
+        environment -- and a cookie store that keeps none, through ``ai.common.utils``. Both were
+        swept by hand once and both came back the next time a client was added, which is why they
+        are read here instead.
+
+        A ``requests`` session is built by ``no_cookie_session()``, which holds its own store and
+        every store it makes for a redirect to the same policy.
+        """
+
+        def argument(call: ast.Call, name: str):
+            """The value of ``name`` in the call, or None."""
+            return next((k.value for k in call.keywords if k.arg == name), None)
+
+        # The names under which this file reaches ai.common.utils.outbound's httpx_kwargs: imported from the
+        # module itself, or the module imported (from ai.common.utils, or by its dotted path). A node's own
+        # function of that name is not it
+        outbound_helpers: Set[str] = set()
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 0:
+                for alias in node.names:
+                    if node.module == OUTBOUND_MODULE and alias.name == 'httpx_kwargs':
+                        outbound_helpers.add(alias.asname or alias.name)
+                    elif node.module == OUTBOUND_MODULE.rsplit('.', 1)[0] and alias.name == 'outbound':
+                        outbound_helpers.add(f'{alias.asname or alias.name}.httpx_kwargs')
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == OUTBOUND_MODULE:
+                        outbound_helpers.add(f'{alias.asname or alias.name}.httpx_kwargs')
+
+        def takes_outbound(call: ast.Call) -> bool:
+            """
+            Whether the call is given ``**httpx_kwargs(...)`` (ai.common.utils.outbound).
+
+            That helper always answers ``trust_env=False``, with the operator's
+            proxy and roots when set, so a client built with it reads nothing
+            from the environment.
+            """
+            return any(
+                k.arg is None and isinstance(k.value, ast.Call) and dotted_name(k.value.func) in outbound_helpers
+                for k in call.keywords
+            )
+
+        def mentions(expr, names) -> bool:
+            """Whether the expression names one of ``names`` anywhere inside it."""
+            if expr is None:
+                return False
+            for sub in ast.walk(expr):
+                if isinstance(sub, ast.Name) and sub.id in names:
+                    return True
+                if isinstance(sub, ast.Attribute) and sub.attr in names:
+                    return True
+            return False
+
+        def builds(call: ast.Call, bound: Dict[str, str]) -> Optional[str]:
+            """What this call builds -- ``'httpx'``, ``'requests'`` or nothing -- by what is bound here.
+
+            An alias is a name for the same class, so ``from httpx import Client as HC`` and
+            ``import httpx as h`` are read through what they are bound to rather than by their
+            spelling; and a ``Client`` bound to a storage SDK's is that SDK's, not httpx's.
+            """
+            target = call.func
+            if isinstance(target, ast.Name):
+                tag = bound.get(target.id)
+                if tag == 'httpx-client':
+                    return 'httpx'
+                if tag == 'requests-session':
+                    return 'requests'
+                if tag == 'requests-verb':
+                    return 'sessionless'
+                # A wrapper nobody imported, built from a name of its own, is still that wrapper
+                if tag is None and target.id in HTTPX_WRAPPERS:
+                    return 'httpx'
+                return None
+            if isinstance(target, ast.Attribute):
+                if target.attr in HTTPX_WRAPPERS:
+                    return 'httpx'
+                # The receiver must be the module's own API: a chain of names rooted at it, and
+                # nothing else. Reading the left-most name instead made
+                # `requests.__dict__.get('Session')` a network call and gave
+                # `requests.Session().get(...)` a sessionless finding on top of the constructor's;
+                # requiring a bare name went too far the other way and dropped
+                # `requests.api.get(...)` and `requests.sessions.Session()`.
+                base = module_receiver(target.value, bound)
+                tag = bound.get(base) if base else None
+                if tag == 'httpx-module' and target.attr in HTTPX_CLIENTS:
+                    return 'httpx'
+                if tag == 'requests-module' and target.attr in REQUESTS_SESSIONS:
+                    return 'requests'
+                if tag == 'requests-module' and target.attr in REQUESTS_VERBS:
+                    return 'sessionless'
+            return None
+
+        def refusing_policy(call: ast.Call) -> bool:
+            """Whether this builds the cookie policy that admits no domain at all."""
+            if (call_name(call) or '') != 'DefaultCookiePolicy':
+                return False
+            allowed = argument(call, 'allowed_domains')
+            return isinstance(allowed, (ast.List, ast.Tuple, ast.Set)) and not allowed.elts
+
+        def refuses_cookies(expr) -> bool:
+            """Whether this cookie argument is a store that keeps nothing.
+
+            Naming a jar's class is not the promise: ``CookieJar()`` takes the library's default
+            policy, whose ``allowed_domains`` is unset, which admits every domain. A jar a node
+            spells out answers the rule only with the refusing policy ON it.
+            """
+            if expr is None:
+                return False
+            if mentions(expr, NO_COOKIE_SOURCES):
+                return True
+            if isinstance(expr, ast.Call) and (call_name(expr) or '') in COOKIE_JARS:
+                policy = argument(expr, 'policy')
+                return isinstance(policy, ast.Call) and refusing_policy(policy)
+            return False
+
+        def has_request_hook(expr) -> bool:
+            """Whether a hook configuration holds a hook that runs BEFORE a request leaves.
+
+            What takes a credential header off a redirect is a request hook, so an empty map
+            configures no protection and neither does one holding only response hooks. A
+            configuration built elsewhere cannot be read from here, and is left alone rather than
+            reported on a guess.
+            """
+            if expr is None:
+                return False
+            if not isinstance(expr, ast.Dict):
+                return True
+            for key, value in zip(expr.keys, expr.values):
+                if isinstance(key, ast.Constant) and key.value == 'request':
+                    return not (isinstance(value, (ast.List, ast.Tuple, ast.Set)) and not value.elts)
+            return False
+
+        def credential_header(expr, mappings: Dict[str, Set[str]]) -> bool:
+            """Whether a headers mapping NAMES a credential header other than ``Authorization``.
+
+            The keys are the headers; the values are whatever the node happened to call its
+            locals. Reading the whole expression would let a node clear the rule by renaming a
+            variable, and would report ``{'Authorization': token}``, which httpx takes off itself.
+
+            A mapping built just above the call and passed by name is the same mapping, so a name
+            bound once to a literal in this scope is read through -- otherwise the inline form
+            would be reported and the two-line form, which is how most of these are written,
+            would not.
+            """
+            if isinstance(expr, ast.Name):
+                headers = mappings.get(expr.id)
+            elif isinstance(expr, ast.Dict):
+                headers = literal_keys(expr)
+            else:
+                headers = None
+            if not headers:
+                return False
+            return any(
+                header != 'authorization' and any(name in header for name in CREDENTIAL_HEADERS) for header in headers
+            )
+
+        # Read once for the file: see http_bindings on why this cannot be per-scope
+        file_aliases = importlib_aliases(self.tree.body)
+
+        def scope(
+            body: List[ast.stmt],
+            inherited: Dict[str, str],
+            visible: Dict[str, Set[str]],
+            shares: bool = True,
+        ) -> None:
+            """Read one scope's calls with its own bindings, then each scope inside it.
+
+            A class body's imports are the class's: its methods see what the class saw, not what
+            the class body bound, which is what ``shares`` is for.
+            """
+            bound = http_bindings(body, inherited, file_aliases)
+            mappings = header_mappings(body, visible)
+            for stmt in own_statements(body):
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    # A definition's own header runs where the definition stands: a decorator, a
+                    # default, an annotation, a base. A client built in one of those belongs to
+                    # this scope, and recursing straight into the body walked past it. One inside
+                    # an if or a try was read only by accident of the wide walk below, which
+                    # narrowing that walk takes away, so it is read deliberately here.
+                    for sub in own_expressions(stmt):
+                        if isinstance(sub, ast.Call):
+                            check(sub, builds(sub, bound), mappings)
+                    if isinstance(stmt, ast.ClassDef):
+                        scope(stmt.body, bound, mappings, shares=False)
+                    else:
+                        # A parameter shadows an import for the whole body: `def fetch(get, url)`
+                        # beside `from requests import get` means the caller's callback
+                        args = stmt.args
+                        taken = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+                        taken += [a for a in (args.vararg, args.kwarg) if a is not None]
+                        inner = {**(bound if shares else inherited), **{a.arg: 'other' for a in taken}}
+                        scope(stmt.body, inner, mappings if shares else visible)
+                    continue
+                # The statement's OWN expressions. own_statements already yields the statements
+                # inside an if / try / with / for, so walking the whole subtree here reached a
+                # call in one of those twice and reported it twice
+                own = list(own_expressions(stmt))
+                # A handler's type belongs to the handler, not to the Try and not to its body, so
+                # nothing else reaches it: `except errors.get(httpx.Client()):` built a client
+                # that no pass over this file would have looked at
+                for handler in getattr(stmt, 'handlers', None) or []:
+                    # own_expressions yields the handler's type and what is under it, and stops at
+                    # its body, so this adds each node once -- appending the type as well would
+                    # bring back the double report this helper is here to prevent
+                    own.extend(own_expressions(handler))
+                for sub in own:
+                    if isinstance(sub, ast.Call):
+                        check(sub, builds(sub, bound), mappings)
+
+        def check(sub: ast.Call, kind: Optional[str], mappings: Dict[str, Set[str]]) -> None:
+            """Read one client-building call against both rules."""
+            if kind == 'httpx':
+                trust = argument(sub, 'trust_env')
+                if not (isinstance(trust, ast.Constant) and trust.value is False) and not takes_outbound(sub):
+                    self.add(
+                        'http-client',
+                        sub,
+                        "an HTTP client built without trust_env=False: it would follow the engine's HTTP_PROXY "
+                        'and take its trust roots from SSL_CERT_FILE; what a credential is sent with and where '
+                        "it goes is the node's and its connection's",
+                    )
+                cookies = argument(sub, 'cookies')
+                if not refuses_cookies(cookies):
+                    self.add(
+                        'http-client',
+                        sub,
+                        'an HTTP client built with no cookie store that refuses: a client one caller shares '
+                        'would send a cookie the provider set on one request with every later one; pass '
+                        'cookies=no_cookies() (ai.common.utils)',
+                    )
+                follows = argument(sub, 'follow_redirects')
+                if (
+                    isinstance(follows, ast.Constant)
+                    and follows.value is True
+                    and not has_request_hook(argument(sub, 'event_hooks'))
+                    and credential_header(argument(sub, 'headers'), mappings)
+                ):
+                    self.add(
+                        'http-client',
+                        sub,
+                        'a client that follows redirects carries these headers to whatever host a redirect '
+                        'names: httpx drops Authorization by itself and nothing else, so take the rest off '
+                        'off-origin with an event hook (as tool_mcp_client does) or do not follow redirects',
+                    )
+            elif kind == 'requests':
+                self.add(
+                    'http-client',
+                    sub,
+                    'a requests session built directly: use ai.common.utils.no_cookie_session(), which keeps no '
+                    'cookie through a redirect either and reads nothing from the environment',
+                )
+            elif kind == 'sessionless':
+                self.add(
+                    'http-client',
+                    sub,
+                    'a requests call with no session: requests builds one for this call alone, reading the '
+                    "engine's proxy and netrc and keeping a cookie through a redirect, and throws it away, so "
+                    'neither rule can be set on it; send through the session the control already holds '
+                    '(ai.common.utils.no_cookie_session)',
+                )
+
+        scope(self.tree.body, {}, {})
+
+    # -------------------------------------------------------------------------
+    # urllib-proxy
+    # -------------------------------------------------------------------------
+
+    def urllib_proxy(self) -> None:
+        """An opener built without an empty ProxyHandler, or a bare urlopen.
+
+        urllib's default handlers include a ProxyHandler built from HTTP_PROXY, HTTPS_PROXY and
+        NO_PROXY in the engine's environment, so a variable on the host would decide where a node's
+        request goes -- and a node's requests carry a credential. Every client a converted node
+        builds reads nothing from the environment (``trust_env=False`` for httpx and requests);
+        urllib says the same with ``ProxyHandler({})`` among its handlers.
+        """
+
+        def empty_proxy_handler(call: ast.Call) -> bool:
+            """Whether one of the call's arguments is a ProxyHandler holding no proxies."""
+            for argument in call.args:
+                if not (
+                    isinstance(argument, ast.Call) and call_name(argument) in ('ProxyHandler', 'request.ProxyHandler')
+                ):
+                    continue
+                if argument.args and isinstance(argument.args[0], ast.Dict) and not argument.args[0].keys:
+                    return True
+            return False
+
+        for sub in ast.walk(self.tree):
+            if not isinstance(sub, ast.Call):
+                continue
+            name = call_name(sub)
+            if name in ('build_opener', 'request.build_opener', 'install_opener', 'request.install_opener'):
+                if not empty_proxy_handler(sub):
+                    self.add(
+                        'urllib-proxy',
+                        sub,
+                        'a urllib opener built without ProxyHandler({}): it would follow HTTP(S)_PROXY from the '
+                        "engine's environment; the address a node sends to is its connection's",
+                    )
+            elif name in ('urlopen', 'request.urlopen'):
+                self.add(
+                    'urllib-proxy',
+                    sub,
+                    "urlopen sends on urllib's default opener, which follows HTTP(S)_PROXY from the engine's "
+                    'environment: build an opener with ProxyHandler({}) and send on that',
+                )
 
     # -------------------------------------------------------------------------
     # global-unclosed
@@ -2239,8 +3459,13 @@ def node_sources(node_dir: Path) -> Iterable[Path]:
             yield path
 
 
-def lint_node(node_dir: Path) -> List[Finding]:
-    """Lint every Python source of one node package."""
+def lint_node(node_dir: Path, warnings: Optional[List[Finding]] = None) -> List[Finding]:
+    """
+    Lint every Python source of one node package.
+
+    The findings of a rule that only warns (``WARN_RULES``) are not among those returned; a caller that
+    passes ``warnings`` gets them appended there.
+    """
     # Step 1: what the node's definitions declare: its param leaves and its providers
     node_dir = Path(node_dir)
     params = param_names(node_dir)
@@ -2255,7 +3480,29 @@ def lint_node(node_dir: Path) -> List[Finding]:
         except SyntaxError as e:
             findings.append(Finding('syntax', rel, e.lineno or 0, f'cannot parse: {e.msg}'))
             continue
-        findings.extend(FileLint(path, rel, tree, params, providers).run())
+        except Exception as e:  # noqa: BLE001 - one file, not the run; see below
+            # Not only SyntaxError: an undecodable byte, a file that went away between the listing
+            # and the read, a parser that gives up on deeply nested source.
+            findings.append(Finding('unreadable', rel, 0, f'lint could not read this file: {type(e).__name__}'))
+            continue
+        lint = FileLint(path, rel, tree, params, providers)
+        try:
+            findings.extend(lint.run())
+            if warnings is not None:
+                warnings.extend(sorted(lint.warnings, key=lambda f: (f.line, f.rule)))
+        except Exception as e:  # noqa: BLE001 - one file must not take every other folder down
+            # A rule that raises is this file's finding, and the run carries on. A lint that dies
+            # on one file loses every other file's findings, which is the one failure a lint must
+            # not have: a chain of several hundred elifs raises RecursionError out of a rule that
+            # has nothing to do with it, and took the whole run with it.
+            #
+            # What the rules found BEFORE the failure is kept: those findings are as true as they
+            # were, and dropping them would let one rule's accident hide the other rules' work on
+            # the same file. Nothing is hidden either way -- the finding names the exception's
+            # type, and a run with any finding exits non-zero, so a mistake in a rule still fails
+            # a gate rather than going quiet.
+            findings.extend(lint.findings)
+            findings.append(Finding('unreadable', rel, 0, f'lint could not read this file: {type(e).__name__}'))
     return findings
 
 
@@ -2277,13 +3524,18 @@ def main() -> None:
         sys.exit(2)
     dirs = node_dirs(Path(args[1])) if args[0] == '--all' else [Path(a) for a in args]
 
-    total = 0
+    total = warned = 0
     for d in dirs:
-        findings = lint_node(d)
+        warnings: List[Finding] = []
+        findings = lint_node(d, warnings)
         total += len(findings)
+        warned += len(warnings)
         for f in findings:
             print(f)
-    print(f'\n{len(dirs)} node(s), {total} finding(s)')
+        # A rule that only warns is shown and not counted: the run's exit says the rest
+        for f in warnings:
+            print(f'warning: {f}')
+    print(f'\n{len(dirs)} node(s), {total} finding(s), {warned} warning(s)')
     sys.exit(1 if total else 0)
 
 

@@ -33,12 +33,10 @@ namespace {
 const char *const DumpableEnv = "RR_DUMPABLE";
 
 /// Whether the engine runs hosted: the server is started --saas, its tasks
-/// --hosted, and neither can be removed by a pipeline
-bool hosted() noexcept {
-    for (const auto &arg : application::args())
-        if (arg == "--saas" || arg == "--hosted") return true;
-    return false;
-}
+/// --hosted, and neither can be removed by a pipeline. The test moved to
+/// application::hosted() when a second rule needed it; this name is kept so
+/// the call sites below read as they did
+bool hosted() noexcept { return application::hosted(); }
 
 //-----------------------------------------------------------------------------
 /// @details

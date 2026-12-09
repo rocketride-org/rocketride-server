@@ -337,6 +337,9 @@
 		"dropped": [],
 		"profileMap": {
 			"ci_tiny": "manual"
+		},
+		"selectedBy": {
+			"max_context_tokens": "manual"
 		}
 	}
 }

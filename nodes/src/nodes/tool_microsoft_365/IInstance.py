@@ -52,10 +52,10 @@ class MicrosoftToolInstanceBase(IInstanceBase):
 
     def _auth(self):
         """
-        Return the control's Graph auth, once this call's tier is known to be granted.
+        Return the control's Graph auth, once the control's tier is known to be granted.
 
-        A user grant must carry the scopes of the tier the call asks for; the
-        check runs once per binding, on the call's first Graph request.
+        A user grant must carry the scopes of the control's tier; the check runs
+        once per binding, on the call's first Graph request.
         """
         if not self.__dict__.get('_graph_scopes_checked'):
             settings = self.settings
@@ -65,13 +65,19 @@ class MicrosoftToolInstanceBase(IInstanceBase):
         return self.IGlobal.auth
 
     def _access(self):
-        """Return this call's access descriptor (tier, scopes, flags), resolved once per binding."""
-        access = self.__dict__.get('_graph_access')
-        if access is None:
-            from nodes.core.microsoft_access import resolve_microsoft_access
+        """
+        Return the control's access descriptor (tier, scopes, flags), which every call is held to.
 
-            access = resolve_microsoft_access(self.settings, self.IGlobal.spec)
-            self.__dict__['_graph_access'] = access
+        The tier and the gate flags are the node's settings, resolved once in
+        ``beginGlobal``: a call's settings never widen them, and a call that
+        still sends one is refused when its settings are built.
+
+        Raises:
+            RuntimeError: The control has not started, so it holds no access level.
+        """
+        access = self.IGlobal.access
+        if access is None:
+            raise RuntimeError('The Microsoft 365 node has not started, so it holds no access level')
         return access
 
     # -----------------------------------------------------------------------
@@ -102,6 +108,9 @@ class MicrosoftToolInstanceBase(IInstanceBase):
         being swallowed — this tool exists precisely for the broken cases.
         """
         access = self._access()
+        # The call's settings first, outside the diagnostics' catch-all below: a call that sends a setting the
+        # node does not take (the access tier, a gate) is refused here, never answered at the control's tier
+        cfg = self.settings
         # The diagnostic reports a missing scope below rather than refusing on it
         auth = self.IGlobal.auth
         out: dict = {
@@ -116,8 +125,7 @@ class MicrosoftToolInstanceBase(IInstanceBase):
                 out['connection_ok'] = False
                 out['error'] = str(exc)[:200]
         try:
-            # The resolved config for this call: the active authType branch flattened in
-            cfg = self.settings
+            # The resolved config for this call (read above): the active authType branch flattened in
             auth_type = cfg['authType']
             out['authType'] = auth_type
             if auth_type == 'user':

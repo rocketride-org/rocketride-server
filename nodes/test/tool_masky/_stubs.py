@@ -139,8 +139,44 @@ def make_requests() -> types.ModuleType:
     req = types.ModuleType('requests')
     req.RequestException = type('RequestException', (Exception,), {})
     req.Timeout = type('Timeout', (req.RequestException,), {})
-    req.request = lambda *a, **k: None
-    req.get = lambda *a, **k: None
+
+    def around_the_session(*_a, **_k):
+        raise AssertionError('a request went around the client session')
+
+    # The module-level calls fail: the client sends only through its session
+    req.request = around_the_session
+    req.get = around_the_session
+    # What a session's request / get answers with; a test replaces these
+    req.session_request = lambda *a, **k: None
+    req.session_get = lambda *a, **k: None
+
+    class _Cookies:
+        """Stand-in for the session's cookie jar: records the policy set on it."""
+
+        policy = None
+
+        def set_policy(self, policy):
+            self.policy = policy
+
+    class Session:
+        """Stand-in for ``requests.Session``: its requests go to this module's ``session_request`` / ``session_get``."""
+
+        trust_env = True
+        closed = False
+
+        def __init__(self):
+            self.cookies = _Cookies()
+
+        def request(self, *a, **k):
+            return req.session_request(*a, **k)
+
+        def get(self, *a, **k):
+            return req.session_get(*a, **k)
+
+        def close(self):
+            self.closed = True
+
+    req.Session = Session
     return req
 
 

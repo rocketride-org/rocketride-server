@@ -35,7 +35,7 @@ This value determines both the FFmpeg input framerate and the playback speed of 
 
 ### Quality (CRF)
 
-CRF is the H.264 constant-rate-factor setting, from `0` through `51`; lower values preserve more detail and produce larger files. The standard profile uses `23`, while the high-quality profile uses `18`. Lower it when artifacts in generated or processed frames are unacceptable, and raise it when output size matters more than visual fidelity. Out-of-range values cause encoding to return no video.
+CRF is the H.264 constant-rate-factor setting, from `0` through `51`; lower values preserve more detail and produce larger files. The standard profile uses `23`, while the high-quality profile uses `18`. Lower it when artifacts in generated or processed frames are unacceptable, and raise it when output size matters more than visual fidelity. An out-of-range value fails the object with an error naming it.
 
 ## Notes
 
@@ -45,7 +45,7 @@ Frames are buffered in memory until the input object closes, so peak memory grow
 
 ### Encoding failures
 
-An empty frame sequence produces no video. FFmpeg failures, a missing or non-executable FFmpeg binary, unsupported codecs, and an encode timeout all result in no lane output rather than a partial MP4. Successful output is written in 48 KiB AVI and SSE chunks, followed by a `video_complete` SSE event.
+An empty frame sequence produces no video. FFmpeg failures, a missing or non-executable FFmpeg binary, unsupported codecs, and an encode timeout write no lane output rather than a partial MP4, and fail the object with an error naming the cause. Successful output is written in 48 KiB AVI and SSE chunks, followed by a `video_complete` SSE event.
 
 ## Upstream docs
 

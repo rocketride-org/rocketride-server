@@ -399,7 +399,9 @@ async def test_a_forced_reseed_with_a_repoint_hook_leaves_the_state_to_the_hook(
 
 #: The app's pipe at its app-relative path, in the .pipe file's wrapper form
 PIPE_PATH = 'pipelines/query.pipe'
-PIPE_BYTES = json.dumps({'pipeline': {'project_id': 'home-query', 'source': 'chat_1', 'components': []}}).encode()
+PIPE_BYTES = json.dumps(
+    {'pipeline': {'schema': 2, 'project_id': 'home-query', 'source': 'chat_1', 'components': []}}
+).encode()
 
 #: Where a seeded version lives in the platform org's store tree (the resolver reads the org from it)
 CONTENT = 'orgs/platform-org/files/.deployments/rocketride.home/v000001-abcdef12'

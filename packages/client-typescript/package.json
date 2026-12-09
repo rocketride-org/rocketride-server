@@ -64,13 +64,15 @@
 	},
 	"keywords": [
 		"rocketride",
-		"data-processing",
 		"ai",
 		"websocket",
 		"typescript",
 		"llm",
 		"agents",
 		"ai-agents",
+		"multi-agent",
+		"agent-harness",
+		"coding-agents",
 		"meta-harness",
 		"mcp",
 		"rag"

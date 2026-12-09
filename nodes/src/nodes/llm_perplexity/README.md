@@ -6,7 +6,7 @@ A RocketRide LLM node that connects Perplexity AI's Sonar models to a pipeline w
 
 Routes questions through Perplexity AI's Sonar family of models, each of which grounds responses in current web content rather than training data alone. The node is registered with `classType: llm` and the `invoke` capability, so agents and other LLM-consuming nodes can use it as a drop-in model connection. It can also be driven directly via the `questions`/`answers` lane pair.
 
-Uses `langchain-openai` (`ChatOpenAI`) against Perplexity's OpenAI-compatible API (`https://api.perplexity.ai`), reached through the egress proxy on the node's connection (see Authentication). Temperature is fixed at `0`. The SDK's built-in retries are disabled; the node manages its own retry loop with per-model timeouts and exponential backoff (see "Timeouts and retries" below). Prompt length is checked against the model's token limit before each request, using a word-based estimate (approximately 0.75 words per token).
+Uses `langchain-openai` (`ChatOpenAI`) against Perplexity's OpenAI-compatible API (`https://api.perplexity.ai`), with the key of the node's connection (see Authentication). Temperature is fixed at `0`. The SDK's built-in retries are disabled; the node manages its own retry loop with per-model timeouts and exponential backoff (see "Timeouts and retries" below). Prompt length is checked against the model's token limit before each request, using a word-based estimate (approximately 0.75 words per token).
 
 ## Lanes
 
@@ -47,9 +47,8 @@ actual limits of the model you select.
 The node has no `apikey` field and holds no key. Its service declares a `perplexity`
 credential, so the key is the one held by an **Agent Connections** connection of the
 Perplexity type: add one in Settings → Agent Connections with your Perplexity API key,
-then choose it for the node (for yourself, your team or the workspace). The node reaches
-Perplexity through the egress proxy, which writes the connection's key into each
-request; the node's client carries only a placeholder key. A pipeline started with no
+then choose it for the node (for yourself, your team or the workspace). The node fetches
+its key when the pipeline starts. A pipeline started with no
 connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node
 ("no connection chosen"). A pipe saved before connections existed still opens: the
 `apikey` it stored is dropped when it is converted. Saving the node checks its
