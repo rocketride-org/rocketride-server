@@ -390,15 +390,20 @@ TEST_CASE("util::a sealed environment is not read, whoever asks") {
     }
 
     SECTION("a macro is left exactly as written, or expanded, by the latch") {
-        Text text{"$ENV[SOME_KEY_THAT_IS_NOT_SET]"};
-        const Text before = text;
-        vars.expand(text);
+        // expand() takes its argument BY VALUE and returns the result, so
+        // the answer is what it hands back - not what was passed in. The
+        // first version of this section discarded the return and asserted
+        // on the unchanged input, which would have passed whether the
+        // environment was sealed or not; the compiler's [[nodiscard]]
+        // warning on that line is what found it
+        const Text before{"$ENV[SOME_KEY_THAT_IS_NOT_SET]"};
+        const Text after = vars.expand(before);
 
         if (sealed) {
             // Left as written: not emptied, because a value written
             // expecting a secret and silently given nothing is a pipeline
             // that runs on nothing
-            REQUIRE(text == before);
+            REQUIRE(after == before);
         } else {
             // Unsealed, this process reads its environment as it always has.
             // The key is not set, so this is also B2's path and must not
