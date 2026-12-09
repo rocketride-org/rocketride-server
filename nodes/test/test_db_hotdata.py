@@ -2180,6 +2180,21 @@ def test_answers_lane_treats_an_empty_object_as_no_rows():
     inst.writeAnswers(_StubAnswer('{}'))
 
 
+def test_answers_lane_treats_an_empty_rows_envelope_as_no_rows():
+    g = _loaded_global()
+    g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
+    inst = _instance(g)
+    inst.writeAnswers(_StubAnswer('{"rows": []}'))
+
+
+def test_answers_lane_rejects_a_bare_scalar():
+    g = _loaded_global()
+    g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
+    inst = _instance(g)
+    with pytest.raises(ValueError, match='got int'):
+        inst.writeAnswers(_StubAnswer('5'))
+
+
 def test_answers_lane_ignores_blank_text():
     g = _loaded_global()
     g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))

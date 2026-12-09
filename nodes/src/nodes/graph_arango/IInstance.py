@@ -513,8 +513,8 @@ class IInstance(IInstanceBase):
         data = []
 
         if isinstance(result, list) and result:
-            first = result[0]
-            if isinstance(first, dict):
+            # Columns only when every row has them: a projection returns null for a missing field
+            if all(isinstance(row, dict) for row in result):
                 # Union of keys across all rows (first-seen order) — ArangoDB is
                 # schemaless, so later rows may carry fields the first row lacks.
                 headers = []
@@ -523,7 +523,7 @@ class IInstance(IInstanceBase):
                         if key not in headers:
                             headers.append(key)
                 data = [[str(row.get(key, '')) for key in headers] for row in result]
-            elif isinstance(first, (list, tuple)):
+            elif all(isinstance(row, (list, tuple)) for row in result):
                 data = [[str(cell) for cell in row] for row in result]
             else:
                 data = [[str(row)] for row in result]
