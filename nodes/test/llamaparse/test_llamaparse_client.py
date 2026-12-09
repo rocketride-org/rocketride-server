@@ -588,6 +588,37 @@ def test_each_request_sends_through_its_own_client_and_closes_it(parser_module):
     assert len(upstream.requests) == 6
 
 
+def test_each_request_client_takes_the_operators_outbound_proxy_and_ca(parser_module, monkeypatch):
+    """With the server's outbound setting, each request's client sends through its proxy and trusts its CA."""
+    from .._operator_ca import common_names, private_ca
+    from .._real_utils import real_utils
+
+    outbound = real_utils('outbound')
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+    ca = private_ca('LlamaParse test operator CA')
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(proxy='http://proxy.corp.example:3128', ca_pem=ca))
+
+    # The keywords each request's client is built with; it is then built without the proxy, so the stand-in
+    # upstream on this machine still answers
+    built = []
+    real = httpx.AsyncClient
+
+    def recording(**kwargs):
+        if 'cookies' in kwargs:
+            built.append(kwargs)
+            kwargs = {key: value for key, value in kwargs.items() if key not in ('proxy', 'verify')}
+        return real(**kwargs)
+
+    monkeypatch.setattr(httpx, 'AsyncClient', recording)
+    with _Upstream() as upstream:
+        parser = _parser(parser_module, _LlamaParse, upstream)
+        parser.parse(b'%PDF-1.7 a', 'a.pdf')
+
+    [kwargs] = built
+    assert kwargs['trust_env'] is False and kwargs['proxy'] == 'http://proxy.corp.example:3128'
+    assert 'LlamaParse test operator CA' in common_names(kwargs['verify'])
+
+
 def test_a_key_llamaparse_refuses_fails_the_parse_naming_the_connection(parser_module, sdk):
     with _Upstream() as upstream:
         upstream.answers['upload'] = (401, {}, {'detail': 'Invalid API key llx-...'})

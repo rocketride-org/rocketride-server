@@ -153,8 +153,8 @@ class _NoEnvironmentHTTPClient(DefaultHTTPClient):
             The ``requests`` session python-arango sends to ``host`` on.
         """
         built = super().create_session(host)
+        # no_cookie_session reads nothing from the environment and carries the operator's outbound proxy and CA
         session = no_cookie_session()
-        session.trust_env = False
         # python-arango's adapter carries its retries, its connection pool and its timeout
         for prefix, adapter in built.adapters.items():
             session.mount(prefix, adapter)

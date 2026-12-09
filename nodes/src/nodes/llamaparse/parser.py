@@ -857,6 +857,7 @@ class Parser:
             """
             # deferred: an engine-path import; a client one caller shares keeps no cookies
             from ai.common.utils import no_cookies
+            from ai.common.utils.outbound import httpx_kwargs
 
             try:
                 debug('Running LlamaParse in isolated thread')
@@ -870,8 +871,9 @@ class Parser:
                 # This request's httpx client on the connection, watching for a refusal and
                 # sending nothing once the node has stopped waiting
                 watch = RefusalWatch()
+                # No environment; the operator's outbound proxy and CA when the install names them
                 http = httpx.AsyncClient(
-                    trust_env=False,
+                    **httpx_kwargs(),
                     cookies=no_cookies(),
                     timeout=REQUEST_TIMEOUT,
                     event_hooks={'request': [stop.on_request], 'response': [watch.on_response]},
