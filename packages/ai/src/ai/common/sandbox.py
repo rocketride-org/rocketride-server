@@ -192,10 +192,7 @@ _MODULE_NAMES: Dict[str, FrozenSet[str]] = {
         'accumulate batched chain combinations combinations_with_replacement compress count cycle dropwhile '
         'filterfalse groupby islice pairwise permutations product repeat starmap takewhile tee zip_longest'
     ),
-    'functools': _names(
-        'cache cached_property cmp_to_key lru_cache partial partialmethod reduce singledispatch '
-        'singledispatchmethod total_ordering'
-    ),
+    'functools': _names('cache cached_property cmp_to_key lru_cache partial partialmethod reduce total_ordering'),
     'operator': _names(
         'abs add and_ call concat contains countOf eq floordiv ge getitem gt index indexOf inv invert is_ is_not '
         'itemgetter le length_hint lshift lt matmul mod mul ne neg not_ or_ pos pow rshift sub truediv truth xor'
@@ -271,6 +268,14 @@ _WITHHELD: Dict[str, tuple] = {
     'operator.delitem': ('item deletion as a function', 'write del obj[key] instead'),
     'functools.wraps': ('a wrapper-attribute copier', 'define the wrapper function plainly instead'),
     'functools.update_wrapper': ('a wrapper-attribute copier', 'define the wrapper function plainly instead'),
+    'functools.singledispatch': (
+        'a generic function that evaluates type hints',
+        'use isinstance checks, or a dict keyed by type, instead',
+    ),
+    'functools.singledispatchmethod': (
+        'a generic function that evaluates type hints',
+        'use isinstance checks, or a dict keyed by type, instead',
+    ),
     'dataclasses.dataclass': (
         'a class generator',
         'use collections.namedtuple, typing.NamedTuple or a dict instead',

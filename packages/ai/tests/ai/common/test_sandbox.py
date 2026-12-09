@@ -325,6 +325,8 @@ _WITHHELD_NAMES = {
     'operator.delitem': 'del obj[key]',
     'functools.wraps': 'define the wrapper function plainly',
     'functools.update_wrapper': 'define the wrapper function plainly',
+    'functools.singledispatch': 'isinstance',
+    'functools.singledispatchmethod': 'isinstance',
     'dataclasses.dataclass': 'collections.namedtuple',
     'dataclasses.make_dataclass': 'collections.namedtuple',
     'string.Formatter': 'f-string',
@@ -443,6 +445,17 @@ def test_shared_class_attribute_is_refused_through_an_instance(code, full):
             'def deco(f):\n    def inner(x):\n        return f(x) + 1\n    return inner\n'
             '@deco\ndef g(x):\n    return x\nresult = g(1)',
             2,
+        ),
+        # isinstance checks / a dict keyed by type in place of functools.singledispatch / singledispatchmethod
+        (
+            'def show(x):\n    if isinstance(x, int):\n        return "int"\n    return "other"\n'
+            'result = [show(1), show("a")]',
+            ['int', 'other'],
+        ),
+        (
+            'by_type = {int: lambda n: n + 1, str: lambda s: s.upper()}\n'
+            'result = [by_type[type(x)](x) for x in (1, "b")]',
+            [2, 'B'],
         ),
         # collections.namedtuple / typing.NamedTuple in place of dataclasses.dataclass / make_dataclass
         ('from collections import namedtuple\nP = namedtuple("P", "x y")\nresult = P(1, 2).y', 2),
