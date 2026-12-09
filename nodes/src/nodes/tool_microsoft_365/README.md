@@ -112,6 +112,8 @@ Write, delete, and sharing calls can be refused by the configured access tier or
 
 Choose the authentication mode and the narrowest access tier for each service. The five services are independently configured, so setting a high tier for one does not broaden another service.
 
+The access tier and the safety flags (`allowHardDelete`, `allowPublicSharing`) are the node's configuration, read once when the pipeline starts, not per-call parameters: a call cannot raise the tier or turn a flag on, and a call that passes one is refused. Only a flag that is explicitly on enables its operation. A tier that was never set takes the service's default below; an empty one is `readonly`, and a tier the service does not offer fails the node's start.
+
 ### Microsoft authentication
 
 Every service exposes `microsoft.authType`, defaulting to `service`: an Entra app using the client-credentials flow, held by a **Microsoft 365 users connection** (see [Connection](#connection-app-mode) below), acting as `microsoft.userPrincipalName` (app-only calls target `/users/{upn}`). The node itself holds no tenant, client ID or secret. The `user` mode is OAuth via the RocketRide broker: the `microsoft.oAuthButton` sign-in populates `microsoft.userToken`, which the broker refreshes automatically, and needs no connection. Application (`service`) permissions always require admin consent.

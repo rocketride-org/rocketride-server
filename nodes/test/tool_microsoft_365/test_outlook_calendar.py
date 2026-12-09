@@ -134,9 +134,9 @@ def _instance(*, tier: str) -> IInstance:
     access = resolve_microsoft_access(cfg, OUTLOOK_CALENDAR)
     auth = mock.MagicMock()
     auth.token.return_value = 'TOK'
-    inst.IGlobal = types.SimpleNamespace(auth=auth, cfg={'authType': 'user'})
-    # The binding resolved this call's access once and checked its scopes against the grant
-    inst.__dict__['_graph_access'] = access
+    # The control's access (its configured tier and gates), resolved once at its start
+    inst.IGlobal = types.SimpleNamespace(auth=auth, cfg={'authType': 'user'}, access=access)
+    # The binding checked the control's scopes against the grant
     inst.__dict__['_graph_scopes_checked'] = True
     return inst
 
@@ -302,7 +302,9 @@ def _app_instance(acting: str = _ALICE) -> IInstance:
     """A read call in the app mode, acting as ``acting``."""
     inst = _instance(tier='readonly')
     inst.IGlobal = types.SimpleNamespace(
-        auth=inst.IGlobal.auth, cfg={'authType': 'service', 'userPrincipalName': acting}
+        auth=inst.IGlobal.auth,
+        cfg={'authType': 'service', 'userPrincipalName': acting},
+        access=inst.IGlobal.access,
     )
     return inst
 

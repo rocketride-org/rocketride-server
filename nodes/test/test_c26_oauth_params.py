@@ -25,13 +25,14 @@
 """
 The per-call parameters of the Google Workspace and Microsoft 365 tools (C.26 OAuth family).
 
-The credential (``authType`` and its branch) is the control's; the access
-tier and the destructive gates are caller-only params. Google mints a
+The credential (``authType`` and its branch) is the control's. For Google the
+access tier and the destructive gates are caller-only params: Google mints a
 service-account token per scope set, so a control keeps one discovery
-service per tier a call has used; Graph never binds the tier, so one auth
-serves every tier and each call checks its own. The node classes are the
-real ones over the real rocketlib bases; the credential builders are
-recording stand-ins, so nothing reaches Google or Microsoft.
+service per tier a call has used. For Microsoft 365 the tier and the gates
+are the control's configuration too, so one auth serves every call at the
+control's tier and no call can widen it. The node classes are the real ones
+over the real rocketlib bases; the credential builders are recording
+stand-ins, so nothing reaches Google or Microsoft.
 """
 
 from __future__ import annotations
@@ -53,11 +54,12 @@ SCHEMAS = {
     'tool_drive': ['access', 'allowPublicSharing', 'allowHardDelete'],
     'tool_gmail': ['access', 'allowHardDelete'],
     'tool_sheets': [],
-    'tool_excel': ['access'],
-    'tool_onedrive': ['access', 'allowPublicSharing', 'allowHardDelete'],
-    'tool_outlook_calendar': ['access'],
-    'tool_outlook_mail': ['access', 'allowHardDelete'],
-    'tool_word': ['access'],
+    # The Microsoft 365 tier and gates are each node's configuration, never a call's
+    'tool_excel': [],
+    'tool_onedrive': [],
+    'tool_outlook_calendar': [],
+    'tool_outlook_mail': [],
+    'tool_word': [],
 }
 
 
@@ -159,10 +161,10 @@ def test_one_google_control_serves_two_tiers_building_each_service_once(monkeypa
     glb.endGlobal()
 
 
-# ==== Microsoft: one auth, each call's tier ========================================
+# ==== Microsoft: one auth, the control's tier =======================================
 
 
-def test_one_graph_auth_serves_calls_at_their_own_tier(monkeypatch):
+def test_one_graph_auth_serves_every_call_at_the_controls_tier(monkeypatch):
     base_global, onedrive_global, onedrive_instance = _fresh(
         'nodes.tool_microsoft_365.IGlobal',
         'nodes.tool_microsoft_365.onedrive.IGlobal',
@@ -182,13 +184,15 @@ def test_one_graph_auth_serves_calls_at_their_own_tier(monkeypatch):
         'build_auth',
         lambda service, auth_type, cfg: built.append((service, auth_type, cfg)) or object(),
     )
-    stored = {'service': {'userPrincipalName': 'u@x.y'}}
+    stored = {'service': {'userPrincipalName': 'u@x.y'}, 'access': 'readonly'}
     glb = _begin(onedrive_global.IGlobal, 'tool_onedrive', stored, monkeypatch)
 
-    reader = bind_call(onedrive_instance.IInstance(), glb, {'access': 'readonly'})
-    writer = bind_call(onedrive_instance.IInstance(), glb, {'access': 'write', 'allowHardDelete': True})
+    reader = bind_call(onedrive_instance.IInstance(), glb)
+    again = bind_call(onedrive_instance.IInstance(), glb)
+    # A call that still sends the tier or a gate: neither is a parameter any more
+    widened = bind_call(onedrive_instance.IInstance(), glb, {'access': 'write', 'allowHardDelete': True})
 
-    assert reader._auth() is writer._auth() is glb.auth
+    assert reader._auth() is again._auth() is glb.auth
     assert server.fetches == [('microsoft_users', ())], 'one fetch for the control, in beginGlobal'
     assert len(built) == 1, 'one auth for the control, whatever its calls ask for'
     _service, auth_type, cfg = built[0]
@@ -197,18 +201,22 @@ def test_one_graph_auth_serves_calls_at_their_own_tier(monkeypatch):
     # The acting user is checked against the connection's list at start (an unlisted one refuses
     # it there); it is the Graph path's, not the auth's, so it does not reach build_auth
     assert 'userPrincipalName' not in cfg
+    # Every call is held to the control's read-only tier with its gates off
+    assert reader._access() is again._access() is widened._access() is glb.access
     with pytest.raises(PermissionError):
         reader._access().require_write('drive_upload')
-    writer._access().require_write('drive_upload')
-    writer._access().require_flag('allowHardDelete', 'drive_delete')
     with pytest.raises(PermissionError):
-        reader._access().require_flag('allowHardDelete', 'drive_delete')
+        widened._access().require_flag('allowHardDelete', 'drive_delete')
+    from rocketlib.config import ConfigError
+
+    with pytest.raises(ConfigError, match='is not a parameter of this node'):
+        widened.settings
 
     glb.endGlobal()
 
 
-#: Every Microsoft 365 service, with the module its IGlobal is in: each has a per-call "access"
-#: parameter, so each would meet the same refusal if its start read the whole config.
+#: Every Microsoft 365 service, with the module its IGlobal is in: each starts on the engine's own
+#: config view, which holds its access tier and gates.
 MICROSOFT_SERVICES = (
     ('tool_excel', 'nodes.tool_microsoft_365.excel.IGlobal'),
     ('tool_onedrive', 'nodes.tool_microsoft_365.onedrive.IGlobal'),
@@ -221,7 +229,7 @@ MICROSOFT_SERVICES = (
 @pytest.mark.parametrize(('logical_type', 'module'), MICROSOFT_SERVICES)
 def test_every_microsoft_service_starts_in_app_mode_over_the_engines_own_config(logical_type, module, monkeypatch):
     """
-    The app mode starts on the config the engine gives an IGlobal, which refuses a per-call parameter.
+    The app mode starts on the config the engine gives an IGlobal, and keeps the config out of the auth.
 
     The plain dictionaries the other app-mode tests hand the node would take any key at all; this is
     the view the engine really passes, so a start that reads the whole config fails here and only here.
@@ -249,7 +257,7 @@ def test_every_microsoft_service_starts_in_app_mode_over_the_engines_own_config(
     glb.endGlobal()
 
 
-def test_a_user_grant_is_checked_against_each_calls_tier(monkeypatch):
+def test_a_user_grant_is_checked_against_the_controls_tier(monkeypatch):
     base_global, base_instance, mail_global, mail_instance = _fresh(
         'nodes.tool_microsoft_365.IGlobal',
         'nodes.tool_microsoft_365.IInstance',
@@ -265,15 +273,17 @@ def test_a_user_grant_is_checked_against_each_calls_tier(monkeypatch):
             raise ValueError('missing required scopes: Mail.Send')
 
     monkeypatch.setattr(base_instance, 'require_token_scopes', require_token_scopes)
-    glb = _begin(mail_global.IGlobal, 'tool_outlook_mail', {'authType': 'user'}, monkeypatch)
+    reading = _begin(mail_global.IGlobal, 'tool_outlook_mail', {'authType': 'user', 'access': 'readonly'}, monkeypatch)
 
-    reader = bind_call(mail_instance.IInstance(), glb, {'access': 'readonly'})
-    assert reader._auth() is glb.auth
+    reader = bind_call(mail_instance.IInstance(), reading)
+    assert reader._auth() is reading.auth
     reader._auth()
     assert len(checked) == 1  # once per binding
 
-    sender = bind_call(mail_instance.IInstance(), glb, {'access': 'send'})
+    sending = _begin(mail_global.IGlobal, 'tool_outlook_mail', {'authType': 'user', 'access': 'send'}, monkeypatch)
+    sender = bind_call(mail_instance.IInstance(), sending)
     with pytest.raises(ValueError, match='Mail.Send'):
         sender._auth()
 
-    glb.endGlobal()
+    reading.endGlobal()
+    sending.endGlobal()
