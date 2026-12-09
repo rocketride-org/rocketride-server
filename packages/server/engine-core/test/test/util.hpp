@@ -55,11 +55,17 @@ inline const Error &__toError(const ErrorOr<T> &val) {
     return val.check();
 }
 
+// The variable is named __noError, not ccode, because `ccode` is what this
+// codebase calls an Error everywhere: REQUIRE_NO_ERROR(ccode) expanded to
+// `auto ccode = __toError(ccode)`, which uses the name before it is
+// initialised - a compile error in the caller's file naming a variable the
+// caller cannot see. REQUIRE_ERROR below already prefixes its own two for
+// the same reason
 #define REQUIRE_NO_ERROR(cond)                        \
     do {                                              \
-        if (auto ccode = __toError(cond)) {           \
+        if (auto __noError = __toError(cond)) {       \
             INFO("REQUIRE_NO_ERROR( " #cond " )");    \
-            FAIL_MSG(ccode);                          \
+            FAIL_MSG(__noError);                      \
         } else {                                      \
             SUCCEED("REQUIRE_NO_ERROR( " #cond " )"); \
         }                                             \

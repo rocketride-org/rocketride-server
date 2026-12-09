@@ -531,8 +531,7 @@ TEST_CASE("PipelineConfig::an old provider name is not renamed any more") {
     // refusal lived in upgradeComponent and went with it. The name passes
     // through, and the component's existence is somebody else's question
     PipelineConfig removed(pipelineNaming("outlook-personal"));
-    const auto ccode = removed.validate(false);
-    REQUIRE_NO_ERROR(ccode);
+    REQUIRE_NO_ERROR(removed.validate(false));
     REQUIRE(removed.root()["pipeline"]["components"][0u]["provider"].asString()
             == "outlook-personal");
 
