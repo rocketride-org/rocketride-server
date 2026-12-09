@@ -84,11 +84,10 @@ covers co-location and sizing.
 
 ## Health probes
 
-The chart's default readiness/liveness/startup probes call `/version` on 5565,
-which is always registered and public. If you override the probes, do not
-point them at `/ping`: the engine entrypoint starts its web server without the
-standard endpoints, so `/ping` is never registered and returns 404 to the
-kubelet's probes, which recycles healthy pods.
+The chart's readiness, liveness and startup probes call `/version` on 5565,
+which answers without a key. If you override the probes, keep them on
+`/version`: the engine entrypoint does not register `/ping`, so a probe there
+gets 401 and the kubelet restarts healthy pods.
 
 ## Next
 
