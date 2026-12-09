@@ -793,3 +793,65 @@ describe('preflightApp', () => {
 		expect(await preflightApp(folder, ws)).toEqual([expect.objectContaining({ id: 'manifest', state: 'fail' })]);
 	});
 });
+
+describe('a declared icon or readme is a file inside the app folder', () => {
+	/** Verify an app whose manifest declares that path, and return the icon or readme check. */
+	const assetCheck = (key: 'icon' | 'readme', declared: string) => {
+		writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: declared });
+		return verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+	};
+
+	it.each(['icon', 'readme'] as const)('refuses a %s one step outside the app folder', (key) => {
+		// It exists, and the pack leaves it behind: the app would be published without the asset
+		// its manifest promises, which is the one failure a verify is there to prevent.
+		fs.mkdirSync(path.join(ws, 'apps'), { recursive: true });
+		fs.writeFileSync(path.join(ws, 'apps', 'outside.png'), 'x');
+
+		const check = assetCheck(key, '../outside.png');
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toBe(`${key} "../outside.png" is not inside the app folder, so the pack would not carry it`);
+	});
+
+	it.each(['icon', 'readme'] as const)('refuses an absolute %s path', (key) => {
+		// path.join discards the folder when the second part is absolute, so the check asked about
+		// a file on the developer's machine and passed wherever that file happened to exist.
+		const elsewhere = path.join(ws, 'elsewhere.png');
+		fs.writeFileSync(elsewhere, 'x');
+
+		const check = assetCheck(key, elsewhere);
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('is not inside the app folder');
+	});
+
+	it.each(['icon', 'readme'] as const)('refuses a folder as the %s', (key) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'src' });
+		fs.mkdirSync(path.join(folder, 'src'), { recursive: true });
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toBe(`${key} "src" is a folder, not a file`);
+	});
+
+	it.each(['icon.png', './icon.png', 'assets/icon.png'])('takes %s, a file inside the folder', (declared) => {
+		// The control: the three refusals above must not have narrowed what an asset may be.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', icon: declared });
+		const target = path.join(folder, ...declared.replace(/^\.\//, '').split('/'));
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		fs.writeFileSync(target, 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'icon')!;
+
+		expect(check.ok).toBe(true);
+		expect(check.note).toBe(`icon "${declared}" exists`);
+	});
+
+	it('still says a missing asset is missing', () => {
+		const check = assetCheck('icon', 'icon.png');
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toBe('icon "icon.png" does not exist in the app folder');
+	});
+});
