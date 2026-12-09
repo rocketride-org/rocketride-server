@@ -3782,19 +3782,29 @@ def test_uuid_arrays_and_hstores_are_written_from_their_text_as_the_codec_writes
         database._uuid_json('A' * 36)
 
 
-@pytest.mark.parametrize('kib', [128, 512, 960])
-def test_uuid_arrays_are_answered_where_the_reply_fits(kib, monkeypatch):
+#: The one cap the quick sizes are answered within: the bounds are ratios, so a 1 MiB cap shows what the 64 MiB one
+#: would (minutes to trace under coverage)
+_QUICK_CAP = 1024 * 1024
+
+
+@pytest.mark.parametrize(
+    'size, cap',
+    [
+        (128 * 1024, _QUICK_CAP),
+        (512 * 1024, _QUICK_CAP),
+        (960 * 1024, _QUICK_CAP),
+        pytest.param(60 * 1048576, None, marks=pytest.mark.slow),
+    ],
+)
+def test_uuid_arrays_are_answered_where_the_reply_fits(size, cap, monkeypatch):
     # A uuid[] is written from its text with nothing kept per uuid (failing first, psycopg2's caster
     # built an object a uuid, and a later list of strings held a copy of each). Its
     # reply is the text and two quotes a uuid: 128, 512 and 960 KiB of text are answered within a 1 MiB cap. The
-    # bounds are ratios, so this cap shows what the 64 MiB one would (minutes to trace under coverage); from 128 KiB
-    # the one slice of pieces held besides the output (_PIECES) is well inside them
-    # What the 64 MiB cap answers is arithmetic, checked against the real cap before it is lowered: 60 MiB of uuid
-    # text and its two quotes a uuid fit it
-    biggest = 60 * 1048576
-    assert biggest + 2 * (biggest // 37) + 2 <= database.MAX_RESULT_BYTES
-    monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 1024 * 1024)
-    size = kib * 1024
+    # bounds are ratios, so this cap shows what the 64 MiB one would; from 128 KiB the one slice of pieces held
+    # besides the output (_PIECES) is well inside them. The slow step answers 60 MiB within the real 64 MiB cap, a
+    # reply near it answered for real, not only shown to add up
+    if cap is not None:
+        monkeypatch.setattr(database, 'MAX_RESULT_BYTES', cap)
     count = size // 37
     uuids = '{' + ','.join(_uuid_text(n) for n in range(count)) + '}'
     tracemalloc.start()
@@ -3803,7 +3813,7 @@ def test_uuid_arrays_are_answered_where_the_reply_fits(kib, monkeypatch):
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert written is not None and peak < 3 * len(written), (kib, peak / len(uuids))
+    assert written is not None and peak < 3 * len(written), (size, peak / len(uuids))
     assert len(written) == len(uuids) + 2 * count <= database.MAX_RESULT_BYTES
     assert written.startswith(f'["{_uuid_text(0)}",') and written.endswith(f',"{_uuid_text(count - 1)}"]')
     # The mutation pair: a reply one byte past its room is refused as it is written, holding no more than it wrote
