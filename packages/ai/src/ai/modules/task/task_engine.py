@@ -2559,7 +2559,8 @@ class TaskEngine(DAPBase):
         XDG_* name, and for a spawn launch this makes a fresh, empty home folder
         (``task_home.make_task_home``) and points HOME, USERPROFILE and the XDG
         config, data, cache and state folders at it, and on Windows APPDATA,
-        LOCALAPPDATA, HOMEDRIVE and HOMEPATH (``task_home.task_home_env``). The
+        LOCALAPPDATA, HOMEDRIVE and HOMEPATH, and TMPDIR, TMP and TEMP at its
+        ``tmp`` folder (``task_home.task_home_env``). The
         folder is the engine process's, one per launch: every caller the engine
         serves (several controls of one shape may hold it) shares it for as
         long as that process runs, and the launch's end removes it
