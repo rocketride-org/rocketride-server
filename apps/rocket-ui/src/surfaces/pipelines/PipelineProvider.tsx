@@ -49,7 +49,6 @@ import type { Documents, PipelineConfig } from 'shell';
 // canvas bundles into THIS app, not the shell's eager shared chunk.
 import { PipelineEditor } from 'shared/tools/pipelines/PipelineEditor';
 import type { IPipelineEditorHost } from 'shared/tools/pipelines/PipelineEditor';
-import { publishOutcomeOf, type IPublishOutcome } from 'shared/ops/pipelineOps';
 import { mintEndpointKey } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
 import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
 import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
@@ -650,7 +649,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// --- Publish (client.deploy.add of the saved snapshot) --------------------
 
 	const handlePublish = useCallback(
-		async (comment: string, deployTo?: string): Promise<IPublishOutcome> => {
+		async (comment: string, deployTo?: string): Promise<void> => {
 			if (!client || !pipeline) throw new Error('Not connected');
 			// A pipeline publishes PER PIPE, BY REFERENCE (plan §9): the pipe
 			// file, the readme and icon its `store` block declares and every file
@@ -660,14 +659,12 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			// commit-first gate) rather than deploying the committed text
 			// behind a staged save. A packer error IS the publish failure.
 			const packed = await packPipe(client, filename);
-			const result = await client.deploy.add({
+			await client.deploy.add({
 				pipeline: packed.pipeline as unknown as PipelineConfig & { name: string },
 				data: packed.data,
 				...(comment ? { comment } : {}),
 				...(deployTo ? { deployTo } : {}),
 			});
-			// Only the conversion notices go on to the panel, nothing else of the reply.
-			return publishOutcomeOf(result.conversion);
 		},
 		[client, pipeline, filename]
 	);
@@ -814,14 +811,9 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 		[besideDoc]
 	);
 
-	// The file name without `.pipe`: convert-on-open names a nameless
-	// pipeline after it (plan §5.6.8).
-	const fileStem = useMemo(() => pipeStemOf(filename) ?? undefined, [filename]);
-
 	const editorHost = useMemo<IPipelineEditorHost>(
 		() => ({
 			documentTitle,
-			...(fileStem ? { fileStem } : {}),
 			isDirty,
 			isNew,
 			isReadonly,
@@ -853,7 +845,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			openFile: handleOpenFile,
 			exportDocument: handleExport,
 		}),
-		[documentTitle, fileStem, isDirty, isNew, isReadonly, doc, initialViewState, onViewStateChangeProp, onContentChanged, handleSave, performSave, filename, pipeline, handlePublish, runAction, isSubscribed, promptSubscribe, handleOpenLink, handleOpenTool, handleCreateEndpointKey, handleNewPipelineIdentity, handleCreatePipeline, handleCancelNew, handleReadFile, handleReadImageDataUri, handleWriteFile, handleOpenFile, handleExport]
+		[documentTitle, isDirty, isNew, isReadonly, doc, initialViewState, onViewStateChangeProp, onContentChanged, handleSave, performSave, filename, pipeline, handlePublish, runAction, isSubscribed, promptSubscribe, handleOpenLink, handleOpenTool, handleCreateEndpointKey, handleNewPipelineIdentity, handleCreatePipeline, handleCancelNew, handleReadFile, handleReadImageDataUri, handleWriteFile, handleOpenFile, handleExport]
 	);
 
 	// --- Render --------------------------------------------------------------

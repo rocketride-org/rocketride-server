@@ -70,8 +70,10 @@ the result.
 
 Timeout defaults to 300 seconds and is constrained to 5–3600 seconds. Raise it for an agent
 that legitimately needs a longer run; do not mistake a local timeout for cancellation of the
-Guild session. Max sessions defaults to 10 and is a shared per-run reservation, so lower it to
-limit an agent that could repeatedly invoke the tool.
+Guild session. Max sessions defaults to 10 and is the node's configuration, read once when the
+pipeline starts: each request counts its own sessions against it, and no call can raise it, since
+a higher cap would spend more of the key's billed automations. Lower it to limit an agent that
+could repeatedly invoke the tool. A value outside 1-1000 fails the pipeline's start.
 
 ### TLS verification
 
@@ -236,6 +238,7 @@ Out-of-range or non-numeric timeouts fall back to their defaults rather than fai
 
 - **Max sessions per run** caps how many sessions one pipeline run may start. Guild bills per
   automation and the free tier allows only 100 per month, so this bounds a runaway agent loop.
+  It is the node's configuration, never a call's parameter, so a caller cannot raise it.
   Reserved before the request is sent, so the cap gates the billable call itself.
 - **Session timeout** bounds polling. A timeout here does **not** cancel the session on Guild -
   the session id is included in the error so the run stays traceable.

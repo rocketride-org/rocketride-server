@@ -16,7 +16,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       },
       "ui": {

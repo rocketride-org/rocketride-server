@@ -31,7 +31,9 @@ The egress service: the one object the server holds for its engines' tokens, and
   engine's per-launch token, and :meth:`~EgressService.task_file_block`, the
   task file's ``egress`` section carrying it (read in the engine by
   ``ProxyEndpoints.from_task_file``);
-- :meth:`~EgressService.revoke_engine` when the engine ends.
+- :meth:`~EgressService.revoke_engine` when the engine ends;
+- :meth:`~EgressService.retire_door_target` when the account retires an
+  owner's database, which ends the door handles open on it.
 
 It issues engine tokens and runs a :class:`~ai.egress.core.ProxyCore` (its
 own thread, loop and worker pool), the core the database doors' listener runs
@@ -341,6 +343,35 @@ class EgressService:
             except (ProxyCoreError, RuntimeError):
                 # The core's loop has stopped: its handles ended with it
                 pass
+
+    def retire_door_target(self, target_key: str) -> bool:
+        """
+        A database was retired (its team deleted, its user gone from the organization): the doors let go of it.
+
+        Its cached DSN is dropped at once, so its next open asks the
+        provisioner and is refused as retired; every door handle open on it
+        closes, rolling back, on the core's loop (``end_target_now``, posted
+        and not waited for). Safe from any thread: the server's loop (the
+        account's retirement) and the server bus's thread alike.
+
+        Args:
+            target_key: The retired database's key (``targets.provisioner_key``).
+
+        Returns:
+            True when the doors listener runs and the end was posted to it;
+            False when none runs, or its core's loop has stopped (its handles
+            ended with it).
+        """
+        core, doors = self._core, self._doors
+        if core is None or doors is None:
+            return False
+        doors.forget_target(target_key)
+        try:
+            core.call_soon(doors.end_target_now, target_key)
+        except (ProxyCoreError, RuntimeError):
+            # The core's loop has stopped: its handles ended with it
+            return False
+        return True
 
     def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:
         """

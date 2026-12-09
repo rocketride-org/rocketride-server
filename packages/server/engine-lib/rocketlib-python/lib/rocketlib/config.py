@@ -97,6 +97,14 @@ UNCHECKED_TYPES = frozenset({'constant', 'oauth2', 'upload', 'secret', 'env', 'n
 #: control). A call whose map is not cached resolves it again; nothing is lost.
 OVERLAY_CACHE_SIZE = 64
 
+#: The longest value a schema's `pattern` is searched over when the leaf names
+#: no maxLength of its own. A search costs time in the length of the value, so
+#: an unbounded value is time a saved config can take from the resolver; past
+#: this the value is refused on its length and never searched. The longest
+#: patterned setting this tree ships is 65 characters, so nothing real is near
+#: it. A leaf that wants a different bound says so with maxLength.
+_PATTERN_SEARCH_LIMIT = 1024
+
 
 # ==== Errors =================================================================
 
@@ -269,10 +277,16 @@ def _index_schema(schema: Dict[str, Any]) -> _Schema:
     """Flatten a resolved schema into leaves, selectors and the prefixes that lead to them."""
     indexed = _Schema()
     _walk(schema.get('properties'), '', indexed)
-    for path in indexed.leaves:
-        parts = path.split('.')
-        for depth in range(1, len(parts)):
-            indexed.prefixes.add('.'.join(parts[:depth]))
+    # Each ancestor of a leaf, split the way the stored tree is (:func:`_segments`): a declared name holding a dot
+    # ("gpt-5.2") is one key, so the text before its dot is no prefix. Each level also knows every key it holds,
+    # the levels a leaf's path implies included, so the stored walk can refuse a key its level does not hold even
+    # where the dot-joined path happens to spell a declared one ("gpt-5" > "2" beside a branch "gpt-5.2")
+    for path in list(indexed.leaves):
+        parts = _segments(path, indexed)
+        for depth in range(1, len(parts) + 1):
+            indexed.children.setdefault('.'.join(parts[: depth - 1]), set()).add(parts[depth - 1])
+            if depth < len(parts):
+                indexed.prefixes.add('.'.join(parts[:depth]))
     return indexed
 
 
@@ -436,6 +450,37 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
             problems.append(f'"{key}" must be at least {descriptor["minLength"]} characters')
         if 'maxLength' in descriptor and len(value) > descriptor['maxLength']:
             problems.append(f'"{key}" must be at most {descriptor["maxLength"]} characters')
+        # The form the schema asks for. A search, not a full match, because that is what `pattern`
+        # means in JSON Schema; the patterns in this tree anchor themselves with ^ and $ where they
+        # mean to. The pattern is named, never the value, as the bounds above name theirs.
+        pattern = descriptor.get('pattern')
+        if isinstance(pattern, str) and pattern:
+            # The length is bounded BEFORE the search, because a search costs time in the length of
+            # the value and the value arrives from whoever saved the config. The bound is the leaf's
+            # own maxLength where it names one, else a limit no patterned setting here comes near;
+            # over it the length is the answer, which the line above has already given when the leaf
+            # names one.
+            limit = descriptor.get('maxLength', _PATTERN_SEARCH_LIMIT)
+            if len(value) > limit:
+                if 'maxLength' not in descriptor:
+                    problems.append(f'"{key}" must be at most {limit} characters')
+            else:
+                try:
+                    matched = re.search(pattern, value) is not None
+                except re.error:
+                    # A pattern that does not compile is the schema's defect, not this value's, and
+                    # refusing every save over it would be worse than checking nothing. It is caught
+                    # where it can be fixed instead: a test compiles every pattern every node ships.
+                    matched = True
+                if not matched:
+                    # A leaf says its form in words with `patternDescription`, and that is what the
+                    # person is told; the pattern is the fallback, for a form short enough to read.
+                    # The scope pattern is 737 characters, which is why the words come first.
+                    says = descriptor.get('patternDescription')
+                    if isinstance(says, str) and says:
+                        problems.append(f'"{key}" {says}')
+                    else:
+                        problems.append(f'"{key}" must have the form {pattern}')
     elif kind == 'array':
         if 'minItems' in descriptor and len(value) < descriptor['minItems']:
             problems.append(f'"{key}" must have at least {descriptor["minItems"]} items')
@@ -672,6 +717,8 @@ class ConfigView(Mapping):
         param_paths = _param_paths(params)
         object.__setattr__(self, '_values', dict(values))
         object.__setattr__(self, '_descriptors', dict(descriptors))
+        # Short name -> its dot-joined path. A declared name may hold a dot ("gpt-5.2"): split a path with
+        # _segments, never at every dot, or a value lands under a key no reader finds
         object.__setattr__(self, '_paths', dict(paths))
         object.__setattr__(self, '_params', list(params))
         object.__setattr__(self, '_capabilities', int(capabilities))
@@ -1027,6 +1074,15 @@ def _flatten_conn_config(
             # That walk is gone; the rule stays, because the resolver below is
             # addressed by path in exactly the same way.
             problems.append(f'config key "{path}" must be written nested, not as one dotted key')
+            continue
+        if (
+            prefix
+            and key not in indexed.children.get(prefix.rstrip('.'), ())
+            and (path in indexed.leaves or path in indexed.prefixes)
+        ):
+            # The dot-joined path spells a declared one, but this level holds no such key: the tree is split at a
+            # dot inside a declared name ("gpt-5" > "2" for the branch "gpt-5.2"), which no reader by key finds
+            problems.append(f'unknown config key "{path}"')
             continue
         if path in indexed.leaves:
             out[path] = value

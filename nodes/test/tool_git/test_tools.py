@@ -1292,6 +1292,34 @@ def test_real_init_refuses_a_folder_that_holds_a_repository(tmp_path, real_git_m
     assert wrapper._repo is None
 
 
+@pytest.mark.integration
+def test_real_log_since_keeps_commits_behind_a_rebased_one(tmp_path, real_git_modules) -> None:
+    """A rebased commit with an old author date does not end the since walk: the range is commit time, as git log."""
+    # Step 1: C1, then C2 rebased (author date before since, commit time after), then C3
+    pygit2_module, module = real_git_modules
+    repo = pygit2_module.init_repository(str(tmp_path), initial_head='main')
+    jan = 1767225600  # 2026-01-01T00:00:00Z
+    day = 86400
+    for message, authored, committed in (
+        ('C1', jan + 9 * day, jan + 9 * day),
+        ('C2', jan - 31 * day, jan + 14 * day),
+        ('C3', jan + 19 * day, jan + 19 * day),
+    ):
+        (tmp_path / f'{message}.txt').write_text(message, encoding='utf-8')
+        repo.index.add_all()
+        repo.index.write()
+        author = pygit2_module.Signature('RocketRide Test', 'test@rocketride.local', authored, 0)
+        committer = pygit2_module.Signature('RocketRide Test', 'test@rocketride.local', committed, 0)
+        parents = [] if repo.head_is_unborn else [repo.head.target]
+        repo.create_commit('HEAD', author, committer, message, repo.index.write_tree(), parents)
+
+    # Step 2: every commit made after since is listed, the one behind C2 included
+    wrapper = module.GitRepo(repo_path=str(tmp_path))
+    assert [c['message'].strip() for c in wrapper.log(since='2026-01-05T00:00:00Z')] == ['C3', 'C2', 'C1']
+    assert [c['message'].strip() for c in wrapper.log(until='2026-01-12T00:00:00Z')] == ['C1']
+    wrapper.close()
+
+
 class TestPathTraversalGuards(unittest.TestCase):
     """Verify write_file and stage reject paths that escape the working directory or target .git/."""
 

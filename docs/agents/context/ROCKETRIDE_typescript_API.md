@@ -93,7 +93,7 @@ Pipeline configurations may reference `${ROCKETRIDE_*}` placeholders. When you c
 ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 ```
 
-**A provider key is a connection, not a placeholder.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and an `apikey` written there is dropped on conversion with a warning. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
+**A provider key is a connection, not a placeholder.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections (all but `llm_bedrock`, whose AWS `accessKey` and `secretKey` are still fields of its own config); their config has no key field, and a pipeline that writes an `apikey` there is refused at validate, start and publish, naming it as a setting the node does not declare. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
 
 **A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the node checks each call's collection against that list. The service's server and key are the connection's, chosen in Settings > Agent Connections.
 
@@ -501,9 +501,9 @@ for (;;) {
 }
 ```
 
-### `getTaskToken(options): Promise<string | undefined>`
+### `getTaskToken(options): Promise<string>`
 
-Resolve a running task's control id from its project ID and source component — the id `terminate()`, `restart()`, `send()` and the status verbs take. Use it to find a control another session started (the id `use()` or `submit()` gave you stays valid across a restart). Returns `undefined` when no task is running for that project/source. Options: `projectId`, `source`; `teamId?` resolves the team's DEPLOYED run, omit it for your own dev run (the scope IS the kind).
+Resolve a running task's control id from its project ID and source component — the id `terminate()`, `restart()`, `send()` and the status verbs take. Use it to find a control another session started (the id `use()` or `submit()` gave you stays valid across a restart). **Throws** when there is no such run, and when there is one you may not see: the server resolves the run and checks `task.monitor` through one path, so a missing run and a refused one both come back as an error rather than as a value. There is no "not found" return to read -- a successful answer always carries the control id. Options: `projectId`, `source`; `teamId?` resolves the team's DEPLOYED run, omit it for your own dev run (the scope IS the kind).
 
 ```typescript
 const token = await client.getTaskToken({ projectId: 'proj-123', source: 'webhook_1' });
@@ -511,7 +511,7 @@ const token = await client.getTaskToken({ projectId: 'proj-123', source: 'webhoo
 
 ### `getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined>`
 
-Return the **unresolved** pipeline configuration for a running task — `${ROCKETRIDE_*}` placeholders are not substituted, so no secrets are included. Returns `undefined` if the task is not found. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (a `PermissionError` from the server), and the `rrext_get_tasks` row of that run carries `pipeline: null`.
+Return the **unresolved** pipeline configuration for a running task — `${ROCKETRIDE_*}` placeholders are not substituted, so no secrets are included. **Throws** when there is no such task, and when there is one you may not see, for the reason above. `undefined` means something else: the control carries no pipeline, which is a control's state rather than a lookup failure. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (a `PermissionError` from the server), and the `rrext_get_tasks` row of that run carries `pipeline: null`.
 
 ### `interfaces(address: string): Promise<PipeInterfaces>`
 
@@ -552,18 +552,7 @@ if (result.errors.length > 0) {
 }
 ```
 
-When the pipeline is in the OLD node-config format (a `profile` key, a profile-named block, flat keys), the server converts it before validating and the result carries `converted` (the rewritten pipeline) and `conversion` (what changed, per component). A component the converter cannot map is one of the result's `errors`, naming the key.
-
-### `convert(options): Promise<ConvertResult>`
-
-Rewrite a pipeline from the old node-config format to the current path-addressed one, server-side, from each node's migration data. The server also converts on its own at validate, start and publish, so this call exists to write the converted text back to a file; nothing is stored server-side. Options: `pipeline` (required; flat or in the `.pipe` file envelope) and `nameHint` (optional: the name a nameless pipeline takes when the conversion fills it in; pass the file's name without its extension; without one the server uses the `project_id`, and never a GUID, so an old GUID-id pipeline is then named `Pipeline`). Returns `{ pipeline, warnings, errors, touched }`: the pipeline to use (the input when `touched` is false), what was changed, dropped or filled in per component (`{ message, id? }`), and the components that could not be converted, which keep their original config. A pipeline already in the current format comes back unchanged with `touched` false. Throws when the server refuses the request.
-
-```typescript
-const result = await client.convert({ pipeline, nameHint: path.basename(file, '.pipe') });
-if (result.touched && result.errors.length === 0) {
-	await fs.writeFile(file, JSON.stringify(result.pipeline, null, 2));
-}
-```
+A whole pipeline without its format marker (`"schema": 2` at its root) is refused: the call fails with `This pipeline was saved without its format marker: add "schema": 2 to the pipeline`. Nothing converts a pipeline saved in the old node-config format any more; the single-component form carries no marker.
 
 ### `getServices()` / `getService(service)`
 

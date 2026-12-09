@@ -59,7 +59,7 @@ def _folder(tmp_path, folder: str, files: dict) -> str:
 
 def _pipe_json(store=None) -> str:
     """A pipe JSON with the given store block (omitted when None)."""
-    pipe = {'components': [], 'project_id': 'docBrain', 'name': 'Doc Brain'}
+    pipe = {'schema': 2, 'components': [], 'project_id': 'docBrain', 'name': 'Doc Brain'}
     if store is not None:
         pipe['store'] = store
     return json.dumps(pipe)
@@ -251,7 +251,7 @@ def test_pack_keeps_a_long_integer_exactly_where_the_typescript_client_cannot(tm
         tmp_path,
         'bigId',
         {
-            'bigId.pipe': json.dumps({'components': [], 'name': 'Big', 'revision': big, 'store': STORE}),
+            'bigId.pipe': json.dumps({'schema': 2, 'components': [], 'name': 'Big', 'revision': big, 'store': STORE}),
             'README.md': '# Big\n',
             'icon.svg': '<svg/>',
         },
@@ -301,7 +301,7 @@ def test_two_pipes_in_one_folder_pack_independently_and_share_the_icon(tmp_path)
 
 
 def test_pack_adds_the_default_block_to_a_pipe_without_one_with_the_readme_beside_it(tmp_path):
-    source = json.dumps({'components': [], 'project_id': 'bare'})
+    source = json.dumps({'schema': 2, 'components': [], 'project_id': 'bare'})
     folder = _folder(
         tmp_path,
         'bare',
@@ -321,7 +321,7 @@ def test_pack_adds_the_default_block_to_a_pipe_without_one_with_the_readme_besid
     # The zip's .pipe is the pipe plus the block as its last key: two-space JSON, a trailing newline
     with zipfile.ZipFile(io.BytesIO(packed.data)) as zf:
         entry = zf.read('bare.pipe').decode('utf-8')
-    assert entry == json.dumps({'components': [], 'project_id': 'bare', 'store': block}, indent=2) + '\n'
+    assert entry == json.dumps({'schema': 2, 'components': [], 'project_id': 'bare', 'store': block}, indent=2) + '\n'
     # The dict sent beside the zip is that pipe; only the dict has its display name filled (from the stem)
     assert 'name' not in json.loads(entry)
     assert packed.pipeline == {**json.loads(entry), 'name': 'bare'}
@@ -333,7 +333,9 @@ def test_pack_adds_the_default_block_to_a_pipe_without_one_with_the_readme_besid
 
 def test_pack_adds_the_default_block_without_a_readme_when_no_readme_sits_beside_the_pipe(tmp_path):
     folder = _folder(
-        tmp_path, 'lone', {'lone.pipe': json.dumps({'components': [], 'name': 'Lone'}), 'icon.svg': '<svg/>'}
+        tmp_path,
+        'lone',
+        {'lone.pipe': json.dumps({'schema': 2, 'components': [], 'name': 'Lone'}), 'icon.svg': '<svg/>'},
     )
     packed = pack_pipe(os.path.join(folder, 'lone.pipe'))
     block = _default_block_without_readme()
@@ -342,17 +344,19 @@ def test_pack_adds_the_default_block_without_a_readme_when_no_readme_sits_beside
     assert packed.warnings == ['store.readme is not declared, so the listing has no page']
     with zipfile.ZipFile(io.BytesIO(packed.data)) as zf:
         entry = json.loads(zf.read('lone.pipe').decode('utf-8'))
-    assert entry == {'components': [], 'name': 'Lone', 'store': block}
+    assert entry == {'schema': 2, 'components': [], 'name': 'Lone', 'store': block}
     assert list(entry)[-1] == 'store'
     assert packed.pipeline == entry
     # A folder named README.md is not the file the block would name
-    as_dir = _folder(tmp_path, 'dir', {'dir.pipe': json.dumps({'components': []}), 'README.md/notes.txt': 'x'})
+    as_dir = _folder(
+        tmp_path, 'dir', {'dir.pipe': json.dumps({'schema': 2, 'components': []}), 'README.md/notes.txt': 'x'}
+    )
     assert pack_pipe(os.path.join(as_dir, 'dir.pipe')).store == block
 
 
 def test_pack_writes_an_added_block_as_utf8_text_not_escapes(tmp_path):
     """The rewritten pipe keeps non-ASCII text as written (the TypeScript packer's JSON.stringify does)."""
-    folder = _folder(tmp_path, 'utf', {'utf.pipe': json.dumps({'components': [], 'name': 'Café ☕'})})
+    folder = _folder(tmp_path, 'utf', {'utf.pipe': json.dumps({'schema': 2, 'components': [], 'name': 'Café ☕'})})
     packed = pack_pipe(os.path.join(folder, 'utf.pipe'))
     with zipfile.ZipFile(io.BytesIO(packed.data)) as zf:
         raw = zf.read('utf.pipe')
@@ -361,7 +365,9 @@ def test_pack_writes_an_added_block_as_utf8_text_not_escapes(tmp_path):
 
 def test_pack_keeps_a_pipe_that_has_a_store_block_as_its_bytes_on_disk(tmp_path):
     # Compact, oddly spaced JSON: an authored pipe is never re-serialized
-    source = '{"components":[],  "project_id":"docBrain","name":"Doc Brain","store":{"tagline":"As written"}}'
+    source = (
+        '{"schema": 2, "components":[],  "project_id":"docBrain","name":"Doc Brain","store":{"tagline":"As written"}}'
+    )
     folder = _folder(tmp_path, 'raw', {'raw.pipe': source, 'README.md': 'not declared, not packed'})
     packed = pack_pipe(os.path.join(folder, 'raw.pipe'))
     with zipfile.ZipFile(io.BytesIO(packed.data)) as zf:

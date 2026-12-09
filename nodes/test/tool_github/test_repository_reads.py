@@ -52,7 +52,7 @@ def node(monkeypatch):
             redactor=github_client.Redactor(),
             session=github_client.no_cookie_session(),
         )
-        # The options are the call's settings
+        # The options the call gathers: its own settings and its control's gates
         inst._call_options = call_options(github_client, default_repo='owner/repo', read_only=True)
         # Per-call credential questions answered from the attributes the tests set.
         inst.IGlobal.auth_type_for = lambda repo=None, owner=None: inst.IGlobal.auth_type

@@ -146,7 +146,7 @@ def own_session(credentials: Any) -> Any:
     from google.auth.transport.requests import AuthorizedSession, Request
 
     from ai.common.utils import cookies_refused, no_cookie_session
-    from ai.common.utils.outbound import requests_kwargs
+    from ai.common.utils.outbound import outbound_session
 
     class _OwnSession(AuthorizedSession):
         """google-auth's session, keeping no cookie and taking nothing from the environment."""
@@ -176,16 +176,10 @@ def own_session(credentials: Any) -> Any:
     except BaseException:
         refresh.close()
         raise
-    session.trust_env = False
     session.cookies.set_policy(cookies_refused())
-    # The operator's outbound proxy and CA bundle, as the refresh session takes them (no_cookie_session), so the
-    # bucket calls and the token refresh go the same way
-    outbound = requests_kwargs()
-    if 'proxies' in outbound:
-        session.proxies.update(outbound['proxies'])
-    if 'verify' in outbound:
-        session.verify = outbound['verify']
-    return session
+    # Nothing from the environment, and the operator's outbound proxy and CA bundle, as the refresh session
+    # takes them (no_cookie_session), so the bucket calls and the token refresh go the same way
+    return outbound_session(session)
 
 
 def project_of(config: Any) -> Optional[str]:

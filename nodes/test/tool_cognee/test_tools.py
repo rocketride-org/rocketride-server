@@ -246,7 +246,6 @@ def test_shared_cognee_example_topology_and_documentation():
         'search_type': 'GRAPH_COMPLETION_DECOMPOSITION',
         'top_k': 15,
         'request_timeout': 120,
-        'show_advanced': False,
         'type': 'tool_cognee',
         'name': 'Shared Cognee memory',
     }
@@ -262,8 +261,9 @@ def test_shared_cognee_example_topology_and_documentation():
     anthropic = [component for component in components if component['provider'] == 'llm_anthropic']
     assert len(anthropic) == 2
     for component in anthropic:
-        assert 'apikey' not in component['config']
-        assert 'apikey' not in component['config'][component['config']['profile']]
+        # The model is written out; the key is the connection's, nowhere in the config
+        assert component['config'] == {'model': 'claude-sonnet-4-6'}
+        assert 'apikey' not in json.dumps(component['config'])
 
     readme = (_NODE_DIR / 'README.md').read_text(encoding='utf-8').lower()
     for requirement in (
@@ -298,12 +298,8 @@ def test_the_service_declares_a_cognee_credential_and_neither_url_nor_key():
     # No environment variable feeds the node any more
     assert 'ROCKETRIDE_COGNEE_APIKEY' not in declared
     assert not any('env' in definition for definition in service['propertyDefinitions'].values())
-    # A pipe written with a URL and a key converts: both are dropped, never refused, and the URL is named
-    assert {'api_key', 'base_url'} <= set(service['legacy']['dropped'])
-    assert [rule['key'] for rule in service['legacy']['warn']] == ['base_url']
-    assert 'refuse' not in service['legacy']
-    # The old profile stays as the old node wrote it: its URL and key are there, and dropped
-    assert {'api_key', 'base_url'} <= set(service['legacy']['profiles']['default'])
+    # The old-format section is gone: no pipeline is converted any more
+    assert 'legacy' not in service
     # The test case starts the node on a keyless connection to a local server
     assert service['test']['connection'] == {'fields': {'url': 'http://localhost:8000'}}
 

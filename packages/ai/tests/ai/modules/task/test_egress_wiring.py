@@ -58,7 +58,7 @@ from ai.account.server_bus import (
     install_server_bus,
 )
 from ai.egress.keyring import keyring_backend, set_keyring_backend
-from ai.modules.task.task_engine import TaskEngine
+from ai.modules.task.task_engine import TaskEngine, filter_subprocess_env
 from ai.common.utils.outbound import Outbound
 from ai.modules.task.task_server import ControlRegistry, EgressStartError, OutboundStartError, TaskServer
 
@@ -152,7 +152,7 @@ def _launchable(ts: TaskServer, *, runtime: str = 'spawn', start=None):
     Returns:
         ``(engine, launches)``: ``launches`` collects each ``LaunchSpec``.
     """
-    t = engine_tests._task(pipeline={'source': 'src-id', 'components': []})
+    t = engine_tests._task(pipeline={'schema': 2, 'source': 'src-id', 'components': []})
     t._server = ts
     t._holds = {CONTROL_ID: True}
     t._status = SimpleNamespace(state=TASK_STATE.NONE.value, completed=False, startTime=None)
@@ -532,6 +532,40 @@ async def test_a_valid_outbound_setting_read_at_start_reaches_every_launch(monke
     assert block['outboundProxyToken'] == 'ops:pr0xy-S3cret%21'
     assert block['outboundCaPem'] == cert.read_text(encoding='ascii')
     assert b'S3cret' not in spec.task_file
+
+
+async def test_an_opt_in_of_every_rr_name_keeps_the_outbound_setting_on_the_launch_line_alone(
+    monkeypatch, file_keyring, tmp_path
+):
+    """With every RR_ name opted in, the engine's environment still holds neither outbound variable: the proxy, its
+    password and the CA reach the engine on its launch line, as without the opt-in.
+    """
+    cert = tmp_path / 'operator.pem'
+    cert.write_text(_operator_pem(tmp_path), encoding='ascii')
+    monkeypatch.setenv('RR_OUTBOUND_PROXY', 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128')
+    monkeypatch.setenv('RR_OUTBOUND_CA_FILE', str(cert))
+    monkeypatch.setenv('RR_SUBPROCESS_ENV', 'RR_*')
+    started = _Service()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', lambda **kwargs: started)
+    ts = _server()
+    started.start = lambda: None
+
+    ts.start_egress()
+    t, launches = _launchable(ts)
+    # The environment the start hands the engine is the allowlist's own filtering of this process's environment
+    # (the call _build_subprocess_env makes), not the helper's stand-in
+    t._build_subprocess_env = AsyncMock(return_value=filter_subprocess_env(os.environ, hosted_or_shared_host=False))
+    with pytest.raises(_LaunchStop):
+        await TaskEngine.start_task(t)
+
+    (spec,) = launches
+    assert spec.env.get('PATH') == os.environ.get('PATH')
+    assert not {name.upper() for name in spec.env} & {'RR_OUTBOUND_PROXY', 'RR_OUTBOUND_CA_FILE'}
+    assert not any('S3cret' in value for value in spec.env.values())
+    block = _line_egress(spec)
+    assert block['outboundProxy'] == 'http://proxy.corp.example:3128'
+    assert block['outboundProxyToken'] == 'ops:pr0xy-S3cret%21'
+    assert block['outboundCaPem'] == cert.read_text(encoding='ascii')
 
 
 async def test_a_launch_carries_the_outbound_setting_its_password_on_the_launch_line_alone():

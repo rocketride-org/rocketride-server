@@ -28,7 +28,7 @@ import { TransportWebSocket } from './core/TransportWebSocket.js';
 import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
 import { DAPMessage, EventCallback, RocketRideClientConfig, ConnectCallback, DisconnectCallback, ConnectErrorCallback, ConnectResult, ServerInfoResult, TraceType } from './types/index.js';
-import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinitionsResponse, ServiceDefinition, ValidationResult, ConvertResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
+import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinitionsResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
@@ -925,6 +925,22 @@ export class RocketRideClient extends DAPClient {
 			}
 
 			const body = (response.body ?? {}) as unknown as ServerInfoResult;
+			// `version` is a string in every released type, and the server sends an OBJECT there:
+			// rocketlib.getVersion() returns { version, hash, stamp }. So the string is taken out
+			// of it and the object is kept whole under `build`. A server that sends a plain string
+			// is left alone and gets no `build`, which is what an older one does. Nothing invents a
+			// version: a probe without one stays without one, rather than reporting an empty string
+			// as though the server had answered.
+			const reported: unknown = body.version;
+			if (reported !== null && typeof reported === 'object') {
+				body.build = reported as ServerInfoResult['build'];
+				const inner = (reported as { version?: unknown }).version;
+				if (typeof inner === 'string') {
+					body.version = inner;
+				} else {
+					delete (body as { version?: unknown }).version;
+				}
+			}
 			// Resolve the endpoints HERE, where the probed URI is known, so
 			// consumers always receive absolute URLs and never branch on
 			// presence — a pre-endpoints server or an 'origin' sentinel both
@@ -1768,8 +1784,8 @@ export class RocketRideClient extends DAPClient {
 	 * `pipeline`, as on {@link use}): the server loads it from the app's
 	 * version exactly as a run does, and checks its connections, and records
 	 * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
-	 * A by-reference validate answers its diagnostics only (no `pipeline`,
-	 * `component` or `converted`): the pipe is the publisher's, not the caller's;
+	 * A by-reference validate answers its diagnostics only (no `pipeline` or
+	 * `component`): the pipe is the publisher's, not the caller's;
 	 * its text is the app's own file (`pipe`), read from the app's source.
 	 *
 	 * @param options.pipeline - Pipeline configuration to validate (XOR with app)
@@ -1814,50 +1830,6 @@ export class RocketRideClient extends DAPClient {
 		} catch (err) {
 			const message = `Pipeline validation failed: ${err instanceof Error ? err.message : err}`;
 			// Keep the server's code with the message
-			if (err instanceof CommandException) throw new CommandException({ ...err.dapResult, message });
-			throw new Error(message);
-		}
-	}
-
-	/**
-	 * Rewrite a pipeline from the old node-config format to the current one.
-	 *
-	 * A `.pipe` saved against the old `profile`-based node configuration is
-	 * converted by the server from each node's migration data. The server also
-	 * converts on its own at validate, start and publish, so this call is for
-	 * writing the converted text back to a file. Nothing is stored server-side.
-	 *
-	 * @param options.pipeline - Pipeline configuration, flat or in the `.pipe` file envelope
-	 * @param options.nameHint - The name a nameless pipeline takes when the
-	 *        conversion fills it in: pass the file's name without its extension.
-	 *        Without one the server uses the `project_id`, never a GUID.
-	 * @returns The pipeline to use (the input when `touched` is false), what
-	 *          changed per component, and the components that could not be
-	 *          converted (they keep their original config)
-	 * @throws CommandException if the server refuses the command (`code` says why, when it sends one)
-	 *
-	 * @example
-	 * ```typescript
-	 * const result = await client.convert({ pipeline, nameHint: 'docBrain' });
-	 * if (result.touched && result.errors.length === 0) {
-	 *   await save(result.pipeline);
-	 * }
-	 * ```
-	 *
-	 * `warnings` and `errors` are ALWAYS arrays.
-	 */
-	async convert(options: { pipeline: PipelineConfig | Record<string, unknown>; nameHint?: string }): Promise<ConvertResult> {
-		try {
-			const result = await this.call<ConvertResult>('rrext_convert', { pipeline: options.pipeline, ...(options.nameHint !== undefined ? { nameHint: options.nameHint } : {}) });
-			return {
-				pipeline: result?.pipeline ?? (options.pipeline as Record<string, unknown>),
-				warnings: result?.warnings ?? [],
-				errors: result?.errors ?? [],
-				touched: Boolean(result?.touched),
-			};
-		} catch (err) {
-			const message = `Pipeline conversion failed: ${err instanceof Error ? err.message : err}`;
-			// Keep the server's code with the message, as validate() does
 			if (err instanceof CommandException) throw new CommandException({ ...err.dapResult, message });
 			throw new Error(message);
 		}
@@ -2363,22 +2335,31 @@ export class RocketRideClient extends DAPClient {
 	 * The control id is what terminate, restart, send and the status verbs
 	 * take. Use it to find a control another session started (the id a
 	 * `use()` or `submit()` returned stays valid across a restart).
-	 * Returns undefined if no task is currently running for the given project/source.
 	 *
 	 * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;
 	 * omit it to resolve your own dev run.
 	 *
+	 * THROWS when there is no such run, and when there is one the caller may
+	 * not see: the server resolves the run and checks `task.monitor` through
+	 * one path, so a missing run and a refused one both come back as an error
+	 * rather than as a value. There is no "not found" return to read -- a
+	 * successful answer always carries the control id.
+	 *
 	 * @param options.projectId - The project identifier.
 	 * @param options.source - The source component identifier.
 	 * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+	 * @returns The control id.
+	 * @throws CommandException - No such run, or one this caller may not monitor.
 	 */
-	async getTaskToken(options: { projectId: string; source: string; teamId?: string }): Promise<string | undefined> {
+	async getTaskToken(options: { projectId: string; source: string; teamId?: string }): Promise<string> {
 		const body = await this.call('rrext_get_token', {
 			projectId: options.projectId,
 			source: options.source,
 			...(options.teamId ? { teamId: options.teamId } : {}),
 		});
-		return body?.token as string | undefined;
+		// A successful answer always carries it: the server's handler returns the control id in the
+		// token slot, and a run it cannot resolve raises instead of answering without one.
+		return body.token as string;
 	}
 
 	/**
@@ -2391,7 +2372,12 @@ export class RocketRideClient extends DAPClient {
 	 * A run of another organization's published pipeline is refused: only the
 	 * publisher's organization reads a published pipeline's source.
 	 *
-	 * @returns The unresolved pipeline dict, or undefined if the task is not found.
+	 * THROWS when there is no such task, and when there is one the caller may not
+	 * see: the server resolves the control and checks `task.monitor` through one
+	 * path, so a missing task and a refused one both come back as an error.
+	 *
+	 * @returns The unresolved pipeline dict, or undefined when the control carries
+	 * no pipeline -- which is a control's state, not a lookup failure.
 	 */
 	async getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined> {
 		const body = await this.call('rrext_get_pipeline', undefined, { token });

@@ -1120,7 +1120,7 @@ def test_a_call_cannot_change_tls_verification(monkeypatch):
 
     def record(name, answer):
         def stub(*a, **kw):
-            verify.append((name, kw.get('verify')))
+            verify.append((name, kw.get('verify_tls')))
             return answer
 
         return stub

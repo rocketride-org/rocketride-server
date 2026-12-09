@@ -11,7 +11,13 @@ when the pipeline contains more than one.
 
 import pytest
 
-from ai.modules.task.pipeline import resolve_implied_source, substituted_env
+from ai.modules.task.pipeline import (
+    FORMAT_MARKER_MISSING,
+    FORMAT_MARKER_MISSING_VERSION,
+    format_marker_problem,
+    resolve_implied_source,
+    substituted_env,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -26,12 +32,13 @@ def test_empty_pipeline_returns_none():
 
 def test_pipeline_with_empty_components_returns_none():
     """``components`` present but empty also returns None."""
-    assert resolve_implied_source({'components': []}) is None
+    assert resolve_implied_source({'schema': 2, 'components': []}) is None
 
 
 def test_pipeline_with_no_source_mode_returns_none():
     """Components without any ``config.mode == 'Source'`` return None."""
     pipeline = {
+        'schema': 2,
         'components': [
             {'id': 'a', 'config': {'mode': 'Filter'}},
             {'id': 'b', 'config': {'mode': 'Sink'}},
@@ -49,6 +56,7 @@ def test_pipeline_with_no_source_mode_returns_none():
 def test_single_source_returns_its_id():
     """When exactly one component has mode='Source', its id is returned."""
     pipeline = {
+        'schema': 2,
         'components': [
             {'id': 'reader', 'config': {'mode': 'Source'}},
             {'id': 'classifier', 'config': {'mode': 'Filter'}},
@@ -59,13 +67,14 @@ def test_single_source_returns_its_id():
 
 def test_single_source_returns_none_if_id_missing():
     """If the source component has no ``id`` field, the function returns None."""
-    pipeline = {'components': [{'config': {'mode': 'Source'}}]}
+    pipeline = {'schema': 2, 'components': [{'config': {'mode': 'Source'}}]}
     assert resolve_implied_source(pipeline) is None
 
 
 def test_source_position_in_list_does_not_matter():
     """The source can appear anywhere in the components list."""
     pipeline = {
+        'schema': 2,
         'components': [
             {'id': 'a', 'config': {'mode': 'Filter'}},
             {'id': 'b', 'config': {'mode': 'Filter'}},
@@ -84,6 +93,7 @@ def test_source_position_in_list_does_not_matter():
 def test_multiple_sources_raises_value_error():
     """A pipeline with more than one source component is ambiguous and rejected."""
     pipeline = {
+        'schema': 2,
         'components': [
             {'id': 'src1', 'config': {'mode': 'Source'}},
             {'id': 'src2', 'config': {'mode': 'Source'}},
@@ -101,6 +111,7 @@ def test_multiple_sources_raises_value_error():
 def test_component_without_config_is_ignored():
     """Missing ``config`` defaults to empty dict; component contributes nothing."""
     pipeline = {
+        'schema': 2,
         'components': [
             {'id': 'no_config'},
             {'id': 'src', 'config': {'mode': 'Source'}},
@@ -112,6 +123,7 @@ def test_component_without_config_is_ignored():
 def test_component_with_empty_mode_is_ignored():
     """Empty-string mode is treated as 'not a source'."""
     pipeline = {
+        'schema': 2,
         'components': [
             {'id': 'blank', 'config': {'mode': ''}},
             {'id': 'src', 'config': {'mode': 'Source'}},
@@ -122,7 +134,10 @@ def test_component_with_empty_mode_is_ignored():
 
 def test_a_null_config_reads_as_empty():
     """``"config": null`` passes the source search as an empty config instead of crashing it."""
-    pipeline = {'components': [{'id': 'blank', 'config': None}, {'id': 'src', 'config': {'mode': 'Source'}}]}
+    pipeline = {
+        'schema': 2,
+        'components': [{'id': 'blank', 'config': None}, {'id': 'src', 'config': {'mode': 'Source'}}],
+    }
     assert resolve_implied_source(pipeline) == 'src'
 
 
@@ -131,7 +146,7 @@ def test_a_null_config_reads_as_empty():
 )
 def test_a_config_that_is_not_an_object_is_refused_naming_its_component(config, kind):
     """A config of another JSON kind is refused with a sentence naming the component and the kind, not its value."""
-    pipeline = {'components': [{'id': 'reader', 'config': config}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'reader', 'config': config}]}
     with pytest.raises(ValueError) as raised:
         resolve_implied_source(pipeline)
     assert str(raised.value) == f'Pipeline component "reader": its "config" must be an object, not {kind}'
@@ -140,14 +155,14 @@ def test_a_config_that_is_not_an_object_is_refused_naming_its_component(config, 
 @pytest.mark.parametrize(('component', 'kind'), [(None, 'null'), ('reader', 'a string'), ([], 'an array')])
 def test_a_component_that_is_not_an_object_is_refused_naming_its_place(component, kind):
     """A component of another JSON kind is refused naming its place in the list (it has no id to name)."""
-    pipeline = {'components': [{'id': 'src', 'config': {'mode': 'Source'}}, component]}
+    pipeline = {'schema': 2, 'components': [{'id': 'src', 'config': {'mode': 'Source'}}, component]}
     with pytest.raises(ValueError) as raised:
         resolve_implied_source(pipeline)
     assert str(raised.value) == f'Pipeline component 2 must be an object, not {kind}'
 
 
 def test_a_bad_config_without_an_id_is_named_by_its_place():
-    pipeline = {'components': [{'config': 'text'}]}
+    pipeline = {'schema': 2, 'components': [{'config': 'text'}]}
     with pytest.raises(ValueError, match=r'^Pipeline component 1: its "config" must be an object, not a string$'):
         resolve_implied_source(pipeline)
 
@@ -155,7 +170,7 @@ def test_a_bad_config_without_an_id_is_named_by_its_place():
 @pytest.mark.parametrize('mode_value', ['source', 'SOURCE', 'src', 'Sink'])
 def test_mode_match_is_case_sensitive_and_exact(mode_value):
     """Only the literal string 'Source' counts; case / abbreviations do not."""
-    pipeline = {'components': [{'id': 'maybe', 'config': {'mode': mode_value}}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'maybe', 'config': {'mode': mode_value}}]}
     assert resolve_implied_source(pipeline) is None
 
 
@@ -169,3 +184,33 @@ def test_substituted_env_lists_only_the_references_that_resolve():
     pipeline = {'a': '${ROCKETRIDE_ONE}', 'b': 'x ${ROCKETRIDE_MISSING} ${OTHER}', '${ROCKETRIDE_TWO}': 1}
     env = {'ROCKETRIDE_ONE': 'v1', 'ROCKETRIDE_TWO': 'v2', 'OTHER': 'v3', 'ROCKETRIDE_UNUSED': 'v4'}
     assert substituted_env(pipeline, env) == {'ROCKETRIDE_ONE': 'v1', 'ROCKETRIDE_TWO': 'v2'}
+
+
+# ---------------------------------------------------------------------------
+# The format marker: the root schema, stored as the integer 2 and nothing else
+# ---------------------------------------------------------------------------
+
+
+def test_a_pipeline_with_the_integer_marker_passes():
+    assert format_marker_problem({'schema': 2, 'components': []}) is None
+
+
+@pytest.mark.parametrize(
+    'marker',
+    [
+        pytest.param(True, id='a bool (True is an int in Python)'),
+        pytest.param(2.0, id='a real equal to 2'),
+        pytest.param('2', id='a string'),
+        pytest.param(None, id='null'),
+        pytest.param(1, id='another integer'),
+    ],
+)
+def test_a_marker_that_is_not_the_integer_2_is_refused(marker):
+    """The same set the engine refuses: only a JSON integer whose value is 2 is the marker."""
+    assert format_marker_problem({'schema': marker, 'components': []}) == FORMAT_MARKER_MISSING
+
+
+def test_no_marker_is_refused_and_a_registry_version_says_to_publish_again():
+    assert format_marker_problem({'components': []}) == FORMAT_MARKER_MISSING
+    assert format_marker_problem({'components': []}, version=True) == FORMAT_MARKER_MISSING_VERSION
+    assert format_marker_problem('not a pipeline') == FORMAT_MARKER_MISSING

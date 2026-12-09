@@ -350,6 +350,14 @@ _PIN_KEY_MAX = 2048
 #: The most decodings of one key tried: each is a way the template's literal text can separate its values.
 _PIN_DECODINGS_MAX = 64
 
+#: The most steps of one key's decoding search, whatever its rule: a rule of several captures over a key that reads
+#: no way at all would otherwise try every way its separators can fall. A real key takes a few dozen.
+_PIN_STEPS_MAX = 4096
+
+
+class _SearchExhausted(Exception):
+    """A pin key's decoding search took more than :data:`_PIN_STEPS_MAX` steps: the pin is taken as no key."""
+
 
 def _pin_decodings(template: str, key: str) -> Iterator[Tuple[List[str], List[str]]]:
     """
@@ -370,6 +378,9 @@ def _pin_decodings(template: str, key: str) -> Iterator[Tuple[List[str], List[st
 
     Yields:
         ``(paths, values)``, at most ``_PIN_DECODINGS_MAX`` of them.
+
+    Raises:
+        _SearchExhausted: The search took more than ``_PIN_STEPS_MAX`` steps.
     """
     parts: List[Tuple[str, Optional[str]]] = []  # (literal text before, the capture's path or None at the end)
     paths: List[str] = []
@@ -384,10 +395,13 @@ def _pin_decodings(template: str, key: str) -> Iterator[Tuple[List[str], List[st
             literal = ''
         at = match.end()
     tail = literal + template[at:]
-    yielded = 0
+    yielded = steps = 0
 
     def walk(index: int, pos: int, values: List[str]) -> Iterator[List[str]]:
-        nonlocal yielded
+        nonlocal yielded, steps
+        steps += 1
+        if steps > _PIN_STEPS_MAX:
+            raise _SearchExhausted
         if yielded >= _PIN_DECODINGS_MAX:
             return
         if index == len(parts):
@@ -497,26 +511,30 @@ def pin_store(rule: Any, pin: Any) -> Optional[List[str]]:
         ]
     stores: List[List[str]] = []
     readings = 0
-    for paths, values in _pin_decodings(template, key):
-        readings += 1
-        config: Dict[str, Any] = {}
-        consistent = True
-        for path, value in zip(paths, values):
-            known = get_path(config, path)
-            if known is not None and known != value:
-                consistent = False
-                break
-            set_path(config, path, value)
-        if not consistent:
-            continue
-        made = make_state_key(rule, config)
-        if made is None or made['key'] != key:
-            continue
-        if 'store' in pin:
-            if made['store'] == store:
-                return store
-        elif made['store'] not in stores:
-            stores.append(made['store'])
+    try:
+        for paths, values in _pin_decodings(template, key):
+            readings += 1
+            config: Dict[str, Any] = {}
+            consistent = True
+            for path, value in zip(paths, values):
+                known = get_path(config, path)
+                if known is not None and known != value:
+                    consistent = False
+                    break
+                set_path(config, path, value)
+            if not consistent:
+                continue
+            made = make_state_key(rule, config)
+            if made is None or made['key'] != key:
+                continue
+            if 'store' in pin:
+                if made['store'] == store:
+                    return store
+            elif made['store'] not in stores:
+                stores.append(made['store'])
+    except _SearchExhausted:
+        # A search too long to finish names no store: the pin gives no key, as a forged one does
+        return None
     # A pin with no store takes the store its key makes, only when every reading of the key makes the same one: a
     # key whose readings reached the cap may have one never read that makes another store, so it takes none
     if readings >= _PIN_DECODINGS_MAX:

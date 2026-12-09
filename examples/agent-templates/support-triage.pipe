@@ -6,7 +6,6 @@
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"parameters": {},
 				"type": "chat"
 			}
 		},
@@ -19,8 +18,7 @@
 					"Call that specialist's run_agent tool with the full ticket text as the query. Do not answer the ticket yourself.",
 					"Reply in this format: 'Routed to: billing' or 'Routed to: technical' on the first line, then the specialist's reply."
 				],
-				"max_waves": 8,
-				"parameters": {}
+				"max_waves": 8
 			},
 			"input": [
 				{
@@ -37,7 +35,6 @@
 					"You are a billing support specialist. Reply to the ticket in at most four sentences: acknowledge the problem, say what you will check on the account, and what the customer can expect next. Do not invent amounts or dates."
 				],
 				"max_waves": 8,
-				"parameters": {},
 				"agent_description": "Billing specialist. Handles charges, double charges, refunds, invoices and plan changes."
 			},
 			"control": [
@@ -55,7 +52,6 @@
 					"You are a technical support specialist. Reply to the ticket in at most four sentences: name the likely cause, give one or two concrete steps to try, and say what information to send if that does not work."
 				],
 				"max_waves": 8,
-				"parameters": {},
 				"agent_description": "Technical specialist. Handles errors, bugs, outages, crashes and setup or how-to problems."
 			},
 			"control": [
@@ -69,9 +65,7 @@
 			"id": "llm_1",
 			"provider": "llm_anthropic",
 			"config": {
-				"profile": "claude-haiku-4-5",
-				"claude-haiku-4-5": {},
-				"parameters": {}
+				"model": "claude-haiku-4-5"
 			},
 			"control": [
 				{
@@ -91,9 +85,7 @@
 		{
 			"id": "memory_1",
 			"provider": "memory_internal",
-			"config": {
-				"type": "memory_internal"
-			},
+			"config": {},
 			"control": [
 				{
 					"classType": "memory",

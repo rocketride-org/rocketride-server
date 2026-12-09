@@ -25,9 +25,12 @@
 HTTP Request tool node instance.
 
 Exposes a single ``http_request`` tool that can call public HTTP API endpoints.
-Security guardrails (allowed methods, URL whitelist, and public-network-only
-destinations) are enforced before every request. A credential configured on
-the node replaces per-call auth; default headers are merged under the call's.
+Security guardrails (allowed methods, URL whitelist, rate limits and
+public-network-only destinations) are enforced before every request. The
+methods, the whitelist, the credential and the limits are the control's
+configuration (``IGlobal``), so a call's settings cannot widen them. A
+credential configured on the node replaces per-call auth; default headers are
+merged under the call's.
 """
 
 from __future__ import annotations
@@ -152,7 +155,7 @@ class IInstance(IInstanceBase):
         if not isinstance(args, dict):
             raise ValueError('Tool input must be a JSON object (dict)')
 
-        # This call's guardrails: the control's whitelist and authentication type, and the call's settings
+        # This call's guardrails: the control's methods, whitelist, credential and limits, and the call's default headers
         guardrails = self._guardrails()
         config_auth = guardrails.config_auth
         url_patterns = list(guardrails.url_patterns or [])
@@ -171,7 +174,7 @@ class IInstance(IInstanceBase):
         # execution helper uses the same final-URL construction path.
         self._validate_guardrails(args, enabled_methods, url_patterns)
 
-        # Enforce the call's rate limits, counted in the control's state, before executing the request
+        # Enforce the control's rate limits, counted in the caller's state, before executing the request
         rate_limiter = self._limiter()
         slot = rate_limiter.acquire() if rate_limiter is not None else None
 
@@ -191,10 +194,11 @@ class IInstance(IInstanceBase):
                 rate_limiter.release(slot)
 
     def _guardrails(self):
-        """This call's guardrails, built once per binding: the control's whitelist and auth type, the call's settings."""
+        """This call's guardrails, built once per binding: the control's settings, the call's default headers."""
         guardrails = self.__dict__.get('_http_guardrails')
         if guardrails is None:
-            # The whitelist and the authentication type are the control's (IGlobal), never the call's
+            # The methods, the whitelist, the credential and the limits are the control's (IGlobal), never the
+            # call's; a call's settings that still name one are refused when its overlay is built
             guardrails = self.IGlobal.guardrails(self.settings)
             self.__dict__['_http_guardrails'] = guardrails
         return guardrails
@@ -208,7 +212,7 @@ class IInstance(IInstanceBase):
         URL whitelist (``limiter_id``): every http node of the caller with that
         whitelist shares them.
         """
-        # Built once per binding: the call's guardrails name its limits and the URLs they protect
+        # Built once per binding: the control's limits and the URLs they protect, from the call's guardrails
         if '_http_limiter' not in self.__dict__:
             guardrails = self._guardrails()
             limiter = limiter_id(pattern.pattern for pattern in guardrails.url_patterns or [])
@@ -218,7 +222,7 @@ class IInstance(IInstanceBase):
         return self.__dict__['_http_limiter']
 
     def _validate_guardrails(self, args, enabled_methods=None, url_patterns=None):
-        """Enforce allowed methods + URL whitelist from config."""
+        """Enforce the control's allowed methods and URL whitelist."""
         if enabled_methods is None:
             enabled_methods = self._guardrails().enabled_methods or set()
         if url_patterns is None:

@@ -31,6 +31,8 @@ An agent flow: `load_data` the rows, `build_index` on the text column, then `get
 | `questions` | `answers` | Natural-language question, answered and emitted as an answer payload                                                                                        |
 | `answers`   | —         | JSON rows, loaded into the configured table. A fenced or prose-wrapped object is unwrapped; `{"rows": [...]}` becomes N rows; text carrying no JSON raises  |
 
+A question that fails is written as the error on the `text` and `answers` lanes when one of them is wired; a pipeline wired only to `table` gets it raised, so the object fails instead of ending with an empty table.
+
 ## As a tool
 
 | Function      | Description                                                                                                 |

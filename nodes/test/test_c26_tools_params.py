@@ -46,50 +46,16 @@ _RESPONSE = ['laneName']
 #: The scan_cropper scan types, each with its own detection branch.
 _SCANS = ('album', 'detail', 'loose', 'textured')
 
-#: The File System tool's gates and whitelist, every one caller-only.
-_FILESYSTEM_GATES = ['allowRead', 'allowWrite', 'allowList', 'allowMkdir', 'allowStat', 'allowDelete', 'pathWhitelist']
+#: The HTTP Request tool's caller-only setting: the default headers. The methods, the URL whitelist, the
+#: authentication (the API key's header among it) and the limits are the node's configuration, never a call's.
+_HTTP_REQUEST_PARAMS = ['defaultHeaders']
 
-#: The HTTP Request tool's caller-only settings: the methods, the API key's header, the default headers and the
-#: limits. The URL whitelist and the authentication type are the node's configuration, never a call's.
-_HTTP_REQUEST_PARAMS = [
-    'allowGET',
-    'allowPOST',
-    'allowPUT',
-    'allowPATCH',
-    'allowDELETE',
-    'allowHEAD',
-    'allowOPTIONS',
-    'api_key.authHeaderName',
-    'defaultHeaders',
-    'rateLimitPerSecond',
-    'rateLimitPerMinute',
-    'maxConcurrentRequests',
-]
+#: The GitHub tool's caller-only option. The read-only gate, the tool allowlist, the mutation gate and the
+#: rate-limit retry policy are the node's configuration, never a call's.
+_GITHUB_GATES = ['graphqlMaxResponseBytes']
 
-#: The GitHub tool's caller-only options.
-_GITHUB_GATES = [
-    'readOnly',
-    'tools',
-    'graphqlAllowMutations',
-    'graphqlMaxResponseBytes',
-    'rateLimitBudgetSeconds',
-    'rateLimitMaxRetries',
-]
-
-#: The write gate and tool surface of the CRM tools (GoHighLevel, Pipedrive), every one caller-only.
-_CRM_GATES = ['readOnly', 'toolGroups', 'allowRawRequest']
-
-#: Masky's caller-only settings: the budgets, the gates, the pipeline action and the share page.
-_MASKY_CALLER_ONLY = [
-    'maxCreditsPerCall',
-    'timeoutSec',
-    'pollIntervalSec',
-    'readOnly',
-    'allowDelete',
-    'allowPublicSharing',
-    'action',
-    'share',
-]
+#: Masky's caller-only settings: the timeouts and the pipeline action.
+_MASKY_CALLER_ONLY = ['timeoutSec', 'pollIntervalSec', 'action']
 
 #: Every Masky setting but the key, the namespace and the base URL.
 _MASKY_PARAMS = [
@@ -189,8 +155,8 @@ SCHEMAS = {
     ),
     'tool_python': (['timeout', 'allowedModules'], ['timeout', 'allowedModules'], {}),
     'tool_guild': (
-        ['agent', 'resultMode', 'timeout', 'maxSessions'],
-        ['maxSessions'],
+        ['agent', 'resultMode', 'timeout'],
+        [],
         {'apiKeyId': 'k1', 'apiKeySecret': 'k2', 'owner': 'acme', 'workspace': 'ws'},
     ),
     'authoritative-overlay': (['regulator_type', 'cik'], ['regulator_type', 'cik'], {}),
@@ -279,21 +245,9 @@ SCHEMAS = {
     ),
     'tool_bland_ai': (['voice', 'maxDuration', 'language', 'record'], ['maxDuration', 'record'], {}),
     'tool_cognee': (['search_type', 'top_k', 'request_timeout'], [], {}),
-    'tool_filesystem': (_FILESYSTEM_GATES, _FILESYSTEM_GATES, {}),
-    'filestore': (
-        ['targetDir', 'onConflict', 'emitUrl', 'urlExpiresIn', 'pathWhitelist'],
-        ['targetDir', 'onConflict', 'urlExpiresIn', 'pathWhitelist'],
-        {},
-    ),
     'tool_git': (['safeMode', 'readOnlyMode'], ['safeMode', 'readOnlyMode'], {}),
     'tool_http_request': (_HTTP_REQUEST_PARAMS, _HTTP_REQUEST_PARAMS, {}),
     'tool_github': (['defaultRepo', *_GITHUB_GATES], _GITHUB_GATES, {}),
-    'tool_gohighlevel': (
-        _CRM_GATES,
-        _CRM_GATES,
-        {'locationId': 'loc1'},
-    ),
-    'tool_pipedrive': (_CRM_GATES, _CRM_GATES, {'apiToken': 'k1'}),
     'tool_laserdata_memory': (
         ['namespace', 'allow_namespace_override', 'folded', 'recall_limit', 'op_timeout'],
         ['allow_namespace_override', 'op_timeout'],
@@ -340,6 +294,12 @@ def test_the_control_config_refuses_every_param_it_reaches(logical_type):
     reachable = sorted(key for key in config.param_keys if key in config)
     assert reachable, f'{logical_type}: no param is reachable on the default branch'
     assert_config_refuses(config, reachable)
+
+
+@pytest.mark.parametrize('logical_type', ['tool_gohighlevel', 'tool_pipedrive'])
+def test_a_crm_tool_flags_no_param_its_access_settings_are_its_configuration(logical_type):
+    # Read-only mode, the tool groups and the raw-request switch are the node's settings: no call may send one
+    assert_params(logical_type, [])
 
 
 def test_a_definition_with_no_param_rows_flags_nothing():

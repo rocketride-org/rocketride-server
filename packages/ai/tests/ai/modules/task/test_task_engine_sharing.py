@@ -85,6 +85,8 @@ from ai.modules.task.types import EngineState, TaskError
 from ai.modules.task.trace_owner import TraceOwners
 from tests.loop_sleep import patch_module_sleep
 
+from .test_task_server import _bound_ttl_pushes
+
 
 # =============================================================================
 # A SMALL CATALOG
@@ -291,7 +293,7 @@ def _pipeline(*, instructions=None, parameters=None, project_id='docBrain', extr
     ]
     if extra:
         components.append(extra)
-    pipeline = {'project_id': project_id, 'name': name, 'source': 'webhook_1', 'components': components}
+    pipeline = {'schema': 2, 'project_id': project_id, 'name': name, 'source': 'webhook_1', 'components': components}
     if parameters is not None:
         pipeline['parameters'] = parameters
     return pipeline
@@ -433,6 +435,7 @@ def _tool_pipeline(*, instructions=None, project_id='docTool'):
     """A Pipeline Tool -> prompt pipeline: its source is a ``tool`` by classType and a ``request`` source by kind."""
     prompt_config = {} if instructions is None else {'instructions': instructions}
     return {
+        'schema': 2,
         'project_id': project_id,
         'name': 'Doc tool',
         'source': 'run',
@@ -471,8 +474,8 @@ def test_the_real_resolver_applies_schema_defaults():
     from ai.common.node_config import resolve_node_config
 
     defaults = resolve_node_config('webhook', {}).to_dict()
-    empty = {'source': 'w', 'components': [{'id': 'w', 'provider': 'webhook', 'config': {}}]}
-    spelled = {'source': 'w', 'components': [{'id': 'w', 'provider': 'webhook', 'config': dict(defaults)}]}
+    empty = {'schema': 2, 'source': 'w', 'components': [{'id': 'w', 'provider': 'webhook', 'config': {}}]}
+    spelled = {'schema': 2, 'source': 'w', 'components': [{'id': 'w', 'provider': 'webhook', 'config': dict(defaults)}]}
     assert (
         engine_content(empty, 'w', component_facts).config_by_index
         == engine_content(spelled, 'w', component_facts).config_by_index
@@ -1045,6 +1048,24 @@ async def test_an_inactive_engine_stops_while_a_long_ttl_control_survives(catalo
     await ts._ttl_cycle()
     assert patient.key not in ts._task_control
     assert engines == [(engine, 'ttl')]
+
+
+@pytest.mark.asyncio
+async def test_an_engine_whose_deadline_rounds_to_the_pass_stops(catalog, engines, clock, monkeypatch):
+    """At the timer an engine stops even when its idle time rounds to just under it; never re-pushed for ever."""
+    # Its + CONST_ENGINE_IDLE_TTL rounds down to the float below: the pass reads 899.9999999997672 s idle
+    clock.now = 2096361.4739867852
+    ts = _server()
+    patient = await _start(ts, _pipeline(), user='user-a', ttl=24 * 3600)
+    engine = patient.task
+    clock.advance(CONST_ENGINE_IDLE_TTL)
+    assert engine.idle_seconds() < CONST_ENGINE_IDLE_TTL
+    _bound_ttl_pushes(monkeypatch)
+
+    await ts._ttl_cycle()
+
+    assert engines == [(engine, 'ttl')]
+    assert patient.dormant
 
 
 @pytest.mark.asyncio

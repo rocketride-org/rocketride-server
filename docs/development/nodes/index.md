@@ -559,7 +559,7 @@ standalone catalog nodes.
    | `set_deleted(collection, object_ids, deleted)` | `{updated}` |
    | `list(collection, *, parent=None, deleted=False, offset=0, limit=100)` | `{items: [{objectId, parent, chunks}], total}` |
    | `paths(collection, *, parent=None, offset=0, limit=1000)` | `{parent: objectId}` |
-   | `render(collection, object_id)` | the chunks' content in chunk order |
+   | `render(collection, object_id)` | the chunks' content in chunk order. A long object is read in pages; if it changed between pages on three reads in a row, `render` raises `DoorRefused` with `kind == 'document_changed'`, and the caller may read it again later. That needs a server that answers each page's version; against an older server the pages are read as before, with no restart and no refusal |
    | `drop(collection)` | `None` |
    | `close()` | `None`; idempotent |
 
@@ -787,14 +787,17 @@ standalone catalog nodes.
 A node written for a 1.x server does not load on 4.0 until it follows the
 contract above. In order:
 
-1. **Definition.** Run `rocketride node convert nodes/<node>/services*.json`
-   (no connection needed). It rewrites `preconfig` / `fields` / `shape` into
-   `propertyDefinitions` / `properties` and adds the node's `legacy` block,
-   from which the server converts pipelines saved against the old definition.
-   It prints a warning for everything it cannot carry over.
+1. **Definition.** Rewrite `preconfig` / `fields` / `shape` as
+   `propertyDefinitions` / `properties` by hand, following
+   [the services schema](services-schema.md). Nothing converts a node
+   definition: the `rocketride node convert` command is removed. Rewrite the
+   configurations already saved against the old definition by hand as well:
+   nothing converts a saved pipeline either, and a config that does not fit the
+   new definition is refused at validate, start and publish, naming each
+   setting it does not declare.
 2. **Layout.** Move each class into its own file (`IGlobal.py`,
    `IInstance.py`, `IEndpoint.py`, `IValidator.py`) and leave `__init__.py`
-   with the license header only. The converter does not touch Python files.
+   with the license header only.
 3. **Configuration.** Replace `Config.getNodeConfig(...)` and
    `getMultiProviderConfig(...)` (both deleted) with `self.config` in
    `IGlobal` and `self.settings` in `IInstance`. A `param`-flagged key is read

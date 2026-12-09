@@ -44,14 +44,7 @@ Save this as `rag.pipe`:
     {
       "id": "prep_1",
       "provider": "preprocessor_langchain",
-      "config": {
-        "profile": "default",
-        "default": {
-          "mode": "strlen",
-          "splitter": "RecursiveCharacterTextSplitter",
-          "strlen": 512
-        }
-      },
+      "config": {},
       "input": [
         { "lane": "text", "from": "parser_1" }
       ]
@@ -59,9 +52,7 @@ Save this as `rag.pipe`:
     {
       "id": "embed_1",
       "provider": "embedding_openai",
-      "config": {
-        "profile": "text-embedding-3-small"
-      },
+      "config": {},
       "input": [
         { "lane": "documents", "from": "prep_1" },
         { "lane": "questions", "from": "source_1" }
@@ -82,7 +73,7 @@ Save this as `rag.pipe`:
       "id": "llm_1",
       "provider": "llm_openai",
       "config": {
-        "profile": "openai-4o"
+        "model": "gpt-4o"
       },
       "input": [
         { "lane": "questions", "from": "store_1" }

@@ -152,15 +152,5 @@
 		"label": "Reducto",
 		"description": "The Reducto API, with an API key.",
 		"properties": ["reducto.apikey", "reducto.customEndpoint"]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"parse_mode": false
-			}
-		},
-		"dropped": ["advanced_documentation", "api_key"]
 	}
 }

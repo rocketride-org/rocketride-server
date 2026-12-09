@@ -753,6 +753,10 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     # The version's pipes, listed from the zip itself (R252): a by-reference
     # run loads one only when it is listed here and its bytes still match
     pipes = pipes_of_zip(archive)
+    # One without its format marker would be refused at its first run: it is refused here, naming the file
+    unmarked = unmarked_pipe(archive, pipes)
+    if unmarked:
+        return conn.build_error(request, unmarked)
 
     # ── Registry row first: version allocation names the content paths ────
     artifact = {
@@ -1156,6 +1160,46 @@ def pipes_of_zip(archive: Any) -> List[Dict[str, Any]]:
         if record is not None:
             pipes.append(record)
     return pipes
+
+
+def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
+    """
+    Why the first of a version's listed pipes that carries no format marker cannot run, or None when each carries it.
+
+    A run of an app's own pipe is refused without the root ``schema: 2``; a deploy refuses the version instead, in
+    the same words, after the file's path. Only entries named by a pipe ``pipes_of_zip`` listed are read, each entry
+    once through its own ``ZipInfo``, never again by name: a zip holding one name many times would otherwise have
+    its last (largest) entry decompressed once per record. So the bytes read here are bounded by what
+    ``_zip_guard`` already let through, its decompressed-size cap (``_ZIP_MAX_UNPACKED``). An entry that does not
+    parse to a pipeline object is no runnable pipe (``pipe_record`` would not have listed it) and is passed over.
+
+    Args:
+        archive: The app's source zip (a ``zipfile.ZipFile``).
+        pipes: ``pipes_of_zip(archive)``.
+
+    Returns:
+        ``"<path>: <the refusal>"``, or None.
+    """
+    import json as _json
+
+    # Deferred, as the backends import it: the task package's init pulls the task server
+    from ai.modules.task.pipeline import format_marker_problem
+
+    listed = {record['path'] for record in pipes}
+    for item in archive.infolist():
+        if item.is_dir() or item.filename not in listed:
+            continue
+        try:
+            parsed = _json.loads(archive.read(item))
+        except ValueError:
+            continue
+        pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+        if not isinstance(pipeline, dict):
+            continue
+        problem = format_marker_problem(pipeline)
+        if problem is not None:
+            return f'{item.filename}: {problem}'
+    return None
 
 
 async def registry_entry_of(org_id: str, artifact_id: str, version: int) -> Optional[Dict[str, Any]]:

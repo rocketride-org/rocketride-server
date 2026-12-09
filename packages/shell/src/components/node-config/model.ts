@@ -512,49 +512,6 @@ export function withoutRetiredKeys(config: IConfigTree): IConfigTree {
 	return Object.fromEntries(Object.entries(config).filter(([key]) => !RETIRED_ROOT_KEYS.has(key)));
 }
 
-/** The retired root block an old pipe sealed some settings in (one of {@link RETIRED_ROOT_KEYS}). */
-const SEALED_BLOCK_KEY = 'secureParameters';
-
-/**
- * The settings an old pipe's sealed block held that the config has no plain
- * value for, so the form can say what the save drops. Only the block's
- * `secure` list (plain dotted setting paths) is read, never its token or any
- * value: a listed path counts as lost when the config itself (without the
- * block) holds nothing or null there. An explicit empty string is the pipe's
- * own: only a non-empty value was ever sealed.
- *
- * Only the ROOT block is read, where the server also reads the selected
- * profile's block and a C++ node's `parameters` group. That is enough here:
- * those two were written by the older encrypt into an older config shape,
- * which the editor converts on open (its key under a profile or `parameters`
- * is an unknown key, so the server's conversion runs and its notice, naming
- * those settings, is shown then). Only a current-shape config reaches this
- * form with a block, and in that shape the block sits at the root.
- *
- * @param config - The node's config as the host hands it.
- * @param dotted - Declared dotted names (see {@link dottedNames}).
- * @returns null when nothing was lost (no block, or every listed setting has
- *   a plain value); else the lost paths in the block's order, once each, and
- *   empty when the block names none (no `secure` list, or no string in it).
- */
-export function sealedSettingsLost(config: IConfigTree, dotted?: ReadonlySet<string>): readonly string[] | null {
-	if (!Object.prototype.hasOwnProperty.call(config, SEALED_BLOCK_KEY)) return null;
-	const block = config[SEALED_BLOCK_KEY];
-	const listed = block !== null && typeof block === 'object' && !Array.isArray(block) ? (block as Record<string, unknown>).secure : undefined;
-	// An empty list names nothing, so nothing was lost; a list with no usable name, or none, cannot say
-	if (Array.isArray(listed) && listed.length === 0) return null;
-	const paths = Array.isArray(listed) ? [...new Set(listed.filter((path): path is string => typeof path === 'string' && path.length > 0))] : [];
-	if (paths.length === 0) return [];
-	// The values are read beside the block, never inside it
-	const plain = withoutRetiredKeys(config);
-	// An explicit empty string beside the block is the pipe's own (only a non-empty value was ever sealed)
-	const lost = paths.filter((path) => {
-		const value = getAtPath(plain, path, dotted);
-		return value === undefined || value === null;
-	});
-	return lost.length > 0 ? lost : null;
-}
-
 /**
  * Whether a secret leaf's value is saved securely: held elsewhere (an Agent
  * Connection's sealed secrets) rather than in plain text in the config. Only

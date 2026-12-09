@@ -125,7 +125,7 @@ import sys
 import tokenize
 from dataclasses import dataclass
 from pathlib import Path
-from typing import AbstractSet, Dict, FrozenSet, Iterable, Iterator, List, Optional, Set
+from typing import AbstractSet, Dict, FrozenSet, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 # =============================================================================
 # Vocabulary
@@ -405,6 +405,89 @@ OUTBOUND_ADVICE = (
 
 #: The module whose httpx_kwargs a client may be given (**httpx_kwargs(...)) in place of trust_env=False.
 OUTBOUND_MODULE = 'ai.common.utils.outbound'
+#: The helpers of ai.common.utils.outbound whose keywords and values ARE the outbound settings: a
+#: ``verify=`` given to one of them, or one of them given as a client's ``verify=``, is taken from there
+OUTBOUND_HELPERS = frozenset(
+    {'httpx_kwargs', 'requests_kwargs', 'aiohttp_kwargs', 'ssl_context', 'roots_pem', 'with_operator_roots'}
+)
+
+#: The definitions whose body is a scope of its own (a comprehension's variables are counted in the scope around it).
+OUTBOUND_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
+class OutboundException(NamedTuple):
+    """One named exception to outbound-client: a site that matches is not a client's own trust or environment."""
+
+    #: The node folder the exception holds in.
+    node: str
+    #: The file's name within it, or None for any of its files.
+    file: Optional[str]
+    #: The calls it covers: a dotted name (``certifi.where``) matches exactly, a bare one (``db``) is also any
+    #: ``<something>.db``.
+    calls: Tuple[str, ...]
+    #: The keyword it covers, or None for the call itself (a call OUTBOUND_ROOT_CALLS names).
+    keyword: Optional[str]
+    #: The function the site must sit in, or None for anywhere in the file.
+    function: Optional[str]
+    #: Why the site is not what the rule is about, said where a reader of the rule looks.
+    reason: str
+
+
+#: The outbound-client rule's named exceptions. Each is as narrow as its reason: one node, the calls the reason is
+#: about, and where it says so, one file and one function. The same code anywhere else still warns.
+OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
+    OutboundException(
+        node='graph_arango',
+        file=None,
+        calls=('db', 'open_database'),
+        keyword='verify',
+        function=None,
+        reason="python-arango's db(..., verify=) pings the server and authenticates now; it is not certificate "
+        'checking (the node passes it through its own open_database)',
+    ),
+    OutboundException(
+        node='tool_google_workspace',
+        file='google_client.py',
+        calls=('certifi.where',),
+        keyword=None,
+        function='_ca_certs',
+        reason="the roots of the Google API transports, which reach only Google's own public API and token hosts: "
+        "certifi's, the ones httplib2 picks itself when the environment names none",
+    ),
+    OutboundException(
+        node='tool_n8n',
+        file='n8n_client.py',
+        calls=('request',),
+        keyword='verify',
+        function='call',
+        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+    ),
+    OutboundException(
+        node='tool_n8n',
+        file='n8n_client.py',
+        calls=('get',),
+        keyword='verify',
+        function='preflight',
+        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+    ),
+    OutboundException(
+        node='tool_guild',
+        file='guild_client.py',
+        calls=('request',),
+        keyword='verify',
+        function='call',
+        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+    ),
+    OutboundException(
+        node='store_weaviate',
+        file='weaviate.py',
+        calls=('AdditionalConfig',),
+        keyword='trust_env',
+        function='_additional_config',
+        reason="the weaviate SDK's own knob that keeps its clients off the environment; the operator's proxy "
+        '(Proxies) and CA (the gRPC roots) are given to the same AdditionalConfig from ai.common.utils.outbound',
+    ),
+)
 
 #: Rules whose findings are printed and not yet counted: a run with only these exits 0.
 WARN_RULES = frozenset({'outbound-client'})
@@ -1091,6 +1174,45 @@ def own_expressions(stmt: ast.stmt) -> Iterator[ast.AST]:
         current = todo.pop()
         yield current
         todo.extend(sub for sub in ast.iter_child_nodes(current) if not isinstance(sub, (ast.stmt, ast.excepthandler)))
+
+
+def definition_header(node: ast.AST) -> List[ast.AST]:
+    """The parts of a def, lambda or class that run in the scope around it: decorators, defaults, annotations, bases."""
+    parts: List[Optional[ast.AST]] = list(getattr(node, 'decorator_list', []))
+    if isinstance(node, ast.ClassDef):
+        parts.extend(node.bases)
+        parts.extend(keyword.value for keyword in node.keywords)
+    else:
+        arguments = node.args
+        parts.extend(arguments.defaults)
+        parts.extend(arguments.kw_defaults)
+        if not isinstance(node, ast.Lambda):
+            params = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg]
+            parts.extend(param.annotation for param in params if param is not None)
+            parts.append(node.returns)
+    return [part for part in parts if part is not None]
+
+
+def outbound_imports(imported: ast.AST, base: str) -> Set[str]:
+    """The dotted names, starting with ``base``, through which one import brings ai.common.utils.outbound's helpers."""
+    names: Set[str] = set()
+    if isinstance(imported, ast.ImportFrom) and imported.level == 0:
+        for alias in imported.names:
+            if (alias.asname or alias.name) != base:
+                continue
+            if imported.module == OUTBOUND_MODULE and alias.name in OUTBOUND_HELPERS:
+                names.add(base)
+            elif imported.module == OUTBOUND_MODULE.rsplit('.', 1)[0] and alias.name == 'outbound':
+                names.update(f'{base}.{helper}' for helper in OUTBOUND_HELPERS)
+    elif isinstance(imported, ast.Import):
+        for alias in imported.names:
+            if alias.name != OUTBOUND_MODULE:
+                continue
+            if alias.asname == base:
+                names.update(f'{base}.{helper}' for helper in OUTBOUND_HELPERS)
+            elif alias.asname is None and base == OUTBOUND_MODULE.split('.')[0]:
+                names.update(f'{OUTBOUND_MODULE}.{helper}' for helper in OUTBOUND_HELPERS)
+    return names
 
 
 def own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
@@ -2117,8 +2239,183 @@ class FileLint:
     # outbound-client (warns until every node takes ai.common.utils.outbound)
     # -------------------------------------------------------------------------
 
+    def scope_of(self, node: ast.AST, parents: Dict[ast.AST, ast.AST]) -> ast.AST:
+        """
+        The scope a node runs in: the innermost function, lambda or class whose BODY holds it, or the module.
+
+        A definition's header (its decorators, defaults, annotations, a class's bases and keywords) runs in
+        the scope around the definition, so a node there belongs to that outer scope.
+        """
+        child, scope = node, parents.get(node)
+        while scope is not None and not isinstance(scope, ast.Module):
+            if isinstance(scope, OUTBOUND_SCOPES):
+                body = [scope.body] if isinstance(scope, ast.Lambda) else scope.body
+                if any(child is statement for statement in body):
+                    return scope
+            child, scope = scope, parents.get(scope)
+        return self.tree
+
+    def scope_bindings(
+        self, scope: ast.AST, name: str, parents: Dict[ast.AST, ast.AST]
+    ) -> List[Tuple[str, Optional[ast.AST]]]:
+        """
+        Every binding of ``name`` in one scope, as (kind, node): ``value`` with the value an assignment or a
+        walrus gives a plain name, ``import`` with the import, ``other`` for any other binding.
+
+        Counted: parameters, assignments (plain, annotated, augmented, unpacking), for, with and except
+        targets, comprehension variables, walrus targets, match captures, imports, a nested def or class of
+        that name, and a global or nonlocal declaration. The walk is iterative and never enters a nested
+        body, but it does read a nested definition's header, which runs in this scope.
+        """
+        key = (id(scope), name)
+        cached = self._bindings.get(key)
+        if cached is not None:
+            return cached
+        found: List[Tuple[str, Optional[ast.AST]]] = []
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            arguments = scope.args
+            params = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg]
+            found.extend(('other', None) for param in params if param is not None and param.arg == name)
+        todo: List[ast.AST] = [scope.body] if isinstance(scope, ast.Lambda) else list(getattr(scope, 'body', []))
+        while todo:
+            sub = todo.pop()
+            if isinstance(sub, OUTBOUND_SCOPES):
+                if getattr(sub, 'name', None) == name:
+                    found.append(('other', None))
+                todo.extend(definition_header(sub))
+                continue
+            todo.extend(ast.iter_child_nodes(sub))
+            if isinstance(sub, ast.Name) and sub.id == name and isinstance(sub.ctx, (ast.Store, ast.Del)):
+                holder = parents.get(sub)
+                if isinstance(holder, ast.Assign) and any(sub is target for target in holder.targets):
+                    found.append(('value', holder.value))
+                elif (
+                    isinstance(holder, (ast.NamedExpr, ast.AnnAssign))
+                    and holder.target is sub
+                    and holder.value is not None
+                ):
+                    found.append(('value', holder.value))
+                else:
+                    found.append(('other', None))
+            elif isinstance(sub, ast.ExceptHandler) and sub.name == name:
+                found.append(('other', None))
+            elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+                found.extend(
+                    ('import', sub) for alias in sub.names if (alias.asname or alias.name.split('.')[0]) == name
+                )
+            elif isinstance(sub, (ast.Global, ast.Nonlocal)) and name in sub.names:
+                found.append(('other', None))
+            elif isinstance(sub, (ast.MatchAs, ast.MatchStar)) and sub.name == name:
+                found.append(('other', None))
+            elif isinstance(sub, ast.MatchMapping) and sub.rest == name:
+                found.append(('other', None))
+        self._bindings[key] = found
+        return found
+
+    def is_outbound_helper(self, call: ast.Call, parents: Dict[ast.AST, ast.AST]) -> bool:
+        """
+        Whether a call, where it stands, calls one of ai.common.utils.outbound's helpers (OUTBOUND_HELPERS).
+
+        The name is looked up as Python does: the call's own scope, then each enclosing function (a class
+        body is skipped), then the module. The first scope that binds it decides, and it is the helper
+        only when every binding there is an import that brings it (``from ai.common.utils.outbound import
+        ssl_context``, ``from ai.common.utils import outbound`` for ``outbound.ssl_context``, ``import
+        ai.common.utils.outbound``). A parameter, an assignment or a node's own function of that name is
+        not the helper.
+        """
+        name = dotted_name(call.func)
+        if not name:
+            return False
+        base = name.split('.')[0]
+        scope = self.scope_of(call, parents)
+        local = True
+        while True:
+            if local or not isinstance(scope, ast.ClassDef):
+                found = self.scope_bindings(scope, base, parents)
+                if found:
+                    if any(kind != 'import' for kind, _ in found):
+                        return False
+                    brought = [imported for _, imported in found if name in outbound_imports(imported, base)]
+                    # Another plain ``import ai.x`` binds the same package name and changes nothing
+                    others = [
+                        imported
+                        for _, imported in found
+                        if imported not in brought
+                        and not (
+                            isinstance(imported, ast.Import) and all(alias.asname is None for alias in imported.names)
+                        )
+                    ]
+                    return bool(brought) and not others
+            if isinstance(scope, ast.Module):
+                return False
+            scope = self.scope_of(scope, parents)
+            local = False
+
+    def helper_trust(self, value: Optional[ast.AST], parents: Dict[ast.AST, ast.AST]) -> bool:
+        """Whether a value is an outbound helper's call that keeps certificate checking on (no literal False given)."""
+        if not isinstance(value, ast.Call) or not self.is_outbound_helper(value, parents):
+            return False
+        given = [*value.args, *(keyword.value for keyword in value.keywords if keyword.arg in OUTBOUND_KEYWORDS)]
+        return not any(isinstance(arg, ast.Constant) and arg.value is False for arg in given)
+
+    def bound_only_from_helpers(self, use: ast.Name, parents: Dict[ast.AST, ast.AST]) -> bool:
+        """
+        Whether the scope that reads ``use`` binds that name only from an outbound helper's call.
+
+        The scope is the one the read runs in (see scope_of): a binding elsewhere in the file never vouches
+        for it, and a scope that binds the name nowhere (a closure's or a global's read) is not known to
+        hold the helper's trust. Every binding there must be an assignment or walrus whose value is a
+        helper's call that keeps checking on (see helper_trust).
+        """
+        found = self.scope_bindings(self.scope_of(use, parents), use.id, parents)
+        return bool(found) and all(kind == 'value' and self.helper_trust(value, parents) for kind, value in found)
+
+    def outbound_excepted(
+        self, call: ast.Call, name: Optional[str], keyword: Optional[str], parents: Dict[ast.AST, ast.AST]
+    ) -> bool:
+        """
+        Whether a site is one of OUTBOUND_EXCEPTIONS: its node, file, call, keyword and enclosing function all match.
+
+        Args:
+            call: The call at the site.
+            name: The call's dotted name.
+            keyword: The keyword at the site, or None for the call itself.
+            parents: Each node's parent in this file's tree.
+
+        Returns:
+            True when a named exception covers the site.
+        """
+        if not name:
+            return False
+        node, _, file = self.rel.partition('/')
+        # The function the call runs in, not the one it is written under: a default or a decorator runs in the
+        # scope around its def (scope_of), so a default of _ca_certs is module code and one of a function
+        # nested in _ca_certs is _ca_certs's own
+        scope = self.scope_of(call, parents)
+        function = scope.name if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+        for exception in OUTBOUND_EXCEPTIONS:
+            if exception.node != node or exception.keyword != keyword:
+                continue
+            if exception.file is not None and exception.file != file:
+                continue
+            if exception.function is not None and exception.function != function:
+                continue
+            if any(
+                name == covered or ('.' not in covered and name.endswith('.' + covered)) for covered in exception.calls
+            ):
+                return True
+        return False
+
     def outbound_client(self) -> None:
-        """A client's environment, trust roots or verification written in node code, not taken from outbound."""
+        """A client's environment, trust roots or verification written in node code, not taken from outbound.
+
+        The outbound helpers' own keywords (``httpx_kwargs(verify=True)``) and a client's ``verify=`` given
+        one of them (``verify=ssl_context(extra_pem=ca)``), directly or through a name its own scope binds
+        only from one, ARE taken from there, so neither warns. A literal False still warns, given to a
+        helper or passed through one (``with_operator_roots(False)``): that turns certificate checking off.
+        """
+        parents = {child: node for node in ast.walk(self.tree) for child in ast.iter_child_nodes(node)}
+        self._bindings: Dict[Tuple[int, str], List[Tuple[str, Optional[ast.AST]]]] = {}
         for node in ast.walk(self.tree):
             if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -2130,11 +2427,30 @@ class FileLint:
                 continue
             name = dotted_name(node.func)
             if name in OUTBOUND_ROOT_CALLS:
-                self.add('outbound-client', node, f'{name}() in node code: {OUTBOUND_ADVICE}')
+                if not self.outbound_excepted(node, name, None, parents):
+                    self.add('outbound-client', node, f'{name}() in node code: {OUTBOUND_ADVICE}')
                 continue
+            helper = None
             for keyword in node.keywords:
-                if keyword.arg in OUTBOUND_KEYWORDS:
-                    self.add('outbound-client', keyword.value, f'{keyword.arg}= in node code: {OUTBOUND_ADVICE}')
+                if keyword.arg not in OUTBOUND_KEYWORDS:
+                    continue
+                if helper is None:
+                    helper = self.is_outbound_helper(node, parents)
+                if helper and not (isinstance(keyword.value, ast.Constant) and keyword.value.value is False):
+                    # The helper's own keyword: the settings it answers, not a client's own. A literal
+                    # False turns certificate checking off, so that one still warns
+                    continue
+                if keyword.arg == 'verify' and self.helper_trust(keyword.value, parents):
+                    # The trust a helper built: the operator's roots are in it
+                    continue
+                if keyword.arg == 'verify' and isinstance(keyword.value, ast.Name):
+                    if self.bound_only_from_helpers(keyword.value, parents):
+                        # The same, through a name its own scope binds only from a helper's call
+                        continue
+                if self.outbound_excepted(node, name, keyword.arg, parents):
+                    # A named exception (OUTBOUND_EXCEPTIONS): not a client's own trust or environment
+                    continue
+                self.add('outbound-client', keyword.value, f'{keyword.arg}= in node code: {OUTBOUND_ADVICE}')
 
     # -------------------------------------------------------------------------
     # module-cache

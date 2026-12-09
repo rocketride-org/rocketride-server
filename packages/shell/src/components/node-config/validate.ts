@@ -48,15 +48,21 @@ export interface IConfigProblem {
 	path: string;
 	/** The human-readable message, in the server's wording. */
 	message: string;
-	/** The stored key has no place in the schema at all — the shape a
-	 *  pre-format-switch config (plan B20) shows up in, which the editor
-	 *  hands to the server's converter (§5.6.8) rather than the author. */
+	/** The stored key has no place in the schema at all (the server's
+	 *  resolver refuses it the same way). */
 	unknownKey?: true;
 }
 
 // =============================================================================
 // Leaf validation
 // =============================================================================
+
+/** The longest value a schema's `pattern` is tested against when the leaf names
+ *  no maxLength of its own — rocketlib's `_PATTERN_SEARCH_LIMIT`, in the same
+ *  number, so the two halves refuse the same values. A search costs time in the
+ *  length of the value; past this the length is the answer and nothing is
+ *  searched. The longest patterned setting this tree ships is 65 characters. */
+const PATTERN_SEARCH_LIMIT = 1024;
 
 /**
  * Checks one value against a leaf descriptor — the exact rules of rocketlib's
@@ -98,8 +104,40 @@ export function validateLeafValue(descriptor: Record<string, unknown>, value: un
 		}
 	} else if (kind === 'string') {
 		const text = value as string;
-		if (typeof descriptor.minLength === 'number' && text.length < descriptor.minLength) return `must be at least ${descriptor.minLength} characters`;
-		if (typeof descriptor.maxLength === 'number' && text.length > descriptor.maxLength) return `must be at most ${descriptor.maxLength} characters`;
+		// Counted in code points, the way the engine's len() counts them. A character outside the
+		// BMP is one character to Python and two units to a JavaScript string, so text.length
+		// would have this form refuse a name of 64 characters that the save takes.
+		const characters = [...text].length;
+		if (typeof descriptor.minLength === 'number' && characters < descriptor.minLength) return `must be at least ${descriptor.minLength} characters`;
+		if (typeof descriptor.maxLength === 'number' && characters > descriptor.maxLength) return `must be at most ${descriptor.maxLength} characters`;
+		// The form the schema asks for, in the same words the engine refuses it with, so this form
+		// cannot approve a value the save rejects. The length is bounded before the search for the
+		// reason the engine bounds it: a search costs time in the length of the value.
+		const pattern = typeof descriptor.pattern === 'string' ? descriptor.pattern : '';
+		if (pattern) {
+			if (typeof descriptor.maxLength !== 'number' && characters > PATTERN_SEARCH_LIMIT) {
+				return `must be at most ${PATTERN_SEARCH_LIMIT} characters`;
+			}
+			let matched = true;
+			try {
+				// `u`, because the patterns spell their characters \uNNNN and \xNN: without it a
+				// pair standing for one character outside the BMP is read as two, and a class
+				// would match half of one.
+				matched = new RegExp(pattern, 'u').test(text);
+			} catch {
+				// A pattern that does not compile is the schema's defect, not this value's, and
+				// refusing the value over it would be worse than checking nothing. It is caught
+				// where it can be fixed: a test compiles every pattern every node ships, in both
+				// engines.
+				matched = true;
+			}
+			if (!matched) {
+				// A leaf says its form in words with `patternDescription`, and that is what the
+				// field shows; the pattern is the fallback. Same words as the engine.
+				const says = descriptor.patternDescription;
+				return typeof says === 'string' && says ? says : `must have the form ${pattern}`;
+			}
+		}
 	} else if (kind === 'array') {
 		const list = value as unknown[];
 		if (typeof descriptor.minItems === 'number' && list.length < descriptor.minItems) return `must have at least ${descriptor.minItems} items`;
@@ -217,10 +255,9 @@ export function validateLeafAt(schema: Partial<INodeSchema> | undefined, config:
  * Whether a problem is a value still stored under one of the node's
  * credential's own fields, left by a config written before the field moved to
  * the connection (Qdrant's `url`). It stays an unknown key in
- * {@link validateConfig}, as the server's resolver sees it and as automatic
- * conversion reads it. Only a save passes over it: the node's form has no
- * field to clear it from, so it must not keep the node's own fields from
- * saving.
+ * {@link validateConfig}, as the server's resolver sees it. Only a save
+ * passes over it: the node's form has no field to clear it from, so it must
+ * not keep the node's own fields from saving.
  *
  * @param schema - The node's resolved schema (or the full service definition).
  * @param problem - A problem {@link validateConfig} reported.
@@ -235,8 +272,8 @@ export function isStaleCredentialValue(schema: Partial<INodeSchema> | undefined,
 /**
  * The config a save asks the server to validate: the stored config without
  * the values {@link isStaleCredentialValue} passes over, which the server's
- * resolver would refuse as unknown keys. The node keeps them for automatic
- * conversion; only the check leaves them out.
+ * resolver would refuse as unknown keys. The node keeps them (removing one
+ * is an edit of the pipeline file); only the check leaves them out.
  *
  * @param schema - The node's resolved schema (or the full service definition).
  * @param config - The node's config.

@@ -146,42 +146,5 @@
 		"label": "Nebius",
 		"description": "The Nebius Token Factory API, with an API key.",
 		"properties": ["llm_openai_api.apikey"]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "llama-3-3-70b",
-		"profiles": {
-			"llama-3-3-70b": {
-				"title": "Llama 3.3 70B Instruct",
-				"model": "meta-llama/Llama-3.3-70B-Instruct",
-				"modelTotalTokens": 131072
-			},
-			"qwen3-235b": {
-				"title": "Qwen3 235B",
-				"model": "Qwen/Qwen3-235B-A22B",
-				"modelTotalTokens": 131072
-			},
-			"deepseek-v3": {
-				"title": "DeepSeek V3",
-				"model": "deepseek-ai/DeepSeek-V3",
-				"modelTotalTokens": 131072
-			},
-			"custom": {
-				"model": "",
-				"modelTotalTokens": 131072
-			}
-		},
-		"dropped": ["apikey", "base_url"],
-		"renamed": {
-			"custom.model": "customModel"
-		},
-		// A base URL off Nebius's API was a server of the user's own: refused, never re-aimed at Nebius
-		"refuse": [
-			{
-				"key": "base_url",
-				"notIn": ["https://api.tokenfactory.nebius.com/v1"],
-				"message": "this node now reaches only Nebius's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
-			}
-		]
 	}
 }

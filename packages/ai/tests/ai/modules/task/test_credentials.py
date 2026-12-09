@@ -1377,7 +1377,7 @@ def test_a_validated_pipelines_requirements_are_read_from_its_components_as_subm
     ]
     # A pipeline with no credentialed node, or one that is no pipeline yet, needs nothing
     assert pipeline_requirements(_pipeline()) == []
-    assert pipeline_requirements({'components': [None, {'id': 7}, {'id': 'x'}]}) == []
+    assert pipeline_requirements({'schema': 2, 'components': [None, {'id': 7}, {'id': 'x'}]}) == []
 
 
 def test_a_validated_scope_field_set_from_the_environment_never_reaches_the_requirement(stores):
@@ -1525,7 +1525,7 @@ def test_a_pin_holds_only_for_the_base_path_its_old_url_named(monkeypatch):
     """
     from ai.egress.keyring import AccountRef
     from ai.modules.task import task_credentials
-    from ai.modules.task.task_convert import _Component
+    from ai.modules.task.state_key import make_state_key
     from ai.modules.task.task_credentials import fill_state_key
 
     monkeypatch.setattr(
@@ -1548,7 +1548,7 @@ def test_a_pin_holds_only_for_the_base_path_its_old_url_named(monkeypatch):
         return AccountRef(row_id='r', scope='user', provider='s3', name='Store', origin='', fields=fields, scopes=())
 
     def pin_of(url):
-        return _Component('n', 'objstore', {}, {'stateKey': S3_STATE_RULE}).state_key({'parameters': {'url': url}})
+        return make_state_key(S3_STATE_RULE, {'parameters': {'url': url}})
 
     archive = pin_of('https://minio.example:9000/archive')
     assert fill_state_key(archive, connection('https://minio.example:9000/live'), S3_STATE_RULE) is None
@@ -1631,7 +1631,7 @@ def test_an_empty_url_pin_holds_only_for_an_s3_service_endpoint(monkeypatch, end
     assert fill_state_key(pin, row, S3_STATE_RULE) == ('/AKIAOLDKEY' if holds else None)
 
 
-def test_a_pin_is_filled_only_when_it_is_one_the_conversion_makes(monkeypatch):
+def test_a_pin_is_filled_only_when_it_is_one_the_nodes_rule_makes(monkeypatch):
     """
     A hand-written pin cannot pick another store's key while reading its own.
 
@@ -1664,7 +1664,7 @@ def test_a_pin_is_filled_only_when_it_is_one_the_conversion_makes(monkeypatch):
         fields={'endpoint': 'https://s3.us-east-1.amazonaws.com', 'accessKeyId': 'AKIAMINE'},
         scopes=(),
     )
-    # The conversion's own pins hold: no url (AWS), and a url
+    # The rule's own pins hold: no url (AWS), and a url
     assert (
         fill_state_key({'key': '/{=accessKeyId}', 'store': ['.amazonaws.com', '.amazonaws.com.cn']}, aws, S3_STATE_RULE)
         == '/AKIAMINE'

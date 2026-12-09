@@ -128,10 +128,9 @@ def test_the_service_declares_a_qdrant_credential_scoped_by_its_collection_per_c
     }
 
 
-def test_the_node_holds_no_address_or_key_of_its_own():
-    """A saved pipeline's host, port and key are dropped: they are the connection's now."""
-    legacy = _service()['legacy']
-    assert set(legacy['dropped']) >= {'host', 'port', 'apikey'}
+def test_the_services_file_has_no_legacy_section():
+    """The old-format section is gone: no pipeline is converted any more."""
+    assert 'legacy' not in _service()
 
 
 # =============================================================================
@@ -246,12 +245,30 @@ def test_a_keyless_connection_over_plain_http_is_left_alone():
 
 
 def test_a_connection_naming_no_ca_is_verified_against_the_usual_roots():
-    """Verification is never turned off: with no CA of its own, and none on the server, the usual roots."""
+    """Verification is never turned off: with no CA of its own, and none on the server, httpx's own default (certifi's)."""
     with pytest.MonkeyPatch.context() as monkeypatch:
         no_operator_ca(monkeypatch)
         _iglobal, driver, _server = _begun(monkeypatch)
 
-        assert common_names(driver.QdrantClient.call_args.kwargs['verify']) == certifi_names()
+        kwargs = driver.QdrantClient.call_args.kwargs
+        # No context is needed, so none is passed: httpx then verifies against certifi's roots
+        assert 'verify' not in kwargs and kwargs['trust_env'] is False and 'proxy' not in kwargs
+
+
+def test_the_client_goes_through_the_servers_outbound_proxy_trusting_its_ca():
+    """With the server's outbound setting, qdrant_client hands httpx the operator's proxy and its CA."""
+    from .._real_utils import real_utils
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        outbound = real_utils('outbound')
+        monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+        ca = private_ca('Qdrant test operator CA')
+        monkeypatch.setattr(outbound, '_current', outbound.Outbound(proxy='http://proxy.corp.example:3128', ca_pem=ca))
+        _iglobal, driver, _server = _begun(monkeypatch)
+
+        kwargs = driver.QdrantClient.call_args.kwargs
+        assert kwargs['trust_env'] is False and kwargs['proxy'] == 'http://proxy.corp.example:3128'
+        assert common_names(kwargs['verify']) == [*certifi_names(), 'Qdrant test operator CA']
 
 
 def test_the_servers_outbound_ca_and_the_connections_own_are_trusted_beside_the_usual_roots():

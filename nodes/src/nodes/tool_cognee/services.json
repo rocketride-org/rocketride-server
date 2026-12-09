@@ -118,36 +118,5 @@
 				"text": "test"
 			}
 		]
-	},
-	//
-	// Optional:
-	//		A pipe saved with a URL and a key converts: the key is dropped with
-	//		a warning (a person chooses a connection for the node), and the
-	//		server's URL it stored is named, so the connection chosen is one
-	//		for that server. The profile is the old node's, as it was; its URL
-	//		and key go with "dropped".
-	//
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Cognee",
-				"base_url": "http://localhost:8000",
-				"api_key": "",
-				"dataset": "main",
-				"allow_dataset_override": false,
-				"search_type": "GRAPH_COMPLETION_DECOMPOSITION",
-				"top_k": 15,
-				"request_timeout": 120
-			}
-		},
-		"dropped": ["api_key", "base_url"],
-		"warn": [
-			{
-				"key": "base_url",
-				"message": "this pipe used the Cognee server {value}: choose a Cognee connection with that server's URL for this node in Settings > Agent Connections"
-			}
-		]
 	}
 }

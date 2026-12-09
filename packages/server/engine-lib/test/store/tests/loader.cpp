@@ -27,7 +27,7 @@ namespace {
 // What the loader builds: a webhook source alone, so the build needs nothing
 // beyond the nodes the engine ships
 const auto LOADER_PIPELINE = R"JSON({
-    "pipeline": {
+    "pipeline": { "schema": 2,
         "source": "s1",
         "version": 1,
         "components": [{"id": "s1", "provider": "webhook", "config": {}}]
@@ -213,6 +213,11 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
     loader.beginLoad(pipes);
     REQUIRE(loader.endpoint());
 
+    // A member that EXISTS, so the delete below would really remove
+    // something if the refusal were not there
+    auto &jobConfig = loader.endpoint()->config.jobConfig;
+    jobConfig["snapshotProbe"] = "present";
+
     py::object handle = py::cast(LoaderHandle{loader.handle()});
     py::object config = handle.attr("jobConfig");
 
@@ -224,10 +229,11 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
     REQUIRE_THROWS(config.attr("append")("value"));
     REQUIRE_THROWS(config.attr("clear")());
 
-    // A DELETE too. The message is required, not just the throw: a delete
-    // can fail for reasons that have nothing to do with the snapshot, and
-    // this assertion is about the refusal, so it must not be satisfiable by
-    // any other error
+    // A DELETE too, and this one names a member that is really there, so
+    // without the refusal the delete would SUCCEED rather than fail for a
+    // reason of its own. The message is required as well as the throw: a
+    // delete can fail for reasons that have nothing to do with the
+    // snapshot, and this assertion is about the refusal
     try {
         config.attr("__delitem__")("snapshotProbe");
         FAIL("a delete through a snapshot must be refused");
@@ -235,6 +241,10 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
         REQUIRE(std::string(py::str(raised.value())).find("snapshot")
                 != std::string::npos);
     }
+
+    // And the endpoint still has it: the refusal happened before anything
+    // was dropped, which is the half that matters
+    REQUIRE(jobConfig["snapshotProbe"].asString() == "present");
 
     // The refusal says what to do instead, rather than only that it failed
     try {
@@ -263,6 +273,118 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
 }
 
 //-----------------------------------------------------------------------------
+// remove() REFUSES ANYTHING THAT IS NOT AN ARRAY, AND LEAVES IT ALONE
+//
+// It had no shape test at all. The body rebuilds an array by integer index
+// and then ASSIGNS it over the value, unconditionally, so on anything else it
+// did not fail - it destroyed:
+//
+//   - an OBJECT was indexed by number, which this json refuses, and whatever
+//     came back was assembled into an array that replaced the object;
+//   - a SCALAR or a null has size 0, so the loop copied nothing and the value
+//     became an EMPTY ARRAY, silently. A node calling remove on the wrong
+//     thing lost it and was told nothing.
+//
+// Its sibling insert has always had this test, which is where the wording of
+// the refusal comes from. An index out of range was not checked either: the
+// loop copied every element and the assignment put an identical array back,
+// so a caller was told it had removed something when nothing had gone -
+// delitem already refuses that, in the words reused here.
+//
+// EVERY REFUSING SECTION ASSERTS THE VALUE IS UNCHANGED, because the fault
+// was never the missing throw. It was what the old code did on its way past.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::remove refuses what is not an array") {
+    engine::python::LockPython lock;
+    // The IJson python type exists once engLib's module body has run, and
+    // nothing in this binary's startup imports it: without this the case
+    // passes only because an earlier case happened to import it, and the
+    // cast below would fail when it runs alone (the pattern caller.cpp uses)
+    py::module_::import("engLib");
+
+    const auto raises = [](py::object target, int index) {
+        try {
+            target.attr("remove")(index);
+        } catch (const py::error_already_set &raised) {
+            return std::string(py::str(raised.value()));
+        }
+        return std::string{};
+    };
+
+    SECTION("an array: first, middle and last remove the right element") {
+        json::Value value;
+        for (int i = 0; i < 4; ++i) value[json::ArrayIndex(i)] = i;
+        py::object list = py::cast(engine::python::IJson(&value));
+
+        SECTION("first") {
+            list.attr("remove")(0);
+            REQUIRE(value.size() == 3u);
+            REQUIRE(value[0u].asInt() == 1);
+            REQUIRE(value[2u].asInt() == 3);
+        }
+        SECTION("middle") {
+            list.attr("remove")(1);
+            REQUIRE(value.size() == 3u);
+            REQUIRE(value[0u].asInt() == 0);
+            REQUIRE(value[1u].asInt() == 2);
+        }
+        SECTION("last") {
+            list.attr("remove")(3);
+            REQUIRE(value.size() == 3u);
+            REQUIRE(value[2u].asInt() == 2);
+        }
+    }
+
+    SECTION("an index out of range is refused, and nothing is removed") {
+        json::Value value;
+        value[0u] = 1;
+        value[1u] = 2;
+
+        REQUIRE(raises(py::cast(engine::python::IJson(&value)), 9)
+                    .find("list index out of range")
+                != std::string::npos);
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[0u].asInt() == 1);
+        REQUIRE(value[1u].asInt() == 2);
+    }
+
+    SECTION("an OBJECT is refused, and is still an object afterwards") {
+        json::Value value;
+        value["a"] = 1;
+        value["b"] = 2;
+
+        REQUIRE(raises(py::cast(engine::python::IJson(&value)), 0)
+                    .find("must be an array")
+                != std::string::npos);
+        REQUIRE(value.isObject());
+        REQUIRE(value["a"].asInt() == 1);
+        REQUIRE(value["b"].asInt() == 2);
+    }
+
+    SECTION("a SCALAR is refused, and keeps its value") {
+        // The quiet one: size 0, so the loop copied nothing and the scalar
+        // became an empty array with no error at all
+        json::Value value;
+        value = 7;
+
+        REQUIRE(raises(py::cast(engine::python::IJson(&value)), 0)
+                    .find("must be an array")
+                != std::string::npos);
+        REQUIRE(value.isInt());
+        REQUIRE(value.asInt() == 7);
+    }
+
+    SECTION("a NULL is refused, and stays null") {
+        json::Value value;
+
+        REQUIRE(raises(py::cast(engine::python::IJson(&value)), 0)
+                    .find("must be an array")
+                != std::string::npos);
+        REQUIRE(value.isNull());
+    }
+}
+
+//-----------------------------------------------------------------------------
 // A CHILD OF A SNAPSHOT IS A SNAPSHOT, NOT A POINTER INTO ONE.
 //
 // getPythonValue hands back a NON-OWNING IJson for a container: IJson(const
@@ -285,6 +407,11 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
     engine::python::LockPython lock;
+    // The IJson python type is registered inside engLib's module body, and
+    // nothing in this binary's startup imports it: a FILTERED run of this
+    // case alone would fail at the cast below rather than reaching a single
+    // assertion. The sibling cases import it for the same reason
+    py::module_::import("engLib");
     auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
 
     ILoader loader;
@@ -367,4 +494,681 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
     REQUIRE(jobConfig["nested"]["inner"].asString() == "fourth");
 
     loader.endLoad();
+}
+
+//-----------------------------------------------------------------------------
+// MUTATING A CONFIG UNDER A LIVE ITERATOR RAISES, AND THE PROCESS LIVES
+//
+// The iterator used to hold json iterators into the value's own storage, so a
+// mutator that erased a member or moved that storage left it pointing at
+// freed memory; next() then compared and dereferenced them, which is
+// undefined behaviour and takes the engine process with every task in it.
+//
+// IT HOLDS NO POSITION NOW. For an object it takes the keys once and looks
+// each up in the LIVE value at every step; for an array it holds an index and
+// asks the live value its size. Both compare the live size against what it
+// was. Everything it asks is read from the VALUE, which is why these cases
+// mutate through a SECOND WRAPPER: `cfg["x"]` hands out a fresh binding over
+// the same value, so a counter kept on a binding would miss all of them - and
+// a mutation from the engine's own C++ would miss every binding.
+//
+// THE HOLE IS OLDER THAN THE DELETE FIX BESIDE IT: clear, remove, append and
+// an inserting setitem all reassign or reallocate the value, so each could
+// already do this before a delete was possible at all.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
+    engine::python::LockPython lock;
+    // The IJson python type exists once engLib's module body has run, and
+    // nothing in this binary's startup imports it: without this the case
+    // passes only because an earlier case happened to import it, and casting
+    // here would fail when it runs alone (the pattern caller.cpp uses)
+    py::module_::import("engLib");
+
+    json::Value value;
+    value["holder"]["a"] = 1;
+    value["holder"]["b"] = 2;
+    value["holder"]["c"] = 3;
+
+    py::object root = py::cast(engine::python::IJson(&value));
+
+    // ONE wrapper for the iteration and ANOTHER for the mutation, which is
+    // what a node does without thinking about it
+    const auto midIteration = [&root]() {
+        py::object iterated = root.attr("__getitem__")("holder");
+        py::object iterator = iterated.attr("__iter__")();
+        iterator.attr("__next__")();
+        return iterator;
+    };
+    const auto second = [&root]() {
+        return root.attr("__getitem__")("holder");
+    };
+    const auto said = [](py::object &iterator) {
+        try {
+            iterator.attr("__next__")();
+        } catch (const py::error_already_set &raised) {
+            return std::string(py::str(raised.value()));
+        }
+        return std::string{};
+    };
+
+    // These three change the SIZE, so the size test catches them at the
+    // very next step and the message is Python's size wording
+    SECTION("a delete through a second wrapper") {
+        py::object iterator = midIteration();
+        second().attr("__delitem__")("c");
+        REQUIRE(said(iterator).find("changed size during iteration")
+                != std::string::npos);
+    }
+
+    SECTION("a clear through a second wrapper") {
+        py::object iterator = midIteration();
+        second().attr("clear")();
+        REQUIRE(said(iterator).find("changed size during iteration")
+                != std::string::npos);
+    }
+
+    SECTION("an added key through a second wrapper") {
+        py::object iterator = midIteration();
+        second().attr("__setitem__")("d", 4);
+        REQUIRE(said(iterator).find("changed size during iteration")
+                != std::string::npos);
+    }
+
+    SECTION("a mutation from the ENGINE's own side, through no wrapper") {
+        // No binding is involved in the mutation at all, which no
+        // binding-side bookkeeping could ever have seen
+        py::object iterator = midIteration();
+        value["holder"].removeMember("c");
+        REQUIRE(said(iterator).find("changed size during iteration")
+                != std::string::npos);
+    }
+
+    SECTION("A SAME-SIZE SWAP: one key dropped and another added") {
+        // The size is unchanged, so the size test cannot see this one and
+        // the key's own lookup is what catches it - WHICH MEANS IT IS
+        // NOTICED WHEN THE ITERATION REACHES THE DROPPED KEY, not at the
+        // step straight after the mutation. The first version of this
+        // section asked the very next step and was handed a perfectly valid
+        // "b", because "b" was still there; it concluded the guard did not
+        // work when what was wrong was the question.
+        //
+        // So the iteration is DRAINED, and the assertion is that it raises
+        // before it ends. And the words are Python's for a swap - the keys
+        // changed, not the size, because the size did not
+        py::object iterator = midIteration();
+        value["holder"].removeMember("c");
+        value["holder"]["d"] = 4;
+        REQUIRE(value["holder"].size() == 3u);  // the size really is unchanged
+
+        std::string message;
+        for (int step = 0; step < 8 && message.empty(); ++step)
+            message = said(iterator);
+
+        REQUIRE(message.find("keys changed during iteration")
+                != std::string::npos);
+    }
+
+    SECTION("A KEY DROPPED BEHIND THE WALK is still reported, at the end") {
+        // The one the size test and the lookup BOTH miss: the key that goes
+        // is one the iteration has already passed, so it is never looked up
+        // again, and the key that arrives keeps the size equal. Without the
+        // compare before exhaustion the loop would simply end, having said
+        // nothing about an object that changed under it.
+        //
+        // Reported at the END rather than at the next step, which is the
+        // honest cost of not walking the live keys at every step: nothing
+        // stale is read in between, and every key handed out was looked up
+        // live at the moment it was handed out
+        py::object iterator = midIteration();  // "a" has been consumed
+        value["holder"].removeMember("a");
+        value["holder"]["d"] = 4;
+        REQUIRE(value["holder"].size() == 3u);
+
+        std::string message;
+        for (int step = 0; step < 8 && message.empty(); ++step)
+            message = said(iterator);
+
+        REQUIRE(message.find("keys changed during iteration")
+                != std::string::npos);
+    }
+
+    SECTION("A SAME-SIZE CHANGE OF KIND: the object becomes an array") {
+        // `append()` replaces a one-key object with a ONE-ELEMENT ARRAY, so
+        // the size is equal and the type is not. Without the type test the
+        // array branch would run under an object's iteration and hand out
+        // that element as though a key had produced it
+        json::Value one;
+        one["holder"]["only"] = 1;
+        py::object owner = py::cast(engine::python::IJson(&one));
+        py::object held = owner.attr("__getitem__")("holder");
+        py::object iterator = held.attr("__iter__")();
+
+        one["holder"] = json::Value(json::arrayValue);
+        one["holder"].append(9);
+        REQUIRE(one["holder"].size() == 1u);
+
+        try {
+            iterator.attr("__next__")();
+            FAIL("an object that became an array iterated on");
+        } catch (const py::error_already_set &raised) {
+            REQUIRE(std::string(py::str(raised.value()))
+                        .find("keys changed during iteration")
+                    != std::string::npos);
+        }
+    }
+
+    SECTION("a REPLACED value at an unchanged key yields the new value") {
+        // Python allows this, so this does too: no error, and the iteration
+        // goes on. Object iteration yields keys, so the assertion is that it
+        // continues and sees every key
+        py::object iterator = midIteration();
+        second().attr("__setitem__")("b", 99);
+        REQUIRE(said(iterator).empty());
+    }
+
+    SECTION("an iterator made AFTER the mutation iterates what is left") {
+        second().attr("__delitem__")("c");
+
+        std::vector<std::string> keys;
+        for (auto key : second())
+            keys.push_back(py::cast<std::string>(py::str(key)));
+        REQUIRE(keys == std::vector<std::string>{"a", "b"});
+    }
+
+    SECTION("an array: insert, append and remove through a second wrapper") {
+        value["list"][0] = 1;
+        value["list"][1] = 2;
+
+        const char *which = nullptr;
+        SECTION("insert") { which = "insert"; }
+        SECTION("append") { which = "append"; }
+        SECTION("remove") { which = "remove"; }
+
+        py::object iterated = root.attr("__getitem__")("list");
+        py::object iterator = iterated.attr("__iter__")();
+        iterator.attr("__next__")();
+
+        py::object other = root.attr("__getitem__")("list");
+        if (std::string(which) == "insert")
+            other.attr("insert")(0, 9);
+        else if (std::string(which) == "append")
+            other.attr("append")(9);
+        else
+            other.attr("remove")(0);
+
+        REQUIRE(said(iterator).find("changed size during iteration")
+                != std::string::npos);
+    }
+
+    SECTION("iterating WITHOUT mutating yields what it always did") {
+        // The negative control for the rewrite: a plain loop must be
+        // unchanged, for an object's keys and an array's values
+        std::vector<std::string> keys;
+        for (auto key : second())
+            keys.push_back(py::cast<std::string>(py::str(key)));
+        REQUIRE(keys == std::vector<std::string>{"a", "b", "c"});
+
+        value["nums"][0] = 7;
+        value["nums"][1] = 8;
+        std::vector<int> nums;
+        for (auto item : root.attr("__getitem__")("nums"))
+            nums.push_back(py::cast<int>(item));
+        REQUIRE(nums == std::vector<int>{7, 8});
+    }
+}
+
+//-----------------------------------------------------------------------------
+// A DELETE THROUGH A LIVE CONFIG ACTUALLY DELETES
+//
+// Both shape tests in delitem were negated, so an object fell through to the
+// index branch and an array into the key branch: every delete threw whatever
+// it was asked to drop - getIndex on a string key, or isMember on an array.
+// No node could remove a key from its own config.
+//
+// This is why the snapshot's refusal of delete went in before the fix rather
+// than with it: with every delete throwing, a refusal added afterwards would
+// have been indistinguishable from the fault, and a fix added without the
+// refusal would have opened a delete through a snapshot - a key dropped from
+// a copy nobody reads. The refusal is merged, so the last section here is the
+// one that keeps the two apart.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::a delete through a live config removes the member") {
+    engine::python::LockPython lock;
+    // The IJson python type is registered inside engLib's module body, and
+    // nothing in this binary's startup imports it: a FILTERED run of this
+    // case alone would fail at the cast below rather than reaching a single
+    // assertion. The sibling cases import it for the same reason
+    py::module_::import("engLib");
+
+    json::Value value;
+    value["keep"] = "kept";
+    value["drop"] = "dropped";
+    value["list"][0] = "zero";
+    value["list"][1] = "one";
+    value["scalar"] = 7;
+
+    py::object live = py::cast(engine::python::IJson(&value));
+
+    SECTION("a key is removed from an object, and its neighbour is not") {
+        live.attr("__delitem__")("drop");
+        REQUIRE_FALSE(value.isMember("drop"));
+        REQUIRE(value["keep"].asString() == "kept");
+    }
+
+    SECTION("an index is removed from an array, and the rest shift down") {
+        py::object list = live.attr("__getitem__")("list");
+        list.attr("__delitem__")(0);
+        REQUIRE(value["list"].size() == 1u);
+        REQUIRE(value["list"][0].asString() == "one");
+    }
+
+    SECTION("a key that is not there, and an index out of range, say so") {
+        std::string said;
+        try {
+            live.attr("__delitem__")("absent");
+        } catch (const py::error_already_set &raised) {
+            said = py::str(raised.value());
+        }
+        REQUIRE(said.find("Key not found") != std::string::npos);
+
+        said.clear();
+        try {
+            live.attr("__getitem__")("list").attr("__delitem__")(9);
+        } catch (const py::error_already_set &raised) {
+            said = py::str(raised.value());
+        }
+        REQUIRE(said.find("list index out of range") != std::string::npos);
+    }
+
+    SECTION("a scalar is neither, and is refused as such") {
+        // THE SCALAR HAS TO BE THE ROOT. A scalar MEMBER is not an IJson at
+        // all: childValue hands an object or an array back as one and every
+        // scalar through getPythonValue, so live["scalar"] is a Python int
+        // with no __delitem__ on it. The first version of this section asked
+        // that int to delete and read the AttributeError as the refusal,
+        // which proved nothing about delitem
+        json::Value scalar;
+        scalar = 7;
+
+        std::string said;
+        try {
+            py::cast(engine::python::IJson(&scalar))
+                .attr("__delitem__")("anything");
+        } catch (const py::error_already_set &raised) {
+            said = py::str(raised.value());
+        }
+        REQUIRE(said.find("must be an object") != std::string::npos);
+    }
+
+    SECTION("a scalar MEMBER is a plain Python value, not a deletable child") {
+        // The companion to the section above, so the binding's actual shape
+        // is pinned rather than left as the reason a case was rewritten
+        py::object member = live.attr("__getitem__")("scalar");
+        REQUIRE(py::isinstance<py::int_>(member));
+        REQUIRE(py::cast<int>(member) == 7);
+        REQUIRE_FALSE(py::hasattr(member, "__delitem__"));
+    }
+}
+
+//-----------------------------------------------------------------------------
+// toDict() ON AN ARRAY GIVES A LIST, AND DOES NOT RAISE
+//
+// The method is named for the common case and was DECLARED py::dict, which
+// made its own return a conversion: toDictRecurse builds the right value, and
+// handing a list back through py::dict ran dict(list) in Python. That raises
+// for a list of objects and turns an empty list into an empty DICT, so
+// toDict() on an array-valued config either threw or silently changed shape.
+//
+// Nothing about the snapshot is involved. This is reachable through any
+// array-valued config on a LIVE view as well, which is what the live half
+// below is for; the snapshot half is here because a handle's config is where
+// a node most often meets it.
+//
+// The published stub has always promised the wider return
+// (rocketlib/__init__.pyi: `Dict[str, Any] | List[Any] | Any`), so this is
+// the declaration catching up with the contract, not a new one.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::toDict on an array root gives a list") {
+    engine::python::LockPython lock;
+    // The IJson python type is registered inside engLib's module body, and
+    // nothing in this binary's startup imports it: a FILTERED run of this
+    // case alone would fail at the cast below rather than reaching a single
+    // assertion. The sibling cases import it for the same reason
+    py::module_::import("engLib");
+    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+
+    ILoader loader;
+    loader.beginLoad(pipes);
+    REQUIRE(loader.endpoint());
+
+    auto &jobConfig = loader.endpoint()->config.jobConfig;
+    jobConfig["list"][0]["inner"] = "first";
+    jobConfig["nested"]["inner"] = "first";
+    jobConfig["empty"] = json::Value(json::arrayValue);
+
+    py::object handle = py::cast(LoaderHandle{loader.handle()});
+
+    SECTION("a list of objects, which used to raise") {
+        py::object asPython = handle.attr("jobConfig")
+                                  .attr("__getitem__")("list")
+                                  .attr("toDict")();
+        REQUIRE(py::isinstance<py::list>(asPython));
+        REQUIRE(py::len(asPython) == 1);
+
+        // And the objects inside it came through as dicts
+        py::object first = py::cast<py::list>(asPython)[0];
+        REQUIRE(py::isinstance<py::dict>(first));
+        REQUIRE(py::cast<std::string>(
+                    py::str(first.attr("__getitem__")("inner")))
+                == "first");
+    }
+
+    SECTION("an EMPTY list, which used to come back as an empty dict") {
+        // The quiet half, and the one a caller would never notice: no
+        // exception, just the wrong type. Asserted as a list AND as not a
+        // dict, because an empty dict and an empty list are both falsy and
+        // both have length nothing - a case that only checked emptiness
+        // would have passed before the fix
+        py::object asPython = handle.attr("jobConfig")
+                                  .attr("__getitem__")("empty")
+                                  .attr("toDict")();
+        REQUIRE(py::isinstance<py::list>(asPython));
+        REQUIRE_FALSE(py::isinstance<py::dict>(asPython));
+        REQUIRE(py::len(asPython) == 0);
+    }
+
+    SECTION("an object root still gives a dict") {
+        py::object asDict = handle.attr("jobConfig").attr("toDict")();
+        REQUIRE(py::isinstance<py::dict>(asDict));
+        REQUIRE_FALSE(py::cast<py::dict>(asDict).empty());
+    }
+
+    SECTION("a SCALAR child never reaches toDict, because it is not an IJson") {
+        // childValue hands an object or an array back as an IJson and every
+        // SCALAR through getPythonValue, so a scalar member arrives already
+        // converted - a Python str here, with no toDict on it at all.
+        //
+        // The first version of this section called toDict on one and failed
+        // with "'str' object has no attribute 'toDict'", which is the binding
+        // behaving correctly. toDict's scalar branch is reached through a
+        // scalar ROOT, which the section below does
+        py::object child = handle.attr("jobConfig")
+                               .attr("__getitem__")("nested")
+                               .attr("__getitem__")("inner");
+        REQUIRE(py::isinstance<py::str>(child));
+        REQUIRE(py::cast<std::string>(child) == "first");
+        REQUIRE_FALSE(py::hasattr(child, "toDict"));
+    }
+
+    SECTION("a scalar ROOT gives its own value, which is toDict's third case") {
+        json::Value scalar;
+        scalar = "lonely";
+        py::object asScalar =
+            py::cast(engine::python::IJson(&scalar)).attr("toDict")();
+        REQUIRE(py::isinstance<py::str>(asScalar));
+        REQUIRE(py::cast<std::string>(asScalar) == "lonely");
+    }
+
+    SECTION("a LIVE view too: the fault was never the snapshot's") {
+        py::object live = py::cast(engine::python::IJson(&jobConfig))
+                              .attr("__getitem__")("list")
+                              .attr("toDict")();
+        REQUIRE(py::isinstance<py::list>(live));
+        REQUIRE(py::len(live) == 1);
+    }
+
+    loader.endLoad();
+}
+
+//-----------------------------------------------------------------------------
+// ASSIGNING BY INDEX WRITES, RETURNS, AND LEAVES NO HOLE.
+//
+// Two faults, in the same six lines.
+//
+// It RAISED after writing. The array branch of setitem fell through to the
+// function's closing `throw std::invalid_argument("Invalid type")` - the
+// object branch has always returned and this one never did - so every
+// `config[i] = x` through a node's configuration both took effect and threw.
+// A caller could only use it by catching an exception that meant nothing.
+//
+// And an out-of-range write LEFT A SPARSE ARRAY. `resize(index + 1)` reads as
+// though it fills the gap with nulls; jsoncpp's resize materialises only
+// `[newSize - 1]` (Value::resize), so the positions in between were counted by
+// size() and not stored. Every later reader met those holes: removeIndex
+// returns false for an unstored index, so a delete of one reported success and
+// removed nothing, and reading one through the non-const operator[] created it,
+// so walking such an array materialised a null per hole.
+//
+// The shape the siblings dictate, rather than a preference: `insert` at size()
+// appends, `delitem` and `remove` refuse an index at or beyond size() with
+// "list index out of range". So size() itself is the one position reachable in
+// one step, and beyond it is refused - which also makes a hole uncreatable.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense") {
+    engine::python::LockPython lock;
+    // The IJson python type is registered inside engLib's module body and
+    // nothing in this binary's startup imports it
+    py::module_::import("engLib");
+
+    json::Value value;
+    value[0u] = "zero";
+    value[1u] = "one";
+
+    const auto raises = [](py::object target, unsigned index, const char *text) {
+        try {
+            target.attr("__setitem__")(index, text);
+        } catch (const py::error_already_set &raised) {
+            return std::string(py::str(raised.value()));
+        }
+        return std::string{};
+    };
+
+    SECTION("a write WITHIN range replaces, and does not raise") {
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        // The regression this section is really about: it wrote and then
+        // threw, so an empty message here is the whole point
+        REQUIRE(raises(live, 1, "ONE").empty());
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[0u].asString() == "zero");
+        REQUIRE(value[1u].asString() == "ONE");
+    }
+
+    SECTION("a write AT size() appends, as insert at size() does") {
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        REQUIRE(raises(live, 2, "two").empty());
+        REQUIRE(value.size() == 3u);
+        REQUIRE(value[2u].asString() == "two");
+    }
+
+    SECTION("a write ONE PAST that is refused, and writes nothing") {
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        REQUIRE(raises(live, 3, "three").find("list index out of range")
+                != std::string::npos);
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[0u].asString() == "zero");
+        REQUIRE(value[1u].asString() == "one");
+    }
+
+    SECTION("a write FAR out is refused, and writes nothing") {
+        // The shape that used to leave a million holes behind
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        REQUIRE(raises(live, 999999, "far").find("list index out of range")
+                != std::string::npos);
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value.isArray());
+    }
+
+    SECTION("THE ARRAY IS DENSE AFTERWARDS, which is what the holes broke") {
+        // Every position the size counts is STORED, which is the property
+        // the gap fill broke: a hole read as null, was created by being
+        // read, and could not be removed. Proven by reading each position
+        // back rather than by deleting one - a delete through this binding
+        // is another change's business, and this section must say something
+        // on its own branch
+        py::object live = py::cast(engine::python::IJson(&value));
+        REQUIRE(raises(live, 2, "two").empty());
+        REQUIRE(value.size() == 3u);
+
+        for (json::ArrayIndex at = 0; at < value.size(); ++at) {
+            INFO("index " << at);
+            REQUIRE(value.isValidIndex(at));
+            REQUIRE_FALSE(value[at].isNull());
+        }
+
+        // And a full walk creates nothing: the size after it is the size
+        // before it. On a sparse array, reading the holes materialised them
+        const auto before = value.size();
+        py::object iterator = live.attr("__iter__")();
+        for (int step = 0; step < 8; ++step) {
+            try {
+                iterator.attr("__next__")();
+            } catch (const py::error_already_set &) {
+                break;
+            }
+        }
+        REQUIRE(value.size() == before);
+    }
+
+    SECTION("A NEGATIVE STRING INDEX IS REFUSED, where it used to EMPTY the array") {
+        // THE WORST OF WHAT THIS REFUSAL CLOSES, and it is data loss rather
+        // than a confusing message. Every link is in the code:
+        //
+        //   - getIndex returns `unsigned` (IJson.hpp), so std::stoi("-1")
+        //     comes back through that return type as 4294967295;
+        //   - the old code then asked `index >= currentSize` and called
+        //     resize(index + 1). ArrayIndex is `unsigned int`
+        //     (jsonCpp.h:329), so 4294967295 + 1 wraps to 0;
+        //   - and Value::resize(0) calls clear() (jsonCpp.cpp:3359).
+        //
+        // So `j["-1"] = x` EMPTIED the array, stored something at
+        // 4294967295, and then raised "Invalid type" - and a caller that
+        // caught that exception and carried on had lost its data. The
+        // refusal now rejects the index before anything is touched.
+        //
+        // The second assertion is the one that would have failed before:
+        // not that it raises, but that the array still has its elements
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        std::string said;
+        try {
+            live.attr("__setitem__")("-1", "negative");
+        } catch (const py::error_already_set &raised) {
+            said = std::string(py::str(raised.value()));
+        }
+
+        REQUIRE(said.find("list index out of range") != std::string::npos);
+        REQUIRE(value.isArray());
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[0u].asString() == "zero");
+        REQUIRE(value[1u].asString() == "one");
+    }
+
+    SECTION("a negative PYTHON index does not empty the array either") {
+        // The int path goes through `py::cast<unsigned>` on a negative
+        // py::int_ (IJson.hpp, getIndex), and this case deliberately does
+        // NOT assert which exception that produces: the answer belongs to
+        // pybind11's caster, and it is not worth guessing at. What is
+        // certain from the signature is that it cannot yield a negative
+        // value, so `j[-1]` cannot mean "the last element" as it does in
+        // Python - a limitation this binding shares with delitem, insert
+        // and remove, all of which take the same unsigned.
+        //
+        // So what is asserted is the invariant that holds whatever the
+        // caster does, and it is the one that matters: the array is not
+        // emptied and not altered. Whether it raises is reported in the
+        // message rather than required, so a later pybind11 upgrade that
+        // changes the exception cannot quietly change the behaviour
+        // underneath it
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        std::string said;
+        bool raised = false;
+        try {
+            live.attr("__setitem__")(-1, "negative");
+        } catch (const py::error_already_set &caught) {
+            raised = true;
+            said = std::string(py::str(caught.value()));
+        }
+
+        INFO("raised=" << raised << " said=" << said);
+        REQUIRE(value.isArray());
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[0u].asString() == "zero");
+        REQUIRE(value[1u].asString() == "one");
+    }
+
+    SECTION("a NULL value with an integer key becomes an array of one") {
+        // The branch above setitem's shape test: a null takes the kind its
+        // key implies, and index 0 is then at size()
+        json::Value empty;
+        py::object live = py::cast(engine::python::IJson(&empty));
+
+        REQUIRE(raises(live, 0, "first").empty());
+        REQUIRE(empty.isArray());
+        REQUIRE(empty.size() == 1u);
+        REQUIRE(empty[0u].asString() == "first");
+
+        // And index 1 of a one-element array is still at size(), so it
+        // appends rather than refusing
+        REQUIRE(raises(live, 1, "second").empty());
+        REQUIRE(empty.size() == 2u);
+    }
+}
+
+//-----------------------------------------------------------------------------
+// AN ENDPOINT REACHED THROUGH THE HANDLE IS A HANDLE TOO.
+//
+// `loader.target` is protected; `loader.target.target` was not. An
+// endpoint-typed member came back as pybind's own view of IServiceEndpoint -
+// non-owning, because the class carries pybind11's default holder - so a
+// caller could keep it, read it after endLoad, and hold nothing that keeps it
+// alive.
+//
+// A loader's endpoint has no target of its own (only a pipeline task sets
+// one), so this case gives it one: a second loader's endpoint, kept alive here
+// for the whole case. That is deliberate - it makes the assertion about the
+// REFUSAL rather than about freed memory, so the old code fails it
+// deterministically by answering, with nothing undefined anywhere in the case
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::an endpoint reached through the handle refuses too") {
+    engine::python::LockPython lock;
+    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+
+    ILoader loader;
+    loader.beginLoad(pipes);
+    REQUIRE(loader.endpoint());
+
+    // The target read through the handle: another loader's endpoint, named
+    // apart from the first so the read below proves WHICH endpoint answered
+    ILoader other;
+    other.beginLoad(pipes);
+    REQUIRE(other.endpoint());
+    other.endpoint()->config.name = "nested-probe";
+    loader.endpoint()->target = other.endpoint();
+
+    py::object handle = py::cast(LoaderHandle{loader.handle()});
+
+    // Taken while the load is live, and kept
+    py::object nested = handle.attr("target");
+    REQUIRE_FALSE(nested.is_none());
+    REQUIRE(py::isinstance<LoaderHandle>(nested));
+    REQUIRE(py::cast<std::string>(nested.attr("name")) == "nested-probe");
+
+    // A callable taken off the nested handle before the end, as the plain
+    // handle's case does
+    py::object getPipe = nested.attr("getPipe");
+
+    loader.endLoad();
+
+    // The point of the case: the nested endpoint is refused through the handle
+    // that handed it out, although the endpoint itself is alive and well. The
+    // read must be forced, because attr() hands back a lazy accessor
+    REQUIRE_THROWS(py::cast<std::string>(nested.attr("name")));
+    REQUIRE_THROWS(getPipe());
+    REQUIRE(other.endpoint());
+    REQUIRE(other.endpoint()->config.name == "nested-probe");
 }

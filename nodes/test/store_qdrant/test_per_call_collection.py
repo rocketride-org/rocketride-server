@@ -78,6 +78,7 @@ def _pipeline(config, parameters=None):
     and the node test run syncs this tree's nodes into the engine first.
     """
     return {
+        'schema': 2,
         'name': 'Test',
         'project_id': 'test',
         'components': [{'id': 'store_1', 'provider': 'qdrant', 'name': 'Qdrant', 'config': config}],

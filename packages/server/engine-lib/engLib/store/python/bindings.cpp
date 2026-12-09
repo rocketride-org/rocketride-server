@@ -509,7 +509,7 @@ static ParentBinding parentBinding(const py::object &parent) {
 }
 
 //-----------------------------------------------------------------------------
-// ONE DECLARATION OF THE INSTANCE API, FOR TWO CLASSES (R325)
+// ONE DECLARATION OF THE INSTANCE API, FOR TWO CLASSES
 //
 // IServiceFilterInstance (a pipe, an instance reached from one) and
 // IBoundInstance (a node's `self.instance`) carry the same members, declared
@@ -901,7 +901,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     engLib.PYBIND_FUNCTION(processArguments, [](py::object &argv) {
         // Call the working function. A pipeline task refuses to start
         // without the engine's metrics bound (pipe.global.cpp); other
-        // engine commands need none (R389)
+        // engine commands need none
         engine::python::executePythonArguments(argv);
     });
 
@@ -962,16 +962,32 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		does nothing; the empty control (the default slot) is never
     ///		released.
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(releaseGlobals, [](py::str &controlId) {
+    // THE KEY IS OPTIONAL AT THE BINDING, not only at rocketlib's wrapper.
+    // The second argument arrived with the configuration-scoped release, and
+    // a native function whose Python signature gains a REQUIRED argument is
+    // a trap for the next caller: a one-argument call raises TypeError where
+    // it used to release every slot of the control. Nothing calls it that
+    // way today - rocketlib's wrapper is its only caller and passes both -
+    // so this is not a break being fixed, it is one being prevented, and an
+    // empty key already means exactly what the one-argument call meant
+    engLib.PYBIND_FUNCTION(releaseGlobals,
+                           [](py::str controlId, py::str globalKey) {
         // The control as the slots are keyed, read while the GIL is held
         const Text key = controlId.cast<std::string>();
+
+        // WHICH CONFIGURATION, or every one of them. The server names the
+        // fingerprint it is retiring on a release that follows a
+        // configuration change; the other releases, and an older server,
+        // name none, and then every slot of the control goes as before
+        //
+        const Text fingerprint = globalKey.cast<std::string>();
 
         // The slot locks are taken with the GIL released, as the sweep
         // thread takes them: a node's endGlobal and a binding waiting on
         // the slot both need the interpreter meanwhile
         engine::python::UnlockPython unlock;
-        IPythonGlobalBase::releaseGlobals(key);
-    });
+        IPythonGlobalBase::releaseGlobals(key, fingerprint);
+    }, py::arg("controlId"), py::arg("globalKey") = "");
 
     //-------------------------------------------------------------
     /// @details
@@ -1703,7 +1719,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                          })
         .PYBIND_FUNCTION(fromDict, [](Entry &entry, py::dict dict) {
             json::Value jval = pyjson::dictToJson(dict);
-            Entry::__fromJson(entry, jval, true);
+            if (auto ccode = Entry::__fromJson(entry, jval, true)) throw ccode;
         });
 
     //-------------------------------------------------------------
@@ -1764,7 +1780,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // A new binding. With a parent, it joins the request tree the
         // parent instance is serving; a tree is never named by its id from
         // Python, so a node joins only a tree it holds an instance of, and
-        // only while that instance's binding lasts (R325)
+        // only while that instance's binding lasts
         // The pipe comes back as a handle held to the new binding (R351): a
         // kept sub-pipe used after its putPipe() acts for no caller, as a
         // node's own handle does
@@ -1812,8 +1828,13 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                                 "a sub-pipe carries its parent's caller");
 
                 // Node code may not name a caller: it would be choosing
-                // which caller's IGlobal the new tree's nodes run on
-                if (!callerObject.is_none() && InChain::innermost())
+                // which caller's IGlobal the new tree's nodes run on.
+                // A LIFECYCLE CALLBACK IS NODE CODE TOO: it is called
+                // directly by the engine, with no chain mark, so asking
+                // InChain alone left endInstance and its kin outside the
+                // restriction
+                if (!callerObject.is_none()
+                    && (InChain::innermost() || LifecycleScope::inside()))
                     throw APERR(Ec::InvalidParam,
                                 "getPipe: caller is the server's to set - "
                                 "open a sub-pipe with parent= to run for "
@@ -1902,7 +1923,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // serve another caller, whose binding this would end), or a
                 // raw pipe. Every refusal below is a RuntimeError, as a
                 // stale handle's is (BoundState::fail), so one except clause
-                // catches every put that is not the binding's own (R367)
+                // catches every put that is not the binding's own
                 static constexpr const char *putBackAlready =
                     "putPipe: this pipe was already put back; its slot may "
                     "be serving another call";
@@ -2277,8 +2298,13 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                      throw APERR(Ec::InvalidCommand,
                                  "the loader's endpoint has ended");
 
+                 // Which endpoint this handle forwards to: the loader's own,
+                 // or the nested one handed out by the endpoint branch below
+                 const ServiceEndpoint forward =
+                     handle.nested ? handle.nested : state->endpoint;
+
                  py::object endpoint = py::cast(
-                     state->endpoint.get(), py::return_value_policy::reference);
+                     forward.get(), py::return_value_policy::reference);
                  py::object member = endpoint.attr(name.c_str());
 
                  // An IJson is a VIEW, not a value: PYBIND_PROP_READONLY
@@ -2313,18 +2339,43 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                      return engine::python::snapshotChild(
                          *member.cast<IJson &>().getJsonValue());
 
+                 // AN ENDPOINT REACHED THROUGH THE HANDLE IS A HANDLE TOO.
+                 // `target` is the one endpoint-typed member IServiceEndpoint
+                 // has, and pybind hands it out NON-OWNING: the class carries
+                 // pybind11's default holder, so a shared-pointer property
+                 // comes back as a reference_internal view of the endpoint
+                 // the pointer named. A caller that kept that view would go
+                 // on reading an endpoint after endLoad - the one thing this
+                 // handle exists to refuse - and would outlive the reference
+                 // that keeps it alive. So it goes back as a handle on the
+                 // same state, holding the endpoint's own reference.
+                 //
+                 // The branch is reached by TYPE and resolved by pointer, so
+                 // a second endpoint member added to IServiceEndpoint is
+                 // refused here rather than handed out raw: it needs its own
+                 // line beside this one. A member that is not set is None, as
+                 // it was before
+                 if (py::isinstance<IServiceEndpoint>(member)) {
+                     if (member.cast<IServiceEndpoint *>() ==
+                         forward->target.get())
+                         return py::cast(LoaderHandle{state, forward->target});
+                     throw APERR(Ec::InvalidCommand, "the endpoint",
+                                 name.c_str(),
+                                 "cannot be reached through the loader");
+                 }
+
                  if (!py::isinstance<py::function>(member)) return member;
 
                  // Captures the state, so the wrapper itself keeps the
                  // endpoint alive, and re-checks when it is called
                  return py::cpp_function(
-                     [state, name](py::args args, py::kwargs kwargs)
+                     [state, forward, name](py::args args, py::kwargs kwargs)
                          -> py::object {
                          if (state->ended.load())
                              throw APERR(Ec::InvalidCommand,
                                          "the loader's endpoint has ended");
                          py::object self = py::cast(
-                             state->endpoint.get(),
+                             forward.get(),
                              py::return_value_policy::reference);
                          return self.attr(name.c_str())(*args, **kwargs);
                      });

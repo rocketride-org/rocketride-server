@@ -31,6 +31,7 @@ from ai.common.utils.outbound import (
     from_section,
     httpx_kwargs,
     launch_members,
+    outbound_session,
     read_settings,
     requests_kwargs,
     roots_pem,
@@ -207,6 +208,33 @@ def test_set_the_proxy_and_roots_ride_every_client(ca):
         'http': 'http://ops:pw@proxy.corp.example:3128',
     }
     assert pem.strip() in Path(session['verify']).read_text(encoding='ascii')
+
+
+def test_a_session_another_library_built_reads_no_environment_and_is_left_as_it_was_when_unset():
+    import requests
+
+    session = requests.Session()
+    session.proxies = {'https': 'http://own.example:1'}
+    assert outbound_session(session) is session
+    assert session.trust_env is False
+    assert session.proxies == {'https': 'http://own.example:1'} and session.verify is True
+
+
+def test_a_session_another_library_built_takes_the_operators_proxy_and_roots(ca):
+    import requests
+
+    _cert, _key, pem = ca
+    set_current(Outbound(proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem))
+    session = outbound_session(requests.Session())
+    assert session.trust_env is False
+    assert session.proxies == {
+        'https': 'http://ops:pw@proxy.corp.example:3128',
+        'http': 'http://ops:pw@proxy.corp.example:3128',
+    }
+    assert pem.strip() in Path(session.verify).read_text(encoding='ascii')
+    # A proxy alone leaves the session's own verification as it was
+    set_current(Outbound(proxy='http://proxy.corp.example:3128'))
+    assert outbound_session(requests.Session()).verify is True
 
 
 def test_an_https_proxy_hop_trusts_the_operators_ca(ca):

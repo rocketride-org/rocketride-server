@@ -903,8 +903,8 @@ class TaskControl:
         project_id / source / provider: The pipeline's short id, entry
             component and that component's provider.
         pipeline: The spec this control submitted (placeholders unexpanded).
-        config: The component config AS THE SPEC STORES IT (converted,
-            placeholders unexpanded) by STACK INDEX
+        config: The component config AS THE SPEC STORES IT (placeholders
+            unexpanded) by STACK INDEX
             (``engine_key.stack_order``, the order the task file writes): what
             the frame that starts a binding carries to the engine as
             ``_caller.config``, env-expanded (plan 5.3); the engine resolves

@@ -120,8 +120,13 @@ from ai.constants import (
 )
 from ai.common.parameters import validate_parameters
 from ai.common.utils.outbound import Outbound, OutboundSettingError, launch_members, read_settings
-from .pipeline import references_env, resolve_pipeline_env, substituted_env, validate_placeholders
-from .task_convert import ConvertResult, convert_pipeline
+from .pipeline import (
+    format_marker_problem,
+    references_env,
+    resolve_pipeline_env,
+    substituted_env,
+    validate_placeholders,
+)
 from ai.common.dap import TransportWebSocket, DAPBase
 from rocketride import EVENT_TYPE
 from ai.web import WebServer
@@ -140,6 +145,7 @@ from ai.account.roots import KIND_CONTROL, KIND_ME, KIND_NONE, KIND_ORG, KIND_PU
 from ai.account.file_store import declared_roots
 from ai.account.store import Store
 from ai.account.server_bus import (
+    TOPIC_DOORS_RETIRE_TARGET,
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_TEAM,
@@ -148,7 +154,7 @@ from ai.account.server_bus import (
 )
 from .task_conn import TaskConn
 from .trace_owner import TraceOwners
-from . import store_gate
+from . import credential_scrub, store_gate
 from .run_log import end_live_runs
 from .task_control import (
     OWNER_KINDS,
@@ -282,7 +288,7 @@ def _canonical_pipeline(pipeline: Mapping[str, Any]) -> str:
 
     Args:
         pipeline: The pipeline as ``_admit_spec`` left it (source defaults
-            stamped, conversion applied).
+            stamped).
 
     Returns:
         The sort-keyed JSON text.
@@ -483,34 +489,20 @@ class EngineRegistry(Mapping):
         return frozenset(self._starts)
 
 
-def _require_converted(pipeline: Dict[str, Any]) -> ConvertResult:
+def _require_format(pipeline: Dict[str, Any], version: bool) -> None:
     """
-    Convert a pipeline from the old node-config format at the start door (plan 5.6.8).
-
-    The converted pipeline is what runs (and what the engine key hashes); the
-    stored file or artifact is never rewritten here. A component the converter
-    cannot map is refused with the key named, never guessed.
+    Refuse a pipeline without its format marker, the root ``schema: 2``, at the start door.
 
     Args:
         pipeline: The pipeline about to start, as submitted.
-
-    Returns:
-        The conversion: ``.pipeline`` is the one to run (``pipeline`` itself
-        when ``.touched`` is False), ``.warnings`` what changed.
+        version: The pipeline is a registry version (a deployed rung's start), whose refusal says to publish again.
 
     Raises:
-        TaskError: TASK_INVALID_ARGUMENT on ``pipeline`` naming every unmappable key.
+        TaskError: TASK_INVALID_ARGUMENT on ``pipeline`` with the refusal sentence.
     """
-    result = convert_pipeline(pipeline)
-    if result.errors:
-        raise TaskError(
-            TaskError.INVALID_ARGUMENT,
-            'conversion: ' + '; '.join(e['message'] for e in result.errors),
-            field='pipeline',
-        )
-    if not result.touched:
-        result.pipeline = pipeline
-    return result
+    problem = format_marker_problem(pipeline, version=version)
+    if problem is not None:
+        raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
 
 
 def _require_valid_parameters(pipeline: Dict[str, Any]) -> None:
@@ -765,6 +757,21 @@ class ControlRegistry(MutableMapping):
         """
         return list(self._by_deployment)
 
+    def scopes(self) -> Set[Scope]:
+        """
+        Every team and org some registered control's run belongs to (``control_scopes``): the gap re-check's list.
+
+        A walk of the registry, as :meth:`for_scope` is: it runs once per server bus gap, and an index kept for it
+        would cost every register and forget.
+
+        Returns:
+            Those scopes, a snapshot.
+        """
+        held: Set[Scope] = set()
+        for control in list(self._by_key.values()):
+            held |= control_scopes(control)
+        return held
+
     def for_scope(self, scope: Scope) -> List[TaskControl]:
         """
         The controls whose run belongs to a team or an org (``control_scopes``): a deletion's targets.
@@ -997,6 +1004,10 @@ class TaskServer(DAPBase):
     # process is applied, and the calls that end its subscriptions
     _bus_loop: Optional[asyncio.AbstractEventLoop] = None
     _bus_unsubscribes: Tuple[Callable[[], None], ...] = ()
+    # Whether a team-and-org re-check after a bus gap is under way: the team and the org topics report the same gap,
+    # and one re-check answers both; a gap during a pass asks for one more (_scope_recheck_again)
+    _scope_recheck_running: bool = False
+    _scope_recheck_again: bool = False
 
     def __init__(self, server: WebServer, **kwargs) -> None:
         """
@@ -1296,10 +1307,12 @@ class TaskServer(DAPBase):
                 heapq.heappush(self._control_expiry, (now + control.ttl, gen, key))
                 continue
 
-            # Active since it was scheduled: back in at its real deadline
+            # Active since it was scheduled: back in at its real deadline, when that
+            # lies after this pass (in floating point it can round to now)
             idle = control.idle_seconds(now)
-            if idle < control.ttl:
-                heapq.heappush(self._control_expiry, (now - idle + control.ttl, gen, key))
+            deadline = now - idle + control.ttl
+            if deadline > now:
+                heapq.heappush(self._control_expiry, (deadline, gen, key))
                 continue
 
             # Its own idle time reached its ttl: release this hold only.
@@ -1339,10 +1352,12 @@ class TaskServer(DAPBase):
                 heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine))
                 continue
 
-            # Activity since it was scheduled: back in at its real deadline
+            # Activity since it was scheduled: back in at its real deadline, when that
+            # lies after this pass (in floating point it can round to now)
             idle = engine.idle_seconds(now)
-            if idle < CONST_ENGINE_IDLE_TTL:
-                heapq.heappush(self._engine_expiry, (now - idle + CONST_ENGINE_IDLE_TTL, gen, engine))
+            deadline = now - idle + CONST_ENGINE_IDLE_TTL
+            if deadline > now:
+                heapq.heappush(self._engine_expiry, (deadline, gen, engine))
                 continue
 
             # Inactive for the whole timer: it stops, its holders stay. Their
@@ -3278,6 +3293,9 @@ class TaskServer(DAPBase):
             self._engine_unavailable.pop(control.key, None)
             # Its request trees go with it (their records did)
             self.trace_owners.forget_control(control.key)
+            # So do the credentials its fetches handed out: their masking ends now, or once no engine it held
+            # may still print them (credential_scrub.release_control)
+            credential_scrub.release_control(control.key)
 
         # Every hold the control has, and with each its use of the key it ran
         # on there (read before the drains are forgotten: a drain's requests
@@ -3323,12 +3341,17 @@ class TaskServer(DAPBase):
                 control.
         """
         # Step 1: nothing to release on an engine that is not running (it
-        # ends every IGlobal as it stops)
+        # ends every IGlobal as it stops; a control that let go of it stops
+        # masking its text at its end, TaskEngine._end_output)
         if engine is None or engine.state is not EngineState.RUNNING:
             return
 
         # Step 2: tell the engine, in the background, keeping the task until
-        # it is done so it is never collected mid-send
+        # it is done so it is never collected mid-send. The IGlobals' teardown
+        # may print the control's credentials, which keep masking that
+        # engine's text until its output ends (TaskEngine._end_output): the
+        # answer comes on the data channel, ahead of teardown lines still
+        # unread on stdout, so it ends nothing
         task = asyncio.ensure_future(engine.release_globals(control.key, global_key))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
@@ -4135,6 +4158,28 @@ class TaskServer(DAPBase):
         except Exception as e:
             warning(f'The egress service did not revoke engine {engine_id}: {e!r}')
 
+    def retire_door_target(self, target_key: str) -> bool:
+        """
+        An owner's database was retired: this process's doors drop its DSN and end every handle open on it.
+
+        Called by ``deploy_events.retire_door_targets`` on the server's loop
+        (the account's retirement) and by the server bus's handler on the
+        bus's thread (another process's retirement): it only drops a cached
+        DSN under the resolver's lock and posts the end to the doors' own
+        loop, so it is safe from either and never waits.
+
+        Args:
+            target_key: The retired database's key (``doors.targets.provisioner_key``).
+
+        Returns:
+            True when the doors run in this process and the end was posted;
+            False when no egress service or doors listener runs here.
+        """
+        service = self._egress
+        if service is None:
+            return False
+        return service.retire_door_target(target_key)
+
     def _revoked_after(self, control: TaskControl, epoch: float) -> Optional[str]:
         """
         Whether the kill switch landed on ``control`` after ``epoch``, and why.
@@ -4350,12 +4395,14 @@ class TaskServer(DAPBase):
         command is served, so the subscriptions are on the bus every process
         shares. On OSS the bus is the in-process one: a single process hears
         only its own messages, and skips them. A second call replaces the
-        first. All three subscriptions or none: when one cannot be taken,
+        first. All four subscriptions or none: when one cannot be taken,
         those already taken are ended, so the log's "not subscribed" is
         exactly true. A bus that cannot subscribe is a loud error, never a
         stopped boot: this process then keeps a run another process
         unpublishes or deletes as before the bus carried releases
-        (``CONST_KEPT_HOLD``).
+        (``CONST_KEPT_HOLD``). The fourth subscription carries a database's
+        retirement (``TOPIC_DOORS_RETIRE_TARGET``), whose handles this
+        process's doors end (``_on_bus_retire_target``).
 
         Raises:
             RuntimeError: Not called on a running event loop.
@@ -4365,12 +4412,16 @@ class TaskServer(DAPBase):
         self.unsubscribe_server_bus()
         self._bus_loop = loop
 
-        # Step 2: one subscription per topic, each with the gap hook
+        # Step 2: one subscription per topic, each with the gap hook; a database's
+        # retirement, which this process's doors let go of, last
         bus = server_bus()
         subscribed: List[Callable[[], None]] = []
         try:
             for topic in (TOPIC_HOLDS_RELEASE_DEPLOYMENT, TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG):
                 subscribed.append(bus.subscribe(topic, self._on_bus_release, on_gap=self._on_bus_gap))
+            subscribed.append(
+                bus.subscribe(TOPIC_DOORS_RETIRE_TARGET, self._on_bus_retire_target, on_gap=self._on_bus_retire_gap)
+            )
         except Exception as e:
             # Step 3: none, then: the ones taken end (a partial set would release some kinds and not others)
             self._bus_unsubscribes = tuple(subscribed)
@@ -4378,7 +4429,9 @@ class TaskServer(DAPBase):
             # its type only: a transport's error text is not ours to log
             error(
                 'The task server is not subscribed to the hold releases of the other server processes: '
-                f'{type(e).__name__}; a run they unpublish or delete keeps its hold here {CONST_KEPT_HOLD}'
+                f'{type(e).__name__}; a run they unpublish or delete keeps its hold here {CONST_KEPT_HOLD}, '
+                'and a door handle open here on a database they retire stays open until it meets the '
+                'retirement at the provisioner'
             )
             return
         self._bus_unsubscribes = tuple(subscribed)
@@ -4467,15 +4520,15 @@ class TaskServer(DAPBase):
         through, the way the trusted dispatch reads it, and releases each one
         disabled or removed meanwhile (``_recheck_deployments_after_gap``).
 
-        For a team or an org there is no such read: the account interface
-        the server holds (``AccountBase``) has no call that says whether a
-        team or an org still exists (``get_team`` and ``get_organization``
-        are the SaaS account's own, outside that interface). A deletion ends
-        the deletee's deployments too, so the deployment re-check releases
-        the runs that resolved through them; a run of a deleted team or org
-        that resolved through no deployment (a member's ``@spec`` run billed
-        to the team) keeps its hold here ``CONST_KEPT_HOLD``, and the log
-        says so. Runs on the bus's thread; never raises.
+        For a team or an org, this process asks the account once which of
+        the teams and orgs it holds a run of were deleted
+        (``account.scopes_gone``) and releases each one named, as a deletion
+        on this process releases it (``_recheck_scopes_after_gap``). The team
+        and the org topics report the same gap; one re-check answers both. A
+        read that fails releases nothing and says so: those runs keep their
+        holds here ``CONST_KEPT_HOLD``. The in-process bus has no gaps, so on
+        a single process none of this runs. Runs on the bus's thread; never
+        raises.
 
         A publish that failed is not a gap: no process is told of it, and
         nothing here re-checks for it.
@@ -4483,23 +4536,138 @@ class TaskServer(DAPBase):
         Args:
             topic: The subscription's topic.
         """
-        # Step 1: a team or org deletion missed: said, as nothing here can tell which
-        if topic != TOPIC_HOLDS_RELEASE_DEPLOYMENT:
-            warning(
-                f'The server bus reconnected after a gap: {topic} messages sent meanwhile may be lost, so a run of '
-                'a team or org deleted on another server process that resolved through no deployment keeps its '
-                f'hold here {CONST_KEPT_HOLD}'
-            )
+        # Step 1: which re-check the topic's lost messages call for, on the loop
+        if topic == TOPIC_HOLDS_RELEASE_DEPLOYMENT:
+            start, what = self._start_gap_recheck, 'no deployment is re-checked'
+        elif topic in (TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG):
+            start, what = self._start_scope_recheck, 'no team or org is re-checked'
+        else:
             return
-
-        # Step 2: an unpublish missed: the held deployments are read again, on the loop
         loop = self._bus_loop
         if loop is None:
             return
         try:
-            loop.call_soon_threadsafe(self._start_gap_recheck)
+            loop.call_soon_threadsafe(start)
         except RuntimeError as e:
-            warning(f'The server bus reconnected after the stop; no deployment is re-checked: {e}')
+            warning(f'The server bus reconnected after the stop; {what}: {e}')
+
+    def _start_scope_recheck(self) -> None:
+        """
+        Start, on the server's loop, the team-and-org re-check after a bus gap.
+
+        One pass at a time. A gap that comes while a pass runs is not covered by that pass's answer (it was read
+        before the messages the new gap lost), so it asks for one more pass, run with a fresh read once this one
+        ends; any number of gaps during a pass ask for one more, as the team and the org topics' one gap does.
+        """
+        self._scope_recheck_again = True
+        if self._scope_recheck_running:
+            return
+        self._scope_recheck_running = True
+
+        async def recheck() -> None:
+            """Passes until no gap came during the last one; the marker is cleared however it ends."""
+            try:
+                while self._scope_recheck_again:
+                    self._scope_recheck_again = False
+                    await self._recheck_scopes_after_gap()
+            finally:
+                self._scope_recheck_running = False
+
+        self._in_background(recheck(), 'Re-checking the held teams and orgs after a gap')
+
+    async def _recheck_scopes_after_gap(self) -> int:
+        """
+        Release the holds of every held team and org deleted while the bus was away.
+
+        The teams and orgs this process holds a run of (``control_scopes``)
+        are asked about in one call (``account.scopes_gone``). Each one named
+        gone is released as a deletion on this process releases it: an org's
+        every run, a team's runs. Only a pair this process asked about is
+        released, so an answer that names another releases nothing more. A
+        read that fails releases nothing, keeps every hold, and says so; a
+        release that fails is said, and its stamp still refuses the control
+        on its next request.
+
+        Returns:
+            The number of holds released.
+        """
+        # Deferred: the account singleton loads after this module
+        from ai.account import account
+
+        # Step 1: the teams and orgs held now, as the account names them: (org, team), '' for the org
+        asked: Dict[Tuple[str, str], Scope] = {}
+        for scope in self._task_control.scopes():
+            kind, org_id, team_id = scope
+            asked[(org_id, team_id if kind == SCOPE_TEAM else '')] = scope
+        if not asked:
+            return 0
+
+        # Step 2: which were deleted; an unreadable answer releases nothing
+        try:
+            gone = await account.scopes_gone(list(asked))
+        except Exception as e:  # noqa: BLE001 - an unreadable answer keeps every hold
+            warning(
+                f'After a server bus gap, the held teams and orgs could not be re-checked ({type(e).__name__}); '
+                f'their runs keep their holds here {CONST_KEPT_HOLD}'
+            )
+            return 0
+
+        # Step 3: each one gone and asked about, released as a deletion here would release it
+        released = 0
+        for pair in sorted(set(gone or ()) & set(asked)):
+            kind, org_id, team_id = asked[pair]
+            try:
+                if kind == SCOPE_ORG:
+                    released += await self.release_org_holds(org_id)
+                else:
+                    released += await self.release_team_holds(org_id, team_id)
+            except Exception as e:  # noqa: BLE001 - the stamp refuses what the release missed
+                what = f'org {org_id}' if kind == SCOPE_ORG else f'team {org_id}/{team_id}'
+                warning(f'After a server bus gap, releasing {what} failed: {e}')
+        return released
+
+    def _on_bus_retire_target(self, message: BusMessage) -> None:
+        """
+        A server process retired a database: this process's doors drop its DSN and end the handles open on it.
+
+        Runs on the bus's thread: ``retire_door_target`` only drops a cached
+        DSN under the resolver's lock and posts the end to the doors' own
+        loop, so it runs here, with no hop through the server's loop. The
+        message was validated by the bus (exactly ``target_key``, a bounded
+        string). One this process sent itself is skipped: its retirement ran
+        here before it was published. Never raises.
+
+        Args:
+            message: The bus's message on ``TOPIC_DOORS_RETIRE_TARGET``.
+        """
+        # Step 1: our own message; this process already ended its handles
+        if message.sender == self._bus_sender:
+            return
+
+        # Step 2: this process's doors, if it runs them
+        target_key = message.payload['target_key']
+        try:
+            self.retire_door_target(target_key)
+        except Exception as e:  # noqa: BLE001 - a bus message never raises into the bus
+            warning(f'Ending the door handles on {target_key} for another server process failed: {e}')
+
+    def _on_bus_retire_gap(self, topic: str) -> None:
+        """
+        The server bus reconnected after a gap: a database retired meanwhile may never have been heard here.
+
+        Nothing can be replayed. A handle open here on such a database stays
+        open until an open or a decision on it meets the retirement at the
+        provisioner (its cached DSN expires within ``DSN_TTL``), which then
+        ends every handle on it. That is said in the log. Never raises.
+
+        Args:
+            topic: The subscription's topic.
+        """
+        warning(
+            f'The server bus reconnected after a gap: {topic} messages sent meanwhile may be lost, so a door handle '
+            'open here on a database retired on another server process stays open until it meets the retirement '
+            'at the provisioner'
+        )
 
     def _start_gap_recheck(self) -> None:
         """Start, on the server's loop, the re-check of the held deployments after a bus gap, in the background."""
@@ -4734,11 +4902,6 @@ class TaskServer(DAPBase):
         Launch Type:
         - EXECUTE (the only one a start takes): the control lives on its own idle ttl
         """
-        # The conversion from the old node-config format, once the submitted
-        # pipeline has been through it (plan 5.6.8); the result stamps carry
-        # the converted text so the caller can make its file current
-        conversion: Dict[str, ConvertResult] = {}
-
         # What this call passed that the control answering it does not run:
         # ``useExisting`` attached to a live control of another spec
         # (``pipeline``) or of other environment values (``env``)
@@ -4755,7 +4918,7 @@ class TaskServer(DAPBase):
                     ``converged`` says the same in the plan's words.
             """
             # Step 1: the identity stamps, and what the call passed that was not applied
-            result = self._identity_stamps(control, reused=reused, conversion=conversion.get('result'))
+            result = self._identity_stamps(control, reused=reused)
             result['converged'] = 'none' if reused else 'started'
             result['ignored'] = list(ignored)
             return result
@@ -4879,9 +5042,9 @@ class TaskServer(DAPBase):
 
         # The checks every spec passes, a restart's included: the source
         # stamped, the project id required, the address grammar, the
-        # conversion, the parameters map and the placeholders; the address
+        # format marker, the parameters map and the placeholders; the address
         # and the source's provider come from the pipeline that passed
-        self._admit_spec(control, conversion)
+        self._admit_spec(control)
 
         # The rung and the handle. The rung is STAMPED from the audience that
         # answered (plan 8.3), never derived from the owner: a dev run is
@@ -5190,7 +5353,7 @@ class TaskServer(DAPBase):
     # ==== Spec calls: the checks a start and a restart share =====================
 
     @staticmethod
-    def _admit_spec(control: TaskControl, conversion: Dict[str, ConvertResult]) -> None:
+    def _admit_spec(control: TaskControl) -> None:
         """
         The checks every spec passes before anything is resolved for it: a start's and a restart's.
 
@@ -5198,21 +5361,19 @@ class TaskServer(DAPBase):
         resolved). The pipeline is stamped with its source defaults, so a
         stored copy and a started one compare equal; its ``project_id`` is
         required; the project id, the source and every component id are held
-        to the address grammar; old-format node config is converted (the
-        converted pipeline is what runs, plan 5.6.8); the ``parameters`` map
-        and the ``${...}`` placeholders are checked. The address and the
-        source component's provider are set from the pipeline that passed.
+        to the address grammar; the pipeline must carry its format marker
+        (the root ``schema: 2``); the ``parameters`` map and the ``${...}``
+        placeholders are checked. The address and the source component's
+        provider are set from the pipeline that passed.
 
         Args:
             control: The control the spec is checked on (a new one, or a
                 restart's ``identity_copy``).
-            conversion: Receives the conversion under ``'result'``, for the
-                reply's converted text.
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for a missing ``project_id``
-                (``field='project_id'``), a broken address grammar, an
-                unconvertible component, a malformed parameters map or a
+                (``field='project_id'``), a broken address grammar, a
+                pipeline without its format marker, a malformed parameters map or a
                 placeholder outside a config value or the ``ROCKETRIDE_*``
                 namespace.
             ValueError: The source component is not in the pipeline.
@@ -5233,11 +5394,11 @@ class TaskServer(DAPBase):
             )
 
         # Step 3: the address grammar (single dot-free segments), then the
-        # conversion from the old node-config format, then the parameters map
-        # and the placeholders of the converted pipeline, which is what runs
+        # format marker (a deployment run and a run of an app's own pipe run
+        # a registry version, as validate of that pipe says), then the
+        # parameters map and the placeholders
         validate_component_ids(control.pipeline)
-        conversion['result'] = _require_converted(control.pipeline)
-        control.pipeline = conversion['result'].pipeline
+        _require_format(control.pipeline, version=control.run_kind != 'dev' or control.by_reference is not None)
         _require_valid_parameters(control.pipeline)
         _require_valid_placeholders(control.pipeline)
 
@@ -5466,9 +5627,7 @@ class TaskServer(DAPBase):
         return self._owner_chain(control, overrides)
 
     @staticmethod
-    def _identity_stamps(
-        control: TaskControl, *, reused: bool, conversion: Optional[ConvertResult] = None
-    ) -> Dict[str, Any]:
+    def _identity_stamps(control: TaskControl, *, reused: bool) -> Dict[str, Any]:
         """
         The identity a start or a restart answers with: the control id in the token slot (plan 3.1 stamps).
 
@@ -5476,13 +5635,10 @@ class TaskServer(DAPBase):
             control: The control that answered.
             reused: True when an existing control answered (a reuse, a
                 restart), False when this call created it.
-            conversion: The spec's conversion, when the call converted one.
 
         Returns:
             ``{id, token, address, projectId, source, provider, reused,
-            engineKey}``, plus ``appId`` for a run started for an app, and
-            ``converted`` and ``conversion`` when the submitted pipeline was
-            converted.
+            engineKey}``, plus ``appId`` for a run started for an app.
         """
         # Step 1: who answered, and the engine its spec runs on (for a control
         # a restart moved, the one its next request starts or joins)
@@ -5498,11 +5654,6 @@ class TaskServer(DAPBase):
         }
         if control.app_id:
             result['appId'] = control.app_id
-
-        # Step 2: the converted text, so the caller can make its file current
-        if conversion is not None and conversion.touched:
-            result['converted'] = conversion.pipeline
-            result['conversion'] = list(conversion.warnings)
         return result
 
     async def _apply_spec(self, control: TaskControl, spec: TaskControl, shape: EngineShape) -> str:
@@ -6513,7 +6664,7 @@ class TaskServer(DAPBase):
 
         There is ONE restart path, the IDE's Restart on an existing run.
         Everything a start checks is checked first on a copy of the
-        control's identity (``identity_copy``): the conversion, the address
+        control's identity (``identity_copy``): the format marker, the address
         grammar, the parameters map, the placeholders, the source defaults,
         the unchanged ``project_id`` and source, the environment (the
         request's ``ROCKETRIDE_*`` values on top, on ``@spec``), the engine
@@ -6623,8 +6774,7 @@ class TaskServer(DAPBase):
             # of the control's identity: nothing of the control is touched
             candidate = control.identity_copy()
             candidate.pipeline = pipeline
-            conversion: Dict[str, ConvertResult] = {}
-            self._admit_spec(candidate, conversion)
+            self._admit_spec(candidate)
             if candidate.project_id != control.project_id:
                 raise ValueError(
                     f"The project_id is part of the task's identity and cannot change on a restart "
@@ -6781,7 +6931,7 @@ class TaskServer(DAPBase):
 
             # Step 8: the same control answers; a restart starts no engine
             self.debug_message(f'Task "{control.id}" restarted in place ({moved})')
-            result = self._identity_stamps(control, reused=True, conversion=conversion.get('result'))
+            result = self._identity_stamps(control, reused=True)
             result['converged'] = 'none'
 
             # Another person's restart: the request fields the run kept its

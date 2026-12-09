@@ -24,8 +24,7 @@
  * node:test suite for the node-config form's "saved securely" state: only the
  * host's `heldSecrets` marks a secret as held, so a pipeline node whose config
  * still carries a retired `secureParameters` block shows nothing masked and
- * saves without it (with a notice naming the settings the block listed that
- * have no plain value, until a save passes), while the Agent Connections form (which hands its
+ * saves without it, drawing no notice about it, while the Agent Connections form (which hands its
  * connection's secret paths) still masks a held secret, keeps it through a
  * Replace until a new value is typed, and drops a removed one from its held
  * list so the field reads as empty. Run via
@@ -159,49 +158,13 @@ test('a pipeline node whose config carries a secureParameters block shows nothin
 	assert.deepEqual(form.submitted.at(-1), { host: 'db2.acme.io' });
 });
 
-/**
- * The sealed-settings notice the form draws now, as its text, or undefined when it draws none.
- *
- * @param form - The held form.
- * @returns The notice's variant and text.
- */
-function sealedNoticeOf(form: ReturnType<typeof holdForm>): { variant: unknown; text: string } | undefined {
-	const element = find(form.draw(), (candidate) => candidate.type === Banner);
-	if (!element) return undefined;
-	const props = element.props as AnyProps;
-	return { variant: props.variant, text: String(props.children) };
-}
-
-test('a sealed block whose listed setting has no plain value shows a notice naming it, until a save passes', () => {
-	// The block lists the host (which has a plain value) and the key (which has none)
+test('a config carrying a secureParameters block draws no notice about it, before or after a save', () => {
+	// The block lists a setting with no plain value: nothing is said of it
 	const stale = { host: 'db.acme.io', secureParameters: { secure: ['host', 'apikey'], token: 'tok-9f3a' } };
 	const form = holdForm(NODE_FIELDS, stale);
-
-	// A warning, in the converter's words, naming only the key: no value, no token
-	const notice = sealedNoticeOf(form);
-	assert.ok(notice, 'no notice');
-	assert.equal(notice.variant, 'warning');
-	assert.match(notice.text, /had sealed settings from an earlier version; they are no longer read: enter them again in the node, or choose a connection that holds them/);
-	assert.match(notice.text, /apikey/);
-	assert.doesNotMatch(notice.text, /host/);
-	assert.doesNotMatch(notice.text, /db\.acme\.io/);
-	assert.doesNotMatch(notice.text, /tok-9f3a/);
-
-	// An edit hands back the config without the block; the notice stays until saved
-	form.widget(TextWidget, 'host').onChange('db2.acme.io');
-	assert.ok(sealedNoticeOf(form), 'the notice left before the save');
+	assert.equal(find(form.draw(), (candidate) => candidate.type === Banner), undefined);
 	assert.equal(form.submit(), true);
-	assert.equal(sealedNoticeOf(form), undefined);
-});
-
-test('a sealed block whose listed settings all have plain values, or no block at all, shows no notice', () => {
-	// Every listed setting is set beside the block: nothing was lost
-	const covered = holdForm(NODE_FIELDS, { host: 'db.acme.io', apikey: 'k-1', secureParameters: { secure: ['host', 'apikey'], token: 'tok-9f3a' } });
-	assert.equal(sealedNoticeOf(covered), undefined);
-
-	// No block
-	const current = holdForm(NODE_FIELDS, { host: 'db.acme.io' });
-	assert.equal(sealedNoticeOf(current), undefined);
+	assert.equal(find(form.draw(), (candidate) => candidate.type === Banner), undefined);
 });
 
 // =============================================================================

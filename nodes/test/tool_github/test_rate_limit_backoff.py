@@ -74,7 +74,7 @@ def node(monkeypatch):
             session=github_client.no_cookie_session(),
             secrets=lambda: (TOKEN,),
         )
-        # The options are the call's settings
+        # The options the call gathers: its own settings and its control's gates
         inst._call_options = call_options(github_client, default_repo='owner/repo', read_only=True)
         request = Mock()
         install(monkeypatch, request)
