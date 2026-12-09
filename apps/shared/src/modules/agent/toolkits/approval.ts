@@ -481,6 +481,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'credentials.types': FREE,
 	'credentials.agents': FREE,
 	'credentials.list': FREE,
+	'credentials.get': FREE,
 	'credentials.test': FREE,
 	'credentials.create': never(CONNECTIONS),
 	'credentials.update': never(CONNECTIONS),
