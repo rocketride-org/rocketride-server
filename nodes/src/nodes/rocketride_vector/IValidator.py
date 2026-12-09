@@ -40,7 +40,13 @@ from typing import Any, Mapping, Optional
 
 from rocketlib import IValidatorBase, warning
 
-from ai.common.door_scope_words import SCOPE_WORD
+# The one judge of a scope word, shared with the other two database nodes. This node kept a copy of it with
+# its own wording until the scope rule was made single: what the copy said that this one does not was a gloss
+# on each word and a list of what is NOT a scope (=user/..., a path, @spec, @public, @user) -- and the leaf's
+# own pattern now refuses every one of those while the config resolves, so the copy's extra sentence described
+# only values that no longer reach a validator. The team-name length rule lives here too, so it now runs for
+# this node as well.
+from ai.common.door_scope_words import scope_problem
 
 # Valid unquoted PostgreSQL identifier: letter/underscore start, alphanumeric/underscore body, max 63 chars.
 # The collection names a table in the scope's database (C10: the names it had before the doors, unchanged).
@@ -63,29 +69,6 @@ def table_problem(collection: Any) -> Optional[str]:
     return (
         'Table name must be <=63 chars; start with letter/underscore; only letters, digits, underscore; '
         'no spaces or special characters (- . / \\ \' " ` ( ) [ ] { } , ; : * + = | & # @ % ^ ! ? ~ $)'
-    )
-
-
-def scope_problem(scope: Any) -> Optional[str]:
-    """
-    Say what is wrong with a scope value, or None when it is one of the resolver's words.
-
-    Args:
-        scope: The configured ``scope`` (None is read as the empty word).
-
-    Returns:
-        The sentence to report, which lists every form the setting takes, or None.
-    """
-    word = '' if scope is None else scope
-    if isinstance(word, str) and SCOPE_WORD.fullmatch(word):
-        return None
-    # A value from before the doors (`org`, `team`, `user`) is refused like any other: it is not rewritten and
-    # gets no advice of its own, and the sentence below names every form it could be meant to be.
-    return (
-        'Database must be @org (the organization), @team (your default team), @me (your own), '
-        '@<team name> (a team you are a member of) or =team/<team id> (a team by its id); an empty scope is '
-        'read as @org. Another identity (=user/..., =org/...), a path, @spec, @public and @user are not '
-        'database scopes.'
     )
 
 

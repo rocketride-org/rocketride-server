@@ -37,7 +37,7 @@
 # ------------------------------------------------------------------------------
 from rocketlib import IGlobalBase
 
-from .IValidator import scope_problem
+from ai.common.door_scope_words import scope_problem
 
 
 class IGlobal(IGlobalBase):

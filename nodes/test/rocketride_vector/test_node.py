@@ -1568,8 +1568,29 @@ def test_the_iglobal_refuses_a_value_from_before_the_doors(old):
     glb = object.__new__(IGlobal)
     glb._config_restricted = {'scope': old}
 
-    with pytest.raises(ValueError, match=re.escape('Database must be @org (the organization)')):
+    with pytest.raises(ValueError, match='is not a scope word'):
         glb.beginGlobal()
+
+
+def test_the_team_name_length_rule_runs_for_this_node_too():
+    """The shared judge is this node's judge now, so its length rule is this node's rule.
+
+    This node kept a copy of ``scope_problem`` with its own wording, and the copy had no length
+    rule -- a name of any length was a scope word to it. The leaf's ``maxLength`` bounded the same
+    names through the resolver, so nothing was open, but the rule itself did not run here. It does
+    now: this is the path that does not go through the resolver, so the validator's own rule is the
+    only thing that can refuse it.
+    """
+    glb = object.__new__(IGlobal)
+    glb._config_restricted = {'scope': '@' + 'a' * 65}
+
+    with pytest.raises(ValueError, match='at most 64 characters'):
+        glb.beginGlobal()
+
+    # And the longest name a team that exists can have is taken, so the rule is a limit and not a ban
+    glb = object.__new__(IGlobal)
+    glb._config_restricted = {'scope': '@' + 'a' * 64}
+    glb.beginGlobal()
 
 
 def test_the_instance_inherits_lanes_and_tools_from_the_store_base():
