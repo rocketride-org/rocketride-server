@@ -22,22 +22,21 @@
 # =============================================================================
 
 """
-Doors audit, area A: a ``self.files`` handle is its CALLER's, never another caller's of the same control.
+A ``self.files`` handle is its CALLER's, never another caller's of the same control.
 
 ``node_doors._files`` keys file handles by ``engine:<engine id>:<control key>``
-(the FileStore's ``conn_id``), and ``FileStore._get_handle`` checks only that
-``conn_id``: the handle's own physical path is used as it is. Handles close
-when the ENGINE ends (``release_engine``), not when the binding ends.
+(the FileStore's ``conn_id``). Handles close when the ENGINE ends
+(``release_engine``), not when the binding ends.
 
 On the ``public`` rung (and ``spec`` and ``me``) one control serves every
 caller (``task_control.control_key``: ``<rung>.<owner>.<address>``, no caller),
-and a public pipeline is called from any org. So a handle a node opened on
-caller A's ``@me`` file, during A's call, is named in a later call of caller B
-of another org: ``fs_read`` reads A's bytes and ``fs_write`` + ``fs_close``
-replaces A's file.
+and a public pipeline is called from any org. So a handle is also checked
+against the call that opened it: when a later or concurrent call of another
+caller names a handle opened on caller A's ``@me`` file, ``fs_read``,
+``fs_write`` and ``fs_close`` refuse it in words, and A's file is unchanged.
 
-Claim 1 under attack: nothing crosses an organisation; a node reaches only
-the target its scope names for the caller it works for.
+The bound: nothing crosses an organisation; a node reaches only the target its
+scope names for the caller it works for.
 
 Not live: the real channel dispatch and a filesystem store over a temp dir,
 with the engine double of ``tests/ai/modules/task/test_node_doors.py``.
@@ -185,7 +184,7 @@ async def test_another_callers_call_cannot_write_through_a_handle_opened_on_alic
 
 
 async def test_another_callers_concurrent_call_cannot_use_a_handle_alices_live_call_holds(files):
-    """Both calls live at once on one control: Bob's call (org-2) presents Alice's open read and write handles: refused."""
+    """Both calls live at once on one control: Bob's call (org-2) names Alice's open read and write handles: refused."""
     engine = _Engine()
     engine.bindings['a1'] = (PUBLIC, ALICE)
     await _ask(engine, 'fs_put_json', correlationId='a1', path='secret.txt', value='alice-live-secret')

@@ -46,8 +46,9 @@
  *      (single-component payload).
  *   3. On success, the host is notified and the panel closes.
  * A value still stored under a credential's field (a config from before the
- * field moved to the connection) fails neither check: the node keeps it for
- * automatic conversion, and its red gear stays until that runs.
+ * field moved to the connection) fails neither check: the node keeps it, and
+ * its red gear stays, as the server's resolver refuses it, until the pipeline
+ * file no longer holds it.
  *
  * OAuth grants arrive out-of-band (page URL on the web, `pendingOAuthTokens`
  * in VS Code) and are written to the node's `oauth2` leaf by PATH.
@@ -55,6 +56,13 @@
  * A node that declares a `credentials` block shows none of the connection's
  * fields here: the connection it uses is chosen in Settings › Agent
  * Connections, per person, team and workspace.
+ *
+ * A node that declares a `probe` (the RocketRide cloud database nodes, which
+ * hold no connection: the server reaches their scope's database through its
+ * doors) gets a [Test] in the footer. It asks the server, on demand only, to
+ * test the door with the form's CURRENT scope word (and graph), as the
+ * signed-in person, and shows the result in the shell's connection-Test view.
+ * It never saves anything and never runs at save or validate.
  */
 
 import { ReactElement, useRef, useState, useEffect, useMemo, useCallback, CSSProperties } from 'react';
@@ -69,8 +77,10 @@ import { useFlowPreferences } from '../../context/FlowPreferencesContext';
 import { getComponentFromNode } from '../../util/graph';
 
 import { applyGrantToConfig, buildGoogleGrant, nodeIdFromState, useOAuthCallbacks } from './useOAuthCallbacks';
-import { Banner, Button, ConfirmDialog, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, hasConfigurableSchema, validateConfig, withoutCredentialFields, withoutStaleCredentialValues, validationProblemFromResponse } from 'shell';
-import type { IConfigProblem, IConfigTree, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shell';
+import { probeDisabled, probeTarget } from './probeTarget';
+import { formProblemsText } from './formProblemsText';
+import { Banner, Button, ConfirmDialog, ConnectionTestView, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, dottedNames, effectiveValue, flattenLeaves, getAtPath, hasConfigurableSchema, useClient, validateConfig, withoutCredentialFields, withoutStaleCredentialValues, validationProblemFromResponse } from 'shell';
+import type { IConfigProblem, IConfigTree, IConnectionTestResult, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shell';
 
 // =============================================================================
 // Constants
@@ -81,6 +91,9 @@ const PANEL_WIDTH = 460;
 
 /** Workspace-preference key the drawer width is remembered under. */
 const WIDTH_PERSIST_KEY = 'panelDetailConfigWidth';
+
+/** The scope a door Test runs for when the node's scope field is empty: the probe's default, as the nodes read it. */
+const PROBE_DEFAULT_SCOPE = '@org';
 
 // =============================================================================
 // Styles
@@ -147,7 +160,37 @@ const styles = {
 		...commonStyles.textMuted,
 		padding: '12px 0',
 	} as CSSProperties,
+
+	// The door Test's result, under the form.
+	probeWrap: {
+		marginTop: 14,
+	} as CSSProperties,
+
+	// Who the Test ran as and which database that reaches, above its result.
+	probeWho: {
+		...commonStyles.textMuted,
+		fontSize: 12,
+		marginBottom: 6,
+	} as CSSProperties,
 };
+
+// =============================================================================
+// Door Test helpers
+// =============================================================================
+
+/**
+ * The value a door Test sends for one config key: the form's current value, else the field's default.
+ *
+ * @param schema - The node's schema (undefined until the full definition lands).
+ * @param config - The form's current config.
+ * @param key - The config key the node's `probe` names.
+ * @returns The value as a string; '' when unset or not a string.
+ */
+function probeValue(schema: INodeSchema | undefined, config: IConfigTree, key: string): string {
+	const leaf = flattenLeaves(schema?.properties).find((entry) => entry.path === key);
+	const value = leaf ? effectiveValue(config, leaf.property, dottedNames(schema?.properties)) : getAtPath(config, key);
+	return typeof value === 'string' ? value : '';
+}
 
 // =============================================================================
 // Props
@@ -226,6 +269,26 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	// the footer Cancel routes through this local gate per the standard).
 	const [confirmDiscard, setConfirmDiscard] = useState(false);
 
+	// --- Door Test state ----------------------------------------------------
+	// The client the Test asks through (null until connected), the result with
+	// the scope word it ran for, and whether one is in flight
+	const client = useClient();
+	const probe = isAnnotation ? undefined : service?.probe;
+	const [probeResult, setProbeResult] = useState<{ word: string; result: IConnectionTestResult } | null>(null);
+	const [isProbing, setIsProbing] = useState(false);
+	// Bumped by each Test, edit, node switch and connection change: an answer that comes back after
+	// one of them is for values no longer in the form, and is dropped
+	const probeSeq = useRef(0);
+	const retireProbe = useCallback(() => {
+		probeSeq.current += 1;
+		setProbeResult(null);
+		setIsProbing(false);
+	}, []);
+	// A Test answers for the connection it ran on: a disconnect or reconnect changes `client`, so it is retired
+	useEffect(() => {
+		retireProbe();
+	}, [client, retireProbe]);
+
 	// --- Annotation-specific state ------------------------------------------
 	const [annotationContent, setAnnotationContent] = useState(() => {
 		const raw = (node.data.config?.content ?? '') as string;
@@ -258,6 +321,7 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 		setConfig(stored);
 		setIsDirty(false);
 		setValidationError(null);
+		retireProbe();
 
 		// Sync annotation-specific state
 		if (node.data.provider === 'annotation') {
@@ -327,13 +391,16 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	const onChange = useCallback((next: IConfigTree) => {
 		setConfig(next);
 		setIsDirty(true);
-	}, []);
+		// A Test's result is for the values it ran with: an edit retires it
+		retireProbe();
+	}, [retireProbe]);
 
 	// --- Form error handler ----------------------------------------------------
 	const onError = useCallback(
 		(problems: IConfigProblem[]) => {
 			updateNode(node.id, { formDataErrors: problems, formDataValid: false });
-			setValidationError(problems.length === 1 ? 'One field needs attention.' : `${problems.length} fields need attention.`);
+			// A key the schema does not declare has no field to show it, so the text names it
+			setValidationError(formProblemsText(problems));
 		},
 		[node.id, updateNode]
 	);
@@ -403,8 +470,8 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 				const next = schema ? { ...constantMarkers(schema), ...submitted } : submitted;
 
 				// Write to node. The flags take the canvas's own verdict: a value
-				// left under a credential's field passed the form but still
-				// waits for conversion, so its red gear stays
+				// left under a credential's field passed the form but the
+				// server's resolver still refuses it, so its red gear stays
 				const problems = schema ? validateConfig(schema, next) : [];
 				const updatedNode = updateNode(node.id, {
 					config: next,
@@ -460,6 +527,37 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 		else onClose();
 	}, [isDirty, onClose]);
 
+	/**
+	 * Footer [Test]: the node's door, tested on demand with the form's CURRENT
+	 * scope word (and graph), as the signed-in person. Nothing is saved: the
+	 * node and its config are left exactly as they are.
+	 */
+	const handleProbeClick = useCallback(async () => {
+		if (!probe || !client) return;
+		// The scope word goes exactly as stored, never trimmed: the server reads it as the run would, so a
+		// word the node would refuse at save or start fails the Test too. An empty scope is the node's
+		// default, @org (a pipe's empty scope converts to @org), never the door's empty word (the caller's
+		// own): it is left out, so the probe takes its default, @org, and the line under the result names
+		// the word actually tested
+		const typed = probeValue(schema, config, probe.scope);
+		const word = typed || PROBE_DEFAULT_SCOPE;
+		const graph = probe.graph ? probeValue(schema, config, probe.graph) : '';
+		const seq = ++probeSeq.current;
+		setProbeResult(null);
+		setIsProbing(true);
+		let result: IConnectionTestResult;
+		try {
+			result = await client.doors.probe({ door: probe.door, ...(typed ? { scope: typed } : {}), ...(graph ? { graph } : {}) });
+		} catch (e: unknown) {
+			// The request itself failed (the connection, an older server): a failed Test in its words
+			result = { ok: false, message: e instanceof Error ? e.message : String(e) };
+		}
+		// Only the latest Test, for the values still in the form, lands
+		if (seq !== probeSeq.current) return;
+		setProbeResult({ word, result });
+		setIsProbing(false);
+	}, [probe, client, schema, config]);
+
 	// --- Render -------------------------------------------------------------
 
 	const title = isAnnotation ? 'Note' : (service?.title ?? node.data.provider);
@@ -482,6 +580,13 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 				persistKey={WIDTH_PERSIST_KEY}
 				footer={
 					<>
+						{/* [Test] for a node that declares a door probe: on demand, never at save. It waits for the
+						    full definition, whose defaults (the graph's name) the Test sends for an unset field. */}
+						{probe && (
+							<Button variant="secondary" small disabled={probeDisabled({ connected: Boolean(client), probing: isProbing, submitting: isSubmitting, definitionPending: schemaPending })} onClick={() => { void handleProbeClick(); }}>
+								{isProbing ? 'Testing…' : 'Test'}
+							</Button>
+						)}
 						{/* [Save] materializes on the first change, left of the stationary [Cancel]. */}
 						{isDirty && (
 							<Button variant="primary" small disabled={saveDisabled} onClick={handleSaveClick}>
@@ -600,6 +705,16 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 							exposure={exposure}
 						/>
 					</OAuthEnvProvider>
+				)}
+
+				{/* The door Test's result: who it ran as and what that reaches, then the shell's Test view. */}
+				{probe && probeResult && (
+					<div style={styles.probeWrap}>
+						<div style={styles.probeWho}>
+							Tested as you ({probeResult.word} → {probeTarget(probeResult.word)})
+						</div>
+						<ConnectionTestView typeLabel={title} result={probeResult.result} />
+					</div>
 				)}
 			</DetailPanel>
 

@@ -38,7 +38,7 @@ SCAN returns the next cursor and the valid keys from one server page. COUNT is a
 
 Targets standalone Redis 7.0+ or Valkey 7.2+. Cluster, Sentinel, custom CA/mTLS fields, streams, compare-and-set, publish, listeners, dashboard and worker orchestration are outside v1. The node keys nothing by the caller, so it cannot promise per-user isolation.
 
-Host, Port, Database, Username, Password, Use TLS, the two timeouts and Maximum connections are the node's configuration: they build its connection pool. Key prefix, Allow writes, Default TTL and Maximum value bytes are parameters of the call: a pipeline can expose them so each call sets its own, and an agent cannot set them. A configuration value the node refuses fails the node's start, so no pool is built; a call whose own value is refused returns `invalid_input`. Saving the node with either shows a warning; a value outside its field's type or range is an error when the node is saved.
+Host, Port, Database, Username, Password, Use TLS, the two timeouts and Maximum connections are the node's configuration: they build its connection pool. Key prefix and Allow writes are the node's configuration too, so a call cannot move to another namespace or turn writes on. Default TTL and Maximum value bytes are parameters of the call: a pipeline can expose them so each call sets its own, and an agent cannot set them. A configuration value the node refuses fails the node's start, so no pool is built; a call whose own value is refused returns `invalid_input`. Saving the node with either shows a warning; a value outside its field's type or range is an error when the node is saved.
 
 ### Host
 

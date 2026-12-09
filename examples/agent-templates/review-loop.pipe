@@ -1,0 +1,121 @@
+{
+	"components": [
+		{
+			"id": "chat_1",
+			"provider": "chat",
+			"config": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"id": "editor_1",
+			"provider": "agent_rocketride",
+			"config": {
+				"instructions": [
+					"You run a write-and-review loop with two agents. Call writer_1.run_agent with the brief to get a first draft. Then call reviewer_1.run_agent with a query that holds the brief and the draft, labeled 'Brief:' and 'Draft:'. Do the same for every later review.",
+					"The reviewer replies 'ACCEPT' or 'REVISE:' followed by feedback. If it replies REVISE, call writer_1.run_agent again with the previous draft and the feedback, then review the new draft.",
+					"Stop when the reviewer replies ACCEPT or after 3 reviews, whichever comes first. Final answer: the last draft, then a line 'Reviews: <number> (accepted)' or 'Reviews: 3 (not accepted, limit reached)'."
+				],
+				"max_waves": 12
+			},
+			"input": [
+				{
+					"lane": "questions",
+					"from": "chat_1"
+				}
+			]
+		},
+		{
+			"id": "writer_1",
+			"provider": "agent_rocketride",
+			"config": {
+				"instructions": [
+					"You are a writer. Write the text the brief asks for, in plain English. When you are given a draft and feedback, return a revised draft that addresses every point. Return only the draft."
+				],
+				"max_waves": 8,
+				"agent_description": "Writer. Give it a brief, or a previous draft plus reviewer feedback, and it returns a draft."
+			},
+			"control": [
+				{
+					"classType": "tool",
+					"from": "editor_1"
+				}
+			]
+		},
+		{
+			"id": "reviewer_1",
+			"provider": "agent_rocketride",
+			"config": {
+				"instructions": [
+					"You are a strict reviewer. Check the draft against the brief for accuracy, clarity and length (at most 60 words). If it is good, reply with exactly 'ACCEPT'. Otherwise reply 'REVISE:' followed by at most three specific changes."
+				],
+				"max_waves": 8,
+				"agent_description": "Reviewer. Give it a draft; it replies ACCEPT or REVISE with feedback."
+			},
+			"control": [
+				{
+					"classType": "tool",
+					"from": "editor_1"
+				}
+			]
+		},
+		{
+			"id": "llm_1",
+			"provider": "llm_anthropic",
+			"config": {
+				"model": "claude-haiku-4-5"
+			},
+			"control": [
+				{
+					"classType": "llm",
+					"from": "editor_1"
+				},
+				{
+					"classType": "llm",
+					"from": "writer_1"
+				},
+				{
+					"classType": "llm",
+					"from": "reviewer_1"
+				}
+			]
+		},
+		{
+			"id": "memory_1",
+			"provider": "memory_internal",
+			"config": {},
+			"control": [
+				{
+					"classType": "memory",
+					"from": "editor_1"
+				},
+				{
+					"classType": "memory",
+					"from": "writer_1"
+				},
+				{
+					"classType": "memory",
+					"from": "reviewer_1"
+				}
+			]
+		},
+		{
+			"id": "response_answers_1",
+			"provider": "response_answers",
+			"config": {
+				"laneName": "answers"
+			},
+			"input": [
+				{
+					"lane": "answers",
+					"from": "editor_1"
+				}
+			]
+		}
+	],
+	"project_id": "template-review-loop",
+	"schema": 2,
+	"version": 1
+}

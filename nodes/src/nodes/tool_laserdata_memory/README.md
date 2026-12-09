@@ -1,7 +1,7 @@
 # tool_laserdata_memory
 
-Adds durable, shared memory to agents through four tools: `laserdata.remember`,
-`laserdata.recall`, `laserdata.improve`, and `laserdata.forget`.
+Adds durable, shared memory to agents through four tools: `remember`,
+`recall`, `improve`, and `forget`.
 
 This is a `tool` node (`classType: ["tool"]`, invoke capability, no data lanes). Multiple agents
 can connect to the same LaserData Memory node and share its namespace-scoped durable memory.
@@ -51,14 +51,16 @@ one caller's memory to another.
 
 ## As a tool
 
-- **`laserdata.remember`** stores a statement verbatim and returns its `memory_id` (a
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_laserdata_memory_1.remember` for a node with id `tool_laserdata_memory_1`).
+
+- **`remember`** stores a statement verbatim and returns its `memory_id` (a
   time-ordered ULID).
-- **`laserdata.recall`** returns up to `limit` items, most recent first. The topic-backed memory
+- **`recall`** returns up to `limit` items, most recent first. The topic-backed memory
   ignores the semantic `query` (a vector backend would rank by it); each row carries `id`,
   `text`, and — when present — `score`, `conversation`, and `kind`.
-- **`laserdata.improve`** records feedback on an item: positive `weight` promotes it in future
+- **`improve`** records feedback on an item: positive `weight` promotes it in future
   recalls, negative demotes it.
-- **`laserdata.forget`** deletes one item by id (the durable audit stream keeps its history).
+- **`forget`** deletes one item by id (the durable audit stream keeps its history).
 
 Bad input raises `ValueError`; backend and timeout failures raise `RuntimeError`. There is no
 destructive clear/reset tool.

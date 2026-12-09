@@ -122,14 +122,42 @@ class TestHostValidation:
         assert ok.startswith('https://login.microsoftonline.com')
 
 
-class TestAppOnlyHoldsNoCredential:
-    def test_build_auth_refuses_the_app_mode(self):
-        # The app mode runs on a Microsoft 365 users connection (test_connection_mode.py)
-        with pytest.raises(ValueError, match='Microsoft 365 users connection'):
-            gc.build_auth(SVC, 'service', {'tenantId': 't1', 'clientId': 'c1', 'clientSecret': 's1'})
+class TestAppOnlyAuth:
+    CFG = {'tenantId': 't1', 'clientId': 'c1', 'clientSecret': 's1', 'userPrincipalName': 'a@b.com'}
 
-    def test_no_in_node_token_minting_is_left(self):
-        assert not hasattr(gc, 'AppOnlyAuth')
+    def test_acquires_and_caches_token(self):
+        auth = gc.build_auth(SVC, 'service', self.CFG)
+        with mock.patch.object(gc, '_urlopen', return_value=_resp({'access_token': 'T', 'expires_in': 3600})) as u:
+            assert auth.token() == 'T'
+            assert auth.token() == 'T'  # cached, no second POST
+            assert u.call_count == 1
+            req = u.call_args[0][0]
+            assert req.full_url == 'https://login.microsoftonline.com/t1/oauth2/v2.0/token'
+            assert b'client_credentials' in req.data and b'.default' in req.data
+
+    def test_expired_token_reacquired(self):
+        auth = gc.build_auth(SVC, 'service', self.CFG)
+        now = 1_700_000_000.0
+        with mock.patch.object(gc._time, 'time', return_value=now):
+            with mock.patch.object(gc, '_urlopen', return_value=_resp({'access_token': 'T1', 'expires_in': 3600})):
+                auth.token()
+        # Advance the fake clock past the 3600s lifetime (and 60s leeway).
+        with mock.patch.object(gc._time, 'time', return_value=now + 3601):
+            with mock.patch.object(gc, '_urlopen', return_value=_resp({'access_token': 'T2', 'expires_in': 3600})):
+                assert auth.token() == 'T2'
+
+    def test_missing_config_fails_loud(self):
+        with pytest.raises(ValueError, match='tenantId'):
+            gc.build_auth(SVC, 'service', {'clientId': 'c', 'clientSecret': 's'})
+
+    def test_token_http_error_response_is_closed(self):
+        auth = gc.build_auth(SVC, 'service', self.CFG)
+        body = io.BytesIO(b'rejected')
+        err = urllib.error.HTTPError('u', 401, 'nope', {}, body)
+        with mock.patch.object(gc, '_urlopen', side_effect=err):
+            with pytest.raises(ValueError, match='rejected by Microsoft'):
+                auth.token()
+        assert body.closed
 
 
 class TestBrokerUserAuth:

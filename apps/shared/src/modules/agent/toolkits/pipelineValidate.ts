@@ -28,11 +28,12 @@
  * Saving a `.pipe` file returns what validate says, so the model fixes its own edit at once. A validate that
  * cannot run says why and never fails the save. Every save validates through `validatePipeline`. A node with
  * no usable connection fails the check like an error, since the pipeline cannot run until the user chooses
- * one; the engine's warnings and the old-format conversion's notes ride along without failing it.
+ * one; the engine's warnings ride along without failing it.
  */
 
 import type { CredentialBinding, RocketRideClient, ServiceSummary, ValidationResult } from 'rocketride';
 
+import { PER_CALL_SCOPE } from '../../../tools/pipelines/authRequired';
 import { getSourceComponents, type PipelineComponent } from '../../../tools/pipelines/utils/parse';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { ERRORS_MAX_CHARS, SAVE_CLIP_HINT } from './appCheck';
@@ -62,16 +63,18 @@ function entryText(entry: { message: string; id?: string }): string {
 
 /**
  * A node validate found with no connection it may use, as an error line: unbound (none chosen or none
- * usable) or insufficient (the chosen one lacks scopes the node needs). Null for a node that is bound or
- * was not looked up.
+ * usable) or insufficient (the chosen one does not allow what the node needs). Null for a node that is
+ * bound or was not looked up. The binding's `missing` is what the connection lacks only when it names the
+ * connection; without `connection` it is everything the node needs, so the line says "needs", never "lacks".
  */
 function credentialText(binding: CredentialBinding): string | null {
 	const node = `${binding.id} (${binding.provider})`;
 	if (binding.status === 'unbound') return `${node}: no connection it may use${binding.message ? ` (${binding.message})` : ''}; choose a connection in Agent Connections`;
 	if (binding.status === 'insufficient') {
-		const chosen = binding.connection ? `its connection ${binding.connection.name}` : 'its connection';
-		const missing = binding.missing?.length ? binding.missing.join(', ') : 'what it needs';
-		return `${node}: ${chosen} lacks ${missing}; choose a connection in Agent Connections`;
+		// The per-call mark is no name to show (any target its connection lists), as nodeLine leaves it out
+		const scopes = (binding.missing ?? []).filter((scope) => scope !== PER_CALL_SCOPE).join(', ');
+		if (binding.connection) return `${node}: its connection ${binding.connection.name} lacks ${scopes || 'what it needs'}; choose a connection in Agent Connections`;
+		return `${node}: its connection does not allow everything it needs${scopes ? ` (it needs ${scopes})` : ''}; choose a connection in Agent Connections`;
 	}
 	return null;
 }
@@ -95,8 +98,7 @@ function repeatedErrors(errors: ValidationResult['errors'], credentials: Credent
 
 /**
  * One validate result as lines. Errors come first, then a line per node with no usable connection; the
- * engine also states each such node as an error, and that copy is left out. Notes are the warnings, then
- * what the old-format conversion changed.
+ * engine also states each such node as an error, and that copy is left out. Notes are the warnings.
  */
 function resultLines(result: ValidationResult): { errors: string[]; notes: string[] } {
 	const credentials = result.credentials ?? [];
@@ -106,7 +108,7 @@ function resultLines(result: ValidationResult): { errors: string[]; notes: strin
 		const line = credentialText(binding);
 		if (line) errors.push(line);
 	}
-	const notes = [...result.warnings.map(entryText), ...(result.conversion ?? []).map((e) => `conversion: ${entryText(e)}`)];
+	const notes = result.warnings.map(entryText);
 	return { errors, notes };
 }
 
@@ -136,9 +138,8 @@ async function validatePipeline(client: RocketRideClient, pipeline: JsonObject):
 	const components = Array.isArray(pipeline.components) ? pipeline.components.filter(isJsonObject) : [];
 	const services = components.length > 0 ? ((await client.getServices()).services ?? {}) : {};
 
-	// The engine's reply also echoes the pipeline with its secure values
-	// encrypted, and the converted pipeline. Both are the model's own input,
-	// so neither is passed on.
+	// The engine's reply also echoes the pipeline, which is the model's own
+	// input, so it is not passed on.
 	const sources = pipeline.source ? [] : sourceIds(components, services);
 	if (sources.length <= 1) return resultLines(await client.validate(sources.length === 1 ? { pipeline, source: sources[0] } : { pipeline }));
 
@@ -161,7 +162,7 @@ async function validatePipeline(client: RocketRideClient, pipeline: JsonObject):
 
 /**
  * What the validate a save ran found: the errors, nodes without a usable connection among them (none means
- * valid), and the notes that never fail it (warnings, conversion); or why it could not run.
+ * valid), and the notes that never fail it (warnings); or why it could not run.
  */
 export type SaveValidation = { errors: string[]; notes: string[] } | { failed: string };
 

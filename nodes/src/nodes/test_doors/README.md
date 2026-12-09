@@ -34,7 +34,31 @@ views (`mutate`). A script that names `reportTo` also leaves its report in
 that file of the unscoped `self.files`, for a run with no caller (a scan)
 that has nobody to return it to. The node decides nothing about what should
 be refused; the tests own the expectations. This node is experimental and
-internal.
+internal, and refused on a hosted server (`nosaas`): it runs whatever a
+script names on any door and scope word, with none of the guards the
+managed database nodes put in front of theirs.
+
+The three database doors (R7) have one operation per method:
+`self.database` (`db.dialect`, `db.execute`, `db.read`, `db.explain`,
+`db.schema`, `db.begin`, `db.commit`, `db.rollback`, `db.inTransaction`,
+`db.close`), `self.vector` (`vector.ensure`, `vector.info`, `vector.count`,
+`vector.upsert`, `vector.search`, `vector.keyword`, `vector.get`,
+`vector.delete`, `vector.setDeleted`, `vector.list`, `vector.paths`,
+`vector.render`, `vector.drop`, `vector.close`) and `self.graph`
+(`graph.graphs`, `graph.ensure`, `graph.query`, `graph.explain`,
+`graph.schema`, `graph.info`, `graph.close`). Each chooses its scope as a
+node does: `scope` goes through `.scope(word)` (`''` is the door itself),
+`accessor` (`team` or `org`) through `.team` or `.org`, and neither is the
+door itself. Arguments use the method's names in camelCase (`maxRows`,
+`rowMode`, `objectIds`, `minScore`). A refusal is reported as its class and
+sentence (`DoorRefused: ...`, `DoorError: ...`), and a statement the
+database refused carries its `kind` beside the error. `taskFile` reports
+which database markers (a database URL, a database setting's name, the OSS
+database folder) the engine's task file holds, never its text.
+
+The callerless runs use the sibling source node `test_doors_source`
+(`test_doors_scan` and `test_doors_listen`), which sends its configured
+script to this node through a pipe with no caller.
 
 ## Lanes
 
@@ -64,6 +88,13 @@ IGlobal and the instance.
 parameter leaf: **Alpha value** under `alpha` and **Beta value** under
 `beta`. A call that switches the mode re-resolves its settings, so it reads
 the selected branch's leaf and the other one is not reachable.
+
+## Limitations
+
+This is a test node: it is never offered in the pipeline builder, and a hosted
+server refuses it (`nosaas`). It runs whatever operation its script names, on
+any door and any scope word, with none of the guards the managed database
+nodes put in front of theirs, so run it only on a self-hosted or test server.
 
 ## Notes
 
