@@ -407,6 +407,11 @@ TEST_CASE("store::ILoader::remove refuses what is not an array") {
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
     engine::python::LockPython lock;
+    // The IJson python type is registered inside engLib's module body, and
+    // nothing in this binary's startup imports it: a FILTERED run of this
+    // case alone would fail at the cast below rather than reaching a single
+    // assertion. The sibling cases import it for the same reason
+    py::module_::import("engLib");
     auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
 
     ILoader loader;
@@ -729,6 +734,11 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::a delete through a live config removes the member") {
     engine::python::LockPython lock;
+    // The IJson python type is registered inside engLib's module body, and
+    // nothing in this binary's startup imports it: a FILTERED run of this
+    // case alone would fail at the cast below rather than reaching a single
+    // assertion. The sibling cases import it for the same reason
+    py::module_::import("engLib");
 
     json::Value value;
     value["keep"] = "kept";
@@ -820,6 +830,11 @@ TEST_CASE("store::ILoader::a delete through a live config removes the member") {
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::toDict on an array root gives a list") {
     engine::python::LockPython lock;
+    // The IJson python type is registered inside engLib's module body, and
+    // nothing in this binary's startup imports it: a FILTERED run of this
+    // case alone would fail at the cast below rather than reaching a single
+    // assertion. The sibling cases import it for the same reason
+    py::module_::import("engLib");
     auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
 
     ILoader loader;
