@@ -86,8 +86,10 @@ are addressed by name, so there is no per-run key to copy. See
 ### How do I set up credentials for an integration node?
 
 Call the `list_integrations` MCP tool bare for the status of every
-integration, with a `name` for field detail and the suggested environment
-variables. Values never transit MCP; wiring uses `${VAR}` placeholders. See
+integration, and with a `name` for its detail: a node that runs on a connection
+says whether you have one and where to add it; a node that takes its secret in
+its own setting (`set on the node`) names each secret setting by title and
+path. Values never transit MCP, and a pipeline takes no `${...}` placeholder. See
 [its reference entry](/connect/mcp/http/tools#list_integrations).
 
 ### Why are my replayed traces empty?
