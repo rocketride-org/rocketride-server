@@ -75,6 +75,19 @@ def test_history_sends_the_cursor_and_limit_only_when_given():
     )
 
 
+def test_transactions_send_only_the_options_the_caller_set():
+    api, client = _api({'rows': []})
+
+    asyncio.run(api.get_transactions('org-1'))
+    client.call.assert_awaited_once_with('rrext_account_billing', subcommand='transactions', orgId='org-1')
+
+    client.call.reset_mock()
+    asyncio.run(api.get_transactions('org-1', scope='team', page=2, page_size=10))
+    client.call.assert_awaited_once_with(
+        'rrext_account_billing', subcommand='transactions', orgId='org-1', scope='team', page=2, pageSize=10
+    )
+
+
 def test_payouts_and_shares():
     api, client = _api({'payouts': [{'id': 7}]})
 

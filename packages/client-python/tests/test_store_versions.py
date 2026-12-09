@@ -141,3 +141,10 @@ def test_a_version_mismatch_raises_the_command_exception_with_its_code(send):
     with pytest.raises(CommandException) as raised:
         asyncio.run(send(client))
     assert raised.value.code == 'STORE_VERSION_MISMATCH'
+
+
+def test_cprofile_report_tree_sends_only_the_options_the_caller_set():
+    client = _client(_ok({}), _ok({}))
+    asyncio.run(client.cprofile_report_tree())
+    asyncio.run(client.cprofile_report_tree(max_depth=0, min_pct=0, include_system=False))
+    assert client.sent == [{}, {'max_depth': 0, 'min_pct': 0, 'include_system': False}]
