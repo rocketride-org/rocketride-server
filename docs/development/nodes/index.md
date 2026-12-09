@@ -747,6 +747,21 @@ standalone catalog nodes.
    (`model-load`), and an import of another node's code (`other-node-import`):
    code two nodes share lives in `nodes.core` or `ai.common`.
 
+   What belongs to one binding stays on its instance. One IGlobal serves every
+   binding of a caller and one IEndpoint every caller, and a module global or a
+   class attribute every binding in the process, so an instance never keeps
+   itself, its pipe (`self.instance`), a bound method of its own or a closure
+   over `self` on any of them: another binding's code could read it there. The
+   node lint refuses that store (`instance-shared`): an assignment, `setattr`
+   or a container's storing method (`append`, `add`, `setdefault`, `update`,
+   `put`, …) into `self.IGlobal`, `self.IEndpoint`, the class, or a name the
+   file binds at module level or imports (a registry in another file of the
+   node, reached by its imported name). Passing `self` to a call is not a store
+   and passes. The lint does not see a store made by a function the instance
+   calls (`register(self)` in a helper of the node's own that keeps its
+   argument), a holder reached through a local alias or a call's answer, or a
+   closure that reaches `self` by another name: review reads those.
+
    The node test framework's two-replica harness (`nodes/test/framework/replicas.py`)
    runs a node's calls alternately on two independent replicas sharing only the
    server's state and files, and checks the answers match a single replica's.
