@@ -4107,6 +4107,57 @@ def test_a_verify_name_bound_from_anything_but_the_helper_still_warns(tmp_path):
     assert [f.message.split(' in node code')[0] for f in warnings if f.rule == 'outbound-client'] == ['verify=']
 
 
+def outbound_warnings(tmp_path, source):
+    """The outbound-client warnings for one IGlobal.py, as the text before ' in node code', with their lines."""
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    warnings = []
+    LINT.lint_node(node, warnings)
+    return [(f.message.split(' in node code')[0], f.line) for f in warnings if f.rule == 'outbound-client']
+
+
+def test_a_helpers_verify_false_still_warns(tmp_path):
+    # httpx_kwargs(verify=False) turns certificate checking off: the one helper keyword that is not the operator's trust
+    source = _HELPER_OWN_KEYWORDS.replace('httpx_kwargs(verify=True)', 'httpx_kwargs(verify=False)')
+    found = outbound_warnings(tmp_path, source)
+    line = source.splitlines().index(next(x for x in source.splitlines() if 'verify=False' in x)) + 1
+    assert found == [('verify=', line)]
+
+
+def test_a_verify_parameter_is_not_trusted_from_a_helper_bound_elsewhere_in_the_file(tmp_path):
+    # The same name bound from ssl_context in beginGlobal does not vouch for a parameter of another function
+    source = (
+        _HELPER_OWN_KEYWORDS
+        + """
+
+def build(trust):
+    return httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies())
+"""
+    )
+    source = source.replace('import httpx\n', 'import httpx\n\nfrom ai.common.utils.outbound import httpx_kwargs\n', 1)
+    found = outbound_warnings(tmp_path, source)
+    line = (
+        source.splitlines().index('    return httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies())') + 1
+    )
+    assert found == [('verify=', line)]
+
+
+def test_a_verify_name_bound_a_second_way_in_the_same_function_still_warns(tmp_path):
+    # Every binding in the function counts: a for target, a with target and a walrus each bind the name too
+    seconds = (
+        'for trust in self.choices:\n            pass',
+        'with self.open() as trust:\n            pass',
+        'if (trust := self.loose):\n            pass',
+    )
+    for index, second in enumerate(seconds):
+        source = _HELPER_OWN_KEYWORDS.replace(
+            '        trust = ssl_context(extra_pem=self.ca)\n',
+            f'        trust = ssl_context(extra_pem=self.ca)\n        {second}\n',
+        )
+        case = tmp_path / f'case{index}'
+        case.mkdir()
+        assert [m for m, _ in outbound_warnings(case, source)] == ['verify='], second
+
+
 def test_a_client_given_the_outbound_helpers_settings_reads_no_environment(tmp_path):
     """httpx_kwargs() always carries trust_env=False: a client built with it passes http-client and warns of nothing."""
     source = """

@@ -2145,28 +2145,83 @@ class FileLint:
                         names.update(f'{alias.asname or alias.name}.{helper}' for helper in OUTBOUND_HELPERS)
         return names
 
+    def bound_only_from_helpers(self, use: ast.Name, parents: Dict[ast.AST, ast.AST], helpers: Set[str]) -> bool:
+        """
+        Whether the scope that reads ``use`` binds that name only from a call of an outbound helper.
+
+        The scope is the innermost function, lambda or class around the use, or the module: a binding
+        elsewhere in the file never vouches for it. Every binding in that scope counts (an assignment, an
+        annotated or augmented one, a parameter, a for, with or except target, a comprehension variable, a
+        walrus, an import, a nested def or class of that name, a global or nonlocal declaration), and only an
+        assignment or walrus whose value is a helper's call is a helper's. A scope that binds the name
+        nowhere (a closure's or a global's read) is not known to hold the helper's trust.
+
+        Args:
+            use: The name given as ``verify=``.
+            parents: Each node's parent in this file's tree.
+            helpers: The names that reach the outbound helpers (see outbound_names).
+
+        Returns:
+            True when the scope binds the name at least once and every binding is a helper's call.
+        """
+        scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+        scope: ast.AST = parents.get(use, self.tree)
+        while not isinstance(scope, (*scopes, ast.Module)):
+            scope = parents.get(scope, self.tree)
+        name = use.id
+
+        def built(value: Optional[ast.AST]) -> bool:
+            return isinstance(value, ast.Call) and dotted_name(value.func) in helpers
+
+        def own_nodes(root: ast.AST) -> Iterator[ast.AST]:
+            # The scope's own nodes: never into a nested function, lambda or class (their names are theirs)
+            for child in ast.iter_child_nodes(root):
+                yield child
+                if not isinstance(child, scopes):
+                    yield from own_nodes(child)
+
+        found: List[bool] = []
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            arguments = scope.args
+            params = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg]
+            found.extend(False for param in params if param is not None and param.arg == name)
+        for node in own_nodes(scope):
+            if isinstance(node, ast.Assign):
+                if any(name in assigned_names(target) for target in node.targets):
+                    found.append(built(node.value))
+                elif any(
+                    name in {n.id for n in ast.walk(target) if isinstance(n, ast.Name)} for target in node.targets
+                ):
+                    found.append(False)
+            elif isinstance(node, ast.NamedExpr) and node.target.id == name:
+                found.append(built(node.value))
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor, ast.comprehension)):
+                if name in {n.id for n in ast.walk(node.target) if isinstance(n, ast.Name)}:
+                    found.append(False)
+            elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+                if name in {n.id for n in ast.walk(node.optional_vars) if isinstance(n, ast.Name)}:
+                    found.append(False)
+            elif isinstance(node, ast.ExceptHandler) and node.name == name:
+                found.append(False)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                if any((alias.asname or alias.name.split('.')[0]) == name for alias in node.names):
+                    found.append(False)
+            elif isinstance(node, scopes) and getattr(node, 'name', None) == name:
+                found.append(False)
+            elif isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
+                found.append(False)
+        return bool(found) and all(found)
+
     def outbound_client(self) -> None:
         """A client's environment, trust roots or verification written in node code, not taken from outbound.
 
         The outbound helpers' own keywords (``httpx_kwargs(verify=True)``) and a client's ``verify=`` given
-        one of them (``verify=ssl_context(extra_pem=ca)``) ARE taken from there, so neither warns.
+        one of them (``verify=ssl_context(extra_pem=ca)``), directly or through a name its own scope binds
+        only from one, ARE taken from there, so neither warns. A helper given ``verify=False`` still warns:
+        that turns certificate checking off.
         """
         helpers = self.outbound_names()
-        # Names the file binds only from a helper's call (``verify = ssl_context(...)``), then gives as verify=
-        from_helper: Set[str] = set()
-        other: Set[str] = set()
-        for node in ast.walk(self.tree):
-            if isinstance(node, ast.Assign):
-                built = isinstance(node.value, ast.Call) and dotted_name(node.value.func) in helpers
-                for target in node.targets:
-                    for bound in assigned_names(target):
-                        (from_helper if built else other).add(bound)
-            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
-                built = isinstance(node.value, ast.Call) and dotted_name(node.value.func) in helpers
-                for bound in assigned_names(node.target):
-                    (from_helper if built else other).add(bound)
-        # A name also bound from anything else is not known to hold the helper's trust
-        from_helper -= other
+        parents = {child: node for node in ast.walk(self.tree) for child in ast.iter_child_nodes(node)}
         for node in ast.walk(self.tree):
             if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -2180,19 +2235,21 @@ class FileLint:
             if name in OUTBOUND_ROOT_CALLS:
                 self.add('outbound-client', node, f'{name}() in node code: {OUTBOUND_ADVICE}')
                 continue
-            if name in helpers:
-                # The helper's own keywords: the settings it answers, not a client's own
-                continue
             for keyword in node.keywords:
                 if keyword.arg not in OUTBOUND_KEYWORDS:
+                    continue
+                if name in helpers and not (isinstance(keyword.value, ast.Constant) and keyword.value.value is False):
+                    # The helper's own keyword: the settings it answers, not a client's own. A literal
+                    # False turns certificate checking off, so that one still warns
                     continue
                 if keyword.arg == 'verify' and isinstance(keyword.value, ast.Call):
                     if dotted_name(keyword.value.func) in helpers:
                         # The trust a helper built: the operator's roots are in it
                         continue
-                if keyword.arg == 'verify' and isinstance(keyword.value, ast.Name) and keyword.value.id in from_helper:
-                    # The same, through a name bound only from a helper's call
-                    continue
+                if keyword.arg == 'verify' and isinstance(keyword.value, ast.Name):
+                    if self.bound_only_from_helpers(keyword.value, parents, helpers):
+                        # The same, through a name its own scope binds only from a helper's call
+                        continue
                 self.add('outbound-client', keyword.value, f'{keyword.arg}= in node code: {OUTBOUND_ADVICE}')
 
     # -------------------------------------------------------------------------
