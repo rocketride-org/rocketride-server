@@ -102,6 +102,14 @@ For the HTTP transports (`streamable-http` and `sse`), set `bearer` to send an `
 
 The STDIO transport has no authentication fields. Pass a server's API key as an environment variable under **Environment variables**. Unlike the bearer token, environment variables and headers are not masked in the configuration panel.
 
+### Agent Connections
+
+For the two HTTP transports, **Sign in with** chooses where the token comes from: the node's own settings (the default; every pipeline saved before connections existed runs this way and asks for no connection), or an **MCP server connection** from Settings → Agent Connections, chosen for the node for yourself, your team or the workspace. The connection names the server's `https://` URL (its host, and optionally the path every endpoint stays under, such as `https://mcp.example.com/v1`) and the bearer token the server issued.
+
+On a connection the node holds no token of its own: its own bearer token must be empty and its headers must not name `Authorization`, or the start is refused. Its endpoint must be on the connection's server and port and under its path. The node fetches the connection when the pipeline starts, keeps it for that caller until the pipeline ends, and holds every request to the connection's origin before it is sent: a redirect off the server, or under another path on it, and a legacy transport's message URL elsewhere, are refused, never followed with the token. A connection's server may be on a private network, as an endpoint in the node's settings may: the token goes to the connection's host name and nowhere else. STDIO ignores the setting.
+
+The **Butterbase** preset runs on a Butterbase connection when its API key is empty: the connection's key, sent only to the production server (`https://api.butterbase.ai`) or to the connection's custom endpoint, where the node's endpoint must then be. A Butterbase node with its own key asks for no connection and runs as before.
+
 ---
 
 ## Notes
