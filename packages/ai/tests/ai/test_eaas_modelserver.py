@@ -5,6 +5,7 @@ to remap, and the client SDK would read the digits as a hostname.
 """
 
 import sys
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -46,9 +47,12 @@ async def test_run_gives_the_server_the_full_address(monkeypatch):
         def __init__(self, config, standardEndpoints):
             """Keep the configuration run() built."""
             seen.update(config)
+            self.app = SimpleNamespace(state=SimpleNamespace())
 
         def use(self, name):
-            """Take a module; nothing to load here."""
+            """Take a module; the task module leaves its server on app.state, as the real one does."""
+            if name == 'task':
+                self.app.state.task = SimpleNamespace(subscribe_server_bus=lambda: None)
 
         async def serve(self):
             """Return at once."""
