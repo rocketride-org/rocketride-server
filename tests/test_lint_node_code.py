@@ -4042,6 +4042,71 @@ def test_a_run_with_only_warnings_passes_and_says_them(tmp_path, monkeypatch, ca
     assert out.count('warning: ') == 4 and '0 finding(s), 4 warning(s)' in out
 
 
+_HELPER_OWN_KEYWORDS = """
+import httpx
+
+from ai.common.utils import no_cookies
+
+
+class IGlobal:
+    def beginGlobal(self):
+        from ai.common.utils import outbound
+        from ai.common.utils.outbound import httpx_kwargs, ssl_context
+
+        # The helper's own keyword, and a client's verify built by the helper (both forms of the import)
+        self.sync = httpx.Client(**httpx_kwargs(verify=True), cookies=no_cookies())
+        self.pinned = httpx.Client(**httpx_kwargs(), verify=ssl_context(extra_pem=self.ca), cookies=no_cookies())
+        self.other = httpx.Client(**httpx_kwargs(), verify=outbound.ssl_context(system_store=True), cookies=no_cookies())
+        trust = ssl_context(extra_pem=self.ca)
+        self.named = httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies())
+
+    def endGlobal(self):
+        self.sync.close()
+        self.pinned.close()
+        self.other.close()
+        self.named.close()
+"""
+
+
+def test_the_outbound_helpers_own_keywords_and_a_verify_they_built_do_not_warn(tmp_path):
+    node = write_node(tmp_path, {'IGlobal.py': _HELPER_OWN_KEYWORDS})
+    warnings = []
+    LINT.lint_node(node, warnings)
+    assert [f for f in warnings if f.rule == 'outbound-client'] == []
+
+
+def test_a_verify_from_a_nodes_own_function_named_like_the_helper_still_warns(tmp_path):
+    # Only ai.common.utils.outbound's ssl_context carries the operator's roots; a local one of that name does not
+    source = _HELPER_OWN_KEYWORDS.replace(
+        'from ai.common.utils.outbound import httpx_kwargs, ssl_context\n',
+        """from ai.common.utils.outbound import httpx_kwargs\n
+        def ssl_context(**_):
+            import ssl
+
+            return ssl.SSLContext()
+""",
+    )
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    warnings = []
+    LINT.lint_node(node, warnings)
+    messages = [f.message.split(' in node code')[0] for f in warnings if f.rule == 'outbound-client']
+    assert 'verify=' in messages and 'ssl.SSLContext()' in messages
+
+
+def test_a_verify_name_bound_from_anything_but_the_helper_still_warns(tmp_path):
+    source = _HELPER_OWN_KEYWORDS.replace(
+        '        trust = ssl_context(extra_pem=self.ca)\n',
+        """        trust = ssl_context(extra_pem=self.ca)
+        if self.loose:
+            trust = False
+""",
+    )
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    warnings = []
+    LINT.lint_node(node, warnings)
+    assert [f.message.split(' in node code')[0] for f in warnings if f.rule == 'outbound-client'] == ['verify=']
+
+
 def test_a_client_given_the_outbound_helpers_settings_reads_no_environment(tmp_path):
     """httpx_kwargs() always carries trust_env=False: a client built with it passes http-client and warns of nothing."""
     source = """

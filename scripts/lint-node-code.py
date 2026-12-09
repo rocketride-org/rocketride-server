@@ -405,6 +405,11 @@ OUTBOUND_ADVICE = (
 
 #: The module whose httpx_kwargs a client may be given (**httpx_kwargs(...)) in place of trust_env=False.
 OUTBOUND_MODULE = 'ai.common.utils.outbound'
+#: The helpers of ai.common.utils.outbound whose keywords and values ARE the outbound settings: a
+#: ``verify=`` given to one of them, or one of them given as a client's ``verify=``, is taken from there
+OUTBOUND_HELPERS = frozenset(
+    {'httpx_kwargs', 'requests_kwargs', 'aiohttp_kwargs', 'ssl_context', 'roots_pem', 'with_operator_roots'}
+)
 
 #: Rules whose findings are printed and not yet counted: a run with only these exits 0.
 WARN_RULES = frozenset({'outbound-client'})
@@ -2117,8 +2122,51 @@ class FileLint:
     # outbound-client (warns until every node takes ai.common.utils.outbound)
     # -------------------------------------------------------------------------
 
+    def outbound_names(self) -> Set[str]:
+        """
+        The names under which this file reaches ai.common.utils.outbound's helpers (OUTBOUND_HELPERS).
+
+        Imported from the module itself (``from ai.common.utils.outbound import ssl_context``), or the module
+        imported (``from ai.common.utils import outbound`` gives ``outbound.ssl_context``; ``import
+        ai.common.utils.outbound`` gives the dotted path), wherever in the file the import sits, a
+        function's deferred import included. A node's own function of the same name is not one of them.
+        """
+        names: Set[str] = set()
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 0:
+                for alias in node.names:
+                    if node.module == OUTBOUND_MODULE and alias.name in OUTBOUND_HELPERS:
+                        names.add(alias.asname or alias.name)
+                    elif node.module == OUTBOUND_MODULE.rsplit('.', 1)[0] and alias.name == 'outbound':
+                        names.update(f'{alias.asname or alias.name}.{helper}' for helper in OUTBOUND_HELPERS)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == OUTBOUND_MODULE:
+                        names.update(f'{alias.asname or alias.name}.{helper}' for helper in OUTBOUND_HELPERS)
+        return names
+
     def outbound_client(self) -> None:
-        """A client's environment, trust roots or verification written in node code, not taken from outbound."""
+        """A client's environment, trust roots or verification written in node code, not taken from outbound.
+
+        The outbound helpers' own keywords (``httpx_kwargs(verify=True)``) and a client's ``verify=`` given
+        one of them (``verify=ssl_context(extra_pem=ca)``) ARE taken from there, so neither warns.
+        """
+        helpers = self.outbound_names()
+        # Names the file binds only from a helper's call (``verify = ssl_context(...)``), then gives as verify=
+        from_helper: Set[str] = set()
+        other: Set[str] = set()
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Assign):
+                built = isinstance(node.value, ast.Call) and dotted_name(node.value.func) in helpers
+                for target in node.targets:
+                    for bound in assigned_names(target):
+                        (from_helper if built else other).add(bound)
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                built = isinstance(node.value, ast.Call) and dotted_name(node.value.func) in helpers
+                for bound in assigned_names(node.target):
+                    (from_helper if built else other).add(bound)
+        # A name also bound from anything else is not known to hold the helper's trust
+        from_helper -= other
         for node in ast.walk(self.tree):
             if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -2132,9 +2180,20 @@ class FileLint:
             if name in OUTBOUND_ROOT_CALLS:
                 self.add('outbound-client', node, f'{name}() in node code: {OUTBOUND_ADVICE}')
                 continue
+            if name in helpers:
+                # The helper's own keywords: the settings it answers, not a client's own
+                continue
             for keyword in node.keywords:
-                if keyword.arg in OUTBOUND_KEYWORDS:
-                    self.add('outbound-client', keyword.value, f'{keyword.arg}= in node code: {OUTBOUND_ADVICE}')
+                if keyword.arg not in OUTBOUND_KEYWORDS:
+                    continue
+                if keyword.arg == 'verify' and isinstance(keyword.value, ast.Call):
+                    if dotted_name(keyword.value.func) in helpers:
+                        # The trust a helper built: the operator's roots are in it
+                        continue
+                if keyword.arg == 'verify' and isinstance(keyword.value, ast.Name) and keyword.value.id in from_helper:
+                    # The same, through a name bound only from a helper's call
+                    continue
+                self.add('outbound-client', keyword.value, f'{keyword.arg}= in node code: {OUTBOUND_ADVICE}')
 
     # -------------------------------------------------------------------------
     # module-cache
