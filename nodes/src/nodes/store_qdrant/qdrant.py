@@ -102,8 +102,8 @@ class Store(DocumentStoreBase):
         Initialize the qdrant vector store.
 
         The store holds no address and no key: the client is the control's,
-        built by ``IGlobal.beginGlobal`` from the node's connection and aimed
-        at the egress proxy, and shared by every store the control opens.
+        built by ``IGlobal.beginGlobal`` from the node's connection, and
+        shared by every store the control opens.
 
         Args:
             provider: The node's logical type.

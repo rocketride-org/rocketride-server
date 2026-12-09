@@ -6,7 +6,7 @@ A RocketRide LLM node that connects Alibaba Cloud Qwen models to a pipeline via 
 
 Provides Qwen chat completions to the pipeline. Used primarily as an `llm` invoke connection by agents and other nodes that need an LLM, and can also be used directly via lanes.
 
-Uses **LangChain's `ChatOpenAI`** client pointed at DashScope's OpenAI-compatible endpoint (`/compatible-mode/v1`) through the egress proxy, on the node's DashScope connection; the connection names the region (see Authentication). Temperature is fixed at `0`, and `max_tokens` is taken from the selected model's output token limit (`modelOutputTokens`).
+Uses **LangChain's `ChatOpenAI`** client pointed at DashScope's OpenAI-compatible endpoint (`/compatible-mode/v1`) with the key of the node's DashScope connection; the connection names the region (see Authentication). Temperature is fixed at `0`, and `max_tokens` is taken from the selected model's output token limit (`modelOutputTokens`).
 
 When the node configuration is validated, the node checks it against its schema (and a custom context limit above 0); it no longer test-calls DashScope: a connection's key is tested in Agent Connections.
 
@@ -105,8 +105,7 @@ come from the same region. Another DashScope host that serves `/compatible-mode/
 (another Alibaba Cloud region, for instance) is reached the same way, with its host as the
 connection's URL.
 
-The node reaches DashScope through the egress proxy, which writes the connection's key into
-each request; the node's client carries only a placeholder key. A pipeline started with no
+The node fetches its key when the pipeline starts. A pipeline started with no
 connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
 connection chosen"). A pipe saved before connections existed still opens: the `apikey`,
 `region` and `base_url` it stored are dropped when it is converted, with a warning naming

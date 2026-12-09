@@ -55,9 +55,20 @@ care (the owning org + cross-org reviewers) via
 subscription above cannot serve the reviewer audience.
 """
 
-from typing import Any, Dict, List, Optional
+import asyncio
+import uuid
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 
-from rocketlib import error
+from rocketlib import error, warning
+
+from ai.account.server_bus import (
+    TOPIC_DOORS_RETIRE_TARGET,
+    TOPIC_HOLDS_RELEASE_DEPLOYMENT,
+    TOPIC_HOLDS_RELEASE_ORG,
+    TOPIC_HOLDS_RELEASE_TEAM,
+    ServerBusError,
+    server_bus,
+)
 
 from .task_control import DeploymentRef
 
@@ -123,9 +134,86 @@ async def broadcast_deploy_changed(server: Any, org_id: str, team_id: str, proje
 #: Deployment states that end every run resolved through the deployment.
 CONST_RELEASING_STATES = frozenset({'disabled', 'removed'})
 
+#: The sender of a release published with no task server (a CLI, a process
+#: before init_account): one per process, and no subscription has it.
+_NO_SERVER_SENDER = uuid.uuid4().hex
+
+#: How many times a release is sent before the bus is given up on, and the
+#: wait before the second send (doubled before each later one), in seconds.
+CONST_RELEASE_PUBLISH_ATTEMPTS = 3
+CONST_RELEASE_PUBLISH_BACKOFF = 0.1
+
+
+async def _publish_release(
+    server: Any,
+    topic: str,
+    payload: Dict[str, str],
+    what: str,
+    *,
+    left: str = (
+        'each keeps its runs of it until the run completes, is stopped, or its control idles past its own ttl '
+        '(a ttl-0 control never does)'
+    ),
+) -> None:
+    """Tell every other server process to release what this one just released.
+
+    The local release has already run: this only carries it on the server
+    bus. ``publish`` may block for a network round trip, so each send runs on
+    a worker thread, never on the event loop. A send the transport fails is
+    tried again, up to ``CONST_RELEASE_PUBLISH_ATTEMPTS`` sends in all, after
+    a short wait that doubles; a message the bus refuses (``ServerBusError``:
+    its shape) is not, as another send would be refused the same way. A
+    retry may deliver twice (the first send may have gone before it
+    failed): every receiver's release is safe to run again, and a
+    deployment's is read again before it runs.
+
+    When every send fails, one error is logged, by the exception's type only,
+    and nothing is raised: the command that released goes on, and this
+    process's own kill switch still refuses what it holds. No other process
+    is told, and none re-checks for it (only a bus reconnect calls the gap
+    hook), so each keeps its runs of what was released until the run
+    completes, is stopped, or its control idles past its own ttl (never by
+    idle with a ttl of 0), which is what the log line says.
+
+    Args:
+        server: The task server (its ``bus_sender_id`` lets its own
+            subscription skip the message), or None.
+        topic: One of the ``holds.*`` topics of ``server_bus.TOPICS``, or
+            ``doors.retire_target``.
+        payload: Exactly the topic's fields.
+        what: What was released, for the log line.
+        left: What the other processes keep when the publish fails, for the
+            log line (a hold release's runs by default).
+    """
+    # Step 1: this process's id on the bus; a server without one (a stand-in) sends under the process's
+    mint = getattr(server, 'bus_sender_id', None)
+    sender = mint() if callable(mint) else None
+    if not isinstance(sender, str) or not sender:
+        sender = _NO_SERVER_SENDER
+
+    # Step 2: off the loop, a bounded number of times; never raised
+    failure: Optional[Exception] = None
+    for attempt in range(CONST_RELEASE_PUBLISH_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(CONST_RELEASE_PUBLISH_BACKOFF * (2 ** (attempt - 1)))
+        try:
+            await asyncio.to_thread(server_bus().publish, topic, payload, sender=sender)
+            return
+        except ServerBusError as e:
+            failure = e
+            break
+        except Exception as e:
+            failure = e
+
+    # Step 3: given up: said once, by the type only
+    error(
+        f'[DEPLOY] {what}: the server bus did not carry the release to the other server processes: '
+        f'{type(failure).__name__}; {left}'
+    )
+
 
 async def release_deployment_holds(server: Any, org_id: str, team_id: str, project_id: str, action: str) -> None:
-    """Release the holds of every run resolved through a disabled or removed deployment.
+    """Release the holds of every run resolved through a disabled or removed deployment, in every server process.
 
     The publisher's kill switch (plan 7.2): each control that resolved
     through the deployment drops its hold, and an engine stops once nobody
@@ -133,6 +221,13 @@ async def release_deployment_holds(server: Any, org_id: str, team_id: str, proje
     owner's own @spec run of identical content) keeps its engine. Any other
     action releases nothing. A failure is logged and never fails the state
     change that triggered it, like every deploy event.
+
+    This process releases first; then the release is published on the
+    server bus (``TOPIC_HOLDS_RELEASE_DEPLOYMENT``), so every other
+    process of the server releases the runs it holds of the deployment too,
+    each on its own time: this call does not wait for them. Published even
+    when the local release failed, since the other processes' runs are
+    theirs to release.
 
     Args:
         server: The DAP server (``release_deployment_holds`` provider).
@@ -147,6 +242,164 @@ async def release_deployment_holds(server: Any, org_id: str, team_id: str, proje
         await server.release_deployment_holds(DeploymentRef(org_id=org_id, team_id=team_id, project_id=project_id))
     except Exception as e:
         error(f'[DEPLOY] {team_id}/{project_id}: releasing the holds of the deployment failed: {e}')
+    await _publish_release(
+        server,
+        TOPIC_HOLDS_RELEASE_DEPLOYMENT,
+        {'org_id': org_id, 'team_id': team_id, 'project_id': project_id},
+        f'{team_id}/{project_id}',
+    )
+
+
+async def release_team_holds(server: Any, org_id: str, team_id: str) -> None:
+    """After a team's deletion has committed: release the holds of the team's runs, of every rung, in every server process.
+
+    The SaaS account's ``delete_team`` calls it once the delete has
+    committed (never before: a rolled-back delete releases nothing), after
+    it released the team's deployments. This process releases first
+    (``TaskServer.release_team_holds``: every control whose run the team
+    owns, is billed to, furnishes the environment of, or reached through a
+    deployment to the team, always in ``org_id``: a team id another org also
+    uses is another team), stamping the team revoked so a run of it
+    registered meanwhile is refused on its next request; then the release
+    is published on the server bus (``TOPIC_HOLDS_RELEASE_TEAM``) for every
+    other process. Best-effort like every deploy event: a failure is logged
+    and never raised into the deletion.
+
+    Pass the task server this process subscribed (``app.state.task``): its
+    bus id is what lets its own subscription skip the message. With None,
+    this process releases nothing now and its own subscription releases on
+    the message instead, after this call returns.
+
+    Args:
+        server: The task server, or None in a process with none (nothing is
+            held here; the other processes are still told).
+        org_id: The deleted team's org.
+        team_id: The deleted team's id.
+    """
+    if not org_id or not team_id:
+        return
+    if server is not None:
+        try:
+            await server.release_team_holds(org_id, team_id)
+        except Exception as e:
+            error(f'[DEPLOY] team {org_id}/{team_id}: releasing the holds of the deleted team failed: {e}')
+    await _publish_release(
+        server, TOPIC_HOLDS_RELEASE_TEAM, {'org_id': org_id, 'team_id': team_id}, f'team {org_id}/{team_id}'
+    )
+
+
+async def release_org_holds(server: Any, org_id: str) -> None:
+    """After an org's deletion has committed: release the holds of the org's runs, of every rung, in every server process.
+
+    The SaaS account's ``delete_organization`` calls it once the delete has
+    committed, after it released the org's deployments. This process
+    releases first (``TaskServer.release_org_holds``: every control whose run
+    the org pays for or reached through one of its deployments), stamping
+    the org revoked as ``release_team_holds`` stamps a team; then the release
+    is published on the server bus (``TOPIC_HOLDS_RELEASE_ORG``). Best-effort
+    like every deploy event.
+
+    Args:
+        server: The task server, or None in a process with none.
+        org_id: The deleted org's id.
+    """
+    if not org_id:
+        return
+    if server is not None:
+        try:
+            await server.release_org_holds(org_id)
+        except Exception as e:
+            error(f'[DEPLOY] org {org_id}: releasing the holds of the deleted org failed: {e}')
+    await _publish_release(server, TOPIC_HOLDS_RELEASE_ORG, {'org_id': org_id}, f'org {org_id}')
+
+
+def _door_target_key(target: Any) -> Optional[str]:
+    """The key of one retired database the account names, or None (logged) for one that names none.
+
+    Args:
+        target: ``{'scope': 'user' | 'team' | 'org', 'org_id': ..., 'owner_id': ...}``
+            (``owner_id`` '' for an org).
+
+    Returns:
+        The database's key by the doors' one rule (``targets.provisioner_key``),
+        or None for a target of another shape, an unknown scope or an empty
+        id the key needs.
+    """
+    # Deferred: the doors load with the egress service, never with this module
+    from ai.egress.doors.targets import provisioner_key
+
+    # Step 1: three strings, as the account sends them
+    if not isinstance(target, Mapping):
+        warning('[DEPLOY] a retired database was skipped: it is not a scope, org_id and owner_id')
+        return None
+    scope, org_id, owner_id = (target.get(name, '') for name in ('scope', 'org_id', 'owner_id'))
+    if not all(isinstance(value, str) for value in (scope, org_id, owner_id)):
+        warning('[DEPLOY] a retired database was skipped: its scope, org_id and owner_id are not strings')
+        return None
+
+    # Step 2: the key, by the rule the doors name their targets by
+    try:
+        return provisioner_key(scope, org_id, owner_id)
+    except ValueError as e:
+        warning(f'[DEPLOY] a retired database was skipped: {e}')
+        return None
+
+
+async def retire_door_targets(server: Any, targets: Iterable[Mapping[str, str]]) -> None:
+    """After an owner's database was retired: end the door handles open on it, in every server process.
+
+    The account calls it once a retirement has committed: a team's
+    deletion retires the team's database, and a user leaving an org retires
+    the user's database in that org. Until now a server process learned of a
+    retirement only when the provisioner answered 409 for the database, at
+    its next open or decision on it (a DSN is cached ``DSN_TTL``), so a
+    handle could stay open on a retired database meanwhile.
+
+    For each target, this process drops the database's cached DSN and ends
+    every door handle open on it (``TaskServer.retire_door_target``: the
+    handles close on the doors' loop, rolling back, and their next request
+    is answered ``handle_gone``); then one message per target is published
+    on the server bus (``TOPIC_DOORS_RETIRE_TARGET``), so every other
+    process does the same, each on its own time. Published even when the
+    local half failed, and with no task server, as the hold releases are.
+    A target of an unknown scope, or missing an id its key needs, is skipped
+    and logged. Best-effort like every deploy event: a failure is logged and
+    never raised into the retirement.
+
+    Args:
+        server: The task server, or None in a process with none (no handle
+            is open here; the other processes are still told).
+        targets: Each ``{'scope': 'user' | 'team' | 'org', 'org_id': <its org>,
+            'owner_id': <the user's or team's id, '' for an org>}``.
+    """
+    # Step 1: each target's key; one the doors cannot name is skipped
+    keys: List[str] = []
+    try:
+        for target in targets:
+            key = _door_target_key(target)
+            if key is not None:
+                keys.append(key)
+    except Exception as e:
+        error(f'[DEPLOY] the retired databases could not be read: {type(e).__name__}; none of them is ended')
+        return
+
+    # Step 2: this process's handles on each, when it runs the doors
+    if server is not None:
+        for key in keys:
+            try:
+                server.retire_door_target(key)
+            except Exception as e:
+                error(f'[DEPLOY] door target {key}: ending the handles open on the retired database failed: {e}')
+
+    # Step 3: every other process's
+    for key in keys:
+        await _publish_release(
+            server,
+            TOPIC_DOORS_RETIRE_TARGET,
+            {'target_key': key},
+            f'door target {key}',
+            left='their handles open on it stay open until one meets the retirement at the provisioner',
+        )
 
 
 async def broadcast_app_changed(server: Any, org_id: str, app_id: str, action: str) -> None:

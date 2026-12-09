@@ -470,6 +470,13 @@ class ServerInfoResult(TypedDict, total=False):
             at") is substituted client-side, and the block is manufactured
             when probing a pre-endpoints server. Consumers always receive
             both keys and never branch on presence.
+        build (ServerBuild): The engine's build, whole, as the server reports
+            it. The probe's ``version`` on the wire is this object -- the
+            engine's ``getVersion()`` returns the version string, the build's
+            hash and its stamp -- and ``version`` above is its ``version``
+            member, the string this type has always declared. Absent when the
+            server sends a plain version string instead of the object, which
+            is what an older server does.
     """
 
     version: str
@@ -480,6 +487,28 @@ class ServerInfoResult(TypedDict, total=False):
     posthogPublishableKey: str
     posthogHost: str
     endpoints: 'ServerEndpoints'
+    build: 'ServerBuild'
+
+
+class ServerBuild(TypedDict):
+    """
+    The engine's build, as the pre-auth probe reports it.
+
+    The wire sends this object as the probe's ``version``;
+    :meth:`RocketRideClient.get_server_info` takes its ``version`` member out
+    as the result's ``version`` string, which every released client declares,
+    and keeps this whole for callers who want the rest.
+
+    Attributes:
+        version (str): The engine's version, the same string as
+            :attr:`ServerInfoResult.version`.
+        hash (str): The build's hash.
+        stamp (str): The build's stamp.
+    """
+
+    version: str
+    hash: str
+    stamp: str
 
 
 class ServerEndpoints(TypedDict):

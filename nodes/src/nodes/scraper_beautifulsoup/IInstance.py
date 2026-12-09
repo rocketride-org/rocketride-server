@@ -34,7 +34,8 @@ Tool variant (``scraper_beautifulsoup://``) exposes four agent tools:
 Every request goes through the guarded fetcher (public hosts only, redirects
 re-validated, size cap, pacing, optional allow-list), built from the call's
 settings: the network fields, ``maxBodyChars`` and ``maxToolChars`` are
-per-call parameters that an agent cannot set.
+per-call parameters that an agent cannot set. The URL allow-list is the
+node's configuration, held by the control, so a call cannot widen it.
 
 Source variant: ``renderObject`` delegates to
 :meth:`IEndpoint.renderSourceObject` (the engine's DIRECT pipeline mode).

@@ -124,7 +124,6 @@ def repo_tree(
     walk: bool,
     max_requests: int,
     max_entries: int,
-    resolve_slashed_ref: bool = False,
 ) -> dict:
     """Read a recursive tree sorted by path, optionally completing a truncated one from subtrees.
 
@@ -136,13 +135,12 @@ def repo_tree(
     stop. The options come typed from ``tree_options``.
 
     A ref with a slash (``release/next``) is one path segment of the tree URL, its slash
-    escaped. With ``resolve_slashed_ref`` (the node's connection: the egress proxy refuses
-    an escaped slash or ``%`` in any path, since a server may decode it before routing)
-    such a ref, and one holding a ``%`` (``feature/100%``), is first resolved to its commit
-    SHA (``_commit_sha``) and the tree is read by that SHA.
+    escaped. A ref holding a ``%`` (``feature/%2e%2e/x``) would be sent as ``%25``, which the
+    path check decodes until nothing changes, so it is first resolved to its commit SHA
+    (``_commit_sha``) and the tree is read by that SHA.
     """
     path = repository_path(repo, 'repo_tree')
-    if resolve_slashed_ref and ('/' in ref or '%' in ref):
+    if '%' in ref:
         resolved = _commit_sha(read, path, ref)
         if not isinstance(resolved, str):
             return resolved
@@ -175,28 +173,17 @@ _SHA_RE = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 
 
 def _commit_sha(read, path: str, ref: str) -> str | dict:
-    """The commit SHA ``ref`` names, or the failure result of reading it.
+    """The commit SHA a ref holding a ``%`` names, or the failure result of reading it.
 
-    A ref without a ``%`` is read with ``GET .../commits/<ref>``: the slash stays a slash
-    (``_checked_path`` still refuses a dot or empty segment), any other reserved character
-    is escaped, and ``per_page`` 1 keeps the commit's changed-file list, which the answer
-    pages, to one entry. A ``%`` would be sent as ``%25``, which the proxy refuses in a
-    path, so a ref holding one goes in the query instead: ``GET .../commits?sha=<ref>``
-    lists the history from that ref, and its first entry, the only one asked for, is the
-    commit the ref names. A query value is never a path segment, so it cannot move the
-    request; the SHA that comes back is checked before it enters the tree path.
+    The ref goes in the query, never the path: ``GET .../commits?sha=<ref>`` lists the
+    history from that ref, and its first entry, the only one asked for, is the commit the
+    ref names. The SHA that comes back is checked before it enters the tree path.
     """
-    if '%' in ref:
-        result = read(f'{path}/commits', params={'sha': ref, 'per_page': '1'})
-        if 'data' not in result:
-            return result
-        listed = result['data']
-        commit = listed[0] if isinstance(listed, list) and listed else None
-    else:
-        result = read(f'{path}/commits/{quote(ref, safe="/")}', params={'per_page': '1'})
-        if 'data' not in result:
-            return result
-        commit = result['data']
+    result = read(f'{path}/commits', params={'sha': ref, 'per_page': '1'})
+    if 'data' not in result:
+        return result
+    listed = result['data']
+    commit = listed[0] if isinstance(listed, list) and listed else None
     sha = commit.get('sha') if isinstance(commit, dict) else None
     if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha):
         return github_client.shape_failure(result, 'a commit naming its SHA')

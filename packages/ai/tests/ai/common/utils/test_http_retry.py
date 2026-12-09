@@ -17,7 +17,6 @@ from __future__ import annotations
 import pytest
 import requests
 
-import ai.common.utils.http_retry as hr
 from ai.common.utils import get_with_retry, post_with_retry
 
 
@@ -37,7 +36,14 @@ class _FakeResp:
 
 
 def _patch_post(monkeypatch, fn):
-    monkeypatch.setattr(hr.requests, 'post', fn)
+    """Stand in for the POST the helper sends.
+
+    With no ``client`` passed the helper sends on a session of its own now, built through
+    ``no_cookie_session`` so it reads nothing from the environment and keeps no cookie through a
+    redirect. So the place to stand in is the class's method rather than the module function --
+    and the bound session is dropped here, so every fake below keeps the signature it had.
+    """
+    monkeypatch.setattr(requests.Session, 'post', lambda _self, *a, **k: fn(*a, **k))
 
 
 def test_returns_response_on_success(monkeypatch):
@@ -130,7 +136,8 @@ def test_reraises_after_exhausting_attempts(monkeypatch):
 
 
 def _patch_get(monkeypatch, fn):
-    monkeypatch.setattr(hr.requests, 'get', fn)
+    """Stand in for the GET the helper sends; see :func:`_patch_post` for why it is the class."""
+    monkeypatch.setattr(requests.Session, 'get', lambda _self, *a, **k: fn(*a, **k))
 
 
 def test_get_returns_response_on_success(monkeypatch):

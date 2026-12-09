@@ -42,7 +42,7 @@ import type { TaskEvent } from '../src/client/types/events';
 import { describe, it, expect } from '@jest/globals';
 
 const CONTROL_ID = '=control/00000000000000000000000000000000';
-const PIPELINE = { project_id: 'docBrain', source: 'webhook_1', components: [] };
+const PIPELINE = { schema: 2, project_id: 'docBrain', source: 'webhook_1', components: [] };
 
 /** A recorded request: the command and the arguments it carried. */
 interface Sent {
