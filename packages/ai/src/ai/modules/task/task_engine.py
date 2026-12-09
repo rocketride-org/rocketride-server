@@ -1391,9 +1391,19 @@ def _development_layout() -> bool:
     The rule, stated once: the folder of the running executable ends in ``dist/server`` (compared as the platform
     compares paths: without case on Windows, exactly elsewhere), and from it ``../../nodes/src/nodes`` is a folder, or
     ``../../rocketride-server/nodes/src/nodes`` is (a project that holds this server as its ``rocketride-server``
-    submodule). It mirrors the engine's own: ``application::projectDir`` is set only for an executable in
-    ``dist/server``, and the engine's Python paths are the project's own source tree or, when the project holds the
-    ``rocketride-server`` submodule, that submodule's (``python/init.cpp``). Anything else is a production layout.
+    submodule). Anything else is a production layout.
+
+    Each half mirrors one of the engine's own checks:
+
+    - The folder names: ``application::projectDir`` is set only when the executable's folder's last two components
+      are ``dist`` and ``server`` (``execDir[n] != "dist"``, ``!= "server"``). A path component's type carries the
+      platform's path trait, case-insensitive on Windows and exact elsewhere, and that is what ``os.path.normcase``
+      gives here.
+    - The source tree: ``projectDir`` alone serves nothing. The engine serves nodes from
+      ``<projectDir>/nodes/src/nodes`` only when that folder exists, falling back to ``<execDir>/nodes``
+      (``IServices::init``), and takes the project's Python paths only when they all exist, the
+      ``rocketride-server`` submodule's in a project that holds it (``python/init.cpp``). The second half is that
+      existence test.
 
     Returns:
         True in a development layout.
