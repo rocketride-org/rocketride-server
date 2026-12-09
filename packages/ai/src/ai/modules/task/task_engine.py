@@ -489,6 +489,12 @@ CONST_SUBPROCESS_ENV_NEVER = frozenset(
         'RR_ZITADEL_SERVICE_TOKEN',
         'RR_LAMBDA_SERVICE_TOKEN',
         'RR_MODEL_SERVER_AUTH_TOKEN',
+        # The operator's outbound proxy (its URL may carry a user and password) and CA bundle (a path). The
+        # server reads both at start (ai.common.utils.outbound.read_settings) and hands them to each engine on
+        # its launch line's egress section; nothing in an engine or a node reads either from the environment
+        # (outbound.current reads the launch line, egress.cpp the same section), so a task never needs them there
+        'RR_OUTBOUND_PROXY',
+        'RR_OUTBOUND_CA_FILE',
         # The server's settings a task gets only as flags (CONST_SUBPROCESS_ENV_FLAG_ONLY, above)
         *CONST_SUBPROCESS_ENV_FLAG_ONLY,
     }

@@ -1793,6 +1793,29 @@ def test_a_self_hosted_opt_in_never_puts_a_flag_only_setting_in_a_tasks_environm
     assert env['RR_OTHER'] == 'x'
 
 
+_OUTBOUND = {
+    'RR_OUTBOUND_PROXY': 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128',
+    'RR_OUTBOUND_CA_FILE': '/etc/rocketride/operator-ca.pem',
+}
+
+
+@pytest.mark.parametrize(
+    'opt_in',
+    ['RR_OUTBOUND_PROXY,RR_OUTBOUND_CA_FILE', 'rr_outbound_proxy rr_outbound_ca_file', 'RR_*', 'RR_OUT*', '*'],
+)
+def test_no_opt_in_puts_the_outbound_setting_in_a_tasks_environment(opt_in):
+    """The operator's outbound proxy (its URL may carry a password) and CA bundle reach an engine on its launch line
+    only: an opt-in, by exact name or by wildcard, never also puts them in its environment, and an unrelated opt-in
+    still passes.
+    """
+    env = filter_subprocess_env(
+        {'PATH': '/usr/bin', 'RR_OTHER': 'x', **_OUTBOUND, 'RR_SUBPROCESS_ENV': f'{opt_in} RR_OTHER'},
+        hosted_or_shared_host=False,
+    )
+    assert not {name.upper() for name in env} & set(_OUTBOUND)
+    assert env['RR_OTHER'] == 'x'
+
+
 def test_a_hosted_opt_in_never_puts_a_flag_only_setting_in_a_tasks_environment():
     """R427: by exact name a hosted engine passes none of them either; a wildcard spanning one refuses the start
     (it would have to be narrowed), naming the entry.
