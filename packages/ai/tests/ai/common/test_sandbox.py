@@ -613,6 +613,11 @@ def test_class_statement_namedtuple_and_enum_still_define_classes(code, expected
             [True, 5, 3],
         ),
         ('import collections\nc = collections.Counter(a=1)\nc += {"a": 2}\nresult = c["a"]', 3),
+        (
+            'import collections\nclass C(collections.Counter):\n    pass\nc = C(a=5)\nc |= {"a": 2, "b": 3}\n'
+            'result = [type(c) is C, c["a"], c["b"]]',
+            [True, 5, 3],
+        ),
         ('class A:\n    items = [1]\nx = A.items\nx += [2]\nresult = A.items', [1, 2]),
     ],
 )
@@ -636,6 +641,8 @@ def test_in_place_operator_on_a_set_gives_a_new_value():
         'import collections\na = collections.Counter("a")\nb = a\nb += collections.Counter("a")\n'
         'result = [a["a"], b["a"]]',
         'import collections\na = collections.Counter(a=1)\nb = a\nb |= {"a": 2}\nresult = [a["a"], b["a"]]',
+        'import collections\nclass C(collections.Counter):\n    pass\na = C(a=1)\nb = a\nb |= {"a": 2}\n'
+        'result = [a["a"], b["a"]]',
         'a = bytearray(b"x")\nb = a\nb += b"y"\nresult = [len(a), len(b)]',
     ],
 )
