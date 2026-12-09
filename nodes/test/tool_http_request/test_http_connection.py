@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from .test_config_auth import _capture_transport, _control, _instance
+from test_config_auth import _capture_transport, _control, _instance
 
 SERVICES = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_http_request' / 'services.json'
 
