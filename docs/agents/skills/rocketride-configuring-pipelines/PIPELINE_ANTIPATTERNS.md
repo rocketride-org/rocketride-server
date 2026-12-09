@@ -30,7 +30,7 @@ The real, observed mistakes when building RocketRide pipelines (condensed from t
 - **Empty source config.** Source nodes need the full block, not `{}`:
   `{ "hideForm": true, "mode": "Source", "type": "<provider>" }` (use the
   provider name as `type`: `"webhook"`, `"chat"`, `"dropper"`, …). `memory_internal` takes an
-  empty config, `{}`: it declares no `type`, and one written there is refused.
+  empty config, `{}`: it declares no `type`, so write none there.
 - **Missing LLM model.** LLM nodes select their model with `model`: `{ "model": "gpt-5" }`
   (omitted, the schema's default model runs). Their key is not config but a
   connection, chosen for the node in Settings > Agent Connections (`list_integrations` over MCP).

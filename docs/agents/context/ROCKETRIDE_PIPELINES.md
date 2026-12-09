@@ -356,6 +356,8 @@ and flat keys, plus a per-node `"parameters": {}` stub, and carried no format ma
 Nothing converts them any more: a whole pipeline without `"schema": 2` at its root is
 refused at validate, start and publish with `This pipeline was saved without its format
 marker: add "schema": 2 to the pipeline` (a deployed version: `... and publish it again`).
+The engine holds the same rule, in the same words, on the paths it owns alone (a hand-made
+task file, a loader), and it reads only that marker: a `version` key is ignored.
 Rewrite such a file in the current format: each setting at its schema path, the old
 `profile` replaced by the node's own selector value, and no `parameters` stub. Then add the
 marker. A setting the node no longer declares is refused by name, so the editor's node panel
