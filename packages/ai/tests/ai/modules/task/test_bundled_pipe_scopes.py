@@ -290,6 +290,7 @@ def test_the_scan_sees_a_value_split_at_a_dot_inside_a_branch_name():
         'schema': 2,
         'components': [
             {
+                # old shape on purpose: the split form the scan must refuse
                 'id': 'rerank_1',
                 'provider': 'rerank_cohere',
                 'config': {

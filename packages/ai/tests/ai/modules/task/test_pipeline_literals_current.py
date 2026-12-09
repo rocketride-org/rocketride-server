@@ -80,6 +80,7 @@ ON_PURPOSE = 'old shape on purpose'
 #: The literals marked on purpose, by file: each a refusal test or a config a unit test never starts
 MARKED = {
     'packages/ai/tests/ai/account/test_deployment_backend.py': 1,
+    'packages/ai/tests/ai/modules/task/test_bundled_pipe_scopes.py': 1,
     'packages/ai/tests/ai/modules/task/commands/test_cmd_misc.py': 3,
     'packages/ai/tests/ai/modules/task/test_component_checks.py': 1,
     'packages/ai/tests/ai/modules/task/test_launch_line.py': 1,
