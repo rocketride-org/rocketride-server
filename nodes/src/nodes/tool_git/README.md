@@ -358,10 +358,6 @@ and deleted immediately after.
 ```bash
 # Unit tests only (no git binary or real repo needed)
 pytest nodes/test/tool_git/test_tools.py -v
-
-# Integration tests against a real local repository
-export GIT_TEST_REPO_PATH=/path/to/any/local/git/repo
-pytest nodes/test/tool_git/test_tools.py -v
 ```
 
 ---

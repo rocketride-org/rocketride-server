@@ -10,8 +10,7 @@
  * while the account is loading or the organization has no developer id,
  * and null for the product. Each webview that edits, runs or deploys places
  * that element in place of its product; these are those placements, one
- * per webview, kept free of React and of the shell so src/test can prove
- * them (developerGateViews.test.ts) without rendering a webview.
+ * per webview, kept free of React and of the shell.
  *
  * Deliberately NOT gated: the page-frame webview (Welcome and Settings:
  * Settings is where the account is signed in and switched), the status

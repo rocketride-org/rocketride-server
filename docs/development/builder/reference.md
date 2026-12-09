@@ -63,7 +63,7 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 | `mcp-widgets` | MCP Apps widgets (embedded UI served by the ai MCP module) | build, clean, test |
 | `models` | LLM model sync | stamp-locals, update |
 | `monitor-ui` | Server monitor web interface | build, clean |
-| `nodes` | Pipeline nodes | build, clean, test, test-contracts, test-full |
+| `nodes` | Pipeline nodes | build, clean, test, test-full |
 | `parse` | C++ and Java filter extracting content from documents (Tika) | build |
 | `playground-ui` | Playground: one front end for every agent (app + dev tool) | build, clean, dev, test |
 | `profiler-ui` | cProfile process profiler | build, clean |

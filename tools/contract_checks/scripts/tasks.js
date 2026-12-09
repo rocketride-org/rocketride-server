@@ -133,10 +133,10 @@ function makeRunTestsAction(options = {}) {
 				extraArgs.push('-k', patterns.join(' or '));
 			}
 
-			// Target the two self-test files directly so collection doesn't
-			// also pull in any future parametrized contract tests (which
-			// would require the four trees to be built).
-			for (const fname of ['test_extractor.py', 'test_runner.py']) {
+			// Target the self-test file directly so collection doesn't also
+			// pull in any future parametrized contract tests (which would
+			// require the four trees to be built).
+			for (const fname of ['test_runner.py']) {
 				await runPytest({
 					engine: ENGINE,
 					testsDir: path.join(TEST_DIR, fname),

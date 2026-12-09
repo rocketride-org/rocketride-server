@@ -509,21 +509,7 @@ and roughly 40 tools it can only ever fail on are 40 tools' worth of wasted cont
 ```bash
 # Stubbed suite: no credentials, no network
 python -m pytest nodes/test/tool_gohighlevel/test_gohighlevel.py -v
-
-# Live suite, reads only
-export GHL_PIT=<sub-account Private Integration Token>
-export GHL_LOCATION_ID=<the sub-account the token is scoped to>
-python -m pytest nodes/test/tool_gohighlevel/test_tools.py -v
-
-# Live suite including the create and delete lifecycles
-export GHL_ALLOW_WRITES=1
-python -m pytest nodes/test/tool_gohighlevel/test_tools.py -v
 ```
-
-The live suite calls the real API. Point it at a trial or sandbox sub-account: the write
-tests create real records, and they remove them in a `finally` block. Do not run it under
-pytest-xdist, since parallel workers share one rate-limit budget but pace themselves
-independently.
 
 ---
 

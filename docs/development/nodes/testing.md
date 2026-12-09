@@ -27,7 +27,7 @@ Add a `test` property to your node's `services.json`:
 Run tests:
 
 ```bash
-# Contract tests (no server needed)
+# Node tests (skips the *_full suites)
 ./builder nodes:test
 
 # Full integration tests (starts a server, runs test cases)
@@ -104,9 +104,9 @@ memory or crawling:
 - The requirement applies to every profile in the group. When profiles need
   different hardware, split them into separate groups (see
   `caption` or `background_removal`).
-- `test_hardware_contract.py` (runs in `nodes:test`) requires a declaration on
-  every group of a node with the `gpu` capability and on every group listing a
-  profile with `memory_gb`. Each declared class must cover that `memory_gb`:
+- A declaration is required on every group of a node with the `gpu` capability
+  and on every group listing a profile with `memory_gb`. Each declared class
+  must cover that `memory_gb`:
   `cuda.vramGb`, and `ramGb` for `mps` and `cpu`.
   Nodes that load models without the `gpu` capability (`audio_transcribe`,
   `audio_tts`) must be annotated by hand.
@@ -493,24 +493,6 @@ Content matchers and `property` can be used together -- content matchers check t
 ---
 
 ## Running Tests
-
-### Contract tests
-
-Contract tests validate `services*.json` structure (required fields, lane names, module existence) without running a server:
-
-```bash
-# Run contract tests
-./builder nodes:test
-
-# Or explicitly
-./builder nodes:test-contracts
-
-# Or directly with pytest
-pytest nodes/test/test_contracts.py -v
-
-# Filter by node name
-pytest nodes/test/test_contracts.py -k "llm_openai" -v
-```
 
 ### Integration tests
 

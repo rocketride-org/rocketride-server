@@ -310,7 +310,8 @@ Change a type, or convert a node onto a new one, in one pass over:
    a call's custom service). This is C++: the gate rebuilds compile-tests for
    it.
 5. `tools/sync_models/src/sync_models.config.json` and
-   `tools/sync_models/test/test_new_providers.py`: a node on a connection takes
+   `tools/sync_models/test/test_model_selector.py`
+   (`test_nothing_but_constants_reaches_a_branch`): a node on a connection takes
    no `apikey` or endpoint from `extra_profile_fields`.
 6. The node's own side: its `services.json` (`credentials`, `test.connection`,
    `legacy`, no `env` on a moved field), `nodes/test/framework/pipeline.py`

@@ -42,7 +42,7 @@ const mod = createAppModule({
 });
 
 // explorer-ui:test — runs node:test (via tsx) over the tests/ directory's
-// *.test.ts(x) files. The tested modules (mediaTypes, viewerRegistry) are pure
+// *.test.ts(x) files. The tested modules (mediaTypes, sheetHtml) are pure
 // logic with no shell / react imports, so no stubs are needed. Runs under test
 // targets, never as a build step (a normal build must not stream test output).
 mod.actions.push({

@@ -434,7 +434,6 @@ tools/contract_checks/
 │       └── cli.py               ← CLI dispatcher
 └── test/
     ├── conftest.py              ← sys.path bootstrap so `from contract_checks.X import ...` works
-    ├── test_extractor.py              ← framework unit tests
     └── test_runner.py                 ← framework unit tests
 ```
 

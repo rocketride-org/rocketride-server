@@ -30,8 +30,7 @@ declared ``sourceKind``) is done by the caller and handed in, either as the
 resolved values (``engine_key``) or as a ``facts`` callable
 (``engine_content``). A
 front end that is not the task server computes the same key from the same
-inputs; ``test_engine_key_parity`` holds a server process and a bare
-``python -c`` import of this file to the same answer.
+inputs.
 
 IN the key: every component's provider, the connections in a stable order,
 the entry ``source`` and ``avoidMocks``: the SHAPE of the spec. OUT of the

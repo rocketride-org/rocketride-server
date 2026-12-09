@@ -27,7 +27,7 @@
  *
  * Commands:
  *   build - Build Python wheel and sdist
- *   test  - Run pytest (starts test server automatically)
+ *   test  - Run pytest (unit tests; no server needed)
  *   clean - Remove build artifacts
  */
 const path = require('path');
@@ -50,11 +50,7 @@ const {
 	hasSourceChanged,
 	saveSourceHash,
 	setState,
-	startServer,
-	stopServer,
-	bracket,
 	parallel,
-	parseServerAddress,
 } = require('../../../scripts/lib');
 
 const PACKAGE_DIR = path.join(__dirname, '..');
@@ -139,7 +135,8 @@ function makeBuildWheelAction() {
 }
 
 /**
- * Run the MCP client's tests against the server the test bracket started.
+ * Run the MCP client's unit tests. They stub the client and the server, so no
+ * engine server is started for them.
  *
  * @param {object} [options]  Builder options: `pytest` (arguments, one per value)
  *                            and `pytestPattern` (a `-k` expression).
@@ -148,13 +145,6 @@ function makeBuildWheelAction() {
 function makeRunPytestAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
-			require('dotenv').config({ path: path.join(PROJECT_ROOT, '.env') });
-
-			// The tests talk to the server the bracket started; without one there is nothing to test
-			const bracket = ctx.brackets?.['mcp-test-server'];
-			if (!bracket?.serverUri) throw new Error('mcp-test-server bracket missing — server did not start');
-			const serverUri = bracket.serverUri;
-
 			// MCP and python-dotenv are installed by server:setup-pip
 
 			// Run pytest
@@ -175,87 +165,9 @@ function makeRunPytestAction(options = {}) {
 				execOpts: {
 					task,
 					cwd: SERVER_DIR,
-					env: {
-						...process.env,
-						ROCKETRIDE_URI: serverUri,
-						// The server under test OWNS the credential pair: the bracket's
-						// key (what the server was started with) outranks the
-						// dotenv-loaded workspace .env, exactly like the URI (the
-						// client-python rule). CI can provide an empty
-						// ROCKETRIDE_APIKEY, which must not win either.
-						ROCKETRIDE_APIKEY: bracket.apikey || process.env.ROCKETRIDE_APIKEY || 'MYAPIKEY',
-						PYTHONPATH: buildSrcDir,
-					},
+					env: { ...process.env, PYTHONPATH: buildSrcDir },
 				},
 			});
-		},
-	};
-}
-
-function makeStartTestServerAction(options = {}) {
-	return {
-		run: async (ctx, task) => {
-			const taskserver = options.taskserver || ctx.options?.taskserver;
-			if (taskserver) {
-				const parsed = parseServerAddress(taskserver);
-				ctx.port = parsed.port;
-				task.output = `Using existing server at ${parsed.uri}`;
-				const envKey = process.env.ROCKETRIDE_APIKEY || 'MYAPIKEY';
-				return { port: parsed.port, server: null, serverUri: parsed.uri, apikey: envKey };
-			}
-			const envUri = process.env.ROCKETRIDE_URI;
-			if (envUri) {
-				try {
-					const u = new URL(envUri);
-					ctx.port = parseInt(u.port || '5565', 10);
-					task.output = `Using existing server at ${envUri}`;
-					return { port: ctx.port, server: null, serverUri: envUri };
-				} catch (e) {
-					// fall through and start server
-				}
-			}
-			// The key the SERVER authenticates — threaded through the bracket so
-			// the suite presents this exact credential (the URI already is; a
-			// workspace .env's key must never outrank it). Same rule as the
-			// client-python and client-typescript brackets.
-			const apikey = process.env.ROCKETRIDE_APIKEY || 'MYAPIKEY';
-			task.output = 'Starting server...';
-			let taskComplete = false;
-			const result = await startServer({
-				script: 'ai/eaas.py',
-				trace: options.trace,
-				logName: 'client-mcp',
-				verbose: ctx.options?.verbose,
-				basePort: 20000,
-				env: {
-					// The server's own key (RR_APIKEY); the tests send it as ROCKETRIDE_APIKEY
-					RR_APIKEY: apikey,
-				},
-				onOutput: (text) => {
-					if (taskComplete) return;
-					const lines = text.trim().split('\n');
-					if (lines.length > 0) task.output = lines[lines.length - 1];
-				},
-			});
-			ctx.port = result.port;
-			task.output = `Server ready on port ${result.port}`;
-			taskComplete = true;
-			return { port: result.port, server: result.server, serverUri: result.uri, apikey };
-		},
-	};
-}
-
-function makeStopTestServerAction() {
-	return {
-		run: async (ctx, task) => {
-			const bracket = ctx.brackets?.['mcp-test-server'];
-			if (bracket?.server) {
-				task.output = 'Stopping server...';
-				await stopServer({ server: bracket.server });
-				task.output = 'Server stopped';
-			} else {
-				task.output = 'No server to stop';
-			}
 		},
 	};
 }
@@ -291,20 +203,12 @@ module.exports = {
 		{ name: 'client-mcp:build-wheel', action: makeBuildWheelAction },
 		{
 			name: 'client-mcp:test',
-			action: (options) => ({
+			action: () => ({
 				description: 'Testing client-mcp',
 				steps: [
 					'server:build',
-					parallel(
-						['ai:build', 'nodes:build', 'client-mcp:build', 'client-python:build'],
-						'Build dependencies'
-					),
-					bracket({
-						name: 'mcp-test-server',
-						setup: makeStartTestServerAction(options),
-						teardown: makeStopTestServerAction(),
-						steps: ['client-mcp:run-pytest'],
-					}),
+					parallel(['client-mcp:build', 'client-python:build'], 'Build dependencies'),
+					'client-mcp:run-pytest',
 				],
 			}),
 		},

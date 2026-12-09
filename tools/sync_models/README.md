@@ -409,15 +409,12 @@ pip install -r tools/sync_models/requirements.txt
 
 ```bash
 # Offline tests (no API key, no server)
-pytest tools/sync_models/test --ignore=tools/sync_models/test/test_sync_live.py
-
-# Live API tests (skipped if keys not set)
-pytest tools/sync_models/test/test_sync_live.py
+pytest tools/sync_models/test
 ```
 
-`test_new_providers.py` also checks the wiring of every registered provider: config block, `services.json` path, handler class, the workflow's key map, and `scripts/tasks.js`. A provider missing from the workflow is never synced, and this test is what notices.
+`test_new_providers.py` also checks the wiring of every registered provider: config block, `services.json` path, handler class, and the workflow's key map. A provider missing from the workflow is never synced, and this test is what notices.
 
-It also checks that a node whose every model branch supplies a leaf the sync does not write (a per-model `serverbase`) holds new models instead of adding them. Without that a synced branch could not start: `minimax.py` and `gmi_cloud.py` read the endpoint from the model's branch and raise when it is missing.
+`test_model_selector.py` checks, on a synthetic services file, that a node whose every model branch supplies a leaf the sync does not write (a per-model `serverbase`) holds new models instead of adding them. Without that a synced branch could not start: `minimax.py` and `gmi_cloud.py` read the endpoint from the model's branch and raise when it is missing.
 
 `test_model_selector.py` pins the writer on copies of real services files: comments, formatting and every byte outside the selector's branches survive, the new branch resolves, and a second run changes nothing.
 
@@ -450,5 +447,4 @@ full list).
 4. Add a provider config block to `tools/sync_models/src/sync_models.config.json`
 5. Add the provider and its key to the `PROVIDER_KEY` map in `.github/workflows/sync-models.yml`, and a new key's secret to both `env:` blocks there
 6. Add the path to `SERVICES_JSON_PATHS` in `tools/sync_models/scripts/tasks.js`
-7. For a new key, add a skip marker to `test/markers.py` and a live test to `test/test_sync_live.py`
-8. Run `pytest tools/sync_models/test/test_new_providers.py`, then `python tools/sync_models/src/sync_models.py --provider <name>` to verify
+7. Run `pytest tools/sync_models/test/test_new_providers.py`, then `python tools/sync_models/src/sync_models.py --provider <name>` to verify

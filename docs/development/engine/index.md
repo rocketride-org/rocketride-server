@@ -91,7 +91,7 @@ Path resolution supports `~` for the user home directory on both Unix and Window
 | `--serviceCategory CAT` | Service category filter                          |
 | `--serviceName NAME`    | Service name filter                              |
 
-`--testArgs`, `--nodeId`, and `--url.keystorenet` are options of the engine-lib
+`--testArgs` and `--nodeId` are options of the engine-lib
 test binaries, not of the engine executable. `engtest` takes its Catch2
 arguments only from `--testArgs`, split on whitespace; `./builder
 server:run-engtest --catch="monitor::sink::*"` passes them that way. A test
@@ -117,7 +117,6 @@ action stages the test binaries and data into dist first, unless
 | `--log.forceDecoration`   | Force decorated output                              |
 | `--log.disableAllColors`  | Disable colored output                              |
 | `--log.truncate`          | Truncate log files on start                         |
-| `--icu.text`              | ICU text processing configuration                   |
 
 ---
 

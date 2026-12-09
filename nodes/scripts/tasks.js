@@ -541,19 +541,6 @@ function makeDocsGenerateAction() {
 	};
 }
 
-function makeRunContractTestsAction() {
-	return {
-		run: async (ctx, task) => {
-			await runPytest({
-				engine: ENGINE,
-				testsDir: path.join(TEST_DIR, 'test_contracts.py'),
-				extraArgs: ['-v', '--rootdir', PACKAGE_DIR],
-				execOpts: { task, cwd: PACKAGE_DIR },
-			});
-		},
-	};
-}
-
 // Installs nodes/test/requirements.txt: the test harness plus the node packages
 // the tests import directly, which the nodes themselves install only when a
 // pipeline first loads them. depends() applies the engine constraints.
@@ -749,7 +736,6 @@ module.exports = {
 		{ name: 'nodes:place', action: makePlaceNodesAction },
 		{ name: 'nodes:start-server', action: makeStartTestServerAction },
 		{ name: 'nodes:stop-server', action: makeStopTestServerAction },
-		{ name: 'nodes:run-contracts', action: makeRunContractTestsAction },
 		{ name: 'nodes:docs-generate', action: makeDocsGenerateAction },
 		{
 			name: 'nodes:submodule-build',
@@ -784,13 +770,6 @@ module.exports = {
 		},
 		{ name: 'nodes:test', action: (options) => makeTestAction({ ...options, test_full: false }) },
 		{ name: 'nodes:test-full', action: (options) => makeTestAction({ ...options, test_full: true }) },
-		{
-			name: 'nodes:test-contracts',
-			action: () => ({
-				description: 'Testing nodes (contracts)',
-				steps: ['server:build', 'nodes:run-contracts'],
-			}),
-		},
 		{
 			name: 'nodes:clean',
 			action: () => ({

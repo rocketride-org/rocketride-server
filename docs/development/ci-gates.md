@@ -125,7 +125,6 @@ Per-module equivalents when you only touched one area:
 
 ```bash
 ./builder nodes:test            # node tests
-./builder nodes:test-contracts  # contract tests only
 ./builder client-python:test
 ./builder client-typescript:test
 ./builder client-mcp:test
