@@ -93,7 +93,7 @@ check result and the stop reason (see [Watch the agent work](#watch-the-agent-wo
 
 Any agent node can be attached to another agent as a **tool**. The parent sees
 it as `<nodeId>.run_agent` and can hand it a task; the sub-agent runs its own
-loop with its own LLM, memory and tools, then returns its answer.
+loop with its LLM, memory and tools, then returns its answer.
 
 ```json
 [
