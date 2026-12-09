@@ -138,7 +138,9 @@ Connections (Settings > Agent Connections) are in neither volume: the engine
 keeps them in `credentials.json` and `credentials.key` in its own directory, so
 add them again after the container is recreated. The same file holds which
 connection each node uses, so validate each pipeline again and choose the new
-connection for each node that needs one.
+connection for each node that needs one. A deployed pipeline's choices are kept
+apart from the local file's, so choose its connections in Agent Connections
+too; it is listed there again after its next run, a refused one included.
 
 ## Health and upgrades
 

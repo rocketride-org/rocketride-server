@@ -78,7 +78,7 @@ Start `llama-server` with a GGUF model, an explicit port and a context size, as 
 llama-server -m model.gguf --port 8080 -c 8192
 ```
 
-Then point `llm_openai_api` at it. The server's address is not in the pipeline: add an OpenAI-compatible server connection in Settings > Agent Connections with the server's API root including `/v1` as its URL (`http://localhost:8080/v1`) and no key. After you validate the pipeline below, choose that connection for the node. In the node, set `model` to the name the server expects and `modelTotalTokens` to the context size you started it with:
+Then point `llm_openai_api` at it. The server's address is not in the pipeline: add an OpenAI-compatible server connection in Settings > Agent Connections with the server's API root including `/v1` as its URL (`http://localhost:8080/v1`) and no key. After you validate the pipeline below, choose that connection for the node. Copy `ollama-agent.pipe` to `llamacpp-agent.pipe` and replace its `llm_1` node with the one below. In the node, set `model` to the name the server expects and `modelTotalTokens` to the context size you started it with:
 
 ```json
 {
@@ -93,7 +93,7 @@ Then point `llm_openai_api` at it. The server's address is not in the pipeline: 
 }
 ```
 
-When a configuration is saved, this node checks it against its schema only; it does not call the server. Agent Connections has no connection test for an OpenAI-compatible server either, so check it by running the agent with one question, as in the Ollama section.
+When a configuration is saved, this node checks it against its schema only; it does not call the server. Agent Connections has no connection test for an OpenAI-compatible server either, so check it by validating `llamacpp-agent.pipe` and running it with one question, as in the Ollama section.
 
 `rocketride diff` shows exactly what changed between the two agents, so a model swap is a reviewable change:
 

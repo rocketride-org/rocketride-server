@@ -21,7 +21,7 @@ export ROCKETRIDE_URI=ws://localhost:5565
 export ROCKETRIDE_APIKEY=rr_local
 ```
 
-With the extension's engine you need no exports: the extension writes `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env` in the workspace folder, and the CLI and SDK read `.env` from the current directory. Run the commands below from that folder. Values already set in your shell take precedence over `.env`, so if you exported the Docker values above, run `unset ROCKETRIDE_URI ROCKETRIDE_APIKEY` first.
+With the extension's engine you need no exports: the extension writes `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env` in the workspace folder, and the CLI and Python SDK read `.env` from the current directory. Run the commands below from that folder. The TypeScript SDK reads only `process.env`, so load `.env` yourself, for example with `node --env-file=.env`; without it, the client connects to RocketRide Cloud. Values already set in your shell take precedence over `.env`, so if you exported the Docker values above, run `unset ROCKETRIDE_URI ROCKETRIDE_APIKEY` first.
 
 The model key is not in the pipeline file or your shell: it is a connection. Add an Anthropic connection in Settings > Agent Connections. After `rocketride validate` in step 2 records the pipeline, choose that connection for `llm_1`, then start it.
 
@@ -193,7 +193,7 @@ The run shows as `cancelled` here because the script ended it with `terminate()`
 
 ## What to plan for
 
-- Pipelines with the same shape (the same nodes, wiring and source, whatever their settings) share one engine process. Unpublished runs share it only with the same user's runs; published pipelines share it with every caller, whoever owns them. Each run keeps its own settings and connections, but a crash stops the requests in progress on all of them. A pipeline whose source runs by itself, such as Telegram, Discord or a scan, gets a process of its own. A run that crashes stops: it is not resumed from where it stopped, it is not retried for you, and there are no checkpoints. Start it again yourself, and design agents so a second run is safe. The exception is a pipeline whose source drives itself, such as a schedule or a listener: if its engine crashes, the server starts it again after 5 seconds, doubling the wait each time, up to 5 times an hour.
+- Pipelines with the same shape (the same nodes, wiring and source, whatever their settings) share one engine process. Unpublished runs share it only with the same user's runs; published pipelines share it with every caller, whoever owns them. Each run keeps its own settings and connections, but a crash stops the requests in progress on all of them. A pipeline whose source runs by itself, such as Telegram, Discord or a scan, gets a process of its own. A run that crashes stops: it is not resumed from where it stopped, it is not retried for you, and there are no checkpoints. Start it again yourself, and design agents so a second run is safe. The exception is a pipeline whose source drives itself, such as a schedule or a listener: if its engine crashes after it started, the server starts it again after 5 seconds, doubling the wait each time, up to 5 times an hour. After the fifth restart in an hour it stays stopped until you start it again. An engine that fails before it starts is not restarted.
 - Deploy history and rollback are by version: rolling back means publishing an earlier version.
 - Events and logs are for reading runs. A watcher you write must store anything it needs beyond the retention window.
 
