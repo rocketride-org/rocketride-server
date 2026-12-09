@@ -357,8 +357,13 @@ class TestTokenChunker:
 
     def test_real_tokenizer_chunks_text_quoting_special_tokens(self):
         """A document quoting '<|endoftext|>' is chunked as plain text, not refused (#3879)."""
+        tiktoken = pytest.importorskip('tiktoken')
+        try:
+            encoder = tiktoken.get_encoding('cl100k_base')
+        except OSError as exc:  # requests' errors are OSErrors: the BPE file could not be fetched
+            pytest.skip(f'cl100k_base BPE file unavailable (no network?): {exc}')
         text = 'GPT training data separates documents with <|endoftext|>. ' * 40
-        chunker = TokenChunker(chunk_size=32, chunk_overlap=4)
+        chunker = TokenChunker(chunk_size=32, chunk_overlap=4, encoder=encoder)
 
         chunks = chunker.chunk(text)
 
