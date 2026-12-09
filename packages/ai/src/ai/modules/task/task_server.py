@@ -3431,6 +3431,49 @@ class TaskServer(DAPBase):
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
 
+    def release_served_row(self, row_id: str, why: str) -> List[str]:
+        """
+        A connection was disabled or deleted: end the IGlobals built on it, on every engine of this server.
+
+        A node builds its client from its connection once, when its IGlobal is built, so a connection disabled or
+        deleted would go on serving every IGlobal already built on it. Each engine records the rows its nodes
+        were handed and for which controls (``TaskEngine.note_served_row``); each such control's IGlobals on that
+        engine are released (``_release_control_globals``), every caller's, as a configuration change releases
+        them. A call already running through such a node finishes with the client it had; the node's next build
+        fetches its connection again and is refused, so that call fails with the node's error. The run goes on,
+        and the other callers' IGlobals are built again from their own rows.
+
+        Best effort and quick: the frames go in the background (``_release_control_globals``), a control that is
+        gone is skipped, and nothing here raises, so the change that called it answers as fast as before. Only
+        this server's engines are reached. The log line names the row and the controls, never a value.
+
+        Args:
+            row_id: The keyring row disabled or deleted.
+            why: ``disabled`` or ``deleted``, for the log line.
+
+        Returns:
+            The keys of the controls whose IGlobals were released, sorted.
+        """
+        released: List[str] = []
+        try:
+            for key in list(self._engines):
+                engine = self._engines[key]
+                for control_key in engine.controls_served_row(row_id):
+                    try:
+                        control = self.control_by_key(control_key)
+                    except TaskError:
+                        engine.forget_served_control(control_key)
+                        continue
+                    self._release_control_globals(engine, control)
+                    released.append(control_key)
+        except Exception as e:  # noqa: BLE001 - best effort: the change already stands
+            self.debug_message(f'Connection {row_id} {why}: releasing the nodes built on it failed: {e}')
+        if released:
+            self.debug_message(
+                f'Connection {row_id} {why}: released the nodes built on it for controls {", ".join(sorted(released))}'
+            )
+        return sorted(released)
+
     def global_key_changed(
         self, control: TaskControl, old_key: str, caller_keys: Sequence[str] = (), config_changed: bool = False
     ) -> None:

@@ -839,3 +839,33 @@ def test_the_handler_is_registered_on_the_data_channel():
 
     assert node_credentials.COMMAND == 'credential.get'
     assert 'credential.get' in task_channel._commands
+
+
+# ==== What was handed out is recorded, for a connection disabled or deleted later ======================
+
+
+@pytest.mark.asyncio
+async def test_a_served_fetch_records_its_row_against_its_control_on_the_engine(keyring):
+    """The engine records the row it handed out and for which control, so a disable or delete can end it."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+    control = _control('row-a')
+    engine = _bound(control)
+
+    await _fetch(engine, 'cid-1')
+
+    assert engine.controls_served_row('row-a') == [control.key]
+    assert engine.controls_served_row('row-b') == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_fetch_records_nothing(keyring):
+    """A row that is not served (here, disabled) is not recorded: nothing was built on it."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+    ref, owner, sealed = keyring.rows['row-a']
+    keyring.rows['row-a'] = (SimpleNamespace(provider='qdrant', fields=ref.fields, status='disabled'), owner, sealed)
+    engine = _bound(_control('row-a'))
+
+    with pytest.raises(RuntimeError):
+        await _fetch(engine, 'cid-1')
+
+    assert engine.controls_served_row('row-a') == []

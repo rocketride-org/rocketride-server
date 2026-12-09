@@ -2565,6 +2565,11 @@ class CredentialsCommands(DAPConn):
             receipt['scopes'] = list(changes['scopes'])
         await _audit(caller, 'update', receipt)
 
+        # Step 7: a connection disabled now ends the nodes built on it (best effort, after the change stands); any
+        # other change reaches a node at its next build, and a refresh's auth_required is the server's, not this
+        if changes.get('status') == 'disabled' and row.status != 'disabled':
+            self._credentials_release(row.id, 'disabled')
+
         body = _listed(updated, reach)
         # A new key goes where the connection's sending fields say: the answer
         # says where, so the person entering it sees where it goes (a place
@@ -2577,6 +2582,25 @@ class CredentialsCommands(DAPConn):
         if warnings:
             body['warnings'] = warnings
         return self.build_response(request, body=body)
+
+    def _credentials_release(self, row_id: str, why: str) -> None:
+        """
+        End the nodes built on a connection just disabled or deleted (``TaskServer.release_served_row``).
+
+        Never raises and never waits on an engine: the change already stands, and its answer goes as before.
+
+        Args:
+            row_id: The row disabled or deleted.
+            why: ``disabled`` or ``deleted``.
+        """
+        server = getattr(self, '_server', None)
+        release = getattr(server, 'release_served_row', None)
+        if release is None:
+            return
+        try:
+            release(row_id, why)
+        except Exception as e:  # noqa: BLE001 - best effort, never the caller's error
+            self.debug_message(f'Connection {row_id} {why}: the nodes built on it were not released: {e}')
 
     async def _credentials_delete(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -2612,4 +2636,7 @@ class CredentialsCommands(DAPConn):
 
         # Step 4: the receipt as soon as the row is gone
         await _audit(caller, 'delete', {'credentialId': row.id, 'type': row.provider, 'scope': row.scope_kind})
+
+        # Step 5: the nodes built on it end (best effort, after the change stands)
+        self._credentials_release(row.id, 'deleted')
         return self.build_response(request, body={'id': row.id})

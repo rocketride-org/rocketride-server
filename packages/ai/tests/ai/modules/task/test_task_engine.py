@@ -5500,3 +5500,18 @@ async def test_the_next_launch_drops_the_last_runs_shares(monkeypatch):
     # The stubbed run started a status loop and wrote a task file: end both
     await t._status_update_task
     await t._launch.cleanup()
+
+
+def test_a_controls_served_rows_go_with_its_hold_and_another_controls_stay():
+    """The record of rows handed out holds no more than the holders: a control's entries go at its release."""
+    t = _task()
+    t._holds = {'=control/' + 'a' * 32: True, '=control/' + 'b' * 32: True}
+    TaskEngine.note_served_row(t, 'row-1', '=control/' + 'a' * 32)
+    TaskEngine.note_served_row(t, 'row-1', '=control/' + 'b' * 32)
+    TaskEngine.note_served_row(t, 'row-2', '=control/' + 'a' * 32)
+
+    TaskEngine.release(t, '=control/' + 'a' * 32)
+
+    assert TaskEngine.controls_served_row(t, 'row-1') == ['=control/' + 'b' * 32]
+    assert TaskEngine.controls_served_row(t, 'row-2') == []
+    assert t._served == {'row-1': {'=control/' + 'b' * 32}}

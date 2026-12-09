@@ -3577,6 +3577,38 @@ class TaskEngine(DAPBase):
         """The controls that let go of this engine while it may still print their credentials (``_lingering``)."""
         return self.__dict__.setdefault('_lingering', set())
 
+    def _served_rows(self) -> Dict[str, Set[str]]:
+        """The connection rows this engine's nodes were handed (``credential.get``), each with its controls' keys."""
+        return self.__dict__.setdefault('_served', {})
+
+    def note_served_row(self, row_id: str, control_key: str) -> None:
+        """
+        Record that a node of this engine was handed the connection ``row_id`` for the control ``control_key``.
+
+        A node builds its client from its connection once, when its IGlobal is built; a connection disabled or
+        deleted later ends the IGlobals built on it (``TaskServer.release_served_row``), which reads this record.
+        A control's entries go when its hold here goes (``release``), so the record holds no more than the
+        controls holding the engine.
+
+        Args:
+            row_id: The keyring row handed out.
+            control_key: The control it was handed for (``TaskControl.key``).
+        """
+        if row_id and control_key:
+            self._served_rows().setdefault(row_id, set()).add(control_key)
+
+    def controls_served_row(self, row_id: str) -> List[str]:
+        """The keys of the controls whose nodes here were handed the connection ``row_id``, sorted."""
+        return sorted(self._served_rows().get(row_id, ()))
+
+    def forget_served_control(self, control_key: str) -> None:
+        """Drop ``control_key`` from the record of rows handed out here (its hold here went)."""
+        served = self._served_rows()
+        for row_id in [row for row, keys in served.items() if control_key in keys]:
+            served[row_id].discard(control_key)
+            if not served[row_id]:
+                del served[row_id]
+
     def masking_keys(self) -> List[str]:
         """
         The controls whose credentials an engine-level line of this engine may quote.
@@ -5900,9 +5932,11 @@ class TaskEngine(DAPBase):
         Returns:
             The number of holds that remain.
         """
-        # Step 1: the hold, if the control had one here, and every binding of the control
+        # Step 1: the hold, if the control had one here, and every binding of the control; the rows its nodes
+        # were handed here are no longer this engine's to release (note_served_row)
         held = control_key in self._holds
         self._holds.pop(control_key, None)
+        self.forget_served_control(control_key)
         for correlation_id in [cid for cid, binding in self._bindings.items() if binding.control_key == control_key]:
             self.end_binding(correlation_id)
 
