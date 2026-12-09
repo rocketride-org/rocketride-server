@@ -197,6 +197,25 @@ chat -> agent (RocketRide Wave) -> response
 
 **Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY`, `ROCKETRIDE_GUILD_KEY_ID`, `ROCKETRIDE_GUILD_KEY_SECRET`, `ROCKETRIDE_GUILD_OWNER`, `ROCKETRIDE_GUILD_WORKSPACE`, `ROCKETRIDE_GUILD_AGENT`
 
+### floo-agent.pipe
+
+**Deploy and manage an app on [Floo](https://getfloo.com) through its remote MCP server.**
+
+```text
+chat -> agent (RocketRide Wave) -> response
+                 |
+          +------+------+
+          |      |      |
+         LLM  Memory  Floo (tool)
+```
+
+- The agent acts on your Floo account via the `floo.*` tools exposed by the generic `tool_mcp_client` node: `list_orgs`, `list_apps`, `create_app`, `plan_deploy`, `list_deploys`, `get_logs`, and `set_env_var`
+- Ask it to create an app, plan and run a deploy, set an env var, or check a failed deploy's logs; the agent is told to plan deploys before running them and to confirm destructive changes
+- Floo is a platform that runs agents' web apps in production: hosting, Postgres, auth, scheduled jobs and storage, managed through MCP. See the [Floo MCP guide](https://getfloo.com/docs/guides/mcp) for the full tool list
+- The node connects over Streamable HTTP to `https://api.getfloo.com/mcp` and sends your Floo API key as a bearer token; create a key in your Floo account and set it as `FLOO_KEY`
+
+**Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY`, `FLOO_KEY`
+
 ## Getting Started
 
 1. Copy a template to your project directory
