@@ -477,11 +477,23 @@ def test_10000_bindings_on_one_slot_leave_no_instance_behind(endpoint):
 
 
 # How many times the per-class method probe is repeated inside one
-# construction when the regression is simulated. One probe over the response
-# class's names may be too small to separate from a construction that is a
-# handful of engine calls; if a run shows the measured ratio near the factor
-# the test asserts, this is what moves, not the factor.
-PROBES_PER_CONSTRUCTION = 1
+# construction when the regression is simulated, and the number is measured
+# rather than chosen.
+#
+# One probe was too small, as the first run showed: constructing an instance
+# cost 10.5 us and one probe over the response class's 70 names added 9.2 us,
+# so the ratio was 1.9 against the factor of 4 this test asserts - the test
+# failed with the engine behaving correctly. Eight probes put the expensive
+# side near 84 us and the ratio near 8, which is twice the factor, so a
+# runner twice as noisy as that one still separates the two.
+#
+# The arithmetic, so the next person can redo it rather than guess: the
+# construction's own cost is fixed and each probe adds about the same, so
+# expensive(k) is roughly cheap + k * (one probe), and the ratio is that over
+# cheap. If a later run shows the ratio drifting back toward the factor, THIS
+# is what moves - raising it costs only test time, while lowering the factor
+# would weaken what the test asks.
+PROBES_PER_CONSTRUCTION = 8
 
 
 def _per_instance_cost(endpoint, rounds=200, n=20):
