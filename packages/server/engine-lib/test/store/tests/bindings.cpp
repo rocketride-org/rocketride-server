@@ -2540,12 +2540,23 @@ TEST_CASE("store::concurrent calls over Python nodes") {
                       "being put back");
         REQUIRE(held->driving.load() == 0);
 
-        // The thread ending the binding is never refused: a node's
-        // endInstance writes on into the next node
+        // The pipe's own ending marks admit nothing on their own: they
+        // outlive the put that set them, so a thread whose put has returned
+        // is refused like any other
         held->endingThread = std::this_thread::get_id();
         held->endingGeneration = generation;
-        REQUIRE_NO_ERROR(held->open(entry));
-        REQUIRE_NO_ERROR(held->close());
+        REQUIRE_ERROR(held->open(entry), Ec::InvalidCommand,
+                      "being put back");
+        REQUIRE(held->driving.load() == 0);
+
+        // The thread ending the binding, inside its ending scope (putPipe()
+        // holds one while it runs), is never refused: a node's endInstance
+        // writes on into the next node
+        {
+            EndingScope ending{held.get(), generation};
+            REQUIRE_NO_ERROR(held->open(entry));
+            REQUIRE_NO_ERROR(held->close());
+        }
 
         // Unclaimed, the binding is put back as usual
         held->endingGeneration = 0;
