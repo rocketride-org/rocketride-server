@@ -14,16 +14,23 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The access token is a required secret the
-	//		account variable supplies.
+	//		Local property definitions. The access token is a secret the account
+	//		variable supplies, or an Oura connection when it is left empty.
 	//
 	"propertyDefinitions": {
 		"oura.token": {
 			"type": "string",
 			"title": "Access Token",
-			"description": "Oura API bearer token: an OAuth2 access token from a registered app at cloud.ouraring.com (personal access tokens were deprecated in Dec 2025; previously issued ones still work). Grants read-only access to the token owner's data.",
+			"description": "Oura API bearer token: an OAuth2 access token from a registered app at cloud.ouraring.com (personal access tokens were deprecated in Dec 2025; previously issued ones still work). Grants read-only access to the token owner's data. Leave it empty to use an Oura connection (Settings > Agent Connections) instead.",
 			"secret": true,
 			"env": "ROCKETRIDE_OURA_TOKEN",
+			"optional": true
+		},
+		"oura_connection.token": {
+			"type": "string",
+			"title": "Access Token",
+			"description": "Oura API bearer token: an OAuth2 access token from a registered app at cloud.ouraring.com (personal access tokens were deprecated in Dec 2025; previously issued ones still work). Grants read-only access to the token owner's data.",
+			"secret": true,
 			"required": true
 		}
 	},
