@@ -48,7 +48,7 @@ services:
         # Use service_healthy if your deployment always requires ChromaDB.
         condition: service_started
     healthcheck:
-      test: ['CMD', 'curl', '-f', 'http://localhost:5565/ping']
+      test: ['CMD', 'curl', '-f', 'http://localhost:5565/version']
       interval: 30s
       timeout: 5s
       start_period: 10s
