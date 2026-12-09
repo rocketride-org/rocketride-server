@@ -198,10 +198,15 @@ class SystemTrustAdapter(HTTPAdapter):
     pool and never touches that context.
     """
 
-    def __init__(self) -> None:
-        """Build the verifying context once: the system's store and the operator's CA, then certifi's bundle."""
-        # roots_pem() is certifi's bundle with the operator's CA beside it
-        self._context = ssl_context(system_store=True, extra_pem=roots_pem())
+    def __init__(self, ca_pem: str = '') -> None:
+        """
+        Build the verifying context once: the system's store and the operator's CA, then certifi's bundle.
+
+        Args:
+            ca_pem: A Guild connection's own CA certificates (PEM), trusted beside the rest; '' for none.
+        """
+        # roots_pem() is certifi's bundle with the operator's CA (and a connection's own) beside it
+        self._context = ssl_context(system_store=True, extra_pem=roots_pem(extra_pem=ca_pem))
         super().__init__()
 
     def build_connection_pool_key_attributes(self, request, verify, cert=None):  # noqa: ANN001, ANN201
@@ -219,19 +224,20 @@ class SystemTrustAdapter(HTTPAdapter):
             conn.ca_cert_dir = None
 
 
-def open_http_session(key_id: str, key_secret: str) -> requests.Session:
+def open_http_session(key_id: str, key_secret: str, ca_pem: str = '') -> requests.Session:
     """Build the one HTTP session a caller's Guild calls share.
 
     The session carries the trigger API key as HTTP Basic auth (the key id is
     the username, the key secret the password) and reads nothing from the
     process environment: no proxy, ``.netrc``, ``REQUESTS_CA_BUNDLE`` or
     ``CURL_CA_BUNDLE``. HTTPS is verified against the system's certificate
-    store and certifi's bundle (``SystemTrustAdapter``). It keeps no cookie
-    from one call for the next, as the per-call requests it replaces did not.
-    The owner closes it when the pipeline ends.
+    store and certifi's bundle (``SystemTrustAdapter``), with a Guild
+    connection's own CA beside them when it names one (``ca_pem``). It keeps no
+    cookie from one call for the next, as the per-call requests it replaces did
+    not. The owner closes it when the pipeline ends.
     """
     http = no_cookie_session()
-    http.mount('https://', SystemTrustAdapter())
+    http.mount('https://', SystemTrustAdapter(ca_pem))
     http.auth = (key_id, key_secret)
     return http
 
@@ -255,7 +261,10 @@ def call(
     """
     key_id, key_secret = http.auth or ('', '')
     if not key_id or not key_secret:
-        raise ValueError("Guild API key is required. Set the node's API Key ID and API Key Secret.")
+        raise ValueError(
+            'Guild API key is required. Set the API Key ID and API Key Secret in the node '
+            'config, or leave both empty and choose a Guild connection for the node.'
+        )
 
     url = f'{base_url.rstrip("/")}{path}'
     headers = {'accept': 'application/json'}
