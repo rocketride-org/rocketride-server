@@ -54,7 +54,7 @@ Both are optional. Unset, the nodes connect exactly as before.
 
 A listed node builds its clients through the helpers. A library inside it that opens connections with a transport of its own can still go direct (see *Not covered yet*). In every node's code, a proxy, trust roots or certificate checking written by hand is refused before the code ships.
 
-With an `https://` proxy, the clients built on Python's `urllib` cannot reach it without sending its login in clear, so they connect directly and log a warning once. These are the Microsoft 365 nodes, the Google Workspace token refresh and the image orientation model download. An `http://` proxy carries all of them.
+The clients built on Python's `urllib` (the Microsoft 365 nodes, the Google Workspace token refresh and the image orientation model download) take an `https://` proxy too. They open TLS to the proxy, verified with the usual roots plus `RR_OUTBOUND_CA_FILE`, send the tunnel request and the proxy's login inside it, and then open the target's TLS through the tunnel. A proxy whose certificate neither the usual roots nor `RR_OUTBOUND_CA_FILE` trusts is refused, naming `RR_OUTBOUND_CA_FILE`, before anything is sent. Before this release these clients connected directly with an `https://` proxy and logged a warning.
 
 **The pipelines' environment.** The server passes these variables from its own environment to pipeline processes: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `FTP_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`.
 
