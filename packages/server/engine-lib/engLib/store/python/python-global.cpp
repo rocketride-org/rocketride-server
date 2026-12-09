@@ -447,22 +447,8 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
     // one now, and a secret a pipeline holds it holds in plain sight - a
     // connection is how one stays out of a pipeline.
     //
-    // What is left is to refuse rather than hand a node an empty secret: a
-    // setting listed as sealed with no value beside it would build this
-    // IGlobal with nothing where its secret belongs
-    // The block's SHAPE first: this path never reaches validate, so a
-    // secureParameters that is a string or a list arrived here unexamined
-    // and built an IGlobal for a config that could not work
-    if (auto ccode =
-            pipeline::PipelineConfig::validateSecureParameters(connConfig))
-        return APERR(ccode, "IGlobal", slot.key.text(), "config of",
-                     pipeType.id, ccode.message());
-
-    if (auto ccode = pipeline::PipelineConfig::refuseSealedOnlyValues(
-            connConfig, pipeType.id))
-        return APERR(ccode, "IGlobal", slot.key.text(), "config of",
-                     pipeType.id, ccode.message());
-
+    // Nothing is opened, checked or refused here either: a sealed block in
+    // this config is ignored, as it is everywhere else now
     const auto python = localfcn()->Error {
         // Create the IGlobal of this slot
         slot.global = m_pyGlobalClass();

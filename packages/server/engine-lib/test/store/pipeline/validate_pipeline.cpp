@@ -44,7 +44,7 @@ TEST_CASE("store::validatePipeline") {
     // A pipeline the canvas could draw: webhook -> parse -> extract_data, which
     // calls llm_openai -> chunker -> response
     json::Value root = R"({
-        "pipeline": {
+        "pipeline": { "schema": 2,
             "source": "webhook_1",
             "version": 1,
             "components": [
@@ -282,7 +282,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
 
     SECTION("a list where a component's id belongs") {
         auto answer = validatePipelineOrComponent(R"({
-            "pipeline": {"source": "a", "components": [
+            "pipeline": { "schema": 2,"source": "a", "components": [
                 {"id": ["a"], "provider": "webhook", "config": {}}
             ]}
         })"_json);
@@ -293,7 +293,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
 
     SECTION("a list where a provider belongs") {
         auto answer = validatePipelineOrComponent(R"({
-            "pipeline": {"source": "a", "components": [
+            "pipeline": { "schema": 2,"source": "a", "components": [
                 {"id": "a", "provider": ["webhook"], "config": {}}
             ]}
         })"_json);
@@ -305,7 +305,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
         // This one reached the encrypt walk, where config["type"] on a
         // string threw
         auto answer = validatePipelineOrComponent(R"({
-            "pipeline": {"source": "a", "components": [
+            "pipeline": { "schema": 2,"source": "a", "components": [
                 {"id": "a", "provider": "webhook", "config": "text"}
             ]}
         })"_json);
@@ -315,7 +315,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
 
     SECTION("a component entry that is not an object at all") {
         auto answer = validatePipelineOrComponent(R"({
-            "pipeline": {"source": "a", "components": ["not a component"]}
+            "pipeline": { "schema": 2,"source": "a", "components": ["not a component"]}
         })"_json);
         REQUIRE_NO_ERROR(answer);
         REQUIRE_FALSE(reported(*answer).empty());
@@ -347,7 +347,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
         json::Value root = R"({
             "errors": "mine",
             "warnings": 7,
-            "pipeline": {"source": "a", "components": [
+            "pipeline": { "schema": 2,"source": "a", "components": [
                 {"id": "a", "provider": "no_such_provider", "config": {}}
             ]}
         })"_json;
@@ -357,16 +357,30 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
         REQUIRE((*answer)["errors"].isArray());
     }
 
-    SECTION("a version 0 pipeline whose parameters is not an object") {
-        // upgradeComponent asked parameters for a member, and isMember on a
-        // string throws. validate runs at every start, so this reached a run
+    SECTION("a `version` member is ignored, and nothing reads parameters") {
+        // THIS SECTION USED TO PIN A CRASH. upgradeComponent asked
+        // `parameters` for a member to decide how to convert an older
+        // pipeline, and isMember on a string throws - which validate
+        // reached at every start.
+        //
+        // Nothing converts now: upgradeComponent is gone and `version` is
+        // not read. So the shape that used to crash simply loads, which is
+        // the behaviour worth pinning in its place. The pipeline still
+        // carries its version, because a stored one may and it is ignored
+        // rather than refused
         auto answer = validatePipelineOrComponent(R"({
-            "pipeline": {"version": 0, "source": "a", "components": [
+            "pipeline": { "schema": 2, "version": 0, "source": "a",
+                          "components": [
                 {"id": "a", "provider": "gmail",
                  "config": {"type": "gmail", "parameters": "text"}}
             ]}
         })"_json);
-        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+        REQUIRE_NO_ERROR(answer);
+        REQUIRE(reported(*answer).empty());
+
+        // And the version it carried is still there, untouched: the engine
+        // no longer stamps it either
+        REQUIRE((*answer)["pipeline"]["version"].asInt() == 0);
     }
 }
 
@@ -380,7 +394,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
 //-----------------------------------------------------------------------------
 TEST_CASE("store::validatePipeline::echoesTheConfigUnchanged") {
     json::Value root = R"({
-        "pipeline": {"source": "a", "components": [
+        "pipeline": { "schema": 2,"source": "a", "components": [
             {"id": "a", "provider": "webhook", "config": {}}
         ]}
     })"_json;
@@ -423,7 +437,7 @@ TEST_CASE("store::validatePipeline::echoesTheConfigUnchanged") {
 //-----------------------------------------------------------------------------
 TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
     const auto pipelineWith = [](TextView typeJson) {
-        return _ts(R"({"pipeline": {"source": "a", "components": [
+        return _ts(R"({"pipeline": { "schema": 2,"source": "a", "components": [
             {"id": "a", "provider": "webhook",
              "config": {"type": )",
                    typeJson, R"(}}
@@ -528,7 +542,7 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
         // The other half of the same read: when there is no string type, the
         // walk fell back to component["provider"].asString()
         auto answer = validatePipelineOrComponent(R"({
-            "pipeline": {"source": "a", "components": [
+            "pipeline": { "schema": 2,"source": "a", "components": [
                 {"id": "a", "provider": {"name": "webhook"}, "config": {}}
             ]}
         })"_json);
@@ -561,7 +575,7 @@ TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
     };
 
     SECTION("the whole-pipeline form refuses it, and returns no plain value") {
-        json::Value root = R"({"pipeline": {"source": "a",
+        json::Value root = R"({"pipeline": { "schema": 2,"source": "a",
             "components": [{"id": "a", "provider": "webhook",
                             "config": {}}]}})"_json;
         root["pipeline"]["components"][json::ArrayIndex(0)]["config"] =

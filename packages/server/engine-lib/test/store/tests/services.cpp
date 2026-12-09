@@ -636,7 +636,7 @@ TEST_CASE("store::Services::secureParameters") {
     auto def = resolveDefinition(
         fixture(definitions, R"(["fx.token", "fx.mode", "fx.plain"])"_json));
     REQUIRE_NO_ERROR(def);
-    const auto &secure = def->secureParameters;
+    const auto &secure = def->flaggedPaths;
 
     SECTION("a secret root leaf is registered under its name") {
         REQUIRE(secure.count("token") == 1u);
@@ -702,7 +702,7 @@ TEST_CASE("store::Services::secureParameters") {
         auto overridden = resolveDefinition(fixture(
             definitions, R"([{ "base": "fx.plain", "secret": true }])"_json));
         REQUIRE_NO_ERROR(overridden);
-        REQUIRE(overridden->secureParameters.at("plain") == PARAM_TYPE::SECURE);
+        REQUIRE(overridden->flaggedPaths.at("plain") == PARAM_TYPE::SECURE);
     }
 }
 
@@ -820,8 +820,8 @@ TEST_CASE("store::Services::credentials") {
     }
 
     SECTION("its secrets are not registered for the node's config") {
-        REQUIRE(def->secureParameters.size() == 1u);
-        CHECK(def->secureParameters.count("token") == 1u);
+        REQUIRE(def->flaggedPaths.size() == 1u);
+        CHECK(def->flaggedPaths.count("token") == 1u);
     }
 
     SECTION("a parameter among its fields is a load error") {
@@ -2220,8 +2220,8 @@ TEST_CASE("store::Services::custom") {
         CHECK(cloud["properties"][0]["path"] == "host");
 
         // The secret leaf is registered by its path
-        REQUIRE((*def)->secureParameters.count("apikey"));
-        CHECK((*def)->secureParameters.at("apikey") == PARAM_TYPE::SECURE);
+        REQUIRE((*def)->flaggedPaths.count("apikey"));
+        CHECK((*def)->flaggedPaths.at("apikey") == PARAM_TYPE::SECURE);
     }
 
     SECTION("custom services: defaults") {
@@ -2647,7 +2647,7 @@ Text registeredType() {
 // separate piece of work, node by node, as each one's key moves to a
 // connection.
 //
-// It walks the REGISTERED map (def->secureParameters, SECURE entries) rather
+// It walks the REGISTERED map (def->flaggedPaths, SECURE entries) rather
 // than the service FILES, which matters: a walk of the files misses a secret
 // declared in a differently-named file (services.sharepoint.json) and one
 // inherited through a base definition (llm_bedrock's aws.*, pinecone's and
@@ -2679,7 +2679,7 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
             unreadable.push_back(Text{type});
             continue;
         }
-        for (const auto &[path, kind] : (*def)->secureParameters)
+        for (const auto &[path, kind] : (*def)->flaggedPaths)
             if (kind == PARAM_TYPE::SECURE)
                 found.push_back(_ts(Text{type}, " ", path));
     }

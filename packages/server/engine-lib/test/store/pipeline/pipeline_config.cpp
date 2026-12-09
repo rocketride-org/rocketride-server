@@ -28,7 +28,7 @@ using namespace engine::store::pipeline;
 
 TEST_CASE("PipelineConfig") {
     PipelineConfig config(R"({
-        "pipeline": {
+        "pipeline": { "schema": 2,
             "source": "source_1",
             "version": 1,
             "components": [
@@ -422,159 +422,125 @@ TEST_CASE("PipelineConfig") {
         }
     }
 }
-
 //-----------------------------------------------------------------------------
-// A secureParameters block of the wrong SHAPE fails the config rather than
-// being skipped. Nothing opens such a block any more, but a stored pipeline
-// can still carry one, and a shape the engine cannot read is a config it
-// cannot judge: it is refused, naming what is wrong, where a skip would let
-// an unreadable block through as though it said nothing.
+// THE PIPELINE MUST SAY WHICH SHAPE IT IS IN
+//
+// `schema: 2` is a member of the PIPELINE object, at its root beside
+// `components`, so in a task file it is read at config.pipeline.schema - the
+// same member the server writes and the same one the server's own rule reads.
+// A task carries no marker of its own.
+//
+// Required because nothing converts an older shape any more: the engine reads
+// one format, so a pipeline that does not say it is in that format cannot be
+// run on a guess.
 //-----------------------------------------------------------------------------
-TEST_CASE("PipelineConfig::secureParameters::malformedBlockRefused") {
-    struct Shape {
-        const char *what;
-        json::Value block;
-        const char *says;
+TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
+    const auto pipelineWith = [](TextView marker) {
+        return _ts(R"({"pipeline": {)", marker,
+                   R"("source": "s",
+            "components": [{"id": "s", "provider": "webhook", "config": {}}]}})");
     };
 
-    const std::vector<Shape> shapes = {
-        {"the block is a string", R"("x")"_json,
-         "'secureParameters' must be an object"},
-        {"the block is an array", R"([1])"_json,
-         "'secureParameters' must be an object"},
-        {"secure is not an array", R"({"secure":"nope","token":"t"})"_json,
-         "'secureParameters' must have a 'secure' array"},
-        {"secure is missing", R"({"token":"t"})"_json,
-         "'secureParameters' must have a 'secure' array"},
-        {"token is not a string", R"({"secure":[],"token":{}})"_json,
-         "'secureParameters' must have a 'token' string"},
-        {"token is missing", R"({"secure":[]})"_json,
-         "'secureParameters' must have a 'token' string"},
-    };
+    SECTION("the marker, and the sentence says what to add") {
+        PipelineConfig config(pipelineWith(""));
+        auto ccode = config.validate(false);
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "schema");
+        // The sentence tells the person what to write, not merely that
+        // something is wrong
+        REQUIRE(ccode.message().find("2") != Text::npos);
+    }
 
-    for (const auto &shape : shapes) {
-        json::Value config = R"({})"_json;
-        config["secureParameters"] = shape.block;
+    SECTION("exactly 2, as an integer") {
+        for (auto marker : {
+                 R"("schema": 1,)",
+                 R"("schema": 3,)",
+                 R"("schema": "2",)",
+                 R"("schema": 2.0,)",
+                 R"("schema": null,)",
+             }) {
+            INFO(marker);
+            PipelineConfig config(pipelineWith(marker));
+            REQUIRE_ERROR(config.validate(false), Ec::InvalidParam, "schema");
+        }
+    }
 
-        INFO(shape.what);
-        REQUIRE_ERROR(PipelineConfig::validateSecureParameters(config),
-                      Ec::InvalidParam, shape.says);
+    SECTION("a BOOL is refused, which an int test alone would accept") {
+        // `true` reads as 1 through an integer accessor on this json, so
+        // without an explicit bool test a pipeline could be marked by
+        // accident. 2.0 is refused for the same reason: a marker is written,
+        // not computed
+        PipelineConfig config(pipelineWith(R"("schema": true,)"));
+        REQUIRE_ERROR(config.validate(false), Ec::InvalidParam, "schema");
+    }
+
+    SECTION("the marker present and correct: accepted") {
+        PipelineConfig config(pipelineWith(R"("schema": 2,)"));
+        REQUIRE_NO_ERROR(config.validate(false));
     }
 }
 
 //-----------------------------------------------------------------------------
-// A SETTING THAT EXISTS ONLY AS A SEALED VALUE CANNOT RUN.
+// A SEALED BLOCK IS NOT READ AT ALL: NOT OPENED, NOT CHECKED, NOT REFUSED.
 //
-// The engine no longer opens a sealed secret, so a stored pipeline whose
-// setting was saved as one has nothing where its secret belongs. That is
-// refused, naming the node and the setting, so the person is told to enter the
-// value again or point the node at a connection - and refused at the config
-// read AND at validate, through the one function, so they meet it when they
-// save rather than first at a run.
+// Two refusals used to live here and both are gone with the conversion work:
+// the block's SHAPE (an object, with a `secure` array and a `token` string),
+// and a setting listed as sealed with no plain value beside it. Nothing in
+// the engine seals a value and nothing opens one, so the block means nothing
+// to it: a stored pipeline keeps whatever it carries, and the engine ignores
+// it.
 //
-// A block whose listed settings all still have a plain value beside them is
-// NOT refused: nothing is missing, and the block is ignored.
+// These sections are the NEW SILENCE, in place of the cases that pinned
+// those refusals. They are deliberately the shapes that used to be refused -
+// a malformed block, and a setting listed with no value beside it - because
+// those are the pipelines whose behaviour changed, and they must now load.
 //-----------------------------------------------------------------------------
-TEST_CASE("PipelineConfig::secureParameters::sealedOnlyValueRefused") {
-    SECTION("a listed setting with no value beside it: refused, named") {
-        json::Value config =
-            R"({"secureParameters":{"secure":["apikey"],"token":"t"}})"_json;
+TEST_CASE("PipelineConfig::a sealed block is ignored, whatever shape it is in") {
+    // A pipeline that is otherwise valid, so the only thing under test is
+    // what the block does to it
+    const auto pipelineWith = [](TextView block) {
+        return _ts(R"({"pipeline": {"schema": 2, "source": "s",
+            "components": [{"id": "s", "provider": "webhook",
+                            "config": {"secureParameters": )",
+                   block, R"(}}]}})");
+    };
 
-        auto ccode = PipelineConfig::refuseSealedOnlyValues(config, "llm_1");
-        REQUIRE(ccode);
-        REQUIRE(ccode == Ec::InvalidParam);
-        // The node and the setting, and no value: there is none to leak, but
-        // the sentence must still name where to look
-        REQUIRE(ccode.message().find("llm_1") != Text::npos);
-        REQUIRE(ccode.message().find("apikey") != Text::npos);
-        REQUIRE(ccode.message().find("connection") != Text::npos);
+    SECTION("a MALFORMED block no longer fails the config") {
+        // Every shape the old rule refused, one at a time. Each of these
+        // used to be an error naming what was wrong with the block
+        for (auto block : {
+                 R"("a string")",
+                 R"([1])",
+                 R"({"secure": "not an array", "token": "t"})",
+                 R"({"token": "t"})",
+                 R"({"secure": [], "token": {}})",
+                 R"({"secure": []})",
+             }) {
+            INFO(block);
+            PipelineConfig config(pipelineWith(block));
+            REQUIRE_NO_ERROR(config.validate(false));
+        }
     }
 
-    SECTION("a nested listed setting, by its path") {
-        json::Value config =
-            R"({"secureParameters":{"secure":["cloud.apikey"],"token":"t"}})"_json;
-
-        auto ccode = PipelineConfig::refuseSealedOnlyValues(config, "store_1");
-        REQUIRE(ccode);
-        REQUIRE(ccode.message().find("cloud.apikey") != Text::npos);
+    SECTION("a setting listed as sealed with NO value beside it loads") {
+        // This is the one that used to be refused with "enter the value
+        // again, or point the node at a connection". The engine no longer
+        // has an opinion: the pipeline loads, and a setting that genuinely
+        // has no value anywhere is the required-key check's business, which
+        // is not about sealed blocks and never was
+        PipelineConfig config(
+            pipelineWith(R"({"secure": ["apikey"], "token": "t"})"));
+        REQUIRE_NO_ERROR(config.validate(false));
     }
 
-    SECTION("a plain value beside it: not refused, the block ignored") {
-        json::Value config =
-            R"({"apikey":"k-1",
-                "secureParameters":{"secure":["apikey"],"token":"t"}})"_json;
+    SECTION("and the block is left exactly where it sits") {
+        // Ignored, not stripped: validate does not rewrite a stored
+        // pipeline to suit itself
+        PipelineConfig config(
+            pipelineWith(R"({"secure": ["apikey"], "token": "t"})"));
+        REQUIRE_NO_ERROR(config.validate(false));
 
-        REQUIRE_NO_ERROR(
-            PipelineConfig::refuseSealedOnlyValues(config, "llm_1"));
-        // The block is left exactly as it was: this function judges, it does
-        // not rewrite
-        REQUIRE(config.isMember("secureParameters"));
-    }
-
-    SECTION("an EMPTY secure list with a leftover token: not refused") {
-        // THE SHAPE EVERY STORED PIPELINE IN THIS REPOSITORY ACTUALLY HAS.
-        // Nine test pipelines carry a secureParameters block, and every one
-        // of them lists nothing and keeps a token: no setting is named, so
-        // nothing can be missing, and they must load exactly as before.
-        //
-        // This section is what makes that claim checkable. Without it the
-        // rule's cases covered a listed setting with and without a value
-        // and said nothing about a block that lists none - the one shape
-        // the repository's own fixtures are in
-        json::Value config =
-            R"({"secureParameters":{"secure":[],"token":"leftover"}})"_json;
-
-        REQUIRE_NO_ERROR(
-            PipelineConfig::refuseSealedOnlyValues(config, "llm_1"));
-        REQUIRE(config.isMember("secureParameters"));
-    }
-
-    SECTION("a nested plain value beside it: not refused") {
-        json::Value config =
-            R"({"cloud":{"apikey":"k-1"},
-                "secureParameters":{"secure":["cloud.apikey"],"token":"t"}})"_json;
-
-        REQUIRE_NO_ERROR(
-            PipelineConfig::refuseSealedOnlyValues(config, "store_1"));
-    }
-
-    SECTION("an empty secure list, and no block at all: nothing to refuse") {
-        json::Value empty =
-            R"({"secureParameters":{"secure":[],"token":"t"}})"_json;
-        REQUIRE_NO_ERROR(PipelineConfig::refuseSealedOnlyValues(empty, "c1"));
-
-        json::Value none = R"({"apikey":"k-1"})"_json;
-        REQUIRE_NO_ERROR(PipelineConfig::refuseSealedOnlyValues(none, "c1"));
-    }
-
-    SECTION("a malformed block is left to validateSecureParameters") {
-        // Two refusals of one block would say different things about the same
-        // config, so this one stays silent on a shape it cannot read
-        json::Value stringBlock = R"({"secureParameters":"x"})"_json;
-        REQUIRE_NO_ERROR(
-            PipelineConfig::refuseSealedOnlyValues(stringBlock, "c1"));
-        REQUIRE(PipelineConfig::validateSecureParameters(stringBlock));
-    }
-
-    SECTION("the whole component config, through validate") {
-        // The same refusal a config read makes, reached the way a person does
-        PipelineConfig config(R"({
-            "pipeline": {
-                "source": "src_1",
-                "components": [
-                    {"id": "src_1", "provider": "webhook",
-                     "config": {"type": "webhook"}},
-                    {"id": "llm_1", "provider": "llm_openai",
-                     "config": {"type": "llm_openai",
-                                "secureParameters": {"secure": ["apikey"],
-                                                     "token": "t"}}}
-                ]
-            }
-        })"_json);
-
-        auto ccode = config.validate();
-        REQUIRE(ccode);
-        REQUIRE(ccode.message().find("llm_1") != Text::npos);
-        REQUIRE(ccode.message().find("apikey") != Text::npos);
+        auto &stored = config.root()["pipeline"]["components"][0u]["config"];
+        REQUIRE(stored.isMember("secureParameters"));
+        REQUIRE(stored["secureParameters"]["token"].asString() == "t");
     }
 }

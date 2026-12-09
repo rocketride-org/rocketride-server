@@ -85,26 +85,11 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
                      "specified");
 
     // A STORED SEALED VALUE IS NOT OPENED HERE ANY MORE. This read used to
-    // decrypt the config's sealed block and put each value back at its
-    // registered path; nothing seals one now, and nothing opens one. What is
-    // left to do is refuse a config that cannot run: a setting listed as
-    // sealed with no plain value beside it would start its node with nothing
-    // where its secret belongs. The same refusal validate makes, so a person
-    // meets it when they save rather than first at a run
-    // THE BLOCK'S SHAPE FIRST, because nothing else on this path asks. A
-    // secureParameters that is a string or a list was refused by validate
-    // and accepted here, so a pipeline that could never run reported itself
-    // ready and failed at every send. Two questions, each answering for
-    // itself: what is malformed, then what has no value beside it
-    if (ccode = store::pipeline::PipelineConfig::validateSecureParameters(
-            config.serviceConfig))
-        return ccode;
-
-    if (ccode = store::pipeline::PipelineConfig::refuseSealedOnlyValues(
-            config.serviceConfig, config.name))
-        return ccode;
-
-    // Save the decrypted parameters
+    // NOTHING IS OPENED, CHECKED OR REFUSED HERE for a sealed block. The
+    // engine neither seals a value nor opens one, so a `secureParameters`
+    // block a stored pipeline still carries is left where it sits and
+    // ignored on this path as on every other
+    // Save the parameters
     if (auto ccode =
             config.serviceConfig.lookupAssign("parameters", config.parameters))
         return ccode;
