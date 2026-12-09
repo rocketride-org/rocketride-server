@@ -185,40 +185,93 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
         REQUIRE_FALSE(ccode.message().contains("SECRET]"));
     }
 
+    SECTION("escaped, which is why the checks are made on the tree") {
+        // A JSON ESCAPE IN THE MACRO'S OWN LETTERS. The bytes are never the
+        // macro and never become it; the decoded string this parses to is
+        // "$ENV[SECRET]" and is the macro exactly. Anything that reads the
+        // task's TEXT walks past this, which is why every pass here reads a
+        // tree - the same object the engine substitutes over
+        auto ccode = task::refuseEnvMacroInText(
+            R"({"config": {"k": "$ENV[SECRET]"}})");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "config.k");
+    }
+
     SECTION("once the task's OWN vars block is substituted") {
-        // Two spellings of the same trick: the macro is split at a different
-        // place each time, and neither text contains "$env[" as written
+        // Three spellings of one trick: the macro is assembled by a
+        // substitution, so no spelling of it is present until the engine's
+        // own pass has run
         SECTION("split inside the word") {
             REQUIRE_ERROR(
                 task::refuseEnvMacroInText(
                     R"({"vars": {"t": ""}, "config": {"k": "$E%t%NV[SECRET]"}})"),
-                Ec::InvalidParam, "vars");
+                Ec::InvalidParam, "the task's own vars");
         }
         SECTION("the whole head supplied by the var") {
             REQUIRE_ERROR(
                 task::refuseEnvMacroInText(
                     R"({"vars": {"t": "$ENV"}, "config": {"k": "%t%[SECRET]"}})"),
-                Ec::InvalidParam, "vars");
+                Ec::InvalidParam, "the task's own vars");
+        }
+        SECTION("split inside the word AND escaped") {
+            // Both tricks at once: the substitution hides it from a reader
+            // of the decoded string, and the escape hides it from a reader
+            // of the bytes. The only place it is visible is the decoded
+            // tree AFTER the substitution, which is where this looks
+            REQUIRE_ERROR(
+                task::refuseEnvMacroInText(
+                    R"({"vars": {"t": ""}, "config": {"k": "$E%t%NV[SECRET]"}})"),
+                Ec::InvalidParam, "the task's own vars");
         }
     }
 
     SECTION("once THIS ENGINE's vars are substituted") {
-        // The other bypass: the task names no var of its own, and leans on
-        // one of the engine's - %trace% is in every engine's table
+        // The task names no var of its own and leans on one of the engine's
+        // - %trace% is in every engine's table
+        SECTION("plain") {
+            ::engine::config::vars().add("trace", "");
+            auto ccode = task::refuseEnvMacroInText(
+                R"({"config": {"k": "$E%trace%NV[SECRET]"}})");
+            ::engine::config::vars() = engineVars;
+            REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
+        }
+        SECTION("and escaped") {
+            ::engine::config::vars().add("trace", "");
+            auto ccode = task::refuseEnvMacroInText(
+                R"({"config": {"k": "$E%trace%NV[SECRET]"}})");
+            ::engine::config::vars() = engineVars;
+            REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
+        }
+    }
+
+    SECTION("a vars value carrying a %name% of its own, formed across BOTH passes") {
+        // Vars::add does not substitute into a value, so "%trace%" survives
+        // in the table: the task's pass puts it into the string and the
+        // engine's pass substitutes it. Two passes to form one macro, which
+        // is exactly what the engine's two passes produce - and the reason
+        // the chain here is those two in that order rather than a loop
         ::engine::config::vars().add("trace", "");
         auto ccode = task::refuseEnvMacroInText(
-            R"({"config": {"k": "$E%trace%NV[SECRET]"}})");
+            R"({"vars": {"head": "$E%trace%NV"}, "config": {"k": "%head%[SECRET]"}})");
         ::engine::config::vars() = engineVars;
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
     }
 
-    SECTION("split across a vars value and the body") {
-        // Neither half is the macro and neither half is in the same string:
-        // the tree walk cannot see this one at all, and the text pass does
+    SECTION("a macro built into a value from a vars value") {
         REQUIRE_ERROR(
             task::refuseEnvMacroInText(
                 R"({"vars": {"head": "$EN"}, "config": {"k": "%head%V[SECRET]"}})"),
-            Ec::InvalidParam, "vars");
+            Ec::InvalidParam, "the task's own vars");
+    }
+
+    SECTION("a member NAME, which no pass can reach and so is pass 1's alone") {
+        // expandTree substitutes into string VALUES only and never into a
+        // key, so a name can carry nothing but a literal spelling - escaped
+        // or not, since the tree is decoded. Pass 1 is the only check that
+        // ever sees it, which is why this is asserted here rather than left
+        // to the passes
+        REQUIRE_ERROR(task::refuseEnvMacroInText(
+                          R"({"$ENV[SECRET]": "harmless"})"),
+                      Ec::InvalidParam, "$ENV[SECRET]");
     }
 
     SECTION("a task that no pass can turn into the macro is let through") {
@@ -230,10 +283,13 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
             R"({"config": {"k": "%undefined% $ENV"}})"));
     }
 
-    SECTION("text that is not JSON is left to the caller's own parse") {
-        // Refusing it here would give it this sentence instead of the parse
-        // error it has earned, and it carries no macro either way
-        REQUIRE_NO_ERROR(task::refuseEnvMacroInText("not json at all"));
+    SECTION("text that does not parse is REFUSED, not waved through") {
+        // json::parse reads a text with the same Value::parse call, so such
+        // a text would have failed there too - but a refusal that holds only
+        // because two parsers agree is resting on something this function
+        // cannot see. It fails closed instead
+        REQUIRE_ERROR(task::refuseEnvMacroInText("not json at all"),
+                      Ec::InvalidParam, "does not parse");
     }
 
     // Put the engine's table back whichever section ran: only one section

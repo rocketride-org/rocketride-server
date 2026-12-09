@@ -61,12 +61,25 @@ ROCKETRIDE_CORE_API bool envMacroAt(const json::Value &task,
 ///		pass: by the time a parsed tree exists, a macro in it has already
 ///		been read from the environment.
 ///
-///		It checks the text three times with ONE matcher: as written, after
-///		the task's own `vars` block is substituted, and after this engine's
-///		command-line vars are substituted - the two passes the engine makes.
-///		A macro that exists only once two pieces are joined is therefore
+///		It checks three times with ONE matcher, and every check is made on a
+///		TREE rather than on the text: as parsed, then after the task's own
+///		`vars` block is substituted over a copy, then after this engine's
+///		command-line vars are - the two passes the engine makes, in its
+///		order. A macro that exists only once a substitution has run is
 ///		refused by a later pass, instead of being guessed at by a matcher
 ///		that tries to see through a substitution.
+///
+///		THE TREE AND NOT THE TEXT, because the tree is what the engine
+///		substitutes over and its strings are already decoded. A text check
+///		is not a near-enough mirror, it is the wrong object: a JSON escape
+///		in the macro's own letters is never the macro as bytes and is the
+///		macro exactly as a string, so anyone who can spell $ walks
+///		past a text check.
+///
+///		A text this cannot parse is REFUSED, not waved through. `json::parse`
+///		reads a text with the same `Value::parse` call, so such a text would
+///		fail there too - but a refusal that holds only because two parsers
+///		agree rests on something this function cannot see.
 ///
 ///		`envMacroAt` above stays in use inside `executeTask`: a task can
 ///		reach it as a tree that never came from any of these entry points
