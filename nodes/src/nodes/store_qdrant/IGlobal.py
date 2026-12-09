@@ -68,7 +68,7 @@ class IGlobal(StoreGlobalBase):
             # qdrant_client passes what it does not take itself to httpx: nothing from the engine's environment,
             # the operator's outbound proxy, and the usual roots with the operator's CA and the connection's own
             # beside them, as every other converted node builds its client
-            **connection_httpx_kwargs(ca, base='certifi'),
+            **connection_httpx_kwargs(ca, base='certifi', pinned=True),
             cookies=no_cookies(),
             # The SDK's version check runs on a thread of its own with a bare httpx.get, which follows the
             # environment's proxy and sends the connection's API key with it; the node never needs the check

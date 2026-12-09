@@ -125,7 +125,7 @@ class IGlobal(IGlobalBase):
         # budget (its job_timeout_secs) rides a per-call view
         self.client = HotdataClient(
             http=httpx.Client(
-                **connection_httpx_kwargs(ca, base='certifi'),
+                **connection_httpx_kwargs(ca, base='certifi', pinned=True),
                 cookies=no_cookies(),
                 base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
                 headers={
