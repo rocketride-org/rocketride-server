@@ -81,7 +81,7 @@ def _add_connection_args(parser: argparse.ArgumentParser, *, json_arg: bool = Tr
 
     parser.add_argument(
         '--uri',
-        default=os.getenv(ENV_DEV_URI, CONST_DEFAULT_WEB_LOCAL),
+        default=os.getenv(ENV_DEV_URI) or CONST_DEFAULT_WEB_LOCAL,
         help=f'RocketRide server URI (can use {ENV_DEV_URI} in .env or env var)',
     )
     parser.add_argument(

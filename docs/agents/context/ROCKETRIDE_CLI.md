@@ -29,7 +29,7 @@ network, and needs no client configuration of any kind.
 **Common options** (every command except `app verify`, `diff`, and `otel`;
 `app verify` needs no connection and takes only `--json` of these, and
 [Python-only commands](#python-only-commands) covers the other two): `--uri <uri>` (default:
-`ROCKETRIDE_URI` or `http://localhost:5565`), `--apikey <key>` (default:
+`ROCKETRIDE_URI`, or `http://localhost:5565` when it is unset or empty), `--apikey <key>` (default:
 `ROCKETRIDE_APIKEY`), and `--json [file]` — the command's entire result
 as one JSON value on stdout (or written to `file`), built for scripts and
 agents; failures become an `{"error": {"message", "hint"}}` envelope with
