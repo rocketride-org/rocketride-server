@@ -367,6 +367,7 @@ CHAIN = {
     'schema': 2,
     'source': 'hook',
     'components': [
+        # old shape on purpose: tells two specs apart; the stack order is tested, never a start
         {'id': 'hook', 'provider': 'webhook', 'config': {'port': 1}},
         {'id': 'parse', 'provider': 'parse', 'input': [{'lane': 'tags', 'from': 'hook'}]},
         {'id': 'embed', 'provider': 'embedding', 'input': [{'lane': 'text', 'from': 'parse'}]},
@@ -395,6 +396,7 @@ CHAIN_SHUFFLED = {
         {'id': 'q_vectors', 'provider': 'qdrant', 'input': [{'lane': 'documents', 'from': 'm_embedder'}]},
         {'id': 'a_parser', 'provider': 'parse', 'input': [{'lane': 'tags', 'from': 'src_9'}]},
         {'id': 'm_embedder', 'provider': 'embedding', 'input': [{'lane': 'text', 'from': 'a_parser'}]},
+        # old shape on purpose: tells two specs apart; the stack order is tested, never a start
         {'id': 'src_9', 'provider': 'webhook', 'config': {'port': 2}},
     ],
 }

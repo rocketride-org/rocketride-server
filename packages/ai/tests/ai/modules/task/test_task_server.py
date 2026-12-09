@@ -33,6 +33,7 @@ import pytest
 from rocketride import EVENT_TYPE
 
 from ai.modules.task import task_server as task_server_module
+from ai.modules.task.pipeline import FORMAT_MARKER_MISSING, FORMAT_MARKER_MISSING_VERSION
 from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
 from ai.modules.task.types import TaskError
@@ -1528,4 +1529,43 @@ async def test_start_task_refuses_a_spec_without_a_project_id_naming_the_field()
 
     assert excinfo.value.code == TaskError.INVALID_ARGUMENT
     assert excinfo.value.field == 'project_id'
+    assert ts._task_control == {}
+
+
+@pytest.mark.asyncio
+async def test_start_task_refuses_a_dev_spec_without_its_format_marker():
+    """A dev run of a pipeline with no root ``schema: 2`` is refused on ``pipeline``, and nothing is registered."""
+    ts = _make_server()
+    pipeline = _launch_pipeline()
+    del pipeline['schema']
+
+    with pytest.raises(TaskError) as excinfo:
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': pipeline}}, conn=MagicMock(), **LAUNCH_IDENTITY
+        )
+
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'pipeline'
+    assert str(excinfo.value) == FORMAT_MARKER_MISSING
+    assert ts._task_control == {}
+
+
+@pytest.mark.asyncio
+async def test_start_task_refuses_a_deployment_run_without_its_format_marker_saying_to_publish_again():
+    """A deployment run starts a registry version: its refusal says to add the marker and publish again."""
+    ts = _make_server()
+    pipeline = _launch_pipeline()
+    del pipeline['schema']
+
+    with pytest.raises(TaskError) as excinfo:
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+            conn=MagicMock(),
+            run_kind='deploy',
+            **LAUNCH_IDENTITY,
+        )
+
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'pipeline'
+    assert str(excinfo.value) == FORMAT_MARKER_MISSING_VERSION
     assert ts._task_control == {}

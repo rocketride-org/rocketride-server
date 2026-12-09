@@ -157,13 +157,16 @@ def test_configuration_is_out_of_the_engine_key_and_kept_for_the_control():
         'source': 'a',
         'components': [
             {'id': 'a', 'provider': 'webhook', 'config': {}},
-            {'id': 'b', 'provider': 'prompt', 'config': {'tone': 'dry'}, 'input': [{'lane': 'x', 'from': 'a'}]},
+            {'id': 'b', 'provider': 'prompt', 'config': {'instructions': 'dry'}, 'input': [{'lane': 'x', 'from': 'a'}]},
         ],
     }
-    other = {**spec, 'components': [spec['components'][0], {**spec['components'][1], 'config': {'tone': 'wet'}}]}
+    other = {
+        **spec,
+        'components': [spec['components'][0], {**spec['components'][1], 'config': {'instructions': 'wet'}}],
+    }
     dry, wet = engine_content(spec, 'a', facts), engine_content(other, 'a', facts)
     assert dry.content_hash == wet.content_hash
-    assert dry.config_by_index == [{'provider': 'webhook'}, {'provider': 'prompt', 'tone': 'dry'}]
-    assert dry.stored_by_index == [{}, {'tone': 'dry'}]
-    assert wet.config_by_index[1]['tone'] == 'wet'
+    assert dry.config_by_index == [{'provider': 'webhook'}, {'provider': 'prompt', 'instructions': 'dry'}]
+    assert dry.stored_by_index == [{}, {'instructions': 'dry'}]
+    assert wet.config_by_index[1]['instructions'] == 'wet'
     assert dry.resolved_config['b'] is dry.config_by_index[1]

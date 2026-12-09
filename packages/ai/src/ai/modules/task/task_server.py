@@ -120,8 +120,13 @@ from ai.constants import (
 )
 from ai.common.parameters import validate_parameters
 from ai.common.utils.outbound import Outbound, OutboundSettingError, launch_members, read_settings
-from .pipeline import references_env, resolve_pipeline_env, substituted_env, validate_placeholders
-from .task_convert import ConvertResult, convert_pipeline
+from .pipeline import (
+    format_marker_problem,
+    references_env,
+    resolve_pipeline_env,
+    substituted_env,
+    validate_placeholders,
+)
 from ai.common.dap import TransportWebSocket, DAPBase
 from rocketride import EVENT_TYPE
 from ai.web import WebServer
@@ -283,7 +288,7 @@ def _canonical_pipeline(pipeline: Mapping[str, Any]) -> str:
 
     Args:
         pipeline: The pipeline as ``_admit_spec`` left it (source defaults
-            stamped, conversion applied).
+            stamped).
 
     Returns:
         The sort-keyed JSON text.
@@ -484,34 +489,20 @@ class EngineRegistry(Mapping):
         return frozenset(self._starts)
 
 
-def _require_converted(pipeline: Dict[str, Any]) -> ConvertResult:
+def _require_format(pipeline: Dict[str, Any], version: bool) -> None:
     """
-    Convert a pipeline from the old node-config format at the start door (plan 5.6.8).
-
-    The converted pipeline is what runs (and what the engine key hashes); the
-    stored file or artifact is never rewritten here. A component the converter
-    cannot map is refused with the key named, never guessed.
+    Refuse a pipeline without its format marker, the root ``schema: 2``, at the start door.
 
     Args:
         pipeline: The pipeline about to start, as submitted.
-
-    Returns:
-        The conversion: ``.pipeline`` is the one to run (``pipeline`` itself
-        when ``.touched`` is False), ``.warnings`` what changed.
+        version: The pipeline is a registry version (a deployed rung's start), whose refusal says to publish again.
 
     Raises:
-        TaskError: TASK_INVALID_ARGUMENT on ``pipeline`` naming every unmappable key.
+        TaskError: TASK_INVALID_ARGUMENT on ``pipeline`` with the refusal sentence.
     """
-    result = convert_pipeline(pipeline)
-    if result.errors:
-        raise TaskError(
-            TaskError.INVALID_ARGUMENT,
-            'conversion: ' + '; '.join(e['message'] for e in result.errors),
-            field='pipeline',
-        )
-    if not result.touched:
-        result.pipeline = pipeline
-    return result
+    problem = format_marker_problem(pipeline, version=version)
+    if problem is not None:
+        raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
 
 
 def _require_valid_parameters(pipeline: Dict[str, Any]) -> None:
@@ -4903,11 +4894,6 @@ class TaskServer(DAPBase):
         Launch Type:
         - EXECUTE (the only one a start takes): the control lives on its own idle ttl
         """
-        # The conversion from the old node-config format, once the submitted
-        # pipeline has been through it (plan 5.6.8); the result stamps carry
-        # the converted text so the caller can make its file current
-        conversion: Dict[str, ConvertResult] = {}
-
         # What this call passed that the control answering it does not run:
         # ``useExisting`` attached to a live control of another spec
         # (``pipeline``) or of other environment values (``env``)
@@ -4924,7 +4910,7 @@ class TaskServer(DAPBase):
                     ``converged`` says the same in the plan's words.
             """
             # Step 1: the identity stamps, and what the call passed that was not applied
-            result = self._identity_stamps(control, reused=reused, conversion=conversion.get('result'))
+            result = self._identity_stamps(control, reused=reused)
             result['converged'] = 'none' if reused else 'started'
             result['ignored'] = list(ignored)
             return result
@@ -5048,9 +5034,9 @@ class TaskServer(DAPBase):
 
         # The checks every spec passes, a restart's included: the source
         # stamped, the project id required, the address grammar, the
-        # conversion, the parameters map and the placeholders; the address
+        # format marker, the parameters map and the placeholders; the address
         # and the source's provider come from the pipeline that passed
-        self._admit_spec(control, conversion)
+        self._admit_spec(control)
 
         # The rung and the handle. The rung is STAMPED from the audience that
         # answered (plan 8.3), never derived from the owner: a dev run is
@@ -5359,7 +5345,7 @@ class TaskServer(DAPBase):
     # ==== Spec calls: the checks a start and a restart share =====================
 
     @staticmethod
-    def _admit_spec(control: TaskControl, conversion: Dict[str, ConvertResult]) -> None:
+    def _admit_spec(control: TaskControl) -> None:
         """
         The checks every spec passes before anything is resolved for it: a start's and a restart's.
 
@@ -5367,21 +5353,19 @@ class TaskServer(DAPBase):
         resolved). The pipeline is stamped with its source defaults, so a
         stored copy and a started one compare equal; its ``project_id`` is
         required; the project id, the source and every component id are held
-        to the address grammar; old-format node config is converted (the
-        converted pipeline is what runs, plan 5.6.8); the ``parameters`` map
-        and the ``${...}`` placeholders are checked. The address and the
-        source component's provider are set from the pipeline that passed.
+        to the address grammar; the pipeline must carry its format marker
+        (the root ``schema: 2``); the ``parameters`` map and the ``${...}``
+        placeholders are checked. The address and the source component's
+        provider are set from the pipeline that passed.
 
         Args:
             control: The control the spec is checked on (a new one, or a
                 restart's ``identity_copy``).
-            conversion: Receives the conversion under ``'result'``, for the
-                reply's converted text.
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for a missing ``project_id``
-                (``field='project_id'``), a broken address grammar, an
-                unconvertible component, a malformed parameters map or a
+                (``field='project_id'``), a broken address grammar, a
+                pipeline without its format marker, a malformed parameters map or a
                 placeholder outside a config value or the ``ROCKETRIDE_*``
                 namespace.
             ValueError: The source component is not in the pipeline.
@@ -5402,11 +5386,11 @@ class TaskServer(DAPBase):
             )
 
         # Step 3: the address grammar (single dot-free segments), then the
-        # conversion from the old node-config format, then the parameters map
-        # and the placeholders of the converted pipeline, which is what runs
+        # format marker (a deployment run and a run of an app's own pipe run
+        # a registry version, as validate of that pipe says), then the
+        # parameters map and the placeholders
         validate_component_ids(control.pipeline)
-        conversion['result'] = _require_converted(control.pipeline)
-        control.pipeline = conversion['result'].pipeline
+        _require_format(control.pipeline, version=control.run_kind != 'dev' or control.by_reference is not None)
         _require_valid_parameters(control.pipeline)
         _require_valid_placeholders(control.pipeline)
 
@@ -5635,9 +5619,7 @@ class TaskServer(DAPBase):
         return self._owner_chain(control, overrides)
 
     @staticmethod
-    def _identity_stamps(
-        control: TaskControl, *, reused: bool, conversion: Optional[ConvertResult] = None
-    ) -> Dict[str, Any]:
+    def _identity_stamps(control: TaskControl, *, reused: bool) -> Dict[str, Any]:
         """
         The identity a start or a restart answers with: the control id in the token slot (plan 3.1 stamps).
 
@@ -5645,13 +5627,10 @@ class TaskServer(DAPBase):
             control: The control that answered.
             reused: True when an existing control answered (a reuse, a
                 restart), False when this call created it.
-            conversion: The spec's conversion, when the call converted one.
 
         Returns:
             ``{id, token, address, projectId, source, provider, reused,
-            engineKey}``, plus ``appId`` for a run started for an app, and
-            ``converted`` and ``conversion`` when the submitted pipeline was
-            converted.
+            engineKey}``, plus ``appId`` for a run started for an app.
         """
         # Step 1: who answered, and the engine its spec runs on (for a control
         # a restart moved, the one its next request starts or joins)
@@ -5667,11 +5646,6 @@ class TaskServer(DAPBase):
         }
         if control.app_id:
             result['appId'] = control.app_id
-
-        # Step 2: the converted text, so the caller can make its file current
-        if conversion is not None and conversion.touched:
-            result['converted'] = conversion.pipeline
-            result['conversion'] = list(conversion.warnings)
         return result
 
     async def _apply_spec(self, control: TaskControl, spec: TaskControl, shape: EngineShape) -> str:
@@ -6682,7 +6656,7 @@ class TaskServer(DAPBase):
 
         There is ONE restart path, the IDE's Restart on an existing run.
         Everything a start checks is checked first on a copy of the
-        control's identity (``identity_copy``): the conversion, the address
+        control's identity (``identity_copy``): the format marker, the address
         grammar, the parameters map, the placeholders, the source defaults,
         the unchanged ``project_id`` and source, the environment (the
         request's ``ROCKETRIDE_*`` values on top, on ``@spec``), the engine
@@ -6792,8 +6766,7 @@ class TaskServer(DAPBase):
             # of the control's identity: nothing of the control is touched
             candidate = control.identity_copy()
             candidate.pipeline = pipeline
-            conversion: Dict[str, ConvertResult] = {}
-            self._admit_spec(candidate, conversion)
+            self._admit_spec(candidate)
             if candidate.project_id != control.project_id:
                 raise ValueError(
                     f"The project_id is part of the task's identity and cannot change on a restart "
@@ -6950,7 +6923,7 @@ class TaskServer(DAPBase):
 
             # Step 8: the same control answers; a restart starts no engine
             self.debug_message(f'Task "{control.id}" restarted in place ({moved})')
-            result = self._identity_stamps(control, reused=True, conversion=conversion.get('result'))
+            result = self._identity_stamps(control, reused=True)
             result['converged'] = 'none'
 
             # Another person's restart: the request fields the run kept its

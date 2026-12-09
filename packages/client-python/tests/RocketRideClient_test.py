@@ -1595,6 +1595,7 @@ class TestValidationOperations:
                 'project_id': 'f1ca1b37-1234-4abc-9def-1234abcd1234',
                 'components': [
                     {
+                        # old shape on purpose: a test of convert(), which the clients' own removal deletes with it
                         'id': 'audio_1',
                         'provider': 'audio_transcribe',
                         'name': 'Transcribe',

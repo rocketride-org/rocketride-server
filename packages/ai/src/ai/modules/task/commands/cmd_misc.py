@@ -47,13 +47,14 @@ Architecture:
 import time
 from typing import TYPE_CHECKING, Dict, Any, List, Optional, Tuple
 from rocketride import EVENT_TYPE
-from rocketlib import ConfigError, resolveConfig, validatePipeline
+from rocketlib import validatePipeline
 from ai.common.dap import DAPConn, TransportBase
-from ai.common.node_config import node_schema, resolve_node_config
+from ai.common.node_config import resolve_node_config
 from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
 from ai.account.models import home_team, resolve_run_permissions
 from ..address import SEGMENT_PATTERN, in_endpoint_scope
+from ..component_checks import component_problems
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
 from ..task_credentials import (
     CredentialCheck,
@@ -63,10 +64,10 @@ from ..task_credentials import (
     pipeline_requirements,
     record_requirements,
 )
-from ..task_convert import convert_component, convert_pipeline, value_free_entries
-from ..types import SessionChanged, session_standing, standing_holds
+from ..types import SessionChanged, TaskError, session_standing, standing_holds
 from ..pipeline import (
     MultipleSourcesError,
+    format_marker_problem,
     _holds_engine_env_macro,
     engine_env_macro_errors,
     resolve_implied_source,
@@ -86,7 +87,7 @@ if TYPE_CHECKING:
 _DIAGNOSTICS = ('errors', 'warnings')
 
 # The only reply keys a pipe named by app reference is answered with: what validate found, never the pipe
-_DIAGNOSTICS_ONLY = ('errors', 'warnings', 'conversion')
+_DIAGNOSTICS_ONLY = ('errors', 'warnings')
 
 
 # What a by-reference reply says of a credential error: the component, never the check's own text, which may
@@ -94,30 +95,22 @@ _DIAGNOSTICS_ONLY = ('errors', 'warnings', 'conversion')
 _CREDENTIALS_VALUE_FREE = '{component}: its credentials declaration is not valid for this caller'
 
 
-def _diagnostics_only(data: Dict[str, Any], conversion: Any, credential_errors: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _diagnostics_only(data: Dict[str, Any], credential_errors: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     A by-reference reply: the diagnostics only, each entry that could quote the pipe rebuilt value-free.
 
     Args:
         data: The reply as built.
-        conversion: The conversion's result, or None.
         credential_errors: The credential check's error entries, as added to ``data['errors']``.
 
     Returns:
-        Only ``errors``, ``warnings`` and ``conversion`` of ``data``. A
-        conversion notice and every converter error among the errors are
-        rebuilt by ``task_convert.value_free_entries``; every credential
+        Only ``errors`` and ``warnings`` of ``data``. Every credential
         error names its component and says its credentials declaration is not
         valid for this caller. The caller's bindings report (``credentials``)
         is not among them.
     """
     kept = {key: data[key] for key in _DIAGNOSTICS_ONLY if key in data}
     rebuilt: Dict[int, Dict[str, Any]] = {}
-    if conversion is not None:
-        errors, warnings = value_free_entries(conversion)
-        rebuilt.update(errors)
-        if 'conversion' in kept:
-            kept['conversion'] = warnings
     for entry in credential_errors:
         component = entry.get('id')
         message = (
@@ -314,45 +307,6 @@ def _can_validate_echo(pipeline: Dict[str, Any]) -> bool:
     return True
 
 
-def _config_errors(components: List[Any]) -> List[Dict[str, Any]]:
-    """Resolve every component's config; one error entry per component that does not fit.
-
-    The entries follow the engine's own ``errors`` shape (``id`` + ``message``) so
-    a client reads them off the same list. A component without a provider, or
-    with one the engine does not know, is the engine's structural error and is
-    not repeated here.
-
-    Args:
-        components: The pipeline's ``components`` list, or ``[component]``.
-
-    Returns:
-        The hard config errors: unknown keys, type/min/max/enum/required
-        violations, stale selector values. Keys under an unreachable branch and
-        the editor-owned ``name`` are tolerated by the resolver.
-    """
-    errors: List[Dict[str, Any]] = []
-    for component in components:
-        if not isinstance(component, dict):
-            continue
-        provider = component.get('provider')
-        schema = node_schema(provider) if provider else None
-        if schema is None:
-            continue
-        config = component.get('config')
-        if config is None:
-            config = {}
-        if not isinstance(config, dict):
-            # The same rule on_rrext_resolve_config applies: a config that is
-            # not an object is malformed, not empty
-            errors.append({'id': component.get('id') or provider, 'message': f'{provider}: config must be an object'})
-            continue
-        try:
-            resolveConfig(schema, config)
-        except ConfigError as e:
-            errors.append({'id': component.get('id') or provider, 'message': f'{provider}: {e}'})
-    return errors
-
-
 class MiscCommands(DAPConn):
     """
     DAP command handler for miscellaneous utility commands.
@@ -463,12 +417,13 @@ class MiscCommands(DAPConn):
         Before validation, ``${ROCKETRIDE_*}`` environment variable references
         are resolved using the same merged environment as pipeline execution,
         so that fields containing variable references validate correctly.
-        The reply returns the config as submitted (the conversion's when one
-        ran), never the engine's echo of it, which carries the secrets sealed
-        in a block a start removes unread. A pipe named by app reference was
-        not sent by the caller, so its reply carries the diagnostics only
-        (``errors``, ``warnings``, ``conversion``), and its conversion notices
-        and converter errors, and its credential errors, name components and
+        A whole pipeline without its format marker (the root ``schema: 2``)
+        is refused before anything reads it; the single-component form is
+        not a pipeline and carries none. The reply returns the config as
+        submitted, never the engine's echo of it, which carries the secrets
+        sealed in a block. A pipe named by app reference was not sent by the
+        caller, so its reply carries the diagnostics only (``errors``,
+        ``warnings``), and its credential errors name components and
         settings, never a value. When anything was substituted, diagnostics
         use fixed messages listing the submitted references, with
         numeric codes and submitted component ids retained. For a whole
@@ -554,37 +509,13 @@ class MiscCommands(DAPConn):
             if isinstance(pipeline.get('pipeline'), dict):
                 pipeline = pipeline['pipeline']
 
-            # Old-format node config is converted before anything else sees
-            # it (plan 5.6.8): the reply validates and echoes the CONVERTED
-            # pipeline and carries it as `converted`, with the conversion's
-            # warnings as `conversion`; a component the converter cannot map
-            # is one of this reply's errors. The single-component form (the
-            # drawer's own save) is converted the same way, so validate checks
-            # the config a start will run: the engine validates the converted
-            # component, the reply's `component` stays the one the caller sent
-            # (the drawer's form values are never swapped under it), and the
-            # converted one rides as `converted`; a current-shape component the
-            # conversion leaves as it is gets neither key, as before.
-            conversion = None
-            sent_component: Any = None
-            if 'components' in pipeline:
-                conversion = convert_pipeline(pipeline)
-                if conversion.touched:
-                    # The components that converted are validated as converted;
-                    # one the converter refused keeps its config and its error
-                    pipeline = conversion.pipeline
-                elif not conversion.errors:
-                    conversion = None
-            elif isinstance(pipeline.get('component'), dict) and pipeline['component'].get('provider'):
-                sent_component = pipeline['component']
-                conversion = convert_component(sent_component)
-                if conversion.touched:
-                    pipeline = {**pipeline, 'component': conversion.pipeline['components'][0]}
-                elif not conversion.errors:
-                    # A current-shape component the conversion leaves as it is, and does not refuse: the
-                    # reply is as before, the engine's own findings only. One it refuses keeps its errors,
-                    # as the full form does, since a start would refuse it the same way
-                    conversion = None
+            # A whole pipeline carries its format marker, or nothing reads it; an app's
+            # pipe is a registry version, whose refusal says to publish again. The
+            # single-component form is no pipeline and carries none
+            if 'components' in pipeline or 'component' not in pipeline:
+                problem = format_marker_problem(pipeline, version=by_reference)
+                if problem is not None:
+                    raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
 
             # Build merged environment for variable resolution (same as
             # execute), for the session read above
@@ -625,14 +556,13 @@ class MiscCommands(DAPConn):
                 )
                 components = [pipeline['component']]
                 submitted_components = [submitted['component']]
-                # The reply's component is the one the caller sent: never the
-                # engine's echo of it (the engine moves every secret it finds
-                # into a sealed secureParameters block, which the conversion
-                # removes unread at the next start, so a caller that stored the
-                # echo would lose those values), nor the converted one, which
-                # rides as `converted`. The caller sent it, so answering it back
+                # The reply's component is the one the caller sent, never the
+                # engine's echo of it (the echo is the engine's working copy:
+                # it adds a source's mode and type, and an older engine moved
+                # secrets out of it, so a caller that stored the echo would not
+                # hold what it sent). The caller sent it, so answering it back
                 # repeats nothing it did not already hold.
-                answered = sent_component if sent_component is not None else submitted['component']
+                answered = submitted['component']
                 if isinstance(data, dict) and 'component' in data:
                     data = {**data, 'component': answered}
                 # When anything was substituted, the reply is rebuilt from the
@@ -670,8 +600,8 @@ class MiscCommands(DAPConn):
                 components = pipeline.get('components') or []
                 submitted_components = submitted.get('components')
                 # The reply's pipeline is the one handed to the engine, as the
-                # caller wrote it (the conversion's when one ran), never the
-                # engine's echo, for the reason the single-component form gives
+                # caller wrote it, never the engine's echo, for the reason the
+                # single-component form gives
                 if isinstance(data, dict) and 'pipeline' in data:
                     sent = {**submitted, 'version': submitted.get('version', 1)}
                     if source:
@@ -702,10 +632,11 @@ class MiscCommands(DAPConn):
                 if no_source:
                     data['warnings'] = [*(data.get('warnings') or []), {'message': _NO_SOURCE_WARNING}]
 
-            # Config values are validated by the resolver the node itself runs at
-            # start, so what fails here is exactly what would fail the run: hard
-            # errors, on the engine's own errors list.
-            config_errors = _config_errors(components)
+            # What a start refuses in each component (an id its address cannot
+            # hold, a config its node's schema refuses), by the check publish runs
+            # too, on the engine's own errors list. A missing or unknown provider
+            # is the engine's structural error, already on that list.
+            config_errors = component_problems(components, structural=False)
             # The parameters map (plan 5.4 item 3): the same rules the start
             # and publish doors enforce, on the same errors list. The map is
             # checked as SUBMITTED: a placeholder in a target would be expanded
@@ -770,21 +701,6 @@ class MiscCommands(DAPConn):
             # Added to the reply after the last await below
             credentials = await self._credential_check(submitted, identity, ladder_team, key=app_key, standing=standing)
 
-            if conversion is not None:
-                data = dict(data)
-                # `converted` is what the conversion produced and the engine
-                # validated: the pipeline a start of this text would run (for
-                # the single-component form, that component), so a caller that
-                # saves it saves what was checked. It is built from what the
-                # caller sent, so it repeats nothing the caller did not hold; a
-                # key the conversion dropped (a legacy key, a sealed block) is
-                # not in it
-                single = sent_component is not None
-                data['converted'] = conversion.pipeline['components'][0] if single else conversion.pipeline
-                data['conversion'] = list(conversion.warnings)
-                if conversion.errors:
-                    data['errors'] = list(data.get('errors') or []) + list(conversion.errors)
-
             # What the pipeline's credentialed nodes need, recorded for the
             # Agent Connections screens under the key its dev run reads its
             # choices under; the single-component form names no pipeline. A
@@ -827,12 +743,11 @@ class MiscCommands(DAPConn):
 
             # A pipe named by app reference is the publisher's, loaded here
             # from the app's version: the caller never held it, so the reply
-            # is an allow-list (errors, warnings, conversion; nothing else from
-            # the root), and every conversion notice and converter error in it
-            # is rebuilt to name components and settings only, never a value the
-            # pipe holds (task_convert.value_free_entries)
+            # is an allow-list (errors and warnings; nothing else from the root),
+            # and every credential error in it names components and settings
+            # only, never a value the pipe holds
             if by_reference:
-                data = _diagnostics_only(data, conversion, credentials.errors)
+                data = _diagnostics_only(data, credentials.errors)
 
             # Return the results
             return self.build_response(request, body=data)
@@ -904,7 +819,7 @@ class MiscCommands(DAPConn):
         answer included, is not answered about that keyring.
 
         Args:
-            submitted: The pipeline as submitted (after conversion), or the single-component form.
+            submitted: The pipeline as submitted, or the single-component form.
             identity: ``(user id, org id)`` of the session the validation
                 began for; None for the ``.pipe``'s own checks alone, no keyring read.
             team_id: That person's home team, the ladder's team level.
@@ -971,7 +886,7 @@ class MiscCommands(DAPConn):
         key per process, as a run of it does (R76 gap 1, R301).
 
         Args:
-            pipeline: The pipeline as submitted (after conversion).
+            pipeline: The pipeline as submitted.
             identity: ``(user id, org id)`` of the session the validation
                 began for (:func:`_session_identity`).
             key: The app pipe's key; '' for a pipeline the call sent (its dev key).
@@ -1003,46 +918,6 @@ class MiscCommands(DAPConn):
             )
         except Exception as e:
             self.debug_message(f'The requirements of a validated pipeline were not recorded: {type(e).__name__}')
-
-    async def on_rrext_convert(self, request: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Handle DAP 'rrext_convert': rewrite a pipeline from the old node-config format.
-
-        Plan 5.6.8. The IDE calls this when a loaded pipeline has a node with
-        keys the current schema does not declare, replaces the document text
-        with ``pipeline`` from the reply, and shows ``warnings``; a component
-        the converter cannot map is listed in ``errors`` and keeps its original
-        config. Nothing is written server-side. A pipeline already in the
-        current format comes back unchanged with ``touched`` false. A nameless
-        pipeline the conversion rewrites is named after ``nameHint`` (the IDE's
-        file name), else its ``project_id``, never a GUID.
-
-        Args:
-            request (Dict[str, Any]): DAP request containing:
-                - arguments (Dict[str, Any]):
-                    - pipeline (Dict[str, Any]): The pipeline, flat or in the
-                      ``{'pipeline': {...}}`` file envelope.
-                    - nameHint (str, optional): The name a nameless pipeline
-                      takes when the conversion fills it in.
-
-        Returns:
-            Dict[str, Any]: DAP response whose body is
-            ``{pipeline, warnings, errors, touched}`` (``warnings``/``errors``
-            entries are ``{message, id?}``).
-
-        Usage Example:
-        { "command": "rrext_convert", "arguments": { "pipeline": { "components": [...] }, "nameHint": "docBrain" } }
-        """
-        args = request.get('arguments', {}) or {}
-        pipeline = args.get('pipeline')
-        if isinstance(pipeline, dict) and isinstance(pipeline.get('pipeline'), dict):
-            pipeline = pipeline['pipeline']
-        if not isinstance(pipeline, dict) or not isinstance(pipeline.get('components'), list):
-            raise ValueError("'pipeline' must be a pipeline object with a 'components' list")
-        name_hint = args.get('nameHint')
-        if name_hint is not None and not isinstance(name_hint, str):
-            raise ValueError("'nameHint' must be a string")
-        return self.build_response(request, body=convert_pipeline(pipeline, name_hint=name_hint).as_body())
 
     async def on_rrext_resolve_config(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """

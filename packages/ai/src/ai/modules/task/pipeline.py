@@ -11,6 +11,40 @@ ALLOWED_ENV_PREFIX = 'ROCKETRIDE_'
 # A ``${NAME}`` placeholder in the serialized pipeline
 PLACEHOLDER = re.compile(r'\$\{([^}]+)\}')
 
+#: The pipeline format marker: every pipeline document carries it as its root ``schema``.
+PIPELINE_FORMAT_SCHEMA = 2
+
+#: The refusal of a pipeline in hand (validate, start, publish) without the marker.
+FORMAT_MARKER_MISSING = 'This pipeline was saved without its format marker: add "schema": 2 to the pipeline'
+
+#: The refusal of a registry version's start without the marker.
+FORMAT_MARKER_MISSING_VERSION = (
+    'This pipeline version was saved without its format marker: add "schema": 2 to the pipeline and publish it again'
+)
+
+
+def format_marker_problem(pipeline: Any, version: bool = False) -> Optional[str]:  # noqa: ANN401
+    """
+    Why a pipeline cannot be taken for its format, or None when it carries the marker.
+
+    The marker is the root ``schema`` member, exactly the number
+    :data:`PIPELINE_FORMAT_SCHEMA` (a bool is no number here). A pipeline
+    without it was saved in an older format, which the server no longer
+    reads.
+
+    Args:
+        pipeline: The pipeline document (flat: the root holds ``components``).
+        version: The pipeline is a registry version being started, whose
+            refusal says to publish again.
+
+    Returns:
+        The refusal sentence, or None.
+    """
+    marker = pipeline.get('schema') if isinstance(pipeline, dict) else None
+    if type(marker) is int and marker == PIPELINE_FORMAT_SCHEMA:
+        return None
+    return FORMAT_MARKER_MISSING_VERSION if version else FORMAT_MARKER_MISSING
+
 
 class MultipleSourcesError(ValueError):
     """Source inference requires an explicit choice between multiple source components."""

@@ -1141,10 +1141,7 @@ class AccountBase(ABC):
         overrides the by-kind born state — the seeder registers
         pre-approved platform artifacts directly as 'ready'.
 
-        Returns the new registry entry (version, sha256, publishedBy, ...);
-        a pipe whose conversion said anything also carries ``conversion``
-        (its warnings, each ``{id, message}``) on the entry returned, never
-        on the one stored.
+        Returns the new registry entry (version, sha256, publishedBy, ...).
         """
         return await self._deployment_backend().publish(
             org_id, project_id, pipeline, actor, comment, metadata=metadata, state=state
