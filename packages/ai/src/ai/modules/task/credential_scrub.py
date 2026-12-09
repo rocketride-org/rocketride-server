@@ -490,13 +490,33 @@ def _mask_with(text: str, forms: Sequence[str]) -> str:
     Each form's occurrences are found as spans of the ORIGINAL text, overlapping and adjacent spans are merged, and
     the text is cut once. Replacing form by form would let the first replacement destroy an overlapping (not
     containing) occurrence of another, leaving part of it showing.
+
+    The scan of one form is linear in the text, however its occurrences overlap. A run of occurrences one period
+    apart (a value that repeats itself, in a line that repeats it) grows by the form's period, comparing only the
+    characters it adds, and the next search starts where an occurrence could still reach past the span so far:
+    any occurrence starting earlier ends inside it. Searching again one character after every match would cost a
+    whole comparison of the form for each character of such a run.
     """
     spans: List[Tuple[int, int]] = []
     for form in forms:
+        size = len(form)
         start = text.find(form)
+        period = 0
         while start != -1:
-            spans.append((start, start + len(form)))
-            start = text.find(form, start + 1)
+            end = start + size
+            if not period:
+                # Only for a form that occurs here: no held value is kept in any cache
+                period = _period(form)
+            if period < size:
+                # What each next occurrence adds; whole blocks of periods first, so a short period is no slow loop
+                added = form[size - period :]
+                block = added * max(1, _RUN_BLOCK // period)
+                while text.startswith(block, end):
+                    end += len(block)
+                while text.startswith(added, end):
+                    end += period
+            spans.append((start, end))
+            start = text.find(form, max(start + 1, end - size + 1))
     if not spans:
         return text
     spans.sort()
@@ -515,6 +535,28 @@ def _mask_with(text: str, forms: Sequence[str]) -> str:
     pieces.append(MASK)
     pieces.append(text[span_end:])
     return ''.join(pieces)
+
+
+#: How many characters :func:`_mask_with` compares at once while a run of occurrences one period apart continues
+_RUN_BLOCK = 4096
+
+
+def _period(form: str) -> int:
+    """
+    The form's smallest period: the least shift at which it matches itself (its length when it matches at none).
+
+    Two occurrences of a form closer than its length overlap, and their distance is a period of the form. Read from
+    the longest proper prefix that is also a suffix (the prefix function), in one pass over the form.
+    """
+    border = [0] * len(form)
+    length = 0
+    for index in range(1, len(form)):
+        while length and form[index] != form[length]:
+            length = border[length - 1]
+        if form[index] == form[length]:
+            length += 1
+        border[index] = length
+    return len(form) - (border[-1] if form else 0)
 
 
 def _mask_cut_tail(text: str, forms: Sequence[str]) -> str:

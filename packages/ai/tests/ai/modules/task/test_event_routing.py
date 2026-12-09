@@ -992,10 +992,14 @@ async def test_a_released_hold_on_a_stopped_engine_drops_the_ended_controls_valu
 
 
 @pytest.mark.asyncio
-async def test_a_running_engine_keeps_an_ended_controls_values_until_its_iglobals_release_is_answered(
+async def test_a_running_engine_keeps_an_ended_controls_values_past_the_answer_to_its_release(
     catalog, engines, monkeypatch
 ):
-    """The IGlobals' teardown may print the control's credentials: they mask until the release is answered."""
+    """
+    The IGlobals' teardown may print the control's credentials, on stdout, while the answer to their release comes on
+    the data channel: a teardown line can still be unread when the answer lands. Neither a full release's answer nor
+    a scoped one (a configuration it retires) ends the masking; the engine's end does.
+    """
     from ai.modules.task import credential_scrub
     from ai.modules.task.types import EngineState
 
@@ -1017,8 +1021,12 @@ async def test_a_running_engine_keeps_an_ended_controls_values_until_its_iglobal
     assert credential_scrub.held_count(control.key) > 0, 'kept while the release is out'
 
     answered.set()
+    ts._release_control_globals(engine, control, 'retired-configuration')
     for _ in range(3):
         await asyncio.sleep(0)
+    assert credential_scrub.held_count(control.key) > 0, 'kept past both answers'
+
+    engine._end_output()
     assert credential_scrub.held_count(control.key) == 0
 
 
@@ -1029,7 +1037,7 @@ async def test_a_slot_a_request_still_holds_masks_its_teardown_after_the_release
     """
     The engine answers a release before a slot a binding still holds has ended: that slot's endGlobal runs at the
     binding's own release and may print the key. The control has ended meanwhile; its values keep masking the
-    engine's text until its last request here ends, then go.
+    engine's text past its last request here, and go when the engine's output ends.
     """
     from ai.modules.task import credential_scrub
     from ai.modules.task.types import EngineState
@@ -1060,7 +1068,13 @@ async def test_a_slot_a_request_still_holds_masks_its_teardown_after_the_release
         # The body is masked in place; the engine also stamps its routing members on it, so the output alone is compared
         assert teardown['output'] == 'endGlobal closing session with ***'
 
-    # The last request ended: nothing more of the control's prints here, and its values go
+    # The last request ended, and a teardown line may still be on its way: the values stay until the output ends
+    assert credential_scrub.held_count(control.key) > 0
+    late = {'output': f'endGlobal closed session {HANDED_OUT}'}
+    await engine.on_event({'event': 'output', 'body': late})
+    assert late['output'] == 'endGlobal closed session ***'
+
+    engine._end_output()
     assert credential_scrub.held_count(control.key) == 0
 
 

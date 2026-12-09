@@ -909,15 +909,6 @@ CONST_EVENT_SEND_TIMEOUT = 5.0
 CONST_MOVED_END_REASON = 'restart'
 
 
-def _finish_after_release(engine: TaskEngine, control_key: str, done: 'asyncio.Future') -> None:
-    """
-    An IGlobal release finished: an answered one ends the control's lingering on the engine; a failed one leaves it to
-    the engine's end, since the engine may still print the control's credentials (TaskEngine.finish_lingering).
-    """
-    if not done.cancelled() and done.exception() is None and done.result() is True:
-        engine.finish_lingering(control_key)
-
-
 class TaskServer(DAPBase):
     """
     Central task management server orchestrating computational task lifecycles.
@@ -3358,11 +3349,12 @@ class TaskServer(DAPBase):
         # Step 2: tell the engine, in the background, keeping the task until
         # it is done so it is never collected mid-send. The IGlobals' teardown
         # may print the control's credentials, which keep masking that
-        # engine's text until the release is answered
+        # engine's text until its output ends (TaskEngine._end_output): the
+        # answer comes on the data channel, ahead of teardown lines still
+        # unread on stdout, so it ends nothing
         task = asyncio.ensure_future(engine.release_globals(control.key, global_key))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
-        task.add_done_callback(lambda done, key=control.key: _finish_after_release(engine, key, done))
 
     def global_key_changed(
         self, control: TaskControl, old_key: str, caller_keys: Sequence[str] = (), config_changed: bool = False

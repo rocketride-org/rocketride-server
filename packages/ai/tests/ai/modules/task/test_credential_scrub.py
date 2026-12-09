@@ -112,6 +112,52 @@ def test_two_held_values_that_overlap_in_the_text_are_both_masked_whole(control)
     assert credential_scrub.mask('x AAAA1111BBBB2222CCCC y', [control]) == 'x *** y'
 
 
+def test_a_value_that_repeats_itself_is_masked_whole_where_the_line_repeats_it(control):
+    """Occurrences one period apart run together: the whole run is masked, and nothing past it."""
+    credential_scrub.register_values(control, ['xy' * 20])
+
+    assert credential_scrub.mask('pre ' + 'xy' * 55 + ' post', [control]) == 'pre *** post'
+    assert credential_scrub.mask('pre ' + 'xy' * 55 + 'x post', [control]) == 'pre ***x post'
+
+
+def test_two_occurrences_overlapping_at_a_shift_that_is_no_multiple_of_the_period_are_masked_whole(control):
+    """
+    ``a*10 b a*10`` matches itself at shifts 11 and 12: occurrences 12 apart overlap by nine characters, and the run
+    one period apart (11) is not what joins them. Both are masked, as one span.
+    """
+    value = 'a' * 10 + 'b' + 'a' * 10
+    credential_scrub.register_values(control, [value])
+    text = 'a' * 10 + 'b' + 'a' * 11 + 'b' + 'a' * 10
+
+    assert text.find(value) == 0 and text.find(value, 1) == 12
+    assert credential_scrub.mask(f'x {text} y', [control]) == 'x *** y'
+
+
+def test_a_long_value_that_repeats_itself_costs_no_more_than_a_short_one_in_the_same_line():
+    """
+    A value of one repeated character in a line of the same character: each occurrence starts one character after the
+    last. Searching again after every match costs the value's length per character of the line, 12x here between a
+    short value and a long one; a scan that only extends the run costs the line's length for either. 4x allows noise.
+    """
+    short_key, long_key = 'control-' + uuid.uuid4().hex, 'control-' + uuid.uuid4().hex
+    try:
+        credential_scrub.register_values(short_key, ['a' * 1024])
+        credential_scrub.register_values(long_key, ['a' * 16384])
+        lines = ['a' * 65536]
+
+        def short(line):
+            assert credential_scrub.mask(line, [short_key]) == '***'
+
+        def long(line):
+            assert credential_scrub.mask(line, [long_key]) == '***'
+
+        small, large = _medians((short, lines), (long, lines))
+        assert large < 4 * small, (small, large)
+    finally:
+        credential_scrub.release_control(short_key)
+        credential_scrub.release_control(long_key)
+
+
 def test_a_capped_traces_preview_cut_inside_a_value_has_that_tail_masked(control):
     """A trace over its cap keeps a preview cut at a byte count: the start of a value the cut split is masked."""
     credential_scrub.register_values(control, [SECRET])

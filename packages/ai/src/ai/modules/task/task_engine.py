@@ -2102,9 +2102,14 @@ class TaskEngine(DAPBase):
 
         # Controls that let go of this engine while it may still print their
         # credentials (their IGlobals' teardown, the exit message): their values
-        # keep masking this engine's text until that is over (finish_lingering,
-        # or the engine's end). The pin token names this engine OBJECT in the
-        # masking registry (credential_scrub.pin)
+        # keep masking this engine's text until its output ends (_end_output).
+        # The answer to their IGlobals' release does not end it: the answer
+        # comes on the data channel and the teardown on stdout, so a teardown
+        # line can still be unread when the answer lands. The cost: a shared
+        # engine keeps masking for every control it has served until its output
+        # ends, a few KB per control, and each line is scanned against all their
+        # forms. The pin token names this engine OBJECT in the masking registry
+        # (credential_scrub.pin)
         self._lingering: Set[str] = set()
         self._output_over = False
         self._pin_token = secrets.token_hex(16)
@@ -3337,11 +3342,6 @@ class TaskEngine(DAPBase):
         binding = self._bindings.pop(correlation_id, None)
         if binding is not None and binding.trace_id is not None and self._task_metrics is not None:
             self._task_metrics.end_tree(binding.trace_id)
-        # A binding that held a slot of a control that let go of this engine: its slot's teardown is over once it
-        # is, so the control may stop masking here (_settle_lingering)
-        if binding is not None:
-            self._settle_lingering(binding.control_key)
-
         # Its door handles close with it, rolling back (R7 §7.2), on the core's loop: whether or not this one runs
         from ai.egress.doors.service import end_binding as end_door_binding
 
@@ -3391,20 +3391,11 @@ class TaskEngine(DAPBase):
         metrics = self._task_metrics
         if metrics is not None:
             metrics.request_began(control_key)
-        # The control's open requests here: a slot one of them holds ends with it, after a release was answered
-        requests = self._requests_open()
-        requests[control_key] = requests.get(control_key, 0) + 1
         try:
             yield
         finally:
             if metrics is not None:
                 metrics.request_ended(control_key)
-            left = requests.get(control_key, 1) - 1
-            if left > 0:
-                requests[control_key] = left
-            else:
-                requests.pop(control_key, None)
-                self._settle_lingering(control_key)
 
     def bindings_of(self, control_key: str) -> int:
         """
@@ -3481,21 +3472,8 @@ class TaskEngine(DAPBase):
         """
         return credential_scrub.mask(text, self.masking_keys())
 
-    def _requests_open(self) -> Dict[str, int]:
-        """The requests the server has in flight on this engine, per control (``request_in_flight``)."""
-        return self.__dict__.setdefault('_open_requests', {})
-
-    def _release_answered(self) -> Set[str]:
-        """The lingering controls whose IGlobal release this engine answered while a request or binding still ran."""
-        return self.__dict__.setdefault('_answered_releases', set())
-
-    def _work_open(self, control_key: str) -> bool:
-        """Whether a request or a binding of the control is still open here: a slot it holds has not ended yet."""
-        return self._requests_open().get(control_key, 0) > 0 or self.bindings_of(control_key) > 0
-
     def _unlinger(self, control_key: str) -> None:
         """Stop masking this engine's text with the control's values: nothing more of the control's prints here."""
-        self._release_answered().discard(control_key)
         lingering = self._lingering_controls()
         if control_key in lingering:
             lingering.discard(control_key)
@@ -3505,37 +3483,6 @@ class TaskEngine(DAPBase):
         """The engine prints nothing more: every control that let go of it stops masking here."""
         self._output_over = True
         for control_key in list(self._lingering_controls()):
-            self._unlinger(control_key)
-
-    def finish_lingering(self, control_key: str) -> None:
-        """
-        The engine answered the release of a control that let go of it: its values stop masking once its slots end.
-
-        The engine answers a release before a slot a binding still holds has ended: that slot ends at the binding's
-        own release, and its node's ``endGlobal`` may print the control's credentials then. So a control with a
-        request in flight or a binding open here keeps masking until the last of them ends
-        (:meth:`_settle_lingering`); one with none stops now. Called once the engine answered the release, when no
-        release is sent to a running engine, and at the engine's end (:meth:`_end_output`, which ends them all). A
-        control still holding the engine is left as it is.
-
-        Args:
-            control_key: The control's registry key.
-        """
-        if control_key not in self._lingering_controls():
-            return
-        if self._work_open(control_key):
-            self._release_answered().add(control_key)
-            return
-        self._unlinger(control_key)
-
-    def _settle_lingering(self, control_key: str) -> None:
-        """
-        A request or a binding of the control ended: a control whose release was answered stops masking at its last.
-
-        Args:
-            control_key: The control's registry key.
-        """
-        if control_key in self._release_answered() and not self._work_open(control_key):
             self._unlinger(control_key)
 
     def binding_control(self, correlation_id: Any) -> Optional['TaskControl']:
@@ -5492,7 +5439,6 @@ class TaskEngine(DAPBase):
         added = control_key not in self._holds and bool(self._holds)
         self._holds[control_key] = bool(ttl) and bool(ages)
         self._lingering_controls().discard(control_key)
-        self._release_answered().discard(control_key)
         credential_scrub.pin(control_key, self.pin_ref())
 
         # Step 2: a new hold is activity: it restarts the engine's inactivity timer
