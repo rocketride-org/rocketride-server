@@ -34,5 +34,21 @@
 			"required": true
 		}
 	},
-	"properties": ["type", "oura.token"]
+	"properties": ["type", "oura.token"],
+	//
+	// Optional:
+	//		The connection mode (no access token in the node): an Oura connection
+	//		the server holds. The node fetches it when it starts, with
+	//		self.server.credentials('oura'), and sends the token only to the Oura
+	//		API (api.ouraring.com). A node with its own token asks for no
+	//		connection and runs as before. "when": only a node whose token is
+	//		absent, or empty once resolved (null), asks.
+	//
+	"credentials": {
+		"type": "oura",
+		"label": "Oura",
+		"description": "The Oura API (api.ouraring.com), with an OAuth2 access token from a registered app at cloud.ouraring.com. Read-only access to the token owner's ring data. The node sends the token only to the Oura API.",
+		"properties": ["oura_connection.token"],
+		"when": { "token": [null] }
+	}
 }
