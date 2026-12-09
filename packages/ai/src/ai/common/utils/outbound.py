@@ -866,6 +866,26 @@ def outbound_session(session: Any) -> Any:
     return session
 
 
+def connection_requests_kwargs(ca_file: str) -> Dict[str, Any]:
+    """
+    A ``requests`` call's keywords for a connection that gives its own CA: the certificate check, and nothing else.
+
+    For a connection that gives its server's CA (``connection_roots_pem(ca, pinned=True)`` written to a file): the
+    call then verifies against that CA and the operator's only. Given per call rather than set on the session,
+    because a call's own ``verify`` is the one thing requests does not let an environment CA variable replace.
+    The session's proxies are left as they are, so a session that connects only to addresses it has already
+    checked (``pinned_session``) keeps doing so; :func:`outbound_session` is the one that gives a session the
+    operator's proxy.
+
+    Args:
+        ca_file: The file the call verifies against; empty for none.
+
+    Returns:
+        ``{'verify': ca_file}``, or ``{}`` when there is no file: the call's check is then the session's.
+    """
+    return {'verify': ca_file} if ca_file else {}
+
+
 #: Why an https:// proxy's TLS was refused: its certificate is one neither the machine's store nor the operator's CA
 #: file trusts. Names the setting, never the proxy's URL or its login
 PROXY_CERTIFICATE_UNTRUSTED = (
