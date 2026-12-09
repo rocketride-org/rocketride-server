@@ -29,8 +29,10 @@ The module states: "The scanner is linear in the text". A node sends up to
 doors worker (and the wire text again, with no size limit). The doors workers
 serve every tenant, so the scan must stay linear for every shape. Each shape
 below is timed at two sizes; the larger one, four times the text, must cost at
-most about four times as much (a factor of 8 allowed for noise), and the full
-size must finish within a few seconds.
+most about four times as much (a factor of 8 allowed for noise). The full size
+must also stay quick: within a fixed multiple of a plain Python pass over the
+same text, timed in the same test, so the bound scales with the machine. A wall
+time bound failed on a slow runner whose growth was linear.
 
 Not live: the scanner only (``RR_AUDIT_SOURCE=1`` runs it from this tree's source).
 """
@@ -98,31 +100,53 @@ def _parse(text: str) -> object:
     return _st.parse_statement(text, 'postgresql')
 
 
+def _walk(text: str) -> None:
+    """The baseline: one plain Python pass over the text, the cheapest per-character work the interpreter does."""
+    for _ in text:
+        pass
+
+
+#: The full-size scan's bound, in passes of :func:`_walk` over the same text. The costliest shape (many tiny tokens)
+#: scans in about 170 passes; 600 keeps the old bound's headroom (5 s against about 1.3 s) on any machine.
+_QUICK_PASSES = 600
+
+
 @pytest.mark.parametrize('shape', sorted(_SHAPES))
 def test_the_scanner_is_linear_and_quick_on_every_shape(shape):
-    """Four times the text costs at most ~4x (8x allowed); the largest statement finishes within 5 s."""
+    """Four times the text costs at most ~4x (8x allowed); the largest statement within _QUICK_PASSES plain passes."""
     make = _SHAPES[shape]
     small, large = make(_LIMIT // 4), make(_LIMIT - 64)
     assert len(large) <= _LIMIT
     _time(_parse, make(1000))  # warm
     t_small = max(_time(_parse, small), 1e-4)
     t_large = _time(_parse, large)
-    print(f'\n{shape}: {len(small)} chars {t_small:.3f}s; {len(large)} chars {t_large:.3f}s; x{t_large / t_small:.1f}')
-    assert t_large < 5.0, f'{shape}: {t_large:.2f}s for {len(large)} characters'
+    t_walk = _time(_walk, large)
+    print(
+        f'\n{shape}: {len(small)} chars {t_small:.3f}s; {len(large)} chars {t_large:.3f}s; x{t_large / t_small:.1f}; '
+        f'{t_large / t_walk:.0f} passes'
+    )
+    assert t_large < _QUICK_PASSES * t_walk, (
+        f'{shape}: {t_large:.2f}s for {len(large)} characters, {t_large / t_walk:.0f} plain passes over the text'
+    )
     assert t_large / t_small < 8.0, f'{shape}: x{t_large / t_small:.1f} for 4x the text (not linear)'
 
 
 @pytest.mark.parametrize('shape', ['many tiny tokens', 'many placeholders', 'string continuations by newline'])
 def test_the_wire_check_is_linear_past_the_statement_limit(shape):
-    """``one_wire_statement`` has no size limit (bound values lengthen the text): 8x the limit stays linear."""
+    """``one_wire_statement`` has no size limit (bound values lengthen the text): 5x the limit stays linear.
+
+    Both sizes are past the statement limit, the case the test is about (1.25x and 5x it); the large one is timed
+    best of 3, where a slow runner spent minutes on 2x and 8x, best of 5.
+    """
     make = _SHAPES[shape]
-    small, large = make(_LIMIT * 2), make(_LIMIT * 8)
+    small, large = make(_LIMIT * 5 // 4), make(_LIMIT * 5)
+    assert len(small) > _LIMIT
 
     def wire(text):
         return _st.one_wire_statement(text, 'postgresql', 'select', rules=True)
 
     _time(wire, make(1000))
     t_small = max(_time(wire, small), 1e-4)
-    t_large = _time(wire, large)
+    t_large = _time(wire, large, runs=3)
     print(f'\nwire {shape}: {len(small)} {t_small:.3f}s; {len(large)} {t_large:.3f}s; x{t_large / t_small:.1f}')
     assert t_large / t_small < 8.0, f'wire {shape}: x{t_large / t_small:.1f} for 4x the text'
