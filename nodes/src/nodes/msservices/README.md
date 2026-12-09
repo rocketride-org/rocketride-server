@@ -63,9 +63,12 @@ download's parts (up to `SHAREPOINT_MAX_RETRIES`). Both retry a request that
 could not reach Graph, and both wait what a `Retry-After` asks when the
 answer is a 429 — the sign-in would otherwise give up inside the window a
 throttled tenant asked for, which is a tenant that cannot sign in at all.
-Neither of those two has the refusal rule above: a sign-in refused with a 400
-is still asked `MS_MAX_TOKEN_RETRIES` more times, and a part Graph refuses is
-still asked again up to the download's limit.
+Both follow the refusal rule above too: a sign-in the tenant refuses (a 400
+for a secret it will not take, a 401, a 403) fails on that answer instead of
+being asked `MS_MAX_TOKEN_RETRIES` more times, and a part Graph refuses fails
+the object instead of being asked again up to the download's limit. A 408 or a
+429 keeps every retry on both paths, and a 429 still waits what `Retry-After`
+asks.
 
 ### SharePoint stat
 
