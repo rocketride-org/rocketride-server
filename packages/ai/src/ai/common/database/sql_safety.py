@@ -37,10 +37,11 @@ reads and other sessions the control is a database role without those
 privileges. One exception: on PostgreSQL psycopg2 sends a ``;``-chain as
 one string, and a later statement of it can end that transaction (``COMMIT``)
 or lift the time limit (``set_config()``), so there this check's refusal of
-more than one statement is part of the guarantee. Keep it. The same holds
-for ClickHouse's ``SETTINGS`` clause: a user whose profile has
-``readonly=2`` may change settings, and the node cannot stop that, so
-this check's refusal of the clause is what keeps the time limit.
+more than one statement is part of the guarantee. Keep it. ClickHouse's
+``SETTINGS`` clause, which can lift the time limit under a profile with
+``readonly=2``, is not looked for here: ClickHouse reads quotes, comments
+and spaces differently from both readings below, so the server parses the
+query itself (``DatabaseGlobalBase._generated_sql_refusal``).
 
 Literals and comments are masked before any check, so a keyword inside a
 string cannot trip a check and a comment cannot hide a clause from one. How
@@ -74,9 +75,6 @@ _WRITING_CLAUSE = re.compile(
     r'\binto\b|\bfor\s+(?:no\s+key\s+)?update\b|\bfor\s+(?:key\s+)?share\b|\block\s+in\s+share\s+mode\b',
     re.IGNORECASE,
 )
-
-# ClickHouse's SETTINGS clause (SETTINGS name = value), which changes settings for the query, such as its time limit
-_SETTINGS_CLAUSE = re.compile(r'\bsettings\s+(?:[a-z_][a-z0-9_]*|`[^`]*`|"[^"]*")\s*=', re.IGNORECASE)
 
 
 def _mask_quoted(sql: str, i: int, quote: str, backslash: bool, out: list[str]) -> int:
@@ -272,7 +270,7 @@ def _mask_mysql(sql: str) -> str | None:
 
 
 def _is_read_shaped(masked: str | None) -> bool:
-    """Return True if the masked text holds at most one statement, a SELECT that does not write, lock or change settings.
+    """Return True if the masked text holds at most one statement, a SELECT that does not write or lock.
 
     Args:
         masked: The statement text with literals and comments blanked, or None if masking refused it.
@@ -287,10 +285,7 @@ def _is_read_shaped(masked: str | None) -> bool:
     if len(statements) > 1:
         return False
     return all(
-        _ALLOWED_STATEMENT.match(statement)
-        and not _WRITING_CLAUSE.search(statement)
-        and not _SETTINGS_CLAUSE.search(statement)
-        for statement in statements
+        _ALLOWED_STATEMENT.match(statement) and not _WRITING_CLAUSE.search(statement) for statement in statements
     )
 
 
@@ -298,8 +293,7 @@ def is_sql_safe(sql: str) -> bool:
     """Return False unless the SQL is one statement shaped like a read: ``SELECT``, optionally behind ``EXPLAIN``.
 
     A whitelist: anything else (SET, COPY, PREPARE / EXECUTE, DO, HANDLER, WITH, ...) is rejected, and so
-    is a SELECT with ``INTO``, a row lock (``FOR UPDATE``, ``FOR SHARE``, ``LOCK IN SHARE MODE``) or a
-    ClickHouse ``SETTINGS`` clause, which can lift the time limit. So is
+    is a SELECT with ``INTO`` or a row lock (``FOR UPDATE``, ``FOR SHARE``, ``LOCK IN SHARE MODE``). So is
     a ``;``-chain of more than one statement, reads included: on PostgreSQL a later statement could end
     the read-only transaction or lift its time limit, and a generated query is one statement. A trailing
     ``;`` is fine. The text is read under PostgreSQL rules with ``standard_conforming_strings`` on and off,

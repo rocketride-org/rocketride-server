@@ -34,6 +34,7 @@ import pytest
 import ai.common.agent.agent as agent_module
 from ai.common.agent import AgentBase, AgentContext
 from ai.common.llm_adapter import report_llm_tokens
+from ai.common.schema import Question
 from ai.common.utils import parse_bool
 
 
@@ -212,21 +213,35 @@ def test_one_driver_guards_one_call_and_not_the_next():
 
 def test_each_call_adds_its_own_instructions():
     """The instructions are the invoking instance's settings, read per run."""
+    seen: List[List[str]] = []
 
-    class _Recording(_FakeQuestion):
-        def __init__(self) -> None:
-            self.instructions: List[str] = []
+    def _record(_driver, _context, question):
+        seen.append([i.instructions for i in question.instructions])
+        return ('ok', None)
 
-        def addInstruction(self, title: str, text: str) -> None:
-            self.instructions.append(text)
+    driver = _make_driver(_record)
+    driver.run_agent(_FakeIInstance(instructions=('be brief',)), Question(), emit_answers_lane=False)
+    driver.run_agent(_FakeIInstance(instructions=('cite sources', 'be formal')), Question(), emit_answers_lane=False)
 
-    driver = _make_driver(_narrate)
-    first, second = _Recording(), _Recording()
-    driver.run_agent(_FakeIInstance(instructions=('be brief',)), first, emit_answers_lane=False)
-    driver.run_agent(_FakeIInstance(instructions=('cite sources', 'be formal')), second, emit_answers_lane=False)
+    assert seen == [['be brief'], ['cite sources', 'be formal']]
 
-    assert first.instructions == ['be brief']
-    assert second.instructions == ['cite sources', 'be formal']
+
+def test_instructions_do_not_reach_the_next_agent_on_the_lane():
+    """The lane hands one Question to each listening agent in turn; A's instructions stay with A."""
+    seen: List[List[str]] = []
+
+    def _record(_driver, _context, question):
+        seen.append([i.instructions for i in question.instructions])
+        return ('ok', None)
+
+    driver = _make_driver(_record)
+    shared = Question()
+    shared.addInstruction('Caller', 'keep it short')
+    driver.run_agent(_FakeIInstance(instructions=('Always answer in French',)), shared, emit_answers_lane=False)
+    driver.run_agent(_FakeIInstance(), shared, emit_answers_lane=False)
+
+    assert seen == [['keep it short', 'Always answer in French'], ['keep it short']]
+    assert [i.instructions for i in shared.instructions] == ['keep it short']
 
 
 def test_guard_off_allows_a_tool_free_answer():

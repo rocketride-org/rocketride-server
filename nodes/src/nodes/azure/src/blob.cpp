@@ -35,10 +35,12 @@
 #include <azure/core/http/curl_transport.hpp>
 #endif
 
-#include <fstream>
-#include <sstream>
-
 namespace engine::store::filter::azure {
+
+// Defined below, next to the rest of the PEM handling; clientOptions needs
+// it on Windows, where the transport trusts certificate BODIES rather than
+// a file
+static std::vector<std::string> pemBodies(TextView text) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -73,25 +75,73 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
     // at all
     if (m_blobConfig.deleted) return {};
 
-    // The connection, through the egress proxy: its URL, the label and the
-    // engine's token. With none there is no client: never around the proxy.
-    // A save or a pipeline validation opens the node in CONFIG mode, where
-    // the server has resolved no credential and the engine may have no
-    // proxy: it checks the settings only (validateConfig is syntax only)
-    // and builds no client, so no request can leave
+    // THE CONNECTION, ASKED FOR FROM THE SERVER: its endpoint, the
+    // account and the key the client signs with. With none there is no
+    // client at all. A save or a pipeline validation opens the node in
+    // CONFIG mode, where the server has resolved no connection: it checks
+    // the settings only (validateConfig is syntax only) and builds no
+    // client, so no request can leave
     if (openMode_ != OPEN_MODE::CONFIG) {
-        auto credential = egress::nodeCredential(config);
-        if (!credential) return credential.ccode();
+        // The connection's own fields, asked for from the server. CONFIG
+        // mode (a save, a pipeline validation) asks nobody and builds no
+        // client, so no request can leave
+        auto fields = egress::credentialFields(config, "azure_blob"_tv);
+        if (!fields) return fields.ccode();
 
-        auto options = clientOptions(*credential);
+        // Named serviceUrl rather than endpoint: the class has a member of
+        // that name and warnings are errors in the nodes
+        const Text serviceUrl = fields->lookup<Text>("endpoint", "");
+        const Text account = fields->lookup<Text>("account", "");
+        const Text accountKey = fields->lookup<Text>("accountKey", "");
+        if (serviceUrl.empty() || account.empty() || accountKey.empty())
+            return APERR(Ec::InvalidParam,
+                         "This node's connection is missing its endpoint, "
+                         "account or key");
+
+        // ITS OWN CA BESIDE THE ENGINE'S ROOTS, built per CLIENT and held
+        // for exactly as long as the client built from it - and nothing is
+        // kept on THIS object, so there is no slot for a stale bundle to
+        // sit in. The fields are read again on every open, so a connection
+        // that stops naming a CA builds a client that does not trust one.
+        //
+        // NOTHING IS DROPPED BEFORE THE REPLACEMENT EXISTS. The SDK reads
+        // the CA file when a transfer needs it rather than at build, and
+        // the bundle's destructor unlinks the file: dropping the old
+        // bundle first left every client already derived from the old
+        // service client - and the old service client itself, when the
+        // rebuild then failed - naming a file that was gone
+        // The connection's CA and the server's outbound CA beside the engine's
+        // roots, or none for the SDK's own trust (egress::connectionTrust)
+        auto trusted = egress::connectionTrust(*fields);
+        if (!trusted) return trusted.ccode();
+        Opt<egress::TrustBundle> held = _mv(*trusted);
+
+        auto options = clientOptions(*fields, held);
         if (!options) return options.ccode();
 
+        // The bundle becomes a HANDLE that each client built from it keeps
+        // a copy of (ownTrust). The endpoint's own copy is replaced here,
+        // and an earlier one lives on in whatever was built from it
+        auto trust = held ? std::make_shared<egress::TrustBundle>(_mv(*held))
+                          : std::shared_ptr<egress::TrustBundle>{};
+
+        // The provider's own address, signed with the connection's key.
+        // Built into a LOCAL first: the endpoint's client is replaced only
+        // once there is one to replace it with
+        std::shared_ptr<Azure::Storage::Blobs::BlobServiceClient> built;
         if (ccode = callAndCatch(_location, "Creating the Blob client", [&]() {
-                m_client.m_blobServiceClient =
-                    std::make_shared<Azure::Storage::Blobs::BlobServiceClient>(
-                        credential->url, *options);
+                auto shared = std::make_shared<
+                    Azure::Storage::StorageSharedKeyCredential>(
+                    std::string{account}, std::string{accountKey});
+                built = ownTrust(new Azure::Storage::Blobs::BlobServiceClient(
+                                     std::string{serviceUrl}, _mv(shared),
+                                     *options),
+                                 trust);
             }))
             return ccode;
+
+        m_client.m_trust = _mv(trust);
+        m_client.m_blobServiceClient = _mv(built);
     }
 
     // Prefix the include and exclude paths with the account label, as
@@ -120,170 +170,178 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Adds the label and the engine's token to every request, which go
-///		to the proxy's /h/azure_blob prefix only (the client's one base
-///		URL): the proxy writes x-ms-date and the Shared Key signature. The
-///		token is never logged: the SDK's log policy names only the
-///		headers it allows, and these are not among them
-//-------------------------------------------------------------------------
-class EgressHeaders final : public Azure::Core::Http::Policies::HttpPolicy {
-public:
-    EgressHeaders(Text label, Text token) noexcept
-        : m_label(_mv(label)), m_token(_mv(token)) {}
-
-    std::unique_ptr<Azure::Core::Http::RawResponse> Send(
-        Azure::Core::Http::Request &request,
-        Azure::Core::Http::Policies::NextHttpPolicy next,
-        const Azure::Core::Context &context) const override {
-        request.SetHeader(egress::CredentialHeader, m_label);
-        request.SetHeader(egress::EngineHeader, m_token);
-
-        // The binding the request is made for, read as it is sent (R396):
-        // the one current on this thread; NoBinding for engine-level work,
-        // so the request always names a binding part (it is hooked)
-        request.SetHeader(egress::BindingHeader, egress::sentBinding());
-        auto response = next.Send(request, context);
-
-        // A failure the SDK cannot read as a storage error must not become
-        // another exception: the proxy's refusal is JSON of its own
-        // ({error, message}, which the SDK reads as {error: {code}}), and a
-        // HEAD's failure has no body to parse at all. Read as plain text,
-        // the SDK raises a StorageException with the status and headers
-        // intact, which providerNotFound and requestError classify by the
-        // status and x-rr-proxy alone
-        if (response && static_cast<int>(response->GetStatusCode()) >= 300 &&
-            (response->GetHeaders().count(ProxyRefusalHeader) != 0 ||
-             response->GetBody().empty()))
-            response->SetHeader("Content-Type", "text/plain");
-        return response;
-    }
-
-    std::unique_ptr<Azure::Core::Http::Policies::HttpPolicy> Clone()
-        const override {
-        return std::make_unique<EgressHeaders>(*this);
-    }
-
-private:
-    Text m_label;
-    Text m_token;
-};
-
-//-------------------------------------------------------------------------
-/// @details
 ///		Every certificate of a PEM bundle: the blocks as PEM text (the form
 ///		libcurl's CURLOPT_CAINFO_BLOB takes) and each one's base64 body (the
 ///		form WinHTTP's expected roots take). A bundle of several is normal
 ///		(a chain, or more than one root), so each is trusted; one with no
 ///		block, or a block with no body, is refused, since it would set no
-///		root at all and the client would trust the system's roots in place
-///		of the proxy's CA (R344 A11)
-///	@param[in]	path
-///		The CA bundle's path
-//-------------------------------------------------------------------------
-struct PemBundle {
-    std::string pem;
-    std::vector<std::string> bodies;
-};
-
-static ErrorOr<PemBundle> pemCertificates(TextView path) noexcept {
-    const std::string Begin = "-----BEGIN CERTIFICATE-----";
-    const std::string End = "-----END CERTIFICATE-----";
-
-    std::ifstream file{std::string{path.data(), path.size()}, std::ios::binary};
-    if (!file)
-        return APERR(Ec::InvalidParam,
-                     "The egress proxy's CA bundle cannot be read");
-    std::stringstream content;
-    content << file.rdbuf();
-    const auto text = content.str();
-
-    PemBundle bundle;
-    for (auto begin = text.find(Begin); begin != std::string::npos;
-         begin = text.find(Begin, begin + Begin.size())) {
-        // A block with no end is a damaged bundle, never the certificates
-        // before it alone: a trust set cut short is refused (CodeRabbit)
-        const auto end = text.find(End, begin);
-        if (end == std::string::npos)
-            return APERR(Ec::InvalidParam,
-                         "The egress proxy's CA bundle holds a certificate "
-                         "with no END CERTIFICATE line");
-
-        std::string body;
-        for (auto at = begin + Begin.size(); at < end; ++at)
-            if (!std::isspace((unsigned char)text[at])) body += text[at];
-        if (body.empty())
-            return APERR(Ec::InvalidParam,
-                         "The egress proxy's CA bundle holds no certificate");
-
-        bundle.pem += text.substr(begin, end + End.size() - begin) + "\n";
-        bundle.bodies.push_back(_mv(body));
-    }
-    if (bundle.bodies.empty())
-        return APERR(Ec::InvalidParam,
-                     "The egress proxy's CA bundle holds no certificate");
-    return bundle;
-}
+///		root at all and the client would trust the system's roots in
+///		place of the connection's CA
+///	@param[in]	bundle
+///		The trust bundle's text
 
 //-------------------------------------------------------------------------
 /// @details
-///		The Blob client's options for the proxy: the egress headers on
-///		every request, every proxy off (so libcurl ignores the engine's
-///		HTTPS_PROXY: the server's own proxy, inherited, until E8 (R77)
-///		points it at the CONNECT listener), TLS
-///		verification on (the SDK's default, never turned off) with the
-///		proxy's CA under k8s, and a retry policy that never retries the
-///		proxy's 400 or 403 refusal
-///	@param[in]	credential
-///		The node's credential
+///		THE BLOB CLIENT'S OPTIONS, from the connection's own fields: every
+///		proxy off (so neither transport takes the engine's HTTPS_PROXY,
+///		since the node talks to the account itself), the connection's CA
+///		trusted beside the engine's roots where it names one, its
+///		verification switch honoured with one line saying what that means
+///		on this platform, and a retry policy that never retries a refusal
+///	@param[in]	fields
+///		The connection's fields
+///	@param[in]	trust
+///		The bundle to verify against, empty when the connection names no
+///		CA
 //-------------------------------------------------------------------------
 ErrorOr<Azure::Storage::Blobs::BlobClientOptions>
-IFilterEndpoint::clientOptions(
-    const egress::NodeCredential &credential) noexcept {
+IFilterEndpoint::clientOptions(const json::Value &fields,
+                              const Opt<egress::TrustBundle> &trust) noexcept {
     using Azure::Core::Http::HttpStatusCode;
 
     Azure::Storage::Blobs::BlobClientOptions options;
-    options.PerOperationPolicies.emplace_back(
-        std::make_unique<EgressHeaders>(credential.label, credential.token));
 
     // MUST (E5): an empty proxy disables every proxy, the environment's
-    // included, on libcurl and WinHTTP alike
+    // included, on libcurl and WinHTTP alike. The node talks to the
+    // provider itself, so nothing is meant to sit in between
     options.Transport.HttpProxy = std::string{};
 
-    // The hop is TLS under k8s: trust every certificate of the proxy's CA
-    // bundle. TransportOptions.ExpectedTlsRootCertificate holds one, so the
-    // platform's own transport is built with them all, its proxy off as
-    // HttpProxy = "" sets it (libcurl: an empty proxy; WinHTTP: no system
-    // proxy and none named)
-    if (credential.ca) {
-        auto bundle = pemCertificates(credential.ca);
-        if (!bundle) return bundle.ccode();
-        // A transport of its own takes no TransportOptions beside it
-        // (azure-core aborts, transport_policy.cpp): its proxy setting is
-        // the transport's, below
-        options.Transport.HttpProxy.Reset();
+    // Verification off is the connection's own instruction (a test
+    // instance, an emulator), and the STRONGER one: the form does not
+    // forbid naming a CA beside it, and a CA is ignored when nothing is
+    // checked at all. One line per client build, naming the type and never
+    // the endpoint or a field value
+    const bool verify = egress::verifyCertificate(fields);
+    // What "off" means differs by platform, and the line says which rather
+    // than leaving it to be discovered. The choice is made OUTSIDE the LOG
+    // macro: a preprocessor directive cannot sit inside its argument list
+    if (!verify) {
 #if ROCKETRIDE_PLAT_WIN
-        Azure::Core::Http::WinHttpTransportOptions transport;
-        transport.ExpectedTlsRootCertificates = _mv(bundle->bodies);
-        options.Transport.Transport =
-            std::make_shared<Azure::Core::Http::WinHttpTransport>(transport);
+        LOG(Always, "This connection's certificate verification is OFF for "
+                    "an azure_blob endpoint: its traffic can be intercepted. "
+                    "The issuer and the host name go unchecked; the "
+                    "certificate's VALIDITY DATES are still checked, which "
+                    "this transport cannot turn off, so an expired "
+                    "certificate still fails");
 #else
-        Azure::Core::Http::CurlTransportOptions transport;
-        transport.Proxy = std::string{};
-        transport.SslOptions.PemEncodedExpectedRootCertificates =
-            _mv(bundle->pem);
-        options.Transport.Transport =
-            std::make_shared<Azure::Core::Http::CurlTransport>(transport);
+        LOG(Always, "This connection's certificate verification is OFF for "
+                    "an azure_blob endpoint: its traffic can be intercepted. "
+                    "The certificate goes unchecked; the HOST NAME is still "
+                    "checked, which this transport cannot turn off, so an "
+                    "endpoint whose certificate does not name the address "
+                    "used to reach it still fails");
 #endif
     }
 
+
+    // A transport of its own takes no TransportOptions beside it
+    // (azure-core aborts, transport_policy.cpp), so its proxy setting is
+    // the transport's own
+    if (!verify || trust) {
+        options.Transport.HttpProxy.Reset();
+#if ROCKETRIDE_PLAT_WIN
+        Azure::Core::Http::WinHttpTransportOptions transport;
+        if (!verify) {
+            transport.IgnoreUnknownCertificateAuthority = true;
+            transport.IgnoreInvalidCertificateCommonName = true;
+        } else {
+            // WINDOWS: the usual roots are the OS store, which cannot be
+            // read into a PEM, so this trusts the engine's roots plus the
+            // connection's certificate and not the store. Accepted as the
+            // hosted engines are Linux
+            auto bundle = file::fetchString(trust->path());
+            if (!bundle) return bundle.ccode();
+            transport.ExpectedTlsRootCertificates =
+                pemBodies(_cast<TextView>(*bundle));
+            if (transport.ExpectedTlsRootCertificates.empty())
+                return APERR(Ec::InvalidParam,
+                             "This connection's CA certificate could not be "
+                             "read, so nothing would be trusted");
+        }
+        // IN A TRY, because this function is noexcept and a transport's
+        // constructor can fail (the WinHTTP session cannot be opened, an
+        // allocation fails): terminating the engine is not the answer to
+        // a connection that cannot build a client
+        if (auto ccode = callAndCatch(
+                _location, "Building the Azure transport", [&]() {
+                    options.Transport.Transport = std::make_shared<
+                        Azure::Core::Http::WinHttpTransport>(transport);
+                }))
+            return ccode;
+#else
+        Azure::Core::Http::CurlTransportOptions transport;
+        transport.Proxy = std::string{};
+        transport.SslVerifyPeer = verify;
+        // WHAT "OFF" DOES AND DOES NOT DO HERE, because the two platforms
+        // differ and the difference is not ours to remove. SslVerifyPeer is
+        // the only switch this transport has: the SDK maps it to
+        // CURLOPT_SSL_VERIFYPEER alone, and exposes nothing for
+        // CURLOPT_SSL_VERIFYHOST, so the HOSTNAME is still checked with
+        // verification off. An endpoint whose certificate does not name the
+        // address used to reach it therefore still fails - an emulator on
+        // 127.0.0.1 with a certificate naming only localhost, say. The
+        // Windows transport above turns both off, because WinHTTP offers
+        // both switches. Said here rather than left to be discovered: the
+        // fix would be a transport of our own holding the curl handle, and
+        // that is not worth owning for an emulator's convenience
+        //
+        // The bundle is the engine's roots WITH this certificate added, so
+        // CAInfo is the whole trust set rather than a pinned one
+        if (verify) transport.CAInfo = trust->path().gen();
+
+        // IN A TRY, for the same reason as the Windows branch above
+        if (auto ccode = callAndCatch(
+                _location, "Building the Azure transport", [&]() {
+                    options.Transport.Transport = std::make_shared<
+                        Azure::Core::Http::CurlTransport>(transport);
+                }))
+            return ccode;
+#endif
+    }
+
+    // A connection's own CA is the certificate TEXT, and the form promises
+    // it is trusted BESIDE the usual roots rather than instead of them -
+    // which is why the bundle written for it holds the engine's roots as
+    // well, and why an empty set of certificates is refused above rather
+    // than left to pin nothing
     // The SDK's own retries, named here so a refusal is never among them:
-    // a 400 or 403 from the proxy is final, so it fails at once
+    // a 400 or 403 from the provider is final, so it fails at once
     options.Retry.MaxRetries = 3;
     options.Retry.StatusCodes = {
         HttpStatusCode::RequestTimeout,      HttpStatusCode::TooManyRequests,
         HttpStatusCode::InternalServerError, HttpStatusCode::BadGateway,
         HttpStatusCode::ServiceUnavailable,  HttpStatusCode::GatewayTimeout};
     return options;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The base64 bodies of every certificate in a PEM text, which is
+///		what the WinHTTP transport trusts (ExpectedTlsRootCertificates).
+///		A block with no end line is a damaged bundle, and takes the whole
+///		bundle with it rather than trusting the certificates before it: a
+///		trust set cut short is worse than none
+///	@param[in]	text
+///		The PEM text, one or more certificates
+//-------------------------------------------------------------------------
+static std::vector<std::string> pemBodies(TextView text) noexcept {
+    const std::string Begin = "-----BEGIN CERTIFICATE-----";
+    const std::string End = "-----END CERTIFICATE-----";
+    const std::string pem{text.data(), text.size()};
+
+    std::vector<std::string> bodies;
+    for (auto begin = pem.find(Begin); begin != std::string::npos;
+         begin = pem.find(Begin, begin + Begin.size())) {
+        const auto end = pem.find(End, begin);
+        if (end == std::string::npos) return {};
+
+        std::string body;
+        for (auto at = begin + Begin.size(); at < end; ++at)
+            if (!std::isspace((unsigned char)pem[at])) body += pem[at];
+        if (body.empty()) return {};
+        bodies.push_back(_mv(body));
+    }
+    return bodies;
 }
 
 //-------------------------------------------------------------------------
@@ -454,10 +512,15 @@ ErrorOr<Path> IFilterEndpoint::processPath(
     Error ccode = callAndCatch(_location, "Processing path", [&]() -> Error {
         LOGT("Checking existence of Azure object '{}'", containerName);
 
-        blobContainerClient.reset(
-            new Azure::Storage::Blobs::BlobContainerClient(
-                m_client.m_blobServiceClient->GetBlobContainerClient(
-                    Text(containerName))));
+        // The container client KEEPS THE TRUST FILE ALIVE: it is handed to
+        // an instance that goes on using it after this endpoint has been
+        // reopened, and the file it verifies against must not go with the
+        // endpoint's own copy of the bundle
+        blobContainerClient =
+            ownTrust(new Azure::Storage::Blobs::BlobContainerClient(
+                         m_client.m_blobServiceClient->GetBlobContainerClient(
+                             Text(containerName))),
+                     m_client.m_trust);
 
         return {};
     });
@@ -500,8 +563,16 @@ IFilterEndpoint::getAccessPolicy(Path &path) noexcept {
     });
 
     if (ccode) {
-        MONERR(error, Ec::Error, "Permissions are not found", path);
-        return {};
+        // THE MAPPED ERROR IS WHAT THE CALLER GETS. It used to be
+        // swallowed and replaced with Ec::Error "Permissions are not
+        // found", so a refusal on a permissions read was neither
+        // NoPermissions nor a transport failure to anyone - and an
+        // account behind a CA the engine does not trust said nothing
+        // about the CA field here, although every other call does. It is
+        // still recorded as this object's own error by the caller
+        MONERR(error, ccode.code(), "Reading the container's access policy",
+               path);
+        return ccode;
     }
     m_accessPolicies.insert(std::make_pair(Text(path.at(1)), permsValue));
     return permsValue;

@@ -151,7 +151,7 @@ class Transcribe(AudioReader):
             chunk (bytes): PCM bytes (mono, 16-bit). None means end of stream.
         """
         if chunk is None:
-            self._flush_audio()
+            # stop() flushes the rest on the pipe thread, where a failed transcription is raised
             return
 
         # If this is the first chunk, save the timestamp

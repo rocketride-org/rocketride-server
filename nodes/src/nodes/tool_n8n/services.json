@@ -117,8 +117,6 @@
 			"required": true
 		},
 		"tool_n8n.verifyTls": {
-			"param": true,
-			"tool": false,
 			"type": "boolean",
 			"title": "Verify TLS certificate",
 			"default": true,

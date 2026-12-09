@@ -92,8 +92,8 @@ elided):
        "config": {
 -        "profile": "openai-4o",
 -        "openai-4o": {},
-+        "profile": "claude",
-+        "claude": {},
++        "profile": "claude-sonnet-4-6",
++        "claude-sonnet-4-6": {},
          "parameters": {}
        },
 
@@ -137,9 +137,9 @@ Edges
 
 Config
   llm_1
-    + config.claude = {}
+    + config.claude-sonnet-4-6 = {}
     - config.openai-4o = {}
-    ~ config.profile: openai-4o -> claude
+    ~ config.profile: openai-4o -> claude-sonnet-4-6
   prompt_1
     ~ config.instructions[0]: Answer using only the retrieved context. -> Answer using only the retrieved context. Cite the source document for every claim.
 
@@ -174,9 +174,9 @@ the CI job below posts on the pull request:
 
 | Node | Field | Change |
 | --- | --- | --- |
-| `llm_1` | `config.claude` | + `{}` |
+| `llm_1` | `config.claude-sonnet-4-6` | + `{}` |
 | `llm_1` | `config.openai-4o` | - `{}` |
-| `llm_1` | `config.profile` | `openai-4o` → `claude` |
+| `llm_1` | `config.profile` | `openai-4o` → `claude-sonnet-4-6` |
 | `prompt_1` | `config.instructions[0]` | `Answer using only the retrieved context.` → `Answer using only the retrieved context. Cite the source document for every claim.` |
 
 _Layout (ui/viewport) changed._

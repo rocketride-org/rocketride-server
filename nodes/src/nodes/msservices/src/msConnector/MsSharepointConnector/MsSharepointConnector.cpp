@@ -262,13 +262,36 @@ ErrorOr<std::vector<unsigned char>> MsSharepointNode::downloadInChunksFile(
                        U_STRING_T(std::to_string(m_endOfByte - 1)));
 
         auto ccode = request(**downloadClient, methods::GET, header);
-        if (ccode.hasCcode()) return ccode.ccode();
+        // This loop counts the download's OWN tries. The overload makes one
+        // attempt now, so a part that could not reach Graph is retried here
+        // instead of failing the download on the first refused connection,
+        // which is what the overload's own retries did before
+        if (ccode.hasCcode()) {
+            if (++retries >= SHAREPOINT_MAX_RETRIES) return ccode.ccode();
+            waitBeforeNextRequest();
+            continue;
+        }
         http_response response = ccode.value();
         statusCode = response.status_code();
         // response code can be 200 or 206
         if (!(statusCode == status_codes::OK ||
               statusCode == status_codes::PartialContent)) {
             retries++;
+
+            // AND IT WAITS BEFORE TRYING AGAIN. This branch counted a try and
+            // looped straight back, which was survivable only while the
+            // overload retried underneath it and waited there. With the
+            // overload making one attempt, ten throttled answers burned the
+            // whole budget in the time of ten round trips and the download
+            // failed - so a throttled Graph refused every part rather than
+            // slowing down. Retry-After decides the wait where the service
+            // sent one, as it does in requestWithCallBack
+            if (retries < SHAREPOINT_MAX_RETRIES) {
+                if (statusCode == status_codes::TooManyRequests)
+                    waitBeforeNextRequestThrottled(response);
+                else
+                    waitBeforeNextRequest();
+            }
         } else {
             m_startOfByte = m_endOfByte;
 
@@ -729,6 +752,26 @@ Error MsSharepointNode::getItemsAndFolders(
     // Get the siteName, path format "/siteName/filepath"
     Text siteName = path.at(SITENAME_POS);
     MsContainer allItems;
+
+    // A FAILED DRIVE'S PENDING ENTRIES NEVER REACH THE NEXT DRIVE. `entries`
+    // belongs to the SITE: the caller passes one list through every drive of
+    // the site in turn. This call pushes the drive's own entry before the
+    // first request, so a drive that failed early (no root, a refused
+    // listing) left that entry in the list, and the NEXT drive's call handed
+    // it out with its own - a drive's container appearing inside another
+    // drive's listing. Anything this call added and did not hand out is
+    // removed when it fails. Success is left exactly as it was
+    struct Pending {
+        std::list<Entry> &list;
+        size_t keep;
+        bool failed = true;
+
+        ~Pending() {
+            if (failed)
+                while (list.size() > keep) list.pop_back();
+        }
+    } pending{entries, entries.size()};
+
     Entry driveEntry = getDriveInfo(siteId, driveInfo);
     entries.push_back(driveEntry);
     // Create a root entry, root entry name is changed at the end to siteId
@@ -799,6 +842,7 @@ Error MsSharepointNode::getItemsAndFolders(
 
     setSyncToken(itemId, itemValues.syncToken());
 
+    pending.failed = false;
     return {};
 }
 ErrorOr<const std::list<DriveInfo>> MsSharepointNode::getAllDrives(
@@ -810,12 +854,27 @@ ErrorOr<const std::list<DriveInfo>> MsSharepointNode::getAllDrives(
     http_headers header;
     header.add(U_STRING_T("Prefer"), U_STRING_T("odata.maxpagesize=1000"));
 
-    auto ccode = requestValues(methods::GET,
-                               Text("sites/" + siteId + "/drives"), header);
+    // A 404 is ACCEPTED here, so it reaches the check below. Without that it
+    // was retried ten times as a failure and arrived as a plain error with
+    // the status gone, and the NotFound branch below - the whole point of
+    // this fix - could never run
+    auto ccode =
+        requestValues(methods::GET, Text("sites/" + siteId + "/drives"), header,
+                      CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA);
     if (ccode.hasCcode()) return ccode.ccode();
 
     MsContainer values = ccode.value();
     if (values.getStatusCode() != status_codes::OK) {
+        // GRAPH'S 404 FOR A SITE'S DRIVE LIST IS AN ABSENCE, NOT A FAILURE.
+        // Every non-OK status answered Ec::Failed, so a site Graph has no
+        // drive list for failed the whole scan - while the caller already has
+        // a branch for exactly that case ("No drives found in site", then on
+        // to the next site), and it reaches that branch only on Ec::NotFound.
+        // Any OTHER status is still a failure, and a sign-in that failed no
+        // longer arrives anywhere as NotFound either, so this code now means
+        // absence and nothing else
+        if (values.getStatusCode() == status_codes::NotFound)
+            return APERR(Ec::NotFound, "The site has no drive list:", siteId);
         return APERR(Ec::Failed,
                      "Request failed with error code:", values.getStatusCode());
     }

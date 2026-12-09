@@ -361,7 +361,7 @@ test('web App Builder debug tab, exact sequence: a top-level shell opened by the
 	deliver(page, { type: 'rrdev:auth', token: '' }, CLOUD, page.opener);
 	assert.equal(cm.loadToken(), '');
 	// the same tab ignores a cross-origin window that holds the same opener reference
-	// (e.g. the builder navigated away and an attacker page now sits behind it)
+	// (e.g. the builder navigated away and a page of another site now sits behind it)
 	deliver(page, { type: 'rrdev:auth', token: 'attacker-token' }, 'https://attacker.example', page.opener);
 	assert.equal(cm.loadToken(), '', 'a cross-origin opener is refused');
 	assert.deepEqual({ log: console.log, warn: console.warn, error: console.error }, NATIVE_CONSOLE, 'a top-level tab leaves the native console methods in place');

@@ -46,7 +46,7 @@ MACRO = '$ENV[ROCKETRIDE_OPENAI_KEY]'
 
 def _prompt(config):
     """A pipeline of one prompt component holding ``config``."""
-    return {'components': [{'id': 'prompt_1', 'provider': 'prompt', 'config': config}]}
+    return {'schema': 2, 'components': [{'id': 'prompt_1', 'provider': 'prompt', 'config': config}]}
 
 
 def _macro_errors(reply):

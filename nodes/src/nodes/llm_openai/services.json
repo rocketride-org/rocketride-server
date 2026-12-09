@@ -47,15 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to OpenAI's latest GPT models for advanced natural language ",
-		"processing. It supports tasks such as text generation, summarization, question ",
-		"answering, and chat-based interactions. With access to state-of-the-art language ",
-		"models like GPT-5.4, GPT-5, GPT-4o, and GPT-4o-mini, this component enables ",
-		"high-quality, context-aware responses and creative text generation. Configurable with ",
-		"API keys and deployment options, it allows seamless integration into AI-driven ",
-		"workflows with scalable performance and enhanced multimodal capabilities."
-	],
+	"description": ["A component that connects to OpenAI's latest GPT models for advanced natural language ", "processing. It supports tasks such as text generation, summarization, question ", "answering, and chat-based interactions. With access to state-of-the-art language ", "models like GPT-5.4, GPT-5, GPT-4o, and GPT-4o-mini, this component enables ", "high-quality, context-aware responses and creative text generation. Configurable with ", "API keys and deployment options, it allows seamless integration into AI-driven ", "workflows with scalable performance and enhanced multimodal capabilities."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -85,6 +77,12 @@
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
+		"llm_openai.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"llm_openai.temperature": {
 			"param": true,
 			"type": "number",
@@ -513,13 +511,17 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches OpenAI with: a keyring connection
-	//		of the shared "openai" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its key into each request.
+	//		The field of this node's OpenAI connection: its API key, the node's
+	//		own field defined above on the shared LLM API key definition. The
+	//		node reads it with self.server.credentials('openai') when the
+	//		pipeline starts.
 	//
-	"credentials": { "type": "openai" },
+	"credentials": {
+		"type": "openai",
+		"label": "OpenAI",
+		"description": "The OpenAI API, with an API key.",
+		"properties": ["llm_openai.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
@@ -1441,14 +1443,7 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"deprecated",
-			"deprecatedBy",
-			"migration",
-			"modelSource"
-		],
+		"dropped": ["apikey", "capabilities", "deprecated", "deprecatedBy", "migration", "modelSource"],
 		"renamed": {
 			"custom.model": "customModel"
 		}

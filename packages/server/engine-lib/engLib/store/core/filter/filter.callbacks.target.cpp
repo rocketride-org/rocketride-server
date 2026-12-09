@@ -91,6 +91,10 @@ void IServiceFilterInstance::cb_control(std::string &classType,
     // count putPipe can see
     InChain inChain{pipe, InChain::Kind::Driver};
 
+    // A control that came in after a put claimed the binding calls no node:
+    // the put does not wait for it (InChain::refused)
+    if (auto rc = inChain.refused()) throw rc;
+
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
         throw APERR(Ec::InvalidParam,
