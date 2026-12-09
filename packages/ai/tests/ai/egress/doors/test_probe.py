@@ -440,7 +440,7 @@ def test_with_a_broker_an_uncached_target_the_account_cannot_tell_of_is_never_pr
     assert _rows(probed.answer) == [(True, 'reached (postgresql): SELECT 1 answered')]
 
 
-# ==== With a broker and no DSN cached: db_exists first (R391) ======================
+# ==== With a broker and no DSN cached: db_exists first =============================
 
 #: Each door's fake backends on an active Postgres database, and the rows they answer.
 _ACTIVE = {
