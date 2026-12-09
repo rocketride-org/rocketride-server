@@ -75,9 +75,10 @@ or a server error (500, 502, 503, 504) up to three times; the account's own
 refusal (401 or 403) fails at once. An account that could not be reached, or
 that did not answer, is said so, and because the commonest cause a person can
 act on is a certificate the engine does not trust, that error names the
-connection's two fields that settle it: **CA certificate (optional)**, for an
-account behind a private CA, and **Verify the storage account's certificate**,
-to turn off only for a self-signed one whose CA cannot be given.
+connection's field that settles it: **CA certificate (optional)**, for an
+account behind a private CA or a self-signed one (a self-signed certificate is
+its own CA). The account's certificate is always verified: there is no switch
+to turn the check off.
 
 A connection that names **no** CA is verified against whatever its SDK's
 transport trusts by default - the platform's own roots - and the engine's
@@ -89,10 +90,7 @@ the node writes the engine's roots plus that certificate to one file of its own
 and points the SDK at it. Where the engine ships no roots file and the platform
 has none to read - a Windows engine, whose system trust is a certificate store
 that cannot be read into a PEM - the connection's certificate is what is
-trusted, which is what the SDK would do with it in any case. With verification
-turned off, a CA named beside it is ignored; on Windows the issuer and the host
-name go unchecked but the certificate's validity dates still apply, so an
-expired certificate still fails, and on Linux the host name is still checked.
+trusted, which is what the SDK would do with it in any case.
 Each client owns its trust file for as long as the client lives.
 
 Only the storage account's own 404 for the blob reads as a blob that is gone:
