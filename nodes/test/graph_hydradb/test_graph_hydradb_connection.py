@@ -46,7 +46,7 @@ from rocketlib.config import ConfigError, resolveConfig
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 
-from test._operator_ca import common_names, no_operator_ca, operator_ca, private_ca
+from test._operator_ca import client_context, common_names, no_operator_ca, operator_ca, private_ca
 from test.framework.controls import control_config
 from test.framework.discovery import _parse_service_json
 
@@ -166,10 +166,10 @@ def test_a_private_deployment_is_reached_at_its_custom_endpoint_with_its_ca(monk
 
     (client,) = _Client.built
     assert client.kwargs['base_url'] == 'https://gw.example.com/hydradb'
-    # The deployment's CA and the server's outbound CA beside the machine's usual roots, never instead of them
-    machine = common_names(ssl.create_default_context())
-    trusted = common_names(client.kwargs['verify'])
-    assert trusted == [*machine, 'HydraDB test operator CA', 'HydraDB test deployment CA']
+    # The deployment's CA and the server's outbound CA only: a deployment that names its CA is pinned to it
+    trusted = common_names(client_context(client.kwargs))
+    assert trusted == ['HydraDB test operator CA', 'HydraDB test deployment CA']
+    assert client_context(client.kwargs).verify_mode == ssl.CERT_REQUIRED
 
 
 def test_a_refused_fetch_fails_the_start(monkeypatch):
