@@ -43,7 +43,7 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
             data = validatePipeline(pipeline, node_store.custom())
             if isinstance(data, dict) and 'component' in data:
                 data = {**data, 'component': sent}
-            return response(data)
+            return response(_with_component_problems(data, [sent]))
 
         # A whole pipeline carries its format marker, as a start requires
         problem = format_marker_problem(pipeline)
@@ -66,7 +66,26 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         data = validatePipeline({'pipeline': inner}, node_store.custom())
         if isinstance(data, dict) and 'pipeline' in data:
             data = {**data, 'pipeline': inner}
-        return response(data)
+        return response(_with_component_problems(data, pipeline.get('components')))
 
     except Exception as e:
         return exception(e)
+
+
+def _with_component_problems(data, components):
+    """
+    The validator's reply with what a start refuses in its components added to ``errors``, as the DAP validate adds it.
+
+    Args:
+        data: The validator's reply (a dict, or anything else as it came).
+        components: The components checked.
+
+    Returns:
+        The reply, its ``errors`` extended; as given when there is nothing to add.
+    """
+    from ai.modules.task.component_checks import component_problems
+
+    problems = component_problems(components, structural=False)
+    if not problems or not isinstance(data, dict):
+        return data
+    return {**data, 'errors': list(data.get('errors') or []) + problems}

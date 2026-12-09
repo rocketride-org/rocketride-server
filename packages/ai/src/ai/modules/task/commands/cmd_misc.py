@@ -47,13 +47,14 @@ Architecture:
 import time
 from typing import TYPE_CHECKING, Dict, Any, List, Optional, Tuple
 from rocketride import EVENT_TYPE
-from rocketlib import ConfigError, resolveConfig, validatePipeline
+from rocketlib import validatePipeline
 from ai.common.dap import DAPConn, TransportBase
-from ai.common.node_config import node_schema, resolve_node_config
+from ai.common.node_config import resolve_node_config
 from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
 from ai.account.models import home_team, resolve_run_permissions
-from ..address import SEGMENT_PATTERN, in_endpoint_scope, validate_segment
+from ..address import SEGMENT_PATTERN, in_endpoint_scope
+from ..component_checks import component_problems
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
 from ..task_credentials import (
     CredentialCheck,
@@ -87,26 +88,6 @@ _DIAGNOSTICS = ('errors', 'warnings')
 
 # The only reply keys a pipe named by app reference is answered with: what validate found, never the pipe
 _DIAGNOSTICS_ONLY = ('errors', 'warnings')
-
-
-def _component_id_errors(pipeline: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """
-    One error per component whose id a run's address refuses, in the start's words (``validate_segment``).
-
-    Args:
-        pipeline: The whole pipeline as submitted.
-
-    Returns:
-        ``{id, message}`` entries, in the pipeline's order; empty when every id is one dot-free segment.
-    """
-    errors: List[Dict[str, Any]] = []
-    for component in pipeline.get('components') or []:
-        component_id = component.get('id') if isinstance(component, dict) else None
-        try:
-            validate_segment(component_id, 'componentId')
-        except TaskError as error:
-            errors.append({'id': component_id, 'message': str(error)})
-    return errors
 
 
 # What a by-reference reply says of a credential error: the component, never the check's own text, which may
@@ -324,45 +305,6 @@ def _can_validate_echo(pipeline: Dict[str, Any]) -> bool:
                 if not isinstance(link, dict) or not all(isinstance(link.get(field), str) for field in fields):
                     return False
     return True
-
-
-def _config_errors(components: List[Any]) -> List[Dict[str, Any]]:
-    """Resolve every component's config; one error entry per component that does not fit.
-
-    The entries follow the engine's own ``errors`` shape (``id`` + ``message``) so
-    a client reads them off the same list. A component without a provider, or
-    with one the engine does not know, is the engine's structural error and is
-    not repeated here.
-
-    Args:
-        components: The pipeline's ``components`` list, or ``[component]``.
-
-    Returns:
-        The hard config errors: unknown keys, type/min/max/enum/required
-        violations, stale selector values. Keys under an unreachable branch and
-        the editor-owned ``name`` are tolerated by the resolver.
-    """
-    errors: List[Dict[str, Any]] = []
-    for component in components:
-        if not isinstance(component, dict):
-            continue
-        provider = component.get('provider')
-        schema = node_schema(provider) if provider else None
-        if schema is None:
-            continue
-        config = component.get('config')
-        if config is None:
-            config = {}
-        if not isinstance(config, dict):
-            # The same rule on_rrext_resolve_config applies: a config that is
-            # not an object is malformed, not empty
-            errors.append({'id': component.get('id') or provider, 'message': f'{provider}: config must be an object'})
-            continue
-        try:
-            resolveConfig(schema, config)
-        except ConfigError as e:
-            errors.append({'id': component.get('id') or provider, 'message': f'{provider}: {e}'})
-    return errors
 
 
 class MiscCommands(DAPConn):
@@ -689,10 +631,11 @@ class MiscCommands(DAPConn):
                 if no_source:
                     data['warnings'] = [*(data.get('warnings') or []), {'message': _NO_SOURCE_WARNING}]
 
-            # Config values are validated by the resolver the node itself runs at
-            # start, so what fails here is exactly what would fail the run: hard
-            # errors, on the engine's own errors list.
-            config_errors = _config_errors(components)
+            # What a start refuses in each component (an id its address cannot
+            # hold, a config its node's schema refuses), by the check publish runs
+            # too, on the engine's own errors list. A missing or unknown provider
+            # is the engine's structural error, already on that list.
+            config_errors = component_problems(components, structural=False)
             # The parameters map (plan 5.4 item 3): the same rules the start
             # and publish doors enforce, on the same errors list. The map is
             # checked as SUBMITTED: a placeholder in a target would be expanded
@@ -746,10 +689,6 @@ class MiscCommands(DAPConn):
                 placeholder_errors = placeholder_errors + engine_env_macro_errors(as_pipeline)
                 if substituted:
                     placeholder_errors = placeholder_errors + _resolved_env_macro_errors(as_pipeline, merged_env)
-            # A component id a run's address refuses (one dot-free segment): a start refuses it, so
-            # validate names it, in the start's own words
-            if 'components' in submitted:
-                placeholder_errors = placeholder_errors + _component_id_errors(submitted)
             if placeholder_errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + placeholder_errors
