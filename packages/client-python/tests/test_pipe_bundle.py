@@ -464,6 +464,12 @@ def test_scaffold_writes_the_pipe_with_the_default_block_a_readme_and_assets_and
     assert packed.warnings == []
 
 
+def test_scaffold_writes_a_non_ascii_name_as_typed(tmp_path):
+    """The TypeScript scaffold writes "Café" as typed, not escaped to "Caf\\u00e9"."""
+    created = scaffold_pipe(str(tmp_path), 'ingest', name='Café')
+    assert '\n  "name": "Café",\n' in (tmp_path / created['pipePath']).read_text(encoding='utf-8')
+
+
 def test_scaffold_refuses_an_invalid_id_and_an_existing_pipe_and_honours_dir(tmp_path):
     with pytest.raises(ValueError, match='invalid'):
         scaffold_pipe(str(tmp_path), 'acme.ingest')
