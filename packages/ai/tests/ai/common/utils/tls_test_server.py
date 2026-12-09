@@ -27,10 +27,14 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 
-def make_cert(directory: Path) -> Tuple[str, str]:
-    """Write a self-signed cert and key for ``127.0.0.1`` into ``directory``; returns (cert, key) paths."""
+def make_cert(directory: Path, common_name: str = '127.0.0.1') -> Tuple[str, str]:
+    """Write a self-signed cert and key for ``127.0.0.1`` into ``directory``; returns (cert, key) paths.
+
+    ``common_name`` is its subject (and issuer): two certificates trusted side by side need names of their own, since
+    a trust store finds an issuer by its name and two of one name are one issuer to it.
+    """
     key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, '127.0.0.1')])
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
     now = datetime.datetime.now(datetime.timezone.utc)
     cert = (
         x509.CertificateBuilder()
@@ -338,8 +342,8 @@ def serve_tunnel(directory: Path, body: bytes = b'target-ok', status: int = 200)
     proxy_dir, target_dir = directory / 'proxy', directory / 'target'
     proxy_dir.mkdir(parents=True, exist_ok=True)
     target_dir.mkdir(parents=True, exist_ok=True)
-    proxy_cert, proxy_key = make_cert(proxy_dir)
-    target_cert, target_key = make_cert(target_dir)
+    proxy_cert, proxy_key = make_cert(proxy_dir, 'Tunnel test proxy')
+    target_cert, target_key = make_cert(target_dir, 'Tunnel test target')
     target, target_port = _serve_target(target_cert, target_key, body)
     proxy = TunnelProxy(proxy_cert, proxy_key, status)
 
