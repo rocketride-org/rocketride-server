@@ -335,6 +335,32 @@ class _TokenCallbacks(_Callbacks):
         return pygit2.UserPass(self._username, self._token)
 
 
+class _ConnectionCallbacks(_TokenCallbacks):
+    """A Git connection's user name and token, given only to URLs on the connection's origin (path included)."""
+
+    def __init__(self, username: str, token: str, origin: Any) -> None:
+        """Store the connection's credentials and its origin (``ai.common.utils.ConnectionOrigin``)."""
+        super().__init__(username, token, frozenset())
+        self._origin = origin
+
+    def credentials(
+        self,
+        url: str,
+        username_from_url: Optional[str],
+        allowed_types: int,
+    ) -> pygit2.UserPass:
+        """Return the connection's UserPass for a URL on its origin; any other URL, or an unguarded call, is refused."""
+        # The URL libgit2 is authenticating: https, the connection's host and port, under its path; never quoted
+        try:
+            self._origin.require(url, 'The Git remote URL')
+        except ValueError as exc:
+            raise GitError(str(exc)) from None
+        self._refuse_unguarded_call()
+        if not (allowed_types & _GIT_CREDENTIAL_USERPASS_PLAINTEXT):
+            raise GitError('The Git server does not accept a user name and token, which the Git connection sends.')
+        return pygit2.UserPass(self._username, self._token)
+
+
 class _SshCallbacks(_Callbacks):
     """SSH key credentials — key content written to a temp file, given only to the configured hosts."""
 
@@ -548,6 +574,7 @@ class GitRepo:
         ssh_key: str = '',
         ssh_passphrase: str = '',
         credential_url: str = '',
+        origin: Any = None,
     ) -> None:
         """Configure the wrapper and optionally open an existing local repository.
 
@@ -563,7 +590,12 @@ class GitRepo:
             credential_url: The configured repository's remote URL, or empty;
                 the credentials are given only to its scheme, host and port,
                 and to the remotes of a local repository the wrapper opens.
+            origin: In the connection mode (``auth_type`` ``"connection"``), the
+                Git connection's ``ConnectionOrigin``: the user name and token
+                are given only to URLs on it, path included, whatever the
+                configured URL or a repository's remotes name.
         """
+        self._origin = origin
         self._repo_path = repo_path
         self._auth_type = auth_type.lower()
         self._username = username
@@ -632,6 +664,10 @@ class GitRepo:
         hosts = frozenset(self._credential_hosts)
         if self._auth_type == 'token':
             cb = _TokenCallbacks(self._username, self._token, hosts)
+        elif self._auth_type == 'connection':
+            if self._origin is None:
+                raise GitError('The Git connection has no server: the node gives its token to no URL.')
+            cb = _ConnectionCallbacks(self._username, self._token, self._origin)
         elif self._auth_type == 'ssh':
             cb = _SshCallbacks(self._ssh_key, self._ssh_passphrase, hosts)
         else:
