@@ -36,8 +36,8 @@ the SERVED versions, recomputed WHOLE:
   but served nowhere, pending review, withdrawn, failed or not yet built is
   never read, so nothing unserved is shown to the org.
 - **The rows** merge each served version's needs, read from its own stored
-  bytes as a run reads them (converted, then
-  :func:`~ai.modules.task.task_credentials.pipeline_requirements`; rule 6
+  bytes as a run reads them
+  (:func:`~ai.modules.task.task_credentials.pipeline_requirements`; rule 6
   holds). A node two served versions give different types takes the row of
   the version served to the most audiences, the newer on a tie: a pending
   version never takes a live version's row.
