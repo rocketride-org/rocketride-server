@@ -1033,6 +1033,74 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
         REQUIRE(value.size() == before);
     }
 
+    SECTION("A NEGATIVE STRING INDEX IS REFUSED, where it used to EMPTY the array") {
+        // THE WORST OF WHAT THIS REFUSAL CLOSES, and it is data loss rather
+        // than a confusing message. Every link is in the code:
+        //
+        //   - getIndex returns `unsigned` (IJson.hpp), so std::stoi("-1")
+        //     comes back through that return type as 4294967295;
+        //   - the old code then asked `index >= currentSize` and called
+        //     resize(index + 1). ArrayIndex is `unsigned int`
+        //     (jsonCpp.h:329), so 4294967295 + 1 wraps to 0;
+        //   - and Value::resize(0) calls clear() (jsonCpp.cpp:3359).
+        //
+        // So `j["-1"] = x` EMPTIED the array, stored something at
+        // 4294967295, and then raised "Invalid type" - and a caller that
+        // caught that exception and carried on had lost its data. The
+        // refusal now rejects the index before anything is touched.
+        //
+        // The second assertion is the one that would have failed before:
+        // not that it raises, but that the array still has its elements
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        std::string said;
+        try {
+            live.attr("__setitem__")("-1", "negative");
+        } catch (const py::error_already_set &raised) {
+            said = std::string(py::str(raised.value()));
+        }
+
+        REQUIRE(said.find("list index out of range") != std::string::npos);
+        REQUIRE(value.isArray());
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[0u].asString() == "zero");
+        REQUIRE(value[1u].asString() == "one");
+    }
+
+    SECTION("a negative PYTHON index does not empty the array either") {
+        // The int path goes through `py::cast<unsigned>` on a negative
+        // py::int_ (IJson.hpp, getIndex), and this case deliberately does
+        // NOT assert which exception that produces: the answer belongs to
+        // pybind11's caster, and it is not worth guessing at. What is
+        // certain from the signature is that it cannot yield a negative
+        // value, so `j[-1]` cannot mean "the last element" as it does in
+        // Python - a limitation this binding shares with delitem, insert
+        // and remove, all of which take the same unsigned.
+        //
+        // So what is asserted is the invariant that holds whatever the
+        // caster does, and it is the one that matters: the array is not
+        // emptied and not altered. Whether it raises is reported in the
+        // message rather than required, so a later pybind11 upgrade that
+        // changes the exception cannot quietly change the behaviour
+        // underneath it
+        py::object live = py::cast(engine::python::IJson(&value));
+
+        std::string said;
+        bool raised = false;
+        try {
+            live.attr("__setitem__")(-1, "negative");
+        } catch (const py::error_already_set &caught) {
+            raised = true;
+            said = std::string(py::str(caught.value()));
+        }
+
+        INFO("raised=" << raised << " said=" << said);
+        REQUIRE(value.isArray());
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[0u].asString() == "zero");
+        REQUIRE(value[1u].asString() == "one");
+    }
+
     SECTION("a NULL value with an integer key becomes an array of one") {
         // The branch above setitem's shape test: a null takes the kind its
         // key implies, and index 0 is then at size()
