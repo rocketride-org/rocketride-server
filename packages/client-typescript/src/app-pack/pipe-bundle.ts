@@ -45,6 +45,7 @@ import AdmZip from 'adm-zip';
 import { refuseUnsafeIntegers } from '../client/json-integers.js';
 import { defaultStoreBlock, normalizePosixPath, pipeReadmeStub, pipeStoreFiles, validateStoreBlock } from '../client/pipe-store.js';
 import type { PipeStoreBlock } from '../client/pipe-store.js';
+import { PIPELINE_FORMAT_SCHEMA } from '../client/types/pipeline.js';
 import { MAX_ICON_BYTES, MAX_README_IMAGE_BYTES } from './scan.js';
 
 // =============================================================================
@@ -273,7 +274,7 @@ export function scaffoldPipe(workspaceRoot: string, pipeId: string, options: { n
 	// step: the files — components first (the layout the editor expects),
 	// identity and the listing block after
 	const name = options.name ?? pipeId;
-	const pipe = { components: [], project_id: pipeId, name, description: '', store: defaultStoreBlock() };
+	const pipe = { components: [], schema: PIPELINE_FORMAT_SCHEMA, project_id: pipeId, name, description: '', store: defaultStoreBlock() };
 	const files: Array<[string, string]> = [
 		[`${pipeId}.pipe`, `${JSON.stringify(pipe, null, 2)}\n`],
 		['README.md', pipeReadmeStub(name)],

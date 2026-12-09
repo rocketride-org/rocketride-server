@@ -84,5 +84,6 @@
 		}
 	],
 	"project_id": "template-lead-qualification",
+	"schema": 2,
 	"version": 1
 }

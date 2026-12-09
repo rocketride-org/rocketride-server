@@ -174,7 +174,7 @@ test('withProjectId refuses text that is not a pipeline', () => {
 });
 
 test('the skeleton is a valid empty pipeline carrying the id and the default store block', () => {
-	assert.deepEqual(JSON.parse(emptyPipelineSkeleton(ID_A)), { project_id: ID_A, store: defaultStoreBlock(), components: [] });
+	assert.deepEqual(JSON.parse(emptyPipelineSkeleton(ID_A)), { schema: 2, project_id: ID_A, store: defaultStoreBlock(), components: [] });
 });
 
 test('the starter README is the file the default block names, titled by the pipeline name or the file stem', () => {

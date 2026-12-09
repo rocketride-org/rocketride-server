@@ -356,7 +356,7 @@ describe('scaffoldPipe', () => {
 		const created = scaffoldPipe(ws, 'ingest', { name: 'Document ingest' });
 		expect(created).toEqual({ folder: 'pipelines/ingest', pipePath: 'pipelines/ingest/ingest.pipe', files: ['pipelines/ingest/ingest.pipe', 'pipelines/ingest/README.md'] });
 		const pipe = JSON.parse(fs.readFileSync(path.join(ws, 'pipelines', 'ingest', 'ingest.pipe'), 'utf8'));
-		expect(pipe).toEqual({ components: [], project_id: 'ingest', name: 'Document ingest', description: '', store: defaultStoreBlock() });
+		expect(pipe).toEqual({ components: [], schema: 2, project_id: 'ingest', name: 'Document ingest', description: '', store: defaultStoreBlock() });
 		// No icon: the block names none and the folder holds none
 		expect('icon' in pipe.store).toBe(false);
 		expect(fs.readdirSync(path.join(ws, 'pipelines', 'ingest')).sort()).toEqual(['README.md', 'assets', 'ingest.pipe']);

@@ -28,6 +28,7 @@ answers it, and `response_answers` sends the answer back to the Playground.
 
 ```json
 {
+  "schema": 2,
   "project_id": "chat-example",
   "source": "source_1",
   "components": [

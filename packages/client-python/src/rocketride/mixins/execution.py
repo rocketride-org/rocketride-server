@@ -494,6 +494,7 @@ class ExecutionMixin(DAPClient):
 
             # Start from a flat Python configuration
             config: PipelineConfig = {
+                'schema': 2,
                 'project_id': 'e30fee74-0f71-4af2-8dab-5d89deee8f84',
                 'source': 'webhook_1',
                 'components': [
@@ -508,6 +509,7 @@ class ExecutionMixin(DAPClient):
 
         Pipeline Configuration Format (PipelineConfig):
             {
+                "schema": 2,
                 "source": "entry_component_id",
                 "project_id": "unique-guid",
                 "components": [

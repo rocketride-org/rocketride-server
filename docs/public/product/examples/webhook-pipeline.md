@@ -16,6 +16,7 @@ Save this as `chat.pipe`:
 
 ```json
 {
+  "schema": 2,
   "project_id": "webhook-example",
   "source": "source_1",
   "components": [

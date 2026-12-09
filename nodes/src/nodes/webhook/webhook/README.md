@@ -33,6 +33,7 @@ Agent Connections.
 
 ```json
 {
+  "schema": 2,
   "project_id": "webhook-example",
   "source": "source_1",
   "components": [

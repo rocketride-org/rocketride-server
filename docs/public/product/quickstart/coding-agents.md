@@ -96,6 +96,7 @@ cat > code.pipe <<'EOF'
     { "id": "sum", "provider": "response_hash", "config": {}, "input": [{ "lane": "tags", "from": "hash" }] }
   ],
   "source": "in",
+  "schema": 2,
   "project_id": "code-example"
 }
 EOF

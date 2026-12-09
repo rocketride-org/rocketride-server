@@ -124,5 +124,6 @@
 		}
 	],
 	"project_id": "template-review-loop",
+	"schema": 2,
 	"version": 1
 }

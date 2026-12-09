@@ -92,6 +92,7 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 	"components": [],
 	"project_id": "<unique-uuid>",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }
 ```
@@ -99,6 +100,7 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 - `components`: array of component objects. **Must be the first field.**
 - `project_id`: unique GUID per pipeline file. Must be a literal UUID, not a variable. Goes at the bottom.
 - `viewport`: editor pan/zoom state. Goes at the bottom. Use `{ "x": 0, "y": 0, "zoom": 1 }` as default.
+- `schema`: the pipeline format marker. Always `2`. Goes at the bottom.
 - `version`: pipeline format version. Always `1`. Goes at the bottom.
 - `source`: optional. ID of the entry-point component. Managed automatically by the VS Code extension.
 

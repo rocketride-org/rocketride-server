@@ -101,5 +101,6 @@
 		}
 	],
 	"project_id": "template-nightly-report",
+	"schema": 2,
 	"version": 1
 }
