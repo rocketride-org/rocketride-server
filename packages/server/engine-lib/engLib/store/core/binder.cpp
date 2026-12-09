@@ -551,7 +551,7 @@ Error Binder::writeJson(const json::Value &jsonData) noexcept {
  * without a rebuild if a consumer misbehaves. Read once (thread-safe static).
  *
  * RR_, NOT ROCKETRIDE_: this is a variable a SERVER reads, and ROCKETRIDE_ is
- * the client namespace - the names a client SDK and the CLI read (B49). No
+ * the client namespace - the names a client SDK and the CLI read. No
  * fallback to the old name: a kill switch that is silently not read is worse
  * than one that is plainly renamed, and the CHANGELOG names both.
  *
