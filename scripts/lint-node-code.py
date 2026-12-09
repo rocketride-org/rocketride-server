@@ -110,8 +110,11 @@ directory and never imports it. One check per rule of the contract:
                    ``.check_hostname`` set on a context; a call to
                    ``certifi.where``, ``ssl.create_default_context``,
                    ``ssl.SSLContext`` or ``ssl._create_unverified_context``
-                   (read through the file's imports); and a star import from
-                   ssl or certifi. They come from
+                   (read through the file's imports); urllib's ``urlopen``,
+                   ``build_opener``, ``install_opener``, ``OpenerDirector``,
+                   ``ProxyHandler`` or ``HTTPSHandler`` (a node sends on
+                   ``urllib_opener``); and a star import from ssl, certifi or
+                   urllib.request. They come from
                    ``ai.common.utils.outbound``, so the operator's outbound
                    proxy and CA bundle apply. It reads what is written and
                    cannot see an omission: a client given none of these,
@@ -423,15 +426,27 @@ OUTBOUND_KEYWORDS = {'trust_env', 'verify'}
 OUTBOUND_OFF_KEYWORDS = {'ssl', 'verify_certs', 'cert_reqs', 'verify_ssl'}
 #: The values of an OUTBOUND_OFF_KEYWORDS keyword that keep checking on: a literal, or ssl's own constant
 OUTBOUND_ON_VALUES = {True, 'CERT_REQUIRED', 'required', 'REQUIRED'}
-#: Modules whose star import is refused: it hides a root call (OUTBOUND_ROOT_CALLS) behind a bare name
-OUTBOUND_STAR_MODULES = {'ssl', 'certifi'}
+#: urllib's ways to send, and the two handlers that pick where and over what TLS it sends: node code sends on the
+#: opener ai.common.utils.outbound.urllib_opener builds, which carries the operator's proxy and CA (read through the
+#: file's imports, as the root calls are). A handler of the node's own (a redirect handler) is given to the helper.
+OUTBOUND_URLLIB_CALLS = {
+    'urllib.request.urlopen',
+    'urllib.request.build_opener',
+    'urllib.request.install_opener',
+    'urllib.request.OpenerDirector',
+    'urllib.request.ProxyHandler',
+    'urllib.request.HTTPSHandler',
+}
+#: Modules whose star import is refused: it hides a root call (OUTBOUND_ROOT_CALLS) or one of urllib's
+#: (OUTBOUND_URLLIB_CALLS) behind a bare name
+OUTBOUND_STAR_MODULES = {'ssl', 'certifi', 'urllib.request'}
 #: A TLS context's own switches: ``context.verify_mode = ssl.CERT_NONE`` and ``context.check_hostname = False``
 #: turn checking off on a context the helpers built
 OUTBOUND_ATTRIBUTES = OUTBOUND_KEYWORDS | {'verify_mode', 'check_hostname'}
 OUTBOUND_ADVICE = (
     "take a client's settings from ai.common.utils.outbound (httpx_kwargs; no_cookie_session or requests_kwargs; "
-    "aiohttp_kwargs; ssl_context; roots_pem; with_operator_roots), so the operator's outbound proxy and CA bundle "
-    "apply. A site that is not a client's own trust or environment is a named exception in OUTBOUND_EXCEPTIONS "
+    "aiohttp_kwargs; ssl_context; roots_pem; with_operator_roots; urllib_opener), so the operator's outbound proxy "
+    "and CA bundle apply. A site that is not a client's own trust or environment is a named exception in OUTBOUND_EXCEPTIONS "
     '(scripts/lint-node-code.py), with its reason, as narrow as that reason: see "Named exceptions" in '
     'docs/development/nodes/index.md'
 )
@@ -439,6 +454,12 @@ OUTBOUND_ADVICE = (
 OUTBOUND_AIOHTTP_ADVICE = (
     'aiohttp takes its proxy and TLS context per request: spread **aiohttp_kwargs() (ai.common.utils.outbound) into '
     "each request, or keep its answer and spread that, so the operator's outbound proxy and CA bundle apply"
+)
+#: What a urllib call in node code is told: an opener built or used by hand takes neither the operator's proxy nor
+#: its CA bundle
+OUTBOUND_URLLIB_ADVICE = (
+    "send on ai.common.utils.outbound.urllib_opener(*handlers), giving it any handler of the node's own, so the "
+    "operator's outbound proxy and CA bundle apply and nothing is read from the environment"
 )
 
 #: The module whose httpx_kwargs a client may be given (**httpx_kwargs(...)) in place of trust_env=False.
@@ -2668,8 +2689,13 @@ class FileLint:
         import of another file of the node (``from .tls import create_default_context``), an assignment alias
         (``make = ssl.create_default_context``), ``getattr(ssl, ...)``, a subclass of ``ssl.SSLContext``, one name
         imported as two different modules in two scopes of a file (the file's last import of it is read), a
-        positional False given to a client, and ``.verify_flags``. A star import from ssl or certifi is refused
-        outright (OUTBOUND_STAR_MODULES), since it would hide every root call.
+        positional False given to a client, and ``.verify_flags``. A star import from ssl, certifi or urllib.request
+        is refused outright (OUTBOUND_STAR_MODULES), since it would hide every root call.
+
+        urllib is read by the call: an opener built or used by hand (OUTBOUND_URLLIB_CALLS) is refused whatever its
+        handlers, since only the helper's carries the operator's proxy and CA. Not seen: a node's own subclass of
+        ProxyHandler or HTTPSHandler, built by its own name and handed to the helper, and an opener reached through
+        ``urllib.request._opener`` or another file's relative import.
         """
         parents = {child: node for node in ast.walk(self.tree) for child in ast.iter_child_nodes(node)}
         self._bindings: Dict[Tuple[int, str], List[Tuple[str, Optional[ast.AST]]]] = {}
@@ -2726,6 +2752,11 @@ class FileLint:
             if full in OUTBOUND_ROOT_CALLS:
                 if not self.outbound_excepted(node, name, None, parents):
                     self.add('outbound-client', node, f'{name}() in node code: {OUTBOUND_ADVICE}')
+                continue
+            if full in OUTBOUND_URLLIB_CALLS:
+                # urllib's own opener, or a handler that picks its proxy or TLS: the helper's opener carries both
+                if not self.outbound_excepted(node, name, None, parents):
+                    self.add('outbound-client', node, f'{name}() in node code: {OUTBOUND_URLLIB_ADVICE}')
                 continue
             helper = None
             for keyword in node.keywords:
