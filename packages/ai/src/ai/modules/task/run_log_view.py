@@ -50,6 +50,8 @@ from typing import Any, Dict, List, Optional
 
 from rocketride._log_codec import DELTA_KEY, SegmentDecoder, apply_shallow_delta, shallow_delta
 
+from .run_log_seal import client_chunk, client_record
+
 #: The status event a continuum records once
 STATUS_EVENT = 'apaevt_status_update'
 
@@ -112,6 +114,9 @@ def reader_view(event: Any, reader_user_id: str) -> Any:
     Returns:
         The same object, or a copy whose status body is ``reader_view_body``'s.
     """
+    # A sealed record (run_log_seal) as a client is served it: each token ``***``, escapes undone; no key. A record
+    # written before sealing existed is served as stored: pipeline data is masked for runs recorded from then on
+    event = client_record(event)
     if not isinstance(event, dict) or event.get('event') != STATUS_EVENT:
         return event
     body = event.get('body')
@@ -177,7 +182,7 @@ def reader_view_segment(raw: bytes, start: int, end: int, reader_user_id: str) -
     """
     head = raw[:end]
     if not (_stamped_users(head) - {reader_user_id}):
-        return raw[start:end].decode('utf-8')
+        return client_chunk(raw[start:end].decode('utf-8'))
 
     decoder = SegmentDecoder()
     # What the client's decoder holds as its previous status after the lines served so far
@@ -223,4 +228,5 @@ def reader_view_segment(raw: bytes, start: int, end: int, reader_user_id: str) -
             else:
                 text = line.rstrip('\r\n')
                 served.append(_line(out, line[len(text) :]))
-    return ''.join(served)
+    # Last, on what is served: each sealed record's tokens ``***`` and escapes undone (run_log_seal.client_chunk)
+    return client_chunk(''.join(served))

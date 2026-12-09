@@ -1855,6 +1855,76 @@ class RunLogReader:
     # RANGED READ
     # -------------------------------------------------------------------------
 
+    async def read_unsealed(self, org_id: str, **query: Any) -> Dict[str, Any]:
+        """
+        :meth:`read`, each sealed record's tokens opened: for replay and the swarm work, inside the server only.
+
+        Never served to a client, and no command calls it (a static test holds that): a client reads through
+        ``rrext_log``, which serves every token as ``***``. Each token opens under ``org_id``'s run-log key of its
+        generation (``run_log_seal.KEYS``), bound to this continuum. A record written before sealing existed is
+        returned as stored. A token that does not open reads ``***`` and the page says so, once: under a key
+        generation the org no longer has (deleted, or lost with its store), or under one it has, but not this
+        record's (tampered, or copied from another stream). Never raises for a token.
+
+        Args:
+            org_id: The org the continuum's runs resolve under (its run-begin's ``orgId``).
+            **query: As :meth:`read`.
+
+        Returns:
+            :meth:`read`'s page, its events' values whole where they opened, with ``unopened``
+            (``{generations, message}``) when any did not.
+        """
+        from .run_log_seal import KEYS, _walk, associated_data, open_text, open_token, token_parts
+
+        page = await self.read(**query)
+        aad = associated_data(org_id, writer_key(self._scope_id, self._stream))
+        missing: List[int] = []
+        refused: List[int] = []
+
+        def unseal(events: List[Any]) -> List[Any]:
+            keys: Dict[int, Optional[bytes]] = {}
+
+            def opener(match: Any) -> Optional[str]:
+                generation = token_parts(match)[0]
+                if generation not in keys:
+                    keys[generation] = KEYS.key(org_id, generation)
+                key = keys[generation]
+                if key is None:
+                    missing.append(generation)
+                    return None
+                opened = open_token(match, key, aad)
+                if opened is None:
+                    refused.append(generation)
+                return opened
+
+            return [
+                _walk(event, lambda text: open_text(text, opener, [])) if is_sealed_record(event) else event
+                for event in events
+            ]
+
+        # The keyring may block on a database or a file: off the loop
+        page['events'] = await asyncio.to_thread(unseal, list(page.get('events') or []))
+        if missing or refused:
+            parts = []
+            if missing:
+                names = ', '.join(f'g{generation}' for generation in sorted(set(missing)))
+                parts.append(f'values sealed under log key {names}, which no longer exists, cannot be opened')
+            if refused:
+                names = ', '.join(f'g{generation}' for generation in sorted(set(refused)))
+                parts.append(f"values that do not open under log key {names} (not this record's) were not opened")
+            message = '; '.join(parts) + '; they read as ***'
+            page['unopened'] = {'generations': sorted(set(missing) | set(refused)), 'message': message}
+            self._debug_unopened(message)
+        return page
+
+    def _debug_unopened(self, message: str) -> None:
+        """Say once per reader that some sealed values did not open (replay's sentence, in the server's log too)."""
+        if not getattr(self, '_said_unopened', False):
+            self._said_unopened = True
+            from rocketlib import warning
+
+            warning(f'Run-log replay of {self._stream}: {message}')
+
     async def read(
         self,
         *,

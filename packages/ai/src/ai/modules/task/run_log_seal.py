@@ -197,6 +197,40 @@ def client_chunk(text: str) -> str:
     return ''.join(served)
 
 
+def backstop(value: Any) -> Any:
+    """
+    A message about to reach a client, any well-formed token in its strings ``***``: the connection's last check.
+
+    Every reader already serves a token as ``***`` (:func:`client_record`, :func:`client_chunk`), and live events and
+    answers never hold one, so this changes nothing on any path this module knows; it is there for a path nobody
+    has written yet. It matches only the exact token grammar, so text that merely holds the private-use characters
+    is never touched. It cannot tell a forged token from a real one (opening one needs its record's stream, which a
+    connection does not know), so a well-formed token is masked either way: a forgery hides only its own text.
+    Bytes are not read: a raw read of a stored segment serves its stored bytes, as the file holds them (sealed
+    tokens, never a value in the open).
+
+    Args:
+        value: The outbound message, or a member of it.
+
+    Returns:
+        The same object when nothing in it is a token, else a copy with each token ``***``.
+    """
+    if isinstance(value, str):
+        return TOKEN.sub(MASK, value) if TOKEN_START in value else value
+    if isinstance(value, Mapping):
+        changed = None
+        for name, item in value.items():
+            new = backstop(item)
+            if new is not item:
+                changed = dict(value) if changed is None else changed
+                changed[name] = new
+        return value if changed is None else changed
+    if isinstance(value, list):
+        items = [backstop(item) for item in value]
+        return value if all(new is old for new, old in zip(items, value)) else items
+    return value
+
+
 # ==== Sealing and opening =====================================================
 
 

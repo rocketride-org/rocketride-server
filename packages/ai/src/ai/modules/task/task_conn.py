@@ -65,7 +65,7 @@ from typing import TYPE_CHECKING, Dict, Any, Union, Optional, Tuple
 from rocketride import EVENT_TYPE
 from ai.common.dap import DAPConn, TransportBase
 from ai.constants import CONST_ACCEPT_PROTOCOL_1, CONST_AUTH_MAX_ATTEMPTS_PER_CONN, CONST_WIRE_PROTOCOL
-from . import legacy_wire
+from . import legacy_wire, run_log_seal
 from .types import SessionChanged, TaskError, handler_refusals, holding_standing, note_refusal, session_standing
 from .commands.cmd_task import TaskCommands
 from .commands.cmd_data import DataCommands
@@ -503,6 +503,9 @@ class TaskConn(
         self._messages_out += 1
         # Update last activity timestamp so idle-time tracking stays accurate
         self._last_activity = time.time()
+        # No client ever receives a sealed span's token (run_log_seal): every reader serves one as ``***``, and this
+        # is the last check, for a path that does not; the message is the same object when it holds none
+        message = run_log_seal.backstop(message)
         # A 1.x client reads the old field spellings: add them at the edge
         if self._protocol == 1:
             message = legacy_wire.encode(message)
