@@ -149,7 +149,7 @@ from ai.account.server_bus import (
 )
 from .task_conn import TaskConn
 from .trace_owner import TraceOwners
-from . import store_gate
+from . import credential_scrub, store_gate
 from .run_log import end_live_runs
 from .task_control import (
     OWNER_KINDS,
@@ -916,6 +916,15 @@ CONST_EVENT_SEND_TIMEOUT = 5.0
 # its next request starts or joins the engine of its new spec. The same word an
 # engine stops with when a restart lets it go.
 CONST_MOVED_END_REASON = 'restart'
+
+
+def _finish_after_release(engine: TaskEngine, control_key: str, done: 'asyncio.Future') -> None:
+    """
+    An IGlobal release finished: an answered one ends the control's lingering on the engine; a failed one leaves it to
+    the engine's end, since the engine may still print the control's credentials (TaskEngine.finish_lingering).
+    """
+    if not done.cancelled() and done.exception() is None and done.result() is True:
+        engine.finish_lingering(control_key)
 
 
 class TaskServer(DAPBase):
@@ -3302,6 +3311,9 @@ class TaskServer(DAPBase):
             self._engine_unavailable.pop(control.key, None)
             # Its request trees go with it (their records did)
             self.trace_owners.forget_control(control.key)
+            # So do the credentials its fetches handed out: their masking ends now, or once no engine it held
+            # may still print them (credential_scrub.release_control)
+            credential_scrub.release_control(control.key)
 
         # Every hold the control has, and with each its use of the key it ran
         # on there (read before the drains are forgotten: a drain's requests
@@ -3347,15 +3359,19 @@ class TaskServer(DAPBase):
                 control.
         """
         # Step 1: nothing to release on an engine that is not running (it
-        # ends every IGlobal as it stops)
+        # ends every IGlobal as it stops; a control that let go of it stops
+        # masking its text at its end, TaskEngine._end_output)
         if engine is None or engine.state is not EngineState.RUNNING:
             return
 
         # Step 2: tell the engine, in the background, keeping the task until
-        # it is done so it is never collected mid-send
+        # it is done so it is never collected mid-send. The IGlobals' teardown
+        # may print the control's credentials, which keep masking that
+        # engine's text until the release is answered
         task = asyncio.ensure_future(engine.release_globals(control.key, global_key))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
+        task.add_done_callback(lambda done, key=control.key: _finish_after_release(engine, key, done))
 
     def global_key_changed(
         self, control: TaskControl, old_key: str, caller_keys: Sequence[str] = (), config_changed: bool = False
