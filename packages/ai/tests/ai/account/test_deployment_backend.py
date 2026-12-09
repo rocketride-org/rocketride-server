@@ -232,6 +232,43 @@ class TestPublish:
         assert artifact['components'] == [{'id': 'chat_1', 'provider': 'chat'}]
 
     @pytest.mark.asyncio
+    async def test_a_reserved_value_any_source_reaches_is_refused_at_publish(self, backend):
+        """A published pipe is entered by any of its sources: a reserved value on a node one of them reaches is refused."""
+        from ai.common.node_config import node_schema
+        from ai.modules.task.engine_key import pipeline_stack
+
+        if node_schema('response_text') is None or pipeline_stack({'components': []}, '') is None:
+            pytest.skip('the engine (its schemas and its walk) is not loaded')
+        hook = {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            'components': [
+                {'id': 'hook1', 'provider': 'webhook', 'config': dict(hook)},
+                {'id': 'hook2', 'provider': 'webhook', 'config': dict(hook)},
+                {
+                    'id': 'r1',
+                    'provider': 'response_text',
+                    'config': {'laneName': 'my_text'},
+                    'input': [{'lane': 'text', 'from': 'hook1'}],
+                },
+                {
+                    'id': 'r2',
+                    'provider': 'response_text',
+                    'config': {'laneName': 'metadata'},
+                    'input': [{'lane': 'text', 'from': 'hook2'}],
+                },
+            ],
+        }
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        assert "Result key 'metadata' is reserved" in str(refused.value)
+        assert await backend.versions('org-1', 'acme.proj-1') == []
+
+    @pytest.mark.asyncio
     async def test_a_config_its_node_refuses_is_refused_at_publish_by_the_check_a_start_makes(self, backend):
         """Publish runs the start's component check on real nodes: a setting the node does not declare is refused."""
         pipe = {
