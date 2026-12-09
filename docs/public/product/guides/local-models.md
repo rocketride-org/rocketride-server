@@ -32,7 +32,7 @@ Choose a listed model and set the server address. This agent uses `qwen2.5` (Qwe
 }
 ```
 
-The rest of the pipeline is the agent from the [Upgrade page](/operate/upgrading#6-review-what-changed-with-rocketride-diff): replace its `llm_1` node with one of the node configurations in this section and save the result as `ollama-agent.pipe`. The node adds `/v1` to the address if it is missing, so `http://localhost:11434` and `http://localhost:11434/v1` both work. For a model that is not listed, set `model` to `custom` and name its tag in `customModel`:
+The rest of the pipeline is the agent from the [Upgrade page](/operate/upgrading#6-review-what-changed-with-rocketride-diff): replace its `llm_1` node with one of the node configurations in this section and save the result as `ollama-agent.pipe`. The node adds `/v1` to the address if it is missing, so `http://localhost:11434` and `http://localhost:11434/v1` both work. For a model that is not listed, set `model` to `custom` and name its tag in `customModel`, inside a `custom` block:
 
 ```json
 {
@@ -40,9 +40,8 @@ The rest of the pipeline is the agent from the [Upgrade page](/operate/upgrading
   "provider": "llm_ollama",
   "config": {
     "model": "custom",
-    "customModel": "qwen2.5:7b",
+    "custom": { "customModel": "qwen2.5:7b", "modelTotalTokens": 32768 },
     "serverbase": "http://localhost:11434",
-    "modelTotalTokens": 32768,
     "parameters": {}
   },
   "control": [{ "classType": "llm", "from": "agent_1" }]
@@ -112,9 +111,9 @@ Nodes
 
 Config
   llm_1
-    - config.customModel = qwen2.5:7b
+    - config.custom = {"customModel": "qwen2.5:7b", "modelTotalTokens": 32768}
     ~ config.model: custom -> local-model
-    ~ config.modelTotalTokens: 32768 -> 8192
+    + config.modelTotalTokens = 8192
     - config.serverbase = http://host.docker.internal:11999
 ```
 
@@ -129,7 +128,7 @@ The RocketRide agent does not depend on a server's native tool-calling feature. 
 - **Temperature.** `llm_ollama` and `llm_openai_api` default to `0`. Keep it. For reasoning models (names containing `qwen3`, `deepseek-r1`, `gpt-oss`, `qwq`, `magistral` or `-thinking`), `llm_ollama` uses `1.0` and `reasoning_effort` `low` unless you set them, so the model finishes with an answer. Set `"temperature"` in the node config (for example `0.2`) to override it.
 - **Context.** Set `modelTotalTokens` to the context your server really runs with. For Ollama the context window is set on the Ollama side (its documentation uses a Modelfile with `PARAMETER num_ctx`), and `llama-server` takes `-c`. The agent puts the tool descriptions, memory summary and notes into every planning prompt, so a small context fills quickly.
 - **Output tokens.** `modelOutputTokens` (at least 1,024) is the most the model may write in one reply. Reasoning models count their thinking against it, so set it well above the reply you expect or they can return nothing.
-- **Limits on listed Ollama models.** A listed `llm_ollama` model fixes `modelTotalTokens` (128,000 for `qwen2.5`) and has no `modelOutputTokens`. To set either, use `"model": "custom"` with `customModel`, `modelTotalTokens` and `modelOutputTokens`, for example `"model": "custom", "customModel": "qwen2.5:7b", "modelTotalTokens": 32768, "modelOutputTokens": 4096`.
+- **Limits on listed Ollama models.** A listed `llm_ollama` model fixes `modelTotalTokens` (128,000 for `qwen2.5`) and has no `modelOutputTokens`. To set either, use `"model": "custom"` with `customModel`, `modelTotalTokens` and `modelOutputTokens` in its `custom` block, for example `"model": "custom", "custom": { "customModel": "qwen2.5:7b", "modelTotalTokens": 32768, "modelOutputTokens": 4096 }`.
 - **Waves.** Lower `max_waves` on the agent node to bound how long a weaker model can keep planning. The default is 10.
 - **Tools.** Give the agent few, clearly named tools. A smaller model chooses better between three tools than between thirty.
 

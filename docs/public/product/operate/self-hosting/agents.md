@@ -74,7 +74,7 @@ rocketride start --pipeline ./agent.pipe
 
 `start` prints a token and does not send a question. To ask that run a question, call `chat()` from an SDK with the token. The script in [Take an Agent to Production](/guides/agent-to-production#3-call-it-from-code) starts its own run and asks it.
 
-The SDKs and the MCP server at `http://localhost:5565/mcp` talk to the same engine. Each pipeline runs in its own engine process, separate from other pipelines. Callers of the same pipeline share it. A run that crashes stops; it is not resumed or retried for you, so start it again.
+The SDKs and the MCP server at `http://localhost:5565/mcp` talk to the same engine. Pipelines with the same shape (the same nodes, wiring and source, whatever their settings) share one engine process. Unpublished runs share it only with the same user's runs; published pipelines share it with every caller, whoever owns them. Each run keeps its own settings and connections, but a crash stops the requests in progress on all of them. A pipeline whose source runs by itself, such as Telegram, Discord or a scan, gets a process of its own. A run that crashes stops; it is not resumed or retried for you, so start it again.
 
 ## 6. Upgrades
 

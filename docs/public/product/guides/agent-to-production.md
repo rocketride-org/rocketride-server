@@ -193,7 +193,7 @@ The run shows as `cancelled` here because the script ended it with `terminate()`
 
 ## What to plan for
 
-- Each pipeline runs in its own engine process, separate from other pipelines. Callers of the same pipeline share it. A run that crashes stops: it is not resumed from where it stopped, it is not retried for you, and there are no checkpoints. Start it again yourself, and design agents so a second run is safe. The exception is a pipeline whose source drives itself, such as a schedule or a listener: if its engine crashes, the server starts it again after 5 seconds, doubling the wait each time, up to 5 times an hour.
+- Pipelines with the same shape (the same nodes, wiring and source, whatever their settings) share one engine process. Unpublished runs share it only with the same user's runs; published pipelines share it with every caller, whoever owns them. Each run keeps its own settings and connections, but a crash stops the requests in progress on all of them. A pipeline whose source runs by itself, such as Telegram, Discord or a scan, gets a process of its own. A run that crashes stops: it is not resumed from where it stopped, it is not retried for you, and there are no checkpoints. Start it again yourself, and design agents so a second run is safe. The exception is a pipeline whose source drives itself, such as a schedule or a listener: if its engine crashes, the server starts it again after 5 seconds, doubling the wait each time, up to 5 times an hour.
 - Deploy history and rollback are by version: rolling back means publishing an earlier version.
 - Events and logs are for reading runs. A watcher you write must store anything it needs beyond the retention window.
 
