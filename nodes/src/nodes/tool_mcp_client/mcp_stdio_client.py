@@ -312,16 +312,17 @@ class McpStdioClient:
         proc.stdin.flush()
 
     def _queue_line(self, line: Optional[str]) -> None:
-        """Queue a stdout line; when the queue is full the oldest unread line gives way, so it stays bounded."""
+        """Queue a stdout line; a full queue holds the reader, and so the server's writes, until a call reads.
+
+        No line is dropped (the one dropped could be a call's answer); once the client stopped, nobody reads.
+        """
         while True:
             try:
-                self._stdout_lines.put_nowait(line)
+                self._stdout_lines.put(line, timeout=0.5)
                 return
             except queue.Full:
-                try:
-                    self._stdout_lines.get_nowait()
-                except queue.Empty:
-                    pass
+                if self._proc is None:
+                    return
 
     def _read_stdout(self, stdout: Any) -> None:  # noqa: ANN401
         try:
@@ -347,8 +348,12 @@ class McpStdioClient:
         deadline = time.monotonic() + self._timeout_s
 
         while True:
+            # Checked before every read: a server that keeps writing other lines still runs out of time
+            remaining = deadline - time.monotonic()
             try:
-                line = self._stdout_lines.get(timeout=max(0.0, deadline - time.monotonic()))
+                if remaining <= 0:
+                    raise queue.Empty
+                line = self._stdout_lines.get(timeout=remaining)
             except queue.Empty:
                 raise TimeoutError(f'MCP request {req_id} timed out waiting for response') from None
             if line is None:

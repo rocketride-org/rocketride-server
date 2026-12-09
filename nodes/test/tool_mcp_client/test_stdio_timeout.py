@@ -6,7 +6,9 @@ call runs on a watchdog thread, so a client that hangs fails the test instead of
 hanging the run; the server is killed afterwards either way.
 """
 
+import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -191,3 +193,39 @@ def test_output_that_is_not_utf8_is_reported_as_unreadable_not_as_an_exit():
         assert isinstance(error.__cause__, UnicodeDecodeError)
     finally:
         client.stop()
+
+
+class _NeverQuiet(queue.Queue):
+    """Stdout of a server that never answers but never goes quiet: a line is always waiting."""
+
+    def get(self, block=True, timeout=None):
+        return 'log\n'
+
+
+def test_a_server_that_keeps_writing_but_never_answers_times_out():
+    client = McpStdioClient(command='server', args=[], timeout_s=1.0, process=_PROCESS)
+    client._proc = types.SimpleNamespace(kill=lambda: None)
+    client._stdout_lines = _NeverQuiet()
+    outcome, elapsed = _run_with_watchdog(client, lambda: client._recv_response(req_id=1), limit_s=5.0)
+    assert outcome != 'hung', 'the call kept reading past its timeout'
+    assert isinstance(outcome.get('error'), TimeoutError)
+    assert elapsed < 3.0
+
+
+def test_a_full_line_queue_holds_the_reader_and_keeps_the_answer():
+    client = McpStdioClient(command='server', args=[], timeout_s=5.0, process=_PROCESS)
+    client._proc = types.SimpleNamespace()
+    client._stdout_lines = queue.Queue(maxsize=2)
+    answer = json.dumps({'jsonrpc': '2.0', 'id': 1, 'result': {'ok': True}}) + '\n'
+    reader = _thread(client._read_stdout, iter([answer, 'log 1\n', 'log 2\n', 'log 3\n']))
+    try:
+        # The answer is read first; the lines after it fill the queue before the call reads
+        deadline = time.monotonic() + 2.0
+        while not client._stdout_lines.full() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        # Longer than the reader waits on a full queue before it looks again
+        time.sleep(1.0)
+        assert client._recv_response(req_id=1) == {'ok': True}
+    finally:
+        client._proc = None
+        reader.join(5)
