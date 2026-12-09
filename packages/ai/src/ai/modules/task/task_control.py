@@ -1488,6 +1488,20 @@ class TaskControl:
         self._caller_keys.clear()
         return self.global_key
 
+    def caller_fingerprints(self) -> List[str]:
+        """
+        The fingerprints computed for callers' own values on the configuration the control holds now.
+
+        What a configuration change must release beside the control's own key
+        (``TaskServer.global_key_changed``): read before the change, since
+        replacing the configuration forgets them. At most
+        ``CONST_CALLER_KEYS_KEPT``; one computed earlier and forgotten is not among them.
+
+        Returns:
+            The fingerprints, oldest first, each once.
+        """
+        return list(dict.fromkeys(self._caller_keys.values()))
+
     def global_key_for(self, env: Optional[Mapping[str, str]]) -> str:
         """
         The fingerprint a request's frames carry: the control's own key, or one of a caller's own values.
