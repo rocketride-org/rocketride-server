@@ -365,6 +365,54 @@ async function copyPythonEnv(options = {}) {
 	return { copied: true, stats };
 }
 
+// The constraints lock every engine installs node, ai and rocketlib requirements against.
+// Committed beside depends.py, which reads it there, so it ships with rocketlib's lib.
+const CONSTRAINTS_LOCK = path.join(SERVER_DIR, 'engine-lib', 'rocketlib-python', 'lib', 'constraints.lock');
+
+/**
+ * Check, resolving nothing, that the committed constraints lock records every
+ * requirement and override line the dist's files ask for (the set depends()
+ * reads), and was resolved for the engine's Python. Fails naming each missing
+ * line and its file; a requirements change fails here until its change also
+ * refreshes the lock.
+ *
+ * @returns {object} The action, its run step.
+ */
+function makeCheckLockAction() {
+	return {
+		description: 'Check the constraints lock covers every requirement',
+		run: async (_ctx, task) => {
+			const depends = path.join(await getPythonLibDest(), 'depends.py');
+			await execCommand(path.join(DIST_DIR, 'engine'), [depends, '--check-lock', CONSTRAINTS_LOCK], {
+				task,
+				cwd: DIST_DIR,
+			});
+		},
+	};
+}
+
+/**
+ * Resolve the constraints lock from the set depends() reads and write the
+ * committed copy: the only step that moves it, run on purpose by a person or
+ * in a change to the requirements, never by a build. Needs the package index.
+ *
+ * @returns {object} The action, its run step.
+ */
+function makeRefreshLockAction() {
+	return {
+		description: 'Resolve the constraints lock (needs the package index)',
+		run: async (_ctx, task) => {
+			const depends = path.join(await getPythonLibDest(), 'depends.py');
+			await execCommand(path.join(DIST_DIR, 'engine'), [depends, '--refresh-lock', CONSTRAINTS_LOCK], {
+				task,
+				cwd: DIST_DIR,
+			});
+			// The engine reads the copy beside its depends.py
+			await syncRocketlibPythonLib();
+		},
+	};
+}
+
 async function syncRocketlibPythonLib(options = {}) {
 	const rocketrideLib = path.join(SERVER_DIR, 'engine-lib', 'rocketlib-python', 'lib');
 	const pythonLibDest = await getPythonLibDest(options);
@@ -1452,6 +1500,9 @@ function makeBuildAction() {
 			// the staged libc++, or the build fails here rather than a node dying
 			// at its first use in a run (R361)
 			'server:check-runtime-libs',
+			// The committed constraints lock must record every line those files ask for:
+			// checked, never resolved, so a build does not depend on the day's package index
+			'server:check-lock',
 			// After sync, the node/ai requirement files are in the dist, so depends()
 			// has the full constraint set — install the test/runtime deps through it.
 			'server:setup-test-deps',
@@ -1743,6 +1794,8 @@ module.exports = {
 		{ name: 'server:compile-tests', action: makeCompileTestsAction },
 		{ name: 'server:setup-pip', action: makeInstallPipAction },
 		{ name: 'server:setup-test-deps', action: makeSetupTestDepsAction },
+		{ name: 'server:check-lock', action: makeCheckLockAction },
+		{ name: 'server:refresh-lock', action: makeRefreshLockAction },
 		{ name: 'server:copy-test-data', action: makeCopyTestDataAction },
 		{ name: 'server:run-aptest', action: makeRunAptestAction },
 		{ name: 'server:run-engtest', action: makeRunEngtestAction },

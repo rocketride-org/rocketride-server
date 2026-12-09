@@ -73,36 +73,54 @@ class TestFindRequirementFiles:
             os.path.join('nodes', 'node-requirements', 'llm_x', 'overrides.txt'),
             os.path.join('nodes', 'node-requirements', 'llm_x', 'requirements.txt'),
         ]
-        before = depends._compute_hash(shipped)
+        before = depends._compute_hash(depends._find_requirement_files(), depends._find_override_files())
 
         _write(exe_dir / 'nodes' / 'llm_x' / '.rrnode.sha256', 'abc')
         _write(exe_dir / 'nodes' / 'llm_x' / 'requirements.txt')
         _write(exe_dir / 'nodes' / 'llm_x' / 'overrides.txt')
         _write(exe_dir / 'nodes' / 'llm_x' / 'sub' / 'requirements_gpu.txt')
 
-        assert depends._compute_hash(depends._find_requirement_files() + depends._find_override_files()) == before
+        assert depends._compute_hash(depends._find_requirement_files(), depends._find_override_files()) == before
 
 
 class TestComputeHash:
+    """The constraints cache key: what the files ask for, never where they are or when they were touched."""
+
     def test_stable_for_same_inputs_and_order_independent(self, tmp_path):
         a = _write(tmp_path / 'a.txt', 'one\n')
         b = _write(tmp_path / 'b.txt', 'two\n')
 
-        assert depends._compute_hash([str(a), str(b)]) == depends._compute_hash([str(b), str(a)])
+        assert depends._compute_hash([str(a), str(b)], []) == depends._compute_hash([str(b), str(a)], [])
 
-    def test_changes_when_a_file_grows(self, tmp_path):
+    def test_changes_when_a_file_asks_for_more(self, tmp_path):
         a = _write(tmp_path / 'a.txt', 'one\n')
-        before = depends._compute_hash([str(a)])
+        before = depends._compute_hash([str(a)], [])
 
         a.write_text('one\ntwo\n', encoding='utf-8')
 
-        assert depends._compute_hash([str(a)]) != before
+        assert depends._compute_hash([str(a)], []) != before
 
-    def test_changes_when_a_file_is_added(self, tmp_path):
+    def test_changes_when_a_file_asking_for_something_new_is_added(self, tmp_path):
         a = _write(tmp_path / 'a.txt', 'one\n')
         b = _write(tmp_path / 'b.txt', 'two\n')
 
-        assert depends._compute_hash([str(a)]) != depends._compute_hash([str(a), str(b)])
+        assert depends._compute_hash([str(a)], []) != depends._compute_hash([str(a), str(b)], [])
+
+    def test_a_copy_elsewhere_a_touch_or_a_comment_only_file_keeps_it(self, tmp_path):
+        a = _write(tmp_path / 'one' / 'requirements.txt', 'Requests >= 2.0  # http\n')
+        before = depends._compute_hash([str(a)], [])
+
+        copy = _write(tmp_path / 'two' / 'requirements.txt', '# a fresh checkout\nrequests>=2.0\n')
+        comments = _write(tmp_path / 'three' / 'requirements.txt', '# nothing to install\n\n')
+        os.utime(a, (1, 1))
+
+        assert depends._compute_hash([str(copy)], []) == before
+        assert depends._compute_hash([str(a), str(comments)], []) == before
+
+    def test_an_override_line_is_not_a_requirement_line(self, tmp_path):
+        a = _write(tmp_path / 'a.txt', 'mcp>=2\n')
+
+        assert depends._compute_hash([str(a)], []) != depends._compute_hash([], [str(a)])
 
 
 class TestCombineRequirements:
@@ -746,3 +764,267 @@ class TestDepends:
         monkeypatch.setattr(depends, 'ensure_constraints', lambda: pytest.fail('constraints must not run'))
 
         depends.depends(str(tmp_path / 'does-not-exist.txt'))
+
+
+# =============================================================================
+# The shipped constraints lock
+# =============================================================================
+
+#: The ai package of this source tree, whose message sanitizer the resolver tail uses
+_TREE_AI = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..', '..', 'ai', 'src', 'ai'))
+
+
+def _lock(exe_dir, requirements, overrides=(), python=None, body='pyjwt==2.13.0\n'):
+    """Write a lock beside depends (the fixture's lib dir) recording these lines."""
+    header = [
+        '# rocketride-constraints-lock: 1',
+        f'# python: {python or depends._python_minor()}',
+        '# uv: 0.11.25',
+        *[f'# requirement: {line}' for line in requirements],
+        *[f'# override: {line}' for line in overrides],
+    ]
+    return _write(
+        exe_dir / 'lib' / 'constraints.lock', '\n'.join(header) + '\n--index-url https://pypi.org/simple\n' + body
+    )
+
+
+@pytest.fixture
+def no_index(monkeypatch):
+    """Fail the test on any full compile or any uv run: what a covered install must never do."""
+
+    def refuse_compile(*args, **kwargs):
+        raise AssertionError('a full compile ran')
+
+    def refuse_run(*args, **kwargs):
+        raise AssertionError(f'uv ran: {args}')
+
+    monkeypatch.setattr(depends, '_compile_constraints', refuse_compile)
+    monkeypatch.setattr(depends.subprocess, 'run', refuse_run)
+    monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+
+
+@pytest.fixture
+def uv_runs(monkeypatch):
+    """Record uv runs; each writes the --output-file it is given (the reply set on the list's ``reply``)."""
+
+    class Runs(list):
+        pass
+
+    runs = Runs()
+    runs.reply = SimpleNamespace(returncode=0, stdout='', stderr='', output='httpx==0.28.1\n--index-url https://x\n')
+
+    def fake_run(args, cwd=None, **kwargs):
+        runs.append(list(args))
+        reply = runs.reply
+        if reply.returncode == 0 and '--output-file' in args:
+            out = os.path.join(cwd, args[args.index('--output-file') + 1])
+            with open(out, 'w', encoding='utf-8') as f:
+                f.write(reply.output)
+        return SimpleNamespace(returncode=reply.returncode, stdout=reply.stdout, stderr=reply.stderr)
+
+    monkeypatch.setattr(depends.subprocess, 'run', fake_run)
+    monkeypatch.setattr(depends, '_uv_available', lambda: True)
+    monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+    monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+    monkeypatch.setattr(
+        depends, '_compile_constraints', lambda *a, **k: (_ for _ in ()).throw(AssertionError('full compile'))
+    )
+    return runs
+
+
+@pytest.fixture
+def warnings_said(monkeypatch):
+    """Record the warnings depends says, with the once-per-process flag reset."""
+    said = []
+    monkeypatch.setattr(depends, 'warning', lambda message: said.append(message))
+    monkeypatch.setattr(depends, '_lock_warning_said', False)
+    return said
+
+
+class TestNormalizeLine:
+    @pytest.mark.parametrize(
+        ('line', 'expected'),
+        [
+            ('PyJWT', 'pyjwt'),
+            ('  Requests >= 2.0 , <3  # http client', 'requests>=2.0,<3'),
+            ('zope.interface', 'zope-interface'),
+            ('Foo_Bar[Extra] == 1.0', 'foo-bar[Extra]==1.0'),
+            ("torch==2.10.0+cu128;platform_system != 'Darwin'", "torch==2.10.0+cu128; platform_system != 'Darwin'"),
+            (
+                '--extra-index-url   https://download.pytorch.org/whl/cu128',
+                '--extra-index-url https://download.pytorch.org/whl/cu128',
+            ),
+            ('# only a comment', None),
+            ('   ', None),
+        ],
+    )
+    def test_one_line(self, line, expected):
+        assert depends._normalize_line(line) == expected
+
+    def test_includes_are_expanded_and_comment_only_files_ask_for_nothing(self, tmp_path):
+        _write(tmp_path / 'base.txt', 'pyjwt\n')
+        top = _write(tmp_path / 'sub' / 'requirements.txt', '-r ../base.txt\nhttpx \\\n  >=0.27\n# done\n')
+        empty = _write(tmp_path / 'empty' / 'requirements.txt', '# nothing\n\n')
+
+        assert depends._file_lines(str(top)) == ['pyjwt', 'httpx>=0.27']
+        assert depends._file_lines(str(empty)) == []
+
+
+class TestShippedLock:
+    def test_a_covered_file_installs_against_the_lock_and_resolves_nothing(self, exe_dir, no_index):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        node = _write(exe_dir / 'nodes' / 'x' / 'requirements.txt', 'PyJWT  # auth\n')
+        lock = _lock(exe_dir, ['pyjwt'])
+
+        path = depends.ensure_constraints(str(node))
+
+        assert path == str(exe_dir / 'cache' / 'constraints.txt')
+        assert open(path, encoding='utf-8').read() == lock.read_text(encoding='utf-8')
+
+    def test_a_comment_only_tree_file_joining_stays_covered(self, exe_dir, no_index, tmp_path_factory):
+        """The red this replaces: a tree node's file of comments changed the set and recompiled everything."""
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'])
+        tree_node = _write(tmp_path_factory.mktemp('tree') / 'scan_cropper' / 'requirements.txt', '# comments only\n')
+
+        assert depends.ensure_constraints(str(tree_node)) == str(exe_dir / 'cache' / 'constraints.txt')
+
+    def test_a_line_the_lock_lacks_is_resolved_alone_within_it_once(self, exe_dir, uv_runs):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'])
+        store_node = _write(exe_dir / 'store' / 'requirements.txt', 'pyjwt\nhttpx >= 0.27\n')
+
+        first = depends.ensure_constraints(str(store_node))
+        second = depends.ensure_constraints(str(store_node))
+
+        assert first == second and os.path.basename(first).startswith('constraints-')
+        assert len(uv_runs) == 1
+        args = uv_runs[0]
+        assert args[1:3] == ['pip', 'compile'] and '-c' in args
+        assert os.path.normpath(os.path.join(str(exe_dir), args[args.index('-c') + 1])) == str(
+            exe_dir / 'cache' / 'constraints.txt'
+        )
+        text = open(first, encoding='utf-8').read()
+        assert text.startswith('# rocketride-constraints-lock: 1') and 'pyjwt==2.13.0' in text
+        assert 'httpx==0.28.1' in text and '--index-url https://x' not in text
+
+    def test_a_conflict_fails_that_file_naming_its_lines_and_shows_no_credential(self, exe_dir, uv_runs, monkeypatch):
+        monkeypatch.setattr(depends, '_imported_ai_root', lambda: _TREE_AI, raising=False)
+        _write(exe_dir / 'nodes' / 'x' / 'requirements.txt', 'pyjwt\n')
+        lock_lines = sorted(depends._set_lines(depends._find_requirement_files()))
+        override_lines = sorted(depends._set_lines(depends._find_override_files()))
+        _lock(exe_dir, lock_lines + ['pyjwt'], overrides=override_lines)
+        store_node = _write(exe_dir / 'store' / 'requirements.txt', 'pyjwt==1.0\n')
+        uv_runs.reply = SimpleNamespace(
+            returncode=1,
+            stdout='',
+            stderr=(
+                'Resolving with https://builder:s3cretSENTINEL@index.example.com/simple\n'
+                'because pyjwt==2.13.0 is pinned and you require pyjwt==1.0, we can conclude your requirements are unsatisfiable\n'
+                'api_key=SENTINELSENTINEL\n'
+            ),
+            output='',
+        )
+
+        with pytest.raises(RuntimeError) as refused:
+            depends.ensure_constraints(str(store_node))
+
+        message = str(refused.value)
+        assert 'pyjwt==1.0' in message and 'does not hold' in message
+        assert 'SENTINEL' not in message and 's3cret' not in message
+        assert len(message) < 1200
+
+    def test_the_resolver_output_is_withheld_when_the_sanitizer_cannot_load(self, exe_dir):
+        assert (
+            depends._resolver_tail('https://u:SENTINEL@x/simple\nfailed')
+            == "the resolver's output is in the server log"
+        )
+
+    def test_no_lock_resolves_the_whole_set_and_says_so_once(self, exe_dir, monkeypatch, warnings_said):
+        compiled = []
+        monkeypatch.setattr(
+            depends, '_compile_constraints', lambda path, *a: (compiled.append(path), open(path, 'w').close())
+        )
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+
+        depends.ensure_constraints()
+        depends.ensure_constraints()
+
+        assert len(compiled) == 1
+        assert len(warnings_said) == 1 and warnings_said[0].startswith('No constraints lock ships with this engine')
+
+    def test_a_lock_for_another_python_resolves_the_whole_set_and_says_which(self, exe_dir, monkeypatch, warnings_said):
+        compiled = []
+        monkeypatch.setattr(
+            depends, '_compile_constraints', lambda path, *a: (compiled.append(path), open(path, 'w').close())
+        )
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], python='2.7')
+
+        depends.ensure_constraints()
+
+        assert len(compiled) == 1
+        assert 'resolved for Python 2.7' in warnings_said[0] and depends._python_minor() in warnings_said[0]
+
+    def test_an_override_the_lock_was_not_resolved_with_resolves_the_whole_set(
+        self, exe_dir, monkeypatch, warnings_said
+    ):
+        compiled = []
+        monkeypatch.setattr(
+            depends, '_compile_constraints', lambda path, *a: (compiled.append(path), open(path, 'w').close())
+        )
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _write(exe_dir / 'ai' / 'overrides.txt', 'mcp>=2\n')
+        _lock(exe_dir, ['pyjwt'])
+
+        depends.ensure_constraints()
+
+        assert len(compiled) == 1 and "override lines ['mcp>=2']" in warnings_said[0]
+
+
+class TestCheckAndRefreshLock:
+    def test_check_passes_when_every_line_is_recorded_and_resolves_nothing(self, exe_dir, no_index, capsys):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _write(exe_dir / 'ai' / 'overrides.txt', 'mcp>=2\n')
+        lock = _lock(exe_dir, ['pyjwt'], overrides=['mcp>=2'])
+
+        assert depends.check_lock(str(lock)) == 0
+        assert 'covers all 1 requirement lines and 1 override lines' in capsys.readouterr().out
+
+    def test_check_fails_naming_each_line_and_its_file(self, exe_dir, no_index, capsys):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        node = _write(exe_dir / 'nodes' / 'x' / 'requirements.txt', 'httpx>=0.27\n')
+        lock = _lock(exe_dir, ['pyjwt', 'gone==1'])
+
+        assert depends.check_lock(str(lock)) == 1
+        out = capsys.readouterr().out
+        assert f'requirement line not in the lock: httpx>=0.27  (asked for by {node})' in out
+        assert 'warning: the lock records a requirement line no file asks for: gone==1' in out
+
+    def test_check_fails_for_a_lock_of_another_python_or_none(self, exe_dir, no_index, capsys):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+
+        assert depends.check_lock(str(exe_dir / 'lib' / 'constraints.lock')) == 1
+        assert depends.check_lock(str(_lock(exe_dir, ['pyjwt'], python='2.7'))) == 1
+        assert 'resolved for Python 2.7' in capsys.readouterr().out
+
+    def test_refresh_resolves_the_set_universally_and_records_it(self, exe_dir, uv_runs):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'PyJWT\n')
+        _write(exe_dir / 'ai' / 'overrides.txt', 'mcp>=2\n')
+        _write(exe_dir / 'nodes' / 'x' / 'requirements.txt', 'httpx >= 0.27  # client\n')
+        uv_runs.reply.output = '--index-url https://pypi.org/simple\nhttpx==0.28.1\npyjwt==2.13.0\n'
+        out = exe_dir / 'committed' / 'constraints.lock'
+        out.parent.mkdir()
+
+        depends.refresh_lock(str(out))
+
+        args = uv_runs[0]
+        assert '--universal' in args and args[args.index('--python-version') + 1] == depends._python_minor()
+        assert '--no-header' in args and '--override' in args
+        lock = depends._read_lock(str(out))
+        assert lock.requirements == {'pyjwt', 'httpx>=0.27'} and lock.overrides == {'mcp>=2'}
+        assert lock.python == depends._python_minor() and lock.text.endswith('pyjwt==2.13.0\n')
+        assert depends.check_lock(str(out)) == 0

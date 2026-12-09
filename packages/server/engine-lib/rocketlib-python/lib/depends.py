@@ -51,7 +51,7 @@ else:
     import fcntl
 
 # engLib is built into engine.exe, always available
-from engLib import debug, monitorStatus, error
+from engLib import debug, monitorStatus, error, warning
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -779,14 +779,227 @@ def _find_override_files() -> list[str]:
     return _glob_inputs([(_get_executable_dir(), OVERRIDES_GLOBS), (_ai_root(), AI_OVERRIDES_GLOBS)])
 
 
-def _compute_hash(file_paths: list[str]) -> str:
-    """Compute a fast hash from file metadata (mtime + size)."""
+# ---------------------------------------------------------------------------
+# Requirement lines and the shipped constraints lock
+# ---------------------------------------------------------------------------
+
+#: The constraints lock that ships beside this file: resolved once, on purpose (``--refresh-lock``), from
+#: the same requirement and override files ensure_constraints() reads, so an engine whose files it covers
+#: installs against it without resolving anything against the package index
+LOCK_FILENAME = 'constraints.lock'
+
+#: The lock header's format; a lock of another format is read as no lock
+_LOCK_FORMAT = '1'
+_LOCK_MAGIC = '# rocketride-constraints-lock: '
+_LOCK_PYTHON = '# python: '
+_LOCK_UV = '# uv: '
+_LOCK_REQUIREMENT = '# requirement: '
+_LOCK_OVERRIDE = '# override: '
+
+#: A requirement's project name at the start of its line
+_PROJECT_NAME = re.compile(r'^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(.*)$')
+
+#: A comment: ``#`` at the start of a line or after whitespace, as pip and uv read it
+_COMMENT = re.compile(r'(^|\s)#.*$')
+
+
+def _normalize_line(line: str) -> Optional[str]:
+    """
+    One requirements line as the lock records it, or None for a line that asks for nothing.
+
+    The comment and surrounding whitespace go, whitespace runs become one
+    space, a project name is written as PEP 503 names it (lower case, runs of
+    ``-``, ``_`` and ``.`` as one ``-``), the whitespace in its extras and
+    version specifier goes, and its environment marker follows one ``; ``.
+    An option line (``--extra-index-url ...``) is kept as written, its
+    whitespace collapsed. Two spellings of one requirement are one line;
+    a spelling this does not unify reads as a line the lock does not hold,
+    which only costs a resolve of that line.
+
+    Args:
+        line: One line of a requirements or overrides file, continuations joined.
+
+    Returns:
+        The normalized line, or None for a blank or comment-only line.
+    """
+    text = ' '.join(_COMMENT.sub('', line).split())
+    if not text:
+        return None
+    if text.startswith('-'):
+        return text
+    match = _PROJECT_NAME.match(text)
+    if not match:
+        return text
+    name = re.sub(r'[-_.]+', '-', match.group(1)).lower()
+    spec, _, marker = match.group(2).partition(';')
+    spec = ''.join(spec.split())
+    marker = ' '.join(marker.split())
+    return f'{name}{spec}; {marker}' if marker else f'{name}{spec}'
+
+
+def _file_lines(path: str, seen: Optional[set] = None) -> list[str]:
+    """
+    The normalized lines ``path`` asks for, every ``-r``/``-c`` include expanded in its place.
+
+    Includes resolve relative to the including file, as pip and uv read them;
+    each file is read once, so an include cycle ends. An unreadable file
+    contributes nothing.
+
+    Args:
+        path: A requirements or overrides file.
+        seen: Files already read (internal).
+
+    Returns:
+        Its lines, normalized, in order, includes expanded.
+    """
+    seen = set() if seen is None else seen
+    path = os.path.abspath(path)
+    key = os.path.normcase(path)
+    if key in seen:
+        return []
+    seen.add(key)
+    try:
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            raw = f.read().replace('\\\n', '').splitlines()
+    except OSError:
+        return []
+    lines = []
+    for line in raw:
+        include = _INCLUDE_DIRECTIVE.match(line)
+        if include:
+            target = include.group(1) or include.group(2) or include.group(3)
+            if '://' not in target:
+                lines.extend(_file_lines(os.path.join(os.path.dirname(path), target), seen))
+            continue
+        normalized = _normalize_line(line)
+        if normalized is not None:
+            lines.append(normalized)
+    return lines
+
+
+def _set_lines(file_paths: list[str]) -> set[str]:
+    """Every normalized line the files ask for, includes expanded, as one set."""
+    lines: set[str] = set()
+    for path in file_paths:
+        lines.update(_file_lines(path))
+    return lines
+
+
+def _compute_hash(requirement_files: list[str], override_files: list[str]) -> str:
+    """
+    The key the compiled constraints are cached under: what the files ask for, never where they are.
+
+    A digest of the normalized requirement lines and override lines, so a copy
+    of the same files, a fresh checkout, a touched file or a comment-only file
+    joining the set compiles nothing new.
+    """
     hasher = hashlib.md5()
-    for path in sorted(file_paths):
-        stat = os.stat(path)
-        entry = f'{path}:{stat.st_size}:{stat.st_mtime_ns}\n'
-        hasher.update(entry.encode())
+    for kind, files in (('requirement', requirement_files), ('override', override_files)):
+        for line in sorted(_set_lines(files)):
+            hasher.update(f'{kind}\0{line}\n'.encode('utf-8'))
     return hasher.hexdigest()
+
+
+class ConstraintsLock:
+    """
+    A constraints lock: the lines it was resolved from, the Python and uv it was made with, and its text.
+
+    Attributes:
+        path: The file read.
+        python: The ``major.minor`` it was resolved for.
+        uv: The uv version that resolved it.
+        requirements: The normalized requirement lines it was resolved from.
+        overrides: The normalized override lines it was resolved with.
+        text: The whole file, header included: a constraints file uv reads as is.
+    """
+
+    def __init__(self, path: str, python: str, uv: str, requirements: set, overrides: set, text: str):
+        self.path = path
+        self.python = python
+        self.uv = uv
+        self.requirements = requirements
+        self.overrides = overrides
+        self.text = text
+
+
+def _read_lock(path: str) -> Optional[ConstraintsLock]:
+    """
+    The lock at ``path``, or None when there is none or it is not a lock of this format.
+
+    Args:
+        path: The lock file.
+
+    Returns:
+        The lock read, or None.
+    """
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            text = f.read()
+    except OSError:
+        return None
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != f'{_LOCK_MAGIC}{_LOCK_FORMAT}':
+        return None
+    python = uv = ''
+    requirements: set[str] = set()
+    overrides: set[str] = set()
+    for line in lines[1:]:
+        if not line.startswith('#'):
+            break
+        if line.startswith(_LOCK_PYTHON):
+            python = line[len(_LOCK_PYTHON) :].strip()
+        elif line.startswith(_LOCK_UV):
+            uv = line[len(_LOCK_UV) :].strip()
+        elif line.startswith(_LOCK_REQUIREMENT):
+            requirements.add(line[len(_LOCK_REQUIREMENT) :].strip())
+        elif line.startswith(_LOCK_OVERRIDE):
+            overrides.add(line[len(_LOCK_OVERRIDE) :].strip())
+    return ConstraintsLock(path, python, uv, requirements, overrides, text)
+
+
+def _shipped_lock_path() -> str:
+    """The lock that ships beside this file."""
+    return os.path.join(_get_lib_dir(), LOCK_FILENAME)
+
+
+def _python_minor() -> str:
+    """This interpreter's ``major.minor``."""
+    return f'{sys.version_info[0]}.{sys.version_info[1]}'
+
+
+#: The most lines of a resolver's output an error carries
+_RESOLVER_TAIL_LINES = 5
+
+
+def _resolver_tail(output: str) -> str:
+    """
+    The last lines of a resolver's output, made safe to show: one line, bounded, credentials and URLs removed.
+
+    The output can echo an index URL with a password in it, or a token from
+    the environment, and the text reaches a client and a job log. It goes
+    through the sanitizer the provider messages use
+    (``ai.common.egress_chat.sanitize_provider_message``), loaded from its own
+    file so nothing of ``ai`` runs (ai's import calls depends()). When that
+    file cannot be loaded, the output is withheld rather than shown raw.
+
+    Args:
+        output: The resolver's stderr and stdout.
+
+    Returns:
+        At most a few hundred characters, safe to show; or a sentence pointing at the server log.
+    """
+    tail = ' | '.join([line.strip() for line in output.splitlines() if line.strip()][-_RESOLVER_TAIL_LINES:])
+    if not tail:
+        return 'the resolver gave no output'
+    try:
+        sanitizer_path = os.path.join(_ai_root(), 'common', 'egress_chat.py')
+        spec = importlib.util.spec_from_file_location('_depends_provider_sanitizer', sanitizer_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.sanitize_provider_message(tail, keep_end=True)
+    except Exception as e:  # noqa: BLE001 - an unloadable sanitizer must withhold, never show raw text
+        debug(f'  Could not load the message sanitizer ({e}); withholding the resolver output')
+        return "the resolver's output is in the server log"
 
 
 def _load_stored_hash(hash_file: str) -> Optional[str]:
@@ -902,7 +1115,7 @@ def _compile_constraints(constraints_path: str, combined_path: str, overrides_pa
 
     if result.returncode != 0:
         error(f'Failed to compile constraints: {result.stderr}')
-        raise RuntimeError('Failed to compile constraints')
+        raise RuntimeError(f'Failed to compile constraints: {_resolver_tail(result.stderr)}')
 
     debug(f'Constraints compiled: {constraints_path}')
 
@@ -961,18 +1174,23 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
     # Without ai's own requirements the set is partial (dist/server/ai absent or
     # half-copied): refuse before anything is written, rather than cache a lock
     # that breaks every later install
-    ai_requirements = os.path.join(_ai_root(), 'requirements.txt')
-    if os.path.normcase(os.path.abspath(ai_requirements)) not in found:
-        message = (
-            f'Refusing to compile constraints: ai requirements {ai_requirements} not found, '
-            f'so the {len(req_files)} requirement file(s) found are a partial set. '
-            'Sync the ai package beside the engine, or import ai from a tree that has its requirements.'
-        )
-        error(message)
-        raise RuntimeError(message)
+    _refuse_partial_set(req_files, found)
 
-    # Compute current hash
-    current_hash = _compute_hash(req_files + override_files)
+    # The lock shipped beside this file, when it can serve: nothing is resolved for the
+    # lines it holds, and only the lines it lacks of the file being installed are
+    # resolved, within it. It cannot serve when it is missing, was made for another
+    # Python, or the override lines differ from the ones it was resolved with
+    lock, reason = _usable_lock(override_files)
+    if lock is not None:
+        # A full compile cached earlier is not this; the next fallback compiles again
+        if os.path.exists(hash_file):
+            os.remove(hash_file)
+        return _constraints_from_lock(lock, requirements, override_files)
+    _warn_lock_unusable(reason)
+
+    # Compute current hash: what the files ask for, so a copy or a checkout of the
+    # same files compiles nothing new
+    current_hash = _compute_hash(req_files, override_files)
     stored_hash = _load_stored_hash(hash_file)
 
     # Check if rebuild is needed. The derived overrides cache is part of the
@@ -1017,6 +1235,359 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
     _save_hash(hash_file, current_hash)
 
     return constraints_path
+
+
+def _refuse_partial_set(req_files: list[str], found: set) -> None:
+    """
+    Refuse a requirement set that holds no ai requirements: a lock resolved from it, or checked against it, lacks ai's pins.
+
+    Args:
+        req_files: The requirement files found.
+        found: Their paths, case-folded as ``os.path.normcase`` folds them.
+
+    Raises:
+        RuntimeError: ai's requirements.txt is not among them.
+    """
+    ai_requirements = os.path.join(_ai_root(), 'requirements.txt')
+    if os.path.normcase(os.path.abspath(ai_requirements)) not in found:
+        message = (
+            f'Refusing to compile constraints: ai requirements {ai_requirements} not found, '
+            f'so the {len(req_files)} requirement file(s) found are a partial set. '
+            'Sync the ai package beside the engine, or import ai from a tree that has its requirements.'
+        )
+        error(message)
+        raise RuntimeError(message)
+
+
+def _usable_lock(override_files: list[str]) -> tuple[Optional[ConstraintsLock], str]:
+    """
+    The shipped lock when it can serve this engine, else None and why it cannot.
+
+    It cannot when it is missing (or not of this format), when it was resolved
+    for another Python, or when the override files ask for lines it was not
+    resolved with: an override changes how everything resolves, so a lock made
+    without it does not hold for any file.
+
+    Args:
+        override_files: The override files found.
+
+    Returns:
+        (the lock, '') or (None, the reason as a sentence).
+    """
+    path = _shipped_lock_path()
+    lock = _read_lock(path)
+    if lock is None:
+        return None, f'No constraints lock ships with this engine ({path})'
+    if lock.python != _python_minor():
+        return None, (
+            f'The constraints lock shipped with this engine was resolved for Python {lock.python or "unknown"}, '
+            f'and this engine runs Python {_python_minor()}'
+        )
+    missing = sorted(_set_lines(override_files) - lock.overrides)
+    if missing:
+        return None, (
+            f'The constraints lock shipped with this engine was not resolved with the override lines {missing}'
+        )
+    return lock, ''
+
+
+#: Whether this process already said why the shipped lock cannot serve it
+_lock_warning_said = False
+
+
+def _warn_lock_unusable(reason: str) -> None:
+    """Say once per process why the shipped lock cannot serve and that the full set resolves instead."""
+    global _lock_warning_said
+    if not _lock_warning_said:
+        _lock_warning_said = True
+        warning(f'{reason}; resolving the whole requirement set against the package index instead')
+
+
+def _write_if_changed(path: str, text: str) -> None:
+    """Write ``text`` to ``path`` unless it already holds exactly that, through a temporary file and a rename."""
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            if f.read() == text:
+                return
+    except OSError:
+        pass
+    temporary = path + '.tmp'
+    with open(temporary, 'w', encoding='utf-8') as f:
+        f.write(text)
+    os.replace(temporary, path)
+
+
+def _constraints_from_lock(lock: ConstraintsLock, requirements: Optional[str], override_files: list[str]) -> str:
+    """
+    The constraints to install ``requirements`` against, served from the shipped lock.
+
+    The cached constraints file becomes the lock, and the cached overrides file
+    the override files the lock was resolved with (installs read both). When
+    every line ``requirements`` asks for is in the lock, that is all: nothing
+    is resolved. Otherwise only the lines it lacks are resolved, within the
+    lock (``_constraints_for_uncovered``).
+
+    Args:
+        lock: The shipped lock, usable here.
+        requirements: The file being installed, or None.
+        override_files: The override files found.
+
+    Returns:
+        The constraints file to install against.
+    """
+    constraints_path = _get_constraints_path()
+    _write_if_changed(constraints_path, lock.text)
+
+    # Staged under a name of its own: _write_if_changed() writes through '<path>.tmp'
+    overrides_staged = _get_overrides_path() + '.staged'
+    try:
+        _combine_requirements(override_files, overrides_staged)
+        with open(overrides_staged, 'r', encoding='utf-8') as f:
+            overrides_text = f.read()
+    finally:
+        if os.path.exists(overrides_staged):
+            os.remove(overrides_staged)
+    _write_if_changed(_get_overrides_path(), overrides_text)
+
+    if not requirements:
+        return constraints_path
+    uncovered = sorted(set(_file_lines(requirements)) - lock.requirements)
+    if not uncovered:
+        debug('Constraints served from the shipped lock')
+        return constraints_path
+    return _constraints_for_uncovered(lock, requirements, uncovered, constraints_path)
+
+
+def _constraints_for_uncovered(lock: ConstraintsLock, requirements: str, uncovered: list[str], lock_copy: str) -> str:
+    """
+    The lock plus pins for the lines of ``requirements`` it does not hold, resolved within it.
+
+    Only those lines are resolved, with the lock as constraints, so every pin
+    of the lock holds and only what they add comes from the package index.
+    The result is cached under the lines and the lock it was resolved from.
+    A line that conflicts with a pin, or an index that cannot be reached,
+    fails this file alone, with a sentence naming its lines.
+
+    Args:
+        lock: The shipped lock.
+        requirements: The file being installed.
+        uncovered: Its normalized lines the lock does not hold.
+        lock_copy: The cached copy of the lock (the constraints the resolve runs within).
+
+    Returns:
+        The constraints file to install ``requirements`` against.
+
+    Raises:
+        RuntimeError: The lines could not be resolved within the lock.
+    """
+    if not _uv_available():
+        raise RuntimeError('uv executable not found')
+    cache_dir = engine_cache_dir()
+    exe_dir = _get_executable_dir()
+    parts = [_file_digest(lock.path), _file_digest(_get_overrides_path()), *uncovered]
+    digest = hashlib.md5('\0'.join(parts).encode('utf-8')).hexdigest()[:16]
+    result_path = os.path.join(cache_dir, f'constraints-{digest}.txt')
+    if os.path.exists(result_path):
+        return result_path
+
+    updateProgress('Resolving requirements the constraints lock does not hold...')
+    input_path = os.path.join(cache_dir, f'uncovered-{digest}.txt')
+    resolved_path = os.path.join(cache_dir, f'uncovered-{digest}.resolved.txt')
+    try:
+        with open(input_path, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(uncovered) + '\n')
+        args = [
+            _uv_abs_path(),
+            'pip',
+            'compile',
+            os.path.relpath(input_path, exe_dir),
+            '--output-file',
+            os.path.relpath(resolved_path, exe_dir),
+            '--python',
+            sys.executable,
+            '--index-strategy',
+            'unsafe-best-match',
+            '--no-build-isolation',
+            '-c',
+            os.path.relpath(lock_copy, exe_dir),
+        ]
+        args.extend(_override_args(exe_dir))
+        debug(f'Compile within the lock: {args}')
+        result = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.PIPE,
+            encoding='utf-8',
+            errors='replace',
+            cwd=exe_dir,
+        )
+        if result.returncode != 0:
+            error(f'Resolving {requirements} within the constraints lock failed: {result.stderr}')
+            raise RuntimeError(
+                f'{requirements} asks for {", ".join(uncovered)}, which the constraints lock shipped with this '
+                f'engine does not hold, and resolving that within the lock failed: {_resolver_tail(result.stderr)}'
+            )
+        with open(resolved_path, 'r', encoding='utf-8') as f:
+            # Its index lines are the file's own and the lock's, already present: kept once
+            resolved = [line for line in f.read().splitlines() if not line.lstrip().startswith('-')]
+        text = (
+            lock.text.rstrip('\n') + f'\n\n# Resolved within the lock for {requirements}\n' + '\n'.join(resolved) + '\n'
+        )
+        _write_if_changed(result_path, text)
+        return result_path
+    finally:
+        for leftover in (input_path, resolved_path):
+            if os.path.exists(leftover):
+                os.remove(leftover)
+
+
+def _lock_inputs() -> tuple[list[str], list[str]]:
+    """
+    The requirement and override files the lock is resolved from and checked against: the ones ensure_constraints() reads.
+
+    Raises:
+        RuntimeError: The set holds no ai requirements (``_refuse_partial_set``).
+    """
+    req_files = _find_requirement_files()
+    override_files = _find_override_files()
+    _refuse_partial_set(req_files, {os.path.normcase(path) for path in req_files})
+    return req_files, override_files
+
+
+def refresh_lock(output_path: str) -> None:
+    """
+    Resolve the constraints lock and write it to ``output_path``: the only step that ever moves it.
+
+    It resolves the normalized lines of every requirement and override file
+    ensure_constraints() reads, once, ``--universal`` (one file for Linux,
+    macOS and Windows) for this interpreter's Python, with the uv this engine
+    pins, and writes a header recording those lines, that Python and that uv
+    above uv's output. Run on purpose, never by a build.
+
+    Args:
+        output_path: Where to write the lock (the committed copy).
+
+    Raises:
+        RuntimeError: The set is partial, or the resolve failed.
+    """
+    if not _uv_available():
+        raise RuntimeError('uv executable not found')
+    req_files, override_files = _lock_inputs()
+    requirement_lines = sorted(_set_lines(req_files))
+    override_lines = sorted(_set_lines(override_files))
+
+    # Run from the cache folder, its inputs named plainly: uv's annotations name the
+    # input file, and the committed lock should read "via -r requirement-set.txt"
+    cache_dir = engine_cache_dir(create=True)
+    input_path = os.path.join(cache_dir, 'requirement-set.txt')
+    overrides_path = os.path.join(cache_dir, 'override-set.txt')
+    body_path = os.path.join(cache_dir, 'constraints-lock-body.txt')
+    try:
+        with open(input_path, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(requirement_lines) + '\n')
+        with open(overrides_path, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(override_lines) + ('\n' if override_lines else ''))
+        args = [
+            _uv_abs_path(),
+            'pip',
+            'compile',
+            os.path.basename(input_path),
+            '--output-file',
+            os.path.basename(body_path),
+            '--universal',
+            '--python-version',
+            _python_minor(),
+            '--python',
+            sys.executable,
+            '--no-header',
+            '--emit-index-url',
+            '--index-strategy',
+            'unsafe-best-match',
+            '--no-build-isolation',
+        ]
+        args.extend(_override_args(cache_dir, overrides_path))
+        print(f'Resolving {len(requirement_lines)} requirement lines into the constraints lock...')
+        result = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.PIPE,
+            encoding='utf-8',
+            errors='replace',
+            cwd=cache_dir,
+        )
+        if result.returncode != 0:
+            error(f'Failed to resolve the constraints lock: {result.stderr}')
+            raise RuntimeError(f'Failed to resolve the constraints lock: {_resolver_tail(result.stderr)}')
+        with open(body_path, 'r', encoding='utf-8') as f:
+            body = f.read()
+    finally:
+        for leftover in (input_path, overrides_path, body_path):
+            if os.path.exists(leftover):
+                os.remove(leftover)
+
+    header = [
+        f'{_LOCK_MAGIC}{_LOCK_FORMAT}',
+        '# The constraints every engine installs node, ai and rocketlib requirements against.',
+        '# Moved only by the refresh (./builder server:refresh-lock); a build checks it and resolves nothing.',
+        f'{_LOCK_PYTHON}{_python_minor()}',
+        f'{_LOCK_UV}{_BOOTSTRAP_TOOL_VERSIONS["uv"]}',
+        *[f'{_LOCK_REQUIREMENT}{line}' for line in requirement_lines],
+        *[f'{_LOCK_OVERRIDE}{line}' for line in override_lines],
+    ]
+    _write_if_changed(output_path, '\n'.join(header) + '\n' + body)
+    print(f'Wrote {output_path}: {len(requirement_lines)} requirement lines, {len(override_lines)} override lines.')
+
+
+def check_lock(lock_path: str) -> int:
+    """
+    Check, resolving nothing, that the lock at ``lock_path`` holds every line the current files ask for.
+
+    Fails, naming each line and the file asking for it, when a requirement or
+    override line is not recorded in the lock's header, or when the lock was
+    resolved for another Python. Warns of recorded lines no file asks for.
+
+    Args:
+        lock_path: The committed lock.
+
+    Returns:
+        0 when it covers the files, 1 otherwise.
+    """
+    lock = _read_lock(lock_path)
+    if lock is None:
+        print(f'No constraints lock of format {_LOCK_FORMAT} at {lock_path}. Run ./builder server:refresh-lock.')
+        return 1
+    req_files, override_files = _lock_inputs()
+    problems = []
+    if lock.python != _python_minor():
+        problems.append(f'the lock was resolved for Python {lock.python}, and this engine runs {_python_minor()}')
+    counts = {}
+    for kind, files, recorded in (
+        ('requirement', req_files, lock.requirements),
+        ('override', override_files, lock.overrides),
+    ):
+        asked: dict[str, str] = {}
+        for path in sorted(files):
+            for line in _file_lines(path):
+                asked.setdefault(line, path)
+        counts[kind] = len(asked)
+        for line in sorted(set(asked) - recorded):
+            problems.append(f'{kind} line not in the lock: {line}  (asked for by {asked[line]})')
+        for line in sorted(recorded - set(asked)):
+            print(f'warning: the lock records a {kind} line no file asks for: {line}')
+    if problems:
+        for problem in problems:
+            print(f'error: {problem}')
+        print('Refresh the lock (./builder server:refresh-lock) and commit it with the change.')
+        return 1
+    print(
+        f'The constraints lock covers all {counts["requirement"]} requirement lines '
+        f'and {counts["override"]} override lines.'
+    )
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -1340,7 +1911,7 @@ def _install_dry_run(requirements_path: str, constraints_path: str) -> list[str]
         output = (result.stderr + result.stdout).strip()
         debug(f'Dry-run failed (rc={result.returncode}): {output[:500]}')
         error(f'Dependency resolution failed for {requirements_path}: {output}')
-        raise RuntimeError(f'Dependency resolution failed: {output[:200]}')
+        raise RuntimeError(f'Dependency resolution failed: {_resolver_tail(output)}')
 
     # Parse packages from output — lines starting with "+ "
     packages = []
@@ -1465,10 +2036,8 @@ def _install_requirements_inner(requirements_path: str, constraints_path: str):
     if proc.returncode != 0:
         output_text = '\n'.join(output_lines)
         error(f'Installation failed: {output_text}')
-        # Include last few lines of output in the error for debugging
-        last_lines = output_lines[-10:] if len(output_lines) > 10 else output_lines
-        error_detail = '\n'.join(last_lines)
-        raise RuntimeError(f'Failed to install {requirements_path}\n{error_detail}')
+        # The last lines of the output, made safe to show (the full text is in the log above)
+        raise RuntimeError(f'Failed to install {requirements_path}: {_resolver_tail(output_text)}')
 
     # Invalidate import caches so Python can find newly installed packages
     importlib.invalidate_caches()
@@ -1562,13 +2131,24 @@ def main():
     Run the main command-line entry point.
 
     Usage: engine depends.py [uv pip arguments]
+           engine depends.py --check-lock <lock>     (resolves nothing; exits 1 when the lock does not cover)
+           engine depends.py --refresh-lock <lock>   (resolves the lock and writes it)
 
     After bootstrapping and ensuring constraints, passes all arguments
     through to 'uv pip'. Falls back to standard pip if uv can't build
     source distributions due to virtualenv creation issues.
     """
-    cache_dir = engine_cache_dir()
+    if len(sys.argv) == 3 and sys.argv[1] == '--check-lock':
+        sys.exit(check_lock(os.path.abspath(sys.argv[2])))
+
+    cache_dir = engine_cache_dir(create=True)
     lock_path = os.path.join(cache_dir, 'install.lock')
+
+    if len(sys.argv) == 3 and sys.argv[1] == '--refresh-lock':
+        with FileLock(lock_path):
+            bootstrap()
+            refresh_lock(os.path.abspath(sys.argv[2]))
+        sys.exit(0)
 
     with FileLock(lock_path):
         # Bootstrap environment
