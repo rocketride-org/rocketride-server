@@ -492,8 +492,22 @@ OUTBOUND_MODULE = 'ai.common.utils.outbound'
 #: The helpers of ai.common.utils.outbound whose keywords and values ARE the outbound settings: a
 #: ``verify=`` given to one of them, or one of them given as a client's ``verify=``, is taken from there
 OUTBOUND_HELPERS = frozenset(
-    {'httpx_kwargs', 'requests_kwargs', 'aiohttp_kwargs', 'ssl_context', 'roots_pem', 'with_operator_roots'}
+    {
+        'httpx_kwargs',
+        'requests_kwargs',
+        'aiohttp_kwargs',
+        'ssl_context',
+        'roots_pem',
+        'with_operator_roots',
+        'connection_context',
+        'connection_httpx_kwargs',
+        'connection_aiohttp_kwargs',
+        'connection_roots_pem',
+    }
 )
+#: The helpers whose answer is an httpx client's keywords (trust_env=False always), and an aiohttp request's
+HTTPX_HELPERS = ('httpx_kwargs', 'connection_httpx_kwargs')
+AIOHTTP_HELPERS = ('aiohttp_kwargs', 'connection_aiohttp_kwargs')
 
 #: The definitions whose body is a scope of its own (a comprehension's variables are counted in the scope around it).
 OUTBOUND_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
@@ -2836,7 +2850,9 @@ class FileLint:
             True when the spread carries aiohttp_kwargs's answer.
         """
         if isinstance(value, ast.Call):
-            return resolve_imported(dotted_name(value.func), imports) == f'{OUTBOUND_MODULE}.aiohttp_kwargs'
+            return resolve_imported(dotted_name(value.func), imports) in {
+                f'{OUTBOUND_MODULE}.{name}' for name in AIOHTTP_HELPERS
+            }
         name = dotted_name(value)
         if not name:
             return False
@@ -2846,7 +2862,7 @@ class FileLint:
             for node in ast.walk(self.tree):
                 if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
                     called = resolve_imported(dotted_name(node.value.func), imports)
-                    if called == f'{OUTBOUND_MODULE}.aiohttp_kwargs':
+                    if called in {f'{OUTBOUND_MODULE}.{name}' for name in AIOHTTP_HELPERS}:
                         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                         bound.update(filter(None, (dotted_name(target) for target in targets)))
             self._aiohttp_bound = bound
@@ -3044,14 +3060,14 @@ class FileLint:
         for node in ast.walk(self.tree):
             if isinstance(node, ast.ImportFrom) and node.level == 0:
                 for alias in node.names:
-                    if node.module == OUTBOUND_MODULE and alias.name == 'httpx_kwargs':
+                    if node.module == OUTBOUND_MODULE and alias.name in HTTPX_HELPERS:
                         outbound_helpers.add(alias.asname or alias.name)
                     elif node.module == OUTBOUND_MODULE.rsplit('.', 1)[0] and alias.name == 'outbound':
-                        outbound_helpers.add(f'{alias.asname or alias.name}.httpx_kwargs')
+                        outbound_helpers.update(f'{alias.asname or alias.name}.{helper}' for helper in HTTPX_HELPERS)
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == OUTBOUND_MODULE:
-                        outbound_helpers.add(f'{alias.asname or alias.name}.httpx_kwargs')
+                        outbound_helpers.update(f'{alias.asname or alias.name}.{helper}' for helper in HTTPX_HELPERS)
 
         def takes_outbound(call: ast.Call) -> bool:
             """
