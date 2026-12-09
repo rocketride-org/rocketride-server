@@ -834,7 +834,8 @@ test('a save that stood with warnings says it was saved or added, then each warn
 test('an update sends the held optional secrets removed by name, and one typed again as typed', () => {
 	const pg = TYPES.find((type) => type.type === 'postgres')!;
 	const { secrets: _secrets, ...seeded } = CONNECTIONS[0];
-	const connection: IConnection = { ...seeded, type: 'postgres', fields: { host: 'h' }, secretsSet: ['password'], canEdit: true };
+	// As saved: the form fills the port's default, so the connection holds it too and no field changes
+	const connection: IConnection = { ...seeded, type: 'postgres', fields: { host: 'h', port: 5432 }, secretsSet: ['password'], canEdit: true };
 	const removed = buildConnectionUpdate(connection, connection.name, pg.fields!, { host: 'h' }, [], ['password']);
 	assert.deepEqual(removed, { clearSecretFields: ['password'] });
 	// Typed again in the same save: sent as typed, not removed
