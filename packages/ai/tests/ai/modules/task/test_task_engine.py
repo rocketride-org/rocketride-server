@@ -110,6 +110,8 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t.started_env = None
     # One hold, which lets the engine age: the control that started it
     t._holds = {'dev.user-1.acme.proj-test.src-id': True}
+    # No first holder recorded, as __init__ leaves it: the first acquire on an engine holding nothing records it
+    t._first_holder = ''
     # No binding open yet, as __init__ leaves it (a release ends the released control's bindings)
     t._bindings = {}
     t.dormant_reason = None
