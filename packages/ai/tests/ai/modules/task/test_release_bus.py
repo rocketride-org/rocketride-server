@@ -42,6 +42,7 @@ import pytest
 
 import ai.account
 from ai.account.server_bus import (
+    TOPIC_DOORS_RETIRE_TARGET,
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_TEAM,
@@ -531,9 +532,11 @@ class _FailsOn(MemoryServerBus):
         return super().subscribe(topic, handler, on_gap=on_gap)
 
 
-@pytest.mark.parametrize('failing', [None, TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG])
+@pytest.mark.parametrize(
+    'failing', [None, TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG, TOPIC_DOORS_RETIRE_TARGET]
+)
 async def test_a_bus_that_cannot_subscribe_is_an_error_and_not_a_stopped_boot(catalog, engines, monkeypatch, failing):
-    """All three subscriptions or none: one that fails ends those taken before it, and the error says so truly."""
+    """All four subscriptions or none: one that fails ends those taken before it, and the error says so truly."""
     failing_bus = _FailsOn(failing)
     install_server_bus(failing_bus)
     logged: List[str] = []
