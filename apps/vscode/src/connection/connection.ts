@@ -62,10 +62,11 @@ import { connectionModeRequiresApiKey, connectionModeUsesOAuth } from '../shared
 import { applyManagedComments, envKeysForGroup, mergeEnvText, resolveConnectionEnv } from '../shared/util/envFile';
 import { getIdeName } from '../shared/util/ide';
 import { CloudAuthProvider } from '../auth/CloudAuthProvider';
+import { CONTAINER_APIKEY } from '../engine/docker/docker-manager';
 import {
 	ConnectionGenerationController,
 	GenerationOwnedOperationSlot,
-} from './connection-generation';
+} from 'shared/utils/connectionGeneration';
 
 // =============================================================================
 // CONSTANTS
@@ -226,11 +227,6 @@ export class ConnectionManager extends EventEmitter {
 		// Registry disposal is handled by extension.ts, not here
 	}
 
-	/** Returns the engine registry. */
-	public getEngineRegistry(): EngineRegistry | undefined {
-		return this.engineRegistry;
-	}
-
 	/**
 	 * Whether this manager should react to engine status events.
 	 * Overridden by DeployManager to return false in shared mode.
@@ -346,7 +342,8 @@ export class ConnectionManager extends EventEmitter {
 	 * Auth resolution strategy (in priority order):
 	 *   1. Cloud mode -> OAuth token from CloudAuthProvider
 	 *   2. On-prem mode -> API key from secure storage
-	 *   3. Local/docker/service -> default key (self-hosted, no real auth)
+	 *   3. Docker -> configured API key, else CONTAINER_APIKEY (the key the container is started with)
+	 *   4. Local/service -> default key (self-hosted, loopback only)
 	 *
 	 * @param uri - The WebSocket URI to connect to (from EngineManager 'ready' event).
 	 * @throws If cloud mode and no token is available (user must sign in).
@@ -458,7 +455,12 @@ export class ConnectionManager extends EventEmitter {
 		if (connectionModeRequiresApiKey(mode) && groupConfig.apiKey) {
 			return groupConfig.apiKey;
 		}
-		// Local, service, docker: use default key
+		// Docker: the extension creates the container with CONTAINER_APIKEY and owns it
+		// (docker-manager.ts publishes it on 127.0.0.1 only). Docker mode has no key
+		// setting, so a groupConfig.apiKey seen here is left over from onprem mode and
+		// would not match the container.
+		if (mode === 'docker') return CONTAINER_APIKEY;
+		// Local, service: use default key
 		return groupConfig.apiKey || 'MYAPIKEY';
 	}
 
@@ -565,7 +567,7 @@ export class ConnectionManager extends EventEmitter {
 			}
 			this.configChangeTimeout = setTimeout(() => {
 				this.configChangeTimeout = undefined;
-				this.handleConfigurationChanged();
+				void this.handleConfigurationChanged();
 			}, 300);
 		});
 
@@ -601,12 +603,29 @@ export class ConnectionManager extends EventEmitter {
 	}
 
 	/**
+	 * Applies a configuration change NOW: cancels any debounced handler and
+	 * runs the transition directly.
+	 *
+	 * The Settings save path MUST call this (on the DeployManager): its
+	 * batched write suppresses every config-change event, so the debounced
+	 * handler never schedules and the shared↔independent deploy transition
+	 * would silently not happen. (It historically rode the post-batch
+	 * `welcomeDismissed` config write — gone since Welcome dismissal moved
+	 * to globalState — leaving a disconnected engine's client reconnecting
+	 * to a dead port forever.)
+	 */
+	public async applyConfigurationChange(): Promise<void> {
+		this.cancelPendingConfigChange();
+		await this.handleConfigurationChanged();
+	}
+
+	/**
 	 * Cancels any pending debounced config-change handler.
 	 *
-	 * Called by SettingsProvider and WelcomeProvider after applyAllSettings()
-	 * but before reconcile, so the debounced handler (which fires from the
-	 * welcomeDismissed write) doesn't race with the reconciler's engine
-	 * restart and CM reconnection sequence.
+	 * Called by the settings save op (ops/settingsOps.ts) after
+	 * applyAllSettings() but before reconcile, so any debounced handler a
+	 * config write queued doesn't race with the reconciler's engine restart
+	 * and CM reconnection sequence.
 	 */
 	public cancelPendingConfigChange(): void {
 		if (this.configChangeTimeout) {
@@ -627,16 +646,6 @@ export class ConnectionManager extends EventEmitter {
 	/** Returns the connection mode for this connection's group. */
 	public getConnectionMode(): ConnectionMode | null {
 		return this.getGroupConfig().connectionMode;
-	}
-
-	/** Returns the host URL for this connection's group. */
-	public getHostUrl(): string {
-		return this.getGroupConfig().hostUrl;
-	}
-
-	/** Returns the API key for this connection's group. */
-	public getApiKey(): string {
-		return this.getGroupConfig().apiKey;
 	}
 
 	// =========================================================================
@@ -743,7 +752,6 @@ export class ConnectionManager extends EventEmitter {
 		this.retrySaturatedLogged = false;
 				this.updateConnectionStatus({
 					state: ConnectionState.CONNECTED,
-					lastConnected: new Date(),
 					lastError: undefined,
 					progressMessage: undefined,
 					progressLogLine: undefined,
@@ -1004,18 +1012,6 @@ export class ConnectionManager extends EventEmitter {
 		const wsProtocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
 		const port = url.port || (url.protocol === 'https:' ? '443' : '80');
 		return `${wsProtocol}//${url.hostname}:${port}/task/service`;
-	}
-
-	/** Returns engine version info from the EngineManager, or null. */
-	/** Returns engine version info for the current connection mode. */
-	public getEngineInfo(): { version: string | null; publishedAt: string | null } {
-		const mode = this.getGroupConfig().connectionMode ?? 'local';
-		const engine = this.engineRegistry?.getEngine(mode);
-		const info = engine?.getInfo();
-		return {
-			version: info?.version ?? null,
-			publishedAt: info?.publishedAt ?? null,
-		};
 	}
 
 	// =========================================================================

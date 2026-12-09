@@ -14,6 +14,7 @@
 #   3. Store credentials in a Kubernetes Secret:
 #
 #      kubectl create secret generic rocketride-postgres \
+#        --from-literal=ROCKETRIDE_APIKEY='your-engine-key' \
 #        --from-literal=POSTGRES_PASSWORD='your-password-here'
 #
 engine:
