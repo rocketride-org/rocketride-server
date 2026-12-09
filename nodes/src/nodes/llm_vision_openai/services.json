@@ -182,5 +182,26 @@
 		"label": "OpenAI",
 		"description": "The OpenAI API, with an API key.",
 		"properties": ["llm_vision_openai.apikey"]
+	},
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node: a
+	//		dummy key, since the mocked SDK sends nothing.
+	//
+	"test": {
+		"profiles": ["gpt-4.1"],
+		"connection": { "secretFields": { "apikey": "openai-mock-placeholder-for-tests" } }, // gitleaks:allow
+		"outputs": ["text"],
+		"timeout": 30,
+		"cases": [
+			{
+				"name": "Vision node returns mock response for image input",
+				"image": "images/ocr_test_text.png",
+				"expect": {
+					"text": { "contains": "Mock LLM response" }
+				}
+			}
+		]
 	}
 }
