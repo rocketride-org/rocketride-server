@@ -195,6 +195,9 @@
 # requirement: websockets
 # requirement: yappi
 # override: mcp>=2.0.0,<3
+# bootstrap: setuptools==82.0.1
+# bootstrap: uv==0.11.25
+# bootstrap: wheel==0.47.0
 --index-url https://pypi.org/simple
 --extra-index-url https://download.pytorch.org/whl/cu128
 
@@ -415,11 +418,11 @@ contourpy==1.4.0
     # via matplotlib
 craft-text-detector==0.4.3
     # via -r requirement-set.txt
-crewai==1.15.41
+crewai==1.15.28
     # via -r requirement-set.txt
-crewai-cli==1.15.41
+crewai-cli==1.15.28
     # via crewai
-crewai-core==1.15.41
+crewai-core==1.15.28
     # via
     #   crewai
     #   crewai-cli
@@ -869,7 +872,7 @@ lance-namespace==0.13.0
     # via lancedb
 lance-namespace-urllib3-client==0.13.0
     # via lance-namespace
-lancedb==0.42.1
+lancedb==0.30.0
     # via crewai
 landingai-ade==1.18.1
     # via -r requirement-set.txt
@@ -1780,8 +1783,9 @@ sentencepiece==0.2.1
     #   -r requirement-set.txt
     #   gliner
     #   mistral-common
-setuptools==84.2.1
+setuptools==82.0.1
     # via
+    #   -c bootstrap-pins.txt
     #   llama-index-core
     #   spacy
     #   thinc
@@ -2128,8 +2132,10 @@ uuid-utils==0.20.0
     #   langsmith
 uuid6==2025.0.1
     # via astrapy
-uv==0.13.13
-    # via crewai-cli
+uv==0.11.25
+    # via
+    #   -c bootstrap-pins.txt
+    #   crewai-cli
 uvicorn==0.56.0
     # via
     #   -r requirement-set.txt
