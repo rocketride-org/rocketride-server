@@ -1188,3 +1188,59 @@ test('a test result lists each database and tier, the read-only user apart', () 
 	assert.ok(lines.includes('sales (read-only user): The database refused the login (SQLSTATE 28P01)'));
 	assert.equal(testRowWords({ ok: true, message: 'HTTP 200' }), 'HTTP 200');
 });
+
+// =============================================================================
+// REMOVING A HELD OPTIONAL SECRET
+// =============================================================================
+
+test('a held optional secret is removed on save, said above the form until then, and Undo puts it back', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const created = await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'db', fields: { host: 'h' }, secretFields: { password: 'pw-12345678' } });
+	const data = store.getState().data!;
+	const pg = data.types.find((type) => type.type === 'postgres')!;
+	const panel = shallow(ConnectionPanel, { type: pg, level: created.level, connection: created, ctx: data.ctx, actions: store.actions, onClose: () => undefined });
+	panel.render();
+	await settle();
+	let tree = panel.render();
+
+	// The server says it holds the password, which is optional: the form offers Remove for it
+	let form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	assert.deepEqual(form.heldSecrets, ['password']);
+	assert.deepEqual(form.removableSecrets, ['password']);
+
+	// Removed: said above the form, with Undo; Undo puts it back
+	form.onHeldSecretsChange!([]);
+	tree = panel.render();
+	const banner = find(tree, (element) => element.type === Banner && (element.props as AnyProps).variant === 'info');
+	assert.ok(banner, 'no removal banner');
+	propsOf(find(tree, button('Undo')), 'Undo').onClick();
+	tree = panel.render();
+	assert.equal(find(tree, (element) => element.type === Banner && (element.props as AnyProps).variant === 'info'), undefined);
+
+	// Removed again and saved: the server holds none, and the form reads that back
+	form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	form.onHeldSecretsChange!([]);
+	tree = panel.render();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h' });
+	await settle();
+	assert.deepEqual(api.secretsOf(created.id), {});
+	tree = panel.render();
+	assert.deepEqual((propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).heldSecrets, []);
+});
+
+test('with no way to read which secrets are held, the form offers no Remove', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const created = await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'db2', fields: { host: 'h' }, secretFields: { password: 'pw-12345678' } });
+	const data = store.getState().data!;
+	const pg = data.types.find((type) => type.type === 'postgres')!;
+	const { held: _held, ...withoutHeld } = store.actions;
+	const panel = shallow(ConnectionPanel, { type: pg, level: created.level, connection: created, ctx: data.ctx, actions: withoutHeld, onClose: () => undefined });
+	panel.render();
+	await settle();
+	const form = propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	assert.deepEqual(form.removableSecrets, []);
+});
