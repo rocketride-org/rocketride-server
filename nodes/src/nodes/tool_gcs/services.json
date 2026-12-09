@@ -32,6 +32,13 @@
 			"description": "The provider's API at another address: a self-hosted or private deployment, a regional endpoint, or an emulator, such as https://api.example.internal. Empty, the provider's usual endpoint. The connection's key is sent there.",
 			"format": "url"
 		},
+		"google_storage.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the Custom endpoint's own certificate, for a private Cloud Storage endpoint or an emulator behind a private CA or with a self-signed certificate, used only with a Custom endpoint: with none the connection reaches the provider's usual endpoint and this is not used. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
+		},
 		"google_storage.scopes": {
 			"type": "array",
 			"title": "Buckets",
@@ -75,7 +82,7 @@
 		"type": "google_storage",
 		"label": "Google Cloud Storage",
 		"description": "Google Cloud Storage through its JSON API, read only: a service account's key, which the node signs in with for a read-only token, and the buckets the connection may read.",
-		"properties": ["google_storage.serviceAccountKey", "google_storage.customEndpoint", "google_storage.scopes"],
+		"properties": ["google_storage.serviceAccountKey", "google_storage.customEndpoint", "google_storage.caCertificate", "google_storage.scopes"],
 		"scopes": [{ "field": "bucketName", "perCall": true }]
 	}
 }

@@ -82,6 +82,13 @@
 			"description": "The provider's API at another address: a self-hosted or private deployment, a regional endpoint, or an emulator, such as https://api.example.internal. Empty, the provider's usual endpoint. The connection's key is sent there.",
 			"format": "url"
 		},
+		"reducto.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the Custom endpoint's own certificate, for a private Reducto deployment behind a private CA or with a self-signed certificate, used only with a Custom endpoint: with none the connection reaches the provider's usual endpoint and this is not used. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
+		},
 		"reducto.parse_mode": {
 			"param": true,
 			"type": "boolean",
@@ -151,6 +158,6 @@
 		"type": "reducto",
 		"label": "Reducto",
 		"description": "The Reducto API, with an API key.",
-		"properties": ["reducto.apikey", "reducto.customEndpoint"]
+		"properties": ["reducto.apikey", "reducto.customEndpoint", "reducto.caCertificate"]
 	}
 }

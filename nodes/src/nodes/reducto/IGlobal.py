@@ -44,11 +44,12 @@ class IGlobal(IGlobalBase):
         """
         Install the dependencies, fetch the node's Reducto connection and create the parser from its key.
 
-        The parser goes to the connection's custom endpoint when it names one, else to Reducto's public API.
+        The parser goes to the connection's custom endpoint when it names one, else to Reducto's public API. A
+        custom endpoint's CA, when the connection names one, is trusted beside the usual roots.
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
-        from ai.common.utils.outbound import httpx_kwargs
+        from ai.common.utils.outbound import connection_httpx_kwargs
 
         debug('Reducto Global: Starting global initialization')
 
@@ -63,10 +64,14 @@ class IGlobal(IGlobalBase):
         debug('Reducto Global: Retrieved endpoint bag')
 
         creds = self.server.credentials('reducto')
-        base_url = str(creds.fields.get('customEndpoint') or '').strip().rstrip('/') or REDUCTO_API_BASE
+        custom = str(creds.fields.get('customEndpoint') or '').strip().rstrip('/')
+        base_url = custom or REDUCTO_API_BASE
+        # A custom endpoint's own CA; Reducto's public API holds a public certificate, so with none it is not used
+        ca = str(creds.fields.get('caCertificate') or '').strip() if custom else ''
 
-        # One httpx client, shared by every parse's Reducto client
-        self._http_client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
+        # One httpx client, shared by every parse's Reducto client: certifi's roots, which httpx verified with
+        # before, with the server's outbound CA and the connection's own beside them
+        self._http_client = httpx.Client(**connection_httpx_kwargs(ca, base='certifi'), cookies=no_cookies())
 
         # Initialize the parser on the connection
         debug('Reducto Global: Initializing parser')

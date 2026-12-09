@@ -79,8 +79,8 @@ TOKEN_FILE_REFUSED = (
 )
 # The TLS options pymongo reads as a path on the engine's disk (pymongo/common.py, validate_readable). A client
 # certificate presented from the engine's disk is the refused X509 sign-in by another name, and a node takes
-# no CA or revocation list of its own. Keyed by the lower-cased name; each refusal names the option as written
-# in pymongo's documentation, never the value.
+# no revocation list of its own; a CA is the node's CA certificate setting, its PEM text, not a file. Keyed by
+# the lower-cased name; each refusal names the option as written in pymongo's documentation, never the value.
 TLS_FILE_REFUSED = {
     name.lower(): (
         f"MongoDB Atlas: the connection string's {name} reads a file on the engine's disk, which a node may not "
@@ -88,6 +88,7 @@ TLS_FILE_REFUSED = {
     )
     for name in ('tlsCertificateKeyFile', 'tlsCAFile', 'tlsCRLFile')
 }
+TLS_FILE_REFUSED['tlscafile'] += ", and give the CA's PEM certificate in the node's CA certificate setting instead"
 SECOND_QUESTION_MARK_REFUSED = (
     "MongoDB Atlas: the connection string's options hold a second '?', which pymongo's parsers have not all "
     'read the same way: write it as %3F'
