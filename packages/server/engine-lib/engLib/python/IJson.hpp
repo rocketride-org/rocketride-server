@@ -126,13 +126,23 @@ public:
         if (m_value.isObject()) {
             if (m_at >= m_keys.size()) throw py::stop_iteration();
 
-            // A SAME-SIZE CHANGE - one key dropped and another added between
-            // two steps - leaves the size equal, so the lookup is what
-            // catches it. Object iteration yields KEYS, so the key is the
-            // result; it is still looked up, because a key that has gone
-            // means the shape changed under us
+            // A SAME-SIZE CHANGE - one key dropped and another added
+            // between two steps - leaves the size equal, so the size test
+            // cannot see it and the LOOKUP is what catches it.
+            //
+            // WHICH MEANS IT IS NOTICED WHEN THE ITERATION REACHES THE
+            // DROPPED KEY, not at the step after the mutation. That is the
+            // same moment Python notices, and it is sound either way: no
+            // stale position is ever read, and a key that has gone is never
+            // handed out. Detecting it sooner would mean walking the live
+            // keys at every step to compare them, which is O(n) per step
+            // for no safety that is not already here.
+            //
+            // Object iteration yields KEYS, so the key is the result; it is
+            // looked up anyway, because a key that has gone means the shape
+            // changed under us
             const auto &key = m_keys[m_at++];
-            if (!m_value.isMember(key)) throw std::runtime_error(changed());
+            if (!m_value.isMember(key)) throw std::runtime_error(keysChanged());
             return py::str(std::string(key));
         }
 
@@ -147,6 +157,17 @@ private:
     const char *changed() const noexcept {
         return m_value.isArray() ? "list changed size during iteration"
                                  : "dictionary changed size during iteration";
+    }
+
+    //-------------------------------------------------------------
+    /// @details
+    ///     Python's OTHER message, for keys that changed without the size
+    ///     changing - one dropped and another added between two steps.
+    ///     The size test cannot see that, so saying "changed size" there
+    ///     would be a false sentence about a true fault
+    //-------------------------------------------------------------
+    const char *keysChanged() const noexcept {
+        return "dictionary keys changed during iteration";
     }
 
     //-------------------------------------------------------------

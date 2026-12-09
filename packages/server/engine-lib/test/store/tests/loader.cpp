@@ -541,6 +541,8 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
         return std::string{};
     };
 
+    // These three change the SIZE, so the size test catches them at the
+    // very next step and the message is Python's size wording
     SECTION("a delete through a second wrapper") {
         py::object iterator = midIteration();
         second().attr("__delitem__")("c");
@@ -572,12 +574,27 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
     }
 
     SECTION("A SAME-SIZE SWAP: one key dropped and another added") {
-        // The size is unchanged, so the size test cannot catch this one. The
-        // key's own lookup does: a key that has gone means the shape changed
+        // The size is unchanged, so the size test cannot see this one and
+        // the key's own lookup is what catches it - WHICH MEANS IT IS
+        // NOTICED WHEN THE ITERATION REACHES THE DROPPED KEY, not at the
+        // step straight after the mutation. The first version of this
+        // section asked the very next step and was handed a perfectly valid
+        // "b", because "b" was still there; it concluded the guard did not
+        // work when what was wrong was the question.
+        //
+        // So the iteration is DRAINED, and the assertion is that it raises
+        // before it ends. And the words are Python's for a swap - the keys
+        // changed, not the size, because the size did not
         py::object iterator = midIteration();
         value["holder"].removeMember("c");
         value["holder"]["d"] = 4;
-        REQUIRE(said(iterator).find("changed size during iteration")
+        REQUIRE(value["holder"].size() == 3u);  // the size really is unchanged
+
+        std::string message;
+        for (int step = 0; step < 8 && message.empty(); ++step)
+            message = said(iterator);
+
+        REQUIRE(message.find("keys changed during iteration")
                 != std::string::npos);
     }
 
