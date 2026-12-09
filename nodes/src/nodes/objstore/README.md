@@ -88,7 +88,10 @@ Linux engines may name a CA the Windows store already trusts.
 
 A store that could not be reached, or that answered nothing, says so and names
 the field that settles the commonest cause: **CA certificate (optional)**,
-where the store's own authority belongs. A refusal whose answer carries no body
+where the store's own authority belongs (on Windows, the Windows certificate
+store), and ends "Certificate verification can no longer be turned off". A CA
+field holding no certificate that can be read fails the start, naming the
+field. A refusal whose answer carries no body
 to explain it - a HEAD's does not - says what its status means and what to
 check, rather than handing on a bare number.
 
