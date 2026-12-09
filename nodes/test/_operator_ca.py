@@ -134,6 +134,24 @@ def common_names(context: ssl.SSLContext) -> List[str]:
     return [dict(part[0] for part in cert['subject']).get('commonName', '') for cert in context.get_ca_certs()]
 
 
+def client_context(kwargs: Dict[str, Any]) -> ssl.SSLContext:
+    """The context an httpx client built from these keywords checks a server with.
+
+    A connection pinned to its own CA hands its client a transport carrying the context (the operator's proxy
+    beside it), not ``verify``; httpx keeps a transport's context on httpcore's pool.
+
+    Args:
+        kwargs: The keywords the node built its client with.
+
+    Returns:
+        The transport's context, or ``verify``.
+    """
+    transport = kwargs.get('transport')
+    if transport is not None:
+        return transport._pool._ssl_context
+    return kwargs['verify']
+
+
 def operator_setting(monkeypatch: Any, **setting: str) -> Any:
     """Set the server's whole outbound setting (proxy, its credentials, CA) for this test, where a node's import finds it.
 
