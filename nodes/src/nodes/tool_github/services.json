@@ -65,13 +65,13 @@
 		"github.credentialValue": {
 			"type": "string",
 			"title": "Credential",
-			"description": "A personal access token, a ${ROCKETRIDE_...} placeholder for one, or the JSON text of a GitHub App credential: {\"appId\": ..., \"privateKey\": ..., \"installationId\": optional}.",
+			"description": "A personal access token, or the JSON text of a GitHub App credential: {\"appId\": ..., \"privateKey\": ..., \"installationId\": optional}.",
 			"default": "",
 			"secret": true
 		},
 		"github.credentialMap": {
 			"title": "Credential map",
-			"description": "Optional. One row per repository or organization that needs its own credential. Repository or owner: owner/repo, owner/* for all of an owner's repositories, or * for the default. Credential: a personal access token, a ${ROCKETRIDE_...} placeholder, or a GitHub App credential as JSON. A call uses the most specific row for its repository; repositories no row matches use the node's own token, and a * row replaces that token (the node may not have both). Rows are checked when the pipeline starts.",
+			"description": "Optional. One row per repository or organization that needs its own credential. Repository or owner: owner/repo, owner/* for all of an owner's repositories, or * for the default. Credential: a personal access token or a GitHub App credential as JSON, written in the row. A call uses the most specific row for its repository; repositories no row matches use the node's own token, and a * row replaces that token (the node may not have both). Rows are checked when the pipeline starts.",
 			"type": "array",
 			"optional": true,
 			"secret": true,
