@@ -101,6 +101,12 @@
 			"secret": true,
 			"required": true
 		},
+		"mcp_client.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your MCP server's own certificate, for a server behind a private CA or with a self-signed certificate. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
+			"format": "textarea"
+		},
 		"mcp_client.sessionKeepMinutes": {
 			"type": "integer",
 			"title": "Keep session (minutes)",
@@ -164,7 +170,7 @@
 		"type": "mcp",
 		"label": "MCP server",
 		"description": "An MCP server reached over HTTP (Streamable HTTP or the legacy HTTP+SSE transport): its https URL (the host, and optionally the path every endpoint stays under) and the bearer token it issued. The MCP Client sends the token only to that server and port, under that path.",
-		"properties": ["mcp_client.connectionUrl", "mcp_client.connectionBearer"],
+		"properties": ["mcp_client.connectionUrl", "mcp_client.connectionBearer", "mcp_client.caCertificate"],
 		"when": { "transport": ["streamable-http", "sse"], "authMode": ["connection"] }
 	}
 }
