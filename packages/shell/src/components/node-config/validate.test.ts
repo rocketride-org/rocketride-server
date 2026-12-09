@@ -194,3 +194,58 @@ test('a pattern that does not compile refuses nothing', () => {
 	// where it can be fixed, in both engines.
 	assert.equal(validateLeafValue({ type: 'string', pattern: '^[a-z$' }, 'anything at all'), null);
 });
+
+// =============================================================================
+// The resolver's root "type" rule, which the editors have to read the same way
+// =============================================================================
+
+test('a root type that only echoes the provider is tolerated, as the resolver tolerates it', () => {
+	// The server's resolver skips a root `type` that is null, or exactly the component's own
+	// provider, on a node whose settings declare no `type` of their own. Many saved pipelines carry
+	// that echo, so marking it here made the canvas call a node misconfigured for a pipeline the
+	// server runs. The echo is skipped, not rewritten: the editor neither adds it nor drops it.
+	const stored = { profile: 'local', type: 'qdrant' };
+	assert.deepEqual(validateConfig(QDRANT, { ...stored, type: null }, 'qdrant'), []);
+	assert.deepEqual(validateConfig(QDRANT, stored, 'qdrant'), []);
+	assert.deepEqual(stored, { profile: 'local', type: 'qdrant' });
+});
+
+test("another provider's name in a root type is still an unknown key", () => {
+	// Tolerance is the echo and nothing else: a value naming some other component is the mistake
+	// the unknown-key rule exists for, and the words are the resolver's own.
+	assert.deepEqual(
+		validateConfig(QDRANT, { profile: 'local', type: 'milvus' }, 'qdrant').map((problem) => `${problem.path}: ${problem.message}`),
+		['type: unknown config key "type"']
+	);
+});
+
+test('with no provider known, only a null root type is skipped', () => {
+	// A caller that cannot name the component can still skip the null, which names nothing either
+	assert.deepEqual(validateConfig(QDRANT, { profile: 'local', type: null }), []);
+	assert.deepEqual(
+		validateConfig(QDRANT, { profile: 'local', type: 'qdrant' }).map((problem) => problem.message),
+		['unknown config key "type"']
+	);
+});
+
+test("a node that declares its own type keeps it as a setting, echo or not", () => {
+	// Sources declare `type` (their constant), and so does search_exa (its search mode). A declared
+	// name never reaches the tolerance: it is read and checked as the node's own leaf, so a value
+	// outside its options is still reported, by the leaf rules, even when it equals the provider.
+	const source = {
+		properties: [
+			{ name: 'type', type: 'string', required: true, enum: [['Source', 'Source']], path: 'type' },
+			{ name: 'maxEdge', type: 'integer', default: 1024, minimum: 256, maximum: 4096, path: 'maxEdge' },
+		],
+	};
+	assert.deepEqual(validateConfig(source, { type: 'Source' }, 'webhook'), []);
+	assert.deepEqual(
+		validateConfig(source, { type: 'webhook' }, 'webhook').map((problem) => `${problem.path}: ${problem.message}`),
+		['type: must be one of Source']
+	);
+	// And null is a missing required value here, not a tolerated echo
+	assert.deepEqual(
+		validateConfig(source, { type: null }, 'webhook').map((problem) => `${problem.path}: ${problem.message}`),
+		['type: is required']
+	);
+});
