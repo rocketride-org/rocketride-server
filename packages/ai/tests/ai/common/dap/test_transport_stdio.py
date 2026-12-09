@@ -937,7 +937,11 @@ async def test_a_disconnect_nobody_awaits_still_tears_the_subprocess_down():
 
     assert isinstance(task, asyncio.Task), 'the base declares a Task; a coroutine is dropped here'
     assert not inspect.iscoroutinefunction(TransportStdio.disconnect), 'an async def cannot be fired and forgotten'
-    assert stub.is_draining() is True, 'draining is set before the first suspension, not when the task runs'
+    # The flag itself, because this base has no accessor for it: ``TransportStdio`` extends the
+    # client package's ``TransportBase``, where ``is_draining()`` arrives with the client's own
+    # connection-lifecycle work rather than with this one. Calling it here raised AttributeError,
+    # so the case proved nothing at all; the flag is what the close actually sets.
+    assert stub._draining is True, 'draining is set before the first suspension, not when the task runs'
 
     await asyncio.wait_for(task, timeout=5)
 
