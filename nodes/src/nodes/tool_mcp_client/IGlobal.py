@@ -53,7 +53,7 @@ import shlex
 import threading
 import time
 from http.cookiejar import CookieJar, DefaultCookiePolicy
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 import httpx
 
@@ -131,7 +131,30 @@ _SESSION_HEADERS = ('Authorization', 'Mcp-Session-Id')
 _origin = McpSseClient._origin
 
 
-def _open_http(endpoint: str, headers: Optional[Dict[str, str]]) -> httpx.Client:
+#: The Butterbase preset's provider (services.butterbase.json's protocol); its connection mode is a node with no key
+BUTTERBASE_PROVIDER = 'tool_butterbase'
+
+#: The Butterbase production server, the origin of a Butterbase connection with no custom endpoint
+BUTTERBASE_SERVER = 'https://api.butterbase.ai'
+
+
+class Connection(NamedTuple):
+    """The connection mode's token and the origin it may be sent to; held on the IGlobal of the caller."""
+
+    bearer: str
+    origin: Any  # ai.common.utils.ConnectionOrigin
+
+
+def _refuse_off_origin(origin: Any) -> Callable[[httpx.Request], None]:
+    """A request hook that refuses, before it is sent, any request off the connection's origin (redirects included)."""
+
+    def refuse(request: httpx.Request) -> None:
+        origin.require(str(request.url), 'An MCP request URL')
+
+    return refuse
+
+
+def _open_http(endpoint: str, headers: Optional[Dict[str, str]], origin: Any = None) -> httpx.Client:
     """The pooled HTTP client every MCP session of one caller uses over HTTP, built once and closed by endGlobal.
 
     It behaves as the urllib requests it replaces did, except that it reuses
@@ -146,6 +169,10 @@ def _open_http(endpoint: str, headers: Optional[Dict[str, str]]) -> httpx.Client
     The node sends only to ``endpoint``'s origin (an SSE message URL on another
     is refused), so a request to any other origin is a redirect's: it leaves
     without the configured headers, the bearer token and the session id.
+
+    In the connection mode (``origin`` given, the connection's) every request is
+    held to the connection's origin before it is sent: a redirect, or a legacy
+    message URL, off its server or outside its path is refused, not sent bare.
     """
     # deferred: an engine-path import (a test may stand in for ai while the node loads)
     from ai.common.utils.outbound import httpx_kwargs
@@ -166,7 +193,9 @@ def _open_http(endpoint: str, headers: Optional[Dict[str, str]]) -> httpx.Client
         headers={'Accept-Encoding': 'identity'},
         cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
         limits=httpx.Limits(max_connections=None, max_keepalive_connections=20),
-        event_hooks={'request': [keep_private_headers_home]},
+        event_hooks={
+            'request': ([_refuse_off_origin(origin)] if origin is not None else []) + [keep_private_headers_home]
+        },
     )
 
 
@@ -183,6 +212,8 @@ class IGlobal(IGlobalBase):
 
     #: The pooled HTTP client of the two HTTP transports, built in beginGlobal and closed in endGlobal; None for stdio
     _http: Optional[httpx.Client] = None
+    #: The connection mode's token and origin, set on the instance in that mode only; None in every other mode
+    connection: Optional[Connection] = None
 
     def beginGlobal(self) -> None:
         """Read the transport and its settings, then read the catalog once on a session ended at once."""
@@ -201,13 +232,19 @@ class IGlobal(IGlobalBase):
                     raise Exception('mcp_client commandLine must not be empty')
                 self._client_args = {'command': parts[0], 'args': parts[1:], 'env': _env(cfg)}
             else:
-                headers = _headers(cfg, str(cfg.get('bearer') or '').strip())
                 endpoint = (cfg.sse_endpoint if self.transport == 'sse' else cfg.endpoint).strip()
+                bearer = str(cfg.get('bearer') or '').strip()
+                # The connection mode: the token is the connection's, and the endpoint must be on its origin
+                self.connection = self._connection(cfg, bearer)
+                if self.connection is not None:
+                    self.connection.origin.require(endpoint, 'The MCP endpoint')
+                    bearer = self.connection.bearer
+                headers = _headers(cfg, bearer)
                 key = 'sse_endpoint' if self.transport == 'sse' else 'endpoint'
                 self._client_args = {key: endpoint, 'headers': headers}
 
                 # The one pooled HTTP client every session of this caller borrows
-                self._http = _open_http(endpoint, headers)
+                self._http = _open_http(endpoint, headers, self.connection.origin if self.connection else None)
 
             # Step 3: how long a remote session stays its caller's, and the name it
             # is kept under in the caller's state: the endpoint and every header,
@@ -239,9 +276,65 @@ class IGlobal(IGlobalBase):
             raise RuntimeError(f'MCP client could not start ({type(e).__name__}): {said}') from None
 
     def endGlobal(self) -> None:
-        """Drop the catalog and close the pooled HTTP client; no session is held here."""
+        """Drop the catalog and close the pooled HTTP client; no session is held here. The connection goes too."""
         self._tools_by_original = {}
         self._close_http()
+        for name in ('connection', '_client_args'):
+            self.__dict__.pop(name, None)
+
+    def _connection(self, cfg, bearer: str) -> Optional[Connection]:
+        """
+        The connection mode's token and origin, fetched from the server; None in every other mode.
+
+        The MCP Client is on a connection when its ``authMode`` is "connection"; the Butterbase preset when it has no
+        API key of its own. A node on a connection holds no token of its own: a bearer token, or an Authorization
+        header, beside the connection is refused rather than either one silently winning.
+
+        Args:
+            cfg: The resolved configuration (the active transport branch flattened in).
+            bearer: The node's own bearer token, stripped.
+
+        Returns:
+            The connection's token and origin, or None.
+
+        Raises:
+            Exception: A token of the node's own beside the connection, no connection to be had (the server's words,
+                and what to do), or an unusable connection. Never quotes a secret.
+        """
+        from ai.common.utils import ConnectionOrigin, ConnectionOriginError
+
+        if getattr(getattr(self.config, 'node', None), 'provider', '') == BUTTERBASE_PROVIDER:
+            if bearer:
+                return None
+            kind, fields_url, fields_token = 'butterbase', 'customEndpoint', 'apikey'
+        else:
+            if str(cfg.get('authMode') or 'settings') != 'connection':
+                return None
+            if bearer:
+                raise Exception(
+                    'mcp_client signs in with an MCP server connection, so its own bearer token must be empty; '
+                    'clear it, or set Sign in with to the node settings'
+                )
+            if any(str(name).lower() == 'authorization' for name in (cfg.get('headers') or {})):
+                raise Exception(
+                    'mcp_client signs in with an MCP server connection, so its headers must not name Authorization'
+                )
+            kind, fields_url, fields_token = 'mcp', 'connectionUrl', 'connectionBearer'
+        try:
+            fields = self.server.credentials(kind).fields
+        except Exception as e:
+            raise Exception(
+                f'mcp_client signs in with a {kind} connection, but none could be had ({e}); choose one for this node '
+                'in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        url = str(fields.get(fields_url) or '').strip() or (BUTTERBASE_SERVER if kind == 'butterbase' else '')
+        token = str(fields.get(fields_token) or '').strip()
+        if not token:
+            raise Exception(f"mcp_client: the {kind} connection's token is empty")
+        try:
+            return Connection(token, ConnectionOrigin.of(url))
+        except ConnectionOriginError as e:
+            raise Exception(f'mcp_client: the {kind} connection cannot be used: {e}') from None
 
     def _close_http(self) -> None:
         """Close the pooled HTTP client, if this transport has one."""
