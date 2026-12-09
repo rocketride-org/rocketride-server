@@ -275,6 +275,11 @@ def _run_failure_text(run: Dict[str, Any], fallback: str) -> str:
     too - ``error`` as either a string or the ``{"message": ...}`` object the
     query endpoint uses - so a body shaped like the other endpoints still works.
     """
+    # Returned as the server wrote it, deliberately not through the provider-message
+    # sanitizer: this text goes back to the model so it can rewrite its SQL, and it is
+    # the query engine's own error about that SQL (a column, a function, a row value),
+    # not a credential. The sanitizer would cut it to one bounded line and redact long
+    # identifiers, which is the detail a corrective attempt needs.
     for key in ('error_message', 'error', 'message'):
         value = run.get(key)
         if isinstance(value, dict):
@@ -282,6 +287,22 @@ def _run_failure_text(run: Dict[str, Any], fallback: str) -> str:
         if value:
             return str(value)
     return fallback
+
+
+def _first_character_kind(text: str) -> str:
+    """The kind of the first non-blank character of ``text``, for an error that must not quote the text."""
+    first = text.lstrip()[:1]
+    if not first:
+        return 'nothing'
+    if first.isalpha():
+        return 'a letter'
+    if first.isdigit():
+        return 'a digit'
+    if first in '{[':
+        return 'an opening brace or bracket'
+    if first in '"\'`':
+        return 'a quote or backtick'
+    return 'punctuation or a symbol'
 
 
 def _is_sql_fixable(error: Exception) -> bool:
@@ -431,7 +452,9 @@ def _rows_from_payload(payload: Any) -> List[Dict[str, Any]]:
             if str(key).lower() == _ROW_WRAPPER_KEY and isinstance(only, list):
                 if all(isinstance(item, dict) for item in only):
                     return only
-                raise ValueError(f'db_hotdata: "{key}" must hold objects, not scalars or lists')
+                # The reserved name, not the caller's key: the key is only ever a casing of it, and
+                # the message then carries nothing of the payload
+                raise ValueError(f'db_hotdata: "{_ROW_WRAPPER_KEY}" must hold objects, not scalars or lists')
         return [payload] if payload else []
     if isinstance(payload, list):
         if not payload:
@@ -1201,9 +1224,10 @@ ORDER BY table_schema, table_name, ordinal_position"""
         final answer as free text, so a fenced or prose-prefixed object is the
         common case, not the exception - failing it would make structural
         publishing no more reliable than asking the agent to call load_data.
-        Anything that genuinely carries no rows raises with the text quoted, so
-        the pipeline author can see what actually arrived rather than an
-        unexplained empty table.
+        Anything that genuinely carries no rows raises rather than leaving an
+        unexplained empty table. The error describes the text (its length and
+        the kind of its first character) and never quotes it: the text is the
+        caller's content, and the error reaches the engine log.
         """
         try:
             payload = answer.getJson()
@@ -1238,8 +1262,9 @@ ORDER BY table_schema, table_name, ordinal_position"""
             raise last_error
         raise ValueError(
             'db_hotdata: the answers lane loads rows and needs JSON - an object, or a list of '
-            f'objects - but got text: {text[:200]!r}. Instruct the upstream node to reply '
-            'with only the row(s) as JSON.'
+            f'objects - but got {len(text)} characters of text that is not JSON, starting with '
+            f'{_first_character_kind(text)}. Instruct the upstream node to reply with only the '
+            'row(s) as JSON.'
         )
 
     def _emitError(self, message: str, lanes) -> None:

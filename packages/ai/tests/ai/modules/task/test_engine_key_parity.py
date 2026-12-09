@@ -137,7 +137,7 @@ def test_avoid_mocks_is_part_of_the_content_identity():
         """A one-line catalog stand-in: every component resolves to its stored config, a request source."""
         return stored, 'request'
 
-    spec = {'components': [{'id': 'a', 'provider': 'webhook', 'config': {}}], 'source': 'a'}
+    spec = {'schema': 2, 'components': [{'id': 'a', 'provider': 'webhook', 'config': {}}], 'source': 'a'}
     plain = engine_content(spec, 'a', facts)
     mocked = engine_content({**spec, 'avoidMocks': True}, 'a', facts)
     assert (plain.avoid_mocks, mocked.avoid_mocks) == (False, True)
@@ -153,6 +153,7 @@ def test_configuration_is_out_of_the_engine_key_and_kept_for_the_control():
         return {'provider': provider, **stored}, 'request'
 
     spec = {
+        'schema': 2,
         'source': 'a',
         'components': [
             {'id': 'a', 'provider': 'webhook', 'config': {}},

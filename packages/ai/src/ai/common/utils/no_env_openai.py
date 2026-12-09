@@ -137,17 +137,45 @@ def openai_ignores_the_environment(target: Any, default_headers: Optional[Mappin
 
 def _is_langchain_openai(target: Any) -> bool:
     """Whether ``target`` is one of LangChain's OpenAI classes (chat, embeddings, and their subclasses such as ChatXAI)."""
-    kinds = []
-    try:
-        from langchain_openai.chat_models.base import BaseChatOpenAI
-
-        kinds.append(BaseChatOpenAI)
-    except ImportError:
-        pass
-    try:
-        from langchain_openai.embeddings.base import OpenAIEmbeddings
-
-        kinds.append(OpenAIEmbeddings)
-    except ImportError:
-        pass
+    kinds = [
+        kind
+        for kind in (
+            _langchain_class('langchain_openai.chat_models.base', 'BaseChatOpenAI'),
+            _langchain_class('langchain_openai.embeddings.base', 'OpenAIEmbeddings'),
+        )
+        if kind is not None
+    ]
     return bool(kinds) and isinstance(target, tuple(kinds))
+
+
+def _langchain_class(module: str, name: str) -> Optional[type]:
+    """
+    One of LangChain's classes, or None when its module has never loaded and cannot be.
+
+    A module this process has never loaded that fails to load, for any reason, holds no class, so
+    nothing is an instance of it: None. ImportError alone is not enough, because langchain_openai
+    builds classes from ``openai`` attributes as it is first imported (``openai.DefaultAsyncHttpxClient``),
+    so an ``openai`` that lacks one (a stand-in a test installed) fails that first import with
+    AttributeError. A module that has loaded is different: an object of its class can exist, so a
+    lookup that fails there is a real fault (LangChain moved the class) and is raised.
+
+    Args:
+        module: The module that defines the class.
+        name: The class's name.
+
+    Returns:
+        The class, or None.
+
+    Raises:
+        Exception: The module had loaded and the class cannot be had from it.
+    """
+    import importlib
+    import sys
+
+    loaded = module in sys.modules
+    try:
+        return getattr(importlib.import_module(module), name)
+    except Exception:
+        if loaded:
+            raise
+        return None

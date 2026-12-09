@@ -109,6 +109,32 @@ def _engine_host(host: str) -> str:
     return host
 
 
+def _raise_open_files() -> None:
+    """
+    Raise this process's soft open-file limit to its hard one, where there is one to raise (POSIX).
+
+    Every door handle holds its own backend connection (a PostgreSQL socket or
+    a SQLite file), up to :data:`~ai.egress.doors.service.MAX_BINDING_HANDLES`
+    a binding, beside up to
+    :data:`~ai.egress.doors.service.MAX_CONNECTIONS_PER_ENGINE` connections from
+    each engine, all in the server's process: a default soft limit of 1024 would
+    be met by about ten busy engines, long before the hard one. Best effort: a
+    limit that cannot be raised is left as it is, and Windows has none to raise.
+    """
+    try:
+        import resource
+    except ImportError:
+        return
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        # An unlimited hard limit is not a value setrlimit takes everywhere (macOS): a large finite one is
+        target = hard if hard != resource.RLIM_INFINITY else max(soft, 1 << 20)
+        if soft != resource.RLIM_INFINITY and soft < target:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    except (ValueError, OSError):
+        pass
+
+
 class EgressService:
     """The engines' tokens, and the core their listeners run on."""
 
@@ -209,6 +235,9 @@ class EgressService:
                     # they would decide on the core's thread instead, so they do not open
                     if server_loop is None:
                         raise ProxyCoreError(DOORS_NEED_THE_SERVER_LOOP)
+                    # Each door handle holds a backend connection in this process: the soft open-file limit
+                    # is raised to the hard one before the listener opens
+                    _raise_open_files()
                     doors = self._doors = DoorsService(
                         identity=self._tasks, engine_of=self._engine_of, server_loop=server_loop
                     )

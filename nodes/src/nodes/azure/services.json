@@ -44,6 +44,20 @@
 	//
 	"capabilities": ["internal", "network"],
 	//
+	// The identity of the node's stored scan state (services-schema.md, stateKeyRule): how an endpoint
+	// key pin in its stateKey setting is made from its settings, and which store it belongs to. The
+	// key is the one the node keyed by before it keyed by its connection, byte for byte (blob.cpp:102-109
+	// @ a4a7e1e2c2: the account name, "/", the endpoint suffix, its default when unset; a target adds
+	// "/<storePath>" in the node): it named every object URL, so a pin the rule makes holds while the
+	// run's connection is for that account. A pin set from a ${ROCKETRIDE_*} variable has no store: a run
+	// fills it as it fills every node's config, and the store comes from that key
+	//
+	"stateKeyRule": {
+		"requires": ["parameters.accountName"],
+		"key": "{parameters.accountName}/{parameters.endpointSuffix|blob.core.windows.net}",
+		"store": "{parameters.accountName}.{parameters.endpointSuffix|blob.core.windows.net}"
+	},
+	//
 	// Optional:
 	//		Supported actions - if not specified, no actions are supported
 	//		engine
@@ -224,17 +238,6 @@
 			"field": "containers",
 			"from": "include",
 			"message": "this pipe reads the containers {value}, the first segment of its include paths: its Azure Blob Storage connection must allow each"
-		},
-		// The old endpoint key, byte for byte (blob.cpp:102-109 @ a4a7e1e2c2: the account name, "/",
-		// the endpoint suffix, its default when unset; a target adds "/<storePath>" in the node): it
-		// named every object URL, so a converted node keeps it while its connection is for that account
-		// A value set from a ${ROCKETRIDE_*} variable stays a reference in the pin, with no store: a
-		// run fills it as it fills every node's config, and the store comes from that key (the old
-		// node keyed by the value the server filled in, so an unchanged value keeps the old key)
-		"stateKey": {
-			"requires": ["parameters.accountName"],
-			"key": "{parameters.accountName}/{parameters.endpointSuffix|blob.core.windows.net}",
-			"store": "{parameters.accountName}.{parameters.endpointSuffix|blob.core.windows.net}"
 		}
 	}
 }

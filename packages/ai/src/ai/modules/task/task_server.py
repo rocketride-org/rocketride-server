@@ -91,7 +91,20 @@ from typing import Deque, List
 from fastapi import WebSocket
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Dict, Any, NamedTuple, Optional, Set, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    Any,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 from ai.constants import (
     CONST_CLEANUP_DELAY_TIME,
     CONST_CLEANUP_SLEEP_TIME,
@@ -117,6 +130,7 @@ from ai.account.audience import org_audience, team_audience, user_audience
 from ai.account.base import OutOfCreditsError
 from ai.account.models import (
     AccountInfo,
+    home_team,
     resolve_org_permissions,
     resolve_run_permissions,
     resolve_task_permissions,
@@ -156,6 +170,7 @@ from .task_control import (
     mint_control_id,
 )
 from .engine_key import (
+    CONST_REQUEST_SOURCE_KIND,
     EngineContent,
     engine_content,
     key_for_control,
@@ -166,16 +181,14 @@ from .engine_key import (
 )
 from .node_id import node_id
 from .task_engine import (
-    CONST_SELF_DRIVEN_SECURE_PARAMETERS,
     TaskEngine,
     _is_saas_engine,
     component_facts,
-    decoded_parameter_refusal,
+    provider_source_kind,
     hosted_pipeline_args_refusal,
     hosted_refusal,
-    resolve_parameter_tokens,
-    secure_parameter_nodes,
 )
+from .node_credentials import _speaks_for_control
 from .launcher import Launcher, create_launcher
 from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
 from .task_credentials import resolve_credentials
@@ -1283,10 +1296,12 @@ class TaskServer(DAPBase):
                 heapq.heappush(self._control_expiry, (now + control.ttl, gen, key))
                 continue
 
-            # Active since it was scheduled: back in at its real deadline
+            # Active since it was scheduled: back in at its real deadline, when that
+            # lies after this pass (in floating point it can round to now)
             idle = control.idle_seconds(now)
-            if idle < control.ttl:
-                heapq.heappush(self._control_expiry, (now - idle + control.ttl, gen, key))
+            deadline = now - idle + control.ttl
+            if deadline > now:
+                heapq.heappush(self._control_expiry, (deadline, gen, key))
                 continue
 
             # Its own idle time reached its ttl: release this hold only.
@@ -1326,10 +1341,12 @@ class TaskServer(DAPBase):
                 heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine))
                 continue
 
-            # Activity since it was scheduled: back in at its real deadline
+            # Activity since it was scheduled: back in at its real deadline, when that
+            # lies after this pass (in floating point it can round to now)
             idle = engine.idle_seconds(now)
-            if idle < CONST_ENGINE_IDLE_TTL:
-                heapq.heappush(self._engine_expiry, (now - idle + CONST_ENGINE_IDLE_TTL, gen, engine))
+            deadline = now - idle + CONST_ENGINE_IDLE_TTL
+            if deadline > now:
+                heapq.heappush(self._engine_expiry, (deadline, gen, engine))
                 continue
 
             # Inactive for the whole timer: it stops, its holders stay. Their
@@ -1556,7 +1573,7 @@ class TaskServer(DAPBase):
 
     @staticmethod
     def _env_chain(
-        org_id: str, team_id: str, user_id: str, overrides: Optional[Dict[str, str]] = None
+        org_id: str, team_id: Optional[str], user_id: str, overrides: Optional[Dict[str, str]] = None
     ) -> Callable[[], Awaitable[Dict[str, str]]]:
         """
         THE environment chain (plan 6.2): org, then a team layer, then a user layer, then a ``@spec`` call's overrides.
@@ -1569,7 +1586,7 @@ class TaskServer(DAPBase):
 
         Args:
             org_id: The org layer.
-            team_id: The team layer ('' for none).
+            team_id: The team layer ('' or None for none).
             user_id: The user layer ('' for none: a run with no caller never
                 borrows one).
             overrides: A ``@spec`` call's own ``ROCKETRIDE_*`` values, on top.
@@ -1600,6 +1617,33 @@ class TaskServer(DAPBase):
         any pipe; with no caller, the publication's (``Attribution``).
         """
         return self._env_chain(control.orgId, control.env_team, control.userId, overrides)
+
+    async def binding_env(self, control: TaskControl, account_info: Optional[AccountInfo]) -> Optional[Dict[str, str]]:
+        """
+        The ``ROCKETRIDE_*`` values one request through ``control`` runs with, by the rule ``credential.get`` keeps.
+
+        The control's own person (the same user in the same org) and every
+        request on a run with no person get the run's values. Any other caller
+        gets their OWN chain: their org, their home team and their user layer,
+        through the provider's ``get_merged_env`` (``_env_chain``), limited to
+        the names the pipeline references (``_resolve_control_env``), exactly
+        as a start of theirs would resolve it. A name their chain does not
+        define is absent, as at a start.
+
+        Args:
+            control: The control the request resolved to.
+            account_info: The request's account.
+
+        Returns:
+            None for the run's own values (``control.env``), else the caller's.
+        """
+        if not control.caller_id or _speaks_for_control(control, account_info):
+            return None
+        organization = getattr(account_info, 'organization', None) or {}
+        org_id = str(organization.get('id') or '') if isinstance(organization, dict) else ''
+        user_id = str(getattr(account_info, 'userId', '') or '')
+        chain = self._env_chain(org_id, home_team(account_info) or None, user_id)
+        return await self._resolve_control_env(control, chain)
 
     def _owner_chain(
         self, control: TaskControl, overrides: Optional[Dict[str, str]] = None
@@ -2507,6 +2551,38 @@ class TaskServer(DAPBase):
         components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
         return source, source in {c.get('id') for c in components}
 
+    @staticmethod
+    def _drives_itself(components: List[Dict[str, Any]], source: str) -> bool:
+        """
+        Whether an artifact's entry source drives itself (a listener or a scan), read as its engine will read it.
+
+        The kind is the one the engine's shape is keyed by
+        (``provider_source_kind``, through ``interfaces.source_kind``: a
+        service that declares no ``sourceKind`` is a scan). It is read from
+        the provider's service alone, never by resolving the stored config: a
+        config the schema no longer accepts (a legacy key an older artifact
+        still holds) does not turn a request source into a self-driven one.
+        A source whose kind cannot be read here (an unknown provider, a
+        provider named through a variable that only the start resolves)
+        counts as one that drives itself: the start's permission is then the
+        stricter one, never the looser.
+
+        Args:
+            components: The artifact's components.
+            source: The entry source's component id.
+
+        Returns:
+            True for a listener or a scan, or a source whose kind cannot be read.
+        """
+        component = next((c for c in components if c.get('id') == source), None)
+        if component is None:
+            return True
+        try:
+            kind = provider_source_kind(str(component.get('provider') or ''))
+        except Exception:
+            return True
+        return kind != CONST_REQUEST_SOURCE_KIND
+
     async def _read_pin(self, pin: Pin, parsed: Address) -> Optional[Dict[str, Any]]:
         """
         The pinned artifact when ``pin`` answers a ``read`` of ``parsed``; None when it yields.
@@ -2626,6 +2702,7 @@ class TaskServer(DAPBase):
         address = build_address(parsed.developer_id, parsed.pipe_id, source)
         endpoints = getattr(account_info, 'endpoints', None)
         check_endpoint_scope(endpoints, address)
+        self_driven = self._drives_itself(components, source)
 
         # Step 2: the run's row of the rung table, and a team member's permission
         attribution = caller_attribution(
@@ -2683,6 +2760,14 @@ class TaskServer(DAPBase):
                     reason='superseded',
                     version=superseded.version,
                 )
+            # Starting a listener or a scan is controlling a task: on the team
+            # rung it needs task.control on the pipe's team, whatever the
+            # request asks for. A request source answers the request's own
+            # permission (task.data), as before. Checked here, at the start:
+            # a caller's control already running is attached to above
+            if self_driven and pin.rung == 'team':
+                if 'task.control' not in resolve_task_permissions(account_info, attribution.owner_id):
+                    raise PermissionError("Permission 'task.control' denied for this task")
             pipeline['source'] = source
             started = await start_server_task_as_team(
                 self,
@@ -3207,7 +3292,9 @@ class TaskServer(DAPBase):
                 self._release_control_globals(engine, control)
             control.draining.clear()
 
-    def _release_control_globals(self, engine: Optional[TaskEngine], control: TaskControl) -> None:
+    def _release_control_globals(
+        self, engine: Optional[TaskEngine], control: TaskControl, global_key: Optional[str] = None
+    ) -> None:
         """
         Release ``control``'s IGlobals on ``engine``: every caller's slot of it.
 
@@ -3234,6 +3321,10 @@ class TaskServer(DAPBase):
         Args:
             engine: The engine the control used, or None.
             control: The control whose IGlobals are released.
+            global_key: Only the slots built from this configuration
+                (``TaskEngine.release_globals``): a configuration change
+                names the one it retires. None releases every slot of the
+                control.
         """
         # Step 1: nothing to release on an engine that is not running (it
         # ends every IGlobal as it stops)
@@ -3242,38 +3333,48 @@ class TaskServer(DAPBase):
 
         # Step 2: tell the engine, in the background, keeping the task until
         # it is done so it is never collected mid-send
-        task = asyncio.ensure_future(engine.release_globals(control.key))
+        task = asyncio.ensure_future(engine.release_globals(control.key, global_key))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
 
-    def global_key_changed(self, control: TaskControl, old_key: str) -> None:
+    def global_key_changed(
+        self, control: TaskControl, old_key: str, caller_keys: Sequence[str] = (), config_changed: bool = False
+    ) -> None:
         """
-        The control's resolved configuration changed: release every caller's IGlobal of it.
+        The control's configuration changed: release every IGlobal built from the old one, every caller's.
 
-        The global key is no longer what the engine keys IGlobals BY - it
-        keys them by control and caller - but it is still the cheapest way to
-        know that a control's resolved configuration or env CHANGED, which is
-        what this releases for. A caller's IGlobal survives a configuration
-        change unless it is released, so without this a node would go on
-        serving that caller through a client, or a credential, built from a
-        configuration that no longer exists.
+        The engine keys an IGlobal by control, org, user and the fingerprint the
+        frame that opened it carried (``TaskControl.global_key_for``): the
+        control's own key for the run's person and a run with no caller, and a
+        fingerprint of their own values for any other caller. A configuration
+        change retires the old control key and each caller fingerprint computed
+        for the old configuration; slots already built from the new one (a frame
+        that raced the change) stay, and a pipe opened before the change
+        finishes on its own.
 
-        For a caller that changes a registered control's configuration (its
-        environment) and has already recomputed the key
-        (``TaskControl.refresh_global_key``). The new slots are built by the
-        next frame of that control, from the configuration it carries.
+        A caller's fingerprint can change while the control's own key does not
+        (two stored configurations the run's person resolves alike), so the
+        callers' are released whenever the stored configuration changed too. A
+        caller fingerprint the control no longer remembered (more callers than
+        it keeps computed) stays until the engine's idle sweep, its per-control
+        cap, or the control's end.
 
         Args:
             control: The registered control, its ``global_key`` already the new one.
-            old_key: The key it ran on before, for the comparison only.
+            old_key: The key it ran on before.
+            caller_keys: The callers' fingerprints computed for the old configuration.
+            config_changed: The stored configuration changed (its ``config_hash``).
         """
-        # Step 1: an unchanged configuration keeps its IGlobals, and a control
-        # whose spec moved runs on no engine of it yet: nothing to release
-        if old_key == control.global_key or control.moved:
+        # Step 1: a control whose spec moved runs on no engine of it yet: nothing to release
+        if control.moved:
             return
-
-        # Step 2: every caller's slot of this control on its engine goes
-        self._release_control_globals(control.task, control)
+        # Step 2: what the old configuration built: its own key when that changed, each caller's when
+        # the key or the stored configuration changed; a key still current is never released
+        retired = [old_key] if old_key != control.global_key else []
+        if retired or config_changed:
+            retired += [key for key in dict.fromkeys(caller_keys) if key != control.global_key]
+        for key in retired:
+            self._release_control_globals(control.task, control, key)
 
     async def _require_start_credit(self, control: TaskControl) -> None:
         """
@@ -5203,9 +5304,8 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for a root the owner cannot reach,
-                an env value that does not fit its typed leaf, a pipeline
-                writing the server's ``credential`` key or a self-driven
-                source's spec with secure parameters;
+                an env value that does not fit its typed leaf, or a pipeline
+                writing the server's ``credential`` key;
                 TASK_ENGINE_START_FAILED for a spec that cannot be keyed;
                 TASK_AUTH_REQUIRED naming every node no keyring row can be
                 chosen for.
@@ -5267,19 +5367,9 @@ class TaskServer(DAPBase):
         # key from its SHAPE, the control's configuration from its resolved
         # config by stack index (an unkeyable spec is engine_start_failed).
         # The open carries the config as the spec stores it (the engine
-        # resolves it); the resolved view, with its encrypted sections beside
-        # it, identifies the control, so a spelled-out default is not another
-        # control and an encrypted secret apart is
+        # resolves it); the resolved view identifies the control, so a
+        # spelled-out default is not another control
         key, threads, content = self._engine_shape(control, launch_args)
-
-        # Step 5b: a self-driven source's task file carries its control's
-        # config, which holds a secure parameter's plain value once the
-        # deployment secret decrypts it; such a spec is refused here, before
-        # any engine exists, on a start, a restart and a submit alike (R286
-        # is the proper fix). The task-file writer refuses it again
-        secure = secure_parameter_nodes(control.pipeline) if content.self_driven else []
-        if secure:
-            raise TaskError(TaskError.INVALID_ARGUMENT, CONST_SELF_DRIVEN_SECURE_PARAMETERS, field=secure[0])
         control.config = [dict(entry) for entry in content.stored_by_index]
         control.config_hash = config_hash(content)
 
@@ -5501,8 +5591,11 @@ class TaskServer(DAPBase):
         # Step 3: the spec goes on the control, every cache with it. The key
         # is compared after: a submit's credential values named the call's
         # own control until put_spec made them this one's
+        old_caller_keys = control.caller_fingerprints()
+        old_config_hash = control.config_hash
         control.put_spec(spec)
         changes_globals = control.global_key != old_key
+        config_changed = control.config_hash != old_config_hash
 
         # Step 4: another engine: the next request starts or joins it, and
         # the engine left keeps the hold only for the requests open there.
@@ -5525,9 +5618,9 @@ class TaskServer(DAPBase):
             return 'globals' if changes_globals else 'none'
 
         # Step 6: the same engine: a new key drops the old one there
-        if changes_globals:
-            self.global_key_changed(control, old_key)
-            return 'globals'
+        if changes_globals or (config_changed and old_caller_keys):
+            self.global_key_changed(control, old_key, old_caller_keys, config_changed)
+            return 'globals' if changes_globals else 'none'
         return 'none'
 
     async def _apply_submitted_values(
@@ -5880,16 +5973,11 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_ENGINE_START_FAILED when the spec cannot be keyed.
-            ValueError: On a hosted engine, a secure parameter whose decoded
-                value holds the engine's ``$ENV[...]`` macro (the pre-launch
-                refusal's words).
         """
         try:
-            # Step 1: the content. Parameter tokens are decoded here when the
-            # deployment secret is set: the config rides the open as plain
-            # values, like the task file carried them until now
-            spec = resolve_parameter_tokens(copy.deepcopy(control.pipeline))
-            content = engine_content(spec, control.source, component_facts)
+            # Step 1: the content, read from a copy of the spec, so the stored
+            # configs it keeps share nothing with the control's pipeline
+            content = engine_content(copy.deepcopy(control.pipeline), control.source, component_facts)
         except Exception as exc:
             # An unknown node or a config outside its schema: the spec cannot
             # be keyed, so it is refused here instead of starting over its raw
@@ -5900,11 +5988,6 @@ class TaskServer(DAPBase):
                 address=control.address,
                 engineKey='',
             ) from exc
-        # Step 1a: on a hosted engine, the decoded values, filled from the control's own, may not hold the
-        # engine's $ENV[...] macro either: the pre-launch refusal read them still encoded (R468 (b))
-        refusal = decoded_parameter_refusal(spec, control.env)
-        if refusal:
-            raise ValueError(refusal)
         # Step 2: the engine properties. Policy outside @spec; a @spec call's
         # own threads/args, when they depart from policy, key an engine of
         # their own
@@ -5927,36 +6010,6 @@ class TaskServer(DAPBase):
             control_id=control.control_id,
         )
         return key, threads, content
-
-    @staticmethod
-    def _retained_spec(control: TaskControl) -> Dict[str, Any]:
-        """
-        The control's retained decoded settings as a spec: each component's id and provider, with its kept ``config``.
-
-        ``control.config`` holds each component's config by stack index as ``_engine_shape`` stored it, its
-        parameter tokens decoded, and is what the control's open carries to the engine (``caller_config``). Put
-        back on its component, in that same stack order, so a refusal names the component and the field.
-
-        Args:
-            control: The control (its pipeline, index map and config set).
-
-        Returns:
-            ``{'components': [{id, provider, config}, ...]}``, one entry per component the control keeps a config for.
-        """
-        # A control that keeps no decoded config (none admitted yet, or no index map to place it by) has nothing
-        if not control.config or control.index_map is None:
-            return {'components': []}
-        components = control.index_map.order((control.pipeline or {}).get('components', []) or [])
-        return {
-            'components': [
-                {
-                    **{field: component[field] for field in ('id', 'provider') if field in component},
-                    'config': stored,
-                }
-                for component, stored in zip(components, control.config)
-                if isinstance(component, dict)
-            ]
-        }
 
     def _new_engine(self, control: TaskControl, shape: EngineShape) -> TaskEngine:
         """
@@ -6150,7 +6203,9 @@ class TaskServer(DAPBase):
                     raise
             return engine
 
-    async def ensure_engine(self, control: TaskControl) -> Optional[TaskEngine]:
+    async def ensure_engine(
+        self, control: TaskControl, *, authorize: Optional[Callable[[Any], None]] = None
+    ) -> Optional[TaskEngine]:
         """
         The engine a request through ``control`` runs on, started again if dormant.
 
@@ -6176,6 +6231,12 @@ class TaskServer(DAPBase):
 
         Args:
             control: The resolved control.
+            authorize: Called with the shape of the engine a dormant control is
+                about to start (the one a restart moved it to, else its stopped
+                engine's), once the waits for drains and restarts are over and
+                with no await before the start gate; it raises to refuse the
+                start. A restart that moved the control while this waited is
+                judged on the shape it moved it to.
 
         Returns:
             The engine to send the request to.
@@ -6210,14 +6271,6 @@ class TaskServer(DAPBase):
         if refusal:
             raise ValueError(refusal)
 
-        # Step 1b: and the settings the control keeps DECODED (``config``, from _engine_shape's decoded spec), which
-        # its open carries to the engine: the check above reads the spec with its parameter tokens still encoded,
-        # and a join of an engine already running never reaches TaskEngine.start_task's decoded check, so a control
-        # admitted while the engine was self-hosted is asked again here, as _engine_shape asks a new one (R468 (b))
-        refusal = decoded_parameter_refusal(self._retained_spec(control), control.env)
-        if refusal:
-            raise ValueError(refusal)
-
         # Step 2: the engine to start or join: the one a restart moved the
         # spec to, else the stopped engine's own key and shape (key, sharing,
         # threads, launch args, env source); the identity is the control's.
@@ -6226,6 +6279,11 @@ class TaskServer(DAPBase):
         moved = control.moved_to
         shape = moved if moved is not None else self._shape_of(current)
         spec = control.pipeline
+        # The caller's say on the engine that will actually start (a restart
+        # during the waits above may have moved the control onto another);
+        # the gate below refuses a pair replaced after this
+        if authorize is not None:
+            authorize(shape)
 
         # What the start gate did for this request: whether it built the
         # engine, and whether its hold is what moved the control onto it

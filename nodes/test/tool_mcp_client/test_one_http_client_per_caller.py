@@ -36,6 +36,7 @@ import contextlib
 import json
 import queue
 import ssl
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -438,20 +439,20 @@ def test_the_nodes_own_headers_replace_configured_ones_whatever_their_case():
         assert sent.get_all('Content-Type') == (['application/json'] if method == 'POST' else ['text/plain'])
 
 
-def test_a_refused_message_post_quotes_only_the_start_of_its_body():
-    """A startup POST refused with a large error page raises an error naming the status and URL, not the whole page."""
+def test_a_refused_message_post_keeps_only_the_start_of_its_body():
+    """A startup POST refused with a large error page names the status; the error keeps the page's start, not all."""
     import importlib
 
     sse = importlib.import_module('nodes.tool_mcp_client.mcp_sse_client')
+    streamable = importlib.import_module('nodes.tool_mcp_client.mcp_streamable_http_client')
     page = b'<html>' + b'x' * (5 << 20)
     http = SimpleNamespace(post=lambda url, **kwargs: SimpleNamespace(status_code=502, content=page))
     client = sse.McpSseClient(process=None, sse_endpoint='https://mcp.example.com/sse', http_client=http)
     client._endpoint_url = 'https://mcp.example.com/messages?session=1'
     with pytest.raises(RuntimeError) as raised:
         client._post_json({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
-    message = str(raised.value)
-    assert 'POST https://mcp.example.com/messages?session=1 failed status=502' in message
-    assert "body=b'<html>xxx" in message and len(message) < 400
+    assert raised.value.status == 502 and '502' in str(raised.value)
+    assert raised.value.body == page[: streamable.ERROR_BODY_LIMIT]
 
 
 def test_a_long_line_in_small_chunks_is_read_whole_in_linear_time():
@@ -475,3 +476,35 @@ def test_a_long_line_in_small_chunks_is_read_whole_in_linear_time():
     assert read == [line, b'\n', b'tail']
     # Linear work takes well under a second; copying and searching the growing line again per chunk takes many
     assert elapsed < 2.0, f'{elapsed:.1f}s to read an 8 MiB line'
+
+
+def test_the_http_client_takes_the_operators_proxy_and_ca_beside_the_system_store(monkeypatch):
+    import importlib
+
+    from test._operator_ca import common_names, private_ca
+    from test._real_utils import real_utils
+
+    iglobal = importlib.import_module('nodes.tool_mcp_client.IGlobal')
+    outbound = real_utils('outbound')
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+
+    # No setting: no proxy, and the system's store as before
+    monkeypatch.setattr(outbound, '_current', None)
+    http = iglobal._open_http('https://mcp.example.com/mcp', None)
+    try:
+        assert not any(transport is not None for transport in http._mounts.values())
+    finally:
+        http.close()
+
+    monkeypatch.setattr(
+        outbound,
+        '_current',
+        outbound.Outbound(proxy='http://proxy.corp.example:3128', ca_pem=private_ca('MCP test operator CA')),
+    )
+    http = iglobal._open_http('https://mcp.example.com/mcp', None)
+    try:
+        assert any(transport is not None for transport in http._mounts.values())
+        assert 'MCP test operator CA' in common_names(http._transport._pool._ssl_context)
+        assert http.trust_env is False
+    finally:
+        http.close()

@@ -112,6 +112,33 @@ def test_a_failed_close_logs_the_errors_type_and_none_of_its_text(monkeypatch):
     assert not [part for part in ('api.example.com', 'tok3nVALUE9', 'abc***xyz') if part in logged[0]], logged[0]
 
 
+def test_with_a_loop_running_a_failed_close_is_logged_by_type_and_never_reported_raw(monkeypatch):
+    """The task's error is retrieved when it ends: the log names its type, and asyncio reports nothing of its text."""
+    logged = []
+    monkeypatch.setattr(async_close, 'warning', logged.append)
+    reported = []
+
+    class _Failing:
+        async def aclose(self):
+            raise ConnectionError('closing https://api.example.com/v1?token=tok3nVALUE9 failed')  # gitleaks:allow
+
+    async def close_from_sync_code_on_the_loop():
+        # asyncio reports an exception nobody retrieved through the loop's handler when the task is collected
+        asyncio.get_running_loop().set_exception_handler(lambda loop, context: reported.append(context))
+        close_async_client(_Failing())
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+    asyncio.run(close_from_sync_code_on_the_loop())
+    import gc
+
+    gc.collect()
+
+    assert logged == ['Closing an async HTTP client failed: ConnectionError']
+    assert reported == [], 'asyncio reported the close error, with its text, because nobody retrieved it'
+    assert not async_close._PENDING
+
+
 def test_none_is_nothing_to_close():
     close_async_client(None)
 

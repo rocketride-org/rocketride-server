@@ -58,6 +58,24 @@ __all__ = ['close_async_client']
 _PENDING: Set['asyncio.Task[Any]'] = set()
 
 
+def _settled(task: 'asyncio.Task[Any]') -> None:
+    """
+    Let a close task scheduled on a running loop go, and log its failure by the error's type alone.
+
+    A task whose exception nobody retrieves is reported by asyncio, with the error's full text and traceback, when
+    it is collected; retrieving it here keeps that text, which can name a host or a key, out of the log.
+
+    Args:
+        task: The finished close task.
+    """
+    _PENDING.discard(task)
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        warning(f'Closing an async HTTP client failed: {type(error).__name__}')
+
+
 def close_async_client(client: Any) -> None:
     """
     Close ``client`` (anything with an ``aclose()`` coroutine) from synchronous code.
@@ -77,7 +95,7 @@ def close_async_client(client: Any) -> None:
     if running is not None:
         task = running.create_task(client.aclose())
         _PENDING.add(task)
-        task.add_done_callback(_PENDING.discard)
+        task.add_done_callback(_settled)
         return
 
     loop = asyncio.new_event_loop()

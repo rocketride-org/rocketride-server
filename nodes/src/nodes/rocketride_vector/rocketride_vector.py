@@ -771,6 +771,12 @@ class Store(DocumentStoreBase):
         refused before anything is written: that object holds the
         collection's model and width, which only ``ensure`` writes.
 
+        A checked batch names its embedding model on every upsert: the server
+        refuses the write when the collection holds another model, so the
+        check ``createCollection`` made on reading the collection is made again
+        where the rows are written. An unchecked batch names none, as the
+        driver checked nothing for it.
+
         Args:
             chunks: The batch to write.
             checkCollection: Whether to create or check the collection first.
@@ -788,10 +794,13 @@ class Store(DocumentStoreBase):
                 )
         if checkCollection and not self.createCollection(chunks):
             return
+
+        # The model every document of a checked batch was found to be encoded with
+        model = chunks[0].embedding_model if checkCollection else None
         rows = [self._chunk(chunk) for chunk in chunks]
         slices = _upsert_slices([[row] for row in rows])
         if len(slices) == 1:
-            self.door.upsert(self.collection, slices[0])
+            self.door.upsert(self.collection, slices[0], model=model)
             return
 
         # Each replaced object's chunk 0s as one unit at its first chunk; moving them can
@@ -802,7 +811,7 @@ class Store(DocumentStoreBase):
         self.door.begin()
         try:
             for part in slices:
-                self.door.upsert(self.collection, part)
+                self.door.upsert(self.collection, part, model=model)
             self.door.commit()
         except BaseException:
             # A failed commit leaves no transaction to roll back; anything else is rolled back here. A rollback

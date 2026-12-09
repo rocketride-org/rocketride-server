@@ -74,6 +74,7 @@ ENV = {
 
 #: A spec whose configs reference the env, as the engine runs it.
 SPEC = {
+    'schema': 2,
     'source': 'c',
     'components': [
         {
@@ -208,7 +209,7 @@ def test_the_specs_repr_holds_neither_the_task_file_nor_the_line():
     the configs, the credential value among them.
     """
     task_file = json.dumps(
-        {'config': {'pipeline': {'components': [{'config': {'apikey': ENV['ROCKETRIDE_OPENAI_KEY']}}]}}}
+        {'config': {'pipeline': {'schema': 2, 'components': [{'config': {'apikey': ENV['ROCKETRIDE_OPENAI_KEY']}}]}}}
     )
     line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
     shown = repr(_spec(task_file=task_file.encode('utf-8'), launch_line=line))

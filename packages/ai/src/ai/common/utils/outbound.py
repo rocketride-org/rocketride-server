@@ -311,7 +311,14 @@ def ssl_context(*, system_store: bool = False, extra_pem: str = '') -> ssl.SSLCo
     return context
 
 
-def httpx_kwargs(*, system_store: bool = False, extra_pem: str = '', verify: Optional[bool] = None) -> Dict[str, Any]:
+def httpx_kwargs(
+    *,
+    system_store: bool = False,
+    extra_pem: str = '',
+    verify: Optional[bool] = None,
+    proxy_type: Any = None,
+    system_default: bool = False,
+) -> Dict[str, Any]:
     """
     The keyword arguments a node's httpx client takes: no environment, and the operator's proxy and roots when set.
 
@@ -324,6 +331,11 @@ def httpx_kwargs(*, system_store: bool = False, extra_pem: str = '', verify: Opt
         verify: False for a connection whose owner turned verification off (the operator's roots then do
             nothing); True for a client that has always passed ``verify=True`` itself, which it is then
             given whenever no context is needed; None (the default) to leave httpx's own default.
+        proxy_type: The ``Proxy`` class of an httpx fork the client is built from (``httpx2.Proxy``), so an
+            https proxy that needs the operator's CA is given that fork's class; None for httpx's own.
+        system_default: The client's own default trust is the machine's store (httpx2's, through
+            truststore): a context, when one is needed, is built on that store rather than certifi's, and
+            none is passed when none is needed, so the client keeps its own default as before.
 
     Returns:
         ``trust_env``, and ``proxy`` and ``verify`` when they are set.
@@ -331,17 +343,17 @@ def httpx_kwargs(*, system_store: bool = False, extra_pem: str = '', verify: Opt
     kwargs: Dict[str, Any] = {'trust_env': False}
     outbound = current()
     if outbound is not None and outbound.proxy:
-        kwargs['proxy'] = _httpx_proxy(outbound)
+        kwargs['proxy'] = _httpx_proxy(outbound, proxy_type, system_store=system_store or system_default)
     if verify is False:
         kwargs['verify'] = False
     elif system_store or extra_pem or (outbound is not None and outbound.ca_pem):
-        kwargs['verify'] = ssl_context(system_store=system_store, extra_pem=extra_pem)
+        kwargs['verify'] = ssl_context(system_store=system_store or system_default, extra_pem=extra_pem)
     elif verify is True:
         kwargs['verify'] = True
     return kwargs
 
 
-def _httpx_proxy(outbound: Outbound) -> Any:
+def _httpx_proxy(outbound: Outbound, proxy_type: Any = None, system_store: bool = False) -> Any:
     """
     The proxy an httpx client is given: its URL, or, for an https proxy with the operator's CA, an httpx.Proxy.
 
@@ -353,9 +365,35 @@ def _httpx_proxy(outbound: Outbound) -> Any:
     url = outbound.proxy_url()
     if not (outbound.proxy.startswith('https://') and outbound.ca_pem):
         return url
-    import httpx
+    if proxy_type is None:
+        import httpx
 
-    return httpx.Proxy(url, ssl_context=ssl_context())
+        proxy_type = httpx.Proxy
+    # The proxy's own certificate is checked on the same roots as the client's (the system store for a client
+    # whose default is it), with the operator's CA beside them
+    return proxy_type(url, ssl_context=ssl_context(system_store=system_store))
+
+
+def aiohttp_kwargs(*, system_store: bool = False, extra_pem: str = '') -> Dict[str, Any]:
+    """
+    The request arguments an aiohttp client takes for the same settings: ``ssl`` always, ``proxy`` when set.
+
+    aiohttp verifies with a request's ``ssl`` context and sends through its ``proxy`` URL (a string; aiohttp
+    has no proxy object). ``ssl`` is :func:`ssl_context`: unset, certifi's roots, which is what a node gave
+    aiohttp before; set, the operator's CA beside them.
+
+    Args:
+        system_store: As :func:`ssl_context`.
+        extra_pem: As :func:`ssl_context`.
+
+    Returns:
+        ``ssl``, and ``proxy`` when the operator names one.
+    """
+    kwargs: Dict[str, Any] = {'ssl': ssl_context(system_store=system_store, extra_pem=extra_pem)}
+    outbound = current()
+    if outbound is not None and outbound.proxy:
+        kwargs['proxy'] = outbound.proxy_url()
+    return kwargs
 
 
 def with_operator_roots(verify: Any) -> Any:
@@ -387,6 +425,38 @@ def with_operator_roots(verify: Any) -> Any:
     return ssl_context()
 
 
+def roots_pem(*, extra_pem: str = '', public: bool = True) -> str:
+    """
+    The PEM text of certifi's roots, the operator's certificates and a connection's own CA, for a client that
+    takes its trust as one file.
+
+    A client that reads its CA from a file (gRPC's root certificates, chromadb's ``ssl_verify``, libpq's
+    ``sslrootcert``) trusts what the file holds INSTEAD of its usual roots. A connection that names its own
+    CA is pinned to it on purpose, so it is given ``public=False``: its CA and the operator's, never the
+    public roots it did not accept before. One that names none, on a server that names a CA, is given the
+    public roots (certifi's) with the operator's CA beside them.
+
+    Args:
+        extra_pem: A connection's own CA certificates; '' for none.
+        public: Open the text with certifi's roots; False for a connection pinned to its own CA.
+
+    Returns:
+        The text, each part from a line of its own.
+    """
+    import certifi
+
+    parts = []
+    if public:
+        with open(certifi.where(), 'r', encoding='ascii') as f:
+            parts.append(f.read().strip())
+    outbound = current()
+    if outbound is not None and outbound.ca_pem:
+        parts.append(outbound.ca_pem.strip())
+    if extra_pem.strip():
+        parts.append(extra_pem.strip())
+    return '\n'.join(parts) + '\n'
+
+
 def _bundle_path() -> str:
     """
     A file holding certifi's roots and the operator's certificates, written once per process, for ``requests``.
@@ -399,13 +469,8 @@ def _bundle_path() -> str:
         return cached
     import tempfile
 
-    import certifi
-
-    outbound = current()
-    with open(certifi.where(), 'r', encoding='ascii') as f:
-        roots = f.read()
     with tempfile.NamedTemporaryFile('w', suffix='.pem', delete=False, encoding='ascii') as out:
-        out.write(roots.rstrip('\n') + '\n' + (outbound.ca_pem if outbound is not None else ''))
+        out.write(roots_pem())
     atexit.register(_remove_quietly, out.name)
     _bundle_path.cache = out.name  # type: ignore[attr-defined]
     return out.name

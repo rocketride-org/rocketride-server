@@ -169,6 +169,7 @@ def _pipeline(project_id: str, *, label: str = 'doors', node_id: str = NODE_ID) 
         The pipeline, with every probe parameter exposed by public name.
     """
     return {
+        'schema': 2,
         'name': 'Doors probe',
         'project_id': project_id,
         'source': 'webhook_1',

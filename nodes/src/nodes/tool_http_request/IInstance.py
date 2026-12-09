@@ -152,7 +152,7 @@ class IInstance(IInstanceBase):
         if not isinstance(args, dict):
             raise ValueError('Tool input must be a JSON object (dict)')
 
-        # This call's guardrails, from its settings
+        # This call's guardrails: the control's whitelist and authentication type, and the call's settings
         guardrails = self._guardrails()
         config_auth = guardrails.config_auth
         url_patterns = list(guardrails.url_patterns or [])
@@ -191,10 +191,11 @@ class IInstance(IInstanceBase):
                 rate_limiter.release(slot)
 
     def _guardrails(self):
-        """This call's guardrails, built from its settings once per binding."""
+        """This call's guardrails, built once per binding: the control's whitelist and auth type, the call's settings."""
         guardrails = self.__dict__.get('_http_guardrails')
         if guardrails is None:
-            guardrails = IGlobal.guardrails(self.settings)
+            # The whitelist and the authentication type are the control's (IGlobal), never the call's
+            guardrails = self.IGlobal.guardrails(self.settings)
             self.__dict__['_http_guardrails'] = guardrails
         return guardrails
 
@@ -203,9 +204,9 @@ class IInstance(IInstanceBase):
         This call's rate limiter over the caller's state, or None when rate limiting is off.
 
         The counters live in ``self.state``, so every replica serving the caller
-        counts against the same limits, under the limiter named by the URL
-        whitelist this call may reach (``limiter_id``): every http node of the
-        caller with that whitelist shares them.
+        counts against the same limits, under the limiter named by the control's
+        URL whitelist (``limiter_id``): every http node of the caller with that
+        whitelist shares them.
         """
         # Built once per binding: the call's guardrails name its limits and the URLs they protect
         if '_http_limiter' not in self.__dict__:

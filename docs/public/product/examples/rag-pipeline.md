@@ -24,6 +24,7 @@ Save this as `rag.pipe`:
 
 ```json
 {
+  "schema": 2,
   "project_id": "rag-example",
   "source": "source_1",
   "components": [

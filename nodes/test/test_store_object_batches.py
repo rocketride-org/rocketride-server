@@ -268,18 +268,21 @@ class _VectorDoor:
         """
         self.log = log
         self.upserts: list[list[dict]] = []
+        self.models: list[object] = []
 
-    def upsert(self, collection: str, chunks: list[dict]) -> dict:
+    def upsert(self, collection: str, chunks: list[dict], *, model: object = None) -> dict:
         """Replace the objects whose chunk 0 the batch holds, then store every chunk.
 
         Args:
             collection: The collection name.
             chunks: The door's chunk dicts.
+            model: The embedding model the batch names, as the real door takes it (checked by the server).
 
         Returns:
             ``{'written': n}``, as the door answers.
         """
         self.upserts.append(chunks)
+        self.models.append(model)
         replaced = list(dict.fromkeys(chunk['objectId'] for chunk in chunks if chunk['chunkId'] == 0))
         if replaced:
             self.log.delete(replaced)

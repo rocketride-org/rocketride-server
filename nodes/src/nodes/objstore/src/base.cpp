@@ -260,13 +260,11 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
     // so parsing one would make a damaged certificate fail a start that the
     // off switch says should not care. Nothing is kept on this object, so
     // there is no slot for a stale bundle to sit in either
-    Opt<egress::TrustBundle> held;
-    if (const Text ca = fields->lookup<Text>("caCertificate", "");
-        !ca.empty() && egress::verifyCertificate(*fields)) {
-        auto bundle = egress::TrustBundle::make(ca);
-        if (!bundle) return bundle.ccode();
-        held = _mv(*bundle);
-    }
+    // The connection's CA and the server's outbound CA beside the engine's
+    // roots, or none for the SDK's own trust (egress::connectionTrust)
+    auto trusted = egress::connectionTrust(*fields);
+    if (!trusted) return trusted.ccode();
+    Opt<egress::TrustBundle> held = _mv(*trusted);
 
     // WHETHER caFile CAN BE APPLIED, decided here rather than inside the
     // lambda below: _call is a macro, so the whole lambda is one of its

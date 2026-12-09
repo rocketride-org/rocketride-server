@@ -160,10 +160,10 @@ def test_only_the_deploy_dispatchs_own_connection_says_it_is_the_dispatch(monkey
     monkeypatch.setattr(ai.account, 'account', SimpleNamespace(capabilities=[]))
 
     async def run():
-        await facade.start_server_task(server, 'rr_key', {'components': []})
+        await facade.start_server_task(server, 'rr_key', {'schema': 2, 'components': []})
         await facade.start_server_task_as_team(
             server,
-            {'components': []},
+            {'schema': 2, 'components': []},
             attribution=Attribution(
                 rung='me', owner_kind='user', owner_id='alice', org_id='org-1', user_id='alice', team_id='', env_team=''
             ),

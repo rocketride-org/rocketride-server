@@ -70,17 +70,24 @@ class McpProtocolError(RuntimeError):
     pass
 
 
-#: Bytes of a refused request's response body an error message quotes: enough to read, never a whole error page
+#: Bytes of a refused request's response body the error keeps for code that inspects it: never a whole error page
 ERROR_BODY_LIMIT = 200
 
 
 class McpHttpStatusError(RuntimeError):
-    def __init__(self, *, status: int, body: bytes | None = None, url: str | None = None) -> None:
-        """Create an HTTP status error with response context."""
-        super().__init__(f'HTTP status={status} url={url!r} body={(body or b"")[:ERROR_BODY_LIMIT]!r}')
+    """An MCP server refused a request with a non-2xx HTTP status.
+
+    The message names the failure and the status only. The endpoint URL can
+    carry a key in its path or query, and the server's body can echo one, and
+    the message is logged and shown to the caller: so neither is in it. The
+    start of the body stays on ``body`` for code that inspects it.
+    """
+
+    def __init__(self, *, status: int, body: bytes | None = None) -> None:
+        """Create an HTTP status error: ``status`` in the message, the start of ``body`` kept on the error only."""
+        super().__init__(f'MCP server refused the request: HTTP status {int(status)}')
         self.status = int(status)
-        self.body = body
-        self.url = url
+        self.body = None if body is None else body[:ERROR_BODY_LIMIT]
 
 
 def set_header(headers: Dict[str, Any], name: str, value: Any) -> None:  # noqa: ANN401
@@ -334,7 +341,7 @@ class McpStreamableHttpClient:
         # Any 2xx accepts it: the spec's 202 with no body, or a server's 200 with or without one
         resp = self._http.post(self._endpoint, content=data, headers=headers, timeout=self._timeout_s)
         if not 200 <= resp.status_code < 300:
-            raise McpHttpStatusError(status=resp.status_code, body=resp.content, url=self._endpoint)
+            raise McpHttpStatusError(status=resp.status_code, body=resp.content)
 
     def _post_request_and_wait(self, *, req_id: str, payload: Dict[str, Any]) -> tuple[Any, Dict[str, str]]:  # noqa: ANN401
         data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
@@ -347,7 +354,7 @@ class McpStreamableHttpClient:
         with self._http.stream('POST', self._endpoint, content=data, headers=headers, timeout=self._timeout_s) as resp:
             status = resp.status_code
             if not 200 <= status < 300:
-                raise McpHttpStatusError(status=status, body=_safe_read(resp), url=self._endpoint)
+                raise McpHttpStatusError(status=status, body=_safe_read(resp))
             resp_headers = dict(resp.headers.items())
             if status == 202:
                 # Shouldn't happen for a request, but tolerate.
@@ -427,7 +434,8 @@ def _parse_jsonrpc_response_body(*, body: bytes, req_id: str) -> Any:  # noqa: A
     try:
         obj = json.loads(body.decode('utf-8'))
     except Exception as e:
-        raise McpProtocolError(f'Invalid JSON response: {body[:200]!r}') from e
+        # The size only: the body is the server's own text, which can echo a key, and this message is logged
+        raise McpProtocolError(f'Invalid JSON response ({len(body)} bytes)') from e
 
     # Body may be a single response or a batch.
     for msg in _iter_jsonrpc_messages(obj):

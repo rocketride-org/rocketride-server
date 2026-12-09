@@ -60,15 +60,26 @@ _unpacking = threading.Lock()
 # built from the engine's answer for this process's custom services may be kept (credential_types)
 _started = False
 
+# Why this process serves none of the index's nodes, as a caller may read it, or None: a fixed sentence per
+# case with its code, never the logged text (which can hold an exception, a path or the node names). A
+# credential refusal names it: a type only a served node declares is otherwise just unknown, with no reason
+_unavailable: Optional[str] = None
+
 
 def started() -> bool:
     """Whether this process has read the node index (start), so `custom()` is what it serves."""
     return _started
 
 
+def unavailable() -> Optional[str]:
+    """Why this process serves none of the index's nodes, in words fit for a caller (no server detail), or None."""
+    return _unavailable
+
+
 def start() -> None:
     """Keep what the index lists and nodes/ does not hold; an index it cannot use serves nothing."""
-    global _started
+    global _started, _unavailable
+    _unavailable = None
     try:
         _start()
     finally:
@@ -83,14 +94,35 @@ def start() -> None:
         services_catalog.invalidate()
 
 
+#: What a caller is told for each way the store serves nothing: its code and a fixed sentence, no server detail.
+_AFTER = "; see the server's log, and restart the server once it is fixed"
+VERSION_MISMATCH = f"NODE_VERSION_MISMATCH: the server's node index is for another engine version{_AFTER}"
+INDEX_UNREADABLE = f'NODE_REGISTRY_UNAVAILABLE: the server could not read its node index{_AFTER}'
+NODES_READ_ONLY = f"NODE_REGISTRY_UNAVAILABLE: the server's nodes folder cannot be written{_AFTER}"
+
+
+def _serve_nothing(logged: str, said: str) -> None:
+    """
+    Log why the index's nodes are not served, and keep the caller's sentence for a credential refusal to name.
+
+    Args:
+        logged: The full reason, for the server's log only.
+        said: The fixed sentence a caller may read (:data:`VERSION_MISMATCH` and the others).
+    """
+    global _unavailable
+    _unavailable = said
+    warning(logged)
+
+
 def _start() -> None:
     """The work of :func:`start`."""
     try:
         index = account.node_index()
         if index.get('contract') != CONST_NODES_CONTRACT:
-            warning(
+            _serve_nothing(
                 f'NODE_VERSION_MISMATCH: node index contract {index.get("contract")}, engine reads '
-                f'{CONST_NODES_CONTRACT}; only the nodes the server carries are available until the server is restarted'
+                f'{CONST_NODES_CONTRACT}; only the nodes the server carries are available until the server is restarted',
+                VERSION_MISMATCH,
             )
             return
         nodes, providers, definitions = _served(index)
@@ -115,16 +147,18 @@ def _start() -> None:
         # A refused node's package never replaces a copy on disk: the next start would load what this one refused
         _replace_stale(index, refused)
     except Exception as e:
-        warning(
+        _serve_nothing(
             f'NODE_REGISTRY_UNAVAILABLE: the node index could not be used ({e}); only the nodes the server carries are '
-            'available until the server is restarted'
+            'available until the server is restarted',
+            INDEX_UNREADABLE,
         )
         return
     problem = _unwritable(node_release.nodes_dir()) if nodes else None
     if problem:
         # A read-only install: say so once, rather than refuse every run that names one
-        warning(
-            f'NODE_REGISTRY_UNAVAILABLE: {problem}; not available until the server is restarted: {", ".join(sorted(nodes))}'
+        _serve_nothing(
+            f'NODE_REGISTRY_UNAVAILABLE: {problem}; not available until the server is restarted: {", ".join(sorted(nodes))}',
+            NODES_READ_ONLY,
         )
         return
     _nodes.update(nodes)

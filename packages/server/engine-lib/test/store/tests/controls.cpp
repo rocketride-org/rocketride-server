@@ -336,29 +336,15 @@ Error openUnder(IFilterTest &test, ServiceEndpoint &endpoint, Binding &binding,
     return openStamped(test, endpoint, binding, stamp, &mine, name);
 }
 
-// Sets the deployment secret for the life of the scope, then restores it
-class ControlSecretScope {
-public:
-    explicit ControlSecretScope(TextView value) noexcept
-        : m_saved(plat::env(crypto::ParamTokenSecretEnv)) {
-        plat::setEnv(crypto::ParamTokenSecretEnv, value);
-    }
-    ~ControlSecretScope() { plat::setEnv(crypto::ParamTokenSecretEnv, m_saved); }
-
-private:
-    Text m_saved;
-};
-
-// A node config whose label is stored encrypted: no plaintext, the value
-// rides the secureParameters token keyed by the leaf path
-json::Value encryptedLabel(const char *label, TextView secret) {
-    json::Value values = json::objectValue;
-    values["label"] = label;
-
+// A node config whose label is listed as a sealed secret. The engine no
+// longer opens one, so what this is FOR is the refusals: `plain` says whether
+// the value is also there in the open, which is the difference between a
+// config that can run and one that cannot
+json::Value sealedLabel(const char *label, bool plain) {
     json::Value config = json::objectValue;
+    if (plain) config["label"] = label;
     config["secureParameters"]["secure"].append("label");
-    config["secureParameters"]["token"] = crypto::base64Encode(
-        *crypto::paramTokenEncrypt(values.stringify(), secret));
+    config["secureParameters"]["token"] = "an-opaque-stored-token";
     return config;
 }
 
@@ -1198,27 +1184,60 @@ TEST_CASE("store::controls") {
         }
     }
 
-    SECTION("a secret leaf stored encrypted reaches IGlobal.config decrypted on the build") {
-        ControlSecretScope secret{"example-control-token-secret"};
-        auto config = encryptedLabel("s3cret-label", "example-control-token-secret");
+    SECTION("a leaf listed as sealed with no value beside it fails the build") {
+        // Nothing opens a stored sealed value now, so a config that holds
+        // ONLY the sealed form cannot run: building the IGlobal would hand
+        // the node nothing where its secret belongs. Refused, naming the
+        // setting, rather than built empty
+        auto config = sealedLabel("s3cret-label", false);
 
         Binding a;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, a, caller("control-a", "user-a"), &config, "a.txt"));
+        auto opened = openStamped(test, endpoint, a,
+                                  caller("control-a", "user-a"), &config,
+                                  "a.txt");
+        REQUIRE(opened);
+        REQUIRE(opened.message().find("label") != Text::npos);
+        REQUIRE(entries("begin").empty());
+        REQUIRE(global->globalKeys().empty());
+        REQUIRE_NO_ERROR(endpoint->putPipe(a.pipe));
+    }
+
+    SECTION("a leaf listed as sealed WITH a value beside it builds, the block ignored") {
+        // The ordinary case for a pipeline saved since the sealing stopped,
+        // and for one whose secret moved to a connection: nothing is
+        // missing, so the listing is simply not interesting
+        auto config = sealedLabel("s3cret-label", true);
+
+        Binding a;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
+                                     caller("control-a", "user-a"), &config,
+                                     "a.txt"));
         auto begins = entries("begin");
         REQUIRE(begins.size() == 1);
         REQUIRE(begins[0] == Record{"begin", "control-a", "s3cret-label"});
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
     }
 
-    SECTION("a token the deployment secret cannot open fails the build, as the launch did") {
-        ControlSecretScope secret{"the-engine-secret"};
-        auto config = encryptedLabel("s3cret-label", "another-secret");
+    SECTION("a secureParameters that is not an object fails the build") {
+        // This path never reaches validate, so a block of the wrong SHAPE
+        // arrived unexamined: the engine reported itself ready for a config
+        // that could not work, and every send then failed. Both shapes the
+        // report named
+        for (const auto &block :
+             {json::Value{"a string"}, R"(["a","list"])"_json}) {
+            json::Value config = json::objectValue;
+            config["label"] = "plain-label";
+            config["secureParameters"] = block;
 
-        Binding a;
-        REQUIRE(openStamped(test, endpoint, a, caller("control-a", "user-a"), &config, "a.txt"));
-        REQUIRE(entries("begin").empty());
-        REQUIRE(global->globalKeys().empty());
-        REQUIRE_NO_ERROR(endpoint->putPipe(a.pipe));
+            Binding a;
+            auto opened = openStamped(test, endpoint, a,
+                                      caller("control-a", "user-a"), &config,
+                                      "a.txt");
+            REQUIRE(opened);
+            REQUIRE(opened.message().find("secureParameters") != Text::npos);
+            REQUIRE(entries("begin").empty());
+            REQUIRE_NO_ERROR(endpoint->putPipe(a.pipe));
+        }
     }
 
     SECTION("a binding without a caller binds the default slot on the task's config") {

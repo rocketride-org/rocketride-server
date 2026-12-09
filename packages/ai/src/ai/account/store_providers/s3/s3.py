@@ -853,8 +853,14 @@ class S3Store(IStore):
                 raise StorageNotFoundError(f'File not found: {filename}')
             raise StorageError(f'Failed to open {filename} for reading: {e}') from e
 
+    @retry(
+        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
+        wait=wait_exponential(multiplier=1, min=1),
+        retry=retry_if_exception_type(TRANSIENT_ERRORS),
+        reraise=True,
+    )
     async def read_chunk(self, filename: str, context, offset: int, length: int = 4_194_304) -> bytes:
-        """Read a range of bytes from S3."""
+        """Read a range of bytes from S3, retried on a transient failure as read_bytes is (a ranged read is idempotent)."""
         try:
             client = self._get_client()
             end = offset + length - 1
@@ -864,6 +870,9 @@ class S3Store(IStore):
                 return response['Body'].read()
 
             return await asyncio.to_thread(_read_range)
+        except TRANSIENT_ERRORS:
+            # Let these bubble up for retry
+            raise
         except Exception as e:
             # Empty response at EOF
             error_str = str(e)

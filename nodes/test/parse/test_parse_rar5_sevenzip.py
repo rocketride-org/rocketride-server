@@ -125,7 +125,7 @@ async def test_parse_extracts_text_from_a_rar5_archive(client):
         client: Connected RocketRide client (fixture).
     """
     archive = rar5_stored('note.txt', f'The archive says: {MARKER}\n'.encode('utf-8'))
-    pipeline = {'project_id': str(uuid.uuid4()), 'source': 'webhook_1', 'components': COMPONENTS}
+    pipeline = {'schema': 2, 'project_id': str(uuid.uuid4()), 'source': 'webhook_1', 'components': COMPONENTS}
     result = await client.use(pipeline=pipeline)
     token = result['token']
     try:

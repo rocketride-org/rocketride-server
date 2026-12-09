@@ -1597,6 +1597,12 @@ class FilesystemStore(IStore):
             # (already canonical, already resolved) root sees one spelling.
             full_path = _os_path(full_path.resolve())
             full_path.relative_to(self._root_path)
+        except UnicodeEncodeError as exc:
+            # A name the file-system encoding cannot spell (any non-ASCII name under an ASCII one) is
+            # a ValueError too, but no traversal: say what it is
+            raise StorageError(
+                f"Cannot use {path}: the name has characters this server's file system cannot represent"
+            ) from exc
         except ValueError as exc:
             raise StorageError(f'Path traversal detected: {path}') from exc
 

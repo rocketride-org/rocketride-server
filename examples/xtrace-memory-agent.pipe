@@ -151,6 +151,7 @@
     }
   ],
   "project_id": "5ee7af1b-5b4b-479f-b10a-18ccc83d3136",
+  "schema": 2,
   "version": 1,
   "isLocked": false,
   "snapToGrid": true,

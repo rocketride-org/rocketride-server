@@ -60,6 +60,10 @@ either way. Non-empty patterns are matched against the request URL, so anchor th
 endpoint scope must be exact, for example `^https://api\.example\.com/`. Path-parameter
 replacements are percent-encoded to remain a single URL path segment.
 
+The whitelist is the node's configuration, not a per-call parameter, so a call cannot
+change the hosts the node may reach; a call that passes it is refused. A missing
+whitelist is the empty one.
+
 While Authentication is set the whitelist must be non-empty, and every pattern must pin
 one exact `https://` host with escaped dots. Whole-authority forms such as
 `^https://[^/]+/`, plain `http://`, and alternations are refused at startup, because a
@@ -75,6 +79,9 @@ header name` and `API key value`, for example `X-API-Key`). Put a `${ROCKETRIDE_
 placeholder in the secret field, such as `${ROCKETRIDE_GITHUB_TOKEN}`, and set that
 variable in the org, team, or user environment; the engine substitutes it when the
 pipeline is resolved, so the value never reaches the browser or the agent.
+`Authentication` is the node's configuration, not a per-call parameter: a call cannot
+turn a credential on or switch its type, and a call that passes it is refused. A missing
+type is `none`.
 
 Three rules apply as soon as the type is not `none`. The selected fields must be complete:
 an empty token or a placeholder that did not resolve fails the node at startup, naming

@@ -52,7 +52,9 @@ Per component, in order:
     3. BRANCH. Every selector of the new schema (root and nested) gets a
        branch. The primary selector (the first at the root) takes, in order:
        the user's own value for it (an old flat ``authType``, a rename that
-       targets it), ``legacy.profileMap``, the profile name, the profile's own
+       targets it), the branch ``legacy.selectedBy`` names for a key the user
+       set to a value other than the profile's (the one branch where that key
+       still takes effect), ``legacy.profileMap``, the profile name, the profile's own
        value for it (an LLM profile's ``model``), the branch whose leaves fit,
        the schema default for the generic profile, a branch named in the
        profile's ``migration`` text, and for an LLM node ``custom`` with
@@ -73,8 +75,12 @@ Per component, in order:
        profile metadata go silently; so do the old editor's stamps and the
        deleted combo sub-blocks (with a warning); a constant keeps its marker
        value and loses a stale override with a warning; a value equal to the
-       new default and every empty string are omitted; a whole float becomes an
-       integer and an out-of-range number is clamped, with a warning.
+       new default is omitted, and so is an empty string, except on a setting
+       the node's ``legacy.keepEmpty`` names, in a branch that takes effect,
+       whose default is not empty: there the old node ran on the empty string
+       (the old merge kept it over the default), so it is written out
+       (``_Component._keeps_empty``); a whole float becomes an integer and an
+       out-of-range number is clamped, with a warning.
     6. REFUSE, NEVER GUESS. A user key that is none of the above is an error
        naming the component, the key and the candidates. The converted config
        must resolve; a resolver error is reported as the component's error.
@@ -94,12 +100,13 @@ provider's own API refuses, with its own fixed message, a stored config saved
 against another endpoint (a self-hosted profile, a custom server URL), current
 or old, rather than dropping the endpoint and running on the provider.
 
-In every shape, a key ``legacy.dropped`` drops that the pipe holds encrypted
-(a path its ``secureParameters.secure`` lists, which the engine restores
-into the node's config at a run) leaves that list, named in the same
-``removed`` warning, with one notice to make a connection with the key and
-rotate it. The whole block goes unless a secret the node still declares is
-left in it (``_strip_secure_paths``).
+Before any of that, a ``secureParameters`` block an earlier version sealed
+(at the config root, in the selected profile's block, or in the ``parameters``
+group) is removed unopened, for every component whether or not anything else
+of it converts, with one warning naming the component and the settings it
+listed that have no plain value beside it, never a value (none when every one
+has): neither the server nor the conversion reads such a block, and its
+settings belong in the node's credentials (``_drop_sealed``).
 
 After it, ``legacy.scopeFromPaths`` (E5 D2): a store node whose credential
 scope is a field of its own (``containers``, ``buckets``) has that field
@@ -155,12 +162,24 @@ import copy
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 from .address import SEGMENT_PATTERN
-from .pipeline import ALLOWED_ENV_PREFIX
-from .pipeline import PLACEHOLDER as ENV_PLACEHOLDER
+from .state_key import (
+    PIN_REFUSED,
+    STATE_KEY_FIELD,
+    STATE_KEY_RULE,
+    STATE_KEY_RULE_MEMBERS,
+    STATE_PLACEHOLDER,
+    capture_separators,
+    make_state_key,
+    run_filled,
+    service_definition,
+    state_template,
+)
+from .state_key import get_path as _get_path
+from .state_key import set_path as _set_path
 
 # ============================================================================
 # Constants
@@ -176,7 +195,7 @@ PROFILE_METADATA = frozenset(
 )
 
 #: Keys at the root of a component config the resolver treats as not the node's.
-OWNED_KEYS = frozenset({'name', 'secureParameters'})
+OWNED_KEYS = frozenset({'name'})
 
 #: What the OLD editor stamped on every component config: the source markers,
 #: the per-node ``parameters`` stub and the form's own toggles. Kept where the
@@ -217,6 +236,9 @@ class ConvertResult:
     warnings: List[Dict[str, Any]] = field(default_factory=list)
     errors: List[Dict[str, Any]] = field(default_factory=list)
     touched: bool = False
+    # Each sealed-block notice among the warnings: (its entry, the component's label, the settings lost as
+    # the notice lists them, or None when the block listed none readably), so a publish can say it in its own words
+    sealed: List[Tuple[Dict[str, Any], str, Optional[str]]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -325,17 +347,13 @@ def default_schema_lookup(provider: str) -> Tuple[Optional[Dict[str, Any]], Opti
     schema through ``node_schema``, its definition (with the ``legacy`` block
     a saved pipeline is converted by) from ``node_store.served``.
     """
-    from rocketlib import IJson, getServiceDefinition
-
     from ai.common.node_config import node_schema
-
-    from . import node_store
 
     schema = node_schema(provider)
     if schema is None:
         return None, None
-    raw = getServiceDefinition(provider) or node_store.served(provider)
-    return schema, IJson.toDict(raw) if raw is not None else {}
+    raw = service_definition(provider)
+    return schema, raw if raw is not None else {}
 
 
 def _resolves(schema: Mapping[str, Any], config: Any) -> Optional[str]:
@@ -396,178 +414,236 @@ def _index_schema(schema: Mapping[str, Any]) -> _Plan:
 # ============================================================================
 
 
-def _set_path(tree: Dict[str, Any], path: str, value: Any) -> None:
-    node = tree
-    parts = path.split('.')
-    for part in parts[:-1]:
-        child = node.get(part)
-        if not isinstance(child, dict):
-            child = {}
-            node[part] = child
-        node = child
-    node[parts[-1]] = value
+#: What a conversion says of a component whose config held an encrypted ``secureParameters`` block: the block
+#: is removed unopened, and the notice names the settings it listed that have no plain value beside it (a path
+#: from the block's own ``secure`` list), never a value.
+SEALED_REMOVED = (
+    '{component} had sealed settings from an earlier version ({settings}); they are no longer read: '
+    'enter them again in the node, or choose a connection that holds them'
+)
+
+#: The same, for a block whose ``secure`` list is not a list of names: the component alone is named.
+SEALED_REMOVED_UNLISTED = (
+    '{component} had sealed settings from an earlier version; they are no longer read: enter them again in the '
+    'node, or choose a connection that holds them'
+)
+
+#: What a publish says of the same block: what the published version does without the settings, and what to do.
+#: A start of that version refuses it while a REQUIRED one is missing (the node's own "is required"); an
+#: OPTIONAL one is simply absent, and the node runs without it.
+SEALED_UNPUBLISHED = (
+    '{component} had sealed settings from an earlier version ({settings}); they are not in the published '
+    'version: a start refuses it while a required one is missing, and the node runs without an optional one. '
+    'Enter them again in the node, or choose a connection that holds them'
+)
+
+#: The publish's notice for a block whose ``secure`` list is not a list of names.
+SEALED_UNPUBLISHED_UNLISTED = (
+    '{component} had sealed settings from an earlier version; they are not in the published version: a start '
+    'refuses it while a required one is missing, and the node runs without an optional one. Enter them again '
+    'in the node, or choose a connection that holds them'
+)
 
 
-def _get_path(tree: Mapping[str, Any], path: str) -> Any:
-    """The value at a dotted ``path`` of ``tree``, or None when any part is missing."""
-    node: Any = tree
-    for part in path.split('.'):
-        if not isinstance(node, Mapping) or part not in node:
-            return None
-        node = node[part]
-    return node
-
-
-def _strip_secure_paths(
-    config: Mapping[str, Any],
-    dropped_paths: Iterable[str],
-    kept_secret_paths: Iterable[str],
-    declared_paths: Optional[Iterable[str]] = None,
-    also: Iterable[str] = (),
-) -> Tuple[Dict[str, Any], List[str]]:
+def _held_beside(container: Mapping[str, Any], path: str) -> bool:
     """
-    A config less the dropped keys its ``secureParameters`` block holds encrypted, and their paths.
-
-    The engine's encrypt moves each ``"secret": true`` value out of the stored
-    config into ``secureParameters`` (``{"secure": [<paths>], "token": ...}``),
-    and its decrypt restores EVERY listed path into the node's config before
-    the node starts. The resolver skips the block, so a key the node dropped
-    while the pipe held it encrypted would come back at the run: an unknown
-    config key to a node that reads its config, a stale secret in the raw
-    config of one that does not. A listed path is dropped as a plaintext key
-    is (``_Component._is_dropped``): when ``dropped_paths`` names it whole
-    (bare or profile-qualified) or by its last segment. A path the schema
-    still declares secret is never dropped, whatever its name, unless ``also``
-    names it: a conditional ``legacy.dropped`` key (D15) is still a setting of
-    the schema, dropped only where its ``when`` holds, and only the caller
-    knows where that is (``_Component.conditional_secure_paths``).
-
-    A listed path is held by the schema when it is a declared setting's, or
-    holds one or sits inside one (``auth`` and ``auth.password``, either way
-    round): the engine restores a listed path whole at its nesting, so an
-    object leaf the schema now declares as a group of settings, or a group
-    setting it now declares inside one object leaf, keeps its saved value.
-    A held path the schema does not declare exactly is removed only when
-    ``legacy.dropped`` names it whole (an old object shape the node retired,
-    objstore's ``include.path`` inside today's ``include`` array); its last
-    segment, or its being undeclared, does not remove it. A path the schema
-    declares exactly is never removed.
-
-    A kept container (an encrypted ``auth`` holding ``auth.password`` beside
-    today's ``auth.user``) is kept so its value stays recoverable: the
-    ciphertext cannot be edited here, and dropping it would lose the
-    members the node still takes. What the decrypt does with such a listed
-    name is the engine's: until it restores only the declared members
-    (F47), F26 refuses a listed name whose shape no longer matches the
-    declarations, naming the path, as it does the reverse shape (a listed
-    ``auth.password`` where ``auth`` is the declared object leaf). No
-    shipped node has a secret object leaf.
-
-    A listed path the schema no longer declares at all, and that
-    ``legacy.dropped`` does not name, goes too and is returned with the
-    dropped ones, so the warning names it: restored at a run it would be an
-    unknown config key.
-
-    When no path the schema still declares (a secret, or a setting it no
-    longer marks secret) is left in the list, the whole block goes, token
-    and list: nothing in it is the node's any more. Otherwise the block stays
-    with only the removed paths taken out of its list, so a still-declared
-    setting keeps its value; the token is ciphertext and cannot be rewritten
-    here, and the decrypt restores only what the list names.
+    Whether ``container`` holds a plain value for ``path``: a dotted path, or a key spelled with its dots.
 
     Args:
-        config: A component's config, as it will be written.
-        dropped_paths: The keys the node dropped, as ``legacy.dropped`` lists
-            them (bare, or ``<profile>.<key>``).
-        kept_secret_paths: The paths of every ``"secret": true`` setting the
-            node's schema still declares (``_Component.secret_paths``).
-        declared_paths: The paths of every setting the node's schema still
-            declares, secret or not (``_Component.declared_paths``); None
-            treats only the secret ones as declared.
-        also: Listed paths that go although the schema declares them: the
-            conditional keys this config drops, at the root or in a block
-            that takes effect.
+        container: The mapping that held the sealed block (the config, a profile's block, ``parameters``).
+        path: A path from the block's ``secure`` list.
 
     Returns:
-        ``(the config, a new dict when anything was removed; the removed
-        paths, in the list's order)``. A config with no well-formed block, or
-        none of whose listed paths is removed, comes back as given with no
-        paths.
+        True when a value other than ``None`` sits at that path. An explicit
+        ``''`` counts: the encrypt only ever sealed a non-empty value, so an
+        empty one beside the block is the pipe's own, not a loss.
     """
-    # Step 1: a block the engine would read: an object with a list of paths
-    block = config.get('secureParameters')
-    if not isinstance(block, Mapping) or not isinstance(block.get('secure'), list):
-        return dict(config), []
-    # A malformed list (an entry that is no path) is left as stored: the engine's decrypt names it
-    if not all(isinstance(path, str) and path for path in block['secure']):
-        return dict(config), []
-    dropped = {name for name in dropped_paths if isinstance(name, str)}
-    kept = set(kept_secret_paths)
-    declared = kept | (set(declared_paths) if declared_paths is not None else set())
-    forced = {path for path in also if isinstance(path, str)}
+    for value in (_get_path(container, path), container.get(path)):
+        if value is not None:
+            return True
+    return False
 
-    def held(path: str) -> bool:
-        # A declared setting's path, one that holds a declared setting, or one inside a declared setting
-        return path in declared or any(d.startswith(path + '.') or path.startswith(d + '.') for d in declared)
 
-    # Step 2: the listed paths the node dropped, matched as a plaintext key is, and
-    # those the node no longer declares at all (an unknown key at a run), and those
-    # the caller names (a conditional key dropped here)
-    listed = block['secure']
-    stripped = [
-        path
-        for path in listed
-        if path in forced
-        or (
-            path not in declared
-            and (path in dropped or (not held(path) and (path.split('.')[-1] in dropped or declared_paths is not None)))
-        )
+#: Control characters, which a listed path never needs and a log line or a notice must not carry.
+_CONTROL_CHARACTERS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+
+#: How much of one listed path a notice names, and how many listed paths it names before "and N more".
+CONST_SEALED_PATH_CHARS = 120
+CONST_SEALED_PATHS_NAMED = 20
+
+
+def _named_text(text: str) -> str:
+    """
+    A stored name as a notice or a log line names it: control characters out, cut to ``CONST_SEALED_PATH_CHARS``.
+
+    Args:
+        text: A name read from a stored pipe (a listed path, a component's label).
+
+    Returns:
+        The name, trimmed, with an ellipsis when it was cut.
+    """
+    text = _CONTROL_CHARACTERS.sub('', text).strip()
+    return text[:CONST_SEALED_PATH_CHARS] + '…' if len(text) > CONST_SEALED_PATH_CHARS else text
+
+
+def _settings_text(lost: List[str], required: Optional[Set[str]]) -> str:
+    """
+    The lost settings as a notice lists them, each marked required or optional when the schema says.
+
+    Args:
+        lost: The named paths (``_named_paths``).
+        required: The node's required setting paths, or None when the schema is not known.
+
+    Returns:
+        ``required: a; optional: b`` (a group only when it has a setting); the
+        plain list when the schema is not known.
+    """
+    if required is None:
+        return ', '.join(lost)
+    groups = [
+        (word, [path for path in lost if (path in required) == is_required])
+        for word, is_required in (('required', True), ('optional', False))
     ]
-    if not stripped:
-        return dict(config), []
-
-    # Step 3: the block goes whole unless a setting the node still declares is left in it
-    out = copy.deepcopy(dict(config))
-    remaining = [path for path in listed if path not in stripped]
-    if any(held(path) for path in remaining):
-        out['secureParameters'] = {**copy.deepcopy(dict(block)), 'secure': remaining}
-    else:
-        del out['secureParameters']
-    return out, stripped
+    return '; '.join(f'{word}: {", ".join(paths)}' for word, paths in groups if paths)
 
 
-#: What a conversion says of the encrypted secrets it removed (``_strip_secure_paths``),
-#: naming the settings, never a value. The block went whole: nothing of it is stored.
-_SECURE_REMOVED = (
-    '{provider} no longer holds {keys}: make a {connection} connection with that key and choose it for this '
-    'node (Settings > Agent Connections), and rotate the key if this pipe was shared'
-)
-
-#: The same, when the block stays for a secret the node still has: the token cannot be
-#: rewritten here, so the old value stays in it until the engine encrypts the pipe again.
-_SECURE_KEPT = (
-    _SECURE_REMOVED + '. The old value stays, encrypted and unused, in the stored pipe until the pipe is saved again'
-)
-
-
-def _secure_notices(provider: str, connection: str, config: Mapping[str, Any], stripped: List[str]) -> List[str]:
+def _required_paths(schema: Any) -> Optional[Set[str]]:
     """
-    The one notice for the encrypted secrets a component's conversion removed, or none.
+    The setting paths a node's schema marks required, across every branch, or None when there is no schema.
 
     Args:
-        provider: The component's provider.
-        connection: The connection type the node takes now (its service's
-            ``credentials.type``), else its provider.
-        config: The component's config after ``_strip_secure_paths``.
-        stripped: The paths it removed.
+        schema: The node's resolved schema, or None.
 
     Returns:
-        ``[the notice]``, or ``[]`` when nothing was removed.
+        The required leaf paths; None when the schema cannot be read.
     """
-    if not stripped:
-        return []
-    message = _SECURE_KEPT if 'secureParameters' in config else _SECURE_REMOVED
-    return [message.format(provider=provider, keys=', '.join(stripped), connection=connection)]
+    if not isinstance(schema, Mapping):
+        return None
+    try:
+        plan = _index_schema(schema)
+    except Exception:  # noqa: BLE001 - a schema the index cannot read gives no marks, never a failure
+        return None
+    leaves = list(plan.root_leaves.values())
+    for selector in plan.selectors:
+        for members in selector.branches.values():
+            leaves.extend(members.values())
+    return {leaf.path for leaf in leaves if leaf.descriptor.get('required')}
+
+
+def _named_paths(paths: List[str]) -> List[str]:
+    """
+    The lost paths as a notice (and the publish's log line) names them: control characters out, each and the list bounded.
+
+    The ``secure`` list is read from a stored pipe, so its entries are text
+    anyone who saved the pipe chose: never a value, but not trusted either.
+
+    Args:
+        paths: The lost paths, in the order listed.
+
+    Returns:
+        Each path without control characters, cut to ``CONST_SEALED_PATH_CHARS``
+        (with an ellipsis), empty ones dropped; past ``CONST_SEALED_PATHS_NAMED``
+        of them, a last entry ``and N more``.
+    """
+    named: List[str] = []
+    seen: Set[str] = set()
+    for path in paths:
+        text = _named_text(path)
+        if text and text not in seen:
+            seen.add(text)
+            named.append(text)
+    if len(named) > CONST_SEALED_PATHS_NAMED:
+        named = named[:CONST_SEALED_PATHS_NAMED] + [f'and {len(named) - CONST_SEALED_PATHS_NAMED} more']
+    return named
+
+
+def _drop_sealed(
+    config: Mapping[str, Any], selector_key: str = 'profile', default_profile: Any = None
+) -> Tuple[Dict[str, Any], Optional[List[str]]]:
+    """
+    A component's config with every ``secureParameters`` block an earlier version sealed removed, unopened.
+
+    Neither the server nor the conversion reads a ``secureParameters`` block
+    (the pipeline schema has none, and a node's secrets are its credentials'):
+    the conversion never opens one. The engine's own sealing on validate and
+    its unsealing at load go with a separate engine change. A block is
+    removed from the three places a version wrote one: the config root (v3's
+    encrypt), the selected profile's block and the ``parameters`` group a C++
+    node reads (develop's encrypt); an emptied ``parameters`` group goes with
+    it. Another profile's block is not selected and is handled as before.
+
+    The block's ``secure`` list holds plain dotted paths, no secret: a listed
+    path with a plain value beside the block (in the mapping that held it)
+    keeps that value, and one without is a setting the pipe loses.
+
+    Args:
+        config: A component's stored config.
+        selector_key: The key a stored config names its profile by (``legacy.selector``).
+        default_profile: The profile an old config that names none takes (``legacy.default``).
+
+    Returns:
+        The config (a copy without the blocks when it held one; as given, a
+        copy, when it held none), and the settings lost: the listed paths with
+        no plain value beside their block, in the order listed; ``[]`` when
+        no block was removed or every listed path is kept; None when a block's
+        ``secure`` is not a list of names, so what it held cannot be named.
+    """
+    profile = config.get(selector_key)
+    if profile is None:
+        profile = default_profile
+    nested = [
+        name
+        for name in dict.fromkeys(([profile] if isinstance(profile, str) else []) + ['parameters'])
+        if name != 'secureParameters' and isinstance(config.get(name), Mapping) and 'secureParameters' in config[name]
+    ]
+    if 'secureParameters' not in config and not nested:
+        return dict(config), []
+    lost: Optional[List[str]] = []
+    seen: Set[str] = set()
+    # Each holder with the prefix that makes its listed paths full setting paths ('apikey' in the cloud
+    # profile's block is the setting cloud.apikey, as the resolver names it)
+    holders = ([(config, '')] if 'secureParameters' in config else []) + [(config[name], f'{name}.') for name in nested]
+    for holder, prefix in holders:
+        block = holder['secureParameters']
+        listed = block.get('secure') if isinstance(block, Mapping) else None
+        if not isinstance(listed, list) or not all(isinstance(path, str) for path in listed):
+            lost = None
+        elif lost is not None:
+            for path in listed:
+                if prefix + path not in seen and not _held_beside(holder, path):
+                    seen.add(prefix + path)
+                    lost.append(prefix + path)
+    out = copy.deepcopy(dict(config))
+    out.pop('secureParameters', None)
+    for name in nested:
+        out[name].pop('secureParameters', None)
+        if name == 'parameters' and not out[name]:
+            del out[name]
+    return out, (_named_paths(lost) if lost is not None else None)
+
+
+def published_notices(result: ConvertResult) -> List[Dict[str, Any]]:
+    """
+    A conversion's warnings as a publish answers them: each sealed-block notice in the publish's own words.
+
+    A published version is frozen without the settings a sealed block held,
+    so its notice says what that version does without them and what to do;
+    every other warning is as the conversion gave it.
+
+    Args:
+        result: The conversion of the pipe being published.
+
+    Returns:
+        The warnings, in their order, each ``{id, message}`` as the conversion writes them.
+    """
+    reworded = {}
+    for entry, label, lost in result.sealed:
+        if lost is None:
+            message = SEALED_UNPUBLISHED_UNLISTED.format(component=label)
+        else:
+            message = SEALED_UNPUBLISHED.format(component=label, settings=lost)
+        reworded[id(entry)] = {**entry, 'message': message}
+    return [reworded.get(id(entry), entry) for entry in result.warnings]
 
 
 #: What a path's first segment cannot hold to be derived as a scope name: a
@@ -595,6 +671,36 @@ _UNCHECKABLE_SCOPE = (
 
 def _is_default(value: Any, descriptor: Mapping[str, Any]) -> bool:
     return 'default' in descriptor and value == descriptor['default']
+
+
+def _empty_is_a_value(descriptor: Mapping[str, Any]) -> bool:
+    """
+    Whether a stored empty string can be written out on this leaf, rather than omitted.
+
+    The old merge kept an empty string over the default, so the old node ran
+    on it: the langchain splitter's empty ``separator`` meant LangChain's own
+    default, where the new default is ``"\\n"``. Omitting it is the same only
+    where the new default is empty or absent. Elsewhere it can be written (the
+    resolver keeps a stored empty string over the default), on a free-text
+    string leaf only: never on one with choices, a pattern, a minimum length
+    or a required value, whose declared values hold no empty string (the
+    resolver refuses it on a required one). It is written only on a leaf the
+    node's ``legacy.keepEmpty`` names too (``_Component._keeps_empty``): what
+    an empty string meant to the old node is verified by hand, node by node.
+
+    Args:
+        descriptor: The leaf's schema entry.
+
+    Returns:
+        True when the empty string differs from the default and the leaf takes it.
+    """
+    default = descriptor.get('default')
+    if descriptor.get('type') != 'string' or not isinstance(default, str) or default == '':
+        return False
+    if descriptor.get('enum') or descriptor.get('pattern') or descriptor.get('required'):
+        return False
+    min_length = descriptor.get('minLength')
+    return not (isinstance(min_length, (int, float)) and min_length > 0)
 
 
 def _coerce(value: Any, descriptor: Mapping[str, Any]) -> Tuple[Any, Optional[str]]:
@@ -858,163 +964,6 @@ def _values_named(config: Mapping[str, Any], key: str, active: Set[str]) -> List
     return found
 
 
-#: The node field a converted store node pins its old endpoint key in (O14/A9, ``legacy.stateKey``).
-STATE_KEY_FIELD = 'stateKey'
-
-#: The members a ``legacy.stateKey`` rule has.
-STATE_KEY_RULE_MEMBERS = frozenset({'key', 'store', 'storeWhenEmpty', 'requires'})
-
-#: A placeholder of a ``legacy.stateKey`` template: ``{path}`` or ``{path|default}`` reads the stored
-#: config at ``path`` (the default when the key is absent), ``{=field}`` is a connection field the server
-#: fills at a run (``task_credentials.fill_state_key``).
-_STATE_PLACEHOLDER = re.compile(r'\{(=?)([^{}|]+)(?:\|([^{}]*))?\}')
-
-#: The ports a store's address is the same with and without.
-_DEFAULT_PORTS = frozenset({'80', '443'})
-
-
-def store_pattern(address: str) -> str:
-    """
-    A store's address as the ``stateKey`` store rule compares it: ``host[:port][/path]``, the host lower case.
-
-    The scheme and a port it implies (80, 443) are dropped: the old node chose
-    its scheme from ``useSSL`` and a connection's endpoint always names one, so
-    only the host and an explicit other port say which store it is. A base
-    path stays, as written, its trailing slashes trimmed and a root path
-    dropped: an S3 store off AWS may sit at one (MinIO behind a proxy at
-    ``/live``), and every request goes under it, so ``/archive`` on the
-    same host is another store. The query and fragment go.
-
-    Args:
-        address: A URL (``https://s3.example.com:9000/``), or a bare host or ``host:port``.
-
-    Returns:
-        The pattern, or '' when the address names no host.
-    """
-    text = address.strip()
-    if not text:
-        return ''
-    try:
-        # A malformed address (an unmatched '[' raises in urlsplit itself, a port that is not
-        # a number in .port) names no store
-        parts = urlsplit(text if '//' in text else f'//{text}')
-        host, port = (parts.hostname or '').lower(), parts.port
-    except ValueError:
-        return ''
-    # A fully qualified name's one trailing dot names the same host (s3.us-east-1.amazonaws.com.)
-    host = host[:-1] if host.endswith('.') else host
-    if not host:
-        return ''
-    authority = f'{host}:{port}' if port is not None and str(port) not in _DEFAULT_PORTS else host
-    return authority + parts.path.rstrip('/')
-
-
-#: The domains S3's service endpoints sit under. A ``stateKey`` store pattern that is one of them as a suffix
-#: (``storeWhenEmpty``: the old node with no url reached AWS) holds only for a host :data:`_S3_SERVICE_ENDPOINT`
-#: names, never for any other host AWS serves.
-_AWS_SUFFIXES = frozenset({'.amazonaws.com', '.amazonaws.com.cn'})
-
-#: An S3 service endpoint's host, the only kind the old node's AWS default reached: ``s3``, ``s3-fips`` or
-#: ``s3-external-1``, optionally ``.dualstack``, then ``.<region>`` or the legacy ``-<region>`` (none for the global
-#: ``s3.amazonaws.com``), under amazonaws.com or amazonaws.com.cn; or an S3 interface endpoint (PrivateLink,
-#: ``bucket.vpce-<id>.s3.<region>.vpce.amazonaws.com``). A load balancer, an EC2 name, an access point or a bucket's
-#: own virtual host is none of these, whatever its first label says.
-_S3_SERVICE_ENDPOINT = re.compile(
-    r'(?:s3|s3-fips|s3-external-1)(?:\.dualstack)?(?:[.-][a-z]{2}(?:-[a-z]+)+-\d+)?\.amazonaws\.com(?:\.cn)?'
-    r'|bucket\.vpce-[a-z0-9-]+\.s3\.[a-z]{2}(?:-[a-z]+)+-\d+\.vpce\.amazonaws\.com(?:\.cn)?'
-)
-
-
-def store_holds(store: str, pattern: str) -> bool:
-    """
-    Whether a ``stateKey`` store pattern holds for a connection's store (:func:`store_pattern`).
-
-    A pattern holds for the store it names exactly. One that starts with ``.``
-    holds for a store under that domain, except AWS's own domains: there it
-    holds only for an S3 service endpoint (:data:`_S3_SERVICE_ENDPOINT`),
-    the one kind of host the old node's AWS default reached, so a host of
-    the caller's own naming under amazonaws.com (a load balancer called
-    ``s3-x``) keeps no old key.
-
-    Args:
-        store: The connection's store, ``host`` or ``host:port``.
-        pattern: One of the pin's store patterns.
-
-    Returns:
-        True when the pattern holds.
-    """
-    if not isinstance(pattern, str) or not pattern or not store:
-        return False
-    if store == pattern:
-        return True
-    if not pattern.startswith('.') or not store.endswith(pattern):
-        return False
-    return pattern not in _AWS_SUFFIXES or bool(_S3_SERVICE_ENDPOINT.fullmatch(store))
-
-
-def _run_filled(value: Any) -> bool:
-    """
-    Whether a stored value is text whose only braces are ``${ROCKETRIDE_*}`` references a run fills.
-
-    A run fills them with ``pipeline.resolve_pipeline_env``, the substitution
-    every node's config gets (``TaskControl.caller_config``), so the value the
-    old node ran with is the one a run makes from them again.
-
-    Args:
-        value: A value the stored config holds.
-
-    Returns:
-        True for text holding at least one such reference and no other brace.
-    """
-    if not isinstance(value, str):
-        return False
-    names = ENV_PLACEHOLDER.findall(value)
-    if not names or not all(name.startswith(ALLOWED_ENV_PREFIX) for name in names):
-        return False
-    rest = ENV_PLACEHOLDER.sub('', value)
-    return '{' not in rest and '}' not in rest
-
-
-def _state_template(template: Any, config: Mapping[str, Any], keep_references: bool = False) -> Optional[str]:
-    """
-    A ``legacy.stateKey`` template filled from the stored config; its ``{=field}`` placeholders are left for the server.
-
-    A path holds a string or nothing: anything else, or a string that holds a
-    brace (it could pass for a placeholder the server fills), makes no key.
-    With ``keep_references``, a value whose only braces are ``${ROCKETRIDE_*}``
-    references (:func:`_run_filled`) is kept as written, for a run to fill.
-
-    Args:
-        template: The rule's template.
-        config: The stored (old) config.
-        keep_references: Keep a run-filled value's references as written.
-
-    Returns:
-        The text, or None when the template is no string or a value cannot be read as one.
-    """
-    if not isinstance(template, str):
-        return None
-    failed = False
-
-    def fill(match: 're.Match[str]') -> str:
-        nonlocal failed
-        connection, path, default = match.group(1), match.group(2), match.group(3)
-        if connection:
-            return match.group(0)
-        value = _get_path(config, path)
-        if value is None:
-            return default or ''
-        if keep_references and _run_filled(value):
-            return value
-        if not isinstance(value, str) or '{' in value or '}' in value:
-            failed = True
-            return ''
-        return value
-
-    text = _STATE_PLACEHOLDER.sub(fill, template)
-    return None if failed else text
-
-
 #: The members a ``legacy.scopeFromPaths`` rule has.
 SCOPE_RULE_MEMBERS = frozenset({'field', 'from', 'message'})
 
@@ -1138,43 +1087,6 @@ def _conditional_drops(entries: Any, schema: Mapping[str, Any]) -> Dict[str, Any
         except ValueError:
             continue
     return found
-
-
-#: The block of a stored config that holds its secret settings encrypted: ``{"secure": [paths], "token": ...}``.
-SECURE_PARAMETERS = 'secureParameters'
-
-
-def _secure_list(config: Mapping[str, Any]) -> List[str]:
-    """The paths a stored config holds encrypted (its ``secureParameters.secure`` list, plain text), in order."""
-    block = config.get(SECURE_PARAMETERS) if isinstance(config, Mapping) else None
-    listed = block.get('secure') if isinstance(block, Mapping) else None
-    return [path for path in listed if isinstance(path, str)] if isinstance(listed, list) else []
-
-
-def _sealed_named(config: Mapping[str, Any], key: str, active: Set[str]) -> bool:
-    """
-    Whether the stored config holds ``key`` encrypted where it takes effect: stored, its value unreadable.
-
-    Read where :func:`_values_named` reads a plain value: a dotted ``key`` at exactly that path; a short
-    one at the root (alone, or a dotted path ending in it) or in a block in ``active``.
-
-    Args:
-        config: The stored config.
-        key: The key's short name, or a dotted path.
-        active: The names of the blocks that take effect (``_Component.active_blocks``).
-
-    Returns:
-        True when a listed path names it.
-    """
-    for path in _secure_list(config):
-        if '.' in key:
-            if path == key:
-                return True
-            continue
-        segments = path.split('.')
-        if segments[-1] == key and (len(segments) == 1 or segments[0] in active):
-            return True
-    return False
 
 
 def scope_rule_problems(rule: Any, plan: _Plan, dropped: Iterable[Any] = ()) -> List[str]:
@@ -1305,6 +1217,93 @@ def clamped_rule_problems(rule: Any, plan: _Plan) -> List[str]:
     ]
 
 
+def selected_by_rule_problems(rule: Any, plan: _Plan) -> List[str]:
+    """
+    What is wrong with a ``legacy.selectedBy`` rule, read against the node's schema.
+
+    A well-formed rule is a non-empty map of old key names, each to a branch of
+    the primary selector that reads the key while no other branch and no root
+    setting does: that branch is the one place its value takes effect. The
+    converter skips an entry that is not (``_Component._selected_by``); CI runs
+    this check over every shipped services file.
+
+    Args:
+        rule: The rule as the services file holds it.
+        plan: The node's schema, indexed (``_index_schema``).
+
+    Returns:
+        The problems, one line each; empty when the rule is well formed.
+    """
+    if not isinstance(rule, dict) or not rule:
+        return ['not a non-empty map of key names to branches']
+    primary = plan.primary
+    if primary is None:
+        return ['the schema has no selector whose branch it could choose']
+    problems: List[str] = []
+    for name, branch in rule.items():
+        if not isinstance(branch, str) or branch not in primary.branches:
+            problems.append(f'{name!r}: {branch!r} is no branch of {primary.name!r}')
+            continue
+        readers = sorted(other for other, leaves in primary.branches.items() if name in leaves)
+        if name in plan.root_leaves or readers != [branch]:
+            problems.append(f'{name!r} is no setting that branch {branch!r} alone reads (read by {readers})')
+    return problems
+
+
+def _named_leaves(plan: _Plan, name: str) -> List[_Leaf]:
+    """
+    Every leaf of the schema by its short name: the root's and those of every branch of every selector.
+
+    Args:
+        plan: The node's schema, indexed (``_index_schema``).
+        name: The setting's short name.
+
+    Returns:
+        The leaves of that name; empty when the schema has none.
+    """
+    found = [plan.root_leaves[name]] if name in plan.root_leaves else []
+    for selector in plan.selectors:
+        found.extend(leaves[name] for leaves in selector.branches.values() if name in leaves)
+    return found
+
+
+def keep_empty_rule_problems(rule: Any, plan: _Plan) -> List[str]:
+    """
+    What is wrong with a ``legacy.keepEmpty`` rule, read against the node's schema.
+
+    A well-formed rule is a non-empty list of setting short names, each a leaf
+    of the schema on which an empty string differs from the default and is
+    taken (``_empty_is_a_value``, wherever the schema declares that name). The
+    converter skips an entry that is not (``_Component._keeps_empty``); CI
+    runs this check over every shipped services file.
+
+    Args:
+        rule: The rule as the services file holds it.
+        plan: The node's schema, indexed (``_index_schema``).
+
+    Returns:
+        The problems, one line each; empty when the rule is well formed.
+    """
+    if not isinstance(rule, list) or not rule:
+        return ['not a non-empty list of setting names']
+    problems: List[str] = []
+    for name in rule:
+        if not isinstance(name, str):
+            problems.append(f'{name!r} is not a setting name')
+            continue
+        leaves = _named_leaves(plan, name)
+        if not leaves:
+            problems.append(f'{name!r} is no setting of the schema')
+            continue
+        refused = sorted(leaf.path for leaf in leaves if not _empty_is_a_value(leaf.descriptor))
+        if refused:
+            problems.append(
+                f'{name!r} takes no empty string over its default at {refused} '
+                '(a free-text string with a non-empty default, no choices, pattern, minimum length or requirement)'
+            )
+    return problems
+
+
 # ============================================================================
 # One component
 # ============================================================================
@@ -1319,6 +1318,8 @@ class _Component:
         self.schema = schema
         self.legacy = legacy
         self.plan = _index_schema(schema)
+        # The stored key whose own value chose the primary branch through legacy.selectedBy, if one did
+        self.lifted_key: Optional[str] = None
         self.warnings: List[str] = []
         self.errors: List[str] = []
         self.profiles: Dict[str, Dict[str, Any]] = {
@@ -1418,26 +1419,6 @@ class _Component:
         elif self.selector_key not in config and isinstance(self.legacy.get('default'), str):
             names.add(self.legacy['default'])
         return names
-
-    def _holds_an_encrypted_dropped_key(self, config: Mapping[str, Any]) -> bool:
-        """
-        Whether the config holds, encrypted, a key the node drops: a sign it was saved before the conversion.
-
-        A listed path a plain ``legacy.dropped`` entry names (whole or by its last
-        segment), or one a conditional entry drops in this config
-        (:meth:`conditional_secure_paths`, read after :meth:`settle_dropped`).
-        The encrypted twin of :meth:`current_less_dropped`'s plaintext evidence.
-
-        Args:
-            config: The stored config.
-
-        Returns:
-            True when such a path is listed.
-        """
-        listed = _secure_list(config)
-        if any(path in self.always or path.split('.')[-1] in self.always for path in listed):
-            return True
-        return bool(self.conditional_secure_paths(config))
 
     def _reads_as_current(self, config: Mapping[str, Any]) -> bool:
         """
@@ -1563,14 +1544,8 @@ class _Component:
             # written). Read only for a config saved before the conversion: a current one without
             # the key cannot be told from one saved after the node lost it
             absent = rule.get('absent')
-            # A key held encrypted was stored: its value is sealed, not absent, so the default
-            # never stands in for it (the refusal cannot read it, and judges nothing)
-            if not values and isinstance(absent, str) and absent.strip() and not _sealed_named(config, key, active):
-                if (
-                    self.is_old_shape(config)
-                    or self.current_less_dropped(config) is not None
-                    or self._holds_an_encrypted_dropped_key(config)
-                ):
+            if not values and isinstance(absent, str) and absent.strip():
+                if self.is_old_shape(config) or self.current_less_dropped(config) is not None:
                     values = [absent]
             for value in values:
                 text = _endpoint_text(value)
@@ -1709,26 +1684,7 @@ class _Component:
             has no rule, the rule is malformed, a required value is missing,
             or a value it reads is no string.
         """
-        rule = self.legacy.get('stateKey')
-        if not isinstance(rule, dict) or set(rule) - STATE_KEY_RULE_MEMBERS:
-            return None
-        required = rule.get('requires', [])
-        if not isinstance(required, list) or not all(isinstance(path, str) for path in required):
-            return None
-        if any(not isinstance(_get_path(config, path), str) or not _get_path(config, path) for path in required):
-            return None
-        key = _state_template(rule.get('key'), config)
-        store = _state_template(rule.get('store'), config)
-        if not key or store is None:
-            return None
-        if store_pattern(store):
-            patterns = [store_pattern(store)]
-        else:
-            fallback = rule.get('storeWhenEmpty')
-            if not isinstance(fallback, list) or not all(isinstance(entry, str) and entry for entry in fallback):
-                return None
-            patterns = [entry.lower() for entry in fallback]
-        return {'key': key, 'store': patterns}
+        return make_state_key(self.legacy.get('stateKey'), config)
 
     def state_key_deferred(self, config: Mapping[str, Any]) -> Optional[Tuple[Dict[str, Any], str]]:
         """
@@ -1766,13 +1722,13 @@ class _Component:
             return None
 
         def read(template: str) -> List[str]:
-            return [match.group(2) for match in _STATE_PLACEHOLDER.finditer(template) if not match.group(1)]
+            return [match.group(2) for match in STATE_PLACEHOLDER.finditer(template) if not match.group(1)]
 
         if not set(read(store_template)) <= set(read(key_template)):
             return None
-        filled = [path for path in read(key_template) if _run_filled(_get_path(config, path))]
-        key = _state_template(key_template, config, keep_references=True)
-        if not filled or not key or _state_template(store_template, config, keep_references=True) is None:
+        filled = [path for path in read(key_template) if run_filled(_get_path(config, path))]
+        key = state_template(key_template, config, keep_references=True)
+        if not filled or not key or state_template(store_template, config, keep_references=True) is None:
             return None
         return {'key': key}, filled[0]
 
@@ -1807,7 +1763,7 @@ class _Component:
         for template in (rule.get('key'), rule.get('store')):
             if not isinstance(template, str):
                 continue
-            for match in _STATE_PLACEHOLDER.finditer(template):
+            for match in STATE_PLACEHOLDER.finditer(template):
                 if match.group(1):
                     continue
                 value = _get_path(config, match.group(2))
@@ -2135,9 +2091,6 @@ class _Component:
         kept: Dict[str, Any] = {}
         gone: List[str] = []
         for key, value in config.items():
-            if key == SECURE_PARAMETERS:
-                kept[key] = value
-                continue
             if isinstance(key, str) and self._drops(key, None, names, active):
                 gone.append(key)
                 continue
@@ -2165,98 +2118,9 @@ class _Component:
             return True
         return self._is_dropped(key, block, names - self.always) and (block is None or block in active)
 
-    def conditional_secure_paths(self, config: Mapping[str, Any]) -> List[str]:
-        """
-        The paths in a stored config's ``secureParameters`` list whose conditional ``legacy.dropped`` key goes here.
-
-        A ``"secret": true`` key a saved pipe holds sits in
-        ``secureParameters`` (its path in the ``secure`` list), and the
-        engine's decrypt restores every listed path into the node's config.
-        A conditional key is still a setting of the schema, so
-        :func:`_strip_secure_paths` strips its path only when told (its
-        ``also``): at the root, or in a block that takes effect (M2), never in
-        a block of another mode, which keeps it. Read after
-        :meth:`settle_dropped`.
-
-        Args:
-            config: The stored config.
-
-        Returns:
-            The paths, in the list's order.
-        """
-        names = self.dropped - self.always
-        if not names:
-            return []
-        active = self._conditional_drop_blocks(config)
-        return [
-            path
-            for path in _secure_list(config)
-            if (
-                self._drops(path, None, names, active)
-                if '.' not in path
-                else self._drops(path.rsplit('.', 1)[1], path.rsplit('.', 1)[0], names, active)
-            )
-        ]
-
     def taken_here(self, paths: Iterable[str]) -> str:
         """' in this configuration' when one of ``paths`` goes on a conditional ``legacy.dropped`` entry, else ''."""
         return ' in this configuration' if any(self.dropped_on_condition(path) for path in paths) else ''
-
-    def split_secured(self, stripped: Iterable[str], also: Iterable[str]) -> Tuple[List[str], List[str]]:
-        """
-        The encrypted paths a strip removed: ``(the keys the node dropped, the settings it could not carry over)``.
-
-        A path ``legacy.dropped`` names (whole, bare or block-qualified, or by
-        its last segment, as :func:`_strip_secure_paths` matches it), or a
-        conditional key this config drops (``also``), was a key the node no
-        longer takes: a connection holds it now. Any other went because the
-        schema no longer declares a setting at that path: one the node may
-        still have under another name, whose ciphertext cannot be moved there.
-
-        Args:
-            stripped: The paths :func:`_strip_secure_paths` removed, in its order.
-            also: The conditional paths it was told to remove.
-
-        Returns:
-            The two lists, each in the order given.
-        """
-        forced = set(also)
-        keys = [
-            path for path in stripped if path in forced or path in self.dropped or path.split('.')[-1] in self.dropped
-        ]
-        return keys, [path for path in stripped if path not in keys]
-
-    def carry_notices(self, lost: Iterable[str]) -> List[str]:
-        """
-        One notice per encrypted setting a conversion could not carry over (:meth:`split_secured`), naming no value.
-
-        Its new name is ``legacy.renamed``'s target when the table maps the
-        old path (whole or by its last segment); else, for a path in an old
-        block (an old profile's ``default.credentialMap``), the setting the
-        rest of it names when the node still declares it (``credentialMap``):
-        the engine seals each value under its path, so the ciphertext cannot
-        be moved there without decrypting. Else the person is asked to enter
-        it again only if the node still needs it.
-
-        Args:
-            lost: The paths.
-
-        Returns:
-            The notices, in the order given.
-        """
-        renamed = self.legacy.get('renamed') or {}
-        declared = self.declared_paths()
-        notes: List[str] = []
-        for path in lost:
-            rule = next((renamed[name] for name in (path, path.split('.')[-1]) if name in renamed), None)
-            target = rule if isinstance(rule, str) else rule.get('to') if isinstance(rule, dict) else None
-            if not (isinstance(target, str) and target) and '.' in path and path.split('.', 1)[1] in declared:
-                target = path.split('.', 1)[1]
-            if isinstance(target, str) and target:
-                notes.append(f'{path} could not be carried over: enter {target} again')
-            else:
-                notes.append(f'{path} could not be carried over: if this node still needs it, enter it again')
-        return notes
 
     def _less_dropped(self, config: Mapping[str, Any]) -> Optional[Tuple[Dict[str, Any], List[str]]]:
         """
@@ -2391,18 +2255,6 @@ class _Component:
         if isinstance(profile, str) and self.selector_key not in view:
             mapped = (self.legacy.get('profileMap') or {}).get(profile)
             view[self.selector_key] = mapped if isinstance(mapped, str) else profile
-        # A key the old pipe holds encrypted, at the root or in its profile's block, is set
-        secured = [
-            path.rsplit('.', 1)[-1]
-            for path in _secure_list(config)
-            if '.' not in path or path.rsplit('.', 1)[0] == profile
-        ]
-        if secured:
-            view[SECURE_PARAMETERS] = {'secure': secured}
-            # The pipe's own encrypted value, not the profile's default the old merge put there
-            for key in secured:
-                if key in from_profile:
-                    view.pop(key, None)
         return view
 
     # ---- flatten ------------------------------------------------------------
@@ -2448,7 +2300,7 @@ class _Component:
                 continue
             if key in COMBO_BLOCKS or key.split('.')[-1] in leaves or key in self.profiles or key in OWNED_KEYS:
                 # A block with its own meaning: a deleted combo, an object/open-group leaf, a
-                # profile, or the engine's secureParameters, which is copied as stored
+                # profile, or a key the resolver treats as not the node's (OWNED_KEYS)
                 continue
             del user[key]
             for inner, inner_value in value.items():
@@ -2494,6 +2346,49 @@ class _Component:
                 return mapped
         return None
 
+    def _selected_by(
+        self,
+        branches: Mapping[str, Any],
+        values: Mapping[str, Any],
+        user: Mapping[str, Any],
+        from_profile: Set[str],
+    ) -> Optional[str]:
+        """
+        The primary branch ``legacy.selectedBy`` names for a key the user set, or None.
+
+        The rule maps an old key to the one branch of the primary selector
+        that still reads it (``{"max_context_tokens": "manual"}``). The old
+        node read the key under every profile; filed under a branch the pipe
+        does not select, the value would be kept but never run. The user's own
+        value (not the profile's, and not an empty one) that differs from the
+        profile's value for the key selects the branch. A malformed entry, or
+        one naming no branch, is skipped (``selected_by_rule_problems``, which
+        CI runs).
+
+        Args:
+            branches: The primary selector's branches.
+            values: The old profile's values.
+            user: The flattened config.
+            from_profile: The keys whose value came only from the profile.
+
+        Returns:
+            The branch, or None when no entry applies.
+        """
+        rule = self.legacy.get('selectedBy')
+        if not isinstance(rule, dict):
+            return None
+        for name, branch in rule.items():
+            if not isinstance(name, str) or not isinstance(branch, str) or branch not in branches:
+                continue
+            for key, value in user.items():
+                if key in from_profile or key.split('.')[-1] != name:
+                    continue
+                if value is None or value == '' or value == values.get(name):
+                    continue
+                self.lifted_key = key
+                return branch
+        return None
+
     def choose_primary(
         self, selector: _Selector, profile: Optional[str], user: Dict[str, Any], from_profile: Set[str]
     ) -> Optional[str]:
@@ -2504,6 +2399,13 @@ class _Component:
         own = self._user_value_for(selector, user, profile, from_profile)
         if own is not None:
             return own
+        # 1b. A key the old node read under every profile that one branch alone reads now
+        #     (legacy.selectedBy): the user's own value, other than the profile's, takes
+        #     effect only there, so it selects that branch rather than being filed under it
+        #     unread (a context optimizer's max_context_tokens under its auto profile)
+        lifted = self._selected_by(branches, values, user, from_profile)
+        if lifted is not None:
+            return lifted
         # 2. The hand-verified map, the profile name, the profile's own value
         if profile is not None:
             mapped = (self.legacy.get('profileMap') or {}).get(profile)
@@ -2570,18 +2472,27 @@ class _Component:
 
     # ---- place --------------------------------------------------------------
 
-    def secret_paths(self) -> Set[str]:
-        """The paths of every ``"secret": true`` setting the node's schema declares, root and branch alike."""
-        leaves = [*self.plan.root_leaves.values()]
-        leaves.extend(leaf for s in self.plan.selectors for branch in s.branches.values() for leaf in branch.values())
-        return {leaf.path for leaf in leaves if leaf.descriptor.get('secret') is True}
+    def _keeps_empty(self, leaf: _Leaf) -> bool:
+        """
+        Whether a stored empty string is written out on ``leaf``, rather than omitted.
 
-    def declared_paths(self) -> Set[str]:
-        """The paths of every setting the node's schema declares, root and branch alike, secret or not, selectors too."""
-        leaves = [*self.plan.root_leaves.values()]
-        leaves.extend(leaf for s in self.plan.selectors for branch in s.branches.values() for leaf in branch.values())
-        # A selector is a setting too: a formerly encrypted one (a stored mode) keeps its value
-        return {leaf.path for leaf in leaves} | {selector.path for selector in self.plan.selectors}
+        Only on a leaf the node's ``legacy.keepEmpty`` names, by its short name,
+        and that still takes an empty string over its default
+        (``_empty_is_a_value``): what an empty string meant to the old node
+        (the langchain splitter's ``separator``: LangChain's own default) is
+        verified by hand. A malformed rule keeps nothing
+        (``keep_empty_rule_problems``, which CI runs).
+
+        Args:
+            leaf: The leaf the stored empty string would be written on.
+
+        Returns:
+            True when the empty string is kept.
+        """
+        rule = self.legacy.get('keepEmpty')
+        if not isinstance(rule, list) or not any(name == leaf.name for name in rule if isinstance(name, str)):
+            return False
+        return _empty_is_a_value(leaf.descriptor)
 
     def _is_dropped(self, key: str, profile: Optional[str], names: Optional[Set[str]] = None) -> bool:
         dropped = self.dropped if names is None else names
@@ -2665,6 +2576,7 @@ class _Component:
         named = (rule.get('field'), rule.get('from')) if isinstance(rule, dict) else ()
         scope_arrays = {name for name in named if isinstance(name, str)}
         scope_written: Dict[str, Any] = {}
+        lifted_paths: Set[str] = set()
         # The scope word legacy.doorScope wrote (an old empty scope is '@org') is written out even when it equals
         # the default: the pipe names the database it reached, never leaving it to a default that may change
         door_rule = self.legacy.get('doorScope')
@@ -2727,6 +2639,7 @@ class _Component:
             if leaf is None or (target != key and leaf.path != target):
                 exact = next((entry for entry in leaves.values() if entry.path == target), None)
                 leaf = exact or leaf
+            takes_effect = leaf is not None
             if leaf is None:
                 # A key of a branch other than the chosen one: the resolver keeps
                 # it under its own branch, unvalidated, so switching back finds it
@@ -2765,7 +2678,12 @@ class _Component:
                         f'{leaf.name}={value!r} is fixed by the node now ({leaf.descriptor.get("default")!r}); the stored value was dropped'
                     )
                 continue
-            if value == '' or value is None:
+            if value is None:
+                continue
+            # An empty string the old node ran on is kept where the node's legacy.keepEmpty
+            # names the leaf and omitting it would run the new default instead (the splitter's
+            # empty separator); anywhere else, or in a branch the pipe does not select, it goes
+            if value == '' and not (takes_effect and self._keeps_empty(leaf)):
                 continue
             if leaf.open_group:
                 if value:  # an empty group is the editor's stub, not a value
@@ -2774,6 +2692,15 @@ class _Component:
             value, note = _coerce(value, leaf.descriptor)
             if note:
                 self.warnings.append(f'{leaf.name}: {note}')
+            # The value that chose the branch (legacy.selectedBy) is what the old node ran on: it is
+            # written even at the new default, and no other stored key (a block the old profile
+            # never read) overwrites it
+            if leaf.path in lifted_paths:
+                continue
+            if key == self.lifted_key:
+                lifted_paths.add(leaf.path)
+                _set_path(out, leaf.path, value)
+                continue
             if _is_default(value, leaf.descriptor) and leaf.path not in scope_arrays and leaf.path not in door_words:
                 continue
             if leaf.path in scope_arrays and leaf.path in scope_written and scope_written[leaf.path] != value:
@@ -2796,238 +2723,27 @@ class _Component:
 
 
 # ============================================================================
-# A stored pin, checked at a run (O14/A9)
-# ============================================================================
-
-
-def state_key_rule(provider: Any) -> Optional[Dict[str, Any]]:
-    """
-    The ``legacy.stateKey`` rule of a node's service, or None (no provider, no rule, or a node the server cannot read).
-
-    A node that declares ``"sync"`` has no rule here: a pin carries a
-    caller-typed accessKeyId into the endpoint subkey, which is harmless only
-    while the node never opens the key store every caller shares (the engine
-    opens it for sync endpoints alone). CI refuses such a rule in a shipped
-    services file (test_task_convert's _state_key_rule_problems); this refuses
-    it at run time for a node deployed outside them, so its pin fills nothing.
-
-    Args:
-        provider: The component's provider.
-
-    Returns:
-        The rule as the services file declares it; None for a sync node.
-    """
-    if not isinstance(provider, str) or not provider:
-        return None
-    try:
-        _schema, raw = default_schema_lookup(provider)
-    except Exception:
-        return None
-    legacy = raw.get('legacy') if isinstance(raw, dict) else None
-    rule = legacy.get('stateKey') if isinstance(legacy, dict) else None
-    capabilities = raw.get('capabilities') if isinstance(raw, dict) else None
-    if isinstance(capabilities, list) and 'sync' in capabilities:
-        return None
-    return rule if isinstance(rule, dict) else None
-
-
-#: The longest pin key read back by a template of several captures: a real one is an account and a suffix. The bound
-#: keeps the decoding's search small whatever an author writes into the pin; a one-capture key (a URL) needs no search.
-_PIN_KEY_MAX = 2048
-
-#: The most decodings of one key tried: each is a way the template's literal text can separate its values.
-_PIN_DECODINGS_MAX = 64
-
-
-def _pin_decodings(template: str, key: str) -> Iterator[Tuple[List[str], List[str]]]:
-    """
-    Every way ``key`` reads as ``template`` filled: the paths, and a brace-free value for each, in order.
-
-    The template is literal text, ``{=field}`` tokens (literal too) and
-    ``{path}`` captures. A value may contain the very text that separates it
-    from the next (a ``/`` in an Azure ``endpointSuffix``), so no single
-    split is right in advance: each one the literals allow is yielded,
-    shortest first values first, and the caller keeps the one the rule
-    fills back into this key. A value holds no brace, so a scan stops at
-    the first ``{`` or ``}`` in the key: a key with a stray brace has no
-    decoding, at no cost beyond reading it once.
-
-    Args:
-        template: The rule's key template.
-        key: The stored pin's key.
-
-    Yields:
-        ``(paths, values)``, at most ``_PIN_DECODINGS_MAX`` of them.
-    """
-    parts: List[Tuple[str, Optional[str]]] = []  # (literal text before, the capture's path or None at the end)
-    paths: List[str] = []
-    at, literal = 0, ''
-    for match in _STATE_PLACEHOLDER.finditer(template):
-        literal += template[at : match.start()]
-        if match.group(1):
-            literal += match.group(0)
-        else:
-            parts.append((literal, match.group(2)))
-            paths.append(match.group(2))
-            literal = ''
-        at = match.end()
-    tail = literal + template[at:]
-    yielded = 0
-
-    def walk(index: int, pos: int, values: List[str]) -> Iterator[List[str]]:
-        nonlocal yielded
-        if yielded >= _PIN_DECODINGS_MAX:
-            return
-        if index == len(parts):
-            if key[pos:] == tail:
-                yielded += 1
-                yield list(values)
-            return
-        before, _path = parts[index]
-        if not key.startswith(before, pos):
-            return
-        start = pos + len(before)
-        # A value ends before a brace: it never spans one
-        brace = min((i for i in (key.find('{', start), key.find('}', start)) if i >= 0), default=len(key))
-        if index + 1 == len(parts):
-            # The last value ends where the tail begins: one place, no search
-            end = len(key) - len(tail)
-            if start <= end <= brace:
-                yield from walk(index + 1, end, values + [key[start:end]])
-            return
-        after = parts[index + 1][0]
-        # Each place the next literal begins is a possible end; with no literal between two values, each position is
-        end = start if not after or key.startswith(after, start) else key.find(after, start + 1)
-        while 0 <= end <= brace and yielded < _PIN_DECODINGS_MAX:
-            yield from walk(index + 1, end, values + [key[start:end]])
-            end = key.find(after, end + 1) if after else end + 1
-
-    # One capture reads in one place, at no cost beyond reading the key (an S3 url of any length); only a
-    # search between several captures is bounded by the key's length
-    if len(parts) > 1 and len(key) > _PIN_KEY_MAX:
-        return
-    for values in walk(0, 0, []):
-        yield paths, values
-
-
-#: What a run logs when a stored pin is not one the conversion makes (``task_credentials.fill_state_key``); a
-#: conversion notice quotes it for a kept key the run will refuse
-PIN_NOT_CONVERTERS = 'A stored endpoint key pin is not one the conversion makes; the node keys by its connection'
-
-
-def _capture_separators(template: str) -> List[str]:
-    """
-    The literal text between two consecutive ``{path}`` captures of a key template, each once, in order.
-
-    A value holding one of them can split at it another way (:func:`_pin_decodings`), so the key may read back more
-    than one way. A template of one capture has none.
-
-    Args:
-        template: The rule's key template.
-
-    Returns:
-        The separators; empty for a template of one capture.
-    """
-    separators: List[str] = []
-    literal, seen, at = '', False, 0
-    for match in _STATE_PLACEHOLDER.finditer(template):
-        literal += template[at : match.start()]
-        at = match.end()
-        if match.group(1):
-            literal += match.group(0)
-            continue
-        if seen and literal and literal not in separators:
-            separators.append(literal)
-        seen, literal = True, ''
-    return separators
-
-
-def converter_pin(rule: Any, pin: Any) -> bool:
-    """Whether a stored pin is exactly one this rule's conversion makes (:func:`pin_store` gives its store)."""
-    return pin_store(rule, pin) is not None
-
-
-def pin_store(rule: Any, pin: Any) -> Optional[List[str]]:
-    """
-    The store patterns a stored pin holds for, when the pin is exactly one this rule's conversion makes (O14/A9).
-
-    A pin sits in the node's config, which a pipe's author can write. The
-    key it fills is the endpoint's subkey: the authority of every object URL
-    the node makes and the service's ``key``. (The converted store nodes,
-    objstore and azure, declare no ``sync`` capability, so the engine opens
-    no key store under it.) A pin of the author's own making could name
-    another store's key while matching the author's own connection. Only the
-    conversion's own pins are taken: the key is parsed back through the
-    rule's key template (each ``{path}`` a brace-free value, each
-    ``{=field}`` as written), and the rule's own ``state_key`` over those
-    values must give this very key and these very store patterns. A pin with
-    no ``store`` (:meth:`_Component.state_key_deferred`: a key a run filled
-    from a variable) takes the store the rule makes from its key; its key
-    must still be exactly the rule's, and a reference a run left unfilled
-    (the variable unset) holds a brace, so it parses as no key.
-
-    Args:
-        rule: The node's ``legacy.stateKey`` rule (:func:`state_key_rule`).
-        pin: The stored pin: ``{"key": template, "store": [patterns]}``.
-
-    Returns:
-        The patterns for a pin the rule makes; None for anything else, a
-        missing rule included.
-    """
-    if not isinstance(rule, dict) or not isinstance(pin, Mapping):
-        return None
-    template, key, store = rule.get('key'), pin.get('key'), pin.get('store')
-    if not isinstance(template, str) or not isinstance(key, str):
-        return None
-    if 'store' in pin and not isinstance(store, list):
-        return None
-    if isinstance(store, list):
-        # An exact host saved before store_pattern dropped a trailing dot (minio.example.com.) reads as it reads
-        # now; a .suffix entry is compared as saved, so a saved pin never widens its store
-        store = [
-            (store_pattern(entry) or entry) if isinstance(entry, str) and not entry.startswith('.') else entry
-            for entry in store
-        ]
-    component = _Component('pin', 'pin', {}, {'stateKey': rule})
-    stores: List[List[str]] = []
-    readings = 0
-    for paths, values in _pin_decodings(template, key):
-        readings += 1
-        config: Dict[str, Any] = {}
-        consistent = True
-        for path, value in zip(paths, values):
-            known = _get_path(config, path)
-            if known is not None and known != value:
-                consistent = False
-                break
-            _set_path(config, path, value)
-        if not consistent:
-            continue
-        made = component.state_key(config)
-        if made is None or made['key'] != key:
-            continue
-        if 'store' in pin:
-            if made['store'] == store:
-                return store
-        elif made['store'] not in stores:
-            stores.append(made['store'])
-    # A pin with no store takes the store its key makes, only when every reading of the key makes the same one: a
-    # key whose readings reached the cap may have one never read that makes another store, so it takes none
-    if readings >= _PIN_DECODINGS_MAX:
-        return None
-    return stores[0] if len(stores) == 1 else None
-
-
-# ============================================================================
 # The pipeline
 # ============================================================================
 
 
-def _note(entries: List[Dict[str, Any]], component_id: Optional[str], message: str) -> None:
+def _note(entries: List[Dict[str, Any]], component_id: Optional[str], message: str) -> Dict[str, Any]:
+    """
+    Append one ``{message, id}`` entry to a conversion's warnings or errors.
+
+    Args:
+        entries: The list to append to.
+        component_id: The component the entry names, or None for the pipeline.
+        message: The entry's text.
+
+    Returns:
+        The entry appended.
+    """
     entry: Dict[str, Any] = {'message': message}
     if component_id is not None:
         entry['id'] = component_id
     entries.append(entry)
+    return entry
 
 
 def _pinned(
@@ -3063,12 +2779,12 @@ def _pinned(
             )
             # A value holding the text between two of the key's values reads back more than one way, and the run
             # refuses the key (R507: Azure's endpointSuffix with a '/'): said, never "kept" when it is not
-            separators = _capture_separators(worker.legacy['stateKey']['key'])
+            separators = capture_separators(worker.legacy['stateKey']['key'])
             if separators:
                 named = ' or '.join(f"'{text}'" for text in separators)
                 note += (
                     f', and only while that value holds no {named}: one holding it reads back more than one way, '
-                    f'so the run refuses the key ("{PIN_NOT_CONVERTERS}") and the node scans its store in full once'
+                    f'so the run refuses the key ("{PIN_REFUSED}") and the node scans its store in full once'
                 )
             notes.append(note)
         else:
@@ -3138,6 +2854,123 @@ def pipeline_name_for(name_hint: Any, project_id: Any) -> str:
     return DEFAULT_PIPELINE_NAME
 
 
+#: What a value-free conversion notice says of a component the conversion changed, and of one it refused
+#: (``value_free_entries``): the component is named, nothing it holds is quoted.
+CONVERTED_VALUE_FREE = '{component}: its configuration was saved in an older format and was converted'
+REFUSED_VALUE_FREE = '{component}: its configuration does not convert to the current format'
+PIPELINE_CONVERTED_VALUE_FREE = 'the pipeline was saved in an older format and was converted'
+
+
+def value_free_entries(result: ConvertResult) -> Tuple[Dict[int, Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    The conversion's warnings and errors rebuilt to name components and settings only, never a stored value.
+
+    For a reply to a caller who never held the pipe (validate by app
+    reference): a converter message may quote what the pipe holds (a
+    legacy.warn rule's value, a clamped number, a profile's custom model id,
+    a scope path, the resolver's own text), so no message text is reused.
+    Each entry is built from structure alone: a sealed block's notice names
+    its component and the settings lost (paths from the block's own list,
+    which hold no value), every other warning says its component was
+    converted, and every error says its component does not convert.
+
+    Args:
+        result: The conversion.
+
+    Returns:
+        ``(errors, warnings)``: ``id(original error entry) -> its value-free
+        entry``, to replace each in a reply that already carries it; and the
+        warnings, value-free, in their order.
+    """
+    sealed = {id(entry): (label, settings) for entry, label, settings in result.sealed}
+
+    def rebuilt(entry: Dict[str, Any], kind: str) -> Dict[str, Any]:
+        component = entry.get('id')
+        if kind == 'warning' and id(entry) in sealed:
+            label, settings = sealed[id(entry)]
+            if settings is None:
+                message = SEALED_REMOVED_UNLISTED.format(component=label)
+            else:
+                message = SEALED_REMOVED.format(component=label, settings=settings)
+        elif component is None:
+            message = PIPELINE_CONVERTED_VALUE_FREE
+        else:
+            template = CONVERTED_VALUE_FREE if kind == 'warning' else REFUSED_VALUE_FREE
+            message = template.format(component=_named_text(str(component)))
+        return {**({'id': component} if component is not None else {}), 'message': message}
+
+    errors = {id(entry): rebuilt(entry, 'error') for entry in result.errors}
+    # Several notices of one component rebuild to one sentence: it is said once
+    warnings: List[Dict[str, Any]] = []
+    for entry in result.warnings:
+        said = rebuilt(entry, 'warning')
+        if said not in warnings:
+            warnings.append(said)
+    return errors, warnings
+
+
+def _drop_component_sealed(
+    result: ConvertResult, component: Dict[str, Any], component_id: str, raw: Any, schema: Any
+) -> None:
+    """
+    Remove a component's sealed blocks, unopened, and say what was lost: by its legacy selector when known.
+
+    Named by the settings lost, never a value; a block whose every listed setting has its plain value
+    beside it loses nothing, so it goes without a notice. The label is the stored name, cleaned as the
+    paths are (it reaches a log line too). With no definition (an unknown node) the default selector
+    key is read and no setting is marked required or optional.
+
+    Args:
+        result: The conversion, whose warnings, ``sealed`` and ``touched`` this updates.
+        component: The component, whose config is replaced when a block went.
+        component_id: Its id.
+        raw: Its raw definition (with its ``legacy`` block), or None.
+        schema: Its resolved schema, or None.
+    """
+    config = component.get('config')
+    if not isinstance(config, dict):
+        return
+    legacy = raw.get('legacy') if isinstance(raw, dict) else None
+    selector_key = (legacy.get('selector') if isinstance(legacy, dict) else None) or 'profile'
+    default_profile = legacy.get('default') if isinstance(legacy, dict) else None
+    unsealed, lost = _drop_sealed(config, selector_key, default_profile)
+    if unsealed == config:
+        return
+    label = _named_text(component.get('name') if isinstance(component.get('name'), str) else str(component_id))
+    if lost is None:
+        notice = _note(result.warnings, component_id, SEALED_REMOVED_UNLISTED.format(component=label))
+        result.sealed.append((notice, label, None))
+    elif lost:
+        settings = _settings_text(lost, _required_paths(schema))
+        message = SEALED_REMOVED.format(component=label, settings=settings)
+        result.sealed.append((_note(result.warnings, component_id, message), label, settings))
+    component['config'] = unsealed
+    result.touched = True
+
+
+#: The name a single component is converted under (``convert_component``): the conversion never says a
+#: pipeline that was never sent had no name.
+SINGLE_COMPONENT_PIPELINE = 'Component'
+
+
+def convert_component(component: Mapping[str, Any]) -> ConvertResult:
+    """
+    Convert one component as a start would convert it inside a pipeline (the single-component validate form).
+
+    It is converted inside a one-component pipeline that has a name, so the
+    result's warnings are the component's own and never a pipeline-level
+    "had no name" notice for a pipeline the caller never sent.
+
+    Args:
+        component: The component as sent (``id``, ``provider``, ``config``, ...).
+
+    Returns:
+        The conversion of that one-component pipeline: its only component is
+        ``result.pipeline['components'][0]``.
+    """
+    return convert_pipeline({'name': SINGLE_COMPONENT_PIPELINE, 'components': [component]})
+
+
 def convert_pipeline(
     pipeline: Mapping[str, Any], schema_for: Optional[SchemaLookup] = None, *, name_hint: Optional[str] = None
 ) -> ConvertResult:
@@ -3198,6 +3031,9 @@ def convert_pipeline(
             )
             continue
         schema, raw = lookup(provider)
+        # A sealed block an earlier version wrote goes, unopened, from every component before anything
+        # reads its config, an unknown node's too (nothing else of it converts), so none survives
+        _drop_component_sealed(result, component, component_id, raw, schema)
         if schema is None:
             continue  # the engine's structural validation names an unknown node; nothing to convert
         if not isinstance(component.get('name'), str) or not component['name'].strip():
@@ -3206,8 +3042,15 @@ def convert_pipeline(
 
         # The config
         legacy = (raw or {}).get('legacy') if isinstance(raw, dict) else None
+        # A store node's rule is its own member (state_key); the conversion reads it as before
+        rule = raw.get(STATE_KEY_RULE) if isinstance(raw, dict) else None
+        if isinstance(legacy, dict) and isinstance(rule, dict):
+            legacy = {**legacy, 'stateKey': rule}
         config = component.get('config')
-        if not isinstance(legacy, dict) or not isinstance(config, dict):
+        if not isinstance(config, dict):
+            continue
+
+        if not isinstance(legacy, dict):
             continue
         worker = _Component(component_id, provider, schema, legacy)
         if not config:
@@ -3247,50 +3090,22 @@ def convert_pipeline(
             config = clamped
         # A dropped key that said where requests went is named, in either shape, never dropped silently
         notices = [*door_notes, *clamp_notes, *worker.notices(config)]
-        # A dropped key the pipe holds encrypted goes from its secureParameters too, in every
-        # shape: the engine restores each listed path into the node's config at a run. A
-        # conditional one (still a setting of the schema) goes where its when drops it only
-        secrets, declared = worker.secret_paths(), worker.declared_paths()
-        also = worker.conditional_secure_paths(config)
-        credentials = (raw or {}).get('credentials') if isinstance(raw, dict) else None
-        connection = credentials.get('type') if isinstance(credentials, dict) else None
-        connection = connection if isinstance(connection, str) and connection else provider
         less = worker.current_less_dropped(config)
         if less is not None:
             # Current but for keys the node dropped: they go, and nothing else changes
             kept, gone = less
-            kept, secured = _strip_secure_paths(kept, worker.dropped, secrets, declared, also)
-            # A secret the node dropped is named with its connection; one it keeps elsewhere, on its own
-            keys, lost = worker.split_secured(secured, also)
-            removed = [*gone, *keys]
             messages = [
-                f'removed {", ".join(removed)}, which {provider} no longer takes{worker.taken_here(removed)}; '
+                f'removed {", ".join(gone)}, which {provider} no longer takes{worker.taken_here(gone)}; '
                 'the rest of its config is kept as written',
                 *notices,
-                *_secure_notices(provider, connection, kept, keys),
-                *worker.carry_notices(lost),
             ]
             kept, pin_notes = _pinned(kept, worker, config)
             _settle(result, component, component_id, worker, kept, [*messages, *pin_notes])
             continue
         if not worker.is_old_shape(config):
-            # Current: only a scope read from its paths, or a dropped key it holds encrypted,
-            # can change it. Its warn notices are noted as for any other config: legacy.warn
-            # reads current and old alike (R322)
-            current, secured = _strip_secure_paths(config, worker.dropped, secrets, declared, also)
-            keys, lost = worker.split_secured(secured, also)
-            messages = (
-                [
-                    f'removed {", ".join(keys)}, which {provider} no longer takes{worker.taken_here(keys)}; '
-                    'the rest of its config is kept as written'
-                ]
-                if keys
-                else []
-            )
-            messages.extend(
-                [*notices, *_secure_notices(provider, connection, current, keys), *worker.carry_notices(lost)]
-            )
-            _settle(result, component, component_id, worker, current, messages)
+            # Current: only a scope read from its paths can change it. Its warn notices are noted as for
+            # any other config: legacy.warn reads current and old alike
+            _settle(result, component, component_id, worker, config, list(notices))
             continue
         converted = worker.convert(config)
         if worker.errors:
@@ -3299,16 +3114,8 @@ def convert_pipeline(
             for message in worker.errors:
                 _note(result.errors, component_id, message)
             continue
-        # The old block was copied as stored (OWNED_KEYS); its dropped keys go as the plaintext ones did,
-        # then the pin is read: the messages in one order, the pin's last as on every other path
-        converted, secured = _strip_secure_paths(converted, worker.dropped, secrets, declared, also)
-        keys, lost = worker.split_secured(secured, also)
-        messages = [*worker.warnings]
-        if keys:
-            messages.append(f'removed {", ".join(keys)}, which {provider} no longer takes{worker.taken_here(keys)}')
-        messages.extend(
-            [*notices, *_secure_notices(provider, connection, converted, keys), *worker.carry_notices(lost)]
-        )
+        # Then the pin is read: the messages in one order, the pin's last as on every other path
+        messages = [*worker.warnings, *notices]
         converted, pin_notes = _pinned(converted, worker, config)
         _settle(result, component, component_id, worker, converted, [*messages, *pin_notes])
 

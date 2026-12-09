@@ -31,7 +31,7 @@ _MACRO = '$ENV[ROCKETRIDE_OPENAI_KEY]'
 
 def _pipeline(config):
     """One component holding ``config``."""
-    return {'components': [{'id': 'llm_1', 'provider': 'llm_openai', 'config': config}]}
+    return {'schema': 2, 'components': [{'id': 'llm_1', 'provider': 'llm_openai', 'config': config}]}
 
 
 @pytest.mark.parametrize(
@@ -42,8 +42,8 @@ def _pipeline(config):
         ({'apikey': '$ENV[ROCKETRIDE_OPENAI_KEY,ROCKETRIDE_QDRANT_APIKEY]'}, 'config.apikey'),
         # Inside an array, at depth (a tool_http_request header)
         ({'headers': [{'name': 'Authorization', 'value': _MACRO}]}, 'config.headers[0].value'),
-        # Secure parameters ride the component's config
-        ({'secureParameters': {'token': _MACRO}}, 'config.secureParameters.token'),
+        # Inside a nested mapping
+        ({'auth': {'token': _MACRO}}, 'config.auth.token'),
         # Wider than the engine: any case, leading text, an empty %macro% in front of it
         ({'apikey': '$env[ROCKETRIDE_OPENAI_KEY]'}, 'config.apikey'),
         ({'apikey': ' ' + _MACRO}, 'config.apikey'),
@@ -78,7 +78,7 @@ def test_a_value_under_a_key_holding_the_macro_is_named_by_the_keys_position_nev
 
 
 def test_the_pipelines_own_fields_are_read_too():
-    errors = engine_env_macro_errors({'name': _MACRO, 'components': []})
+    errors = engine_env_macro_errors({'schema': 2, 'name': _MACRO, 'components': []})
 
     assert [error['id'] for error in errors] == ['pipeline']
 

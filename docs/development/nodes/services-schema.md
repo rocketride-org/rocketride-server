@@ -24,7 +24,7 @@ trailing commas are allowed, so they cannot be read with a strict JSON parser.
 | Key                   | Required | Purpose                                                                 |
 | --------------------- | :------: | ----------------------------------------------------------------------- |
 | `title`               |    ✓     | Display name shown on the canvas tile.                                   |
-| `protocol`            |    ✓     | Endpoint protocol, e.g. `llm_openai://`.                                 |
+| `protocol`            |    ✓     | Endpoint protocol, e.g. `llm_openai://`. The part before `://` is the node type: one services file per type, in any letter case. A second file naming a type stops the engine's start, naming both files. |
 | `classType`           |    ✓     | What the node is — free-form tags that drive catalog grouping and behavior. In use: `agent`, `audio`, `crewai`, `data`, `database`, `deepagent`, `embedding`, `graph`, `image`, `infrastructure`, `llm`, `memory`, `other`, `preprocessor`, `rerank`, `search`, `source`, `store`, `target`, `text`, `tool`, `video`. May be `[]`. |
 | `capabilities`        |    ✓     | Engine behavior flags, validated against a fixed set: `security`, `filesystem`, `substream`, `network`, `datanet`, `sync`, `internal`, `catalog`, `nomonitor`, `noinclude`, `invoke`, `gpu`, `nosaas`, `focus`, `noremote`, `deprecated`, `experimental`, `debug`. An unknown value is a load error. |
 | `register`            |          | `filter`, `endpoint`, or omitted. Registers a factory of that type.      |
@@ -41,6 +41,7 @@ trailing commas are allowed, so they cannot be read with a strict JSON parser.
 | `properties`          |    ✓     | Ordered list of properties shown in the node's config panel (see below). May be `[]` for a node with no configuration. |
 | `test`                |          | Automated test cases (see [Node Testing](testing.md)).                 |
 | `fulltest`            |          | Extended cases run only by the full test sweep (see [Node Testing](testing.md)). |
+| `stateKeyRule`        |          | Store nodes only: how the endpoint key that names the node's stored scan state is made from its settings, and which store it belongs to (see below). Read by the server only; new nodes do not carry it. |
 | `legacy`              |          | Migration data for a node that existed before this format (see below). Never read by the engine, the resolver, the catalog or the UI; new nodes do not carry it. |
 
 ---
@@ -163,6 +164,57 @@ Each entry is one of:
 
 ---
 
+## `stateKeyRule`: the identity of a store node's stored scan state
+
+A store node (S3 and S3-compatible stores, Azure Blob Storage) keys its delta
+state, and the authority of every object URL it makes, by an endpoint key. A
+node that keeps an endpoint key from before it keyed by its connection holds it
+as a pin in its hidden `stateKey` setting, `{"key": template, "store":
+[patterns]}`: with it the node neither scans its store in full again nor makes
+new object URLs. The services file says how such a key is made, in its
+top-level `stateKeyRule` (Azure Blob Storage's, and the S3 one's
+`storeWhenEmpty`):
+
+```jsonc
+"stateKeyRule": {
+    "requires": ["parameters.accountName"],                                   // optional: no key without these
+    "key": "{parameters.accountName}/{parameters.endpointSuffix|blob.core.windows.net}",
+    "store": "{parameters.accountName}.{parameters.endpointSuffix|blob.core.windows.net}"
+}
+// S3: "storeWhenEmpty": [".amazonaws.com", ".amazonaws.com.cn"], the store when "store" fills to nothing
+```
+
+In a template, `{path}` and `{path|default}` read the node's settings at
+`path` (the default when the setting is absent), and `{=field}` names a plain
+(not `"secret": true`) field of the node's connection type, which the server
+fills at a run; S3's `accessKeyId` is the only one allowed. The key then holds
+the run's connection's value, so an S3 pin keeps the old key only while the
+connection holds the access key ID the old key was made with; another ID gives
+another key, and one full scan. At each run the
+server takes a pin only when it is exactly one the rule makes: the pin's key
+is read back through `key`, and the rule over the values read must give that
+very key and those very store patterns, so a pin of an author's own making
+(another store's key, wider store patterns) gives no key, and a log line says
+so. A pin with no `store` (a key set from a `${ROCKETRIDE_*}` variable) takes
+the store the rule makes from its key, only when every way the key reads back
+through `key` makes the same store and the search ends within its bound; a key
+that reads back two ways (an Azure suffix ending in `/`) takes none, and gives
+no key. The pin then holds only while the run's
+connection is for the pin's store: its host, a port other than 80 or 443, and a
+base path; a `.suffix` pattern holds for a host under that domain, and on AWS's
+own domains only for an S3 service endpoint. Otherwise the node keys by its
+connection and scans its store in full once.
+
+The engine never reads the rule; the server reads it through
+`engLib.getServiceDefinition(type)` (`ai.modules.task.state_key`), and the bulk
+catalog payload does not carry it. A node that declares the `sync` capability
+may not carry one: the engine opens the key store every caller shares for sync
+endpoints, and a pin names an entry of it. The CI check (`test_state_key`'s
+`_state_key_rule_problems`) refuses a malformed rule, and
+`testdata/contracts/state_key_pins.json` holds the shipped stores' pins with the
+store and key each gives. Do not add a rule to a new node: a new node keys by
+its connection from the start.
+
 ## `legacy`: converting pipelines written against the old format
 
 A node that shipped before `propertyDefinitions`/`properties` carries one
@@ -182,14 +234,32 @@ only and does not carry it.
     "dropped": ["provider", "mode"],         // old keys the new schema has no leaf for
     "renamed": { "store_mode": { "to": "mode", "values": { "true": "vstore", "false": "index" } } },
     "credential": { "userToken": "user.userAuth" },
-    "profileMap": { "ci_tiny": "manual" }
+    "profileMap": { "ci_tiny": "manual" },
+    "selectedBy": { "max_context_tokens": "manual" },
+    "keepEmpty": ["separator"]
 }
 ```
 
-`selector`, `default`, `profiles` and `dropped` are generated by
-`tools/legacy_blocks.py` from the definition as it was on `develop`; `renamed`,
-`credential` and `profileMap` are the hand-verified exceptions (six, ten and
-two nodes respectively). Do not add a `legacy` block to a new node, and do not
+`selector`, `default`, `profiles` and `dropped` are not generated by anything:
+the blocks a node ships are the blocks it has. `renamed`,
+`credential`, `profileMap`, `selectedBy` and `keepEmpty` were hand-verified
+(six, ten, two, one and one nodes respectively). `selectedBy` names, for an old key
+the old node read under every profile, the one branch of the primary selector
+that reads it now: an old pipe that set its own value for the key (one other
+than its profile's) converts to that branch, so the value still takes effect
+rather than being filed under a branch the pipe does not select. The CI check
+(`test_task_convert`'s `_selected_by_rule_problems`) refuses an entry whose
+branch is not the only place the schema reads the key. `keepEmpty` names the
+settings (by short name) on which an empty string the old node received is
+kept as `''` after conversion, in a branch that takes effect, rather than
+omitted: the old merge kept a stored empty string over the default, so the
+old node ran on it, and where the new default is not empty, omitting it would
+run that default instead (the LangChain splitter's `separator`, whose empty
+value means LangChain's own). Anywhere else an empty string is omitted. The CI
+check (`_keep_empty_rule_problems`) refuses an entry that is not a setting of
+the schema, or one that takes no empty string over its default (not a
+free-text string with a non-empty default and no choices, pattern, minimum
+length or requirement). Do not add a `legacy` block to a new node, and do not
 edit `profiles`: it describes the old world, which does not change. The block
 and the converter are removed together once no old-format pipeline remains.
 
@@ -228,13 +298,9 @@ holds, the key goes at the root and from the blocks that take effect (the
 selected profile's or branch's, a root selector's default branch a current
 config does not store), never from the block of a mode the config does not
 select, which keeps its settings for a switch back; and a `warn` rule on it
-gives its notice. A key the pipe holds encrypted (its path in
-`secureParameters.secure`) goes from that list too, as a plainly dropped
-key's path does: the whole block goes when no setting the node still declares
-is left in it, and the notice names the key and the connection to make for
-it, and says to rotate the key if the pipe was shared; when such a setting
-stays, the block stays and its ciphertext with it until the pipe is saved
-again, which the notice says too. Where the `when` is false, the key is a
+gives its notice. A `secureParameters` block is
+never read: the conversion removes one, unopened, before anything reads the
+config. Where the `when` is false, the key is a
 setting like any other: it is placed and kept, it is no sign of the old
 format, and no notice names it. So
 the key must still be a setting of the schema (a plain entry's key usually is
@@ -337,20 +403,13 @@ keep working with none:
   never empty, so `null` does not hold for it, and no enum value is it. A
   Slack pipe whose `webhookUrl` is `${ROCKETRIDE_SLACK_WEBHOOK_URL}` is in
   webhook mode, so `{"webhookUrl": [null]}` does not apply to it.
-- **A secret setting** (`"secret": true`) is lifted into the pipe's encrypted
-  `secureParameters` when the pipe is saved, and the server never decrypts:
-  a key whose path the `secure` list names (and the tree does not hold) is
-  SET, an opaque value that no text and no `null` matches. So a `when` lists
-  only `[null]` for a secret setting (whether it is set): a Slack pipe saved
-  with its webhook URL stays in webhook mode. The engine lifts only a secret
-  that holds a value: an empty one (`null`, blank text, `[]`, `{}`) stays in
-  the tree, unlisted, so the server reads it empty as the node does. A pipe
-  an older engine saved with an empty secret listed reads as set on the
-  server and empty in the node: its node says so at start, naming the
-  setting and both remedies (a variable that resolves empty is cleared or
-  given a value; a value saved empty is fixed by saving the pipe again),
-  and its next save unlists it. Only a setting the schema declares
-  secret is read so: a hand-edited list naming another key changes nothing.
+- **A secret setting** (`"secret": true`): a `when` lists only `[null]` for
+  it (whether it is set); its text is never compared. It is set only by a
+  value in the config's tree. A `secureParameters` block an earlier version
+  sealed is never read: the conversion removes it unopened, so a
+  setting that lived only in it is empty, and a node whose mode it chose (a
+  Slack pipe saved with its webhook URL) needs its connection until the
+  setting is entered again.
 - **A config that does not resolve** (a pipe being edited) is read as
   stored: each key's root value, else the schema default; a key the schema
   declares with no default and the config does not set is empty, as the

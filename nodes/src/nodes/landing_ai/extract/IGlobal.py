@@ -46,6 +46,7 @@ class IGlobal(IGlobalBase):
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         debug('Landing.ai Extract Global: starting global initialization')
 
@@ -58,7 +59,7 @@ class IGlobal(IGlobalBase):
         from .extract import Extractor
 
         # One httpx client, shared by every extraction's ADE client
-        self._http_client = httpx.Client(trust_env=False, cookies=no_cookies())
+        self._http_client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
 
         self._extractor = Extractor(
             self.config.node.provider, self.config, creds.fields['apikey'], base_url, self._http_client

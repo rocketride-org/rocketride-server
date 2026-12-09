@@ -128,5 +128,6 @@
 	"source": "chat_1",
 	"project_id": "b7f4c2a1-9e3d-4c68-a5f1-3d2b8e6a4c90",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }

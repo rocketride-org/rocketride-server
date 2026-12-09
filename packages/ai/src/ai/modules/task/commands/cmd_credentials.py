@@ -91,6 +91,13 @@ form loaded never receives its owner's next key (plant and wait). An update
 carrying a key answers where it goes (``sendingTo``), and one moving a sending
 field is recorded by field name.
 
+A saved connection whose fields ask for something its node will not do
+answers ``warnings`` beside it, one sentence each; the save stands and
+nothing is refused. One today: a form with both a custom endpoint and a
+region, saved with an endpoint and a region other than the form's default,
+warns that the region is not used (the node sends to the custom endpoint
+whenever one is set). With no warning the member is absent.
+
 The org, the person and their teams are the session's (``_account_info``):
 a request names a team only by id, checked against the session, so it
 cannot reach another org's keyring, another person's connections or a team
@@ -1137,6 +1144,44 @@ def _summary(row: AccountRef, caller: _Caller, scope_id: str) -> Dict[str, Any]:
     }
 
 
+#: A form's field for the provider's API at another address, and its field picking one of the provider's regions:
+#: a node with both sends to the custom endpoint whenever one is set (llamaparse, tool_xtrace_memory)
+CUSTOM_ENDPOINT_FIELD = 'customEndpoint'
+REGION_FIELD = 'region'
+
+
+def _save_warnings(ctype: Optional[CredentialType], fields: Mapping[str, Any]) -> List[str]:
+    """
+    What a saved connection's fields ask for that its node will not do, one sentence each; the save stands.
+
+    A form with both a custom endpoint and a region: with an endpoint set, the
+    node never reads the region, so a region other than the form's default
+    (one the person chose) is not used. The default is what the form fills in,
+    so a connection keeping it chose nothing and is not warned.
+
+    Args:
+        ctype: The connection's type; None (a type the server does not know) warns of nothing.
+        fields: Its non-secret fields as saved, by short name.
+
+    Returns:
+        The warnings; empty when there is none.
+    """
+    if ctype is None or not {CUSTOM_ENDPOINT_FIELD, REGION_FIELD} <= set(ctype.fields):
+        return []
+    endpoint, region = fields.get(CUSTOM_ENDPOINT_FIELD), fields.get(REGION_FIELD)
+    # Judged as the node reads them: an endpoint of spaces alone is none (the node strips it and uses the
+    # region), and a region equal to the form's default after trimming was not chosen
+    if not isinstance(endpoint, str) or not endpoint.strip():
+        return []
+    if not isinstance(region, str) or region.strip() in ('', ctype.defaults.get(REGION_FIELD)):
+        return []
+    region = region.strip()
+    return [
+        f'The custom endpoint is used and the region "{region}" is not: requests go to the custom endpoint. '
+        'Clear the custom endpoint to use the region.'
+    ]
+
+
 async def _visible(
     backend: KeyringAdmin, reach: _Reach, *, provider: Optional[str] = None, scope_kind: Optional[str] = None
 ) -> List[StoredRow]:
@@ -1950,7 +1995,12 @@ class CredentialsCommands(DAPConn):
         row = await asyncio.to_thread(backend.get, created.id)
         if row is None:
             raise RuntimeError('The credential was added, but the keyring no longer lists it')
-        return self.build_response(request, body=_summary(row, caller, scope_id))
+        body = _summary(row, caller, scope_id)
+        # What its fields ask for that its node will not do: said, never refused
+        warnings = _save_warnings(ctype, row.fields)
+        if warnings:
+            body['warnings'] = warnings
+        return self.build_response(request, body=body)
 
     async def _credentials_list(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -2290,6 +2340,10 @@ class CredentialsCommands(DAPConn):
         if secrets:
             where = _key_guard(updated.provider, {})
             body['sendingTo'] = where.values(updated) if where is not None else {}
+        # What its fields, as this save left them, ask for that its node will not do: said, never refused
+        warnings = _save_warnings(ctype, updated.fields)
+        if warnings:
+            body['warnings'] = warnings
         return self.build_response(request, body=body)
 
     async def _credentials_delete(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:

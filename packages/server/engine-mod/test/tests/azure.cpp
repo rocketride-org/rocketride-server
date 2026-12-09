@@ -1022,6 +1022,89 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "egress: a connection's client trusts the server's outbound CA beside the "
+    "engine's roots and the connection's own CA") {
+    // connectionTrust() with the server's CA given, as the launch line's
+    // egress.outboundCaPem would carry it. REAL certificates, so the roots
+    // choice and the order are what is checked, not the decoding
+    const auto operatorPem =
+        test::TlsIdentity::make("RocketRide test operator CA", true).pem();
+    const auto connectionPem =
+        test::TlsIdentity::make("RocketRide test connection CA", true).pem();
+    REQUIRE(!operatorPem.empty());
+    REQUIRE(!connectionPem.empty());
+
+    file::Path roots;
+    const bool haveRoots = egress::engineRootsFile(roots);
+#if ROCKETRIDE_PLAT_WIN
+    const bool windows = true;
+#else
+    const bool windows = false;
+#endif
+    json::Value fields = json::ValueType::objectValue;
+
+    SECTION("neither names a CA: no bundle, the SDK keeps its own trust") {
+        auto trust = egress::connectionTrust(fields, {});
+        REQUIRE_NO_ERROR(trust);
+        REQUIRE(!*trust);
+    }
+
+    SECTION("verification off: no bundle, whatever either names") {
+        fields["verifyCertificate"] = false;
+        fields["caCertificate"] = connectionPem;
+        auto trust = egress::connectionTrust(fields, operatorPem);
+        REQUIRE_NO_ERROR(trust);
+        REQUIRE(!*trust);
+    }
+
+    SECTION("the server's CA alone: after the engine's roots, or no bundle "
+            "where the engine has none (the system store stays)") {
+        auto trust = egress::connectionTrust(fields, operatorPem);
+        REQUIRE_NO_ERROR(trust);
+        if (!haveRoots) {
+            REQUIRE(!*trust);
+            return;
+        }
+        REQUIRE(*trust);
+        auto written = file::fetchString((*trust)->path());
+        REQUIRE_NO_ERROR(written);
+        REQUIRE(written->find(operatorPem) != Text::npos);
+        REQUIRE(written->find(operatorPem) > 0);
+    }
+
+    SECTION("both: the engine's roots, then the server's CA, then the "
+            "connection's") {
+        fields["caCertificate"] = connectionPem;
+        auto trust = egress::connectionTrust(fields, operatorPem);
+        if (!haveRoots && !windows) {
+            // No roots to trust them beside: refused, as for the connection's
+            // CA alone
+            REQUIRE(trust.hasCcode());
+            return;
+        }
+        REQUIRE_NO_ERROR(trust);
+        REQUIRE(*trust);
+        auto written = file::fetchString((*trust)->path());
+        REQUIRE_NO_ERROR(written);
+        const auto server = written->find(operatorPem);
+        const auto connection = written->find(connectionPem);
+        REQUIRE(server != Text::npos);
+        REQUIRE(connection != Text::npos);
+        REQUIRE(server < connection);
+        if (haveRoots) REQUIRE(server > 0);
+    }
+
+    SECTION("a damaged server CA is refused, naming the server's setting") {
+        fields["caCertificate"] = connectionPem;
+        auto trust = egress::connectionTrust(
+            fields,
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+        REQUIRE(trust.hasCcode());
+        REQUIRE(trust.ccode().message().find("outbound CA") != Text::npos);
+    }
+}
+
+TEST_CASE(
     "azure: a TLS handshake with the account trusts the connection's CA "
     "whole, its second certificate included") {
     // Proved with a handshake: the ACCOUNT's certificate is

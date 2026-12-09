@@ -434,7 +434,8 @@ SESSION_ADVISORY_LOCKS: FrozenSet[str] = frozenset(
 #: ``SET SESSION AUTHORIZATION DEFAULT`` and ``RESET ALL`` are :func:`session_reset`'s, sent BEFORE the door's
 #: pins (a RESET after a SET LOCAL would undo it). Left out: ``DISCARD PLANS`` (no plan is visible to another
 #: client, and it would replan every cached plpgsql statement in every unit). Sent at the start of every unit or transaction the doors
-#: run, after the session pins and before the node's first statement, folded into the message the door already sends
+#: run, before the node's first statement (the vector and graph doors after the session pins; the database door
+#: committed before its unit's or the node's transaction begins), folded into the message the door already sends
 #: there; and before a COMMIT where the door sends a statement anyway, so a held cursor or a temporary table does not
 #: sit on the server connection until the pooler retires it. Every function is pg_catalog's (the node owns the
 #: search_path). The advisory locks are released by a SELECT that returns NO row: pg_advisory_unlock_all()

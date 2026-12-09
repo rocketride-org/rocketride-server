@@ -819,6 +819,10 @@ def test_an_import_guards_fallback_is_not_a_shadow(tmp_path):
     ]
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_a_handler_that_catches_everything_is_an_import_guard_too(tmp_path):
     """``except Exception``, ``except BaseException`` and a bare ``except:`` guard an import.
 
@@ -930,6 +934,210 @@ def test_a_guards_fallback_import_does_not_retag_the_name_either(tmp_path):
     ]
 
 
+def test_assigning_none_to_the_librarys_name_is_a_fallback_under_any_handler(tmp_path):
+    """``requests = None`` keeps the library's name whatever handler holds it.
+
+    Reading the handler's TYPE is what told a guard from a shadow, and it cannot cover the
+    spellings nobody listed: ``except OSError``, or an ``except`` naming a tuple constant whose
+    members are only known at run time. Under those the fallback took the tag away and every call
+    below went unreported -- the silent failure the handler list was introduced to stop, reached by
+    another door.
+
+    Assigning ``None`` is the shape every fallback uses, and it is never a meaningful shadow: if
+    the import really failed, the call below fails on ``None`` at run time, so a finding on the
+    call is the right answer in both branches. That makes the rule about the VALUE, which needs no
+    list of handler types to be complete.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'other_handler.py': """
+                try:
+                    import requests
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'tuple_constant.py': """
+                _ERRORS = (ImportError, OSError)
+
+                try:
+                    import requests
+                except _ERRORS:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'other_handler.py:8 [http-client]',
+        'tuple_constant.py:10 [http-client]',
+    ]
+
+
+def test_a_none_fallback_is_told_from_a_type_checking_guard_by_what_binds_the_name(tmp_path):
+    """The boundary of the rule above, which two files write identically and mean opposite things.
+
+    ``requests = None`` under an ``except`` is a FALLBACK: the import beside it normally succeeds,
+    so the name holds the library and the call below really does reach out. The same line under a
+    ``TYPE_CHECKING`` guard's ``else`` is the WHOLE truth: that branch is the only one that ever
+    runs, the name is None on every run, a call through it raises AttributeError, and no request is
+    made and no credential goes anywhere. Keying on the value alone cannot tell them apart, and the
+    first version of this rule reported both -- which broke
+    ``test_a_type_checking_guard_leaves_the_name_none_at_run_time``, a fixture pinned with the note
+    that if it ever starts reporting, that is a change of mind and not a bug fix.
+
+    The last two files are where the subtraction that decides this could go wrong: a name imported
+    under the guard AND bound at run time is bound at run time, so its None IS a fallback and the
+    call is reported. Without this case, narrowing the rule to "never report a name the guard
+    mentions" would pass every other test here while going silent on a real call.
+
+    Every one of them uses a handler that is NOT an import guard, on purpose. Under
+    ``except ImportError:`` the binding is a fallback already and leaves by the guard branch, which
+    is *earlier* than the rule these files are here to pin -- so written that way they would pass
+    whether the rule existed or not, which is how a test comes to prove nothing. The run-time
+    binder in the last file is ``importlib``, because the two rules this change adds have to agree
+    about what counts as bound.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'type_only.py': """
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import requests
+                else:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'guarded.py': """
+                try:
+                    import requests
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'both.py': """
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import requests
+
+                try:
+                    import requests
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'both_importlib.py': """
+                import importlib
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import requests
+
+                try:
+                    requests = importlib.import_module('requests')
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'both.py:13 [http-client]',
+        'both_importlib.py:14 [http-client]',
+        'guarded.py:8 [http-client]',
+    ]
+
+
+def test_only_importlibs_own_import_module_tags_a_name(tmp_path):
+    """A node's own helper called ``import_module`` is not importlib's, and tags nothing.
+
+    The rule matched any callee SPELLED ``import_module``, so a node with a helper of that name --
+    reading a mapping of tables, say -- had the result tagged as the requests module, and an
+    ordinary ``.get('ok')`` on a dictionary was reported as an HTTP call. A lint that reports
+    working code gets switched off, which costs more than the rule earns.
+
+    Both halves are here: the helper must stay silent, and the real call must still be tagged, or
+    "resolve the callee" could be satisfied by resolving nothing.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'own_helper.py': """
+                def import_module(name):
+                    return {'requests': {}}[name]
+
+                def read():
+                    table = import_module('requests')
+                    return table.get('ok')
+            """,
+            'from_import.py': """
+                from importlib import import_module
+
+                def send(url):
+                    requests = import_module('requests')
+                    return requests.get(url)
+            """,
+            'aliased.py': """
+                import importlib as il
+
+                def send(url):
+                    requests = il.import_module('requests')
+                    return requests.get(url)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'aliased.py:6 [http-client]',
+        'from_import.py:6 [http-client]',
+    ]
+
+
+def test_a_name_bound_from_importlib_carries_what_it_imported(tmp_path):
+    """``requests = importlib.import_module('requests')`` is the library under its own name.
+
+    It was silent: the binding looked like any other local and shadowed the import. The argument
+    is right there to be read when it is a constant, so this is tightened rather than written down
+    as a known gap. With a variable argument it stays silent, because nothing in the file says
+    which module arrives -- a guess either way would be a rule that reports what it cannot know.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'by_name.py': """
+                import importlib
+
+                def send(url):
+                    requests = importlib.import_module('requests')
+                    return requests.get(url)
+            """,
+            'by_variable.py': """
+                import importlib
+
+                def send(url, which):
+                    mod = importlib.import_module(which)
+                    return mod.get(url)
+            """,
+        },
+    )
+    assert findings(node) == ['by_name.py:6 [http-client]']
+
+
 def test_the_two_submodule_rule_is_about_requests_and_not_httpx(tmp_path):
     """``httpx._client.Client()`` is httpx's client; ``requests.codes.get('ok')`` is a lookup.
 
@@ -962,6 +1170,10 @@ def test_the_two_submodule_rule_is_about_requests_and_not_httpx(tmp_path):
     ]
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_the_other_requests_submodules_carry_no_api(tmp_path):
     """``adapters``, ``utils`` and ``exceptions`` hold other things, so a name off one is not a call.
 
@@ -995,6 +1207,10 @@ def test_the_other_requests_submodules_carry_no_api(tmp_path):
     assert findings(node) == []
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_a_tuple_of_handler_types_a_submodule_alias_and_another_librarys_guard(tmp_path):
     """Three more spellings: a handler that names several errors, ``import x.y as z``, and yaml.
 
@@ -1136,6 +1352,10 @@ def test_the_module_name_is_still_shadowed_by_a_real_binding(tmp_path):
     assert findings(node) == []
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_an_import_inside_a_function_is_read_there(tmp_path):
     """A deferred import binds for that function, which is where the call is."""
     node = write_node(
@@ -1153,6 +1373,10 @@ def test_an_import_inside_a_function_is_read_there(tmp_path):
     assert findings(node) == ['client.py:5 [http-client]']
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_a_class_defined_inside_a_function_is_still_a_subclass(tmp_path):
     """The enclosing scope's import reaches a class defined in a function body."""
     node = write_node(
@@ -3816,6 +4040,318 @@ def test_a_run_with_only_warnings_passes_and_says_them(tmp_path, monkeypatch, ca
     out = capsys.readouterr().out
     assert ended.value.code == 0
     assert out.count('warning: ') == 4 and '0 finding(s), 4 warning(s)' in out
+
+
+_HELPER_OWN_KEYWORDS = """
+import httpx
+
+from ai.common.utils import no_cookies
+
+
+class IGlobal:
+    def beginGlobal(self):
+        from ai.common.utils import outbound
+        from ai.common.utils.outbound import httpx_kwargs, ssl_context
+
+        # The helper's own keyword, and a client's verify built by the helper (both forms of the import)
+        self.sync = httpx.Client(**httpx_kwargs(verify=True), cookies=no_cookies())
+        self.pinned = httpx.Client(**httpx_kwargs(), verify=ssl_context(extra_pem=self.ca), cookies=no_cookies())
+        self.other = httpx.Client(**httpx_kwargs(), verify=outbound.ssl_context(system_store=True), cookies=no_cookies())
+        trust = ssl_context(extra_pem=self.ca)
+        self.named = httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies())
+
+    def endGlobal(self):
+        self.sync.close()
+        self.pinned.close()
+        self.other.close()
+        self.named.close()
+"""
+
+
+def test_the_outbound_helpers_own_keywords_and_a_verify_they_built_do_not_warn(tmp_path):
+    node = write_node(tmp_path, {'IGlobal.py': _HELPER_OWN_KEYWORDS})
+    warnings = []
+    LINT.lint_node(node, warnings)
+    assert [f for f in warnings if f.rule == 'outbound-client'] == []
+
+
+def test_a_verify_from_a_nodes_own_function_named_like_the_helper_still_warns(tmp_path):
+    # Only ai.common.utils.outbound's ssl_context carries the operator's roots; a local one of that name does not
+    source = _HELPER_OWN_KEYWORDS.replace(
+        'from ai.common.utils.outbound import httpx_kwargs, ssl_context\n',
+        """from ai.common.utils.outbound import httpx_kwargs\n
+        def ssl_context(**_):
+            import ssl
+
+            return ssl.SSLContext()
+""",
+    )
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    warnings = []
+    LINT.lint_node(node, warnings)
+    messages = [f.message.split(' in node code')[0] for f in warnings if f.rule == 'outbound-client']
+    assert 'verify=' in messages and 'ssl.SSLContext()' in messages
+
+
+def test_a_verify_name_bound_from_anything_but_the_helper_still_warns(tmp_path):
+    source = _HELPER_OWN_KEYWORDS.replace(
+        '        trust = ssl_context(extra_pem=self.ca)\n',
+        """        trust = ssl_context(extra_pem=self.ca)
+        if self.loose:
+            trust = False
+""",
+    )
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    warnings = []
+    LINT.lint_node(node, warnings)
+    assert [f.message.split(' in node code')[0] for f in warnings if f.rule == 'outbound-client'] == ['verify=']
+
+
+def outbound_warnings(tmp_path, source):
+    """The outbound-client warnings for one IGlobal.py, as the text before ' in node code', with their lines."""
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    warnings = []
+    LINT.lint_node(node, warnings)
+    return [(f.message.split(' in node code')[0], f.line) for f in warnings if f.rule == 'outbound-client']
+
+
+def test_a_helpers_verify_false_still_warns(tmp_path):
+    # httpx_kwargs(verify=False) turns certificate checking off: the one helper keyword that is not the operator's trust
+    source = _HELPER_OWN_KEYWORDS.replace('httpx_kwargs(verify=True)', 'httpx_kwargs(verify=False)')
+    found = outbound_warnings(tmp_path, source)
+    line = source.splitlines().index(next(x for x in source.splitlines() if 'verify=False' in x)) + 1
+    assert found == [('verify=', line)]
+
+
+def test_a_verify_parameter_is_not_trusted_from_a_helper_bound_elsewhere_in_the_file(tmp_path):
+    # The same name bound from ssl_context in beginGlobal does not vouch for a parameter of another function
+    source = (
+        _HELPER_OWN_KEYWORDS
+        + """
+
+def build(trust):
+    return httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies())
+"""
+    )
+    source = source.replace('import httpx\n', 'import httpx\n\nfrom ai.common.utils.outbound import httpx_kwargs\n', 1)
+    found = outbound_warnings(tmp_path, source)
+    line = (
+        source.splitlines().index('    return httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies())') + 1
+    )
+    assert found == [('verify=', line)]
+
+
+def test_a_verify_name_bound_a_second_way_in_the_same_function_still_warns(tmp_path):
+    # Every binding in the function counts: a for target, a with target and a walrus each bind the name too
+    seconds = (
+        'for trust in self.choices:\n            pass',
+        'with self.open() as trust:\n            pass',
+        'if (trust := self.loose):\n            pass',
+    )
+    for index, second in enumerate(seconds):
+        source = _HELPER_OWN_KEYWORDS.replace(
+            '        trust = ssl_context(extra_pem=self.ca)\n',
+            f'        trust = ssl_context(extra_pem=self.ca)\n        {second}\n',
+        )
+        case = tmp_path / f'case{index}'
+        case.mkdir()
+        assert [m for m, _ in outbound_warnings(case, source)] == ['verify='], second
+
+
+_MODULE_HELPERS = """
+import httpx
+
+from ai.common.utils import no_cookies
+from ai.common.utils.outbound import httpx_kwargs, ssl_context, with_operator_roots
+"""
+
+
+def warned_lines(tmp_path, body):
+    """The outbound-client warnings' lines for _MODULE_HELPERS plus ``body``, and the line of each marked ``# here``."""
+    source = _MODULE_HELPERS + body
+    marked = [number for number, text in enumerate(source.splitlines(), 1) if '# here' in text]
+    return [line for _, line in outbound_warnings(tmp_path, source)], marked
+
+
+def test_a_parameter_named_like_a_helper_is_not_the_helper(tmp_path):
+    # The import is shadowed in build: ssl_context there is whatever the caller passed, False included
+    found, marked = warned_lines(
+        tmp_path,
+        """
+
+def build(ssl_context):
+    return httpx.Client(**httpx_kwargs(), verify=ssl_context(), cookies=no_cookies())  # here
+""",
+    )
+    assert found == marked
+
+
+def test_a_default_reads_the_name_in_the_scope_that_runs_it(tmp_path):
+    # The default runs at definition time, against the module's trust (False), not build's own
+    found, marked = warned_lines(
+        tmp_path,
+        """
+trust = False
+
+
+def build(client=httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies())):  # here
+    trust = ssl_context()
+    return client, trust
+""",
+    )
+    assert found == marked
+
+
+def test_a_nested_definitions_header_binds_in_the_enclosing_scope(tmp_path):
+    # The walrus in marker's default runs in build and rebinds trust there to False
+    found, marked = warned_lines(
+        tmp_path,
+        """
+
+def build():
+    trust = ssl_context()
+
+    def marker(x=(trust := False)):
+        return x
+
+    return httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies()), marker  # here
+""",
+    )
+    assert found == marked
+
+
+def test_a_deep_expression_beside_the_client_is_read_without_running_out_of_stack(tmp_path):
+    # A long sum in the same function is walked without one stack frame per level: the warning, no unreadable finding
+    total = ' + '.join(['1'] * 1200)
+    source = (
+        _MODULE_HELPERS
+        + f"""
+
+def build(trust):
+    size = {total}
+    return httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies()), size
+"""
+    )
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    warnings = []
+    findings = LINT.lint_node(node, warnings)
+    assert [f.rule for f in findings if f.rule == 'unreadable'] == []
+    assert [f.message.split(' in node code')[0] for f in warnings if f.rule == 'outbound-client'] == ['verify=']
+
+
+def test_false_given_through_a_helper_still_warns(tmp_path):
+    # with_operator_roots(False) answers False: certificate checking off, directly or through a name
+    found, marked = warned_lines(
+        tmp_path,
+        """
+
+def build():
+    direct = httpx.Client(**httpx_kwargs(), verify=with_operator_roots(False), cookies=no_cookies())  # here
+    trust = with_operator_roots(verify=False)  # here (the helper's own verify=False)
+    named = httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies())  # here
+    return direct, named
+""",
+    )
+    assert found == marked
+
+
+def named_node(tmp_path, name, sources):
+    """A fixture node package under its own folder name (write_node always names it fixture_node)."""
+    node = tmp_path / name
+    node.mkdir(parents=True)
+    (node / '__init__.py').write_text('', encoding='utf-8')
+    for file_name, source in sources.items():
+        (node / file_name).write_text(textwrap.dedent(source), encoding='utf-8')
+    (node / 'services.json').write_text(
+        json.dumps({'title': 'Fixture', 'protocol': 'fixture://', 'properties': []}), encoding='utf-8'
+    )
+    return node
+
+
+def outbound_found(node):
+    """The outbound-client warnings for one node, as (file, line, text before ' in node code')."""
+    warnings = []
+    LINT.lint_node(node, warnings)
+    return [
+        (f.path.split('/')[-1], f.line, f.message.split(' in node code')[0])
+        for f in warnings
+        if f.rule == 'outbound-client'
+    ]
+
+
+_ARANGO = """
+import requests
+
+
+def open_database(client, config, verify):
+    return client.db(config['database'], username=config['user'], password=config['password'], verify=verify)
+
+
+class IGlobal:
+    def beginGlobal(self):
+        # python-arango's verify= pings and authenticates now
+        self.db = open_database(self.client, self.config, verify=True)
+        self.raw = self.client.db('other', user_token=self.token, verify=False)
+        # Not python-arango's db(): still warns
+        self.page = requests.get(self.url, verify=False)
+"""
+
+
+def test_python_arangos_db_verify_is_a_named_exception_in_graph_arango_only(tmp_path):
+    # In graph_arango, db(..., verify=) and the node's open_database(..., verify=) are not certificate checking
+    found = outbound_found(named_node(tmp_path / 'a', 'graph_arango', {'IGlobal.py': _ARANGO}))
+    assert found == [('IGlobal.py', 15, 'verify=')]
+    # The same code in any other node is not excepted
+    other = outbound_found(named_node(tmp_path / 'b', 'graph_neo4j', {'IGlobal.py': _ARANGO}))
+    assert [line for _, line, _ in other] == [6, 12, 13, 15]
+
+
+_GOOGLE = """
+import certifi
+
+
+def _ca_certs():
+    try:
+        import certifi
+
+        return certifi.where()
+    except ImportError:
+        return ''
+
+
+def _other_roots():
+    return certifi.where()
+"""
+
+
+def test_google_workspaces_certifi_roots_are_a_named_exception_in_that_function_only(tmp_path):
+    # tool_google_workspace's _ca_certs in google_client.py: Google's own public hosts, certifi's roots
+    found = outbound_found(named_node(tmp_path / 'a', 'tool_google_workspace', {'google_client.py': _GOOGLE}))
+    assert found == [('google_client.py', 15, 'certifi.where()')]
+    # Another file of the same node, and the same file in another node, are not excepted
+    other_file = outbound_found(named_node(tmp_path / 'b', 'tool_google_workspace', {'client.py': _GOOGLE}))
+    assert [line for _, line, _ in other_file] == [9, 15]
+    other_node = outbound_found(named_node(tmp_path / 'c', 'tool_n8n', {'google_client.py': _GOOGLE}))
+    assert [line for _, line, _ in other_node] == [9, 15]
+
+
+_GOOGLE_HEADERS = """
+import certifi
+
+
+def _ca_certs(roots=certifi.where()):
+    def inner(fallback=certifi.where()):
+        return fallback
+
+    return certifi.where()
+"""
+
+
+def test_the_google_exception_holds_where_the_call_runs_not_where_it_is_written(tmp_path):
+    # A default of _ca_certs runs at module scope: it warns. A default of a function nested in _ca_certs runs in
+    # _ca_certs's body, as does the return: both are excepted
+    found = outbound_found(named_node(tmp_path, 'tool_google_workspace', {'google_client.py': _GOOGLE_HEADERS}))
+    assert found == [('google_client.py', 5, 'certifi.where()')]
 
 
 def test_a_client_given_the_outbound_helpers_settings_reads_no_environment(tmp_path):

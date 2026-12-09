@@ -17,6 +17,7 @@ Save this as `extract.pipe`:
 
 ```json
 {
+  "schema": 2,
   "project_id": "extraction-example",
   "source": "source_1",
   "components": [

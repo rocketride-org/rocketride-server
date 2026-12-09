@@ -44,8 +44,10 @@ class IGlobal(StoreGlobalBase):
 
     def _build_client(self, creds: Any) -> Any:
         """Build the Qdrant client from the connection's URL, its key if it has one, and its CA if it names one."""
-        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
+        # roots, the server's outbound CA and the connection's own CA
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         from .qdrant import QdrantClient
 
@@ -63,11 +65,14 @@ class IGlobal(StoreGlobalBase):
             api_key=key,
             prefer_grpc=False,
             timeout=REQUEST_TIMEOUT,
-            verify=_ca_context(ca) if ca else True,
-            # qdrant_client passes what it does not take itself to httpx: no proxy and no trust
-            # roots from the engine's environment, as every other converted node builds its client
-            trust_env=False,
+            # qdrant_client passes what it does not take itself to httpx: nothing from the engine's environment,
+            # the operator's outbound proxy, and the usual roots with the operator's CA and the connection's own
+            # beside them, as every other converted node builds its client
+            **httpx_kwargs(extra_pem=ca),
             cookies=no_cookies(),
+            # The SDK's version check runs on a thread of its own with a bare httpx.get, which follows the
+            # environment's proxy and sends the connection's API key with it; the node never needs the check
+            check_compatibility=False,
         )
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
@@ -106,21 +111,3 @@ def _in_clear(url: str) -> bool:
     except ValueError:
         # A name that is not an address, and not localhost: it resolves somewhere else
         return True
-
-
-def _ca_context(ca: str) -> Any:
-    """
-    The connection's own CA as httpx takes one in memory: an SSL context to check the server against.
-
-    The usual roots are loaded first and the connection's CA added beside
-    them, which is what the field promises: ``create_default_context(cadata=...)``
-    would load that CA INSTEAD of the roots, so a server with a public
-    certificate would stop verifying as soon as a private CA was saved.
-    """
-    import ssl
-
-    import certifi
-
-    context = ssl.create_default_context(cafile=certifi.where())
-    context.load_verify_locations(cadata=ca)
-    return context

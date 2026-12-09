@@ -29,6 +29,7 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
+import { PIPELINE_FORMAT_SCHEMA } from 'rocketride';
 import { getLogger } from './shared/util/output';
 import { icons } from './shared/util/icons';
 import { createCatalogueReporter } from 'shared/utils/catalogueDiagnostic';
@@ -614,7 +615,7 @@ async function createUntitledPipeline(): Promise<void> {
 	try {
 		// step: open a NAMELESS untitled document seeded with the empty-pipeline
 		// template (born dirty), then show it in the pipeline grid editor.
-		const doc = await vscode.workspace.openTextDocument({ language: 'json', content: JSON.stringify({ components: [] }, null, 2) });
+		const doc = await vscode.workspace.openTextDocument({ language: 'json', content: JSON.stringify({ components: [], schema: PIPELINE_FORMAT_SCHEMA }, null, 2) });
 		await vscode.commands.executeCommand('vscode.openWith', doc.uri, 'rocketride.page.project');
 	} catch (error) {
 		vscode.window.showErrorMessage(`Failed to create pipeline: ${error}`);

@@ -45,6 +45,22 @@
 	//
 	"capabilities": ["internal", "network"],
 	//
+	// The identity of the node's stored scan state (services-schema.md, stateKeyRule): how an endpoint
+	// key pin in its stateKey setting is made from its settings, and which store it belongs to. The
+	// key is the one the node keyed by before it keyed by its connection, byte for byte (base.cpp:173-181
+	// @ ae8ec0dd78: the parameters group's url as written, "/", the access key; a target adds
+	// "/<storePath>" in the node). The access key was a secret of the pipe, so the server fills it from
+	// the run's S3 connection, whose accessKeyId is a plain field. The key named every object URL and
+	// the delta state, so a pin the rule makes holds while the run's connection is for that store (an
+	// unset url was AWS). A pin set from a ${ROCKETRIDE_*} variable has no store: a run fills it as it
+	// fills every node's config, and the store comes from that key
+	//
+	"stateKeyRule": {
+		"key": "{parameters.url}/{=accessKeyId}",
+		"store": "{parameters.url}",
+		"storeWhenEmpty": [".amazonaws.com", ".amazonaws.com.cn"]
+	},
+	//
 	// Optional:
 	//		Supported actions - if not specified, no actions are supported
 	//		engine
@@ -247,19 +263,6 @@
 			"field": "buckets",
 			"from": "include",
 			"message": "this pipe reads the buckets {value}, now listed in its buckets: its S3 connection in Settings > Agent Connections must list them too"
-		},
-		// The old endpoint key, byte for byte (base.cpp:173-181 @ ae8ec0dd78: the parameters group's
-		// url as written, "" on AWS, "/", the access key; a target adds "/<storePath>" in the node).
-		// The access key was a secret of the pipe, so the server fills it from the run's S3
-		// connection, whose accessKeyId is a plain field. The key named every object URL and the
-		// delta state, so a converted node keeps it while its connection is for that store
-		// A value set from a ${ROCKETRIDE_*} variable stays a reference in the pin, with no store: a
-		// run fills it as it fills every node's config, and the store comes from that key (the old
-		// node keyed by the value the server filled in, so an unchanged value keeps the old key)
-		"stateKey": {
-			"key": "{parameters.url}/{=accessKeyId}",
-			"store": "{parameters.url}",
-			"storeWhenEmpty": [".amazonaws.com", ".amazonaws.com.cn"]
 		}
 	}
 }
