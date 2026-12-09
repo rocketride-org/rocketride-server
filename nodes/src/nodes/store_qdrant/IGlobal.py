@@ -70,6 +70,9 @@ class IGlobal(StoreGlobalBase):
             # roots from the engine's environment, as every other converted node builds its client
             trust_env=False,
             cookies=no_cookies(),
+            # The SDK's version check runs on a thread of its own with a bare httpx.get, which follows the
+            # environment's proxy and sends the connection's API key with it; the node never needs the check
+            check_compatibility=False,
         )
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):

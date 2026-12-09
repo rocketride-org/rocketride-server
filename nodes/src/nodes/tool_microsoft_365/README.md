@@ -171,7 +171,7 @@ In the `service` (app) mode the node takes its credential from a **Microsoft 365
 - `outlook_calendar_create_event` / `outlook_calendar_update_event` accept `start`/`end` as either a plain `'YYYY-MM-DDTHH:MM:SS'` string (wrapped as UTC) or an already-shaped `{dateTime, timeZone}` object.
 - `attendees` invites are sent by Graph itself as part of creating/updating the event — the `write` tier gates the Graph call, not a separate "send" step.
 - `outlook_calendar_find_meeting_times` needs a delegated (signed-in user) context on Microsoft's side and may not be supported under app-only (client-credentials) authentication.
-- `outlook_calendar_delta_sync` takes `start`/`end` on the first call; pass the returned `delta_link` back in on subsequent calls to fetch only what changed.
+- `outlook_calendar_delta_sync` takes `start`/`end` on the first call; pass the returned `delta_link` back in on subsequent calls to fetch only what changed. Only a link of the shape the first call returns is sent: https on `graph.microsoft.com`, path `/v1.0/me/calendarView/delta` when signed in as a user, or `/v1.0/users/<user>/calendarView/delta` in app mode for a user the Microsoft 365 users connection lists. Any other link is refused.
 - Troubleshooting: scope/403 errors — call `outlook_calendar_check_connection`. `access` is `readonly` — every write tool raises `MicrosoftAccessError`; raise `outlook_calendar.access` to `write`. `outlook_calendar_find_meeting_times` fails under app-only auth — this endpoint needs a delegated (signed-in user) context; switch to user OAuth or use `outlook_calendar_get_schedule` instead.
 
 ### Outlook Mail

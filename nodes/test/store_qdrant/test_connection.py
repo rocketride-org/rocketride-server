@@ -162,6 +162,54 @@ def test_the_client_follows_no_proxy_the_environment_names_and_takes_no_roots_fr
         assert driver.QdrantClient.call_args.kwargs['trust_env'] is False
 
 
+def test_the_sdks_version_check_is_never_started_with_the_environments_proxy_set():
+    """
+    The version check would send the connection's key on a request the node does not build.
+
+    qdrant_client starts it on a thread of its own unless told not to, and sends it with a bare
+    ``httpx.get``: the environment's proxy and CA bundle apply there, and the api-key header goes
+    with it. The node's arguments are handed to the real client, its thread run in line so a
+    check that starts is seen, and ``httpx.get`` stood in: nothing may call it.
+    """
+    from http.cookiejar import CookieJar
+
+    pytest.importorskip('qdrant_client.qdrant_remote')
+    import httpx
+    from qdrant_client import QdrantClient
+    from qdrant_client import qdrant_remote
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        for name in ('HTTPS_PROXY', 'HTTP_PROXY'):
+            # An address nothing answers on: a request through it fails
+            monkeypatch.setenv(name, 'http://127.0.0.1:9')
+        for name in ('REQUESTS_CA_BUNDLE', 'SSL_CERT_FILE'):
+            monkeypatch.setenv(name, str(Path(__file__).parent / 'no-such-bundle.pem'))
+        gets = []
+        monkeypatch.setattr(httpx, 'get', lambda *args, **kwargs: gets.append((args, kwargs)))
+
+        class _InLine:
+            """The SDK's Thread, run where it is started so a version check cannot outlive the test."""
+
+            def __init__(self, target, args=(), daemon=None):
+                self.target, self.args = target, args
+
+            def start(self):
+                self.target(*self.args)
+
+        monkeypatch.setattr(qdrant_remote, 'Thread', _InLine)
+        _iglobal, driver, _server = _begun(monkeypatch)
+        sent = dict(driver.QdrantClient.call_args.kwargs)
+
+        assert sent.get('check_compatibility', True) is False
+        # The stand-in module of the shared helpers gave a stand-in jar; the real client takes a real one
+        sent['cookies'] = CookieJar()
+        client = QdrantClient(**sent)
+        try:
+            assert gets == [], 'the version check sent a request'
+        finally:
+            client.close()
+
+
 def test_a_connection_without_a_key_sends_none():
     """A Qdrant that takes no key: the client is built with none, not with an empty one."""
     with pytest.MonkeyPatch.context() as monkeypatch:

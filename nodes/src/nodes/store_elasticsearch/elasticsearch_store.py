@@ -38,6 +38,7 @@ from elasticsearch.helpers import bulk, scan, BulkIndexError
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
+from ai.common.utils.outbound import with_operator_roots
 
 from .constants import (
     CONTENT_FIELD,
@@ -86,7 +87,30 @@ def connection_client(creds: Any) -> Elasticsearch:
         'port': parts.port or (443 if https else 80),
         'path_prefix': parts.path,
     }
-    return Elasticsearch([host], headers={'authorization': f'ApiKey {creds.fields["apikey"]}'}, request_timeout=60)
+    return Elasticsearch(
+        [host], headers={'authorization': f'ApiKey {creds.fields["apikey"]}'}, request_timeout=60, **_trust(https)
+    )
+
+
+def _trust(https: bool) -> Dict[str, Any]:
+    """
+    The client's TLS argument for a cluster: the operator's CA beside the usual roots, for an https:// one.
+
+    The shared outbound helper adds the CA the operator set at the server (its
+    outbound CA setting) to the roots verification trusts; with none set it
+    leaves the client as it is, verifying against elasticsearch-py's default
+    roots. Over http there is no certificate. Verification stays on either way.
+
+    Args:
+        https: Whether the cluster is reached over https.
+
+    Returns:
+        ``{'ssl_context': ...}`` when the operator set a CA and the cluster is https, else nothing.
+    """
+    if not https:
+        return {}
+    trust = with_operator_roots(True)
+    return {} if trust is True else {'ssl_context': trust}
 
 
 class Store(DocumentStoreBase):
@@ -147,7 +171,16 @@ class Store(DocumentStoreBase):
         self.client = Elasticsearch(
             [url],
             request_timeout=60,
+            **_trust(scheme == 'https'),
         )
+
+    def close(self) -> None:
+        """
+        Close the store's Elasticsearch client and its connections; the IGlobal calls it at the end and on a failed start.
+        """
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()
 
     def __del__(self):
         """

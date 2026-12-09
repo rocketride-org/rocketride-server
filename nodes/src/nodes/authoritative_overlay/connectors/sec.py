@@ -21,8 +21,10 @@
 # SOFTWARE.
 # =============================================================================
 
+import re
 from collections.abc import Callable
 from typing import cast
+from urllib.parse import quote
 
 import requests
 from rocketlib import debug, warning
@@ -34,6 +36,20 @@ _SUBMISSIONS_URL = 'https://data.sec.gov/submissions'
 PERIOD_SCOPE_KEYS = ('form', 'fy', 'fp', 'start', 'end', 'frame')
 PERIOD_FILTER_KEYS = (*PERIOD_SCOPE_KEYS, 'unit')
 _MAX_HISTORICAL_FILES = 4
+
+#: The shape of a us-gaap concept name (``AccountsPayableCurrent``): the only concept the SEC URL or a log line takes.
+CONCEPT_NAME = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,199}')
+
+
+def concept_label(concept: str) -> str:
+    """Name the concept for a log line: a us-gaap concept name as it is, anything else by its length only.
+
+    The concept arrives in the answer, so text that is not a concept name is
+    the answer's own content and never reaches the engine log.
+    """
+    if CONCEPT_NAME.fullmatch(concept):
+        return f'concept {concept}'
+    return f'a concept of {len(concept)} characters that is not a us-gaap concept name'
 
 
 def has_period_scope(filters: dict) -> bool:
@@ -284,18 +300,30 @@ def query_sec(
         warning('SEC EDGAR requires a CIK.')
         return None
 
+    # The concept is one segment of the URL's path, and it comes from the answer:
+    # anything but a us-gaap concept name ('/', '..', '?') could reach another
+    # path or a query string, so it is refused before any request is made.
+    if not CONCEPT_NAME.fullmatch(concept):
+        warning(
+            f'SEC EDGAR was not queried: the answer gives {concept_label(concept)}. '
+            'Give the us-gaap concept name alone, such as AccountsPayableCurrent.'
+        )
+        return None
+
     active = {k: v for k, v in (filters or {}).items() if v not in (None, '')}
     if not has_period_scope(active):
         return []
 
-    url = f'https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{concept}.json'
+    # Encoded as one segment as well: a name of this shape is unchanged by it
+    segment = quote(concept, safe='')
+    url = f'https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{segment}.json'
     headers = {'User-Agent': _SEC_USER_AGENT}
 
     try:
         response = session.get(url, headers=headers, timeout=10)
 
         if response.status_code == 404:
-            debug(f'US SEC concept {concept} not found for CIK {cik}')
+            debug(f'US SEC {concept_label(concept)} not found for CIK {cik}')
             return None
 
         response.raise_for_status()
@@ -311,5 +339,8 @@ def query_sec(
             report_date_resolver=lambda accessions: _resolve_report_dates(session, cik, accessions, submission_cache),
         )
     except requests.exceptions.RequestException as e:
-        warning(f'US SEC API query failed: {str(e)}')
+        # Not the exception's text: it carries the URL it requested, the concept inside it
+        status = getattr(getattr(e, 'response', None), 'status_code', None)
+        said = f'HTTP {status}' if status else type(e).__name__
+        warning(f'US SEC API query for {concept_label(concept)} failed ({said})')
         return None

@@ -109,8 +109,6 @@
 			"default": ""
 		},
 		"http_request.urlWhitelist": {
-			"param": true,
-			"tool": false,
 			"title": "URL Whitelist",
 			"description": "Python regex patterns applied with match() to the final canonical URL after path substitution, regular query parameters, and query-based API-key auth. A request-time source recognizer accepts only exact literal/escaped hosts with supported numeric-port forms, or a deliberate [^/] whole-authority form, followed by an explicit authority boundary. Unsupported or ambiguous authority syntax fails closed even when the regex matches. [] or only blank placeholder rows allows all public destinations; non-public destinations remain blocked. Blank rows mixed with valid patterns are ignored; invalid non-empty regexes and malformed entries fail closed.",
 			"type": "array",
@@ -225,8 +223,6 @@
 			"type": "string",
 			"title": "Authentication",
 			"description": "Credential applied to every request this node sends. Set it here with a ${ROCKETRIDE_*} placeholder (resolved on the engine from the org, team, and user environment) instead of passing tokens per call. When set, the URL whitelist must be non-empty and every pattern must pin one exact https host, and per-call auth is rejected.",
-			"param": true,
-			"tool": false,
 			"default": "none",
 			"enum": {
 				"none": {
