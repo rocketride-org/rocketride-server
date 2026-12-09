@@ -1835,3 +1835,90 @@ TEST_CASE("sharepoint: a throttled download part waits before its next try") {
     REQUIRE(took >= 900);
     REQUIRE(took < 10000);
 }
+
+TEST_CASE(
+    "msservices: a refusal fails the request on its first answer; a 408, a "
+    "429 and a 5xx are still retried") {
+    // Every answer the call did not accept was retried the same way: eleven
+    // attempts and ten 15-second waits, about 2.5 minutes per request. For a
+    // permission the app does not have (403), a URL Graph will not take (400)
+    // or a conflict (409) that is 2.5 minutes spent asking a question that
+    // has already been answered - once per object, so a misconfigured app
+    // crawls rather than failing.
+    //
+    // A refusal now fails the request on its first answer. The two 4xx that
+    // ask for the request again keep their retries: 408, which the service
+    // timed out itself, and 429, which carries the wait it wants. So does
+    // every 5xx. Each section sets up its own stand-in, because Catch2 runs
+    // the body again per section, which is what makes the asked-once count
+    // mean what it says
+    using namespace msservices_test;
+    auto drive = std::make_shared<PagedDrive>();
+    test::StandInProxy graph{pagedDriveHandler(drive)};
+    REQUIRE(graph);
+    drive->base = graph.url();
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+    std::vector<Text> files;
+
+    SECTION("403, a permission the app does not have: asked once") {
+        drive->answer({reply(403, R"({"error": {"code": "accessDenied"}})")});
+        REQUIRE(scanDrive(*endpoint, files));
+        REQUIRE(files.empty());
+        REQUIRE(drive->timesAsked(1) == 1);
+    }
+
+    SECTION("400, a request Graph will not take: asked once") {
+        drive->answer({reply(400, R"({"error": {"code": "invalidRequest"}})")});
+        REQUIRE(scanDrive(*endpoint, files));
+        REQUIRE(files.empty());
+        REQUIRE(drive->timesAsked(1) == 1);
+    }
+
+    SECTION("409, a conflict: asked once") {
+        drive->answer(
+            {reply(409, R"({"error": {"code": "nameAlreadyExists"}})")});
+        REQUIRE(scanDrive(*endpoint, files));
+        REQUIRE(files.empty());
+        REQUIRE(drive->timesAsked(1) == 1);
+    }
+
+    SECTION("429, throttled: asked again, and the second answer is used") {
+        // Retry-After: 0, so the wait is Graph's own and costs nothing here
+        drive->answer({throttled()},
+                      {{0, listingPage(drive->base, {"A"}, 0)}});
+        REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
+        REQUIRE(files.size() == 1);
+        REQUIRE(files[0] == "A.txt");
+        REQUIRE(drive->timesAsked(1) == 2);
+    }
+
+    SECTION("408, the service's own timeout: asked again") {
+        // One fixed 15 s wait, which is the cost of proving the retry
+        drive->answer({reply(408, R"({"error": {"code": "timeout"}})")},
+                      {{0, listingPage(drive->base, {"A"}, 0)}});
+        REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
+        REQUIRE(files.size() == 1);
+        REQUIRE(drive->timesAsked(1) == 2);
+    }
+
+    SECTION("500, the service's own failure: asked again") {
+        drive->answer({reply(500, R"({"error": {"code": "serviceError"}})")},
+                      {{0, listingPage(drive->base, {"A"}, 0)}});
+        REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
+        REQUIRE(files.size() == 1);
+        REQUIRE(drive->timesAsked(1) == 2);
+    }
+
+    SECTION("the 404 the delta scan ACCEPTS is its answer, not a refusal") {
+        // The control for the check itself: the accepted codes are tested
+        // before the refusal, so a delta scan's "not there" must still come
+        // back as an answer - an empty path and no error - and not as the
+        // failure every other 404 now is
+        drive->answer({reply(404, R"({"error": {"code": "itemNotFound"}})")});
+        REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
+        REQUIRE(files.empty());
+        REQUIRE(drive->timesAsked(1) == 1);
+    }
+}

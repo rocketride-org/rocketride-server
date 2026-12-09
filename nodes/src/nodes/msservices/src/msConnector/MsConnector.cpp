@@ -421,6 +421,19 @@ ErrorOr<const http_response> MsNode::requestWithCallBack(
 
         response = ccode.value();
         if (hasStatusCode(codes, response.status_code())) return response;
+
+        // A REFUSAL IS NOT A FAILED ATTEMPT. Graph read this request and
+        // said no, and it will say the same thing ten more times, so the
+        // waits only decide how long the object takes to fail: eleven
+        // attempts and ten 15-second waits, about 2.5 minutes, for a
+        // permission the app does not have or an item that is not there.
+        // It fails on the first answer now. 408 and 429 are not refusals
+        // and keep their retries (isDefinitiveRefusal says why), and an
+        // answer this caller ACCEPTS has already returned, above
+        if (isDefinitiveRefusal(response.status_code()))
+            return MONERR(warning, Ec::Warning, "request refused:",
+                          response.status_code(), "- not retried");
+
         if (++retries > max_retries)
             return MONERR(warning, Ec::Warning, "request failed",
                           response.status_code(), "after:", retries,

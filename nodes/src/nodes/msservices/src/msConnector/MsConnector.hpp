@@ -314,6 +314,34 @@ inline static bool hasStatusCode(
     return result != codes.end();
 }
 
+//-------------------------------------------------------------------------
+/// @details
+///		An answer in the 4xx range that asking again cannot change: Graph
+///		read the request and refused it. A missing permission (403), a URL
+///		it will not take (400), an item that is not there (404), a
+///		conflict (409) - the next ten asks get the same answer, so the
+///		only thing the retries buy is the time the object takes to fail.
+///
+///		TWO 4xx DO MEAN "ASK AGAIN" and are not definitive: 408, where the
+///		service timed the request out itself, and 429, a throttle, which
+///		carries the wait it wants in Retry-After. Those two keep every
+///		retry they had.
+///
+///		An answer the CALLER accepts never reaches this test: the accepted
+///		codes are checked first, so a 404 that means "not there" to a
+///		delta scan, or a 410 Gone that means "start again", still comes
+///		back as the answer it is
+///	@param[in]	code
+///		The status code Graph answered with
+///	@returns
+///		true when the request should fail on this answer, unretried
+//-------------------------------------------------------------------------
+inline static bool isDefinitiveRefusal(web::http::status_code code) noexcept {
+    return code >= 400 && code < 500 &&
+           code != web::http::status_codes::RequestTimeout &&
+           code != web::http::status_codes::TooManyRequests;
+}
+
 struct MsConfig {
     Text m_tenantId;
     Text m_clientId;
