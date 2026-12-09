@@ -2309,7 +2309,7 @@ async def check_credentials(
             continue
 
         # Step 3: an id a run's address refuses (one dot-free segment) is
-        # validate's own error (cmd_misc._component_id_errors), in the start's
+        # validate's own error (component_checks.component_problems), in the start's
         # words; its connection is never looked up
         if not SEGMENT_PATTERN.fullmatch(node_id):
             continue

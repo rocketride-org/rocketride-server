@@ -56,10 +56,17 @@ def _engine_errors(component):
         pytest.param({'id': 'node_1', 'config': {}}, id='no provider'),
         pytest.param({'id': 'node_1', 'provider': 'remote', 'config': {}}, id='a removed provider'),
         pytest.param({'id': 'node_1', 'provider': 'no_such_node', 'config': {}}, id='an unknown provider'),
+        pytest.param('not a component', id='a component that is not an object'),
+        pytest.param({'id': 'node_1', 'provider': 'webhook'}, id='no config object'),
     ],
 )
-def test_publish_refuses_a_provider_problem_in_the_engines_own_words(component):
-    """Validate names it through the engine; publish, which runs no engine, names it in the same sentence."""
+def test_publish_refuses_a_structural_problem_in_the_engines_own_words(component):
+    """
+    Validate names it through the engine; publish, which runs no engine, names it in the same sentence.
+
+    Every sentence component_problems writes as the engine's own is compared here with the engine's validate, so a
+    change of the engine's wording turns this red rather than leaving publish's message stale.
+    """
     published = [entry['message'] for entry in component_problems([component], structural=True)]
     assert len(published) == 1
     assert any(published[0] in message for message in _engine_errors(component)), (published, _engine_errors(component))

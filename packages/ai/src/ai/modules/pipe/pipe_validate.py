@@ -72,7 +72,7 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         return exception(e)
 
 
-def _with_component_problems(data, components):
+def _with_component_problems(data: Any, components: Any) -> Any:
     """
     The validator's reply with what a start refuses in its components added to ``errors``, as the DAP validate adds it.
 
