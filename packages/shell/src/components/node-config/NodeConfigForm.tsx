@@ -492,6 +492,20 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	// problem already does.
 	const orphans = blocking.filter((problem) => !rendered.has(problem.path) && (problem.message !== 'is required' || submitted));
 
+	// WHICH ADVICE each of them gets. Only `unknownKey` means "this node has
+	// no such setting": `declaredPaths` holds LEAVES, so a group or a
+	// selector branch is not in it, and a stored scalar where such a block
+	// belongs ("must be a group of settings") was told to remove a setting
+	// the node does declare - and told to delete the value instead of
+	// writing it as the block it goes in. The validator marks the unknown
+	// key itself (`unknownKey`, walkStored), so the sentence follows that
+	// rather than guessing from the path
+	const adviceFor = (problem: IConfigProblem): string => {
+		if (problem.unknownKey) return ' — this node has no such setting; remove it from the pipeline file.';
+		if (declaredPaths.has(problem.path)) return ' — this form does not show that setting.';
+		return ' — this setting holds settings of its own: write them nested under it, not as one value.';
+	};
+
 	return (
 		<div>
 			{orphans.length > 0 && (
@@ -500,7 +514,7 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 					{orphans.map((problem) => (
 						<div key={problem.path} style={styles.orphanLine}>
 							<b>{problem.path || 'the configuration'}</b> {problem.message}
-							{declaredPaths.has(problem.path) ? ' — this form does not show that setting.' : ' — this node has no such setting; remove it from the pipeline file.'}
+							{adviceFor(problem)}
 						</div>
 					))}
 				</Banner>
