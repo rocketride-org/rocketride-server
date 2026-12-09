@@ -84,14 +84,18 @@ def read_control_settings(cfg: Mapping) -> Dict[str, Any]:
 
     Read-only mode, deletion, public sharing, the credit cap and the scene video
     share page are the node's configuration: ``IGlobal.beginGlobal`` reads them
-    once from the control's configuration, so no call can widen them. The
-    switches fail safe: read-only mode is off only when ``readOnly`` is exactly
-    false, and deletion and public sharing are on only when theirs are exactly
-    true. An absent or None cap or share page is its schema default (1 credit,
-    private). A value the node refuses names the setting, never the value.
+    once from the control's configuration, so no call can widen them. Read-only
+    mode is off only when ``readOnly`` reads exactly false, and deletion and
+    public sharing are on only when theirs read exactly true. At start the
+    configuration is the resolved view, which gives a setting the stored config
+    leaves absent or None the schema's default: ``readOnly`` false (writes
+    allowed), ``allowDelete`` and ``allowPublicSharing`` false, the cap 1 credit
+    and the share page private. The exact comparisons and the None branches
+    below keep a non-boolean switch closed and guard a direct caller that passes
+    a plain mapping. A value the node refuses names the setting, never the value.
 
     Args:
-        cfg: The control's configuration.
+        cfg: The control's configuration (the resolved view at start).
 
     Returns:
         ``read_only``, ``allow_delete``, ``allow_public_sharing``, ``max_credits_per_call`` and ``share``.
@@ -115,8 +119,9 @@ def read_control_settings(cfg: Mapping) -> Dict[str, Any]:
 
     return {
         'max_credits_per_call': max_credits,
-        # Permission switches for agent tools (all off by default). readOnly does not
-        # affect the pipeline action; allowPublicSharing also applies to scene_video.
+        # Permission switches for agent tools: by default writes are allowed (readOnly false)
+        # and deletion and public sharing are off. readOnly does not affect the pipeline
+        # action; allowPublicSharing also applies to scene_video.
         'read_only': cfg.get('readOnly') is not False,
         'allow_delete': cfg.get('allowDelete') is True,
         'allow_public_sharing': cfg.get('allowPublicSharing') is True,

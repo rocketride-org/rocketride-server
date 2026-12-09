@@ -86,7 +86,8 @@ invocation, and the allow-flag is re-checked at invocation as defence-in-depth.
 Every setting below is the node's configuration, read once when the node starts, never
 a parameter of one call: each widens what a call may do in the caller's node storage
 folder, so a pipeline cannot hand it to its callers. A call that sends one has it
-ignored. A toggle is on only when the configuration holds exactly `true`; a value the
+ignored. A toggle is on only when it is `true`, and one the stored configuration leaves unset
+takes its default: Read, Write, List, Mkdir and Stat are on, Delete is off. A value the
 node refuses (a whitelist pattern that is not a valid regular expression, a conflict
 policy outside its choices, a URL expiry outside 1 to 3600) fails the node's start
 with a message that names the setting.

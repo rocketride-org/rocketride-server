@@ -91,7 +91,7 @@ class IGlobal(IGlobalBase):
         self.collection = collection.strip()
 
         # The tool switches are the node's settings, not params: a call cannot open the
-        # table to tools or turn writes on. Fail safe: only an explicit true turns one on;
-        # an absent or None value keeps it off, whatever the schema's default says
+        # table to tools or turn writes on. Each is on only when it reads exactly true; a
+        # switch the stored config leaves absent or None reads as its schema default, off
         self.expose_tools = config.get('expose_tools') is True
         self.allow_write = config.get('allow_write') is True

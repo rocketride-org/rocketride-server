@@ -133,9 +133,34 @@ def test_a_call_cannot_turn_a_gate_on_or_widen_the_whitelist():
     settled._check_path('docs/file.txt')
 
 
+#: Each switch's schema default: what a stored config that leaves it absent or None starts with
+SWITCH_DEFAULTS = {
+    'allowRead': True,
+    'allowWrite': True,
+    'allowList': True,
+    'allowMkdir': True,
+    'allowStat': True,
+    'allowDelete': False,
+}
+
+
+@pytest.mark.parametrize('stored', ['absent', None, False, True], ids=['absent', 'none', 'false', 'true'])
+@pytest.mark.parametrize('switch', sorted(SWITCH_DEFAULTS))
+def test_a_switch_reads_through_the_resolved_view(switch, stored):
+    """As a control starts: absent and None take the schema's default, false and true are read as written."""
+    config = {} if stored == 'absent' else {switch: stored}
+    policy = control_for('tool_filesystem', config).policy
+    expected = SWITCH_DEFAULTS[switch] if stored in ('absent', None) else stored
+    assert getattr(policy, f'allow_{switch[5:].lower()}') is expected
+
+
 @pytest.mark.parametrize('stored', [{}, {key: None for key in SWITCHES}, {key: 'yes' for key in SWITCHES}])
 def test_a_switch_is_off_unless_the_configuration_holds_true(stored):
-    """Absent, None or anything but true keeps each gate off, whatever the schema's default says."""
+    """
+    A view the schema did not fill (a direct caller's mapping): absent, None or anything but true keeps each gate off.
+
+    A control's start reads the resolved view instead, where absent and None are the schema's default (above).
+    """
     policy = control_over(stored).policy
     assert not any(getattr(policy, f'allow_{key[5:].lower()}') for key in SWITCHES)
     call = call_of(control_over(stored))

@@ -1584,6 +1584,16 @@ def test_the_table_is_the_controls_config():
     assert glb.collection == 'team_docs'
 
 
+@pytest.mark.parametrize('stored', ['absent', None, False, True], ids=['absent', 'none', 'false', 'true'])
+def test_each_tool_switch_reads_through_the_resolved_view(stored):
+    """As a control starts: absent and None take the schema's default, off; false and true are read as written."""
+    config = {} if stored == 'absent' else {'expose_tools': stored, 'allow_write': stored}
+    glb = object.__new__(IGlobal)
+    glb._config_restricted = _resolve(config).restricted(refuse_params=True)
+    glb.beginGlobal()
+    assert (glb.expose_tools, glb.allow_write) == ((stored is True), (stored is True))
+
+
 def test_an_absent_table_is_the_schemas_default():
     glb = object.__new__(IGlobal)
     glb._config_restricted = _resolve({}).restricted(refuse_params=True)

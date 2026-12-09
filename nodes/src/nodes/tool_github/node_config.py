@@ -403,13 +403,18 @@ def read_control_options(cfg) -> dict:
 
     The read-only gate, the tool allowlist, the GraphQL mutation gate and the
     rate-limit retry policy are the node's configuration, read once when the
-    control starts, so no call can widen them. The gates fail safe: writes are
-    allowed only when ``readOnly`` is exactly false, and mutations only when
-    ``graphqlAllowMutations`` is exactly true; absent or None keeps each closed.
-    An absent or None retry setting is its schema default.
+    control starts, so no call can widen them. Writes are allowed only when
+    ``readOnly`` reads exactly false, and mutations only when
+    ``graphqlAllowMutations`` reads exactly true. At start the configuration is
+    the resolved view, which gives a setting the stored config leaves absent or
+    None the schema's default: ``readOnly`` false (writes allowed),
+    ``graphqlAllowMutations`` false, ``tools`` empty (every tool), and each
+    retry setting its default. The exact comparisons keep a non-boolean value
+    closed, and an absent or None gate closed for a direct caller that passes a
+    plain mapping.
 
     Args:
-        cfg: The control's configuration (``IGlobal.config``).
+        cfg: The control's configuration (``IGlobal.config``, the resolved view at start).
 
     Returns:
         ``readOnly``, ``tools`` (the names; empty means every tool), ``graphqlAllowMutations``,

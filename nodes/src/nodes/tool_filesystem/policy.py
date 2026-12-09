@@ -32,9 +32,13 @@ caller's ``.node-storage`` folder, so ``IGlobal`` reads them once from the
 control's configuration with :func:`node_policy`, and the instance enforces
 that policy before every tool call and every sink write.
 
-The switches fail safe: only an explicit true turns one on, and an absent or
-None value keeps it off, whatever the schema's default says. A value the
-checks here refuse fails the node's start with a sentence naming the setting.
+A switch is on when it reads exactly true. At start the configuration is the
+resolved view, which gives a switch the stored config leaves absent or None
+the schema's default: allowRead, allowWrite, allowList, allowMkdir and
+allowStat default to on, allowDelete to off. Reading ``is True`` keeps a
+non-boolean value off, and an absent or None switch off for a direct caller
+that passes a plain mapping. A value the checks here refuse fails the node's
+start with a sentence naming the setting.
 """
 
 from __future__ import annotations

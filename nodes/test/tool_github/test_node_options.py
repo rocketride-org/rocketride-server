@@ -220,6 +220,24 @@ def test_the_control_config_serves_the_gates_and_refuses_the_call_options():
                 getattr(glb.config, key)
 
 
+@pytest.mark.parametrize(
+    ('stored', 'expected'),
+    [
+        # Absent and None take the schema's defaults: writes allowed, mutations off, every tool
+        ({}, (False, False, frozenset())),
+        ({'readOnly': None, 'graphqlAllowMutations': None, 'tools': None}, (False, False, frozenset())),
+        ({'readOnly': False, 'graphqlAllowMutations': False}, (False, False, frozenset())),
+        ({'readOnly': True, 'graphqlAllowMutations': True}, (True, True, frozenset())),
+    ],
+    ids=['absent', 'none', 'false', 'true'],
+)
+def test_each_gate_reads_through_the_resolved_view(stored, expected):
+    """``(read_only, graphql_allow_mutations, tools)`` as a control starts with them, from its stored config."""
+    with scoped_stubs(stored):
+        glb = _control()
+    assert (glb.read_only, glb.graphql_allow_mutations, glb.tools) == expected
+
+
 def test_the_control_reads_the_gates_the_allowlist_and_the_retry_policy():
     cfg = {
         'readOnly': False,

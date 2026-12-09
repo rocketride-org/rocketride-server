@@ -1020,6 +1020,23 @@ def test_the_control_reads_the_gates_cap_and_share_page(stubs, http, monkeypatch
     assert (ig.max_credits_per_call, ig.share) == (0.5, 'public')
 
 
+@pytest.mark.parametrize(
+    ('stored', 'expected'),
+    [
+        # Absent and None take the schema's defaults: writes allowed, deletion and public sharing off
+        ({}, (False, False, False)),
+        ({'readOnly': None, 'allowDelete': None, 'allowPublicSharing': None}, (False, False, False)),
+        ({'readOnly': False, 'allowDelete': False, 'allowPublicSharing': False}, (False, False, False)),
+        ({'readOnly': True, 'allowDelete': True, 'allowPublicSharing': True}, (True, True, True)),
+    ],
+    ids=['absent', 'none', 'false', 'true'],
+)
+def test_each_switch_reads_through_the_resolved_view(stubs, monkeypatch, stored, expected):
+    """``(read_only, allow_delete, allow_public_sharing)`` as a control starts with them, from its stored config."""
+    ig = _begun(stubs, monkeypatch, stored)
+    assert (ig.read_only, ig.allow_delete, ig.allow_public_sharing) == expected
+
+
 def test_a_call_cannot_widen_the_gates_cap_or_share_page(stubs, http, monkeypatch):
     """A call whose settings say otherwise, the old parameters among them, keeps the control's values."""
     ig = _begun(stubs, monkeypatch, {'readOnly': True, 'maxCreditsPerCall': 0.5})

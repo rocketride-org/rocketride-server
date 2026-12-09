@@ -392,9 +392,10 @@ Read-only mode, the tool allowlist, the GraphQL mutation switch and the two rate
 settings are the node's configuration, read once when the pipeline starts: each widens
 what a call may do with the node's credential (write, reach more tools, run mutations,
 keep retrying against its rate limit), so a pipeline cannot hand them to its callers,
-and a call that sends one has it ignored. Read-only mode fails safe: writes are allowed
-only when `readOnly` is exactly `false`, and mutations only when `graphqlAllowMutations`
-is exactly `true`. The default repository and the GraphQL response cap are parameters of
+and a call that sends one has it ignored. Writes are allowed only when `readOnly` is
+`false`, and mutations only when `graphqlAllowMutations` is `true`. A setting the stored
+configuration leaves unset takes its default: read-only mode is off (writes allowed), GraphQL
+mutations are off, and an empty tool list publishes every tool. The default repository and the GraphQL response cap are parameters of
 the call: every tool takes its repository as an argument anyway, and the cap only decides
 whether the node reads a response GitHub has already sent.
 
