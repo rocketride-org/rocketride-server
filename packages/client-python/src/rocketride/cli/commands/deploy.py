@@ -162,11 +162,7 @@ async def run_deploy(args) -> int:
             if artifact.get('projectId'):
                 out.line(f'Project: {artifact["projectId"]}')
             out.line('Deploying activates nothing - publish a rung to serve it.')
-            payload = {
-                'projectId': artifact.get('projectId'),
-                'version': artifact.get('version'),
-                'name': artifact.get('name'),
-            }
+            payload = {key: artifact[key] for key in ('projectId', 'version', 'name') if key in artifact}
             out.result(payload)
             return 0
 
@@ -195,7 +191,10 @@ async def run_deploy(args) -> int:
             _print_deployment(out, deployment)
             for source_id, schedule in (deployment.get('schedules') or {}).items():
                 state = 'paused' if schedule.get('paused') else ('active' if schedule.get('cron') else 'none')
-                out.line(f'  Schedule {source_id}: {schedule.get("cron", "-")} ({state})')
+                trace, debug = schedule.get('traceLevel'), 'on' if schedule.get('debugOut') else 'off'
+                detail = f'trace {"full" if trace is None else trace}, debug output {debug}'
+                cron = schedule.get('cron')
+                out.line(f'  Schedule {source_id}: {"-" if cron is None else cron} ({state}); {detail}')
             out.result({'deployment': deployment})
             return 0
 
