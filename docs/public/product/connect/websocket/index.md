@@ -179,10 +179,18 @@ own beside `message`, so a client never reads them out of the prose:
 	"request_seq": 3,
 	"command": "execute",
 	"success": false,
-	"message": "Task \"acme.docBrain.webhook_1\" is already running with other values of ROCKETRIDE_TONE: restart the task to apply the new ones, or pass useExisting to use it as it runs",
-	"code": "TASK_ENV_CHANGED",
-	"names": ["ROCKETRIDE_TONE"],
-	"trace": { "file": "task_server.py", "lineno": 3893 }
+	"message": "The pipeline needs a credential for \"llm_openai_1\" (openai: none_chosen: choose a OpenAI connection)",
+	"code": "TASK_AUTH_REQUIRED",
+	"missing": [
+		{
+			"node": "llm_openai_1",
+			"type": "openai",
+			"reason": "none_chosen",
+			"scopes": [],
+			"text": "\"llm_openai_1\" (openai: none_chosen: choose a OpenAI connection)"
+		}
+	],
+	"trace": { "file": "task_credentials.py", "lineno": 2609 }
 }
 ```
 
@@ -192,7 +200,6 @@ own beside `message`, so a client never reads them out of the prose:
 | `TASK_AMBIGUOUS` | An unscoped lookup matched several running tasks; retry with a scope. |
 | `TASK_COMPLETED` | The task finished before the request could be served. A start (`execute`, a run-now, a scheduled fire) of a source that runs by itself (a scan or a listener) whose run finished cleanly before it was seen running is not refused: it counts as started. A request source that finished before it could take data still gets this code. |
 | `TASK_STOPPED` | The task was stopped or cancelled before the request. |
-| `TASK_ENV_CHANGED` | An `execute` (`use()`) of a pipeline your live control already runs with other `ROCKETRIDE_*` values; the frame carries `names` beside `code` and `message`, the variables that differ as a list of strings, never their values. Restart the task to apply them, or pass `useExisting` to use it as it runs. |
 | `OUT_OF_CREDITS` | The org is out of credit, so the task refuses a new pipe; clears when it tops up. |
 
 These codes ride command replies. A task key rejected while the connection is
