@@ -27,17 +27,18 @@ What a database login trusts when it reaches a customer's database over TLS.
 The base context (:func:`verified_context`) holds the system store, loaded
 where the system installs it (OpenSSL's built-in default paths, and on
 Windows its CA and ROOT stores), never where ``SSL_CERT_FILE`` or
-``SSL_CERT_DIR`` point OpenSSL instead: those are bundles of the
-operator's, added beside it, so one holding a corporate CA alone never
-removes the public roots. Beside them, the operator's own bundle: a
-deployment behind a private CA sets it once (:data:`OPERATOR_BUNDLE`); the
-names libraries read are honoured too (:data:`LEGACY_BUNDLES`). A bundle is
-only ever added, so nothing that verified without one stops verifying.
+``SSL_CERT_DIR`` point OpenSSL instead, so an environment naming one
+corporate CA never removes the public roots. Beside them, the operator's
+CA certificates: the one outbound setting, ``RR_OUTBOUND_CA_FILE``, read as
+every outbound client of the server reads it
+(``ai.common.utils.outbound.read_settings``: CERTIFICATE blocks only, no
+private key, at most 256 KiB, each one loading). No other variable adds to
+the gate's trust. A certificate is only ever added, so nothing that
+verified without the setting stops verifying.
 
-The bundles are read once (:func:`operator_roots`), their certificates kept
-in memory. A path in :data:`OPERATOR_BUNDLE` that does not load stops the
-start, naming the variable and the path; one in a legacy name is logged as
-an error and left out.
+The setting is read once (:func:`operator_roots`), its certificates kept in
+memory. A file the setting cannot use stops the start, in the setting's
+own words.
 """
 
 from __future__ import annotations
@@ -55,32 +56,13 @@ from typing import Mapping, Optional, Tuple
 
 _log = logging.getLogger(__name__)
 
-#: The operator's CA bundle for the doors' database logins: a PEM file, or a directory of hashed certificates.
-OPERATOR_BUNDLE = 'RR_EGRESS_CA_BUNDLE'
-
-#: The names the nodes' libraries read before their conversion, read too: OpenSSL's and httpx's
-#: (SSL_CERT_FILE, SSL_CERT_DIR), requests' (REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE), botocore's
-#: (AWS_CA_BUNDLE) and grpcio's (GRPC_DEFAULT_SSL_ROOTS_FILE_PATH).
-LEGACY_BUNDLES = (
-    'SSL_CERT_FILE',
-    'SSL_CERT_DIR',
-    'REQUESTS_CA_BUNDLE',
-    'CURL_CA_BUNDLE',
-    'AWS_CA_BUNDLE',
-    'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
-)
-
-#: The names whose value may list several directories, as OpenSSL reads SSL_CERT_DIR:
-#: separated by ``os.pathsep`` (``:``, or ``;`` on Windows). Every other name is one path.
-_PATH_LISTS = frozenset({'SSL_CERT_DIR'})
-
 
 #: One PEM certificate in a bundle's text.
 _PEM_CERTIFICATE = re.compile(r'-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----')
 
 
 class OperatorBundleError(Exception):
-    """The operator's bundle (:data:`OPERATOR_BUNDLE`) names a path that does not load: the service does not start."""
+    """The operator's CA setting (``RR_OUTBOUND_CA_FILE``) names a file it cannot use: the service does not start."""
 
 
 @dataclass(frozen=True)
@@ -168,72 +150,41 @@ def _certificates(path: str) -> str:
 _MAX_BUNDLE = 16 * 1024 * 1024
 
 
-def _load(path: str) -> Tuple[Optional[str], str]:
-    """
-    A bundle's certificates, read once and checked as read: a file or a directory alike.
-
-    Returns:
-        ``(problem, pem)``: why the path cannot be trusted, as a phrase, and
-        ``''``; or None and the certificates' PEM text, the very text checked,
-        which is what the relays trust (never a second read, which a file
-        replaced in between would make another).
-    """
-    if not os.path.isdir(path) and not os.path.isfile(path):
-        return 'does not exist', ''
-    try:
-        pem = _certificates(path)
-        if not pem:
-            raise ValueError('no certificate')
-        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=pem)
-    except (ssl.SSLError, OSError, ValueError):
-        return 'holds no certificate the proxy can load', ''
-    return None, pem
-
-
 def operator_roots(environ: Optional[Mapping[str, str]] = None) -> OperatorRoots:
     """
-    The operator's CA bundles from the environment: :data:`OPERATOR_BUNDLE` and every :data:`LEGACY_BUNDLES` name set.
+    The operator's CA certificates for the database doors: ``RR_OUTBOUND_CA_FILE``'s, as the outbound setting reads them.
 
-    ``SSL_CERT_DIR`` may list several directories, as OpenSSL reads it
-    (:data:`_PATH_LISTS`); each is judged on its own.
+    The same reader, check and limit as every outbound client of the server
+    (``ai.common.utils.outbound.read_settings``), so the gate trusts exactly
+    what the rest of the server does. ``RR_EGRESS_CA_BUNDLE``,
+    ``SSL_CERT_FILE``, ``SSL_CERT_DIR``, ``REQUESTS_CA_BUNDLE``,
+    ``CURL_CA_BUNDLE``, ``AWS_CA_BUNDLE`` and
+    ``GRPC_DEFAULT_SSL_ROOTS_FILE_PATH`` are not read: their certificates
+    belong in that file.
 
     Args:
         environ: The environment to read; the process's when None.
 
     Returns:
-        The bundles that load.
+        The file's certificates, each once; none when the setting names no file.
 
     Raises:
-        OperatorBundleError: :data:`OPERATOR_BUNDLE` names a path that does
-            not load. A legacy name that does is logged as an error, naming
-            the variable and the path, and left out.
+        OperatorBundleError: The outbound setting is one the server cannot
+            use (a file that cannot be read, holds a private key, holds no
+            certificate, is over the limit, or does not load), in its own
+            words.
     """
+    # Deferred: the outbound module is the server's, read here only at the service's start
+    from ai.common.utils.outbound import CA_FILE_VARIABLE, OutboundSettingError, read_settings
+
     environ = os.environ if environ is None else environ
-    files: list = []
-    directories: list = []
-    # Each path's certificates as read and checked, once: the roots hold these,
-    # so a bundle replaced after its check (by one holding no certificate)
-    # cannot slip an empty snapshot past it
-    pems: dict = {}
-    for name in (OPERATOR_BUNDLE, *LEGACY_BUNDLES):
-        value = (environ.get(name) or '').strip()
-        paths = value.split(os.pathsep) if name in _PATH_LISTS else [value]
-        for path in (path.strip() for path in paths):
-            if not path:
-                continue
-            problem, pem = _load(path)
-            if problem is not None:
-                if name == OPERATOR_BUNDLE:
-                    raise OperatorBundleError(f'{name} names {path}, which {problem}: the server does not start')
-                _log.error('%s names %s, which %s: the database doors do not trust it', name, path, problem)
-                continue
-            found = directories if os.path.isdir(path) else files
-            if path not in found:
-                found.append(path)
-                pems[path] = pem
-    # in the order OperatorRoots would read them: the files, then the directories
-    pem = _unique('\n'.join(pems[path] for path in (*files, *directories)))
-    return OperatorRoots(tuple(files), tuple(directories), pem=pem)
+    try:
+        setting = read_settings(environ)
+    except OutboundSettingError as error:
+        raise OperatorBundleError(f'{error}: the server does not start') from None
+    if setting is None or not setting.ca_pem:
+        return OperatorRoots()
+    return OperatorRoots((str(environ.get(CA_FILE_VARIABLE, '')).strip(),), (), pem=_unique(setting.ca_pem))
 
 
 def system_roots(context: ssl.SSLContext) -> None:
@@ -242,12 +193,11 @@ def system_roots(context: ssl.SSLContext) -> None:
 
     ``ssl.create_default_context`` loads OpenSSL's default paths, which
     ``SSL_CERT_FILE`` and ``SSL_CERT_DIR`` REPLACE on Linux and macOS: one
-    naming a corporate CA alone left a context with no public root (Egres's
-    review of R365, item 4). Here the paths OpenSSL was built with
-    (``openssl_cafile``, ``openssl_capath``) are loaded, never the
-    environment's, and on Windows the CA and ROOT stores, as CPython reads
-    them for server authentication. The environment's bundles are the
-    operator's (:data:`LEGACY_BUNDLES`), added beside these.
+    naming a corporate CA alone left a context with no public root. Here the
+    paths OpenSSL was built with (``openssl_cafile``, ``openssl_capath``) are
+    loaded, never the environment's, and on Windows the CA and ROOT stores, as
+    CPython reads them for server authentication. The operator's certificates
+    (``RR_OUTBOUND_CA_FILE``, :func:`operator_roots`) are added beside these.
 
     Args:
         context: The context to load them into.
