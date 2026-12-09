@@ -402,7 +402,9 @@ def test_event_list_unwraps_the_common_envelopes():
 
 def test_call_requires_both_halves_of_the_key():
     for kid, secret in (('', 's'), ('k', ''), ('', '')):
-        with pytest.raises(ValueError, match="API key is required. Set the node's API Key ID and API Key Secret") as e:
+        with pytest.raises(
+            ValueError, match='API key is required. Set the API Key ID and API Key Secret in the node'
+        ) as e:
             gc.call(_http(kid, secret), 'https://app.guild.ai', 'GET', '/api/sessions/x')
         # The node's fields, never a variable: no ROCKETRIDE_* name reaches a task
         assert 'ROCKETRIDE_' not in str(e.value)
