@@ -560,6 +560,20 @@ class RocketRideClient(
             # `or {}` (not a default) — a present-but-None body must also
             # normalize, exactly like call() and the TS SDK's `?? {}`.
             body = response.get('body') or {}
+            # `version` is documented as a string, and the server sends an OBJECT there:
+            # rocketlib.getVersion() returns {version, hash, stamp}. So the string is taken out of
+            # it and the object is kept whole under `build`. A server that sends a plain string is
+            # left alone and gets no `build`, which is what an older one does. Nothing invents a
+            # version: a probe without one stays without one rather than reporting an empty string
+            # as though the server had answered. The TypeScript SDK does the same, in getServerInfo.
+            reported = body.get('version')
+            if isinstance(reported, dict):
+                body['build'] = reported
+                inner = reported.get('version')
+                if isinstance(inner, str):
+                    body['version'] = inner
+                else:
+                    body.pop('version', None)
             # Resolve the endpoints HERE, where the probed URI is known, so
             # consumers always receive absolute URLs and never branch on
             # presence — a pre-endpoints server or an 'origin' sentinel both

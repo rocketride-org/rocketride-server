@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 29d367b54151cf2f6c4248faf4cac763649f2048
+// Source commit: e4793e04efe0ef66e8a7eb94f4ad893fc5544398
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -3757,6 +3757,26 @@ export interface ServerInfoResult {
         api: string;
         /** Absolute URL of the environment's web UI. */
         ui: string;
+    };
+    /**
+     * The engine's build, whole, as the server reports it.
+     *
+     * The probe's `version` on the wire is this object — `rocketlib.getVersion()`
+     * returns the version string, the build's hash and its stamp — and
+     * {@link ServerInfoResult.version} above is its `version` member, the string
+     * every released SDK has declared. This carries the rest for callers who
+     * want it.
+     *
+     * Absent when the server sends a plain version string instead of the
+     * object, which is what an older server does.
+     */
+    build?: {
+        /** The engine's version, the same string as {@link ServerInfoResult.version}. */
+        version: string;
+        /** The build's hash. */
+        hash: string;
+        /** The build's stamp. */
+        stamp: string;
     };
 }
 /**
