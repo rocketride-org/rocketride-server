@@ -103,7 +103,9 @@ Error Task::ScanCatalog::flushTask() noexcept {
     notice["count"] = m_batchCount.count.asNumber();
     notice["size"] = m_batchCount.size.asBytes();
     notice["segmentName"] = (TextView)m_batchStream->path().fileName();
-    notice["serviceKey"] = scanServiceKey;
+    // _ts because the key is an iText (a case-insensitive string, scan.hpp):
+    // json::Value takes a Text and has no assignment from that type
+    notice["serviceKey"] = _ts(scanServiceKey);
     MONITOR(info, notice);
 
     // Reset this batches count and size
