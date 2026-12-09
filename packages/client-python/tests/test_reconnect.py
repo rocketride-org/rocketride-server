@@ -232,3 +232,92 @@ async def test_an_attach_during_a_drain_waits_for_it_and_starts_clean():
     assert drained.is_set(), 'the attach did not wait for the drain to finish'
     assert connected and connected[0] is not first, 'it connected on the draining transport'
     assert subject._transport is not first
+
+
+# ---------------------------------------------------------------------------
+# ONE CONNECTION ATTEMPT PER TRANSPORT
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_attach_cancels_a_retry_that_is_still_sleeping():
+    """Two attempts, one transport: the sleeping retry used to wake up and connect over this one.
+
+    `attach()` set the desired state back to 'attached' and left the timer alone, so the scheduled
+    attempt was still coming and no longer had a reason to stop. `TransportWebSocket.connect()`
+    replaces `_websocket` and `_receive_task` without closing the first, and when the orphaned
+    receive task ends its teardown clears the client's transport -- taking down the connection that
+    was working.
+    """
+
+    class _Client(ConnectionMixin):
+        def __init__(self) -> None:
+            self._transport = None
+            self._desired_state = 'detached'
+            self._uri = 'ws://127.0.0.1:9/task/service'
+            self._reconnect_timer = None
+            self._current_reconnect_delay = 0.25
+            self.attached = 0
+
+        def is_attached(self) -> bool:
+            return self.attached > 0
+
+        async def _internal_attach(self, timeout=None) -> None:
+            self.attached += 1
+
+    client = _Client()
+
+    async def sleeping() -> None:
+        await asyncio.sleep(30)
+
+    client._reconnect_timer = asyncio.ensure_future(sleeping())
+    timer = client._reconnect_timer
+
+    await client.attach()
+
+    assert timer.cancelled() or timer.done(), 'the sleeping retry survived an explicit attach'
+    assert client._reconnect_timer is None
+    assert client.attached == 1, 'the attach itself must still have happened'
+
+
+@pytest.mark.asyncio
+async def test_an_attach_on_a_transport_already_connected_connects_nothing_again():
+    """What makes every caller of the internal attach idempotent, the woken retry included.
+
+    The retry's own path reaches `_internal_attach`, which skips making a transport when the one it
+    has is neither absent nor draining -- and then connected over it. Asking whether we are already
+    attached is the guard; `DAPClient.connect` and the websocket transport have none of their own.
+    """
+    from rocketride.mixins import connection as connection_module
+
+    class _Client(ConnectionMixin):
+        def __init__(self) -> None:
+            self._transport = _AlreadyConnected()
+            self._desired_state = 'attached'
+            self._uri = 'ws://127.0.0.1:9/task/service'
+            self._reconnect_timer = None
+
+        def is_attached(self) -> bool:
+            return True
+
+    class _AlreadyConnected:
+        def is_connected(self) -> bool:
+            return True
+
+        def is_draining(self) -> bool:
+            return False
+
+    connects: list = []
+    monkey = getattr(connection_module, 'DAPClient')
+    original = monkey.connect
+
+    async def counted(self, timeout=None) -> None:
+        connects.append(timeout)
+
+    monkey.connect = counted
+    try:
+        await _Client()._internal_attach()
+    finally:
+        monkey.connect = original
+
+    assert connects == [], 'a second connect was opened on a transport that was already connected'

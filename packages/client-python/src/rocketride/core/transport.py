@@ -373,13 +373,31 @@ async def wait_for_drain(transport: Any) -> None:
     this caller's error -- it is reported through the disconnect handler -- so the exception is
     swallowed here rather than raised at whoever was only waiting.
 
+    Two things this must NOT do, both of them ways of waiting that break the drain it waits for:
+
+    * **It must not take the drain down with the waiter.** The drain is shared: whoever waits here
+      is one caller among several, and the task closes the socket for all of them. Awaiting a task
+      directly makes the waiter its canceller -- asyncio cancels the future a cancelled coroutine
+      is parked on -- so an application cancelling its own ``attach()`` or ``login()`` would cancel
+      the drain mid-teardown, leaving the transport connected and draining for good. ``shield``
+      keeps the waiter cancellable while the drain runs on.
+    * **It must not wait when the drain is waiting for us.** A message handler is gathered by the
+      drain, and the gathered list is built once, before the gather starts
+      (``TransportWebSocket._drain_message_tasks``), so a handler that calls ``login()`` AFTER that
+      moment is not excluded from it. Waiting here would then be the handler waiting for a drain
+      that is waiting for the handler, with the login behind both. Such a caller returns at once
+      and connects on a new transport, which is what the drain's own teardown leaves it anyway.
+
     Args:
         transport: The transport to wait on, or None.
     """
     task = getattr(transport, '_drain_task', None)
     if task is None or task.done():
         return
+    current = asyncio.current_task()
+    if current is not None and any(current is pending for pending in getattr(transport, '_message_tasks', None) or ()):
+        return
     try:
-        await task
+        await asyncio.shield(task)
     except Exception:  # noqa: BLE001 - the drain reports its own failure through on_disconnected
         pass

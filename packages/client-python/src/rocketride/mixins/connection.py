@@ -158,6 +158,15 @@ class ConnectionMixin(DAPClient):
         if self._transport is None or transport_is_draining(self._transport):
             self._transport = TransportWebSocket(uri=self._uri)
             self._bind_transport(self._transport)
+        # One connection attempt per transport. A scheduled reconnect sleeps through whatever
+        # happens next, so by the time it wakes an explicit attach may already have opened a
+        # transport -- and this method would then connect over it, because the transport is neither
+        # None nor draining. TransportWebSocket.connect() replaces `_websocket` and `_receive_task`
+        # without closing the first, and when that orphaned receive task ends its teardown clears
+        # this client's transport, taking down the connection that was working. Asking whether we
+        # are already attached costs nothing and makes every caller of this idempotent.
+        if self.is_attached():
+            return
         await DAPClient.connect(self, timeout)
 
     async def _internal_login(self, timeout: Optional[float] = None) -> Dict[str, Any]:
@@ -316,6 +325,10 @@ class ConnectionMixin(DAPClient):
                 self._desired_state = 'attached'
             return
         self._desired_state = 'attached'
+        # An explicit attach supersedes a retry that is still sleeping: leaving the timer alone
+        # left a second attempt to wake up behind this one and connect over the transport this
+        # call opens. Cancelled before connecting, not after, so the window is this method's own.
+        self._clear_reconnect_timer()
         await self._internal_attach(timeout)
 
     async def detach(self) -> None:
