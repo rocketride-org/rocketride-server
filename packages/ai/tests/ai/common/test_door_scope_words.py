@@ -209,3 +209,49 @@ def test_the_pattern_is_anchored_at_both_ends_and_the_judge_matches_it_whole():
     # And the name branch, where a newline is simply whitespace the server trims
     assert scope_problem('@org\n') is None
     assert scope_problem('@a name\n') is None
+
+
+@pytest.mark.parametrize(
+    'value',
+    [' @name', '  @name', '\t@name', '\u3000@name', '\xa0@name', '\n@name', ' =team/t1', ' ', '  '],
+)
+def test_a_scope_cannot_begin_with_whitespace(value):
+    """The entry test for the length rule reads `word.startswith('@')`, which this is what makes sound.
+
+    If the pattern took whitespace before the `@`, that test would skip such a value and a name of
+    any length would pass behind a single space -- unchecked wherever the leaf's maxLength does not
+    run, which is the validator path that does not pass the resolver. It cannot: the `@` branch
+    begins at `^`, so whitespace in front of it matches no branch, and a value of whitespace alone
+    is not the empty scope either. Whitespace AFTER the `@` is a different thing and is taken, since
+    the server trims the name.
+    """
+    assert SCOPE_WORD.fullmatch(value) is None
+    assert SCOPE_WORD.search(value) is None, 'not even a search takes it, so the resolver agrees'
+    assert scope_problem(value) is not None
+
+    # The forms the pattern DOES take are these, and every one that carries a name starts with '@'
+    assert scope_problem('@  spaced  ') is None
+    assert scope_problem('=team/t1') is None
+    assert scope_problem('') is None
+
+
+def test_the_count_trims_by_the_same_characters_the_server_looks_a_name_up_by():
+    """The count has to be of the name the server will look up, or the two disagree at the edges.
+
+    `scope_problem` trims with `str.strip`, which is what `account.roots.team_name_key` and
+    `check_team_name` trim with, so the count matches the lookup by construction. What is not
+    obvious is whether that set is the pattern's own whitespace class: a character trimmed by one
+    and not the other would be counted in a name the server drops it from, or dropped from a name
+    the pattern read as part of it. Measured over every code point rather than argued -- the class
+    was written to be `str.isspace()`, and this is what holds it there.
+    """
+    space_class = re.compile(f'[{door_scope_words._SPACE}]')
+    strip_only, class_only = [], []
+    for point in range(0x110000):
+        char = chr(point)
+        in_class = space_class.fullmatch(char) is not None
+        if char.isspace() != in_class:
+            (strip_only if char.isspace() else class_only).append(f'U+{point:04X}')
+
+    assert not strip_only, f'trimmed by str.strip but not whitespace to the pattern: {strip_only}'
+    assert not class_only, f'whitespace to the pattern but not trimmed by str.strip: {class_only}'

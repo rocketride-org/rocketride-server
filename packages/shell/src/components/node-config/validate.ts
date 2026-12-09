@@ -132,9 +132,8 @@ export function validateLeafValue(descriptor: Record<string, unknown>, value: un
 				matched = true;
 			}
 			if (!matched) {
-				// A pattern is unreadable for anything but the simplest form — the database nodes'
-				// scope pattern is 737 characters — so a leaf may say its form in words with
-				// `patternDescription`, and that is what the field shows. Same words as the engine.
+				// A leaf says its form in words with `patternDescription`, and that is what the
+				// field shows; the pattern is the fallback. Same words as the engine.
 				const says = descriptor.patternDescription;
 				return typeof says === 'string' && says ? says : `must have the form ${pattern}`;
 			}

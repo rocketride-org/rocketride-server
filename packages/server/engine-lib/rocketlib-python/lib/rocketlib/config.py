@@ -450,21 +450,16 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
             problems.append(f'"{key}" must be at least {descriptor["minLength"]} characters')
         if 'maxLength' in descriptor and len(value) > descriptor['maxLength']:
             problems.append(f'"{key}" must be at most {descriptor["maxLength"]} characters')
-        # The form the schema asks for, which was written and never enforced: a setting its own
-        # schema refuses resolved anyway, so a node could start on a value the form would have
-        # rejected -- met in R7, where an old scope value resolved as though it were current.
-        # A search, not a full match, because that is what `pattern` means in JSON Schema; the
-        # patterns in this tree anchor themselves with ^ and $ where they mean to.
-        # The pattern is named, never the value: it comes from the schema and is safe to print,
-        # while a secret pasted into the wrong field must not be -- the same rule as the bounds.
+        # The form the schema asks for. A search, not a full match, because that is what `pattern`
+        # means in JSON Schema; the patterns in this tree anchor themselves with ^ and $ where they
+        # mean to. The pattern is named, never the value, as the bounds above name theirs.
         pattern = descriptor.get('pattern')
         if isinstance(pattern, str) and pattern:
             # The length is bounded BEFORE the search, because a search costs time in the length of
-            # the value: a pattern written without care can cost more than linearly, and the value
-            # arrives from whoever saved the config. The bound is the leaf's own maxLength where it
-            # names one, else a limit no patterned setting in this tree comes near. Over it the
-            # value is not searched at all and the length is reported, which is the honest reason;
-            # where the leaf names a maxLength, the line above has already reported it.
+            # the value and the value arrives from whoever saved the config. The bound is the leaf's
+            # own maxLength where it names one, else a limit no patterned setting here comes near;
+            # over it the length is the answer, which the line above has already given when the leaf
+            # names one.
             limit = descriptor.get('maxLength', _PATTERN_SEARCH_LIMIT)
             if len(value) > limit:
                 if 'maxLength' not in descriptor:
@@ -478,11 +473,9 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
                     # where it can be fixed instead: a test compiles every pattern every node ships.
                     matched = True
                 if not matched:
-                    # A pattern is unreadable for anything but the simplest form -- the database
-                    # nodes' scope pattern is 737 characters -- and a wall of regex where the node
-                    # used to give a sentence is a worse answer than no check at all. A leaf may
-                    # say its form in words with `patternDescription`, and that is what the person
-                    # is told; the pattern is the fallback, for a form short enough to read.
+                    # A leaf says its form in words with `patternDescription`, and that is what the
+                    # person is told; the pattern is the fallback, for a form short enough to read.
+                    # The scope pattern is 737 characters, which is why the words come first.
                     says = descriptor.get('patternDescription')
                     if isinstance(says, str) and says:
                         problems.append(f'"{key}" {says}')

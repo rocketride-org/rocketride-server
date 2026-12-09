@@ -40,12 +40,8 @@ from typing import Any, Mapping, Optional
 
 from rocketlib import IValidatorBase, warning
 
-# The one judge of a scope word, shared with the other two database nodes. This node kept a copy of it with
-# its own wording until the scope rule was made single: what the copy said that this one does not was a gloss
-# on each word and a list of what is NOT a scope (=user/..., a path, @spec, @public, @user) -- and the leaf's
-# own pattern now refuses every one of those while the config resolves, so the copy's extra sentence described
-# only values that no longer reach a validator. The team-name length rule lives here too, so it now runs for
-# this node as well.
+# The one judge of a scope word, shared with the other two database nodes: the grammar and the team-name
+# length rule live there, so all three refuse the same values with the same sentence.
 from ai.common.door_scope_words import scope_problem
 
 # Valid unquoted PostgreSQL identifier: letter/underscore start, alphanumeric/underscore body, max 63 chars.
