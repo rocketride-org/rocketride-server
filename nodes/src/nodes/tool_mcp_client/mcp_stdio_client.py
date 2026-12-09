@@ -70,6 +70,14 @@ _STDERR_WINDOW = 2 * STDERR_LIMIT
 #: and any label in it, is lost, so none of it is quoted
 _STDERR_ONE_LONG_LINE = f'(the end of a line over {_STDERR_WINDOW} characters, not quoted)'
 
+#: What an exited server's error says of its environment: it inherits none of the engine's variables (no
+#: ROCKETRIDE_* either), so a variable it needs, a RocketRide server's ROCKETRIDE_URI and key included, is set
+#: in this node's own setting
+ENV_SETTING_HINT = (
+    "The server gets no variable from the engine's environment: set any it needs "
+    "(ROCKETRIDE_URI and ROCKETRIDE_APIKEY for the RocketRide MCP server) in this node's Environment variables."
+)
+
 
 class McpProtocolError(RuntimeError):
     pass
@@ -310,9 +318,13 @@ class McpStdioClient:
 
             line = proc.stdout.readline()
             if not line:
-                # Process ended or stdout closed: the end of its stderr says why, bounded and sanitized
+                # Process ended or stdout closed: the end of its stderr says why, bounded and sanitized. A server
+                # that stops for a missing variable says so in its own words (rocketride_mcp: "Missing required
+                # environment variable"), so the setting it goes in is named here, before the quote
                 err = _stderr_tail(proc.stderr) if proc.stderr else ''
-                raise RuntimeError(f'MCP server exited while waiting for response (id={req_id}). stderr: {err}')
+                raise RuntimeError(
+                    f'MCP server exited while waiting for response (id={req_id}). {ENV_SETTING_HINT} stderr: {err}'
+                )
 
             line = line.strip()
             if not line:

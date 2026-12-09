@@ -45,7 +45,8 @@ inherit the engine's full environment, only an allowlist:
   `HUGGINGFACE_HUB_TOKEN`, `HF_API_TOKEN`), which pass only when you opt them
   in with `RR_SUBPROCESS_ENV`
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
-  `RR_PROC_PRIVATE`, `RR_DUMPABLE` and `RR_MOCK` (test servers only). A bare
+  `RR_PROC_PRIVATE`, `RR_DUMPABLE`, `RR_STREAM_DESCRIPTOR` and `RR_MOCK`
+  (test servers only). A bare
   provider variable (such as `OPENAI_API_KEY`) is not on the list: on a
   self-hosted engine it reaches a task only when the operator names it in
   `RR_SUBPROCESS_ENV`.
@@ -55,9 +56,14 @@ No `ROCKETRIDE_` variable reaches a task, on any engine, whatever
 namespace: the address and key an SDK, the CLI or the extension reads, and
 values a client may write (a request's `env`, the account's environment). A
 pipeline still uses those values: a `${ROCKETRIDE_OPENAI_KEY}` in a node's
-configuration is filled in by the server from the environment the run is
-started from before the task reads its configuration, so the value reaches the
-node as configuration, never as a variable of the task's process. A program a
+configuration is filled in by the server, before the task reads its
+configuration, from the run's environment chain (your organisation's, team's
+and user's values, or the server's own `ROCKETRIDE_` environment on a
+self-hosted install); values sent with a single call fill it only on the
+caller's own dev run. The value reaches the node as configuration, never as a
+variable of the task's process. On a self-hosted engine the engine's own
+`$ENV[ROCKETRIDE_...]` macro therefore has nothing to read: a pipeline holding
+it fails to start, saying no value is set for the variable. A program a
 node starts (a stdio MCP server, say) gets no `ROCKETRIDE_` variable from the
 engine either; one it needs goes in that node's own environment setting. The
 engine's own settings are `RR_` names, which a task does not get unless listed
@@ -202,7 +208,8 @@ data-core provisioner's `ROCKETRIDE_DB_BROKER_URL` and
 `ROCKETRIDE_DB_BROKER_TOKEN` are now `RR_DB_BROKER_URL` and
 `RR_DB_BROKER_TOKEN`; the media toolkit's `MEDIA_TOOLKIT_FFMPEG` and
 `ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT` are now `RR_MEDIA_FFMPEG` and
-`RR_MEDIA_FFMPEG_TIMEOUT`). A standalone engine's API key is `RR_APIKEY`; `ROCKETRIDE_APIKEY`
+`RR_MEDIA_FFMPEG_TIMEOUT`; the media stream-descriptor switch
+`ROCKETRIDE_STREAM_DESCRIPTOR` is now `RR_STREAM_DESCRIPTOR`). A standalone engine's API key is `RR_APIKEY`; `ROCKETRIDE_APIKEY`
 is what a client sends, and an engine that has it but not `RR_APIKEY` refuses
 to start.
 
@@ -211,6 +218,7 @@ to start.
 | `RR_SUBPROCESS_ENV` | Extra variables to pass to tasks: names separated by commas or spaces, a trailing `*` for a prefix (`SLACK_BOT_TOKEN,GH_*`). A bare `*` passes the whole environment except the `ROCKETRIDE_` variables (above) and the names below; use a bare `*` only on a single-user install. No entry passes a `ROCKETRIDE_` variable. A hosted engine refuses to start, and refuses every task, under a bare `*`, or under a prefix that covers a variable it never passes (such as `AWS_*`, `RR_*` or `HF_*`), and names the entry. |
 | `RR_PROC_PRIVATE`   | `1` makes the engine and each task restrict their sensitive `/proc/<pid>` entries (environment, memory, open files) to root. Linux only. Hosted engines turn this on automatically.                                                                                                              |
 | `RR_DUMPABLE`       | Linux only. The engine and each task clear their dumpable flag as they start, so the kernel writes no core dump of their memory (also through a piped `core_pattern`), their sensitive `/proc/<pid>` entries are root-only, and a same-user debugger cannot attach. `1` keeps the flag, for development; hosted engines ignore it, and `RR_PROC_PRIVATE=1` overrides it. |
+| `RR_STREAM_DESCRIPTOR` | `0`, `false` or `off` turns off the engine's media stream-descriptor hook, which attaches a stream descriptor to the media a pipeline passes on; on when unset. Set it when a node that reads media misbehaves with the descriptor. Each task gets it. It was `ROCKETRIDE_STREAM_DESCRIPTOR`, which now refuses the start. |
 
 The engine's own secrets never reach a task, whatever `RR_SUBPROCESS_ENV`
 names, a prefix such as `RR_*` and a bare `*` included: `RR_APIKEY`,

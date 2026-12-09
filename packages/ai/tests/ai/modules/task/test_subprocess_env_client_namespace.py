@@ -37,6 +37,8 @@ from unittest.mock import MagicMock
 import pytest
 
 import ai.modules.task.task_engine as engine
+from ai.account.base import AccountBase
+from ai.modules.task.pipeline import resolve_pipeline_env
 from ai.modules.task.task_engine import TaskEngine, filter_subprocess_env
 
 #: A request's value, as the server's environment holds it once a client has written it
@@ -85,6 +87,25 @@ async def _nothing() -> None:
     """A launch home removal with nothing to remove."""
 
 
+@pytest.mark.asyncio
+async def test_a_placeholder_still_resolves_from_the_servers_own_environment_through_the_chain(monkeypatch):
+    """
+    A run that takes no request values (a deployment's) fills its placeholders from its environment chain.
+
+    On a self-hosted install that chain is the server's own ROCKETRIDE_* environment, read in the server
+    (``AccountBase.get_merged_env``, the OSS default), never in the task: so no task needs the namespace in its
+    own environment for a placeholder to resolve.
+    """
+    monkeypatch.setenv(REQUEST_NAME, REQUEST_VALUE)
+    monkeypatch.setenv('NOT_THE_NAMESPACE', 'ignored')
+
+    merged = await AccountBase.get_merged_env(None, user_id='user-a', org_id='org-1', team_id='team-1')
+
+    assert merged.get(REQUEST_NAME) == REQUEST_VALUE and 'NOT_THE_NAMESPACE' not in merged
+    resolved = resolve_pipeline_env({'config': {'tone': '${' + REQUEST_NAME + '}'}}, merged)
+    assert resolved['config']['tone'] == REQUEST_VALUE
+
+
 @pytest.mark.parametrize('hosted', [False, True])
 @pytest.mark.parametrize('opt_in', [REQUEST_NAME, 'ROCKETRIDE_*', 'ROCKETRIDE_T*', 'rocketride_tone', '*'])
 def test_no_operator_opt_in_passes_a_name_of_the_clients_namespace(opt_in, hosted):
@@ -107,6 +128,9 @@ def test_the_servers_rr_settings_reach_a_task_as_before(hosted):
         'RR_PROC_PRIVATE': '1',
         'RR_MOCK': '/mocks',
         'RR_CORS_ORIGINS': 'https://app.example',
+        # The engine's stream-descriptor switch, under its own name now (no longer a ROCKETRIDE_ one)
+        'RR_STREAM_DESCRIPTOR': 'off',
+        'ROCKETRIDE_STREAM_DESCRIPTOR': '0',
         # Opted in by the operator, by name
         'RR_TASK_SETTING': 'on',
         'RR_SUBPROCESS_ENV': 'RR_TASK_SETTING',
@@ -121,5 +145,7 @@ def test_the_servers_rr_settings_reach_a_task_as_before(hosted):
         'RR_PROC_PRIVATE': '1',
         'RR_MOCK': '/mocks',
         'RR_CORS_ORIGINS': 'https://app.example',
+        'RR_STREAM_DESCRIPTOR': 'off',
         'RR_TASK_SETTING': 'on',
     }
+    assert 'ROCKETRIDE_STREAM_DESCRIPTOR' not in env
