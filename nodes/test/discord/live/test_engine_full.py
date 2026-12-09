@@ -197,7 +197,7 @@ def _discord_component(params: Dict[str, Any]) -> Dict[str, Any]:
     return {
         'id': 'discord_1',
         'provider': 'discord',
-        'config': {'hideForm': True, 'mode': 'Source', 'type': 'discord', 'parameters': params},
+        'config': {'type': 'discord', 'parameters': params},
     }
 
 
@@ -248,11 +248,8 @@ def _fake(params: Dict[str, Any], fake: FakeLLM) -> Dict[str, Any]:
                 'id': FAKE_LLM_NODE_ID,
                 'provider': 'llm_openai_api',
                 'config': {
-                    'profile': 'custom',
-                    'custom': {
-                        'model': 'fake-e2e',
-                        'modelTotalTokens': 32768,
-                    },
+                    'model': 'fake-e2e',
+                    'modelTotalTokens': 32768,
                 },
                 'input': [{'lane': 'questions', 'from': 'prompt_1'}],
             },

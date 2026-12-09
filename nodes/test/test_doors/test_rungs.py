@@ -177,7 +177,7 @@ def _pipeline(project_id: str, *, label: str = 'doors', node_id: str = NODE_ID) 
             {
                 'id': 'webhook_1',
                 'provider': 'webhook',
-                'config': {'hideForm': True, 'mode': 'Source', 'parameters': {}, 'type': 'webhook'},
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
             },
             {
                 'id': node_id,

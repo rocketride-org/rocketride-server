@@ -1071,6 +1071,7 @@ async def test_on_rrext_validate_engine_echoes_submitted_structural_types(monkey
     calls = _spy_validator(monkeypatch)
     env = {'ROCKETRIDE_FIELD': field}
     conn = _validate_conn(monkeypatch, env=env)
+    # old shape on purpose: a field named by a placeholder; its name is arbitrary
     component = {'id': 'node-1', 'provider': 'llm_openai', 'config': {'profile': ''}}
     replacement = component[field]
     component[field] = original
@@ -2331,6 +2332,7 @@ async def test_on_rrext_validate_keeps_the_session_refusal_when_the_apps_pipe_re
     from ai.modules.task.types import SessionChanged
 
     recorded = []
+    # old shape on purpose: the unknown key is the failure whose text is redacted
     component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {'apikey': '${ROCKETRIDE_QDRANT_KEY}'}}
     loaded = {'schema': 2, 'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
     conn = _validate_conn(monkeypatch, env={})
@@ -2374,6 +2376,7 @@ async def test_on_rrext_validate_keeps_the_session_refusal_when_the_apps_pipe_re
 @pytest.mark.asyncio
 async def test_on_rrext_validate_still_redacts_other_failures_of_a_pipe_with_a_resolved_placeholder(monkeypatch):
     """Keeping the session refusal as it is changes nothing else: any other failure is still the redacted template one."""
+    # old shape on purpose: the unknown key is the failure whose text is redacted
     component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {'apikey': '${ROCKETRIDE_QDRANT_KEY}'}}
     pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
     conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_QDRANT_KEY': 'resolved-secret-value'})

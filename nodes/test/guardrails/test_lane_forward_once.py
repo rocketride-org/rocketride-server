@@ -75,10 +75,7 @@ GUARDRAILS = {'id': 'guard_1', 'provider': 'guardrails', 'config': {'profile': '
 LLM = {
     'id': 'llm_1',
     'provider': 'llm_openai_api',
-    'config': {
-        'profile': 'custom',
-        'custom': {'model': 'mock-model'},
-    },
+    'config': {'model': 'mock-model'},
 }
 
 QUESTION_PAYLOAD = json.dumps({'questions': [{'text': 'What is the weather today?'}]}).encode('utf-8')
