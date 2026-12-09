@@ -49,7 +49,7 @@ const assert = require('node:assert/strict');
 
 const ts = require(require.resolve('typescript', { paths: [path.resolve(__dirname, '..')] }));
 
-const { declarationTexts, conformanceSource, remintFloorVersion } = require('./freeze-shell-api');
+const { declarationTexts, conformanceSource, remintFloorVersion, recoverFailedRemint } = require('./freeze-shell-api');
 
 /**
  * A bundle body: the given import lines ahead of one declaration that uses them.
@@ -173,4 +173,28 @@ test('a member a released version froze is still refused while the in-progress v
 	const errors = compileFloors({ versions: [V0, V1], api, floors: remintFloorVersion(1) });
 
 	assert.ok(errors.some((text) => text.includes('Pipe')), errors.join('\n'));
+});
+
+test('a failed re-mint whose rollback also fails still restores, and leaves the original error to be raised', () => {
+	// vN cannot be written back (here it is a folder), as with a vN that can be read but not written
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-remint-'));
+	try {
+		const versionPath = path.join(root, 'v1.d.ts');
+		fs.mkdirSync(versionPath);
+		const done = [];
+
+		assert.doesNotThrow(() =>
+			recoverFailedRemint({
+				changed: true,
+				versionPath,
+				original: 'the previous v1',
+				restoreDerived: () => done.push('derived restored'),
+				cleanupFn: () => done.push('scratch removed'),
+			})
+		);
+
+		assert.deepEqual(done, ['derived restored', 'scratch removed']);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
 });
