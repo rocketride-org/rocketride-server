@@ -183,7 +183,7 @@ class IGlobal(IGlobalBase):
     endpoint: str = ''
     database: str = '_system'
 
-    #: Whether QuestionType.EXECUTE may run raw AQL: the node's setting, which a call cannot turn on
+    #: Whether the execute tool may run raw AQL: the node's setting, which a call cannot turn on
     allow_execute: bool = False
 
     # ------------------------------------------------------------------
@@ -299,8 +299,8 @@ class IGlobal(IGlobalBase):
     def _run_query_raw(self, aql: str, *, max_rows: int, max_runtime: float = QUERY_MAX_RUNTIME) -> Dict[str, Any]:
         """Execute a raw AQL statement without the ``_is_aql_safe`` gate.
 
-        Used by the EXECUTE path where the caller has accepted the risk of running
-        write AQL directly. Returns ``{'rows': [...], 'affected_rows': N}`` to mirror
+        Used by the ``execute`` tool, where the caller has accepted the risk of
+        running write AQL directly. Returns ``{'rows': [...], 'affected_rows': N}`` to mirror
         the SQL ``_executeRawQuery`` shape — ``affected_rows`` is derived from the
         cursor statistics when no rows are returned (e.g. INSERT without RETURN).
         ``max_rows`` is the calling call's ``max_execute_rows``. One statement is

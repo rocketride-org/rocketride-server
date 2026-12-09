@@ -35,7 +35,7 @@ import asyncio
 import pytest
 
 from rocketride.core.exceptions import PipeException
-from rocketride.database import DatabaseApi, DatabaseTransaction
+from rocketride.database import DatabaseApi, DatabaseDialect, DatabaseTransaction
 
 
 # =========================================================================
@@ -199,6 +199,41 @@ class TestQuery:
         api, fake = make_api()
         await api.query(token=TOKEN, sql='SELECT 1', params=None)
         assert 'params' not in fake.last_call['input']
+
+
+# =========================================================================
+# dialect: which engine a database node is
+# =========================================================================
+
+
+class TestDialect:
+    """Tests for DatabaseApi.dialect, a standalone ``dialect`` tool call."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'reported, member',
+        [('postgres', 'POSTGRES'), ('mysql', 'MYSQL'), ('neo4j', 'NEO4J'), ('arango', 'ARANGO')],
+    )
+    async def test_the_reported_dialect_maps_to_its_member(self, reported, member):
+        """Before: 'arango' raised ValueError (no member had that value), so the ArangoDB node could not be named."""
+        api, fake = make_api(return_value={'dialect': reported})
+        # The member is looked up by name after the call, so only the arango case fails on an enum without it
+        assert await api.dialect(token=TOKEN, node_id='db_node_1') is DatabaseDialect[member]
+        assert fake.last_call == {'token': TOKEN, 'tool': 'dialect', 'node_id': 'db_node_1'}
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_dialect_is_refused(self):
+        """A dialect no member names is refused rather than passed through."""
+        api, _fake = make_api(return_value={'dialect': 'oracle'})
+        with pytest.raises(ValueError):
+            await api.dialect(token=TOKEN)
+
+    @pytest.mark.asyncio
+    async def test_no_dialect_is_refused_naming_a_database_node(self):
+        """An answer without a dialect says the endpoint may not be a database node."""
+        api, _fake = make_api(return_value={'rows': []})
+        with pytest.raises(ValueError, match='database node'):
+            await api.dialect(token=TOKEN)
 
 
 # =========================================================================
