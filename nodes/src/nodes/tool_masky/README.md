@@ -260,7 +260,11 @@ Live only: an existing conversation slug (`c-..`); every record of every caller 
 
 ## Authentication
 
-Provide a Masky API key (`mky_...`) from <https://masky.ai/developer> in **API Key**. The node reads no environment variable for it; in a pipeline file you can write `"apikey": "${ROCKETRIDE_MASKY_KEY}"`, which the server fills in from your stored values (and, on a self-hosted install, the server's own `ROCKETRIDE_*` environment). The node does not start without a key, never logs it, and clears it when the pipeline ends.
+Provide a Masky API key (`mky_...`) from <https://masky.ai/developer> in **API Key**. The node reads no environment variable for it; in a pipeline file you can write `"apikey": "${ROCKETRIDE_MASKY_KEY}"`, which the server fills in from your stored values (and, on a self-hosted install, the server's own `ROCKETRIDE_*` environment). Leave the field blank to use a Masky connection instead (below). The node never logs the key, and clears it when the pipeline ends.
+
+### Agent Connections
+
+With **API Key** empty, the node holds no key of its own: it uses the one a **Masky** connection holds (Settings → Agent Connections → Add connection → Masky, then choose it for the node, for yourself, your team or the workspace). The connection holds the key and, optionally, a custom endpoint (another Masky API, such as a staging environment; empty is Masky's own API). The node fetches the connection when the pipeline starts and keeps its client, for that caller only, until the pipeline ends; the key goes only to the connection's endpoint, and a caller's live conversations are kept under the connection's account. On a connection the endpoint is the connection's: a base URL set on the node (other than Masky's own) fails the start saying so. A pipeline whose node has neither a key nor a connection fails to start with a sentence naming what to do. Every pipeline saved with a key runs exactly as before and asks for no connection.
 
 ## Notes
 
