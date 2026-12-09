@@ -769,8 +769,34 @@ public:
     //-------------------------------------------------------------
     void remove(py::int_ index) {
         refuseIfSnapshot();
+
+        // IT MUST BE AN ARRAY, and this test was missing entirely. The body
+        // below rebuilds an array by integer index and then ASSIGNS it over
+        // the value, unconditionally, so on anything else it did not fail -
+        // it destroyed:
+        //
+        //   - an OBJECT was indexed by number, which this json refuses, and
+        //     whatever came back was assembled into an array that replaced
+        //     the object;
+        //   - a SCALAR or a null has size 0, so the loop copied nothing and
+        //     the value became an EMPTY ARRAY. Silently: a node calling
+        //     remove on the wrong thing lost it and was told nothing.
+        //
+        // Its sibling insert has had this test all along, which is how the
+        // shape of the refusal here is chosen to match
+        if (!m_pjson->isArray())
+            throw std::invalid_argument(
+                "Value must be an array to remove by index");
+
         // Get the index
         unsigned removeIndex = index;
+
+        // AND THE INDEX MUST BE IN RANGE. Out of range, the loop copied
+        // every element and the assignment put back an identical array: the
+        // caller was told it had removed something when nothing had gone.
+        // delitem already refuses this, in these words
+        if (removeIndex >= m_pjson->size())
+            throw std::invalid_argument("list index out of range");
 
         // Create a new array
         json::Value newArray(json::arrayValue);
