@@ -128,10 +128,9 @@ def test_the_service_declares_a_qdrant_credential_scoped_by_its_collection_per_c
     }
 
 
-def test_the_node_holds_no_address_or_key_of_its_own():
-    """A saved pipeline's host, port and key are dropped: they are the connection's now."""
-    legacy = _service()['legacy']
-    assert set(legacy['dropped']) >= {'host', 'port', 'apikey'}
+def test_the_services_file_has_no_legacy_section():
+    """The old-format section is gone: no pipeline is converted any more."""
+    assert 'legacy' not in _service()
 
 
 # =============================================================================
