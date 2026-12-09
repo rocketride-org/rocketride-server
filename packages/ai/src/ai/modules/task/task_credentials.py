@@ -52,17 +52,16 @@ A block may carry ``"when": {"<root setting>": ["value", ...]}``: the
 declaration then applies only to a node whose resolved config holds, for
 every listed setting, one of its values, so one auth mode of a node runs on a
 connection while its other modes need none. :func:`node_credential` is the
-one door to that decision (:func:`applies`), for rule 6's scan, a run's
-requirements, a validation and a start: a node it rules out is a node whose
-service declares no credential.
+one door to that decision (:func:`applies`), for a run's requirements, a
+validation and a start: a node it rules out is a node whose service declares
+no credential.
 
-A field a scope reads holds a literal value in the ``.pipe``, never
-``${...}`` (§2 rule 6): a scope is what the ``.pipe`` says, the same for every
-caller and every call, and validate computes it from the ``.pipe`` alone. A
-start, a restart and a validation refuse a pipeline that sets one from the
-environment (``a scope field must be a literal``) before any keyring is read;
-a field no scope reads may still come from the environment. So no requirement
-row and no refusal ever holds a value a caller's environment filled.
+A field a scope reads holds a literal value in the ``.pipe`` (§2 rule 6): a
+scope is what the ``.pipe`` says, the same for every caller and every call,
+and validate computes it from the ``.pipe`` alone. Nothing fills a ``${...}``
+placeholder: a pipeline holding one is refused before it runs
+(``pipeline.validate_placeholders``), so every value read here is the
+``.pipe``'s own.
 
 Every name and target a node needs must be among its connection's scopes (a
 type with no scopes allows none): a node whose needs are not is one entry of
@@ -106,7 +105,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple, Union
 
 from rocketlib import warning
-from rocketlib.config import CREDENTIAL_KEY, _enum_values, _flatten_conn_config, _index_schema, _param_paths
+from rocketlib.config import CREDENTIAL_KEY, _enum_values, _index_schema, _param_paths
 
 from ai.common import node_config
 from ai.egress.credential_types import (
@@ -128,7 +127,6 @@ from ai.common.scopes import (
 from ai.egress.login.lane import LOGIN_TIER_REFUSAL, LOGIN_TIERS
 
 from .address import SEGMENT_PATTERN
-from .pipeline import PLACEHOLDER
 from .state_key import PIN_REFUSED, pin_store, store_holds, store_pattern
 from .types import TaskError
 
@@ -201,7 +199,6 @@ UNCHECKED_REASONS: Dict[str, str] = {
     'signed_out': 'No one is signed in to an org, so no connection is looked up',
     'keyring_silent': 'The keyring did not answer, so this connection was not looked up',
     'session_changed': 'The session changed during the validation, so its connections are not answered',
-    'scope_from_environment': 'A scope field is set from the environment, so the pipeline is refused before any connection is looked up',
     'pipeline_key_too_long': 'The pipeline key is longer than a keyring keeps, so no connection is looked up',
     'node_error': "The node's own credential settings are refused above, so its connection is not looked up",
 }
@@ -995,16 +992,12 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
     A credentials block's ``when`` (:func:`applies`, whether the node needs
     a connection) is decided here. No ``when`` holds,
     read from nothing, as before ``when`` existed. One holds when the
-    node's resolved config (its defaults with the config's values, the
-    environment not filled in) holds, for every key it lists, one of that
-    key's values: a null among them (None) is held by a key absent from the
-    resolved config or empty there (:func:`_empty`). A config that does not
-    resolve (a pipeline being edited) is read as stored: each key's root value, else its
-    schema default. A value the config sets from the environment
-    (``${ROCKETRIDE_X}``, kept unexpanded) is a set value like any other,
-    compared as its text: never empty, so a null does not hold for it, and
-    no enum value is it (a Slack pipe reading its webhook URL from a
-    variable is in webhook mode). A key the schema declares with no default
+    node's resolved config (its defaults with the config's values) holds,
+    for every key it lists, one of that key's values: a null among them
+    (None) is held by a key absent from the resolved config or empty there
+    (:func:`_empty`). A config that does not resolve (a pipeline being
+    edited) is read as stored: each key's root value, else its schema
+    default. Every value is compared as written. A key the schema declares with no default
     that the config does not set is empty, resolved or not. Only a key whose
     value cannot be determined at all (the config does not resolve, holds
     no value for it, and no schema declares it) is unknown: it counts as holding one
@@ -1031,8 +1024,7 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
     if not when:
         return True
 
-    # Step 2: the node's resolved config, the environment not filled in (a
-    # ${...} is its text); a key the resolved config does not hold is empty
+    # Step 2: the node's resolved config; a key the resolved config does not hold is empty
     config = dict(stored) if isinstance(stored, Mapping) else {}
     missing: Any = None
     try:
@@ -1065,8 +1057,8 @@ def node_credential(provider: str, stored: Any) -> Optional[CredentialDecl]:
     """
     What one node of a pipeline declares of its credential: its service's declaration, when it applies to the node.
 
-    The door every per-node reader goes through (rule 6's scan, a run's
-    requirements, a validation and a start), so whether a node needs a
+    The door every per-node reader goes through (a run's requirements, a
+    validation and a start), so whether a node needs a
     connection is decided in one place (:func:`applies`). A node whose
     declaration does not apply is a node whose service declares none: no
     connection is asked of it or refused for it, it is in no requirement,
@@ -1113,170 +1105,25 @@ class NodeScopes:
     per_call: bool = False
 
 
-#: The rule a field a scope reads breaks when the ``.pipe`` sets it from the environment (spec §2 rule 6).
-LITERAL_RULE = 'a scope field must be a literal'
-
-
-class ScopeFromEnvironment(TaskError):
+def node_scopes(decl: CredentialDecl, values: Mapping[str, Any], node_id: str) -> NodeScopes:
     """
-    A field a scope reads that the ``.pipe`` sets from the environment (rule 6): ``TASK_INVALID_ARGUMENT``.
+    A node's scopes: names in declaration order, targets in declaration order, each without repeats.
 
-    Its own class so a validation tells it from the other refusals: it
-    refuses the whole pipeline before any keyring is read, as a start does.
-    """
-
-
-def _placeholder(value: Any) -> bool:
-    """
-    Whether a config value holds a ``${...}`` reference: in the text, or in any text of a list.
-
-    Found with the env resolver's own pattern (:data:`~.pipeline.PLACEHOLDER`),
-    so a name outside ``ROCKETRIDE_*``, which the resolver never fills, is one too.
-    """
-    found = value if isinstance(value, (list, tuple)) else [value]
-    return any(isinstance(item, str) and PLACEHOLDER.search(item) for item in found)
-
-
-def _env_scope_refusal(
-    decl: CredentialDecl, values: Mapping[str, Any], node_id: str, env_keys: Iterable[str]
-) -> Optional[ScopeFromEnvironment]:
-    """
-    The rule-6 refusal of a node whose ``.pipe`` sets a field a scope reads from the environment, or None.
-
-    Every field a scope reads (a plain one or a mapped one) is looked at,
-    and nothing else of any: the first set from the environment names the
-    node and that field, never its value.
+    Read from the node's config as the ``.pipe`` stores it: a field a scope
+    reads holds a literal (spec §2 rule 6), so the scopes are the same for
+    every caller and every call.
 
     Args:
         decl: The node's declaration.
         values: The node's resolved config, as the ``.pipe`` stores it.
-        node_id: The node's id.
-        env_keys: The keys the resolved config sets from the environment (``ConfigView.env_keys``).
-
-    Returns:
-        The refusal, or None when every field a scope reads is a literal.
-    """
-    from_env = frozenset(env_keys)
-    for scope in decl.scopes:
-        # A per-call scope's value takes no part in the grant: it may come from anywhere
-        if isinstance(scope, ScopeField) and scope.per_call:
-            continue
-        if not isinstance(scope, str) and (scope.field in from_env or _placeholder(values.get(scope.field))):
-            return ScopeFromEnvironment(
-                TaskError.INVALID_ARGUMENT,
-                f'Node "{node_id}": {scope.field} is set from the environment, and {LITERAL_RULE}',
-                field=node_id,
-            )
-    return None
-
-
-def _stored_scope_values(decl: CredentialDecl, provider: str, stored: Mapping[str, Any]) -> Dict[str, Any]:
-    """
-    Each field a scope reads, by its short name, as the ``.pipe`` stores it: no value validated.
-
-    For a config that does not fit its node's schema (an invalid value in
-    any field): read through the schema index, as the resolver walks the
-    stored tree before it checks a value, so a ``${...}`` in a scope field is
-    seen however the rest of the config is wrong. Every leaf of the field's
-    name is read, in any branch.
-
-    Args:
-        decl: The node's declaration.
-        provider: The component's provider.
-        stored: The component's config as the pipeline stores it.
-
-    Returns:
-        ``{field: stored value}`` for each field holding one; empty when the node has no schema.
-    """
-    schema = node_config.node_schema(provider)
-    if not isinstance(schema, Mapping):
-        return {}
-    indexed = _index_schema(dict(schema))
-    by_path: Dict[str, Any] = {}
-    _flatten_conn_config(dict(stored), '', indexed, by_path, [])
-    fields = {
-        scope.field
-        for scope in decl.scopes
-        if not isinstance(scope, str) and not (isinstance(scope, ScopeField) and scope.per_call)
-    }
-    values: Dict[str, Any] = {}
-    for path, leaf in indexed.leaves.items():
-        if leaf.name in fields and path in by_path and (leaf.name not in values or _placeholder(by_path[path])):
-            values[leaf.name] = by_path[path]
-    return values
-
-
-def env_scope_refusals(nodes: Iterable[Tuple[str, Any, Any]]) -> Dict[str, ScopeFromEnvironment]:
-    """
-    Rule 6 over a whole pipeline: each node whose ``.pipe`` sets a field a scope reads from the environment.
-
-    The first pass a start and a validation make, before any node's values
-    are checked and before any keyring is read, so a scope set from the
-    environment anywhere refuses the pipeline as that, whatever else is
-    wrong with it (another node's bad target, an empty field, a config that
-    does not fit its schema, whose scope fields are then read as stored). A
-    node whose block cannot be read is left to the checks after it.
-
-    Args:
-        nodes: ``(node id, provider, stored config)`` per component, in pipeline order.
-
-    Returns:
-        ``{node id: its refusal}``, in pipeline order; empty when every scope field is a literal.
-    """
-    refused: Dict[str, ScopeFromEnvironment] = {}
-    for node_id, provider, stored in nodes:
-        if not isinstance(node_id, str) or not isinstance(provider, str) or node_id in refused:
-            continue
-        try:
-            decl = node_credential(provider, stored)
-        except ValueError as exc:
-            # The checks after this scan refuse it; never skipped in silence
-            warning(declared_wrongly(provider, exc))
-            continue
-        except Exception:
-            continue
-        if decl is None or all(isinstance(scope, str) for scope in decl.scopes):
-            continue
-        config = dict(stored) if isinstance(stored, Mapping) else {}
-        try:
-            view = node_config.resolve_node_config(provider, config)
-            refusal = _env_scope_refusal(decl, view.to_dict(), node_id, view.env_keys)
-        except Exception:
-            # A config that does not fit its schema: its scope fields as stored
-            try:
-                refusal = _env_scope_refusal(decl, _stored_scope_values(decl, provider, config), node_id, ())
-            except Exception:
-                continue
-        if refusal is not None:
-            refused[node_id] = refusal
-    return refused
-
-
-def node_scopes(
-    decl: CredentialDecl, values: Mapping[str, Any], node_id: str, *, env_keys: Iterable[str] = ()
-) -> NodeScopes:
-    """
-    A node's scopes: names in declaration order, targets in declaration order, each without repeats.
-
-    Read from the node's config as the ``.pipe`` stores it, never with an
-    environment filled in: a field a scope reads must hold a literal (spec
-    §2 rule 6), so the scopes are the same for every caller and every call.
-
-    Args:
-        decl: The node's declaration.
-        values: The node's resolved config, as the ``.pipe`` stores it (no
-            environment filled in).
         node_id: The node's id, for the refusal.
-        env_keys: The keys the resolved config sets from the environment
-            (``ConfigView.env_keys``).
 
     Returns:
         The scopes.
 
     Raises:
         TaskError: TASK_INVALID_ARGUMENT naming the node and the field, never
-            its value: a scope field set from the environment
-            (:data:`LITERAL_RULE`), one the node's config does not hold or
+            its value: a scope field the node's config does not hold or
             holds empty (V2), a target that is not text, that is not one
             plain name (``rules.target_refusal``: a "/", "\\",
             "%", a dot segment or a control character) or that the type's
@@ -1286,18 +1133,9 @@ def node_scopes(
     """
     names: List[str] = []
     targets: List[str] = []
-    from_env = frozenset(env_keys)
 
     def refuse(message: str) -> TaskError:
         return TaskError(TaskError.INVALID_ARGUMENT, f'Node "{node_id}": {message}', field=node_id)
-
-    # Step 1: every field a scope reads a literal (rule 6), before anything
-    # else is read of any of them: one set from the environment would be each
-    # caller's own, and refuses the node as that whatever another field holds,
-    # so a validation stops every keyring read as a start does
-    refusal = _env_scope_refusal(decl, values, node_id, from_env)
-    if refusal is not None:
-        raise refusal
 
     per_call = False
     for scope in decl.scopes:
@@ -1305,11 +1143,11 @@ def node_scopes(
         if isinstance(scope, ScopeField) and scope.per_call:
             per_call = True
             continue
-        # Step 2: a fixed name is itself
+        # Step 1: a fixed name is itself
         if isinstance(scope, str):
             found, into = [scope], names
         else:
-            # Step 3: a value, which the node's config must hold (V2)
+            # Step 2: a value, which the node's config must hold (V2)
             value = values.get(scope.field)
             if value in (None, '', [], ()):
                 raise refuse(f"{scope.field} is empty, and the node's credential scope is read from it")
@@ -1319,7 +1157,7 @@ def node_scopes(
                     raise refuse(f'{scope.field} holds a value for which the node declares no credential scope')
                 found, into = list(listed), names
             else:
-                # Step 4: names its type's scopes field can hold (V3)
+                # Step 3: names its type's scopes field can hold (V3)
                 found = list(value) if isinstance(value, (list, tuple)) else [value]
                 # A login type's database is stripped as its node strips it
                 # before login, so the scope is the database the login opens
@@ -1982,11 +1820,9 @@ def declared_wrongly(provider: str, error: Exception) -> str:
 
 def read_scopes(decl: CredentialDecl, provider: str, stored: Mapping[str, Any], node_id: str) -> NodeScopes:
     """
-    A node's scopes from its config as the ``.pipe`` stores it, resolved as the node resolves it, no environment filled in.
+    A node's scopes from its config as the ``.pipe`` stores it, resolved as the node resolves it.
 
-    The one reading a run, a validation and the requirements make: the
-    resolved view says which keys the ``.pipe`` sets from the environment
-    (``env_keys``), and :func:`node_scopes` refuses a scope field among them.
+    The one reading a run, a validation and the requirements make.
 
     Args:
         decl: The node's declaration.
@@ -2002,7 +1838,7 @@ def read_scopes(decl: CredentialDecl, provider: str, stored: Mapping[str, Any], 
         TaskError: TASK_INVALID_ARGUMENT, as :func:`node_scopes` refuses.
     """
     view = node_config.resolve_node_config(provider, dict(stored))
-    return node_scopes(decl, view.to_dict(), node_id, env_keys=view.env_keys)
+    return node_scopes(decl, view.to_dict(), node_id)
 
 
 def pipeline_requirements(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -2013,11 +1849,9 @@ def pipeline_requirements(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
     :func:`node_credential`) needs none and is not listed.
 
     Read on the server's loop, as :func:`resolve_credentials` reads a
-    control's, from the ``.pipe`` alone: a scope field is a literal (rule 6),
-    so no caller's environment is read. A node whose declaration or config
-    cannot be read yet (a pipeline being edited, a scope field set from the
-    environment, which the validation refuses) is recorded with the scopes
-    that can: its fixed names, or none.
+    control's, from the ``.pipe`` alone: a scope field is a literal (rule 6).
+    A node whose declaration or config cannot be read yet (a pipeline being
+    edited) is recorded with the scopes that can: its fixed names, or none.
 
     Args:
         pipeline: The pipeline, ``components`` each with its stored ``config``.
@@ -2143,9 +1977,6 @@ class CredentialCheck:
             the node's id and why, the run's own text.
         warnings: Warning entries as validation lists them, ``{message}``:
             :data:`KEYRING_SILENT` when a lookup failed.
-        from_env: A field a scope reads is set from the environment (rule
-            6): the whole pipeline is refused before any keyring is read, so
-            no connection was looked up and no requirement may be recorded.
         bindings: One entry per node whose service needs a credential, in
             the pipeline's order (R344 group 4a): ``{id, provider, type,
             status}``, ``status`` one of ``bound``, ``unbound``,
@@ -2164,7 +1995,6 @@ class CredentialCheck:
 
     errors: List[Dict[str, Any]] = field(default_factory=list)
     warnings: List[Dict[str, Any]] = field(default_factory=list)
-    from_env: bool = False
     bindings: List[Dict[str, Any]] = field(default_factory=list)
 
 
@@ -2183,16 +2013,12 @@ async def check_credentials(
     """
     A validation's credential checks, for the person validating (spec §6): what a run of theirs would refuse.
 
-    From the ``.pipe`` and the services alone: first every node's scope
-    fields, for one set from the environment (rule 6, as a start looks
-    first: :func:`env_scope_refusals`); then for each other node whose
-    service declares a credential: its block well formed (V1); each field a
-    scope reads non-empty (V2) and a value its type's scopes
-    field takes (V3); its id and scope names ones a label carries (a run's
-    egress label refuses any other). Then, for a person in an org and a
-    pipeline with a key, and only when no scope field is set from the
-    environment (rule 6 refuses the pipeline before any keyring read, as a
-    start does): the connection their ladder gives each node (V4: "no
+    From the ``.pipe`` and the services alone, for each node whose service
+    declares a credential: its block well formed (V1); each field a scope
+    reads non-empty (V2) and a value its type's scopes field takes (V3); its
+    id and scope names ones a label carries (a run's egress label refuses
+    any other). Then, for a person in an org and a pipeline with a key: the
+    connection their ladder gives each node (V4: "no
     connection chosen" and the run's other reasons) and whether it allows
     what the node needs ("needs additional access", with what is missing).
     Each is refused with the run's own text. A keyring that does not answer
@@ -2203,7 +2029,7 @@ async def check_credentials(
     not made yet.
 
     Args:
-        components: The pipeline's components as submitted, the environment not filled in.
+        components: The pipeline's components as submitted.
         org_id: The person's org; '' makes no keyring check.
         user_id: The person; '' makes no keyring check.
         team_id: Their home team, the ladder's team level ('' for none).
@@ -2225,8 +2051,7 @@ async def check_credentials(
             (fail closed); a validation always passes the validating session.
 
     Returns:
-        The errors, the warnings, whether a scope field is set from the
-        environment, and each credentialed node's binding (``bindings``:
+        The errors, the warnings, and each credentialed node's binding (``bindings``:
         what the run would find, or why it was not looked up). The errors
         and the warnings are the same with or without the bindings.
     """
@@ -2246,28 +2071,9 @@ async def check_credentials(
         entries[node_id] = entry
         return entry
 
-    # Step 0: rule 6 over the whole pipeline first, as a start makes it: a
-    # scope field any node sets from the environment refuses the pipeline as
-    # that, ahead of every other node's checks, and no keyring is read
-    refused = env_scope_refusals(
-        (component.get('id'), component.get('provider'), component.get('config')) for component in listed
-    )
-    check.from_env = bool(refused)
-    errors.extend({'id': node_id, 'message': str(refusal)} for node_id, refusal in refused.items())
-
     for component in listed:
         node_id, provider = component.get('id'), component.get('provider')
         if not isinstance(node_id, str) or not node_id or not isinstance(provider, str) or not provider:
-            continue
-        if node_id in refused:
-            # Refused for a scope set from the environment (rule 6); its entry, if its
-            # service needs a credential, says so, with no error beyond rule 6's
-            try:
-                decl = node_credential(provider, component.get('config'))
-            except ValueError:
-                decl = None
-            if decl is not None and node_id not in entries:
-                _unchecked(binding(node_id, provider, decl), 'scope_from_environment')
             continue
 
         # Step 1: the block (V1), when it applies to this node (``when``)
@@ -2287,17 +2093,12 @@ async def check_credentials(
         else:
             entry = binding(node_id, provider, decl)
 
-        # Step 2: its scopes from the .pipe: literal, non-empty, taken by the type (rule 6, V2, V3)
+        # Step 2: its scopes from the .pipe: non-empty, taken by the type (V2, V3)
         stored = component.get('config')
         if stored is not None and not isinstance(stored, Mapping):
             continue
         try:
             scopes = read_scopes(decl, provider, stored or {}, node_id)
-        except ScopeFromEnvironment as exc:
-            # The scan above finds these first; never counted as another refusal
-            check.from_env = True
-            errors.append({'id': node_id, 'message': str(exc)})
-            continue
         except TaskError as exc:
             errors.append({'id': node_id, 'message': str(exc)})
             continue
@@ -2315,10 +2116,8 @@ async def check_credentials(
 
     # Step 4: the person's connection for each node, and what it allows (V4):
     # only for a person in an org, of a pipeline whose run has a key to read
-    # under, and none at all when a scope field is set from the environment
-    # (rule 6 refuses the whole pipeline before any keyring is read). A key
-    # longer than a keyring keeps is the run's refusal, on each node that
-    # needs a connection, and no keyring is read under it either
+    # under. A key longer than a keyring keeps is the run's refusal, on each
+    # node that needs a connection, and no keyring is read under it either
     def none_looked_up(code: str) -> CredentialCheck:
         """Every looked-for node's entry says why no connection was looked up; the check as it stands."""
         for *_, entry in readable:
@@ -2327,8 +2126,6 @@ async def check_credentials(
 
     if unchecked:
         return none_looked_up(unchecked)
-    if check.from_env:
-        return none_looked_up('scope_from_environment')
     if not (org_id and user_id):
         return none_looked_up('signed_out')
     if not key:
@@ -2542,15 +2339,12 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     of the author's own making (another store's key, store patterns wider
     than the key's own store) still gives no key, and a log line says so.
 
-    A pin with no ``store`` holds a key set from a ``${ROCKETRIDE_*}``
-    variable. It arrives filled by the run's own substitution, as every
-    node's config is, and its store is the one the rule makes from that key
-    (``state_key.pin_store``): while the variable holds the value it had, the
-    key is the same; an unset variable gives no key.
+    A pin with no ``store`` takes the store the rule makes from its key
+    (``state_key.pin_store``).
 
     Args:
-        pin: The node's pin as the run filled it: ``{"key": template, "store": [patterns]}``,
-            or ``{"key": template}`` for one set from a variable.
+        pin: The node's pin: ``{"key": template, "store": [patterns]}``, or
+            ``{"key": template}`` with no store.
         account: The keyring row the node runs on (its non-secret fields only).
         rule: The node's ``stateKeyRule`` (``state_key.state_key_rule``).
 
@@ -2563,11 +2357,6 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
         return None
     template = pin.get('key')
     if not isinstance(template, str) or not template:
-        return None
-    # A pin kept from a variable (no store) reaches here as the run's own substitution filled it
-    # (TaskControl.caller_config): a reference still in it names a variable this run does not set
-    if '${' in template:
-        warning('A stored endpoint key pin names a variable this run does not set; the node keys by its connection')
         return None
     patterns = pin_store(rule, pin)
     if patterns is None:
@@ -2668,11 +2457,7 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
 
     Raises:
         TaskError: TASK_INVALID_ARGUMENT for a pipeline that writes the
-            reserved ``credential`` key, a scope field the ``.pipe`` sets
-            from the environment (``a scope field must be a literal``,
-            :class:`ScopeFromEnvironment`: looked for in every node first,
-            before any node's values are checked and any keyring is read),
-            or a scope its node's config cannot give; TASK_AUTH_REQUIRED (``missing``: ``{node,
+            reserved ``credential`` key, or a scope its node's config cannot give; TASK_AUTH_REQUIRED (``missing``: ``{node,
             type, reason, scopes}`` per node, and ``credentialId`` for one
             that needs additional access whose connection the person told
             can view) for the nodes that cannot run.
@@ -2697,16 +2482,6 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
     types = credential_types()
     components = control.index_map.order((control.pipeline or {}).get('components', []) or [])
 
-    # Step 0: rule 6 over the whole pipeline first: a scope field any node
-    # sets from the environment refuses it as that, ahead of every other
-    # node's checks and before any keyring is read
-    refused = env_scope_refusals(
-        (str(component.get('id') or ''), str(component.get('provider') or ''), stored)
-        for component, stored in zip(components, control.config)
-    )
-    if refused:
-        raise next(iter(refused.values()))
-
     for component, stored in zip(components, control.config):
         node_id = str(component.get('id') or '')
         provider = str(component.get('provider') or '')
@@ -2728,10 +2503,8 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None, *, recor
         if decl is None:
             continue
 
-        # Step 3: its scopes, from its config as the .pipe stores it, never
-        # with the control's env filled in: a scope field set from the
-        # environment is refused here (rule 6), before any keyring is read,
-        # so no requirement row or refusal below holds a caller's value
+        # Step 3: its scopes, from its config as the .pipe stores it (rule 6),
+        # read before any keyring is
         scopes = read_scopes(decl, provider, stored, node_id)
 
         # Step 4: the value its config carries: it names the control, so a

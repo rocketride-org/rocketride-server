@@ -1,14 +1,9 @@
-"""Pipeline utility functions for source resolution and variable substitution."""
+"""Pipeline utility functions: the format marker, source resolution, and the refusals of what no pipeline holds."""
 
-import json
 import re
 from typing import Any, Callable, Dict, Optional
 
-# Only environment variables with this prefix are permitted to resolve in pipelines.
-# All other env vars are blocked to prevent exfiltration of secrets via ${VAR} expansion.
-ALLOWED_ENV_PREFIX = 'ROCKETRIDE_'
-
-# A ``${NAME}`` placeholder in the serialized pipeline
+# A ``${NAME}`` placeholder, which no pipeline takes (validate_placeholders)
 PLACEHOLDER = re.compile(r'\$\{([^}]+)\}')
 
 #: The pipeline format marker: every pipeline document carries it as its root ``schema``.
@@ -48,35 +43,6 @@ def format_marker_problem(pipeline: Any, version: bool = False) -> Optional[str]
 
 class MultipleSourcesError(ValueError):
     """Source inference requires an explicit choice between multiple source components."""
-
-
-def resolve_pipeline_env(pipeline: Dict[str, Any], env: Dict[str, str]) -> Dict[str, Any]:
-    """Replace ``${KEY}`` placeholders in a pipeline dict with environment values.
-
-    Only variables whose names start with :data:`ALLOWED_ENV_PREFIX` are
-    resolved.  All other references are replaced with ``<REDACTED>`` to
-    prevent secret exfiltration.
-
-    Args:
-        pipeline: Pipeline configuration dictionary.
-        env: Merged environment dict (e.g. .env → org → team → user secrets).
-
-    Returns:
-        New dictionary with resolved environment variables.
-    """
-    pipeline_str = json.dumps(pipeline)
-
-    def replacer(match: re.Match) -> str:
-        env_var = match.group(1)
-        if env_var.startswith(ALLOWED_ENV_PREFIX):
-            value = env.get(env_var, match.group(0))
-            if value == match.group(0):
-                return value  # placeholder not found — keep as-is
-            return json.dumps(value)[1:-1]  # escape but strip outer quotes
-        return '<REDACTED>'
-
-    resolved_str = PLACEHOLDER.sub(replacer, pipeline_str)
-    return json.loads(resolved_str)
 
 
 #: Why no pipeline takes a ``${...}`` placeholder. Fixed: it names the component, the field and the placeholder as
@@ -275,14 +241,6 @@ def _field_errors(pipeline: Dict[str, Any], find: Callable[[str], Optional[str]]
     return errors
 
 
-def references_env(pipeline: Dict[str, Any]) -> bool:
-    """Whether the pipeline has a ``${...}`` placeholder that resolves from the environment.
-
-    Others are redacted by :func:`resolve_pipeline_env` whatever the environment holds.
-    """
-    return any(name.startswith(ALLOWED_ENV_PREFIX) for name in PLACEHOLDER.findall(json.dumps(pipeline)))
-
-
 def _json_kind(value: Any) -> str:  # noqa: ANN401
     """What a JSON value is, as a sentence names it (``null``, an array, a string, a number, a boolean)."""
     if value is None:
@@ -351,13 +309,3 @@ def resolve_implied_source(pipeline: Dict[str, Any]) -> Optional[str]:
             seen_source = True
             source_id = component.get('id', None)
     return source_id
-
-
-def substituted_env(pipeline: Dict[str, Any], env: Dict[str, str]) -> Dict[str, str]:
-    """Map each ``${NAME}`` that :func:`resolve_pipeline_env` fills in ``pipeline`` to its value."""
-    found = {}
-    for name in PLACEHOLDER.findall(json.dumps(pipeline)):
-        reference = '${' + name + '}'
-        if name.startswith(ALLOWED_ENV_PREFIX) and env.get(name, reference) != reference:
-            found[name] = env[name]
-    return found

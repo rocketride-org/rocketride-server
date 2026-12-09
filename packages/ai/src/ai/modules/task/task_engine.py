@@ -65,7 +65,6 @@ import signal
 from collections import deque
 from typing import (
     TYPE_CHECKING,
-    Awaitable,
     Callable,
     Deque,
     Dict,
@@ -161,9 +160,6 @@ from .pipeline import (
     PLACEHOLDER,
     _holds_engine_env_macro,
     engine_env_macro_errors,
-    references_env,
-    resolve_pipeline_env,
-    substituted_env,
     validate_placeholders,
 )
 from .types import LAUNCH_TYPE, EngineState, TaskError
@@ -276,12 +272,11 @@ class AdmittedBinding(NamedTuple):
 # No ROCKETRIDE_* name passes, by default or by opt-in, on any engine
 # (CONST_SUBPROCESS_ENV_CLIENT_PREFIX): that is the clients' namespace (the
 # address and key an SDK, a CLI or the extension reads), and a client may write
-# it (the account set_env command, a request's env). A pipeline's
-# ${ROCKETRIDE_*} values reach its nodes through their config, filled in by the
-# server before the engine reads it, never through the engine's environment.
-# The one exception is the engine's two crash-reporting overrides, which the
-# engine still reads under ROCKETRIDE_* names: they pass by exact name
-# (CONST_SUBPROCESS_ENV_NAMES).
+# it (the account set_env command). No pipeline takes a ${...} placeholder
+# (pipeline.validate_placeholders), so no value of that namespace reaches a
+# node by any other road either. The one exception is the engine's two
+# crash-reporting overrides, which the engine still reads under ROCKETRIDE_*
+# names: they pass by exact name (CONST_SUBPROCESS_ENV_NAMES).
 #
 # RR_SUBPROCESS_ENV is a comma- or space-separated list of extra names; a
 # trailing '*' passes a prefix ('SLACK_BOT_TOKEN,GH_*'). A bare '*' hands the
@@ -1497,7 +1492,7 @@ def engine_env_violation(
     (``_hydradb_env_refused``).
 
     Args:
-        pipeline: The spec, its placeholders expanded.
+        pipeline: The spec.
         get_service: ``rocketlib.getServiceDefinition`` in production.
         environ: The engine process's environment.
 
@@ -1608,7 +1603,7 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     shares its host (``TaskEngine._shares_host``).
 
     Args:
-        pipeline: The control's spec, its placeholders expanded.
+        pipeline: The control's spec.
         environ: The engine process's environment (default: this process's).
 
     Returns:
@@ -2123,11 +2118,9 @@ class TaskEngine(DAPBase):
         client_id: str = '',
         team_id: str = '',
         org_id: str = '',
-        env: Dict[str, str] = None,
         run_kind: str = 'dev',
         owner_kind: str = '',
         trigger: str = 'manual',
-        env_source: Optional[Callable[[], Awaitable[Dict[str, str]]]] = None,
         self_driven: bool = False,
         app_id: str = '',
         **kwargs,
@@ -2151,7 +2144,7 @@ class TaskEngine(DAPBase):
                 the task file's ``taskId``.
             address: The starting control's address ``developerId.pipelineId.source``
                 ('' on a shared engine)
-            pipeline: The pipeline spec (placeholders unexpanded); the shape
+            pipeline: The pipeline spec; the shape
                 alone on a shared engine
             launch_args: Launch configuration parameters (``name``, ``args``)
             launch_type: Task creation mode (execute or attach)
@@ -2165,9 +2158,6 @@ class TaskEngine(DAPBase):
                 shared engine)
             team_id: Owning team id (rides the task file as trusted identity)
             org_id: Owning org id (rides the task file as trusted identity)
-            env: Fixed values for ${...} placeholders, used when no env_source is given
-            env_source: Returns the values for ${...} placeholders. Called at every
-                start and restart, so the values live only while the pipeline is resolved
             run_kind: Run classification ('dev' | 'deploy') — picks the
                 run-log continuum; only the trusted dispatch sets 'deploy'
             trigger: What fired the run ('' | 'manual' | 'schedule' | 'submit');
@@ -2196,8 +2186,6 @@ class TaskEngine(DAPBase):
             pipeline = shape_spec(pipeline or {})
             launch_args = {}
             trace_level = 'none'
-            env = None
-            env_source = None
             owner_kind = ''
             trigger = ''
 
@@ -2215,14 +2203,8 @@ class TaskEngine(DAPBase):
         self.shared = shared
 
         # Whether its entry source drives itself: work no caller sent runs
-        # here, so a change of its owner's values is a change of the engine
+        # here, on the configs its task file carries (``started_config``)
         self.self_driven = self_driven
-
-        # The values a self-driven engine's own work runs on: the ones its
-        # start loaded (the server sets the building control's values when it
-        # builds one, and the start replaces them with what it loaded), so a
-        # control restarted with others never joins it. None otherwise
-        self.started_env: Optional[Dict[str, str]] = None
 
         # The digest of the configs a self-driven engine's task file carries
         # (``engine_key.written_config_digest``, set when the start writes
@@ -2480,66 +2462,9 @@ class TaskEngine(DAPBase):
         # Author id <-> stack index of the pipeline this engine runs (the
         # first starter's ids), built on first use (``index_map``, C.23)
         self._index_cache: Optional[IndexMap] = None
-        # Where ${...} placeholders resolve from. The values are loaded at each
-        # (re)start and dropped once the task file is written, so decrypted
-        # variables are not held for the task's lifetime.
-        if env_source is None:
-            fixed_env = dict(env or {})
-
-            async def env_source() -> Dict[str, str]:
-                return dict(fixed_env)
-
-        self._env_source = env_source
-
-        # Values a restart loaded before stopping the old process, for the next start only
 
         # Initialize DAP base
         super().__init__(f'TASK-{self.id}', **kwargs)
-
-    async def _load_env(self, pipeline: Dict[str, Any]) -> Dict[str, str]:
-        """Load the values for the pipeline's placeholders; nothing is loaded when it has none."""
-        if not references_env(pipeline):
-            return {}
-        return await self._env_source()
-
-    async def _default_env(self, pipeline: Dict[str, Any]) -> Dict[str, str]:
-        """
-        The engine's DEFAULT environment: the ``ROCKETRIDE_*`` values ``pipeline`` references, for a private engine.
-
-        A ``(hash, owner)`` engine has one owner, so its bindings without a
-        caller (a scan source's own getPipe) read the owner's values (plan
-        6.2). A shared engine has no default: it starts with no user
-        environment, and every value rides its control's open in
-        ``_caller.env`` (plan 7.2). Loaded at each start, never retained on
-        the engine.
-
-        Args:
-            pipeline: The spec about to start.
-
-        Returns:
-            ``{name: value}`` for the referenced names only (least privilege).
-        """
-        if self.shared:
-            return {}
-        return substituted_env(pipeline, await self._load_env(pipeline))
-
-    async def _resolve_pipeline(self, pipeline: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        The engine's VIEW of the spec for the pre-launch checks: placeholders filled from the default env.
-
-        This copy is checked and then dropped. It is never what the engine
-        runs: the task file keeps the placeholders and carries the default
-        env beside them (plan 6.2),
-        so the content key is env-independent and each caller's values are
-        applied at read.
-
-        Args:
-            pipeline: The spec about to start.
-
-        Returns:
-            The expanded copy (non-``ROCKETRIDE_*`` names redacted).
-        """
-        return resolve_pipeline_env(pipeline, await self._default_env(pipeline))
 
     async def _build_subprocess_env(self) -> Dict[str, str]:
         """Build the environment for the task subprocess.
@@ -2549,8 +2474,8 @@ class TaskEngine(DAPBase):
         :func:`filter_subprocess_env` (runtime baseline + the services the
         child reaches itself + operator opt-ins), and no ``ROCKETRIDE_*`` name,
         the clients' namespace, but the engine's two crash-reporting overrides
-        it names exactly: a pipeline's ``${ROCKETRIDE_*}`` values reach
-        its nodes in their config, filled in by the server. Anything the
+        it names exactly (no pipeline takes a ``${...}`` placeholder, so no
+        node reads one of its values either). Anything the
         engine process was started with that the allowlist does not name —
         identity provider, platform database, encryption keys, the object
         store and its signing key, the state store — stays behind: a node's
@@ -2718,7 +2643,6 @@ class TaskEngine(DAPBase):
     def _build_task(
         self,
         pipeline: Dict[str, Any],
-        env: Optional[Dict[str, str]] = None,
         data_path: Optional[str] = None,
         egress: Optional[Dict[str, Any]] = None,
         line: Optional[LaunchLine] = None,
@@ -2742,21 +2666,15 @@ class TaskEngine(DAPBase):
         included (``_self_driven_configs``, which refuses an engine it
         cannot name exactly one such control for).
 
-        The task never carries the launch's secrets (R293, R294): its
+        The task never carries the launch's secret (R293, R294): its
         ``config.env`` is empty and its ``egress`` section keeps the egress
-        service's addresses without the token. They go on ``line``, which the runtime
-        writes to the engine's stdin, and the engine merges them into the task
-        in memory. A task that has them says so with ``launchLine``, and the
-        engine refuses it without its line. A shared engine has no env, but
-        still a token: it gets a line too.
+        service's addresses without the token. The whole egress block goes on
+        ``line``, which the runtime writes to the engine's stdin, and the engine
+        merges it into the task in memory. A task that has one says so with
+        ``launchLine``, and the engine refuses it without its line.
 
         Args:
-            pipeline: The pipeline dict as the engine runs it: ``${ROCKETRIDE_*}``
-                      placeholders KEPT (plan 6.2). Must not be stored.
-            env: The engine's default environment, the referenced
-                 ``ROCKETRIDE_*`` values of a private engine's owner (empty on
-                 a shared engine), put on ``line``; a self-driven engine's
-                 configs are filled with these values.
+            pipeline: The pipeline dict as the engine runs it. Must not be stored.
             data_path: The engine data directory as the task sees it; the
                       runtime's (``Launcher.task_data_path``), this engine's by default.
             egress: This launch's egress block (``TaskServer.egress_admit``):
@@ -2773,8 +2691,6 @@ class TaskEngine(DAPBase):
         Raises:
             RuntimeError: A self-driven source's engine that cannot name
                 exactly one holding control whose spec it runs.
-            CallerConfigError: A value of its control's config does not fit
-                its typed leaf.
         """
         data_path = data_path or CONST_TASK_DATA_PATH
 
@@ -2791,7 +2707,7 @@ class TaskEngine(DAPBase):
         # The configs written: none where every binding's open carries its
         # control's (C.22); a self-driven source's own work gets no open, so
         # its one control's, by component id
-        configs = self._self_driven_configs(pipeline, env) if self.self_driven else None
+        configs = self._self_driven_configs(pipeline) if self.self_driven else None
 
         def _written(component: Any) -> Any:
             """One component as the file carries it: its shape, and its config only on a self-driven engine."""
@@ -2823,13 +2739,9 @@ class TaskEngine(DAPBase):
                 'parameters': pipeline.get('parameters') or {},
             },
             'threadCount': self._threads,
-            # The engine's DEFAULT environment (plan 6.2): a private engine's
-            # owner values for the names the spec references; empty on a
-            # shared engine, whose every value rides its control's open. The
-            # engine fills no placeholder from it: the server fills every
-            # config it sends (an open's, a self-driven engine's here). Never
-            # part of the engine key. Always empty in the file: the values
-            # ride the launch line, and the engine puts them here in memory
+            # The engine's environment section, always empty: no pipeline
+            # holds a ${...} placeholder (pipeline.validate_placeholders), so
+            # no engine has a value to give one
             'env': {},
             # The engine DEFAULT level, for work outside any binding; the
             # per-binding level rides getPipe() (plan 7.4)
@@ -2856,18 +2768,16 @@ class TaskEngine(DAPBase):
         if egress is not None:
             task['egress'] = {name: value for name, value in egress.items() if not is_secret_egress_key(name)}
 
-        # The launch's secrets (R293, R294): the whole egress block and a
-        # private engine's env values ride the line; the task only says one
-        # is due, so the engine refuses to run it without
-        env_values = {} if self.shared else dict(env or {})
-        if egress is not None or env_values:
+        # The launch's secret (R293, R294): the whole egress block rides the
+        # line; the task only says one is due, so the engine refuses to run it
+        # without
+        if egress is not None:
             task['launchLine'] = LAUNCH_LINE_VERSION
             if line is not None:
-                line.egress = dict(egress) if egress is not None else None
-                line.env = env_values
+                line.egress = dict(egress)
         return task
 
-    def _self_driven_configs(self, pipeline: Dict[str, Any], env: Optional[Dict[str, str]]) -> Dict[str, Any]:
+    def _self_driven_configs(self, pipeline: Dict[str, Any]) -> Dict[str, Any]:
         """
         The config of every component of a self-driven source's engine, by id: its ONE holding control's.
 
@@ -2876,9 +2786,7 @@ class TaskEngine(DAPBase):
         runs on from each component's config there (the default slot,
         ``IPythonGlobalBase::acquireSlot``); no open ever brings them one. So
         the file carries what an open would have: the control's
-        ``caller_config``, its credential value included, its placeholders
-        filled with the values this start loaded, the file's own ``env``
-        (``started_env``: the values a self-driven engine runs its own work on).
+        ``caller_config``, its credential value included.
 
         That the engine is ONE control's is checked here, never assumed: its
         key names one control (``hash~control:owner``, ``EngineContent.key``);
@@ -2897,14 +2805,12 @@ class TaskEngine(DAPBase):
 
         Args:
             pipeline: The spec the task file is written from.
-            env: The values this start loaded (the file's ``env``).
 
         Returns:
             ``{component id: config}``, an entry for every component of ``pipeline``.
 
         Raises:
             RuntimeError: The engine names no one holding control whose spec it runs.
-            CallerConfigError: A value does not fit its typed leaf.
         """
 
         def refuse(reason: str) -> RuntimeError:
@@ -2932,7 +2838,7 @@ class TaskEngine(DAPBase):
 
         # Step 4: its config, for every component this engine runs, of the
         # same provider in the control's spec
-        configs = control.caller_config_by_id(dict(env or {}))
+        configs = control.caller_config_by_id()
         providers = {
             str(component.get('id') or ''): component.get('provider')
             for component in (control.pipeline or {}).get('components', []) or []
@@ -2958,7 +2864,6 @@ class TaskEngine(DAPBase):
         self,
         pipeline: Dict[str, Any],
         data_path: str,
-        env: Optional[Dict[str, str]] = None,
         egress: Optional[Dict[str, Any]] = None,
         line: Optional[LaunchLine] = None,
     ) -> bytes:
@@ -2969,18 +2874,17 @@ class TaskEngine(DAPBase):
         subprocess, a tar stream into the container for docker.
 
         Args:
-            pipeline: The pipeline dict as the engine runs it (placeholders kept).
+            pipeline: The pipeline dict as the engine runs it.
                       The caller must not retain a reference after this returns.
             data_path: The engine data directory as the task sees it.
-            env: The engine's default environment (see ``_default_env``).
             egress: This launch's egress block, or None (see ``_build_task``).
-            line: Receives the launch's secrets, which the task file never
+            line: Receives the launch's secret, which the task file never
                   carries (see ``_build_task``).
 
         Returns:
             The task file, UTF-8 encoded.
         """
-        pipeline_task = self._build_task(pipeline, env, data_path, egress, line)
+        pipeline_task = self._build_task(pipeline, data_path, egress, line)
         return (json.dumps(pipeline_task, indent=2) + '\n\n').encode('utf-8')
 
     def _is_debugging(self) -> bool:
@@ -3345,7 +3249,7 @@ class TaskEngine(DAPBase):
         An IGlobal belongs to ONE CALLER, so this ends every caller's slot of
         the control named, and the configuration the control last sent on
         that engine goes with them. Sent when the control ends, and on every
-        path that changes its resolved configuration or env - otherwise a
+        path that changes its resolved configuration - otherwise a
         caller keeps a client, or a credential, built from a configuration
         that is gone.
 
@@ -6159,11 +6063,7 @@ class TaskEngine(DAPBase):
         scan, is the ``!= 'listener'`` test below dropped.
 
         Args:
-            pipeline: The pipeline as this start launches it, its ``${…}``
-                references resolved (``resolve_pipeline_env``): the stored
-                spec can name its provider through a variable
-                (``${ROCKETRIDE_SOURCE}``), which names no definition, and a
-                listener read that way would be billed its idle CPU as a scan.
+            pipeline: The pipeline as this start launches it.
 
         Returns:
             True for a private engine whose entry source is a ``scan``.
@@ -6253,51 +6153,33 @@ class TaskEngine(DAPBase):
             self._status.state = TASK_STATE.STARTING.value
             self.state = EngineState.STARTING
 
-            # The engine's default environment (a private engine's owner values;
-            # nothing on a shared one), loaded at this start only, and the
-            # engine's VIEW of the spec for the checks below. Neither is
-            # stored on self: secrets live in the launch line and nowhere else.
-            default_env = await self._default_env(self._pipeline)
-            resolved = resolve_pipeline_env(self._pipeline, default_env)
-
-            # A source that drives itself runs its own work on exactly these
-            # values, loaded now, not on the snapshot of the control that built
-            # the engine (a stored value may have changed since that control
-            # resolved its own): they are what a control joining this engine
-            # later is compared with (``TaskServer._self_driven_env_differs``).
-            # Names only of what the spec references, as a control's values are
-            if self.self_driven:
-                self.started_env = dict(default_env)
+            # The engine's VIEW of the spec for the checks below: a copy, which
+            # the source check stamps (``_check_pipeline``) and which is then
+            # dropped; what the engine runs is written from a copy of its own
+            checked = copy.deepcopy(self._pipeline)
 
             # Check it - throws on error
-            self._check_pipeline(resolved)
+            self._check_pipeline(checked)
 
             # The pre-launch refusals (the engine's own environment on every
-            # engine, the hosted policy on a hosted one), on the environment
-            # this start actually loaded: the server checked the control's
-            # snapshot, and a private engine reads its owner's values again
-            # here (a variable changed in between must not slip a refused node
-            # or transport through). A shared engine's spec is its SHAPE (every
-            # config emptied), which cannot answer a per-config question such as
-            # the MCP transport or the HydraDB endpoint; the server checks every
+            # engine, the hosted policy on a hosted one), asked again at every
+            # start. A shared engine's spec is its SHAPE (every config emptied),
+            # which cannot answer a per-config question such as the MCP
+            # transport or the HydraDB endpoint; the server checks every
             # control's own config before it holds it
             if not self.shared:
-                # A placeholder first, on the spec as written: once filled it would no longer show
-                refusal = _placeholder_refusal(self._pipeline) or hosted_refusal(resolved)
+                # A placeholder first, on the spec as written
+                refusal = _placeholder_refusal(self._pipeline) or hosted_refusal(checked)
                 if refusal:
                     raise ValueError(refusal)
 
             # Mark the start time
             self._status.startTime = time.time()
 
-            # What the engine RUNS keeps its placeholders (plan 6.2): the
-            # engine never fills one itself. The server fills each control's
-            # config with that control's values before it reaches the engine:
-            # on a binding's open (_caller.config, from caller_config), and,
-            # for a self-driven source, which gets no open for its own work,
-            # in the task file the writer fills with the values this start
-            # loaded (_self_driven_configs). The default env written beside
-            # the spec is not read to fill a config. The task file is written
+            # The engine fills no config itself: each control's config reaches
+            # it on a binding's open (_caller.config, from caller_config), and,
+            # for a self-driven source, which gets no open for its own work, in
+            # the task file (_self_driven_configs). The task file is written
             # from a copy, which the writer may change
             spec = copy.deepcopy(self._pipeline)
 
@@ -6310,31 +6192,28 @@ class TaskEngine(DAPBase):
 
             # Serialize it for the runtime: the task file without a secret,
             # and the launch line the runtime writes to the engine's stdin
-            # with the token and the env values (R293, R294)
+            # with the token (R293, R294)
             line = LaunchLine()
-            task_file = self._task_file_bytes(
-                spec, self._launcher.task_data_path, env=default_env, egress=egress, line=line
-            )
+            task_file = self._task_file_bytes(spec, self._launcher.task_data_path, egress=egress, line=line)
             launch_line = line.encode() if line.due else None
 
             # A runtime that cannot deliver the line, or a line over its cap,
             # refuses the start here, before anything is placed or launched:
-            # the secrets have nowhere else to go
+            # the secret has nowhere else to go
             check_launch_line(self._launcher, launch_line)
 
             # The nodes it names that the server does not carry go on disk first: the run's start-up scan
             # loads them. Every control that attaches later runs this engine's spec, so its nodes are these
             try:
-                nodes = await asyncio.to_thread(node_store.place, resolved, self._launcher.isolated)
+                nodes = await asyncio.to_thread(node_store.place, checked, self._launcher.isolated)
             except Exception as e:
                 raise RuntimeError(f"Refusing to run: could not get the pipeline's nodes ({e})") from e
             # Whether the run's own source is a scan, read from what is
-            # launched: a provider named through ${…} is only known resolved.
-            # The answer alone is kept, never the resolved spec
-            own_source = self._runs_own_source(resolved)
+            # launched. The answer alone is kept
+            own_source = self._runs_own_source(checked)
             # Let the copies go out of scope (the token's only other copy is
             # launch_line, dropped once the runtime has it)
-            del resolved, spec, default_env, egress, line
+            del checked, spec, egress, line
 
             # VS Code subprocess debugging goes through the python shim (subprocess runtime)
             debug_attach = self._is_debugging() and self._get_attach_subprocesses()
