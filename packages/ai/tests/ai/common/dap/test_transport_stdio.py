@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 
 import pytest
@@ -876,3 +877,103 @@ async def test_an_indented_frame_line_is_output_never_a_frame(channel):
     assert [e['event'] for e in events] == ['output', 'output', 'output', 'apaevt_channel']
     assert [e['body']['output'] for e in events[:3]] == ['[22MB] x\n', '       >EXIT*0*bye\n', '\t>SSE*{"traceId":8}\n']
     assert stub._exit_judging is None
+
+
+# ---------------------------------------------------------------------------
+# disconnect() hands back the teardown the base declares
+# ---------------------------------------------------------------------------
+
+
+class _Running:
+    """A subprocess that is alive until it is terminated, and records how it was ended."""
+
+    def __init__(self):
+        """Alive: a returncode of None is what the teardown's terminate branch keys on."""
+        self.returncode = None
+        self.terminated = 0
+        self.killed = 0
+
+    def terminate(self):
+        """Exit on the terminate, as a process that honours it does."""
+        self.terminated += 1
+        self.returncode = 0
+
+    def kill(self):
+        """The fallback when a terminate is not honoured within the bound."""
+        self.killed += 1
+        self.returncode = -9
+
+    async def wait(self):
+        """The code it exited with."""
+        return self.returncode
+
+
+class _Closing(_Stub):
+    """A stub that is connected, so the teardown has a subprocess and tasks to deal with."""
+
+    def __init__(self, process=None):
+        """Connected, with no stream tasks: the teardown's own fields, nothing more."""
+        super().__init__()
+        self._connected = True
+        self._stdout_task = None
+        self._stderr_task = None
+        self._process = process
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_nobody_awaits_still_tears_the_subprocess_down():
+    """``TransportBase`` declares the Task return and documents the fire-and-forget shape.
+
+    This transport was an ``async def`` returning None, so ``transport.disconnect()`` on its own
+    handed back a coroutine nobody awaited: the stream tasks were never cancelled, the subprocess
+    was never terminated, and the only sign was an un-awaited-coroutine warning. A client that
+    holds this transport through the base reaches it by that declaration
+    (``ConnectionMixin._internal_disconnect``), so the declaration has to be true of it.
+    """
+    process = _Running()
+    stub = _Closing(process)
+
+    task = stub.disconnect()  # the base's first shape, deliberately not awaited here
+
+    assert isinstance(task, asyncio.Task), 'the base declares a Task; a coroutine is dropped here'
+    assert not inspect.iscoroutinefunction(TransportStdio.disconnect), 'an async def cannot be fired and forgotten'
+    assert stub.is_draining() is True, 'draining is set before the first suspension, not when the task runs'
+
+    await asyncio.wait_for(task, timeout=5)
+
+    assert process.terminated == 1, 'the subprocess was never terminated'
+    assert process.killed == 0
+    assert stub._connected is False
+    assert stub.disconnects == [{'reason': 'Disconnected by request', 'has_error': False}]
+
+
+@pytest.mark.asyncio
+async def test_a_second_disconnect_joins_the_teardown_already_running():
+    """The base asks that this be safe to call twice, and this is what makes it so.
+
+    A second call returns THAT task rather than starting another, so two callers cannot terminate
+    the same subprocess twice and either of them can await the one teardown that is happening.
+    """
+    process = _Running()
+    stub = _Closing(process)
+
+    first = stub.disconnect()
+    second = stub.disconnect()
+
+    assert second is first, 'a second close started a second teardown of the same subprocess'
+
+    await asyncio.wait_for(first, timeout=5)
+
+    assert process.terminated == 1
+    assert len(stub.disconnects) == 1, 'the disconnect was reported twice'
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_of_a_transport_already_closed_does_nothing():
+    """Nothing to tear down is not an error: the task completes and reports no disconnect."""
+    stub = _Closing(_Running())
+    stub._connected = False
+
+    await asyncio.wait_for(stub.disconnect(), timeout=5)
+
+    assert stub.disconnects == []
