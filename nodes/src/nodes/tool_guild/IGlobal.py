@@ -105,8 +105,8 @@ class IGlobal(IGlobalBase):
     def beginGlobal(self) -> None:
         # The resolved config: the key halves, owner and workspace required by the
         # schema, the TLS switch and the session cap (agent, resultMode and timeout are
-        # per call), no process-env fallback (the credentials arrive as
-        # ${ROCKETRIDE_GUILD_*} references resolved per call)
+        # per call), no process-env fallback (the key halves are written in the
+        # node's settings or come from its Guild connection)
         cfg = self.config
 
         # NOTE: deliberately NOT validated via validate_public_url - Guild offers

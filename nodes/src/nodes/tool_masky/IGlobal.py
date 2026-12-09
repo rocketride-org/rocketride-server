@@ -34,8 +34,8 @@ from .masky_driver import MaskyDriver
 # key, sent as a Bearer header on every request, never crosses a network unencrypted.
 LOCAL_HOSTS = ('localhost', '127.0.0.1', '::1')
 
-# A ${NAME} the task did not fill, or the <REDACTED> the server substitutes
-# for a non-ROCKETRIDE_ placeholder: neither is a key to send anywhere
+# A ${NAME} placeholder, which no pipeline takes, or the <REDACTED> put in
+# place of one: neither is a key to send anywhere
 _UNRESOLVED_CREDENTIAL = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|<REDACTED>')
 
 #: The credential type a node with no API key of its own asks the server for (services.json "credentials")
@@ -78,16 +78,27 @@ def _endpoint_of(base_url: str) -> tuple:
     return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
 
 
-def check_api_key(value: Any) -> str:
-    """Return the stripped key; raise ValueError when it is blank or an unfilled placeholder."""
+def check_api_key(value: Any, *, connection: bool = False) -> str:
+    """
+    Return the stripped key; raise ValueError when it is blank or holds a placeholder.
+
+    Args:
+        value: The key as configured.
+        connection: The key is the Masky connection's, not the node's API Key setting; the message names where it
+            is written, never the key.
+    """
     key = str(value or '').strip()
     if not key:
         raise ValueError('Masky API key not configured. Get one at https://masky.ai/developer')
-    match = _UNRESOLVED_CREDENTIAL.search(key)
-    if match:
+    if _UNRESOLVED_CREDENTIAL.search(key):
+        if connection:
+            raise ValueError(
+                "tool_masky: the Masky connection's API key holds a placeholder no pipeline takes; write the key "
+                'itself in the connection (Settings > Agent Connections)'
+            )
         raise ValueError(
-            f'tool_masky.apikey is an unfilled placeholder ({match.group(0)}): save the variable it names '
-            'under Environment Variables, or paste the key'
+            "tool_masky: the node's API Key setting holds a placeholder no pipeline takes; write the key itself in "
+            'it, or leave it empty to use a Masky connection'
         )
     return key
 
@@ -263,9 +274,9 @@ class IGlobal(IGlobalBase):
 
         load_depends(__file__)
 
-        # Step 1: the resolved config: the key a required secret (a
-        # ${ROCKETRIDE_MASKY_KEY} reference resolved per call, no process-env
-        # fallback), the base URL an endpoint (env), the tool namespace the control's
+        # Step 1: the resolved config: the key a secret written in the node's API Key
+        # setting or, left empty, its Masky connection's (no process-env fallback),
+        # the base URL an endpoint (env), the tool namespace the control's
         cfg = self.config
 
         # The node's settings, not params: a call cannot widen them. A value the node
@@ -279,7 +290,7 @@ class IGlobal(IGlobalBase):
 
         try:
             if str(cfg.apikey or '').strip():
-                # A ${ROCKETRIDE_...} placeholder with no saved value must not reach Masky as the key.
+                # A ${...} placeholder, which no pipeline takes, must not reach Masky as the key.
                 api_key = check_api_key(cfg.apikey)
                 base_url = validate_base_url(cfg.baseUrl)
             else:
@@ -339,7 +350,7 @@ class IGlobal(IGlobalBase):
                 f'tool_masky has no API key of its own, and no Masky connection could be had ({e}); set its API key, '
                 'or choose a connection for this node in its settings, or add one under Settings > Agent Connections'
             ) from None
-        api_key = check_api_key(fields.get('apikey'))
+        api_key = check_api_key(fields.get('apikey'), connection=True)
         base_url = validate_base_url(str(fields.get('endpoint') or '').strip() or MASKY_BASE_URL)
         return api_key, base_url
 

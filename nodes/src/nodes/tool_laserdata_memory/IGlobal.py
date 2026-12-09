@@ -69,9 +69,8 @@ class IGlobal(IGlobalBase):
         # flattened beside the shared leaves, bounds and types validated
         cfg = self.config
 
-        # The connection string reaches the node through its config (a
-        # ${ROCKETRIDE_LASERDATA_CONNECTION_STRING} reference resolved per call);
-        # there is no process-env fallback
+        # The connection string reaches the node through its config (written in
+        # its Connection string setting); there is no process-env fallback
         connection_string = str(cfg.connection_string or '').strip()
         if not connection_string:
             error('laserdata: connection_string is required (user:password@host:port)')

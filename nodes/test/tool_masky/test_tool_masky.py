@@ -653,7 +653,7 @@ def test_resolve_api_key_strips_the_configured_key(monkeypatch):
 
 
 def test_resolve_api_key_has_no_process_env_fallback(monkeypatch):
-    """The key arrives through the node config only (a ${ROCKETRIDE_MASKY_KEY} reference resolved per call)."""
+    """The key arrives through the node config (its API Key setting) or its connection, never the process env."""
     monkeypatch.setenv('ROCKETRIDE_MASKY_KEY', ' envkey ')
     assert core.resolve_api_key('') == ''
     assert core.resolve_api_key('   ') == ''
@@ -733,7 +733,7 @@ def test_config_warnings_clean_config_is_silent():
 
 def test_config_warnings_unfilled_key_placeholder():
     msgs = _config_warnings({'apikey': '${ROCKETRIDE_MASKY_KEY}'})
-    assert any('unfilled placeholder' in m for m in msgs)
+    assert any("the node's API Key setting holds a placeholder no pipeline takes" in m for m in msgs)
 
 
 @pytest.mark.parametrize(
@@ -911,19 +911,29 @@ def test_services_every_setting_read_settings_reads_has_a_default_or_is_optional
         if name in connection:
             continue
         if name == 'tool_masky.apikey':
-            # Optional: left empty, the node runs on its Masky connection; still a secret with its environment name
-            assert field['secret'] is True and field['env'] == 'ROCKETRIDE_MASKY_KEY'
+            # Optional: left empty, the node runs on its Masky connection; still a secret, filled from no variable
+            assert field['secret'] is True and 'env' not in field
             assert field.get('optional') is True and 'required' not in field
             continue
         assert 'default' in field or field.get('optional'), name
 
 
-def test_begin_global_rejects_unfilled_key_placeholder(stubs, http, monkeypatch):
-    """A ${ROCKETRIDE_MASKY_KEY} placeholder with no saved value must stop the node, not reach Masky as the key."""
+def test_begin_global_rejects_a_key_placeholder(stubs, http, monkeypatch):
+    """A ${...} placeholder, which no pipeline takes, must stop the node, not reach Masky as the key."""
     ig = _iglobal({'apikey': '${ROCKETRIDE_MASKY_KEY}'})
-    with pytest.raises(ValueError, match='unfilled placeholder'):
+    with pytest.raises(ValueError, match="the node's API Key setting holds a placeholder no pipeline takes"):
         ig.beginGlobal()
     assert ig.driver is None and http['calls'] == []
+
+
+def test_a_key_placeholder_names_the_setting_never_a_variable(stubs, http, monkeypatch):
+    """The refusal says where the key is written (the API Key setting, or a connection), never a variable."""
+    ig = _iglobal({'apikey': '${ROCKETRIDE_MASKY_KEY}'})
+    with pytest.raises(ValueError) as refused:
+        ig.beginGlobal()
+    message = str(refused.value)
+    assert "the node's API Key setting" in message and 'Masky connection' in message
+    assert 'ROCKETRIDE_' not in message and 'variable' not in message.lower()
 
 
 # ---------------------------------------------------------------------------

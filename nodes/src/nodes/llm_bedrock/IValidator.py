@@ -26,7 +26,7 @@ bedrock save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no provider: the AWS
-keys are not unfilled placeholders, the token limit is positive and the model
+keys are not placeholders, the token limit is positive and the model
 id has the shape Bedrock names models with. Nothing here calls AWS or installs
 anything: keys AWS refuses, a region it cannot be reached in or a model it does
 not have are reported when the pipeline first calls the model.
@@ -62,7 +62,7 @@ class IValidator(IValidatorBase):
         if syntaxOnly:
             return
 
-        # A ${...} the engine left unfilled names the variable that is missing
+        # A key that holds a ${...} placeholder, which no pipeline takes, is warned of
         warn_if_credential_unresolved(self.config.node.provider, 'accessKey', config.get('accessKey'))
         warn_if_credential_unresolved(self.config.node.provider, 'secretKey', config.get('secretKey'))
 
@@ -75,7 +75,7 @@ class IValidator(IValidatorBase):
         modelTotalTokens = config.get('modelTotalTokens')
 
         # Lower-bound token check (UI shows tokens only for custom models). The
-        # schema passes a blank limit and a ${...} no variable filled as text,
+        # schema passes a blank limit and a ${...} placeholder as text,
         # which is no limit either; comparing it with 0 would raise out of the save
         if modelTotalTokens is not None and (
             isinstance(modelTotalTokens, bool)

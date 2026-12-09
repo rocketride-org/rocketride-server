@@ -26,7 +26,7 @@ Weaviate save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no server: the cloud
-key is not an unfilled ${...} and the collection name follows Weaviate's
+key is not a ${...} placeholder and the collection name follows Weaviate's
 rule. A save runs on the server's event loop, so nothing here calls Weaviate:
 a wrong key, an unreachable host or a closed gRPC port is reported when the
 store opens its client (``weaviate.Store.__init__``).
