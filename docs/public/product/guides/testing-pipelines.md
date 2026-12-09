@@ -56,7 +56,7 @@ def build_pipeline(model='claude-haiku-4-5'):
                 'id': 'llm_1',
                 'provider': 'llm_anthropic',
                 # Filled from ROCKETRIDE_ANTHROPIC_KEY when the run starts.
-                'config': {'model': model, 'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'},
+                'config': {'profile': model, 'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'},
                 'input': [{'lane': 'questions', 'from': 'chat_1'}],
             },
             {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'llm_1'}]},
@@ -79,7 +79,7 @@ def test_every_wire_points_at_a_real_node():
 def test_changing_the_model_is_one_change():
     diff = diff_pipes(load_pipe(build_pipeline('claude-haiku-4-5')), load_pipe(build_pipeline('claude-sonnet-4-5')))
     assert [(n.id, n.kind) for n in diff.node_changes] == [('llm_1', 'config')]
-    assert [(f.path, f.kind) for f in diff.node_changes[0].field_changes] == [('config.model', 'changed')]
+    assert [(f.path, f.kind) for f in diff.node_changes[0].field_changes] == [('config.profile', 'changed')]
     assert diff.edge_changes == []
 
 
@@ -190,7 +190,7 @@ Pipeline diff: 1 node changed
 
 Config
   llm_1
-    ~ config.model: claude-haiku-4-5 -> claude-sonnet-4-5
+    ~ config.profile: claude-haiku-4-5 -> claude-sonnet-4-5
 ```
 
 The same engine is importable as `rocketride.pipediff` (used in test 2 above).
