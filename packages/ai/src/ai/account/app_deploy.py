@@ -753,6 +753,10 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     # The version's pipes, listed from the zip itself (R252): a by-reference
     # run loads one only when it is listed here and its bytes still match
     pipes = pipes_of_zip(archive)
+    # One without its format marker would be refused at its first run: it is refused here, naming the file
+    unmarked = unmarked_pipe(archive, pipes)
+    if unmarked:
+        return conn.build_error(request, unmarked)
 
     # ── Registry row first: version allocation names the content paths ────
     artifact = {
@@ -1156,6 +1160,34 @@ def pipes_of_zip(archive: Any) -> List[Dict[str, Any]]:
         if record is not None:
             pipes.append(record)
     return pipes
+
+
+def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
+    """
+    Why the first of a version's listed pipes that carries no format marker cannot run, or None when each carries it.
+
+    A run of an app's own pipe is refused without the root ``schema: 2``; a deploy refuses the version instead, in
+    the same words, after the file's path. Only the pipes ``pipes_of_zip`` listed are read: a file that is no
+    runnable pipe is not one of the version's pipes and never runs.
+
+    Args:
+        archive: The app's source zip (a ``zipfile.ZipFile``).
+        pipes: ``pipes_of_zip(archive)``.
+
+    Returns:
+        ``"<path>: <the refusal>"``, or None.
+    """
+    import json as _json
+
+    # Deferred, as the backends import it: the task package's init pulls the task server
+    from ai.modules.task.pipeline import format_marker_problem
+
+    for record in pipes:
+        parsed = _json.loads(archive.read(record['path']))
+        problem = format_marker_problem(parsed.get('pipeline', parsed))
+        if problem is not None:
+            return f'{record["path"]}: {problem}'
+    return None
 
 
 async def registry_entry_of(org_id: str, artifact_id: str, version: int) -> Optional[Dict[str, Any]]:

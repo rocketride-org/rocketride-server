@@ -5386,10 +5386,11 @@ class TaskServer(DAPBase):
             )
 
         # Step 3: the address grammar (single dot-free segments), then the
-        # format marker (a deployment run runs a registry version), then the
+        # format marker (a deployment run and a run of an app's own pipe run
+        # a registry version, as validate of that pipe says), then the
         # parameters map and the placeholders
         validate_component_ids(control.pipeline)
-        _require_format(control.pipeline, version=control.run_kind != 'dev')
+        _require_format(control.pipeline, version=control.run_kind != 'dev' or control.by_reference is not None)
         _require_valid_parameters(control.pipeline)
         _require_valid_placeholders(control.pipeline)
 
