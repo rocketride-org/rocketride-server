@@ -3781,11 +3781,17 @@ def test_uuid_arrays_and_hstores_are_written_from_their_text_as_the_codec_writes
         database._uuid_json('A' * 36)
 
 
-@pytest.mark.parametrize('mib', [8, 32, 60])
+@pytest.mark.parametrize('mib', [1, 4])
 def test_uuid_arrays_of_megabytes_are_answered_where_the_reply_fits(mib, monkeypatch):
     # A uuid[] is written from its text with nothing kept per uuid (failing first, psycopg2's caster
     # built an object a uuid, and a later list of strings held a copy of each). Its
-    # reply is the text and two quotes a uuid: 8, 32 and 60 MiB of text are answered within the 64 MiB cap
+    # reply is the text and two quotes a uuid. Both rules are the same at every size: the peak is held to a ratio of
+    # the reply (three times; memory kept a uuid grows with the uuids, so its ratio does not shrink with size), and a
+    # reply one byte past its room is refused. So 1 and 4 MiB prove them; 8, 32 and 60 MiB took minutes under
+    # tracemalloc on a small runner. What the larger sizes showed of the cap is arithmetic: 60 MiB of uuid text is answered within
+    # the 64 MiB cap
+    biggest = 60 * 1048576
+    assert biggest + 2 * (biggest // 37) + 2 <= database.MAX_RESULT_BYTES
     size = mib * 1048576
     count = size // 37
     uuids = '{' + ','.join(_uuid_text(n) for n in range(count)) + '}'
