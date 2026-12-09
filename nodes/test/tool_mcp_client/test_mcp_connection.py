@@ -167,7 +167,7 @@ def test_the_connection_is_asked_for_once_and_its_token_held_on_the_global_until
     # Held on the instance only: the class every control shares holds nothing
     assert _modules().IGlobal.connection is None
     glb.endGlobal()
-    assert glb.connection is None and '_client_args' not in glb.__dict__ and http.closed is True
+    assert glb.connection is None and 'connection' not in glb.__dict__ and http.closed is True
 
 
 def test_the_legacy_transport_takes_the_connection_too(monkeypatch):
@@ -311,7 +311,9 @@ def _real_client(monkeypatch, handler, origin=None, headers=None):
     real = httpx.Client
     monkeypatch.setattr(httpx, 'Client', lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
     return iglobal._open_http(
-        'https://mcp.example.com/v1/mcp', headers or {'Authorization': 'Bearer conn-token-5678'}, origin
+        'https://mcp.example.com/v1/mcp',
+        headers or {'Authorization': 'Bearer conn-token-5678'},
+        connection_origin=origin,
     )
 
 
