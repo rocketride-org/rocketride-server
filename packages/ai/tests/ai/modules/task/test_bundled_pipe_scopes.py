@@ -67,10 +67,7 @@ SKIPPED_DIRS = {
 }
 
 #: Pipelines kept as JSON files rather than ``.pipe``, as globs from the root.
-JSON_PIPE_GLOBS = (
-    'packages/server/test/pipelines/*.json',
-    'packages/client-mcp/src/rocketride_mcp/pipelines/*.json',
-)
+JSON_PIPE_GLOBS = ('packages/client-mcp/src/rocketride_mcp/pipelines/*.json',)
 
 #: Where the docs show whole pipelines, in their ```json blocks.
 DOC_GLOBS = (
