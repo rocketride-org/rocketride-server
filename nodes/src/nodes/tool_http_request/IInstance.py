@@ -188,6 +188,7 @@ class IInstance(IInstanceBase):
                 auth=config_auth if config_auth is not None else args.get('auth'),
                 body=args.get('body'),
                 timeout=args.get('timeout'),
+                origin=guardrails.origin,
             )
         finally:
             if rate_limiter is not None:
