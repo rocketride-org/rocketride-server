@@ -93,8 +93,9 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
     // The engine neither seals a value nor opens one now, so a
     // `secureParameters` block a stored pipeline still carries means nothing
     // on this path, as on every other: it is left exactly where it sits and
-    // ignored. A setting with no value anywhere is still refused, by the
-    // ordinary required-key check every setting gets
+    // ignored. A REQUIRED setting with no value anywhere is still refused,
+    // by the ordinary required-value check; an optional one with no value
+    // resolves to nothing, as it always did
 
     // Save the parameters
     if (auto ccode =

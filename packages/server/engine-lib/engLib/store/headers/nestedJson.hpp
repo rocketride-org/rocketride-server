@@ -29,7 +29,8 @@ namespace engine::store {
 //	A node's stored config is path-addressed: a leaf inside a selector
 //	branch lives nested ({"cloud": {"apikey": ...}}) and the service
 //	definition registers it under its dotted path ("cloud.apikey", see
-//	IServices::ServiceDefinition::secureParameters). These helpers walk
+//	IServices::ServiceDefinition::flaggedPaths, which is what that map is
+//	called now that nothing seals a value). These helpers walk
 //	such a key as a nested path into a parameters object; a root leaf is
 //	the one-segment case. They are deliberately side-effect free on
 //	lookup - unlike json::Value::getKey(), they never create members
