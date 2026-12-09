@@ -707,6 +707,7 @@ class DataMixin(DAPClient):
             ]
         ],
         token: str,
+        max_concurrent: int = 5,
     ) -> UPLOAD_RESULT:
         """
         Upload multiple files to a pipeline with progress tracking.
@@ -724,12 +725,14 @@ class DataMixin(DAPClient):
             token: The control id (a ``use()``/``submit()`` result's ``token``) to upload files to,
                 or an address, bare or rooted (``@<team>/...``, ``=team/<tid>/...``),
                 the open resolves the way ``submit()`` resolves a name
+            max_concurrent: Most files uploading at once, a positive integer (default 5)
 
         Returns:
             List[Dict]: Upload results for each file with status, timing, and processing results
 
         Raises:
-            ValueError: If files list is empty, file paths invalid, or token missing
+            ValueError: If files list is empty, file paths invalid, token missing,
+                or max_concurrent is not a positive integer
             FileNotFoundError: If any specified file doesn't exist
             RuntimeError: If API key is not configured
 
@@ -767,7 +770,7 @@ class DataMixin(DAPClient):
             - Use specific MIME types for better processing
             - Add descriptive metadata to help with organization
             - Monitor progress events for user feedback
-            - Server handles queuing automatically - all files uploaded in parallel
+            - At most max_concurrent files upload at once
         """
         # Fixed chunk size for optimal performance
         chunk_size = 1024 * 1024  # 1MB
@@ -778,6 +781,9 @@ class DataMixin(DAPClient):
 
         if not token or not isinstance(token, str):
             raise ValueError('Token must be a non-empty string')
+
+        if not isinstance(max_concurrent, int) or max_concurrent < 1:
+            raise ValueError('max_concurrent must be a positive integer')
 
         if not self._apikey:
             raise RuntimeError('API key is required for file uploads')
@@ -935,11 +941,17 @@ class DataMixin(DAPClient):
             else:
                 self.debug_message(f'Upload completed: {filepath} ({bytes_sent} bytes, {upload_time:.2f}s)')
 
-        # Create a coroutine for every file - let server handle queuing
+        # Create a coroutine for every file; at most max_concurrent run at once
         self.debug_message(f'Starting upload of {len(normalized_files)} files (token={token})')
 
+        semaphore = asyncio.Semaphore(max_concurrent)
+
+        async def upload_bounded(*args) -> None:
+            async with semaphore:
+                await upload_file(*args)
+
         upload_tasks = [
-            upload_file(index, filepath, objinfo, mimetype)
+            upload_bounded(index, filepath, objinfo, mimetype)
             for index, (filepath, objinfo, mimetype) in enumerate(normalized_files)
         ]
 

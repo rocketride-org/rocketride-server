@@ -2525,6 +2525,43 @@ def test_http_base_maps_a_websocket_uri_to_http(input_uri: str, expected_base: s
     assert http_base(input_uri) == expected_base
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('kwargs', 'expected'), [({}, 5), ({'max_concurrent': 2}, 2)])
+async def test_send_files_honors_max_concurrent(tmp_path, kwargs, expected) -> None:
+    """send_files keeps at most max_concurrent pipes open at once (5 by default), as TypeScript sendFiles does."""
+    client = RocketRideClient(uri='http://127.0.0.1:1', auth='test-key')
+    active, peak = [], []
+
+    async def opened() -> None:
+        active.append(1)
+        peak.append(len(active))
+
+    async def closed() -> None:
+        await asyncio.sleep(0.01)
+        active.pop()
+
+    client.pipe = AsyncMock(side_effect=lambda *args: AsyncMock(open=opened, close=closed))
+    files = [str(tmp_path / f'file-{i}.txt') for i in range(8)]
+    for path in files:
+        Path(path).write_text('x')
+
+    await client.send_files(files, 'task-token', **kwargs)
+
+    assert len(peak) == 8
+    assert max(peak) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('max_concurrent', [0, 2.5])
+async def test_send_files_rejects_invalid_max_concurrent(tmp_path, max_concurrent) -> None:
+    """A max_concurrent that is not a positive integer raises instead of waiting forever."""
+    (tmp_path / 'file.txt').write_text('x')
+    with pytest.raises(ValueError, match='max_concurrent'):
+        await RocketRideClient(uri='http://127.0.0.1:1', auth='test-key').send_files(
+            [str(tmp_path / 'file.txt')], 'task-token', max_concurrent
+        )
+
+
 # ============================================================================
 # File Store Operations
 # ============================================================================
