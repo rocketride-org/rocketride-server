@@ -100,10 +100,17 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
     // uintValue and nothing else - so 2.0 (realValue), true (booleanValue),
     // "2" (stringValue) and null (nullValue) are each refused by the same
     // line, and a marker is something written rather than computed
+    // AND THE VALUE IS COMPARED IN THE WIDEST TYPE, never through asInt().
+    // asInt() asserts for a uintValue above the int range (jsonCpp.cpp
+    // Value::asInt, "LargestUInt out of Int range"), so `"schema":
+    // 4294967298` would have reached that assertion instead of a refusal.
+    // Comparing as the largest integer of each signedness cannot wrap and
+    // cannot assert, and 2 is representable in both
     const auto &marker = pipeline["schema"];
-    const bool integer = marker.type() == json::intValue
-                         || marker.type() == json::uintValue;
-    if (!pipeline.isMember("schema") || !integer || marker.asInt() != 2)
+    const bool two =
+        (marker.type() == json::intValue && marker.asLargestInt() == 2)
+        || (marker.type() == json::uintValue && marker.asLargestUInt() == 2);
+    if (!pipeline.isMember("schema") || !two)
         return APERR(Ec::InvalidParam,
                      "this pipeline does not say which shape it is in: add "
                      "\"schema\": 2 to the pipeline, beside its components");

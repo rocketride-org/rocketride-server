@@ -457,6 +457,11 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
                  R"("schema": "2",)",
                  R"("schema": 2.0,)",
                  R"("schema": null,)",
+                 // Above the signed int range, stored as a uintValue: this
+                 // would have reached asInt()'s own assertion rather than a
+                 // refusal, which is why the comparison is made in the
+                 // widest type
+                 R"("schema": 4294967298,)",
              }) {
             INFO(marker);
             PipelineConfig config(pipelineWith(marker));
