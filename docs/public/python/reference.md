@@ -129,6 +129,7 @@ commit or roll back first.
 | `database.commit` | `async def commit(*, token, session_id, node_id='')` | **Removed**: raises `ValueError` naming `tx.commit()`. |
 | `database.rollback` | `async def rollback(*, token, session_id, node_id='')` | **Removed**: raises `ValueError` naming `tx.rollback()`. |
 | `database.dialect` | `async def dialect(*, token, node_id='') -> DatabaseDialect` | The target node's SQL dialect. |
+| `database.dialect_name` | `async def dialect_name(*, token, node_id='') -> str` | The target node's database identifier as a plain string, including ones `DatabaseDialect` does not list. |
 
 ### Deploy (`client.deploy`)
 

@@ -191,3 +191,4 @@ await db.transaction(async (tx) => {
 - `database.query()`: raw SQL over the pipeline; supports `rowMode: 'array'` for positional rows.
 - `database.transaction()`: a transaction on a pipe of its own, the primitive the driver rides on.
 - `database.dialect()`: discover the underlying engine of a node.
+- `database.dialectName()`: the same, as a plain string, for a database `DatabaseDialect` does not list.
