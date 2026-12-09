@@ -108,13 +108,16 @@ whatever `RR_SUBPROCESS_ENV` says:
   `--runtime=spawn` gets a fresh, empty home folder of its own in the system
   temp folder instead, with `HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`,
   `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` (and on Windows
-  `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`) pointing into it. When
-  the launch ends the engine tries to remove the folder; a removal that fails
-  is logged, naming the folder, and the folder stays until a later server
-  start removes it (once it is a day unchanged and its server is gone). Until
-  then, what the task wrote there stays on disk. A task in a container or a
-  pod keeps the image's own home, new with each one, and gets none of the
-  cache paths below (see [Tasks in containers](/operate/self-hosting/task-containers)).
+  `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`) pointing into it, and
+  `TMPDIR`, `TMP` and `TEMP` naming a `tmp` folder inside it, on every
+  platform, so a temporary file the task makes is its own, not beside other
+  launches' in the engine's temporary folder. When the launch ends the
+  engine tries to remove the folder; a removal that fails is logged, naming
+  the folder, and the folder stays until a later server start removes it
+  (once it is a day unchanged and its server is gone). Until then, what the
+  task wrote there stays on disk. A task in a container or a pod keeps the
+  image's own home, new with each one, and gets none of the cache paths
+  below (see [Tasks in containers](/operate/self-hosting/task-containers)).
   The model and package caches keep the engine's locations, so a task
   finds the models and wheels earlier launches downloaded: `HF_HOME`,
   `TORCH_HOME`, `NLTK_DATA`, `EASYOCR_MODULE_PATH`, `DOCTR_CACHE_DIR`,
