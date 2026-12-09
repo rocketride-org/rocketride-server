@@ -245,6 +245,11 @@ class RecordingResolver(TargetResolver):
         self.forgotten.append(target_key)
         super().forget(target_key)
 
+    def retire(self, target_key: str) -> None:
+        # A retirement drops the DSN too
+        self.forgotten.append(target_key)
+        super().retire(target_key)
+
 
 class FakeAccount:
     """The account layer: a fixed decision, every target and audit entry recorded."""
@@ -2166,6 +2171,54 @@ def test_a_retirement_the_account_pushes_drops_the_dsn_and_ends_every_handle_on_
         assert error['kind'] == KIND_HANDLE_GONE and 'rolled the transaction back' in error['message']
         body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': 'c1', 'handle': mine})
         assert body == {'op': 'read'}
+
+    asyncio.run(run())
+
+
+def test_a_retirement_while_a_door_opens_on_the_database_refuses_that_open_as_retired(tmp_path):
+    # Failing first: an open past the resolver but not yet registered when the account retired its database was
+    # registered after the end had passed it by, and kept its connection to the retired database
+    async def run(key: str):
+        rig = Rig(tmp_path, environ=BROKER)
+        original = rig.service._decide
+
+        async def decide(*args):
+            decided = await original(*args)
+            rig.service.end_target_now(key)
+            return decided
+
+        rig.service._decide = decide
+        arguments = {'instance': 'i1', 'correlationId': 'c1', 'door': 'database', 'scope': '=team/team-dev'}
+        body, _ = await rig.ask('e1', 'gw.open', arguments)
+        return rig, body
+
+    rig, body = asyncio.run(run('team:team-dev'))
+    assert 'has been retired' in _error(body)['message']
+    assert rig.made[-1].closed and not rig.service._handles and rig.service._cut_targets == {}
+    # The mutation pair: another database's retirement leaves this open alone
+    rig, body = asyncio.run(run('team:another'))
+    assert 'handle' in body and not rig.made[-1].closed
+
+
+def test_the_handle_whose_own_decision_meets_the_retirement_names_it_as_its_neighbours_do(tmp_path):
+    # Failing first: the busy handle whose decision again met the 409 was remembered as "decided again and
+    # refused", while the other handles on the same database were told it was retired
+    async def run():
+        rig = Rig(tmp_path, environ=BROKER)
+        h1 = await rig.open(cid='c1', scope='=team/team-dev')
+        await rig.ask('e1', 'gw.db.begin', {'correlationId': 'c1', 'handle': h1})
+        h2 = await rig.open(cid='c2', scope='=team/team-dev')
+        await rig.ask('e1', 'gw.db.begin', {'correlationId': 'c2', 'handle': h2})
+        _retire(rig, 'team:team-dev')
+        rig.clock.now += service_module.REDECIDE_SECONDS + 1
+        body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': 'c1', 'handle': h1})
+        assert 'has been retired' in _error(body)['message']
+        await rig.settle()
+        for cid, handle in (('c1', h1), ('c2', h2)):
+            body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': cid, 'handle': handle})
+            error = _error(body)
+            assert error['kind'] == KIND_HANDLE_GONE and 'retired' in error['message'], (cid, error)
+            assert 'decided again' not in error['message']
 
     asyncio.run(run())
 

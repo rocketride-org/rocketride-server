@@ -43,6 +43,7 @@ from ai.egress.doors.targets import (
     DSN_TTL,
     TargetNotCreated,
     TargetResolver,
+    TargetRetired,
     broker_configured,
     provisioner_key,
     store_root,
@@ -248,6 +249,51 @@ def test_a_retired_target_is_refused_and_its_dsn_dropped():
     with pytest.raises(DoorRefusal):
         _resolve(resolver, retired, '=team/t1')
     assert len(retired.calls) == 2
+
+
+class _HeldProvisioner(FakeProvisioner):
+    """A provisioner whose answer is held after it is made, until the test lets it through."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.answered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def resolve_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> str:
+        dsn = await super().resolve_db_dsn(client_id, scope, owner_id)
+        self.answered.set()
+        await self.release.wait()
+        return dsn
+
+
+def test_a_retirement_while_the_provisioner_answers_is_neither_cached_nor_used():
+    # Failing first: an answer the provisioner gave before the account retired the target, but not yet cached when
+    # the retirement came, was cached for DSN_TTL, so opens reached the retired database until it expired
+    async def run(retire: bool):
+        resolver = TargetResolver(environ=BROKER, clock=Clock())
+        held = _HeldProvisioner()
+        opening = asyncio.ensure_future(resolver.target_for(held, DoorScope('org-1', '=team/t1')))
+        await held.answered.wait()
+        if retire:
+            resolver.retire('team:t1')
+        held.release.set()
+        try:
+            target = await opening
+        except TargetRetired as refused:
+            return None, refused, resolver
+        return target, None, resolver
+
+    target, refused, resolver = asyncio.run(run(True))
+    assert target is None and refused.key == 'team:t1' and 'retired' in str(refused)
+    assert 'team:t1' not in resolver._dsns
+    # The record of it lasts only while answers are in flight
+    assert resolver._retired == {} and resolver._asking == 0
+    # The mutation pair: the same answer with no retirement is cached and used
+    target, refused, resolver = asyncio.run(run(False))
+    assert refused is None and target.key == 'team:t1' and 'team:t1' in resolver._dsns
+    # A retirement with nothing in flight drops the DSN and records nothing
+    resolver.retire('team:t1')
+    assert 'team:t1' not in resolver._dsns and resolver._retired == {}
 
 
 def test_another_provisioner_failure_is_raised_as_the_servers_own():

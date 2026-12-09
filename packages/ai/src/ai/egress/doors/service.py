@@ -1043,6 +1043,7 @@ class DoorsService:
         self._opening = 0
         self._cut_engines: Dict[str, int] = {}
         self._cut_bindings: Dict[Tuple[str, str], int] = {}
+        self._cut_targets: Dict[str, int] = {}
 
     # ==== Counters ====================================================================
 
@@ -1713,17 +1714,24 @@ class DoorsService:
                 self._cut_engines.get(engine_id, 0) > started
                 or self._cut_bindings.get((engine_id, correlation_id), 0) > started
             )
+            retired = self._cut_targets.get(target.key, 0) > started
         finally:
             self._opening -= 1
             if not self._opening:
                 self._cut_engines.clear()
                 self._cut_bindings.clear()
+                self._cut_targets.clear()
 
         # Step 2: an end that came while it opened closes it again, and so does the listener's
-        # stop (whose own closes may have passed this handle by while it was built)
-        if ended or self._stopped:
+        # stop (whose own closes may have passed this handle by while it was built); a retirement
+        # of its database that came meanwhile is refused as the retirement
+        if ended or retired or self._stopped:
             await self._quietly(backend.close)
-            raise DoorRefusal(STOPPING_REFUSAL if self._stopped else 'this pipe ended while its door was opening')
+            if self._stopped:
+                raise DoorRefusal(STOPPING_REFUSAL)
+            if retired and not ended:
+                raise TargetRetired(target.key, target.kind)
+            raise DoorRefusal('this pipe ended while its door was opening')
         return control_id, target, backend
 
     async def _on_server(self, coro: Any) -> Any:
@@ -2459,7 +2467,8 @@ class DoorsService:
         try:
             _, target = await self._decided(handle.engine_id, handle.correlation_id, handle.door, handle.scope)
         except DoorRefusal as refusal:
-            await self._unhook(handle, _WHY_REDECIDED)
+            # A retirement this decision met is said as its neighbours on the same database say it
+            await self._unhook(handle, _WHY_RETIRED if isinstance(refusal, TargetRetired) else _WHY_REDECIDED)
             if not held:
                 raise
             raise DoorRefusal(f'{refusal}{rolled}') from None
@@ -2596,6 +2605,10 @@ class DoorsService:
         Args:
             target_key: The retired target's key (:attr:`Target.key`).
         """
+        # The opens in flight on it refuse themselves when they finish (_admit), as an engine's end does
+        if self._opening:
+            self._epoch += 1
+            self._cut_targets[target_key] = self._epoch
         doomed = [h for h in self._handles.values() if h.target.key == target_key]
         for handle in doomed:
             self._unregister(handle)
@@ -2607,14 +2620,17 @@ class DoorsService:
 
         The account retired the database: its next open asks the provisioner
         again and meets the retirement there, rather than reaching the
-        retired database through a DSN still cached. The resolver takes its
-        own lock, so this needs no hop to the core's loop; the handles
-        already open on the target end with :meth:`end_target_now`, on it.
+        retired database through a DSN still cached; and a provisioner answer
+        for it still in flight is neither cached nor used
+        (:meth:`TargetResolver.retire`). The resolver takes its own lock, so
+        this needs no hop to the core's loop; the handles already open on the
+        target end with :meth:`end_target_now`, on it, and so do the opens
+        past the resolver that have not registered yet.
 
         Args:
             target_key: The retired target's key (:attr:`Target.key`).
         """
-        self._target_resolver().forget(target_key)
+        self._target_resolver().retire(target_key)
 
     async def sweep(self) -> None:
         """

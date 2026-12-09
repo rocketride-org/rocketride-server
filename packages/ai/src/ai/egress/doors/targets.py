@@ -373,6 +373,11 @@ class TargetResolver:
         self._root = root or store_root
         self._lock = threading.Lock()
         self._dsns: Dict[str, Tuple[float, str]] = {}
+        # Retirements recorded for the provisioner answers still in flight (see :meth:`retire`): an epoch a key, and
+        # the count of answers in flight; the record is cleared whenever none is, so it never grows past them
+        self._epoch = 0
+        self._asking = 0
+        self._retired: Dict[str, int] = {}
 
     def forget(self, target_key: str) -> None:
         """
@@ -383,6 +388,24 @@ class TargetResolver:
         """
         with self._lock:
             self._dsns.pop(target_key, None)
+
+    def retire(self, target_key: str) -> None:
+        """
+        The account retired a target: drop its cached DSN, and refuse the provisioner answers for it still in flight.
+
+        An answer the provisioner gave before the retirement but that is not
+        cached yet would otherwise be cached for :data:`DSN_TTL`, so opens
+        would reach the retired database until it expired. Such an answer
+        is not cached and its open is refused as retired (:class:`TargetRetired`).
+
+        Args:
+            target_key: The target's key (:attr:`Target.key`).
+        """
+        with self._lock:
+            self._dsns.pop(target_key, None)
+            if self._asking:
+                self._epoch += 1
+                self._retired[target_key] = self._epoch
 
     async def target_for(self, account: Any, scope: 'DoorScope', *, create: bool = True) -> Target:
         """
@@ -457,23 +480,37 @@ class TargetResolver:
             raise TargetNotCreated(Target(key, kind, owner_id, org_id, 'postgresql', ''), known=False)
 
         # Step 3: the provisioner, through the account; a 409 is a retired target,
-        # and drops whatever was cached for it
-        try:
-            dsn = await account.resolve_db_dsn(org_id, scope, owner)
-        except RuntimeError as error:
-            if 'HTTP 409' in str(error):
-                self.forget(key)
-                raise TargetRetired(key, kind) from None
-            raise
-        except (ValueError, NotImplementedError) as error:
-            # The account's own sentence on the ids or the configuration: never a DSN
-            raise DoorRefusal(f'this {kind} database cannot be resolved: {error}') from None
-
-        # Step 4: kept for DSN_TTL, never logged
-        url = to_sqlalchemy_url(dsn)
+        # and drops whatever was cached for it. A retirement the account records meanwhile (retire) is seen in step 4
         with self._lock:
-            self._dsns[key] = (self._clock() + DSN_TTL, url)
-        return Target(key, kind, owner_id, org_id, 'postgresql', url)
+            self._asking += 1
+            started = self._epoch
+        try:
+            try:
+                dsn = await account.resolve_db_dsn(org_id, scope, owner)
+            except RuntimeError as error:
+                if 'HTTP 409' in str(error):
+                    self.forget(key)
+                    raise TargetRetired(key, kind) from None
+                raise
+            except (ValueError, NotImplementedError) as error:
+                # The account's own sentence on the ids or the configuration: never a DSN
+                raise DoorRefusal(f'this {kind} database cannot be resolved: {error}') from None
+
+            # Step 4: kept for DSN_TTL, never logged; unless the account retired the target while the provisioner
+            # answered, whose DSN is then neither cached nor used
+            url = to_sqlalchemy_url(dsn)
+            with self._lock:
+                retired = self._retired.get(key, 0) > started
+                if not retired:
+                    self._dsns[key] = (self._clock() + DSN_TTL, url)
+            if retired:
+                raise TargetRetired(key, kind)
+            return Target(key, kind, owner_id, org_id, 'postgresql', url)
+        finally:
+            with self._lock:
+                self._asking -= 1
+                if not self._asking:
+                    self._retired.clear()
 
     async def _file(self, kind: str, owner_id: str, org_id: str, *, create: bool = True) -> Target:
         """
