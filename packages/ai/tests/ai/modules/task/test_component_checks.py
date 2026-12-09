@@ -109,6 +109,8 @@ def test_the_engines_missing_marker_sentence_is_the_servers():
     messages = [str(entry.get('message')) for entry in data.get('errors') or []]
     if not any('"schema": 2' in message for message in messages):
         pytest.skip('this engine predates its format-marker rule: it refuses no pipeline for a missing marker')
+    # Contained, not equal: the engine's error wrapper may put its own text (the code's location or kind) before the
+    # sentence it was given, and the sentence is what both sides share
     assert any(FORMAT_MARKER_MISSING in message for message in messages), messages
 
 
