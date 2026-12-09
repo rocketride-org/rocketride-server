@@ -5220,3 +5220,81 @@ async def test_the_retired_verify_switch_is_refused_by_name_and_the_forms_next_s
     # The form sends the fields it declares; that moves no key, and the retired one goes with the save
     await _call(_conn(), 'update', credentialId='own-s3', fields=_S3)
     assert keyring.rows['own-s3'].fields == _S3
+
+
+# =============================================================================
+# A CONNECTION DISABLED OR DELETED ENDS THE NODES BUILT ON IT
+# =============================================================================
+
+
+class _ReleaseServer:
+    """A server stand-in recording each row whose nodes it is told to end, and what the keyring held by then."""
+
+    def __init__(self, ring: _AdminKeyring, *, fail: bool = False) -> None:
+        self.ring = ring
+        self.fail = fail
+        self.released: List[Tuple[str, str]] = []
+        self.written_by_then: List[Tuple[int, int]] = []
+
+    def release_served_row(self, row_id: str, why: str) -> List[str]:
+        self.released.append((row_id, why))
+        self.written_by_then.append((len(self.ring.deleted), len(self.ring.updated)))
+        if self.fail:
+            raise RuntimeError('the task loop is busy')
+        return []
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_connection_ends_the_nodes_built_on_it_after_the_row_is_gone(keyring):
+    server = _ReleaseServer(keyring)
+    conn = _egress_conn(server)
+
+    assert await _call(conn, 'delete', credentialId='own') == {'id': 'own'}
+
+    assert server.released == [('own', 'deleted')]
+    # Told once the row was gone, never before
+    assert server.written_by_then == [(1, 0)]
+
+
+@pytest.mark.asyncio
+async def test_a_connection_set_disabled_ends_the_nodes_built_on_it(keyring):
+    server = _ReleaseServer(keyring)
+    conn = _egress_conn(server)
+
+    assert (await _call(conn, 'update', credentialId='own', status='disabled'))['status'] == 'disabled'
+
+    assert server.released == [('own', 'disabled')]
+    assert server.written_by_then == [(0, 1)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('row_id', 'change'),
+    [
+        ('own', {'status': 'active'}),
+        ('own', {'name': 'renamed'}),
+        ('own-disabled', {'status': 'disabled'}),
+    ],
+    ids=['set-active', 'renamed', 'already-disabled'],
+)
+async def test_any_other_change_ends_nothing(keyring, row_id, change):
+    """A changed connection reaches a node at its next build; a row already disabled had nothing built since."""
+    server = _ReleaseServer(keyring)
+    conn = _egress_conn(server)
+
+    await _call(conn, 'update', credentialId=row_id, **change)
+
+    assert server.released == []
+
+
+@pytest.mark.asyncio
+async def test_a_release_that_fails_never_fails_the_change(keyring, monkeypatch):
+    """The row change stands and is answered as before; the failure is logged with the row id, never a value."""
+    server = _ReleaseServer(keyring, fail=True)
+    conn = _egress_conn(server)
+    lines: List[str] = []
+    monkeypatch.setattr(conn, 'debug_message', lines.append, raising=False)
+
+    assert await _call(conn, 'delete', credentialId='own') == {'id': 'own'}
+    assert 'own' not in keyring.rows
+    assert lines == ['Connection own deleted: the nodes built on it were not released: the task loop is busy']
