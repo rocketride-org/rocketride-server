@@ -140,6 +140,11 @@ Each entry is one of:
   1,024 characters, past which the value is refused on its length and never
   searched. A patterned leaf whose values can be long should name its own
   `maxLength`.
+
+  A `pattern` is part of the shape the schema asks for, so a validator asked for
+  the shape only (`validateConfig(syntaxOnly=True)`) still holds a value to it,
+  as it holds the value to its type and its bounds. What shape-only mode leaves
+  out is a node's own judgements, not the schema's.
 - **Enum** — `"enum": [["value", "Label"], ...]`.
 - **Enum with property sets** — when different values expose different
   sub-properties, `"enum"` is an object keyed by value instead of an array:
