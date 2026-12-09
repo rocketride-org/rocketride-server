@@ -23,7 +23,9 @@ residue, the pinned-https whitelist a configured credential demands).
 from __future__ import annotations
 
 import copy
+import os
 import re
+import tempfile
 from collections.abc import Mapping
 from typing import NamedTuple, Optional
 
@@ -246,6 +248,10 @@ class Guardrails(NamedTuple):
     #: The connection's origin in the connection mode: every call's final URL is held to it before the credential is
     #: attached. None in every other mode
     origin: Optional[ConnectionOrigin] = None
+    #: The file a connection that gives its own CA verifies against (that CA and the operator's only); None otherwise
+    ca_bundle: Optional[str] = None
+    #: That CA's text, for the sentence a public certificate meets; '' otherwise
+    ca_pem: str = ''
 
 
 class IGlobal(IGlobalBase):
@@ -263,6 +269,9 @@ class IGlobal(IGlobalBase):
     limits: Optional[RateLimits] = RateLimits(DEFAULT_MAX_PER_SECOND, DEFAULT_MAX_PER_MINUTE, DEFAULT_MAX_CONCURRENT)
     #: The connection's origin, in the connection mode only (set on the instance then); None in every other mode
     origin: Optional[ConnectionOrigin] = None
+    #: A connection's own CA, pinned: the file requests verifies against, and its text (set on the instance then)
+    ca_bundle: Optional[str] = None
+    ca_pem: str = ''
 
     def beginGlobal(self) -> None:
         """Read the whitelist, the credential, the allowed methods and the rate limits from the control's configuration.
@@ -307,9 +316,33 @@ class IGlobal(IGlobalBase):
 
     def endGlobal(self) -> None:
         """Let the connection's credential and origin go with the control (set on the instance in that mode only)."""
-        for name in ('config_auth', 'origin'):
+        bundle = self.__dict__.get('ca_bundle')
+        for name in ('config_auth', 'origin', 'ca_pem', 'ca_bundle'):
             self.__dict__.pop(name, None)
+        if bundle:
+            try:
+                os.remove(bundle)
+            except OSError:
+                pass
         super().endGlobal()
+
+    def _pin_connection_ca(self, ca_pem: str) -> None:
+        """
+        Hold a connection's own CA: its text for the refusal sentence, and the file requests verifies against.
+
+        The file holds that CA and the operator's certificates only (``connection_roots_pem(ca, pinned=True)``),
+        not the public roots: a connection that gives its server's CA trusts nothing else. Written once for this
+        control and removed in endGlobal. No CA: nothing is held, and calls verify as before.
+        """
+        if not ca_pem.strip():
+            return
+        # Deferred: an engine-path import (the unit suite stands in for ai.common.utils while the node loads)
+        from ai.common.utils.outbound import connection_roots_pem
+
+        with tempfile.NamedTemporaryFile('w', suffix='.pem', delete=False, encoding='ascii') as out:
+            out.write(connection_roots_pem(ca_pem, pinned=True))
+        self.ca_pem = ca_pem
+        self.ca_bundle = out.name
 
     def _fetch_connection(self) -> tuple[dict, ConnectionOrigin]:
         """
@@ -333,7 +366,9 @@ class IGlobal(IGlobalBase):
             origin = ConnectionOrigin.of(_config_text(fields, 'apiUrl'))
         except ConnectionOriginError as e:
             raise ValueError(f'The HTTP API connection cannot be used: {e}') from None
-        return _connection_auth(fields), origin
+        auth = _connection_auth(fields)
+        self._pin_connection_ca(str(fields.get('caCertificate') or ''))
+        return auth, origin
 
     def guardrails(self, cfg: Mapping) -> Guardrails:
         """
@@ -360,7 +395,14 @@ class IGlobal(IGlobalBase):
         if self.origin is None:
             self._require_pinned_whitelist(url_patterns, self._whitelist_reason(config_auth, default_headers))
         return Guardrails(
-            set(self.enabled_methods), url_patterns, config_auth, default_headers, self.limits, self.origin
+            set(self.enabled_methods),
+            url_patterns,
+            config_auth,
+            default_headers,
+            self.limits,
+            self.origin,
+            self.ca_bundle,
+            self.ca_pem,
         )
 
     @staticmethod
