@@ -501,9 +501,9 @@ for (;;) {
 }
 ```
 
-### `getTaskToken(options): Promise<string | undefined>`
+### `getTaskToken(options): Promise<string>`
 
-Resolve a running task's control id from its project ID and source component — the id `terminate()`, `restart()`, `send()` and the status verbs take. Use it to find a control another session started (the id `use()` or `submit()` gave you stays valid across a restart). Returns `undefined` when no task is running for that project/source. Options: `projectId`, `source`; `teamId?` resolves the team's DEPLOYED run, omit it for your own dev run (the scope IS the kind).
+Resolve a running task's control id from its project ID and source component — the id `terminate()`, `restart()`, `send()` and the status verbs take. Use it to find a control another session started (the id `use()` or `submit()` gave you stays valid across a restart). **Throws** when there is no such run, and when there is one you may not see: the server resolves the run and checks `task.monitor` through one path, so a missing run and a refused one both come back as an error rather than as a value. There is no "not found" return to read -- a successful answer always carries the control id. Options: `projectId`, `source`; `teamId?` resolves the team's DEPLOYED run, omit it for your own dev run (the scope IS the kind).
 
 ```typescript
 const token = await client.getTaskToken({ projectId: 'proj-123', source: 'webhook_1' });
@@ -511,7 +511,7 @@ const token = await client.getTaskToken({ projectId: 'proj-123', source: 'webhoo
 
 ### `getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined>`
 
-Return the **unresolved** pipeline configuration for a running task — `${ROCKETRIDE_*}` placeholders are not substituted, so no secrets are included. Returns `undefined` if the task is not found. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (a `PermissionError` from the server), and the `rrext_get_tasks` row of that run carries `pipeline: null`.
+Return the **unresolved** pipeline configuration for a running task — `${ROCKETRIDE_*}` placeholders are not substituted, so no secrets are included. **Throws** when there is no such task, and when there is one you may not see, for the reason above. `undefined` means something else: the control carries no pipeline, which is a control's state rather than a lookup failure. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (a `PermissionError` from the server), and the `rrext_get_tasks` row of that run carries `pipeline: null`.
 
 ### `interfaces(address: string): Promise<PipeInterfaces>`
 
