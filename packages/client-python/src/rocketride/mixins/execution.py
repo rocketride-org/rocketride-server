@@ -58,7 +58,12 @@ import json
 import copy
 import os
 from typing import Dict, Any, List, Optional, Union
-from .._json_numbers import parse_finite_float, refuse_nonfinite, reject_json_constant
+from .._json_numbers import (
+    parse_finite_float,
+    refuse_nonfinite,
+    refuse_underflowing_literals,
+    reject_json_constant,
+)
 from ..core import CommandException, DAPClient
 from ..core.constants import SUBMIT_INLINE_MAX
 from ..core.exceptions import PipeException
@@ -149,11 +154,15 @@ class ExecutionMixin(DAPClient):
             with open(path, 'r', encoding='utf-8') as file:
                 if json5:
                     # json5 reads NaN and Infinity as its own syntax and takes no parse hooks, so
-                    # the numbers are judged after the parse. A literal that UNDERFLOWS cannot be
-                    # judged there -- see refuse_nonfinite -- which is the one way this path is
-                    # weaker than the stdlib one below.
-                    parsed = json5.load(file)
+                    # the numbers are judged after the parse: refuse_nonfinite on the document for
+                    # the non-finite ones, and the file's own TEXT for an underflow, which the
+                    # document cannot show (1e-400 is 0.0 by then, and so is a plain 0). The text is
+                    # read here rather than handed to json5.load so the scan has it; json5.load does
+                    # the same read.
+                    content = file.read()
+                    parsed = json5.loads(content)
                     refuse_nonfinite(parsed)
+                    refuse_underflowing_literals(content)
                 else:
                     # The same policy every other reader of a .pipe takes, at the parse.
                     parsed = json.load(file, parse_float=parse_finite_float, parse_constant=reject_json_constant)
