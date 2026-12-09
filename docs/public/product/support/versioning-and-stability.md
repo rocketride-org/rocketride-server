@@ -19,7 +19,8 @@ the CHANGELOG lists breaking changes. The numbers are meant as:
 The server, the TypeScript client, the Python client, the MCP client and the VS
 Code extension are versioned independently; each has its own version. The n8n
 community node (`n8n-nodes-rocketride`) is released separately on
-`n8n-nodes-vX.Y.Z` tags.
+`n8n-nodes-vX.Y.Z` tags, and its changes, breaking ones included, are in its own
+[CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/packages/n8n-nodes/CHANGELOG.md).
 
 ## Where changes are recorded
 
@@ -29,7 +30,8 @@ follows Keep a Changelog and covers 1.0.3 and 3.3.0 onward, labeled by server
 version. Changes that are not released yet are listed under Unreleased.
 [GitHub Releases](https://github.com/rocketride-org/rocketride-server/releases)
 has every stable release and the latest prerelease (a new prerelease replaces
-the previous one). Stable releases cut by the current release workflow carry the
+the previous one). Experimental builds are also marked as prereleases there, and
+a new prerelease does not replace them. Stable releases cut by the current release workflow carry the
 same notes as the CHANGELOG; older ones, such as 1.0.3, may differ. Pipelines can change between releases, so check the CHANGELOG before
 you upgrade an engine that runs pipelines you depend on.
 
