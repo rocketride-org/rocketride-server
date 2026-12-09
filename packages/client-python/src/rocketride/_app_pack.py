@@ -90,6 +90,47 @@ def app_slug_of(manifest_id: Any) -> str:
     return manifest_id.rsplit('.', 1)[-1]
 
 
+def app_asset_file(app_abs: str, declared: str) -> tuple[Optional[str], str]:
+    """
+    The file a manifest asset names, or None and the reason it names no file.
+
+    Existence was the whole test, and three things pass existence that the pack cannot carry.
+    ``../icon.png`` names a real file OUTSIDE the app folder, which is not packed, so the app
+    would be published without the icon its manifest promises. An absolute path is worse than
+    wrong: ``os.path.join`` discards the folder when the second part is absolute (``path.join``
+    does the same in the TypeScript client), so the check asked about a file on the developer's
+    machine that has nothing to do with this app, and passed wherever that file happened to
+    exist. A folder exists too, and is not an asset.
+
+    Resolved lexically (``abspath``, not ``realpath``), so the answer is the path the pack will
+    use and the two SDKs agree character for character; the file test itself follows a link, as
+    reading the asset does.
+
+    Args:
+        app_abs: Absolute path of the app folder.
+        declared: The manifest's path, app-folder-relative, with or without a leading ``./``.
+
+    Returns:
+        The absolute path and an empty string, or None and the reason as a fragment that follows
+        the asset's name in a message.
+    """
+    root = os.path.abspath(app_abs)
+    resolved = os.path.abspath(os.path.join(root, declared.removeprefix('./')))
+    if resolved == root:
+        return None, 'is the app folder itself, not a file'
+    try:
+        inside = os.path.commonpath([root, resolved]) == root
+    except ValueError:  # another drive on Windows has no common path at all
+        inside = False
+    if not inside:
+        return None, 'is not inside the app folder, so the pack would not carry it'
+    if os.path.isdir(resolved):
+        return None, 'is a folder, not a file'
+    if not os.path.isfile(resolved):
+        return None, 'does not exist in the app folder'
+    return resolved, ''
+
+
 # Ceiling on the UNCOMPRESSED source the deploy zip may carry (in-memory
 # build bound; source-only packs never legitimately approach it).
 MAX_PACK_BYTES = 512 * 1024 * 1024
@@ -1019,17 +1060,18 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
             f'display name "{name}"' if name and name.strip() else 'appManifest.name is missing or empty',
         )
 
-        # step: declared assets must exist (app-folder-relative paths)
+        # step: a declared asset must be a FILE INSIDE the app folder (app-folder-relative
+        # paths); existence alone passed a path that the pack would leave behind
         for key in ('icon', 'readme'):
             declared = manifest.get(key) if isinstance(manifest.get(key), str) else ''
             if not declared:
                 add(key, True, f'no {key} declared (optional; the store listing benefits from one)')
             else:
-                exists = os.path.exists(os.path.join(app_abs, declared.removeprefix('./')))
+                resolved, refusal = app_asset_file(app_abs, declared)
                 add(
                     key,
-                    exists,
-                    f'{key} "{declared}" exists' if exists else f'{key} "{declared}" does not exist in the app folder',
+                    resolved is not None,
+                    f'{key} "{declared}" exists' if resolved is not None else f'{key} "{declared}" {refusal}',
                 )
 
     # step: include entries + the layout rule
