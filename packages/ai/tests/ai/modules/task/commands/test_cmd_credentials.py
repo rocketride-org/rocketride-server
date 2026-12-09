@@ -631,7 +631,6 @@ async def test_types_lists_each_type_with_its_label_and_fields_and_never_where_i
         'caCertificate',
         'endpoint',
         'region',
-        'verifyCertificate',
     ]
     # A type with a scopes field takes patterns there (the screens' "every bucket"); no other type carries the member
     assert by_type['qdrant']['scopePatterns'] is True and 'scopePatterns' not in by_type['openai']
@@ -3052,6 +3051,9 @@ def _all_fixture_types(monkeypatch) -> None:
 #: An S3 connection's fields as saved: no CA, the check left at its default.
 _S3 = {'endpoint': 'https://minio.example.com', 'region': 'us-east-1', 'accessKeyId': 'AKIA0'}
 
+#: The same, saved before the form filled its region: the declared default (us-east-1) applies.
+_S3_NO_REGION = {name: value for name, value in _S3.items() if name != 'region'}
+
 #: A PostgreSQL connection's fields as saved: no sslmode (prefer), no root certificate.
 _PG = {'host': 'db.example.com', 'port': 5432, 'user': 'app'}
 
@@ -3065,7 +3067,6 @@ _MOVES = [
     ('gmi', {'deployment': 'acme'}, {'deployment': 'evil'}, 'deployment', 'apikey'),
     ('s3', _S3, {**_S3, 'endpoint': 'https://attacker.example'}, 'endpoint', 'secretAccessKey'),
     ('s3', _S3, {**_S3, 'caCertificate': None}, 'caCertificate', 'secretAccessKey'),
-    ('s3', _S3, {**_S3, 'verifyCertificate': False}, 'verifyCertificate', 'secretAccessKey'),
     ('postgres', _PG, {**_PG, 'host': 'attacker.example'}, 'host', 'password'),
     ('postgres', _PG, {**_PG, 'port': 6543}, 'port', 'password'),
     ('postgres', _PG, {**_PG, 'sslmode': 'disable'}, 'sslmode', 'password'),
@@ -3078,7 +3079,6 @@ _MOVE_IDS = [
     'host template',
     's3 endpoint',
     'caCertificate',
-    'verifyCertificate off',
     'login host',
     'login port',
     'login sslmode',
@@ -3155,7 +3155,7 @@ async def test_the_same_change_with_the_key_entered_again_is_kept(
         ('gmi', {'deployment': 'acme'}, {'deployment': ' acme\n'}),
         ('s3', _S3, _S3),
         # A default the row never stored, as the form sends every field at its effective value
-        ('s3', _S3, {**_S3, 'verifyCertificate': True}),
+        ('s3', _S3_NO_REGION, _S3),
         ('qianfan', {}, {'region': 'china'}),
         ('postgres', _PG, {**_PG, 'sslmode': 'prefer'}),
     ],
@@ -3164,7 +3164,7 @@ async def test_the_same_change_with_the_key_entered_again_is_kept(
         'customEndpoint',
         'trimmed to the same value',
         's3',
-        'verify default',
+        'region default',
         'first region',
         'sslmode default',
     ],
@@ -3233,13 +3233,13 @@ async def test_every_place_a_change_moves_is_named_the_first_as_the_field(keyrin
             _conn(),
             'update',
             credentialId='own-s3',
-            fields={**_S3, 'endpoint': 'https://attacker.example', 'verifyCertificate': False},
+            fields={**_S3, 'endpoint': 'https://attacker.example', 'region': 'eu-west-1'},
         )
 
     assert refused.value.field == 'fields.endpoint'
     # Every moved field rides the wire, so a form marks them all in one save (T1 marker, review finding 8)
-    assert refused.value.wire_fields()['fields'] == ['fields.endpoint', 'fields.verifyCertificate']
-    assert str(refused.value).startswith('Changing endpoint and verifyCertificate needs the key entered again')
+    assert refused.value.wire_fields()['fields'] == ['fields.endpoint', 'fields.region']
+    assert str(refused.value).startswith('Changing endpoint and region needs the key entered again')
 
 
 @pytest.mark.asyncio
@@ -3355,12 +3355,12 @@ async def test_a_junk_key_replaces_the_old_and_the_next_key_is_told_where_it_goe
 
 @pytest.mark.asyncio
 async def test_where_a_key_goes_is_each_sending_field_as_the_row_holds_it(keyring, monkeypatch):
-    # Its declared default where the row stores none (S3 checks its certificate), and nothing for a field
-    # with neither (no CA); never a secret
+    # Its declared default where the row stores none (S3's region), and nothing for a field with neither
+    # (no CA); never a secret
     _all_fixture_types(monkeypatch)
-    _held(keyring, 'own-s3', 's3', _S3)
+    _held(keyring, 'own-s3', 's3', _S3_NO_REGION)
 
-    where = {**_S3, 'verifyCertificate': True}
+    where = _S3
     body = await _call(
         _conn(), 'update', credentialId='own-s3', secretFields={'secretAccessKey': ROTATED}, destination=where
     )
@@ -3737,23 +3737,23 @@ async def test_a_secret_only_update_with_the_place_it_goes_passes_and_a_stale_on
 
 @pytest.mark.asyncio
 async def test_a_default_stated_or_left_out_is_the_same_place(keyring, monkeypatch):
-    # As sendingTo reports it: S3's verify switch on by default, filled or not
+    # As sendingTo reports it: S3's region at its default, filled or not
     _all_fixture_types(monkeypatch)
-    _held(keyring, 'own-s3', 's3', _S3)
-    for where in ({**_S3, 'verifyCertificate': True}, _S3):
+    _held(keyring, 'own-s3', 's3', _S3_NO_REGION)
+    for where in (_S3, _S3_NO_REGION):
         await _call(
             _conn(), 'update', credentialId='own-s3', secretFields={'secretAccessKey': ROTATED}, destination=where
         )
-    # the check turned off is another place, and a stated off where it is on is refused
+    # another region is another place, and a stated other region where the row is at the default is refused
     with pytest.raises(TaskError) as refused:
         await _call(
             _conn(),
             'update',
             credentialId='own-s3',
             secretFields={'secretAccessKey': ROTATED},
-            destination={**_S3, 'verifyCertificate': False},
+            destination={**_S3, 'region': 'eu-west-1'},
         )
-    assert refused.value.field == 'destination.verifyCertificate'
+    assert refused.value.field == 'destination.region'
 
 
 @pytest.mark.asyncio
@@ -5201,3 +5201,22 @@ async def test_the_file_keyring_removes_a_field_through_the_command(file_keyring
 
     assert secret_fields(file_keyring.secret(created['id'])) == {'apikey': APIKEY}
     assert (await _call(_conn(), 'get', credentialId=created['id']))['secretFieldsHeld'] == ['apikey']
+
+
+@pytest.mark.asyncio
+async def test_the_retired_verify_switch_is_refused_by_name_and_the_forms_next_save_drops_it(keyring, monkeypatch):
+    """S3 and Azure Blob always verify: verifyCertificate is no field of theirs, so a save sending it is refused by
+    name. A row that still holds it keeps it until the form's next save, which replaces the fields whole.
+    """
+    _all_fixture_types(monkeypatch)
+    _held(keyring, 'own-s3', 's3', {**_S3, 'verifyCertificate': False})
+
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='own-s3', fields={**_S3, 'verifyCertificate': False})
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+    assert str(refused.value).startswith('fields names verifyCertificate: no field of a s3 connection')
+    assert keyring.rows['own-s3'].fields == {**_S3, 'verifyCertificate': False}
+
+    # The form sends the fields it declares; that moves no key, and the retired one goes with the save
+    await _call(_conn(), 'update', credentialId='own-s3', fields=_S3)
+    assert keyring.rows['own-s3'].fields == _S3
