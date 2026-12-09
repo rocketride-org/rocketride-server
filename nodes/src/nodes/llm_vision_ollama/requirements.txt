@@ -1,6 +1,10 @@
 # LangChain OpenAI-compatible client (used to talk to Ollama's /v1 endpoint)
 langchain-openai
 
+# The OpenAI SDK and httpx, imported directly for the node's own HTTP client
+openai
+httpx
+
 # LangChain deps
 langchain-core
 langchain

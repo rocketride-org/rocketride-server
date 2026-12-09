@@ -64,6 +64,7 @@ and always on a hosted or shared-host engine (``CONST_SHARED_ENGINE_ONLY_ARGS``)
 and importing ``ai`` or ``ai.common`` would run ``depends()``.
 """
 
+import os
 import sys
 from typing import Optional
 
@@ -135,6 +136,30 @@ def media_ffmpeg() -> Optional[str]:
     The first occurrence wins. The server passes it from ``RR_MEDIA_FFMPEG``.
     """
     return _flag_value(MEDIA_FFMPEG_FLAG)
+
+
+def bundled_ffmpeg() -> Optional[str]:
+    """
+    imageio-ffmpeg's own bundled FFmpeg binary, found without reading the environment or starting a process.
+
+    The media nodes start it when ``--media-ffmpeg=`` names none. ``imageio_ffmpeg.get_ffmpeg_exe()`` would
+    return ``IMAGEIO_FFMPEG_EXE`` first, unchecked, letting the engine's environment choose the binary, and its
+    env-free detection starts ``ffmpeg -version`` to validate each candidate; the bundled path is built from the
+    package's own platform table instead. Both names it uses are private to imageio-ffmpeg; a test pins them.
+    Imported here, never at module scope: this module is standard library only.
+
+    Returns:
+        The bundled executable's path, or None when imageio-ffmpeg, its binaries or the file are absent.
+    """
+    try:
+        from imageio_ffmpeg._definitions import FNAME_PER_PLATFORM, get_platform
+        from imageio_ffmpeg._utils import _get_bin_dir
+
+        name = FNAME_PER_PLATFORM.get(get_platform(), '')
+        exe = os.path.join(_get_bin_dir(), name) if name else ''
+    except Exception:  # noqa: BLE001 - no imageio-ffmpeg, or no binaries package: no bundled binary
+        return None
+    return exe if exe and os.path.isfile(exe) else None
 
 
 def media_ffmpeg_timeout() -> Optional[str]:

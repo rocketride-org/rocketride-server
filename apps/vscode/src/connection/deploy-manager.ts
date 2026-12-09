@@ -138,16 +138,16 @@ export class DeployManager extends ConnectionManager {
 	 * the signal that a deploy target exists at all. Write BOTH pairs from
 	 * the dev connection's resolved URL and credential: they are one source
 	 * of truth here, and writing them together also heals a dev-side sync
-	 * that a superseded connection attempt skipped. Best-effort: an
-	 * unresolved credential (cloud, signed out) simply skips the mirror.
+	 * that a superseded connection attempt skipped. The credential is the
+	 * one the live dev connection presented (R495). Best-effort: no live dev
+	 * connection, so no credential, simply skips the mirror.
 	 */
 	private async syncSharedDeployEnv(): Promise<void> {
 		try {
 			if (!this.isSharedMode()) return;
 			const dev = this.getDevManager();
 			const httpUrl = dev.getHttpUrl();
-			// Cheap early-out before resolving a credential: with no dev URL
-			// there is nothing to mirror, and the resolve can reach the cloud.
+			// Cheap early-out: with no dev URL there is nothing to mirror.
 			if (!httpUrl) return;
 			const credential = await dev.resolveAuthCredential();
 			const mode = dev.getResolvedConnectionMode();
@@ -245,7 +245,6 @@ export class DeployManager extends ConnectionManager {
 		return !this.isSharedMode();
 	}
 
-
 	// =========================================================================
 	// CONNECT / DISCONNECT — no-ops in shared mode
 	// =========================================================================
@@ -259,7 +258,6 @@ export class DeployManager extends ConnectionManager {
 		if (this.isSharedMode()) return;
 		return super.disconnect();
 	}
-
 
 	// =========================================================================
 	// INITIALIZATION — start forwarding or connect independently

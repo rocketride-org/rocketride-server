@@ -337,7 +337,8 @@ class IInstance(IInstanceBase):
         description=(
             "Clone a remote git repository into this request's working area; later calls of this request work on "
             'it. Returns clone summary including the checked-out branch and HEAD SHA; a remote with no commits yet '
-            'gives an empty clone, reported with empty: true and no SHA.' + _ONE_REQUEST
+            'gives an empty clone, reported with empty: true and no SHA. The configured credentials are given only '
+            "to the configured repository's host: a URL on another host is cloned without them." + _ONE_REQUEST
         ),
         is_write=True,
     )

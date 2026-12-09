@@ -25,17 +25,14 @@ Firestore save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no Google service: a
-collection is recommended, and the node names its project. Nothing here leaves
-the process (R418). The node holds no key: its Firestore connection's service
-account key is checked when the connection is saved (the proxy's
-``google-service-account-datastore`` flow), and a run whose node has no
-connection is refused at start, naming the node.
+collection is recommended. A blank Project ID is valid: the start takes the
+project the connection's service account key names. Nothing here leaves
+the process (R418). The node holds no key: it fetches its Firestore
+connection's service account key when the pipeline starts, and a run whose
+node has no connection is refused at start, naming the node.
 """
 
 from rocketlib import IValidatorBase, warning
-
-#: The start's refusal of a node with no project (IGlobal.NO_PROJECT), warned at save.
-_NO_PROJECT = "Firestore: no Google Cloud project: set the node's Project ID"
 
 
 class IValidator(IValidatorBase):
@@ -57,8 +54,6 @@ class IValidator(IValidatorBase):
         if syntaxOnly:
             return
 
-        # The start refuses a blank project: the node holds no key file to read one from
-        if not str(config.get('projectId') or '').strip():
-            warning(_NO_PROJECT)
+        # A blank Project ID is not warned: the start takes the project the connection's key names
         if not str(config.get('collection') or '').strip():
             warning('collection is recommended')

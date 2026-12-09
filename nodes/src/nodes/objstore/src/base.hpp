@@ -56,25 +56,6 @@ _const auto BucketsField = "buckets"_tv;
 _const auto StateKeyField = "stateKey"_tv;
 
 //-------------------------------------------------------------------------
-///  @details
-///    The region every request is made for. The proxy signs each request
-///    again for the connection's own region, so this one only has to be
-///    fixed: the SDK then never asks the environment, a profile or the
-///    instance metadata service for one
-//-------------------------------------------------------------------------
-_const auto ProxyRegion = "us-east-1"_tv;
-
-//-------------------------------------------------------------------------
-///  @details
-///    The payload hashes the node sends in x-amz-content-sha256: a body
-///    not hashed, and an aws-chunked body with unsigned chunks and a
-///    trailing checksum. The proxy takes both; a body signed chunk by
-///    chunk it refuses, so none is ever sent
-//-------------------------------------------------------------------------
-_const auto UnsignedPayload = "UNSIGNED-PAYLOAD"_tv;
-_const auto UnsignedTrailer = "STREAMING-UNSIGNED-PAYLOAD-TRAILER"_tv;
-
-//-------------------------------------------------------------------------
 // Define our configuration info. The store, its keys and its region are
 // the node's S3 connection's (Settings > Agent Connections), which the
 // egress proxy signs each request with; the node holds none of them
@@ -199,42 +180,6 @@ struct AWSConfig {
 
 //-------------------------------------------------------------------------
 ///  @details
-///    The node's signer: it signs nothing. Each request carries the
-///    node's label and the engine's token to the proxy, which checks them,
-///    drops them and signs the request with the connection's key. No
-///    Authorization, session token or signing date leaves the node, and
-///    the body is never hashed (the proxy signs it unsigned, as given)
-//-------------------------------------------------------------------------
-class ProxySigner : public Aws::Client::AWSAuthSigner {
-public:
-    ProxySigner(Text label, Text token) noexcept
-        : m_label(_mv(label)), m_token(_mv(token)) {}
-
-    bool SignRequest(Aws::Http::HttpRequest &request) const override;
-    bool PresignRequest(Aws::Http::HttpRequest &,
-                        long long) const override {
-        return false;
-    }
-    bool PresignRequest(Aws::Http::HttpRequest &, const char *,
-                        long long) const override {
-        return false;
-    }
-    bool PresignRequest(Aws::Http::HttpRequest &, const char *, const char *,
-                        long long) const override {
-        return false;
-    }
-    const char *GetName() const override { return Aws::Auth::SIGV4_SIGNER; }
-
-private:
-    /// <control>~<node>~<scopes>: not a secret
-    Text m_label;
-
-    /// The engine's per-launch token. Never logged
-    Text m_token;
-};
-
-//-------------------------------------------------------------------------
-///  @details
 ///    The client's executor (R396): each task the SDK hands its own
 ///    threads (an async call) runs with the binding that was current where
 ///    it was submitted, read at submit, so the proxy signer names that
@@ -268,80 +213,6 @@ private:
 };
 
 //-------------------------------------------------------------------------
-///  @details
-///    Gives the client the proxy signer whatever signer an operation
-///    names, and credentials that are empty, so nothing ever reads the
-///    environment, a profile or the instance metadata service for keys
-//-------------------------------------------------------------------------
-class ProxySignerProvider : public Aws::Auth::AWSAuthSignerProvider {
-public:
-    explicit ProxySignerProvider(
-        std::shared_ptr<Aws::Client::AWSAuthSigner> signer) noexcept
-        : m_signer(_mv(signer)),
-          m_credentials(
-              Aws::MakeShared<Aws::Auth::AnonymousAWSCredentialsProvider>(
-                  "ObjectStoreClient")) {}
-
-    std::shared_ptr<Aws::Client::AWSAuthSigner> GetSigner(
-        const Aws::String &) const override {
-        return m_signer;
-    }
-    void AddSigner(std::shared_ptr<Aws::Client::AWSAuthSigner> &) override {}
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> GetCredentialsProvider()
-        const override {
-        return m_credentials;
-    }
-
-private:
-    std::shared_ptr<Aws::Client::AWSAuthSigner> m_signer;
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> m_credentials;
-};
-
-//-------------------------------------------------------------------------
-///  @details
-///    An S3 client whose every request goes to the proxy through the
-///    proxy signer: the SDK's client with its signer provider replaced
-///    once it is built, before any request is made
-//-------------------------------------------------------------------------
-class ProxyS3Client : public Aws::S3::S3Client {
-public:
-    ProxyS3Client(const Aws::Client::ClientConfiguration &conf,
-                  std::shared_ptr<Aws::Client::AWSAuthSigner> signer)
-        : Aws::S3::S3Client(
-              Aws::Auth::AWSCredentials{}, conf,
-              Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
-              false) {
-        m_signerProvider = Aws::MakeShared<ProxySignerProvider>(
-            "ObjectStoreClient", _mv(signer));
-    }
-
-protected:
-    //-----------------------------------------------------------------
-    /// @details
-    ///		The error of a response. The proxy's own refusal (x-rr-proxy:
-    ///		refused) is JSON, {"error": <code>, "message": <sentence>},
-    ///		which S3's XML error reader cannot read: its code becomes the
-    ///		error's name and its sentence the error's message, and it is
-    ///		never retried. Any other error is the store's, as S3 writes it
-    //-----------------------------------------------------------------
-    Aws::Client::AWSError<Aws::Client::CoreErrors> BuildAWSError(
-        const std::shared_ptr<Aws::Http::HttpResponse> &response)
-        const override;
-};
-
-//-------------------------------------------------------------------------
-/// @details
-///		Whether an S3 error is the egress proxy's own refusal, never the
-///		store's: the proxy marks each with x-rr-proxy
-//-------------------------------------------------------------------------
-template <typename Type>
-inline bool refusedByProxy(const Aws::Client::AWSError<Type> &e) noexcept {
-    const auto &headers = e.GetResponseHeaders();
-    auto found = headers.find("x-rr-proxy");
-    return found != headers.end() && found->second == "refused";
-}
-
-//-------------------------------------------------------------------------
 // Handles converting AWS errors to our errors
 //-------------------------------------------------------------------------
 template <typename Type>
@@ -352,61 +223,85 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     // On error clear the client so we create a new one next time
     client.reset();
 
-    Ec errorCode = Ec::RequestFailed;
     Text msg;
 
-    // The egress proxy's own refusal names what the connection does not
-    // grant (a bucket it does not list, an operation its rules refuse) or
-    // why a key cannot be sent safely (R261: it climbs above its bucket
-    // with "..", it holds an escaped NUL), never the store's error
-    if (refusedByProxy(e)) {
-        // Its sentence (its code when it gave none), as the proxy wrote it
-        // (ProxyS3Client::BuildAWSError): worded as the Python nodes word
-        // it (ai.egress.client.proxy_refusal), never the transport's text
-        const Text code = e.GetExceptionName();
-        Text detail = e.GetMessage().empty() ? code : Text{e.GetMessage()};
+    //-----------------------------------------------------------------
+    // THE CODE, FROM THE STATUS, for every failure that carries one.
+    //
+    // A refusal is 401 and 403, whether or not the store sent a body to
+    // explain it: with one it is AccessDenied, InvalidAccessKeyId or
+    // SignatureDoesNotMatch, which is the normal form of a refusal, and
+    // without one (a HEAD's answer) there is nothing but the status.
+    // Both are NoPermissions. Anything else the store answered is an
+    // Exception - the code used to start at RequestFailed and only ever
+    // become OutOfRange, so a 403 with a body read as "the request
+    // failed", the same code an unreachable store gives
+    //-----------------------------------------------------------------
+    const auto statusOf = [](int status) {
+        if (status == 401 || status == 403) return Ec::NoPermissions;
+        return Ec::Exception;
+    };
+    Ec errorCode = statusOf(_cast<int>(e.GetResponseCode()));
 
-        // The connection's scope is the cause only when the proxy's code
-        // says so: a request its rules refuse (request_not_allowed: a bucket
-        // the connection does not list, an operation) or a scope it does not
-        // grant. An unreachable or slow store, a refused destination, TLS or
-        // a missing credential is the proxy's sentence alone, never a hint
-        // that points at the bucket (R344 O16)
-        const bool aboutScope =
-            code == "request_not_allowed" || code == "scope_not_granted";
+    // NOTHING CAME BACK from the store: not a refusal, a connectivity
+    // failure (the SDK makes no request, so there is no status). A private
+    // CA the engine does not trust lands here, and it is the one cause a
+    // person can act on, so it is named with the connection's two fields
+    // and no value. The proxy used to report this as its own
+    // upstream_unreachable with a sentence of its own; there is no proxy
+    // now, so the store's silence is the whole of what is known.
+    //
+    // ANY status below the first real one says nothing came back: the SDK
+    // leaves REQUEST_NOT_MADE (-1) on an error it never sent, and a
+    // default-constructed one reads 0. Measured: a connection refused by a
+    // closed port arrives as -1, which read as a status of its own and
+    // gave the person "the store answered HTTP -1 with no response body"
+    if (_cast<int>(e.GetResponseCode()) < 100) {
+        const Text detail = Text{e.GetMessage()};
+        // The advice is chosen BEFORE the macro: a preprocessor directive
+        // cannot sit inside a macro's argument list
+#if ROCKETRIDE_PLAT_WIN
+        // WINDOWS: the connection's CA certificate field cannot be applied
+        // by this SDK build (it verifies against the Windows certificate
+        // store), so the advice is the one that works here
+        const TextView advice =
+            ". For a store behind a private CA, install that CA in the "
+            "Windows certificate store for this engine: on Windows this "
+            "node cannot use its S3 connection's CA certificate (optional) "
+            "field. For a self-signed store, turn off Verify the store's "
+            "certificate";
+#else
+        const TextView advice =
+            ". For a store behind a private CA, give that CA in its S3 "
+            "connection's CA certificate (optional) field in Settings > "
+            "Agent Connections; only for a self-signed store, turn off "
+            "Verify the store's certificate";
+#endif
+        return APERRLL(ServiceObjectStore, Ec::RequestFailed, _location,
+                       _ts("The S3 store could not be reached",
+                           detail ? _ts(" (", detail, ")") : Text{},
+                           advice));
+    }
 
-        // A store the proxy could not reach, or that did not answer in time,
-        // was never refused: said so, with the proxy's cause (O16: a TLS
-        // check, DNS, a refused connection, a timeout). A failed TLS check
-        // names the connection's two fields that settle it (O7)
-        if (code == "upstream_unreachable" || code == "upstream_timeout") {
-            const bool tls = detail.find("TLS") != Text::npos;
-            return APERRLL(
-                ServiceObjectStore, Ec::RequestFailed, _location,
-                _ts("The S3 store could not be reached through the egress "
-                    "proxy (HTTP ",
-                    _cast<int>(e.GetResponseCode()),
-                    detail ? _ts(", ", detail) : Text{}, ")",
-                    tls ? _ts(". For a store behind a private CA, give that "
-                              "CA in its S3 connection's CA certificate "
-                              "(optional) field in Settings > Agent "
-                              "Connections; only for a self-signed store, "
-                              "turn off Verify the store's certificate")
-                        : Text{}));
-        }
-
-        return APERRLL(
-            ServiceObjectStore, Ec::RequestFailed, _location,
-            _ts("The egress proxy refused the request (HTTP ",
-                _cast<int>(e.GetResponseCode()),
-                detail ? _ts(", ", detail) : Text{}, ")",
-                aboutScope
-                    ? _ts(". The node reaches only what its S3 connection in "
-                          "Settings > Agent Connections allows",
-                          bucketName ? _ts(": check that it lists the bucket '",
-                                           bucketName, "'")
-                                     : Text{})
-                    : Text{}));
+    // A REFUSAL WITH NO BODY TO EXPLAIN IT. A HEAD's answer carries none,
+    // so the store names neither a code nor a reason and the SDK's own
+    // message is ": No response body." The proxy used to supply a sentence
+    // in a header of its own; with it gone the node says what the status
+    // means itself, rather than handing the person "request failed" and
+    // nothing to act on. No second request is made to find out more
+    if (e.GetExceptionName().empty()) {
+        if (errorCode == Ec::NoPermissions)
+            return APERRLL(ServiceObjectStore, Ec::NoPermissions, _location,
+                           _ts("The store refused this request (HTTP ",
+                               _cast<int>(e.GetResponseCode()),
+                               "); check the connection's key and its "
+                               "permissions on this bucket"));
+        // Every status that reaches here is a real one: a code below the
+        // first HTTP status returned above
+        return APERRLL(ServiceObjectStore, errorCode, _location,
+                       _ts("The store answered HTTP ",
+                           _cast<int>(e.GetResponseCode()),
+                           " with no response body"));
     }
 
     // See https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html
@@ -421,9 +316,9 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
             errorCode = Ec::RequestFailed;
         }
 
-        // The store refused the signature the proxy made with the
+        // The store refused the signature the node made with the
         // connection's values: a wrong secret, or a region other than the
-        // one the store checks, so both are named (R344 O3)
+        // one the store checks, so both are named
         if (exceptionName == "SignatureDoesNotMatch")
             msg =
                 "SignatureDoesNotMatch (the store refused the signature: "
@@ -463,8 +358,9 @@ inline Aws::SDKOptions &AwsOptions() noexcept {
 
 //-------------------------------------------------------------------------
 // Global AWS init - done in store::init. The SDK's own log stops at Warn:
-// its Debug and Trace lines write request headers, and every request
-// carries the engine's token (x-rr-engine), which is never logged
+// its Debug and Trace lines write request headers, and a request the node
+// signs carries the connection's own access key id in its Authorization
+// header, which is never logged
 //-------------------------------------------------------------------------
 inline auto init() noexcept {
     Aws::InitAPI(AwsOptions());
@@ -532,12 +428,32 @@ public:
                                const ScanAddObject &addObject) noexcept;
     virtual Error processBuckets(const ScanAddObject &callback) noexcept;
 
-    void extractBucketAndKeyFromPath(TextView path, Text &bucket,
-                                     Text &prefixOrKey) noexcept;
+    //-----------------------------------------------------------------
+    ///  @details
+    ///		The bucket and the key a path names, AND THE CHECK that the
+    ///		bucket is one this node lists. Every operation resolves a
+    ///		bucket here - stat, read, write, remove, list, the multipart
+    ///		parts, the tagging pair - so the check is made once, where a
+    ///		bucket name comes into being, rather than at each caller.
+    ///
+    ///		It refuses rather than reports, because a bucket the node does
+    ///		not list is one its connection was never asked to grant. The
+    ///		proxy used to refuse such a request whatever made the entry;
+    ///		with the proxy gone this is that line, and "no caller can do
+    ///		it today" is a property of today's callers, not of the node
+    ///	@param[in]	path
+    ///		The path, the bucket first
+    ///	@param[out]	bucket
+    ///		The bucket it names
+    ///	@param[out]	prefixOrKey
+    ///		What follows the bucket
+    //-----------------------------------------------------------------
+    Error extractBucketAndKeyFromPath(TextView path, Text &bucket,
+                                      Text &prefixOrKey) noexcept;
     template <class S3Request>
-    S3Request makeRequest(TextView path) noexcept;
+    ErrorOr<S3Request> makeRequest(TextView path) noexcept;
     template <class S3Request>
-    S3Request makeRequest(const Url &url) noexcept;
+    ErrorOr<S3Request> makeRequest(const Url &url) noexcept;
 
     //-----------------------------------------------------------------
     ///  @details

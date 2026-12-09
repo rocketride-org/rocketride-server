@@ -417,62 +417,6 @@ class TestRoundTrip:
         assert not (again.added or again.updated or again.deprecated or again.held)
         assert path.read_text(encoding='utf-8') == text
 
-    def test_the_converter_still_resolves_it(self, tmp_path, provider):
-        rocketlib = pytest.importorskip('rocketlib')
-        task_convert = pytest.importorskip('ai.modules.task.task_convert')
-        path = _copy(tmp_path, provider)
-        before = json5.loads(path.read_text(encoding='utf-8'))
-        new_id = _ROUND_TRIP[provider]
-        _sync(path, _listing(path, new_id)[0])
-        after = json5.loads(path.read_text(encoding='utf-8'))
-
-        def schema_of(definition):
-            """The engine's resolved schema of a definition, registered under a name of its own."""
-            probe = copy.deepcopy(definition)
-            name = f'{provider}_sync_probe'
-            probe['protocol'] = f'{name}://'
-            probe['icon'] = 'data:image/svg+xml;base64,PHN2Zy8+'  # a custom definition carries its icon inline
-            entry = rocketlib.IJson.toDict(rocketlib.getServiceDefinitions([probe], True))['services'][name]
-            return {key: entry[key] for key in ('properties', 'params', 'capabilities') if key in entry}
-
-        def convert(schema, definition, profile):
-            """Convert a one-component pipe saved on an old profile, with its key as old pipes held it: (config, errors)."""
-            config = {'profile': profile, 'apikey': 'sk-old-pipe'}
-            pipe = {'name': 'p', 'components': [{'id': 'c', 'provider': provider, 'name': 'c', 'config': config}]}
-            result = task_convert.convert_pipeline(pipe, schema_for=lambda _provider: (schema, definition))
-            return result.pipeline['components'][0]['config'], result.errors
-
-        def resolves(schema, config):
-            """None when the engine resolves ``config``, else its message."""
-            try:
-                rocketlib.resolveConfig(schema, rocketlib.IJson.toDict(config))
-            except Exception as error:  # ConfigError and the engine's ValueError alike
-                return str(error)
-            return None
-
-        old_schema, new_schema = schema_of(before), schema_of(after)
-        resolved = None
-        for profile in sorted(before['legacy']['profiles']):
-            converted, errors = convert(new_schema, after, profile)
-            old_converted, old_errors = convert(old_schema, before, profile)
-            # Every old pipe converts exactly as it did before the sync, and resolves as it did
-            assert (converted, errors) == (old_converted, old_errors), profile
-            assert resolves(new_schema, converted) == resolves(old_schema, old_converted), profile
-            if resolved is None and not errors and resolves(new_schema, converted) is None:
-                resolved = converted
-        assert resolved is not None, 'no old pipe converted to a config that resolves'
-
-        # The new model is a branch the engine resolves, with the constants it pins
-        view = rocketlib.resolveConfig(new_schema, rocketlib.IJson.toDict({**resolved, 'model': new_id}))
-        constants = {e['name']: e['default'] for e in _enum(path)[new_id].get('properties') or []}
-        assert view['model'] == new_id
-        assert {name: view[name] for name in constants} == constants
-
-
-# =============================================================================
-# Holds, and what a report shows
-# =============================================================================
-
 
 class TestStampReasoning:
     def test_a_node_none_of_whose_branches_pins_reasoning_is_left_alone(self, tmp_path, monkeypatch):

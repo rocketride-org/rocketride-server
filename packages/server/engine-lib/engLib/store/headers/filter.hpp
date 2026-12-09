@@ -510,6 +510,14 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
+    ///		Called, for a test, each time a thread building nothing says
+    ///		it has waited bindWait for another thread's build of a node
+    ///		(the node's type), right after the line is logged
+    //-----------------------------------------------------------------
+    static inline std::function<void(const Text &)> longBuildWaitSaid;
+
+    //-----------------------------------------------------------------
+    /// @details
     ///		Whether this instance is bound to the pipe's current
     ///		generation
     //-----------------------------------------------------------------

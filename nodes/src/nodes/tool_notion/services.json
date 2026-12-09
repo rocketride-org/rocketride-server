@@ -9,7 +9,7 @@
 	"prefix": "notion",
 	"icon": "notion.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_notion",
-	"description": ["Exposes a Notion workspace (search, pages, databases) as agent tools.", "Search, read, and write Notion pages and databases: search by title, query database rows, read a page's body as plain text, and create/update/append pages.", "The integration secret is the node's Notion connection's (Agent Connections), which the egress proxy writes into each request."],
+	"description": ["Exposes a Notion workspace (search, pages, databases) as agent tools.", "Search, read, and write Notion pages and databases: search by title, query database rows, read a page's body as plain text, and create/update/append pages.", "The integration secret is the node's Notion connection's (Agent Connections): the node fetches it when the pipeline starts."],
 	"tile": [],
 	"lanes": {},
 	//
@@ -19,16 +19,28 @@
 	//		everything an agent varies is a tool argument.
 	//
 	"properties": ["type"],
+	"propertyDefinitions": {
+		"notion.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		}
+	},
 	//
 	// Optional:
-	//		The connection this node reaches Notion with: a keyring connection
-	//		of the shared "notion" type (core/services.credentials.json), which
-	//		holds the internal integration secret. The node's config names none
-	//		and holds no key: each level (a person, a team, the workspace)
-	//		chooses a connection for the node, and the egress proxy writes its
-	//		secret into each request.
+	//		The fields of this node's Notion connection: its internal
+	//		integration secret. They are this node's own fields, defined
+	//		above; beginGlobal reads them with
+	//		self.server.credentials('notion').
 	//
-	"credentials": { "type": "notion" },
+	"credentials": {
+		"type": "notion",
+		"label": "Notion",
+		"description": "The Notion API, with an internal integration secret.",
+		"properties": ["notion.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "connection" is the

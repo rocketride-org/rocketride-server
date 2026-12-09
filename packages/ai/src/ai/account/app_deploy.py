@@ -753,6 +753,10 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     # The version's pipes, listed from the zip itself (R252): a by-reference
     # run loads one only when it is listed here and its bytes still match
     pipes = pipes_of_zip(archive)
+    # One without its format marker would be refused at its first run: it is refused here, naming the file
+    unmarked = unmarked_pipe(archive, pipes)
+    if unmarked:
+        return conn.build_error(request, unmarked)
 
     # ── Registry row first: version allocation names the content paths ────
     artifact = {
@@ -997,8 +1001,28 @@ def env_file_refusal(entry: str) -> str:
     )
 
 
+def npmrc_token_refusal(entry: str) -> str:
+    """
+    The one refusal for an upload that carries an ``.npmrc`` holding a registry credential.
+
+    Shared by the deploy door (``_zip_guard``) and the build worker, worded
+    as the SDK packers word theirs. An ``.npmrc`` without a credential ships;
+    this names the keys that refused this one.
+
+    Args:
+        entry: The zip entry (or packed path) whose content ``npmrc_holds_token`` refuses.
+
+    Returns:
+        The message, naming the entry.
+    """
+    return (
+        f'{entry} holds a registry credential (_authToken, _auth or _password): uploads never include one. '
+        'Remove the line, or remove the file or add it to .gitignore. Credentials live in Agent Connections.'
+    )
+
+
 def _zip_guard(archive: Any) -> str:
-    """Reject unsafe archives (traversal, bombs, ':' names, .env files); '' when acceptable.
+    """Reject unsafe archives (traversal, bombs, ':' names, .env files, token-bearing .npmrc); '' when acceptable.
 
     The unpacked-size cap is measured on the ACTUAL decompressed bytes, not
     the central directory's declared ``file_size`` — that field is
@@ -1015,6 +1039,10 @@ def _zip_guard(archive: Any) -> str:
     the zip holds. The guard serves the pipe-bundle door too
     (``pipe_bundle.read_pipe_bundle``): a hand-made bundle could carry one.
 
+    An ``.npmrc`` is refused by its content, not its name: one that
+    holds a registry credential (``file_store.npmrc_holds_token``) refuses the
+    upload when its bytes are streamed under the cap; a token-free one ships.
+
     An entry name holding ``:`` is refused first, for the same reason: the
     store's path rule (``file_store.normalize_path``) refuses it at the
     write, which runs after the registry row is allocated, so ``.env::$DATA``
@@ -1022,7 +1050,7 @@ def _zip_guard(archive: Any) -> str:
     """
     import zipfile
 
-    from ai.account.file_store import is_env_file
+    from ai.account.file_store import is_env_file, is_npmrc_file, npmrc_holds_token
 
     names = archive.namelist()
     if len(names) > _ZIP_MAX_FILES:
@@ -1040,6 +1068,8 @@ def _zip_guard(archive: Any) -> str:
             return f'zip entry has an unsafe path: {item.filename!r}'
         if item.is_dir():
             continue
+        # An .npmrc's bytes are kept as they stream (bounded by the same cap) for the content check
+        npmrc = bytearray() if is_npmrc_file(item.filename) else None
         # Decompress under the running cap — the declared size cannot be trusted.
         try:
             with archive.open(item) as handle:
@@ -1050,9 +1080,13 @@ def _zip_guard(archive: Any) -> str:
                     total += len(chunk)
                     if total > _ZIP_MAX_UNPACKED:
                         return f'zip unpacks past the {_ZIP_MAX_UNPACKED}-byte limit'
+                    if npmrc is not None:
+                        npmrc += chunk
         except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
             # Corrupt or encrypted (encrypted entries raise RuntimeError on read)
             return f'zip entry {item.filename!r} could not be read: {exc}'
+        if npmrc is not None and npmrc_holds_token(bytes(npmrc)):
+            return npmrc_token_refusal(item.filename)
     return ''
 
 
@@ -1126,6 +1160,46 @@ def pipes_of_zip(archive: Any) -> List[Dict[str, Any]]:
         if record is not None:
             pipes.append(record)
     return pipes
+
+
+def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
+    """
+    Why the first of a version's listed pipes that carries no format marker cannot run, or None when each carries it.
+
+    A run of an app's own pipe is refused without the root ``schema: 2``; a deploy refuses the version instead, in
+    the same words, after the file's path. Only entries named by a pipe ``pipes_of_zip`` listed are read, each entry
+    once through its own ``ZipInfo``, never again by name: a zip holding one name many times would otherwise have
+    its last (largest) entry decompressed once per record. So the bytes read here are bounded by what
+    ``_zip_guard`` already let through, its decompressed-size cap (``_ZIP_MAX_UNPACKED``). An entry that does not
+    parse to a pipeline object is no runnable pipe (``pipe_record`` would not have listed it) and is passed over.
+
+    Args:
+        archive: The app's source zip (a ``zipfile.ZipFile``).
+        pipes: ``pipes_of_zip(archive)``.
+
+    Returns:
+        ``"<path>: <the refusal>"``, or None.
+    """
+    import json as _json
+
+    # Deferred, as the backends import it: the task package's init pulls the task server
+    from ai.modules.task.pipeline import format_marker_problem
+
+    listed = {record['path'] for record in pipes}
+    for item in archive.infolist():
+        if item.is_dir() or item.filename not in listed:
+            continue
+        try:
+            parsed = _json.loads(archive.read(item))
+        except ValueError:
+            continue
+        pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+        if not isinstance(pipeline, dict):
+            continue
+        problem = format_marker_problem(pipeline)
+        if problem is not None:
+            return f'{item.filename}: {problem}'
+    return None
 
 
 async def registry_entry_of(org_id: str, artifact_id: str, version: int) -> Optional[Dict[str, Any]]:
