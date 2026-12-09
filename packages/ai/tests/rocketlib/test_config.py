@@ -239,6 +239,49 @@ class TestSelectors:
 # ==== Hard errors ============================================================
 
 
+class TestEngineWrittenType:
+    """An older engine wrote "type" onto every component: null or the provider is skipped where no setting declares it."""
+
+    def test_null_and_the_components_own_provider_are_ignored_on_a_node_that_declares_none(self):
+        for stored in ({'type': None}, {'type': 'tool_redis'}):
+            before = copy.deepcopy(stored)
+            view = resolveConfig(EXCLUSIVE, stored, provider='tool_redis')
+            assert view.timeout == 3.0
+            assert stored == before
+
+    def test_the_provider_comes_from_the_node_when_none_is_passed(self):
+        node = NodeInfo(
+            id='r_1', name='r_1', provider='tool_redis', physicalType='python', capabilities=0, controlId=''
+        )
+        assert resolveConfig(EXCLUSIVE, {'type': 'tool_redis'}, node=node).timeout == 3.0
+
+    def test_any_other_value_is_refused_as_an_unknown_key(self):
+        for value in ('webhook', '', 0, {'x': 1}):
+            with pytest.raises(ConfigError, match='unknown config key "type"'):
+                resolveConfig(EXCLUSIVE, {'type': value}, provider='tool_redis')
+
+    def test_with_no_provider_known_only_null_is_ignored(self):
+        assert resolveConfig(EXCLUSIVE, {'type': None}).timeout == 3.0
+        with pytest.raises(ConfigError, match='unknown config key "type"'):
+            resolveConfig(EXCLUSIVE, {'type': 'tool_redis'})
+
+    def test_a_node_that_declares_type_reads_its_own_setting(self):
+        declared = {
+            'properties': [
+                {'name': 'type', 'path': 'type', 'type': 'string', 'default': 'auto', 'enum': ['auto', 'keyword']}
+            ]
+        }
+        assert resolveConfig(declared, {'type': 'keyword'}, provider='search_exa').type == 'keyword'
+        # Its own field wins: the provider's name is no value of it
+        with pytest.raises(ConfigError, match='"type" must be one of'):
+            resolveConfig(declared, {'type': 'search_exa'}, provider='search_exa')
+        # A constant declared "type" (a source's) takes any stored value as it always did
+        assert (
+            resolveConfig(DEPTH_ESTIMATE, {'type': 'depth_estimate'}, provider='depth_estimate').type
+            == 'depth_estimate'
+        )
+
+
 class TestHardErrors:
     """Unknown keys, unreachable-branch keys and out-of-range values are hard errors naming the key."""
 
@@ -867,6 +910,7 @@ def test_every_shipped_nodes_dotted_names_refuse_the_split_form():
             passed_split.append(f'{provider}: {split_path} > {tail}')
     assert passed_split == []
     assert checked > 0
+
 
 # ==== A schema that names the form of a value =================================
 
