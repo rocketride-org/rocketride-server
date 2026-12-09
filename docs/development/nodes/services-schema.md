@@ -138,8 +138,16 @@ Each entry is one of:
   The value is also bounded before it is searched, because a search costs time
   in the length of the value: a leaf's own `maxLength` where it has one, else
   1,024 characters, past which the value is refused on its length and never
-  searched. A patterned leaf whose values can be long should name its own
-  `maxLength`.
+  searched.
+
+  **`maxLength` bounds the value as stored, so do not use it to express a limit
+  that is really about a trimmed or normalised form of the value.** The database
+  nodes' `scope` learned this: its names are limited to 64 characters of the
+  trimmed, composed name, a `maxLength` of 65 was added to say so, and it then
+  refused `@` followed by twenty spaces and a 64-character name — 86 characters
+  as stored, and a perfectly valid name. The leaf carries no length now; the
+  limit lives where the trimming happens, and the 1,024-character cap is left to
+  do what it is for, which is bounding the search.
 
   A `pattern` is part of the shape the schema asks for, so a validator asked for
   the shape only (`validateConfig(syntaxOnly=True)`) still holds a value to it,

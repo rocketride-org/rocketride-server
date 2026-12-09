@@ -748,13 +748,26 @@ def test_a_scope_the_door_would_refuse_is_a_validation_error(syntax_only):
     with pytest.raises(ConfigError, match=r'"scope" must be @org \(the default\)'):
         v.validateConfig(syntax_only)
 
-    # A name one character too long is refused too, but by the leaf's own maxLength rather than by the
-    # validator: `@` plus 65 characters is 66, and the leaf is 65. The two bounds meet exactly -- 1 + 64 = 65 --
-    # so through the resolver there is no value the validator's length rule is the first to refuse. It is the
-    # judge for a scope that reaches it any other way, and the module's own test holds it to 64 directly.
+    # A name one character too long is refused by the VALIDATOR's own rule, in its own words. The leaf
+    # carries no maxLength: a length on the leaf bounds the raw value, while the rule is about the
+    # trimmed name, so the two disagreed about a padded name (below) until the leaf's length was taken
+    # off. The resolver's own 1,024-character cap still bounds what a pattern is searched over.
     v = validator.IValidator()
     v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': '@' + 'a' * 65})
-    with pytest.raises(ConfigError, match='at most 65 characters'):
+    with pytest.raises(ConfigError, match='at most 64 characters'):
+        v.validateConfig(syntax_only)
+
+    # And the value that regressed: a valid 64-character name padded with whitespace the server trims.
+    # 86 raw code points, so the leaf's old maxLength of 65 refused it before the name rule could trim
+    # it -- a configuration that resolved before this PR and must still resolve.
+    v = validator.IValidator()
+    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': '@' + ' ' * 20 + 'a' * 64 + '	'})
+    v.validateConfig(syntax_only)
+
+    # A value past the resolver's search cap is refused on its length, which is the only length left
+    v = validator.IValidator()
+    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': '@' + 'a' * 1100})
+    with pytest.raises(ConfigError, match='at most 1024 characters'):
         v.validateConfig(syntax_only)
 
 

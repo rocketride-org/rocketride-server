@@ -117,23 +117,34 @@ def test_every_pattern_compiles_and_its_default_fits_it(logical_type):
 def test_the_engine_reader_carries_a_leafs_pattern_description():
     """``patternDescription`` is a leaf member the engine's own reader has to keep, not drop.
 
-    The rule below would catch a reader that dropped it while a long pattern is shipped, but not if
-    the long patterns ever went away: it would then read as "nothing to check" rather than as a
-    failure. So the member is looked for by name, through the engine's reader, and the tree has to
-    hold at least one leaf that carries one.
+    This asks the ENGINE for the schema -- ``rocketlib.getServiceSchema``, through the framework's
+    ``service_schema`` -- and not the file. Reading the file would answer a different question: it
+    would prove the member is written down, which nobody doubted, while the thing that matters is
+    whether the descriptor the resolver and the panel are handed still carries it. The first version
+    of this case read the file with a JSON parser and so could not have failed for the reason it
+    gives, which is the whole point of asking the reader that is actually in the path.
     """
-    carried = {}
+    import rocketlib
+
+    carried, asked = {}, 0
     for logical_type in _node_schemas():
-        definition = _parse_service_json(str(NODES / logical_type / 'services.json'))
-        assert definition is not None, f'{logical_type}: its services.json could not be read at all'
+        # The engine registers a service by its logical type and knows only the ones it loaded, so a
+        # folder it does not register answers None and is not this case's business (`anonymize` is
+        # one). What matters is that every schema the engine DOES hand out keeps the member, and the
+        # count below refuses to let that become a loop over nothing.
+        definition = rocketlib.getServiceSchema(logical_type)
+        if definition is None:
+            continue
+        asked += 1
         for key, descriptor in _patterned_descriptors(definition):
             says = descriptor.get('patternDescription')
             if isinstance(says, str) and says:
                 carried[f'{logical_type}:{key}'] = says
 
+    assert asked, 'the engine resolved no schema at all, so this case asked nothing'
     assert carried, (
-        'no leaf in this tree carries a patternDescription, so nothing here shows that the engine '
-        'reader keeps the member at all'
+        f'none of the {asked} schemas the engine resolved carries a patternDescription, so either '
+        f'the reader drops the member or no leaf declares one -- both make this check worthless'
     )
     for where, says in carried.items():
         assert says.startswith('must '), (
