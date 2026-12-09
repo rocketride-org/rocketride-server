@@ -39,7 +39,9 @@ import type { SidebarViewContainer } from 'shell';
 import { CodiconFiles, CodiconSourceControl, CodiconCircuitBoard, CodiconTypeHierarchy } from 'shared/components/icons/Codicon';
 import { AppsIcon } from 'shared/components/icons/AppsIcon';
 import { createDocs, destroyDocs, getDocs } from './docs';
-import { createWorkspace, documentsBinding, getWorkspace, resolveWorkspaceScope } from './surfaces/workspace/vfs/workspace';
+import { createWorkspace, dismissScopeSwitchLoss, documentsBinding, getWorkspace, peekScopeSwitchLoss, resolveWorkspaceScope } from './surfaces/workspace/vfs/workspace';
+import type { ScopeSwitchLoss } from './surfaces/workspace/vfs/workspace';
+import { ScopeLossNotice } from './surfaces/workspace/ScopeLossNotice';
 import { ModeSwitchBlockedError } from 'shared/modules/vfs/commitPolicy';
 import { createDocumentsVfs } from './surfaces/workspace/projectVfs';
 import PipelineProvider from './surfaces/pipelines/PipelineProvider';
@@ -187,6 +189,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// changes — drives the commit / discard / stay prompt below.
 	const [modeSwitchBlocked, setModeSwitchBlocked] = useState(false);
 	const [modeSwitchError, setModeSwitchError] = useState<string | null>(null);
+	// What the last scope switch could not keep of the unsaved buffers, shown until dismissed (F62)
+	const [scopeLoss, setScopeLoss] = useState<ScopeSwitchLoss | null>(null);
 
 	/**
 	 * Resolves the blocked auto-commit switch: commit or discard everything
@@ -285,6 +289,10 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		try {
 		const ws = await createWorkspace({ hostAppId: activeAppId, autoCommit: autoCommitRef.current, scope: workspaceScope });
 		if (cancelled) return;
+		// step: what the switches lost and the person has not dismissed, merged (F62). It stays pending
+		// in the workspace module until the notice is dismissed, so a remount or the developer-id gate
+		// in front of the workspace never loses it
+		setScopeLoss(peekScopeSwitchLoss());
 		// step: hand the agent this workspace's view, guides, scaffold, packer and dev sessions
 		setAgentHost(createRocketAgentHost(client, ws, report));
 		// step: restored pending changes refuse auto mode — prompt the user
@@ -444,6 +452,14 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 			<RocketAppReady docs={getDocs()!} />
 			{/* First visit: the guided tour of this app (nothing once it has been seen) */}
 			<BuilderTour />
+			<ScopeLossNotice
+				loss={scopeLoss}
+				onDismiss={(shown) => {
+					// step: only what the notice showed is done with; a loss reported meanwhile shows next
+					dismissScopeSwitchLoss(shown);
+					setScopeLoss(peekScopeSwitchLoss());
+				}}
+			/>
 			{discardConfirm && (
 				<ConfirmDialog
 					title="Discard all pending changes"

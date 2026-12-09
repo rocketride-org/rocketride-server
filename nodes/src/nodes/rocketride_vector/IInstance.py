@@ -25,14 +25,87 @@
 # This class controls the data for each thread of the task.
 #
 # The lane handlers (questions, documents, render) and the agent tools (search,
-# objdir, list_documents, get, stats, and the write tools behind
-# IGlobal.allow_write) come from the shared store base; nothing here is
-# driver-specific.
+# objdir, list_documents, get, stats, and the write tools behind allow_write)
+# come from the shared store base. What is this node's own is where the store
+# comes from: one Store per instance, on the instance's vector door scoped by
+# the config's scope word, built on first use from this call's settings (the
+# score, similarity and HNSW values are per-call parameters). The table and
+# the two tool switches are the control's configuration (self.IGlobal), never
+# a call's.
 # ------------------------------------------------------------------------------
+from typing import Optional
+
 from ai.common.store import StoreInstanceBase
 
 from .IGlobal import IGlobal
 
 
 class IInstance(StoreInstanceBase):
+    """The store base's lanes and tools, over a Store on this instance's own vector door."""
+
     IGlobal: IGlobal
+
+    # The instance's Store, built by _store() on first use. An instance serves
+    # one binding and its settings are fixed for that binding, so one Store
+    # serves every lane call and tool call of it.
+    _rrvector_store: Optional[object] = None
+
+    def _vectordb_expose_tools(self) -> bool:
+        """
+        Whether this node offers its tool functions: the control's Expose as tools setting.
+
+        The store base reads the switch from the call's settings; this node's is
+        configuration, read once by the control, so a call cannot open the
+        managed table to tools.
+
+        Returns:
+            True only when the node's config turned the switch on.
+        """
+        return self.IGlobal.expose_tools is True
+
+    def _vectordb_allow_write(self) -> bool:
+        """
+        Whether the write tools may change the table: the control's Allow writes through tools setting.
+
+        Configuration, read once by the control, like ``_vectordb_expose_tools``:
+        a call cannot turn writes on.
+
+        Returns:
+            True only when the node's config turned the switch on.
+        """
+        return self.IGlobal.allow_write is True
+
+    def _require_store_open(self) -> None:
+        """
+        Nothing to check: the store is this instance's, not a cache on the IGlobal.
+
+        The base asks before rendering every object; a door that cannot be
+        reached says so on its first call instead.
+        """
+
+    def _store(self):
+        """
+        Return this instance's Store, building it on first use on ``self.vector.scope(<config scope>)``.
+
+        The scope is the config's word (C3: config, never a parameter); the
+        door resolves it on the server for this binding. Built lazily, so a
+        binding that never touches the store never opens a door.
+
+        Returns:
+            Store: The node's DocumentStoreBase over the vector door.
+
+        Raises:
+            ValueError: The control holds no valid table (it never started), or
+                the call's similarity metric is invalid.
+            DoorError: The scope word is refused before anything is sent.
+        """
+        store = self._rrvector_store
+        if store is None:
+            # Imported here, as the IGlobal hook used to: the validator path never loads the driver
+            from .rocketride_vector import Store
+
+            settings = self.settings
+            # The table is the control's, never the call's settings
+            store = Store(self.vector.scope(settings['scope']), {**settings, 'collection': self.IGlobal.collection})
+            self._rrvector_store = store
+        return store

@@ -42,8 +42,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import AdmZip from 'adm-zip';
+import { refuseUnsafeIntegers } from '../client/json-integers.js';
 import { defaultStoreBlock, normalizePosixPath, pipeReadmeStub, pipeStoreFiles, validateStoreBlock } from '../client/pipe-store.js';
 import type { PipeStoreBlock } from '../client/pipe-store.js';
+import { PIPELINE_FORMAT_SCHEMA } from '../client/types/pipeline.js';
 import { MAX_ICON_BYTES, MAX_README_IMAGE_BYTES } from './scan.js';
 
 // =============================================================================
@@ -166,12 +168,19 @@ export function packPipe(pipePath: string): PackedPipe {
 	if (!fs.existsSync(pipePath) || !fs.statSync(pipePath).isFile()) throw new Error(`${pipePath} does not exist`);
 	const pipeDir = path.dirname(pipePath);
 	const pipeBytes = fs.readFileSync(pipePath);
+	const pipeText = pipeBytes.toString('utf8');
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(pipeBytes.toString('utf8'));
+		parsed = JSON.parse(pipeText);
 	} catch (err) {
 		throw new Error(`${base} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
 	}
+	// An integer JSON.parse cannot hold exactly is refused rather than rounded. The zip carries
+	// the pipe's OWN BYTES while the dict sent beside it is parsed from those bytes, so a rounded
+	// literal makes the two disagree about the pipeline they describe -- and the zip, with the
+	// exact digits, is what the server snapshots. Checked on the text, because after the parse
+	// the original digits are gone.
+	refuseUnsafeIntegers(pipeText, base);
 	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${base} must hold a JSON object`);
 	const pipe = parsed as Record<string, unknown>;
 	const stem = base.slice(0, -'.pipe'.length);
@@ -265,7 +274,7 @@ export function scaffoldPipe(workspaceRoot: string, pipeId: string, options: { n
 	// step: the files — components first (the layout the editor expects),
 	// identity and the listing block after
 	const name = options.name ?? pipeId;
-	const pipe = { components: [], project_id: pipeId, name, description: '', store: defaultStoreBlock() };
+	const pipe = { components: [], schema: PIPELINE_FORMAT_SCHEMA, project_id: pipeId, name, description: '', store: defaultStoreBlock() };
 	const files: Array<[string, string]> = [
 		[`${pipeId}.pipe`, `${JSON.stringify(pipe, null, 2)}\n`],
 		['README.md', pipeReadmeStub(name)],

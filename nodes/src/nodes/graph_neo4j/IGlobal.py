@@ -25,9 +25,10 @@
 
 """Neo4J graph node — global (shared) connection state.
 
-Thin driver over ``GraphGlobalBase``: it owns the Bolt driver and the Neo4J
-schema procedures, and inherits the lifecycle, config parsing, schema caching
-and LLM query loop from the base class.
+Thin driver over ``GraphGlobalBase``: it owns the Bolt driver, the Neo4J
+schema procedures and the execute gate (the node's setting), and inherits the
+lifecycle, config parsing, schema caching and LLM query loop from the base
+class.
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ import neo4j
 from neo4j.exceptions import Neo4jError, ServiceUnavailable
 
 from rocketlib import error, warning
+from ai.common.egress_chat import sanitize_provider_message
 
 from ai.common.graph import GraphGlobalBase, is_cypher_safe, max_execute_rows, strip_cypher_literals
 
@@ -63,6 +65,12 @@ _AUTO_COMMIT_ONLY = re.compile(
 )
 
 
+def _failure_kind(e: BaseException) -> str:
+    """Name a driver failure by its type and Neo4j's status code (``Neo.ClientError...``), never by its text."""
+    code = getattr(e, 'code', None) if isinstance(e, Neo4jError) else None
+    return f'{type(e).__name__} ({code})' if code else type(e).__name__
+
+
 class IGlobal(GraphGlobalBase):
     """Neo4J-specific global connection state."""
 
@@ -74,6 +82,33 @@ class IGlobal(GraphGlobalBase):
 
     uri: str = ''
     database: str = DEFAULT_DATABASE
+
+    #: Whether raw Cypher may run (the execute tool and QuestionType.EXECUTE): the node's setting,
+    #: which a call cannot turn on
+    allow_execute: bool = False
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def beginGlobal(self) -> None:
+        """Read the execute gate from the control's config, then open the driver and cache the schema.
+
+        The gate is the node's setting, not a param: a call cannot turn it on.
+        Fail safe: only an explicit true turns it on; an absent or None value
+        (a config the schema's default did not fill) keeps raw Cypher off.
+
+        A start that fails at any step closes the driver it opened before the
+        error goes up: the driver's connection pool holds the credentials, and
+        the engine calls no endGlobal after a failed beginGlobal.
+        """
+        self.allow_execute = self.config.get('allow_execute') is True
+        try:
+            super().beginGlobal()
+        except BaseException:
+            # The engine calls no endGlobal after a failed start: close the driver and its pool here
+            self.endGlobal()
+            raise
 
     # ------------------------------------------------------------------
     # Driver hooks
@@ -92,10 +127,11 @@ class IGlobal(GraphGlobalBase):
             with self.driver.session(database=self.database) as session:
                 session.run('RETURN 1').consume()
         except (ServiceUnavailable, Neo4jError) as e:
-            error(f'Neo4J connection failed: {e}')
+            error(f'Neo4J connection failed: {type(e).__name__}')
             raise
 
     def _close_driver(self) -> None:
+        """Close the driver if one is open; ``driver`` is None afterwards even when the close raises."""
         if self.driver is not None:
             try:
                 self.driver.close()
@@ -114,13 +150,13 @@ class IGlobal(GraphGlobalBase):
             with tmp_driver.session(database=database) as session:
                 session.run('RETURN 1').consume()
         except neo4j.exceptions.AuthError as e:
-            warning(f'Authentication failed: {e}')
+            warning(f'Authentication failed: {sanitize_provider_message(str(e))}')
         except ServiceUnavailable as e:
-            warning(f'Could not connect to Neo4J at {uri}: {e}')
+            warning(f"Could not connect to Neo4J at the node's URI: {sanitize_provider_message(str(e))}")
         except Neo4jError as e:
-            warning(str(e.message or e))
+            warning(sanitize_provider_message(str(e.message or e)))
         except Exception as e:
-            warning(str(e))
+            warning(sanitize_provider_message(str(e)))
         finally:
             if tmp_driver is not None:
                 try:
@@ -170,7 +206,14 @@ class IGlobal(GraphGlobalBase):
 
         ``params`` binds ``$name`` values as Bolt parameters. ``settings`` is the
         calling instance's ``self.settings``, which carries the call's row cap.
+
+        Raises:
+            ValueError: The node's config does not allow execute; nothing reaches the database.
         """
+        # The gate is the control's (beginGlobal), never the call's: whatever a call's settings say
+        if not self.allow_execute:
+            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
+
         max_rows = max_execute_rows(settings)
         with self.driver.session(database=self.database) as session:
             if _needs_auto_commit(query):
@@ -223,7 +266,7 @@ class IGlobal(GraphGlobalBase):
                 schema['nodes'] = self._reflect_nodes(session)
                 schema['relationships'] = self._reflect_relationships(session)
         except Exception as e:
-            warning(f'Neo4J schema reflection failed: {e}')
+            warning(f'Neo4J schema reflection failed: {_failure_kind(e)}')
 
         return schema
 

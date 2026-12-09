@@ -86,6 +86,20 @@
 	//     so they are shared and stored flat.
 	//
 	"propertyDefinitions": {
+		"elasticsearch.url": {
+			"type": "string",
+			"title": "URL",
+			"description": "Where the service runs, such as https://example.com.",
+			"format": "url",
+			"required": true
+		},
+		"elasticsearch.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The API key's Encoded value, as Kibana shows it when the key is created (the base64 of id:api_key). The connection reaches every index the key can: give the key a role descriptor that names only the node's index.",
+			"secret": true,
+			"required": true
+		},
 		"elasticsearch.local.host": {
 			"base": "vector.host",
 			"default": "localhost"
@@ -163,65 +177,30 @@
 			"enum": {
 				"self-managed": {
 					"title": "Self-managed Elasticsearch",
-					"properties": [
-						"elasticsearch.local.host",
-						"elasticsearch.local.port",
-						"vector.score",
-						"elasticsearch.index",
-						"elasticsearch.mode",
-						"elasticsearch.search",
-						"elasticsearch.matchOperator",
-						"elasticsearch.slop",
-						"elasticsearch.highlight",
-						"elasticsearch.fragment_size"
-					]
+					"properties": ["elasticsearch.local.host", "elasticsearch.local.port", "vector.score", "elasticsearch.index", "elasticsearch.mode", "elasticsearch.search", "elasticsearch.matchOperator", "elasticsearch.slop", "elasticsearch.highlight", "elasticsearch.fragment_size"]
 				},
 				"cloud-hosted": {
 					"title": "Elastic Cloud Hosted",
-					"properties": [
-						"vector.score",
-						"elasticsearch.index",
-						"elasticsearch.mode",
-						"elasticsearch.search",
-						"elasticsearch.matchOperator",
-						"elasticsearch.slop",
-						"elasticsearch.highlight",
-						"elasticsearch.fragment_size"
-					]
+					"properties": ["vector.score", "elasticsearch.index", "elasticsearch.mode", "elasticsearch.search", "elasticsearch.matchOperator", "elasticsearch.slop", "elasticsearch.highlight", "elasticsearch.fragment_size"]
 				},
 				"cloud-serverless": {
 					"title": "Elastic Cloud Serverless",
-					"properties": [
-						"vector.score",
-						"elasticsearch.index",
-						"elasticsearch.mode",
-						"elasticsearch.search",
-						"elasticsearch.matchOperator",
-						"elasticsearch.slop",
-						"elasticsearch.highlight",
-						"elasticsearch.fragment_size"
-					]
+					"properties": ["vector.score", "elasticsearch.index", "elasticsearch.mode", "elasticsearch.search", "elasticsearch.matchOperator", "elasticsearch.slop", "elasticsearch.highlight", "elasticsearch.fragment_size"]
 				}
 			}
 		}
 	],
 	//
 	// Optional:
-	//     The connection the two Elastic Cloud deployment types reach their
-	//     cluster with: a keyring connection of the shared "elasticsearch"
-	//     type (core/services.credentials.json), which holds the cluster's
-	//     URL with its port and its API key. "when" makes the declaration
-	//     apply to those two types only: a self-managed cluster is reached
-	//     at the node's own host and port with no key, and takes no
-	//     connection, as before. The node's config names no cloud host, port
-	//     or key; each level (a person, a team, the workspace) chooses a
-	//     connection for the node. The type has no scopes: the index stays
-	//     the node's configuration, and the connection reaches every index
-	//     its API key can (as the key did before)
+	//     The fields of this node's own elasticsearch connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('elasticsearch')
 	//
 	"credentials": {
 		"type": "elasticsearch",
-		"when": { "profile": ["cloud-hosted", "cloud-serverless"] }
+		"label": "Elasticsearch",
+		"description": "An Elasticsearch deployment on Elastic Cloud (Hosted or Serverless): its URL with https:// and its port (a Hosted deployment answers on 9243, which pipes saved before the connection used, or 443; Serverless on 443; a URL with no port goes to 443), and an API key. The connection reaches every index its API key can, so give the key only the indices the node should reach. A bulk request can write, delete and read back by id in any index the key can write, hidden and system indices included, and a search's body can read documents of other indices the key can read (a terms lookup, for one).",
+		"when": { "profile": ["cloud-hosted", "cloud-serverless"] },
+		"properties": ["elasticsearch.url", "elasticsearch.apikey"]
 	},
 	"legacy": {
 		"selector": "profile",
@@ -266,19 +245,7 @@
 		// the connection is made for that cluster. No rule reads the self-managed
 		// branch, so a self-managed pipe is named only for an Elastic Cloud block
 		// it still holds (a dotted key is read wherever it stands)
-		"dropped": [
-			"index_label",
-			"provider",
-			"store_enabled",
-			"type",
-			"vstore_label",
-			"cloud-hosted.host",
-			"cloud-hosted.port",
-			"cloud-hosted.apikey",
-			"cloud-serverless.host",
-			"cloud-serverless.port",
-			"cloud-serverless.apikey"
-		],
+		"dropped": ["index_label", "provider", "store_enabled", "type", "vstore_label", "cloud-hosted.host", "cloud-hosted.port", "cloud-hosted.apikey", "cloud-serverless.host", "cloud-serverless.port", "cloud-serverless.apikey"],
 		"warn": [
 			{
 				"key": "cloud-hosted.host",

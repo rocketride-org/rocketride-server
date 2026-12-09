@@ -214,6 +214,15 @@ The LLM nodes are `llm_openai_api` on a local Ollama server, and hold no key or 
 
 **Required env vars:** `ROCKETRIDE_OLLAMA_MODEL` (the Ollama model the LLM nodes run, e.g. `llama3.1`)
 
+### agent-templates/
+
+**Six runnable agent templates** (support-triage, review-loop, research-assistant, nightly-report, booking, lead-qualification) and a shared `run.py` that runs any of them.
+
+- Run a template with `python run.py <template>.pipe "<message>"` from the `agent-templates/` folder
+- See the [agent templates guide](https://docs.rocketride.ai/examples/agent-templates/) for what each template does
+
+The `llm_anthropic` nodes hold no key. Run `rocketride validate <template>.pipe` first: it reports that `llm_1` needs a connection and exits 1, which is expected, and lists the template in Settings > Agent Connections (VS Code extension or web app). Add an **Anthropic** connection there, choose it for `llm_1` and validate again. Do this for each template you run: the choice is kept per template.
+
 ## Getting Started
 
 1. Copy a template to your project directory

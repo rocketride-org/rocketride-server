@@ -271,7 +271,6 @@ async def test_an_empty_scope_is_still_a_scope():
         'rrext_deploy_pipe',
         'rrext_dashboard',
         'execute',
-        'launch',
         'terminate',
         'rrext_get_task_status',
     ],
@@ -419,8 +418,9 @@ def _team_run(address, task_id):
         task=SimpleNamespace(get_status=lambda: status, is_task_complete=lambda: False, shared=False),
         # A private engine's status passes through the projection unchanged,
         # its tokens with it: no share of its own to show (R107)
-        project_status=lambda body, shared, tokens=None: body,
+        project_status=lambda body, shared, tokens=None, advisory=None: body,
         own_tokens=lambda: None,
+        own_advisory=lambda: None,
         status_view=lambda: {'state': status.state, 'name': status.name},
     )
 
@@ -436,7 +436,6 @@ async def _monitor_conn(identity):
     server._deployment_revoked = {}
     server._engine_ids = itertools.count(1)
     server._node_id = 1
-    server._launched = {}
     server._engine_restarts = {}
     server._restart_tasks = set()
     server._release_tasks = set()
@@ -619,7 +618,6 @@ def _session_conn(identity):
     server._deployment_revoked = {}
     server._engine_ids = itertools.count(1)
     server._node_id = 1
-    server._launched = {}
     server._engine_restarts = {}
     server._restart_tasks = set()
     server._release_tasks = set()
