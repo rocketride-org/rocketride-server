@@ -1136,7 +1136,7 @@ Account management: profile, API keys, organization, members, teams, and server-
 
 - `async list_teams(org_id: str) -> list[TeamRecord]`
 - `async get_team_detail(org_id: str, team_id: str) -> TeamDetail` — full detail including member list.
-- `async create_team(org_id: str, name: str) -> None` / `async delete_team(org_id: str, team_id: str) -> None`
+- `async create_team(org_id: str, name: str) -> None` / `async delete_team(org_id: str, team_id: str) -> None`. A new team's name is at most 32 characters, counted after trimming and Unicode NFC normalization, and may not match another team's name in the organization ignoring case (or how a character is encoded); the server stores the NFC form. Teams made before this rule keep their names, however long.
 - `async add_team_member(org_id: str, *, team_id: str, user_id: str, permissions: list[str]) -> None`
 - `async update_team_member_perms(org_id: str, *, team_id: str, user_id: str, permissions: list[str]) -> None`
 - `async remove_team_member(org_id: str, *, team_id: str, user_id: str) -> None`
