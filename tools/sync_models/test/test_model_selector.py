@@ -921,8 +921,10 @@ class TestCustomHoweverSpelled:
 class TestInsertionKeepsComments:
     @pytest.mark.parametrize('ending', ['} // reviewed m-a', '}, // reviewed m-a'])
     def test_a_comment_on_the_last_branch_stays_with_it(self, tmp_path, ending):
-        # m-a is the last member, with or without a trailing comma, and a comment on its closing line
-        text = _NO_CUSTOM.replace('\t\t\t\t}\n\t\t\t}\n\t\t}\n\t],', f'\t\t\t\t{ending}\n\t\t\t}}\n\t\t}}\n\t],')
+        # m-a is the last member, with or without a trailing comma, and a comment on its closing line.
+        # The properties list is the fixture's LAST member now that the legacy section is gone, so its
+        # closing bracket carries no comma: the tail this rewrites ends in "]" rather than "],"
+        text = _NO_CUSTOM.replace('\t\t\t\t}\n\t\t\t}\n\t\t}\n\t]', f'\t\t\t\t{ending}\n\t\t\t}}\n\t\t}}\n\t]')
         assert ending in text
         path = _write(tmp_path, text)
         profiles = get_profiles(str(path))
