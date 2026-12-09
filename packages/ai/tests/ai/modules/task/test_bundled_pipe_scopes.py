@@ -278,6 +278,36 @@ def test_every_doc_example_that_carries_the_marker_parses():
 RAN = REPO_ROOT / 'testdata' / 'contracts' / 'shipped_pipelines_ran.json'
 
 
+def test_the_scan_sees_a_value_split_at_a_dot_inside_a_branch_name():
+    """
+    The shape a path split at every dot writes is a problem, never passed as the setting it spells.
+
+    The Cohere reranker's branch "rerank-english-v3.0" is one key; split at its dot ("rerank-english-v3" > "0") the
+    tree is an unknown key, which this scan must report, and the one-key form passes.
+    """
+    split = {
+        'schema': 2,
+        'components': [
+            {
+                'id': 'rerank_1',
+                'provider': 'rerank_cohere',
+                'config': {
+                    'profile': 'rerank-english-v3.0',
+                    'top_n': 5,
+                    'rerank-english-v3': {'0': {'model': 'rerank-english-v3.0'}},
+                },
+            }
+        ],
+    }
+    problems = _config_problems('split', split)
+    assert any('unknown config key "rerank-english-v3"' in problem for problem in problems), problems
+    whole = {
+        **split,
+        'components': [{**split['components'][0], 'config': {'profile': 'rerank-english-v3.0', 'top_n': 5}}],
+    }
+    assert _config_problems('whole', whole) == []
+
+
 def test_every_rewritten_component_resolves_to_what_it_ran_with():
     """The rewrite kept each node's meaning: its config resolves to every value the old file ran with."""
     problems = []
