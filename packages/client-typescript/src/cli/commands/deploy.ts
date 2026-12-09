@@ -35,7 +35,7 @@
  */
 
 import * as fs from 'fs';
-import { Command } from 'commander';
+import { Command, InvalidArgumentError } from 'commander';
 import { resolveTeamArg } from '../../client/deploy-helpers';
 import { Deployment, DeployHistoryEntry } from '../../client/types';
 import { Output } from '../output';
@@ -136,6 +136,25 @@ export async function executeDeploySourceConfig(project: string, source: string,
 }
 
 /**
+ * Commander parser for every `<version>` argument, so a bad one is a wrong
+ * command line (exit 2, nothing sent). The WHOLE argument must be a registry
+ * number (an optional v prefix): parseInt would read '3.5', '3abc' and '3e1'
+ * as 3 and address the wrong version.
+ *
+ * @param text - The argument as typed.
+ * @returns The registry version.
+ * @throws InvalidArgumentError - The text is not a registry version.
+ */
+export function versionArgument(text: string): number {
+	const digits = /^v?(\d+)$/i.exec(text.trim());
+	const registryVersion = digits ? Number(digits[1]) : Number.NaN;
+	if (!Number.isSafeInteger(registryVersion) || registryVersion < 1) {
+		throw new InvalidArgumentError('name the registry version number, e.g. 3');
+	}
+	return registryVersion;
+}
+
+/**
  * Execute `deploy delete <project> <version>`: one deployed version's storage
  * leaves the server.
  *
@@ -145,19 +164,12 @@ export async function executeDeploySourceConfig(project: string, source: string,
  * owns the refusals (pinned, in review, building) and states them by name.
  *
  * @param project - The project id (a pipe id or an app id).
- * @param version - The registry version to delete, as typed.
+ * @param registryVersion - The registry version to delete.
  * @param options - Connection options plus `yes`.
  * @param out - The command's output channel.
  * @returns The exit code.
  */
-export async function executeDeployDelete(project: string, version: string, options: { uri?: string; apikey?: string; yes?: boolean }, out: Output): Promise<number> {
-	// The WHOLE argument must be a registry number (an optional v prefix):
-	// parseInt would read '3.5', '3abc' and '3e1' as 3 and delete the wrong version.
-	const digits = /^v?(\d+)$/i.exec(version.trim());
-	const registryVersion = digits ? Number(digits[1]) : Number.NaN;
-	if (!Number.isSafeInteger(registryVersion) || registryVersion < 1) {
-		return out.fail(`Invalid version '${version}'`, 'name the registry version number, e.g. 3');
-	}
+export async function executeDeployDelete(project: string, registryVersion: number, options: { uri?: string; apikey?: string; yes?: boolean }, out: Output): Promise<number> {
 	const label = `${project} v${registryVersion}`;
 	if (!options.yes) {
 		if (!out.interactive) {
@@ -352,15 +364,13 @@ Examples:
 	// SDK method is named `deploy.deploy` for legacy reasons; the CLI verb
 	// follows the platform vocabulary.
 	const publishCmd = deployCmd
-		.command('publish <project> <version>')
+		.command('publish')
+		.argument('<project>', 'Project id')
+		.argument('<version>', 'Registry version number', versionArgument)
 		.description('Bind a team to a registry version (first publish, update, promote, rollback)')
 		.option('--team <team>', 'Team to bind (@me, @<team>, =team/<tid>, or @public)', '')
-		.action(async (project, version, options) => {
+		.action(async (project, versionNum, options) => {
 			await runCliCommand(options, async (out) => {
-				const versionNum = parseInt(version, 10);
-				if (!Number.isInteger(versionNum) || versionNum < 1) {
-					return out.fail(`'${version}' is not a valid version number`);
-				}
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
 				const deployment = await client.deploy.deploy(project, versionNum, teamArgOf(options.team));
@@ -391,14 +401,12 @@ Examples:
 
 	// ── deploy artifact ──────────────────────────────────────────────────
 	const artifactCmd = deployCmd
-		.command('artifact <project> <version>')
+		.command('artifact')
+		.argument('<project>', 'Project id')
+		.argument('<version>', 'Registry version number', versionArgument)
 		.description("Fetch one registry version's artifact JSON")
-		.action(async (project, version, options) => {
+		.action(async (project, versionNum, options) => {
 			await runCliCommand(options, async (out) => {
-				const versionNum = parseInt(version, 10);
-				if (!Number.isInteger(versionNum) || versionNum < 1) {
-					return out.fail(`'${version}' is not a valid version number`);
-				}
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
 				const artifact = await client.deploy.artifact(project, versionNum);
@@ -470,7 +478,9 @@ Examples:
 	// Refused by the server while a rung pins it, it is in review, or its
 	// build runs; confirmed here, --yes for scripts.
 	const deleteCmd = deployCmd
-		.command('delete <project> <version>')
+		.command('delete')
+		.argument('<project>', 'Project id')
+		.argument('<version>', 'Registry version to delete (3 or v3)', versionArgument)
 		.description('Delete one deployed version from the server (refused while a rung pins it, in review, or building)')
 		.option('--yes', 'Skip the confirmation (required when not on a terminal)')
 		.action(async (project, version, options) => {
@@ -497,14 +507,12 @@ Examples:
 	// Fronts the build.log read verb: error detail for a failed app build
 	// lives in the scrubbed build.log beside the artifact.
 	const logCmd = deployCmd
-		.command('log <appId> <version>')
+		.command('log')
+		.argument('<appId>', 'App id')
+		.argument('<version>', 'Registry version number', versionArgument)
 		.description("Read an app version's build log")
-		.action(async (appId, version, options) => {
+		.action(async (appId, versionNum, options) => {
 			await runCliCommand(options, async (out) => {
-				const versionNum = parseInt(version, 10);
-				if (!Number.isInteger(versionNum) || versionNum < 1) {
-					return out.fail(`'${version}' is not a valid version number`);
-				}
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
 				const result = await client.buildLog(appId, versionNum);
