@@ -233,7 +233,6 @@ def test_the_sending_fields_are_every_non_secret_field_but_scopes():
         'region',
         'accessKeyId',
         'caCertificate',
-        'verifyCertificate',
     }
 
 
