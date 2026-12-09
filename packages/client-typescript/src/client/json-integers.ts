@@ -62,8 +62,9 @@
  * from any other infinity. String contents are skipped -- a value CARRIED as a string is exact and
  * is none of this function's business.
  *
- * The Python client refuses the same three through its own numeric policy, so one file reads the
- * same way in both.
+ * The Python client refuses the two float shapes through its own numeric policy, so a `.pipe`
+ * reads the same way in both. It does NOT refuse a long integer: Python reads those digits
+ * exactly, which is why only that message points a reader there.
  *
  * @param text - The file's text, with comments already removed. A `//` inside a
  *   comment is not a string delimiter, so a caller that leaves comments in can
@@ -97,10 +98,10 @@ export function refuseUnsafeIntegers(text: string, subject: string): void {
 			if (!Number.isFinite(value)) {
 				// JSON.stringify writes a non-finite number as null, so the value sent on is not
 				// even a number of the right kind
-				throw new Error(`the number ${literal} in ${subject} is outside the range this client can read (it becomes Infinity, and is sent on as null); use the Python client (pip install rocketride), which keeps it`);
+				throw new Error(`the number ${literal} in ${subject} is outside the range this client can read (it becomes Infinity, and is sent on as null); write a finite value, or carry it as a string`);
 			}
 			if (value === 0 && /[1-9]/.test(literal.split(/[eE]/)[0])) {
-				throw new Error(`the number ${literal} in ${subject} underflows to zero in this client, so it would be sent on as 0; use the Python client (pip install rocketride), which keeps it`);
+				throw new Error(`the number ${literal} in ${subject} underflows to zero in this client, so it would be sent on as 0; write a value the file can keep, or carry it as a string`);
 			}
 			if (isInteger && !Number.isSafeInteger(value)) {
 				throw new Error(`the integer ${literal} in ${subject} is outside the range this client can read exactly; use the Python client (pip install rocketride), which keeps it`);
