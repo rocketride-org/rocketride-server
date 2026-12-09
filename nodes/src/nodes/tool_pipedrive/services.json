@@ -99,5 +99,12 @@
 			]
 		}
 	},
-	"properties": ["type", "pipedrive.apiToken", "pipedrive.companyDomain", "pipedrive.readOnly", "pipedrive.toolGroups", "pipedrive.allowRawRequest"]
+	"properties": ["type", "pipedrive.apiToken", "pipedrive.companyDomain", "pipedrive.readOnly", "pipedrive.toolGroups", "pipedrive.allowRawRequest"],
+	"credentials": {
+		"type": "pipedrive",
+		"label": "Pipedrive",
+		"description": "The Pipedrive CRM API, with an API token (Settings -> Personal preferences -> API) or an OAuth access token, for one company. The node sends the token only to Pipedrive's API for that company.",
+		"properties": ["pipedrive_connection.apiToken", "pipedrive_connection.companyDomain"],
+		"when": { "apiToken": [null] }
+	}
 }
