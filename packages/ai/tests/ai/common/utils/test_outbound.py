@@ -506,6 +506,7 @@ def _der(pem):
 @pytest.fixture
 def operator_ca(tmp_path):
     """A second self-signed certificate, the operator's here, and its PEM text."""
+    (tmp_path / 'operator').mkdir()
     cert, _ = tls_test_server.make_cert(tmp_path / 'operator')
     return Path(cert).read_text(encoding='ascii')
 
