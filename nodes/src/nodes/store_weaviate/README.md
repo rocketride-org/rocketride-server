@@ -63,7 +63,9 @@ removes trailing slashes from the entered host. Cloud mode calls the cloud
 connection with the API key. Local mode passes the configured REST and gRPC
 ports, and uses the API key only when one is supplied. Use the local profile for
 a service that exposes both local endpoints. Saving the node never contacts
-Weaviate: the client is first opened when the store is, and a failure there is
+Weaviate: the client is opened once when the pipeline starts, shared by every
+collection the pipeline's calls use and closed when the pipeline ends; it takes
+no proxy or trust roots from the server's environment. A failure to open it is
 named in one sentence: "Weaviate: could not reach Weaviate (unreachable): check
 the node's Host and Port" ("... check the node's Host" on the cloud profile,
 "... check the node's gRPC Port" when the gRPC check fails, and `timed out` or

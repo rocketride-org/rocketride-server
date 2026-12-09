@@ -87,7 +87,7 @@ def test_exactly_one_of_name_pipeline_or_filepath():
     with pytest.raises(ValueError):
         _run(client.submit())
     with pytest.raises(ValueError):
-        _run(client.submit(name='acme.docBrain', pipeline={'components': []}))
+        _run(client.submit(name='acme.docBrain', pipeline={'schema': 2, 'components': []}))
 
 
 def test_small_data_travels_inline_in_one_request():
@@ -124,13 +124,13 @@ def test_over_the_inline_limit_streams(monkeypatch):
 def test_a_spec_call_sends_the_rocketride_env_and_no_change_policy():
     """A spec call carries the spec and the env; there is no on_change (a changed spec is a new control)."""
     client = _Client()
-    _run(client.submit(pipeline={'components': [], 'project_id': 'docBrain'}, pipeline_trace_level='full'))
+    _run(client.submit(pipeline={'schema': 2, 'components': [], 'project_id': 'docBrain'}, pipeline_trace_level='full'))
     arguments = client.calls[0][1]
     assert arguments['pipelineTraceLevel'] == 'full' and 'onChange' not in arguments
     assert arguments['env'] == {'ROCKETRIDE_TONE': 'dry'}
 
     with pytest.raises(TypeError):
-        _run(client.submit(pipeline={'components': [], 'project_id': 'docBrain'}, on_change='auto'))
+        _run(client.submit(pipeline={'schema': 2, 'components': [], 'project_id': 'docBrain'}, on_change='auto'))
 
 
 def test_a_streamed_payload_is_sent_on_the_control_id_the_server_answered():
@@ -225,8 +225,8 @@ class _UseClient(_Client):
 def test_submit_sends_the_app_of_a_spec_call_as_appid():
     """snake_case in Python, ``appId`` on the wire; absent when the caller names no app."""
     client = _Client()
-    _run(client.submit(pipeline={'project_id': 'docBrain', 'components': []}, data=b'x', app_id=APP))
-    _run(client.submit(pipeline={'project_id': 'docBrain', 'components': []}, data=b'x'))
+    _run(client.submit(pipeline={'schema': 2, 'project_id': 'docBrain', 'components': []}, data=b'x', app_id=APP))
+    _run(client.submit(pipeline={'schema': 2, 'project_id': 'docBrain', 'components': []}, data=b'x'))
 
     assert client.calls[0][0] == 'rrext_submit' and client.calls[0][1]['appId'] == APP
     assert 'app_id' not in client.calls[0][1]
@@ -246,7 +246,7 @@ def test_the_app_has_one_spelling():
     with pytest.raises(TypeError):
         _run(client.submit(name='acme.docBrain', appId=APP))
     with pytest.raises(TypeError):
-        _run(_UseClient().use(pipeline={'project_id': 'docBrain', 'components': []}, appId=APP))
+        _run(_UseClient().use(pipeline={'schema': 2, 'project_id': 'docBrain', 'components': []}, appId=APP))
 
 
 def test_a_malformed_app_keeps_the_servers_code_on_submit():
@@ -254,15 +254,19 @@ def test_a_malformed_app_keeps_the_servers_code_on_submit():
     client = _Client(fail="appId 'viewer' is not an app id: expected developerId.appSlug")
     client.fail_code = 'TASK_INVALID_ARGUMENT'
     with pytest.raises(RuntimeError) as refused:
-        _run(client.submit(pipeline={'project_id': 'docBrain', 'components': []}, data=b'x', app_id='viewer'))
+        _run(
+            client.submit(
+                pipeline={'schema': 2, 'project_id': 'docBrain', 'components': []}, data=b'x', app_id='viewer'
+            )
+        )
     assert refused.value.code == 'TASK_INVALID_ARGUMENT'
 
 
 def test_use_sends_the_app_as_appid_and_answers_with_the_stamp():
     """``use(app_id=...)`` rides ``execute`` as ``appId``; without it the request carries none."""
     client = _UseClient()
-    started = _run(client.use(pipeline={'project_id': 'docBrain', 'components': []}, app_id=APP))
-    plain = _run(client.use(pipeline={'project_id': 'docBrain', 'components': []}, use_existing=True))
+    started = _run(client.use(pipeline={'schema': 2, 'project_id': 'docBrain', 'components': []}, app_id=APP))
+    plain = _run(client.use(pipeline={'schema': 2, 'project_id': 'docBrain', 'components': []}, use_existing=True))
 
     command, arguments = client.calls[0]
     assert command == 'execute' and arguments['appId'] == APP and 'app_id' not in arguments

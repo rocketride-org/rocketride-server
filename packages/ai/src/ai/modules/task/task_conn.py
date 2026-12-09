@@ -34,7 +34,7 @@ Primary Responsibilities:
 1. Provides a unified DAP interface combining task, data, and monitor commands
 2. Manages WebSocket connections for DAP clients with complete protocol support
 3. Routes DAP commands to appropriate specialized command handlers
-4. Handles task lifecycle operations (launch, execute, attach, terminate)
+4. Handles task lifecycle operations (execute, the only start; attach, terminate)
 5. Facilitates real-time data processing requests to running tasks
 6. Manages event monitoring and subscription services
 7. Provides connection management and transport layer integration
@@ -42,7 +42,7 @@ Primary Responsibilities:
 
 Command Categories:
 -------------------
-- Task Commands: lifecycle management (launch, execute, attach, terminate, pause, continue)
+- Task Commands: lifecycle management (execute, the only start; attach, terminate, pause, continue)
 - Data Commands: real-time data processing requests (ext_process)
 - Monitor Commands: event subscription and monitoring (ext_monitor)
 - Standard DAP: debugging protocol commands (initialize, breakpoints, etc.)
@@ -76,6 +76,7 @@ from .commands.cmd_cprofile import CProfileCommands
 from .commands.cmd_account import AccountCommands
 from .commands.cmd_app import AppCommands
 from .commands.cmd_credentials import CredentialsCommands
+from .commands.cmd_doors import DoorsCommands
 from .commands.cmd_public import PublicCommands
 from .commands.cmd_deploy import DeployCommands
 from .commands.cmd_pipe import DeployPipeCommands
@@ -100,8 +101,8 @@ Permissions Management
 
 task.monitor        Allow turning on/off monitoring for a specific task
 task.data           Allow submitting data to a specific task
-task.control        Allow launch/execute/terminate
-task.debug          Allow debugging a specific task
+task.control        Allow execute/terminate
+task.debug          Kept for a new use; nothing checks it since the launch command went
 """
 
 
@@ -207,6 +208,7 @@ class TaskConn(
     AccountCommands,
     AppCommands,
     CredentialsCommands,
+    DoorsCommands,
     PublicCommands,
     DeployCommands,
     DeployPipeCommands,
@@ -232,7 +234,7 @@ class TaskConn(
 
     Command Routing:
     - DAP standard commands (initialize, terminate, etc.) → specialized handlers
-    - Task commands (launch, execute, attach) → TaskCommands mixin
+    - Task commands (execute, the only start; attach) → TaskCommands mixin
     - Data commands (ext_process) → DataCommands mixin
     - rrext_submit (resolve + one request) → SubmitCommands mixin
     - Monitor commands (ext_monitor) → MonitorCommands mixin
@@ -247,13 +249,22 @@ class TaskConn(
     - AccountCommands: Account management (profile, keys, organizations, teams, billing)
     - AppCommands: App marketplace (developer, submission, catalog, admin, pricing)
     - CredentialsCommands: rrext_credentials, the caller's keyring (picking and managing credentials)
+    - DoorsCommands: rrext_doors_probe, the doors' on-demand probe for the connection's own user
     - DAPConn: Base DAP protocol implementation and transport handling
 
     Attributes:
         _connection_id: Unique identifier for this DAP connection session
         _server: Reference to TaskServer for task lookup and management
         transport: Communication layer for DAP message exchange
+        deploy_dispatch: True only on the connection the server's own
+            in-process deploy dispatch builds (``start_server_task_as_team``),
+            the one start that holds no credential. Set in Python by that
+            builder, never from the wire, so no client can claim it; the doors
+            read it per binding (``binding_is_dispatch``, R7 C21).
     """
+
+    # No connection a client opens is the deploy dispatch
+    deploy_dispatch: bool = False
 
     def __init__(
         self,
@@ -301,6 +312,7 @@ class TaskConn(
         AccountCommands.__init__(self, connection_id, server, transport, **kwargs)
         AppCommands.__init__(self, connection_id, server, transport, **kwargs)
         CredentialsCommands.__init__(self, connection_id, server, transport, **kwargs)
+        DoorsCommands.__init__(self, connection_id, server, transport, **kwargs)
         DeployCommands.__init__(self, connection_id, server, transport, **kwargs)
         DeployPipeCommands.__init__(self, connection_id, server, transport, **kwargs)
         LogCommands.__init__(self, connection_id, server, transport, **kwargs)

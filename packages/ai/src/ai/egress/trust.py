@@ -22,35 +22,22 @@
 # =============================================================================
 
 """
-What the egress proxy's relays trust when they reach a provider over TLS (O7, R365).
+What a database login trusts when it reaches a customer's database over TLS.
 
-Every TLS context a relay uses toward a provider is built here, so none can
-miss a root:
+The base context (:func:`verified_context`) holds the system store, loaded
+where the system installs it (OpenSSL's built-in default paths, and on
+Windows its CA and ROOT stores), never where ``SSL_CERT_FILE`` or
+``SSL_CERT_DIR`` point OpenSSL instead: those are bundles of the
+operator's, added beside it, so one holding a corporate CA alone never
+removes the public roots. Beside them, the operator's own bundle: a
+deployment behind a private CA sets it once (:data:`OPERATOR_BUNDLE`); the
+names libraries read are honoured too (:data:`LEGACY_BUNDLES`). A bundle is
+only ever added, so nothing that verified without one stops verifying.
 
-- the relay's usual roots, as before R365: certifi's bundle for the HTTP
-  relay (as httpx gives it, the environment never read); the system store for
-  the gRPC relay and the login lane (:func:`verified_context`), loaded where
-  the system installs it (OpenSSL's built-in default paths, and on Windows
-  its CA and ROOT stores), never where ``SSL_CERT_FILE`` or ``SSL_CERT_DIR``
-  point OpenSSL instead: those are bundles of the operator's, added beside
-  it, so one holding a corporate CA alone never removes the public roots;
-- beside them, the operator's own bundle: a deployment behind a private CA
-  sets it once for every connection. Its documented name is
-  :data:`OPERATOR_BUNDLE`; the names the libraries the nodes used before their
-  conversion read are honoured too (:data:`LEGACY_BUNDLES`), so a deployment
-  that set one of them keeps working with no change. Each relay trusts all of
-  them at once: a bundle is only ever added, so nothing that verified without
-  one stops verifying;
-- beside those, a connection's own CA (its type's ``tls.ca`` field), on that
-  connection's requests only.
-
-The bundles are read once, at the service's start (:func:`operator_roots`),
-their certificates kept in memory and added to each context from there: a file
-rotated or removed later changes nothing until the next start, and no request
-fails for it. A path in :data:`OPERATOR_BUNDLE` that does not load (a file or a
-directory holding no certificate) stops the start, naming the variable and the path; one in a legacy name is logged as an error and left
-out, since a stale variable a deployment never relied on (an
-``AWS_CA_BUNDLE`` where no S3 is used) did nothing before either.
+The bundles are read once (:func:`operator_roots`), their certificates kept
+in memory. A path in :data:`OPERATOR_BUNDLE` that does not load stops the
+start, naming the variable and the path; one in a legacy name is logged as
+an error and left out.
 """
 
 from __future__ import annotations
@@ -63,13 +50,12 @@ import re
 import ssl
 import sys
 from dataclasses import dataclass, field
-from typing import Mapping, Optional, Sequence, Tuple
+from typing import Mapping, Optional, Tuple
 
-import httpx
 
 _log = logging.getLogger(__name__)
 
-#: The operator's CA bundle for the egress proxy: a PEM file, or a directory of hashed certificates.
+#: The operator's CA bundle for the doors' database logins: a PEM file, or a directory of hashed certificates.
 OPERATOR_BUNDLE = 'RR_EGRESS_CA_BUNDLE'
 
 #: The names the nodes' libraries read before their conversion, read too: OpenSSL's and httpx's
@@ -238,8 +224,8 @@ def operator_roots(environ: Optional[Mapping[str, str]] = None) -> OperatorRoots
             problem, pem = _load(path)
             if problem is not None:
                 if name == OPERATOR_BUNDLE:
-                    raise OperatorBundleError(f'{name} names {path}, which {problem}: the egress proxy does not start')
-                _log.error('%s names %s, which %s: the egress proxy does not trust it', name, path, problem)
+                    raise OperatorBundleError(f'{name} names {path}, which {problem}: the server does not start')
+                _log.error('%s names %s, which %s: the database doors do not trust it', name, path, problem)
                 continue
             found = directories if os.path.isdir(path) else files
             if path not in found:
@@ -248,30 +234,6 @@ def operator_roots(environ: Optional[Mapping[str, str]] = None) -> OperatorRoots
     # in the order OperatorRoots would read them: the files, then the directories
     pem = _unique('\n'.join(pems[path] for path in (*files, *directories)))
     return OperatorRoots(tuple(files), tuple(directories), pem=pem)
-
-
-def http_context(roots: OperatorRoots, ca_pem: str = '', verify: bool = True) -> ssl.SSLContext:
-    """
-    A TLS context for the HTTP relay's upstream: certifi's roots, the operator's beside them, and a connection's CA.
-
-    httpcore sets its ALPN on the context each time it connects, so each
-    client gets a context of its own (an HTTP/2 and an HTTP/1.1 client never share one).
-
-    Args:
-        roots: The operator's bundles.
-        ca_pem: A connection's own CA, PEM text; ``''`` for none.
-        verify: False only for a connection that turned the check off (a
-            signing type, O7): then nothing is trusted or checked.
-
-    Returns:
-        The context.
-    """
-    context = httpx.create_ssl_context(verify=verify, trust_env=False)
-    if verify:
-        roots.add_to(context)
-        if ca_pem:
-            context.load_verify_locations(cadata=ca_pem)
-    return context
 
 
 def system_roots(context: ssl.SSLContext) -> None:
@@ -342,28 +304,4 @@ def verified_context(roots: OperatorRoots) -> ssl.SSLContext:
     context.verify_flags = default_verify_flags()
     system_roots(context)
     roots.add_to(context)
-    return context
-
-
-def grpc_context(
-    roots: OperatorRoots, ca_pem: str = '', ca_file: Optional[str] = None, alpn: Sequence[str] = ('h2',)
-) -> ssl.SSLContext:
-    """
-    A TLS context for the gRPC relay's upstream: the system's roots, the operator's beside them, and a connection's CA.
-
-    Args:
-        roots: The operator's bundles.
-        ca_pem: A connection's own CA, PEM text; ``''`` for none.
-        ca_file: An extra CA file (a test's provider), or None.
-        alpn: The protocols offered: ``h2`` only, as gRPC speaks.
-
-    Returns:
-        The context.
-    """
-    context = verified_context(roots)
-    if ca_file:
-        context.load_verify_locations(cafile=ca_file)
-    if ca_pem:
-        context.load_verify_locations(cadata=ca_pem)
-    context.set_alpn_protocols(list(alpn))
     return context

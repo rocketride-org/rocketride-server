@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import importlib
 import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -55,8 +54,8 @@ _parse_mod = importlib.import_module('landing_ai.parse.parse')
 def _make_parser() -> Parser:
     """Build a Parser without running __init__ (which reads engine config)."""
     parser = Parser.__new__(Parser)
-    # The node's connection at the proxy (only its URL is read) and no httpx client: the mock sends nothing
-    parser._credential = types.SimpleNamespace(url='http://127.0.0.1:7480/h/landing_ai')
+    # The connection's key and region's API base, and no httpx client: the mock sends nothing
+    parser._apikey, parser._base_url = 'landing-ai-test-key', 'https://api.va.landing.ai'
     parser._http_client = None
     return parser
 

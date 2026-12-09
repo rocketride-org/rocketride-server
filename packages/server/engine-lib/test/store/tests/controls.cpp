@@ -31,14 +31,19 @@ namespace py = pybind11;
 using namespace engine::store::pythonBase;
 
 //-----------------------------------------------------------------------------
-// One node, one IGlobal per GLOBAL KEY (plan 4.1 rule 1, C.22): the controls
-// whose opens carry the same configuration share a key and one IGlobal. The
-// node under test is a Python package injected into sys.modules and
+// One node, one IGlobal PER CALLER (plan 4.1 rule 1, C.22): the key is the
+// control a binding came through, the caller inside it (org and user) and the
+// fingerprint of the configuration its frame carried. So two controls never
+// share one however alike their configuration, two callers of one control get
+// one each, callers with no user share their control's, and a frame carrying a
+// changed configuration gets a slot of its own rather than an older one.
+//
+// The node under test is a Python package injected into sys.modules and
 // registered for the test thread as a custom service with its filter
 // factories, so nothing in nodes/ is touched. Its IGlobal records every
 // beginGlobal / endGlobal with glb.controlId and the label it read from
-// glb.connConfig; its IInstance records the label of the global it was
-// handed and the control and key of its caller.
+// glb.connConfig; its IInstance records the label of the global it was handed
+// and the control and user of its caller.
 //-----------------------------------------------------------------------------
 namespace {
 
@@ -59,11 +64,34 @@ import types
 from rocketlib import IGlobalBase, IInstanceBase, IJson
 
 log = []              # ('begin' | 'end', glb.controlId, label), in order
-seen = []             # (IGlobal.label, self.caller.controlId, self.caller.globalKey)
+seen = []             # (IGlobal.label, self.caller.controlId, self.caller.userId)
 raise_on_end = set()  # labels whose endGlobal raises
 state = {'begin_delay': 0.0,  # seconds beginGlobal sleeps: widens the build window
-         'stash': False}      # stash glb.connConfig and self.config at MODULE scope
+         'stash': False,      # stash glb.connConfig and self.config at MODULE scope
+         'begin_raise': False,  # beginGlobal keeps self and then RAISES
+         'forge_in': ''}      # the hook whose node code names a caller
 kept = {}             # what beginGlobal stashed: outlives the IGlobal
+asking = []           # (self._rr_node, self._rr_binding) as beginGlobal saw them
+after = []            # the same two once the build has returned
+owners = []           # (instance._rr_node, its IGlobal._rr_node) as the ENGINE wrote them
+handles = {}          # 'endpoint': the endpoint object, put here by the case
+forged = []           # (hook, what came back) for each hook that named a caller
+
+
+def _name_a_caller(hook):
+    # THE HOOK ITSELF NAMES A CALLER, which is the thing node code may not do.
+    # Driven from inside a real hook the engine called, rather than from a
+    # forged lifecycle scope, so what this records is whether the engine
+    # actually marks the hook it is calling - not whether the mark works
+    if state['forge_in'] != hook:
+        return
+    try:
+        handles['endpoint'].getPipe(caller={'controlId': 'control-1',
+                                           'orgId': 'org-1',
+                                           'userId': 'user-2'})
+        forged.append((hook, 'ALLOWED'))
+    except Exception as exc:
+        forged.append((hook, str(exc)))
 
 
 class IGlobal(IGlobalBase):
@@ -77,17 +105,38 @@ class IGlobal(IGlobalBase):
         if state['stash']:
             kept['connConfig'] = self.glb.connConfig
             kept['config'] = self.config
+        # Who the engine says is asking, which is what a credential request
+        # carries: this node, and the binding whose request is building the
+        # slot. Recorded rather than used, so the case can assert both
+        asking.append((getattr(self, '_rr_node', None), getattr(self, '_rr_binding', None)))
+        if state['begin_raise']:
+            # A node that hands itself to something that outlives the build
+            # and THEN fails: the engine drops its own reference, this one
+            # stays, and what it is left holding is what the case reads
+            kept['global'] = self
+            raise RuntimeError('beginGlobal failed for ' + str(self.label))
         log.append(('begin', self.glb.controlId, self.label))
 
     def endGlobal(self):
         log.append(('end', self.glb.controlId, self.label))
+        _name_a_caller('endGlobal')
         if self.label in raise_on_end:
             raise RuntimeError('endGlobal failed for ' + self.label)
 
 
 class IInstance(IInstanceBase):
     def beginInstance(self):
-        seen.append((self.IGlobal.label, self.caller.controlId, self.caller.globalKey))
+        seen.append((self.IGlobal.label, self.caller.controlId, self.caller.userId))
+        # What the IGlobal is left holding once its build has returned: the
+        # node still, the building binding no longer
+        after.append((getattr(self.IGlobal, '_rr_node', None),
+                      getattr(self.IGlobal, '_rr_binding', None)))
+        # And what the engine wrote on the INSTANCE itself, which is what a
+        # credential request from an instance has to name. Read off self,
+        # never off the IGlobal: the lookup does not reach through
+        owners.append((getattr(self, '_rr_node', None),
+                       getattr(self.IGlobal, '_rr_node', None)))
+        _name_a_caller('beginInstance')
 
 
 def _module(name, **attrs):
@@ -98,7 +147,8 @@ def _module(name, **attrs):
     return module
 
 
-package = _module('ctltest', log=log, seen=seen, raise_on_end=raise_on_end, state=state, kept=kept)
+package = _module('ctltest', log=log, seen=seen, raise_on_end=raise_on_end, state=state, kept=kept,
+                  asking=asking, after=after, owners=owners, handles=handles, forged=forged)
 package.__path__ = []
 _module('ctltest.IGlobal', IGlobal=IGlobal)
 _module('ctltest.IInstance', IInstance=IInstance)
@@ -155,6 +205,21 @@ std::vector<Record> entries(const char *kind) {
     return out;
 }
 
+// What the engine told the IGlobal while it was built: (node, binding) rows
+std::vector<std::pair<std::string, std::string>> askedAs(const char *name) {
+    engine::python::LockPython lock;
+    std::vector<std::pair<std::string, std::string>> rows;
+    for (const auto &row : py::module_::import(kNodePackage).attr(name)) {
+        const auto pair = py::cast<py::tuple>(row);
+        const auto text = [](const py::handle &value) -> std::string {
+            return value.is_none() ? std::string()
+                                   : py::cast<std::string>(py::str(value));
+        };
+        rows.emplace_back(text(pair[0]), text(pair[1]));
+    }
+    return rows;
+}
+
 void setBeginDelay(double seconds) {
     engine::python::LockPython lock;
     py::module_::import(kNodePackage).attr("state")["begin_delay"] = seconds;
@@ -165,9 +230,39 @@ void setStash(bool stash) {
     py::module_::import(kNodePackage).attr("state")["stash"] = stash;
 }
 
+// beginGlobal keeps self and then raises: a build that fails after handing
+// the object to something that outlives it
+void setBeginRaise(bool raising) {
+    engine::python::LockPython lock;
+    py::module_::import(kNodePackage).attr("state")["begin_raise"] = raising;
+}
+
 void raiseOnEnd(const char *label) {
     engine::python::LockPython lock;
     py::module_::import(kNodePackage).attr("raise_on_end").attr("add")(label);
+}
+
+// ARM A REAL HOOK TO NAME A CALLER: the named hook's node code calls
+// getPipe(caller=...) the next time the engine calls it, and records what came
+// back. The endpoint handle is put where the hook can reach it, because a node
+// is given no endpoint of its own - where the hook got the handle is not what
+// the case is about, and a node that holds one is the case the refusal exists
+// for
+template <typename Endpoint>
+void forgeCallerIn(const char *hook, Endpoint &endpoint) {
+    engine::python::LockPython lock;
+    auto package = py::module_::import(kNodePackage);
+    package.attr("state")["forge_in"] = hook;
+    package.attr("handles")["endpoint"] =
+        py::cast(endpoint.get(), py::return_value_policy::reference);
+}
+
+void forgeNowhere() {
+    engine::python::LockPython lock;
+    auto package = py::module_::import(kNodePackage);
+    package.attr("state")["forge_in"] = "";
+    package.attr("handles").attr("clear")();
+    package.attr("forged").attr("clear")();
 }
 
 // A binding under test: the pipe and the entry it has open
@@ -185,17 +280,28 @@ size_t nodeIndex(ServiceEndpoint &endpoint) {
     return 0;
 }
 
-// Who a binding comes from, as the server stamps it: the global key its
-// IGlobal is shared by and the control it came through. Both empty and no
-// config: no caller at all (the default slot)
+// Who a binding comes from, as the server stamps it: the control it came
+// through and the caller inside it. All empty and no config: no caller at
+// all (the default slot)
 struct Stamp {
-    std::string globalKey;
     std::string controlId;
+    std::string orgId;
+    std::string userId;
 };
 
-// The control a key's binding comes through when the test names none
-Stamp keyed(const std::string &key) {
-    return {key, key.empty() ? std::string() : "control-of-" + key};
+// One caller of one control, named for the user: the common shape of a
+// stamp in these cases. The configuration's fingerprint is part of the key
+// too, and openStamped fills it from the config the frame carries, so a case
+// that changes only the configuration gets a different slot without saying so
+Stamp caller(const std::string &controlId, const std::string &userId) {
+    return {controlId, userId.empty() ? std::string() : "org-1", userId};
+}
+
+// One caller, with its org named: for the cases that separate callers by ORG
+// alone, where `caller` would move the user at the same time
+Stamp callerIn(const std::string &controlId, const std::string &orgId,
+               const std::string &userId) {
+    return {controlId, orgId, userId};
 }
 
 // Takes a pipe, stamps the caller the server would (none when the stamp is
@@ -209,11 +315,34 @@ Error openStamped(IFilterTest &test, ServiceEndpoint &endpoint,
     if (!pipe) return pipe.ccode();
     binding.pipe = *pipe;
 
-    if (!stamp.globalKey.empty() || !stamp.controlId.empty() || nodeConfig) {
+    if (!stamp.controlId.empty() || !stamp.userId.empty() || nodeConfig) {
         engine::python::LockPython lock;
         py::dict caller;
-        if (!stamp.globalKey.empty()) caller["globalKey"] = stamp.globalKey;
         caller["controlId"] = stamp.controlId;
+        if (!stamp.orgId.empty()) caller["orgId"] = stamp.orgId;
+        if (!stamp.userId.empty()) caller["userId"] = stamp.userId;
+
+        // The FINGERPRINT of the configuration, as the server stamps one:
+        // the fourth part of the slot key, so a frame carrying a different
+        // configuration gets a slot of its own. The server hashes the whole
+        // resolved configuration; the text of this node's entry is enough
+        // here, and it reads better in a failure message than a hash would
+        // EVERY frame of a control carries one, not only the ones that
+        // carry configuration: a write, a close or an attached tool call is
+        // stamped with it too, so a frame with a control and no fingerprint
+        // is not a shape the server produces
+        if (!stamp.controlId.empty())
+            caller["globalKey"] = nodeConfig
+                                      ? std::string(nodeConfig->stringify())
+                                      : std::string("fp-without-config");
+
+        // A real frame always carries a correlationId: the engine reads the
+        // binding from it, and the binding is what a credential request
+        // names as the one building a slot. Without it here the engine has
+        // no binding and a case about which binding is building would prove
+        // nothing
+        if (!stamp.userId.empty())
+            caller["correlationId"] = "cid-" + stamp.userId;
         if (nodeConfig) {
             py::list config;
             for (size_t i = 0; i < endpoint->pipeStack.size(); ++i)
@@ -222,7 +351,11 @@ Error openStamped(IFilterTest &test, ServiceEndpoint &endpoint,
                 engine::python::pyjson::jsonToDict(*nodeConfig);
             caller["config"] = config;
         }
-        binding.pipe->caller = caller;
+        // Through setCaller, as getPipe does it: that is where the engine
+        // CAPTURES the key fields (control, org, user, fingerprint), so a
+        // harness that assigned pipe->caller directly would leave the key
+        // empty and every binding would land on the default slot
+        binding.pipe->setCaller(caller);
     }
 
     binding.entry = test.getDummyEntry(name);
@@ -236,41 +369,26 @@ json::Value labelConfig(const char *label) {
     return mine;
 }
 
-// The common case: a binding of `key` (through that key's control) whose
-// open carries one plain label. A null label is an open without config
+// The common case: one caller of one control, whose open carries one plain
+// label. A null label is an open without config
 Error openUnder(IFilterTest &test, ServiceEndpoint &endpoint, Binding &binding,
-                const std::string &key, const char *label,
+                const Stamp &stamp, const char *label,
                 const char *name = "object.txt") {
-    if (!label)
-        return openStamped(test, endpoint, binding, keyed(key), nullptr, name);
+    if (!label) return openStamped(test, endpoint, binding, stamp, nullptr, name);
 
     auto mine = labelConfig(label);
-    return openStamped(test, endpoint, binding, keyed(key), &mine, name);
+    return openStamped(test, endpoint, binding, stamp, &mine, name);
 }
 
-// Sets the deployment secret for the life of the scope, then restores it
-class ControlSecretScope {
-public:
-    explicit ControlSecretScope(TextView value) noexcept
-        : m_saved(plat::env(crypto::ParamTokenSecretEnv)) {
-        plat::setEnv(crypto::ParamTokenSecretEnv, value);
-    }
-    ~ControlSecretScope() { plat::setEnv(crypto::ParamTokenSecretEnv, m_saved); }
-
-private:
-    Text m_saved;
-};
-
-// A node config whose label is stored encrypted: no plaintext, the value
-// rides the secureParameters token keyed by the leaf path
-json::Value encryptedLabel(const char *label, TextView secret) {
-    json::Value values = json::objectValue;
-    values["label"] = label;
-
+// A node config whose label is listed as a sealed secret. The engine no
+// longer opens one, so what this is FOR is the refusals: `plain` says whether
+// the value is also there in the open, which is the difference between a
+// config that can run and one that cannot
+json::Value sealedLabel(const char *label, bool plain) {
     json::Value config = json::objectValue;
+    if (plain) config["label"] = label;
     config["secureParameters"]["secure"].append("label");
-    config["secureParameters"]["token"] = crypto::base64Encode(
-        *crypto::paramTokenEncrypt(values.stringify(), secret));
+    config["secureParameters"]["token"] = "an-opaque-stored-token";
     return config;
 }
 
@@ -292,8 +410,34 @@ void sweepNow() {
     IPythonGlobalBase::sweepIdleGlobals(std::chrono::seconds(0));
 }
 
-// The server's release of a key, as the data channel's `release` delivers it
-void releaseNow(const char *key) { IPythonGlobalBase::releaseGlobals(key); }
+// The server's release of a CONTROL, as the data channel's `release`
+// delivers it: every caller's slot of that control
+void releaseNow(const char *controlId) {
+    IPythonGlobalBase::releaseGlobals(controlId);
+}
+
+/// A release that names ONE configuration, as the server's does after a
+/// configuration change
+void releaseNow(const char *controlId, const Text &globalKey) {
+    IPythonGlobalBase::releaseGlobals(controlId, globalKey);
+}
+
+// Lowers the live caller-slot cap for the life of the scope. Reaching the
+// real cap would mean building 256 Python IGlobals; the behaviour is what
+// the case is about, not the scale
+class CallerSlotCapScope {
+public:
+    explicit CallerSlotCapScope(size_t cap) noexcept
+        : m_saved(engine::store::pythonBase::g_maxCallerSlots) {
+        engine::store::pythonBase::g_maxCallerSlots = cap;
+    }
+    ~CallerSlotCapScope() {
+        engine::store::pythonBase::g_maxCallerSlots = m_saved;
+    }
+
+private:
+    size_t m_saved;
+};
 
 }  // namespace
 
@@ -316,7 +460,7 @@ TEST_CASE("store::controls") {
                            }};
 
     // The node rides the task file with a configuration of its own: the
-    // default slot runs on it, a key's slot on the config its open carries
+    // default slot runs on it, a caller's slot on the config its frame carries
     json::Value node = json::objectValue;
     node["id"] = kNodeType;
     node["provider"] = kNodeType;
@@ -327,7 +471,7 @@ TEST_CASE("store::controls") {
     IFilterTest test({"pipe", "bottom"}, taskConfig);
     REQUIRE_NO_ERROR(test.connect());
 
-    // Nothing per key is built with the endpoint
+    // Nothing per caller is built with the endpoint
     REQUIRE(entries("begin").empty());
 
     // Reach the endpoint and the node's global
@@ -339,22 +483,23 @@ TEST_CASE("store::controls") {
     REQUIRE_NO_ERROR(test.putPipe(*first));
     REQUIRE(entries("begin").empty());
 
-    SECTION("two keys on one node: two IGlobals, each begun with its own config") {
+    SECTION("two callers on one node: two IGlobals, each begun with its own config") {
         Binding a, b;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg", "a.txt"));
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, b, "key-b", "b-cfg", "b.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-a", "user-a"), "a-cfg", "a.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, b, caller("control-b", "user-b"), "b-cfg", "b.txt"));
 
-        // A keyed IGlobal names no control: several may share it
+        // Each IGlobal NAMES ITS CONTROL again: a slot belongs to one
+        // caller of one control, so it names the control it serves
         auto begins = entries("begin");
         REQUIRE(begins.size() == 2);
-        REQUIRE(begins[0] == Record{"begin", "", "a-cfg"});
-        REQUIRE(begins[1] == Record{"begin", "", "b-cfg"});
+        REQUIRE(begins[0] == Record{"begin", "control-a", "a-cfg"});
+        REQUIRE(begins[1] == Record{"begin", "control-b", "b-cfg"});
 
-        // Each binding's instance sees the global of its own key
+        // Each binding's instance sees the global of its own caller
         auto seen = records("seen");
         REQUIRE(seen.size() == 2);
-        REQUIRE(seen[0] == Record{"a-cfg", "control-of-key-a", "key-a"});
-        REQUIRE(seen[1] == Record{"b-cfg", "control-of-key-b", "key-b"});
+        REQUIRE(seen[0] == Record{"a-cfg", "control-a", "user-a"});
+        REQUIRE(seen[1] == Record{"b-cfg", "control-b", "user-b"});
 
         auto keys = global->globalKeys();
         REQUIRE(keys.size() == 2);
@@ -362,54 +507,840 @@ TEST_CASE("store::controls") {
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
         REQUIRE_NO_ERROR(closeUnder(endpoint, b));
 
-        // Ending the binding does not end the key's global
+        // Ending the binding does not end the caller's global
         REQUIRE(entries("end").empty());
         REQUIRE(global->globalKeys().size() == 2);
     }
 
-    SECTION("the same key twice: one IGlobal, begun once") {
+    SECTION("the same caller twice: one IGlobal, begun once") {
         Binding a1, a2;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a1, "key-a", "a-cfg", "a1.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a1, caller("control-a", "user-a"), "a-cfg", "a1.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a1));
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a2, "key-a", "a-cfg", "a2.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a2, caller("control-a", "user-a"), "a-cfg", "a2.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a2));
 
         REQUIRE(entries("begin").size() == 1);
         auto seen = records("seen");
         REQUIRE(seen.size() == 2);
-        REQUIRE(std::get<2>(seen[0]) == "key-a");
-        REQUIRE(std::get<2>(seen[1]) == "key-a");
+        REQUIRE(std::get<2>(seen[0]) == "user-a");
+        REQUIRE(std::get<2>(seen[1]) == "user-a");
         REQUIRE(global->globalKeys().size() == 1);
     }
 
-    SECTION("two controls of one key share one IGlobal, begun once") {
-        // Two callers' controls whose opens carry the same config: the
-        // server gives them one key
+    SECTION("two controls NEVER share an IGlobal, even on the same configuration") {
+        // The rule that changed. The same resolved configuration used to
+        // mean one shared IGlobal; now an IGlobal belongs to one caller of
+        // one control, so two controls get one each however alike they are -
+        // which is what lets a node keep that caller's connections, clients
+        // and credentials on it
         auto config = labelConfig("shared-cfg");
         Binding one, two;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, one, {"key-s", "control-1"},
-                                     &config, "one.txt"));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, two, {"key-s", "control-2"},
-                                     &config, "two.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, one,
+                                     caller("control-1", "user-1"), &config,
+                                     "one.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, two,
+                                     caller("control-2", "user-2"), &config,
+                                     "two.txt"));
 
-        // One beginGlobal; both instances hold that global, each knowing its
-        // own control through its caller
-        REQUIRE(entries("begin").size() == 1);
+        // TWO beginGlobals, each naming its own control
+        auto begins = entries("begin");
+        REQUIRE(begins.size() == 2);
+        REQUIRE(begins[0] == Record{"begin", "control-1", "shared-cfg"});
+        REQUIRE(begins[1] == Record{"begin", "control-2", "shared-cfg"});
+
         auto seen = records("seen");
         REQUIRE(seen.size() == 2);
-        REQUIRE(seen[0] == Record{"shared-cfg", "control-1", "key-s"});
-        REQUIRE(seen[1] == Record{"shared-cfg", "control-2", "key-s"});
-        REQUIRE(global->globalKeys().size() == 1);
+        REQUIRE(seen[0] == Record{"shared-cfg", "control-1", "user-1"});
+        REQUIRE(seen[1] == Record{"shared-cfg", "control-2", "user-2"});
+        REQUIRE(global->globalKeys().size() == 2);
 
         REQUIRE_NO_ERROR(closeUnder(endpoint, one));
         REQUIRE_NO_ERROR(closeUnder(endpoint, two));
         REQUIRE(entries("end").empty());
     }
 
-    SECTION("a caller without a global key keeps the slot of its control, and its glb names the control") {
+    SECTION("two callers of ONE control get one IGlobal each, each naming the control") {
+        auto config = labelConfig("one-cfg");
+        Binding mine, yours;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, mine,
+                                     caller("control-1", "user-1"), &config,
+                                     "mine.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, yours,
+                                     caller("control-1", "user-2"), &config,
+                                     "yours.txt"));
+
+        // To a caller the node looks like their own engine
+        REQUIRE(entries("begin").size() == 2);
+        REQUIRE(global->globalKeys().size() == 2);
+
+        auto seen = records("seen");
+        REQUIRE(seen.size() == 2);
+        REQUIRE(seen[0] == Record{"one-cfg", "control-1", "user-1"});
+        REQUIRE(seen[1] == Record{"one-cfg", "control-1", "user-2"});
+
+        REQUIRE_NO_ERROR(closeUnder(endpoint, mine));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, yours));
+    }
+
+    SECTION("anonymous callers of one control share its slot") {
+        // No user: the slot is the CONTROL's, and what it holds is the
+        // control's own rather than one person's
+        auto config = labelConfig("anon-cfg");
+        Binding first, second;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, first,
+                                     caller("control-1", ""), &config,
+                                     "first.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, second,
+                                     caller("control-1", ""), &config,
+                                     "second.txt"));
+
+        REQUIRE(entries("begin").size() == 1);
+        REQUIRE(global->globalKeys().size() == 1);
+
+        // And a NAMED caller of the same control does not join them
+        Binding named;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, named,
+                                     caller("control-1", "user-1"), &config,
+                                     "named.txt"));
+        REQUIRE(entries("begin").size() == 2);
+        REQUIRE(global->globalKeys().size() == 2);
+
+        REQUIRE_NO_ERROR(closeUnder(endpoint, first));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, second));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, named));
+    }
+
+    SECTION("a pooled pipe taken again with no caller binds the default slot") {
+        // The leak this closes: the caller context and the KEY that says
+        // which IGlobal its nodes run on must go together. A pipe whose
+        // caller was cleared while its key stayed would bind the PREVIOUS
+        // caller's IGlobal - and C++-driven work, a sub-pipe of a
+        // caller-less parent and a frame with no caller all take pooled
+        // pipes with no caller of their own
+        auto config = labelConfig("pooled-cfg");
+        Binding stamped;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, stamped,
+                                     caller("control-1", "user-1"), &config,
+                                     "stamped.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, stamped));
+
+        auto begins = entries("begin");
+        REQUIRE(begins.size() == 1);
+        REQUIRE(begins[0] == Record{"begin", "control-1", "pooled-cfg"});
+
+        // The same slot, taken again for work with NO caller: the task
+        // file's own configuration, and the default slot
+        Binding plain;
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, plain, Stamp{}, nullptr,
+                                   "plain.txt"));
+
+        begins = entries("begin");
+        REQUIRE(begins.size() == 2);
+        REQUIRE(begins[1] == Record{"begin", "", kTaskLabel});
+
+        // And the node saw no caller at all, rather than the last one
+        auto seen = records("seen");
+        REQUIRE(seen.size() == 2);
+        REQUIRE(std::get<1>(seen[1]).empty());
+        REQUIRE(std::get<2>(seen[1]).empty());
+        REQUIRE_NO_ERROR(closeUnder(endpoint, plain));
+    }
+
+    SECTION("node code may not name a caller, because that would choose an IGlobal") {
+        // caller= is reachable from any holder of an endpoint handle, node
+        // code included - and now that a slot is keyed by the caller,
+        // naming another user of the control would bind THAT user's IGlobal
+        // and whatever it holds. A thread inside a pipe's chain is running
+        // node code; the engine's own openers never are
+        auto config = labelConfig("guard-cfg");
+        Binding mine;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, mine,
+                                     caller("control-1", "user-1"), &config,
+                                     "mine.txt"));
+
+        std::string raised;
+        _block() {
+            // Inside the pipe's chain, as node code is while it runs
+            InChain inChain{mine.pipe, InChain::Kind::Call};
+            engine::python::LockPython lock;
+            py::object ep = py::cast(endpoint.get(),
+                                     py::return_value_policy::reference);
+            py::dict forged;
+            forged["controlId"] = "control-1";
+            forged["orgId"] = "org-1";
+            forged["userId"] = "user-2";
+            forged["globalKey"] = std::string(config.stringify());
+            try {
+                ep.attr("getPipe")(py::arg("caller") = forged);
+            } catch (py::error_already_set &e) {
+                raised = py::cast<std::string>(py::str(e.value()));
+            }
+        }
+
+        REQUIRE_FALSE(raised.empty());
+        REQUIRE(raised.find("the server's to set") != std::string::npos);
+
+        // And no second IGlobal was built for the caller it named
+        REQUIRE(entries("begin").size() == 1);
+        REQUIRE(global->globalKeys().size() == 1);
+        REQUIRE_NO_ERROR(closeUnder(endpoint, mine));
+    }
+
+    SECTION("node code may not name a caller inside a lifecycle callback either") {
+        // The refusal above fires on the chain mark, which a lane and a call
+        // through a node's handle both set. A lifecycle callback has
+        // neither: the engine calls the hook directly, so node code in
+        // endInstance and its kin could name a caller the refusal exists to
+        // refuse. The lifecycle mark is what it fires on there
+        auto config = labelConfig("hook-cfg");
+        Binding mine;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, mine,
+                                     caller("control-1", "user-1"), &config,
+                                     "mine.txt"));
+
+        std::string raised;
+        _block() {
+            // No InChain here, exactly as inside a hook the engine called
+            engine::store::pythonBase::LifecycleScope lifecycle;
+            engine::python::LockPython lock;
+            py::object ep = py::cast(endpoint.get(),
+                                     py::return_value_policy::reference);
+            py::dict forged;
+            forged["controlId"] = "control-1";
+            forged["orgId"] = "org-1";
+            forged["userId"] = "user-2";
+            forged["globalKey"] = std::string(config.stringify());
+            try {
+                ep.attr("getPipe")(py::arg("caller") = forged);
+            } catch (py::error_already_set &e) {
+                raised = py::cast<std::string>(py::str(e.value()));
+            }
+        }
+
+        REQUIRE_FALSE(raised.empty());
+        REQUIRE(raised.find("the server's to set") != std::string::npos);
+        REQUIRE(entries("begin").size() == 1);
+        REQUIRE(global->globalKeys().size() == 1);
+        REQUIRE_NO_ERROR(closeUnder(endpoint, mine));
+    }
+
+    SECTION("a REAL node hook that names a caller is refused, global and instance") {
+        // The two sections above drive the refusal from C++, with the mark
+        // put there by the case. This one proves the engine marks the hooks
+        // it actually calls: the node's own code inside the hook names a
+        // caller, and what it is told is read back out of the node.
+        //
+        // One global hook and one instance hook, because the engine calls
+        // them from different places: endGlobal runs while the slot is torn
+        // down, beginInstance while a binding's instance is built
+        const char *hook = nullptr;
+        SECTION("endGlobal") { hook = "endGlobal"; }
+        SECTION("beginInstance") { hook = "beginInstance"; }
+
+        Binding mine;
+        forgeCallerIn(hook, endpoint);
+
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, mine,
+                                   caller("control-a", "user-a"), "a-cfg"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, mine));
+        // The sweep is what tears the slot down, and so what runs endGlobal:
+        // the close only returns the binding
+        sweepNow();
+
+        auto attempts = askedAs("forged");
+        REQUIRE(attempts.size() == 1);
+        REQUIRE(attempts[0].first == hook);
+        REQUIRE(attempts[0].second.find("the server's to set")
+                != std::string::npos);
+
+        // And the caller it named got no IGlobal of its own out of it
+        REQUIRE(entries("begin").size() == 1);
+        forgeNowhere();
+    }
+
+    SECTION("the lifecycle mark nests, and clears when the outermost ends") {
+        using engine::store::pythonBase::LifecycleScope;
+        REQUIRE_FALSE(LifecycleScope::inside());
+        _block() {
+            LifecycleScope outer;
+            REQUIRE(LifecycleScope::inside());
+            _block() {
+                // A hook can reach another: an endInstance that ends a
+                // sub-pipe, whose own endInstance then runs
+                LifecycleScope inner;
+                REQUIRE(LifecycleScope::inside());
+            }
+            // The inner one leaving must not clear the outer's mark, which
+            // is why it counts rather than flags
+            REQUIRE(LifecycleScope::inside());
+        }
+        REQUIRE_FALSE(LifecycleScope::inside());
+    }
+
+    SECTION("a sub-pipe runs on its parent's caller, and on its parent's key") {
+        // A sub-pipe inherits its parent's binding, so it must inherit the
+        // IGlobal with it - and from the key the ENGINE captured for the
+        // parent, not from the parent's caller dict, which node code holds
+        auto config = labelConfig("parent-cfg");
+        Binding parent;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, parent,
+                                     caller("control-1", "user-1"), &config,
+                                     "parent.txt"));
+        REQUIRE(entries("begin").size() == 1);
+
+        // Give the parent a BINDING, the way the server does - through
+        // setCaller, so the engine captures it. This harness stamps no
+        // correlationId, and without one the case below would compare two
+        // empty bindings and pass whatever the code did
+        _block() {
+            engine::python::LockPython lock;
+            py::dict stamped =
+                py::reinterpret_borrow<py::dict>(parent.pipe->caller());
+            stamped["correlationId"] = "cid-parent";
+            parent.pipe->setCaller(stamped);
+        }
+        {
+            const auto held = parent.pipe->binding();
+            REQUIRE(held);
+            REQUIRE(*held == "cid-parent");
+        }
+
+        // The node changes its own caller dict, as node code can, and then
+        // opens a sub-pipe: the sub-pipe must not follow the change. The
+        // correlationId is forged too, because that one decides which
+        // request the child's egress is ATTRIBUTED to - which is billing
+        _block() {
+            engine::python::LockPython lock;
+            py::dict caller =
+                py::reinterpret_borrow<py::dict>(parent.pipe->caller());
+            caller["userId"] = "user-forged";
+            caller["controlId"] = "control-forged";
+            caller["correlationId"] = "cid-forged";
+        }
+
+        auto sub = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(sub);
+        Binding child;
+        child.pipe = *sub;
+        _block() {
+            engine::python::LockPython lock;
+            const auto held = parent.pipe->binding();
+            child.pipe->adoptCaller(parent.pipe->caller(),
+                                    parent.pipe->callerKey(),
+                                    held ? *held : Text{});
+        }
+        child.entry = test.getDummyEntry("child.txt");
+        REQUIRE_NO_ERROR(child.pipe->open(child.entry));
+
+        // The child's egress is attributed to its PARENT's request, and the
+        // binding came from the parent's own rather than from the caller
+        // dict node code holds
+        {
+            const auto parentHeld = parent.pipe->binding();
+            const auto childHeld = child.pipe->binding();
+            REQUIRE(parentHeld);
+            REQUIRE(childHeld);
+            // The PARENT's binding, not the one the node forged into the
+            // dict a moment ago: that is the difference between a
+            // sub-pipe's egress being billed to the request that opened it
+            // and to one its own node named
+            REQUIRE(*childHeld == *parentHeld);
+            REQUIRE(*childHeld == "cid-parent");
+        }
+
+        // One IGlobal still: the sub-pipe joined its parent's
+        REQUIRE(entries("begin").size() == 1);
+        REQUIRE(global->globalKeys().size() == 1);
+        auto keys = global->globalKeys();
+        REQUIRE(keys[0].controlId == "control-1");
+        REQUIRE(keys[0].userId == "user-1");
+
+        REQUIRE_NO_ERROR(closeUnder(endpoint, child));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, parent));
+    }
+
+    SECTION("a release covers every fingerprint of the control") {
+        // A control that changed configuration has slots under two
+        // fingerprints; the release names the control, so the range walk
+        // must take both
+        auto first = labelConfig("rel-first");
+        auto second = labelConfig("rel-second");
+        Binding a, b;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
+                                     caller("control-1", "user-1"), &first,
+                                     "a.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, b,
+                                     caller("control-1", "user-1"), &second,
+                                     "b.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, b));
+        REQUIRE(global->globalKeys().size() == 2);
+
+        releaseNow("control-1");
+
+        REQUIRE(entries("end").size() == 2);
+        REQUIRE(global->globalKeys().empty());
+    }
+
+    SECTION("a release naming ONE configuration leaves the other's slot") {
+        // The server names the fingerprint it is retiring after a
+        // configuration change, and only that configuration's slots go: the
+        // caller whose configuration did not change keeps its IGlobal
+        // instead of rebuilding it, which every fingerprint going at once
+        // used to cost
+        auto first = labelConfig("one-first");
+        auto second = labelConfig("one-second");
+        Binding a, b;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
+                                     caller("control-1", "user-1"), &first,
+                                     "a.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, b,
+                                     caller("control-1", "user-2"), &second,
+                                     "b.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, b));
+
+        auto keys = global->globalKeys();
+        REQUIRE(keys.size() == 2);
+
+        // The one belonging to the first caller, by its user: the
+        // fingerprint is the server's and the test does not spell it
+        const auto wanted = [&keys](TextView user) -> Text {
+            for (const auto &key : keys)
+                if (key.userId == user) return key.fingerprint;
+            return {};
+        };
+        const Text going = wanted("user-1");
+        const Text staying = wanted("user-2");
+        REQUIRE(!going.empty());
+        REQUIRE(!staying.empty());
+        REQUIRE(going != staying);
+
+        releaseNow("control-1", going);
+
+        // One ended, one left, and the one left is the other caller's
+        REQUIRE(entries("end").size() == 1);
+        auto after = global->globalKeys();
+        REQUIRE(after.size() == 1);
+        REQUIRE(after.front().fingerprint == staying);
+    }
+
+    SECTION("a claim after a release does not join the slot still held") {
+        // A release can only MARK a slot a binding holds: it is retired by
+        // whichever binding lets go last. While the mark was on, the slot
+        // was still the map's entry for its key, so the next claim JOINED
+        // it and ran on the configuration the release was announcing the
+        // end of. The claim must get a fresh slot instead
+        auto config = labelConfig("held-at-release");
+        Binding held;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, held,
+                                     caller("control-1", "user-1"), &config,
+                                     "a.txt"));
+        REQUIRE(entries("begin").size() == 1);
+
+        // Marked, not ended: a binding still holds it
+        releaseNow("control-1");
+        REQUIRE(entries("end").empty());
+
+        // The same caller and the same configuration: the key is the same,
+        // so a bare skip of the released slot would find it again for ever.
+        // This is also the case that hangs on that version rather than
+        // failing, which is why it is the one to watch in a red run
+        Binding fresh;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, fresh,
+                                     caller("control-1", "user-1"), &config,
+                                     "b.txt"));
+
+        // A SECOND IGlobal was begun: the claim built its own
+        REQUIRE(entries("begin").size() == 2);
+
+        // Letting the first go ends the released one, and only it
+        REQUIRE_NO_ERROR(closeUnder(endpoint, held));
+        REQUIRE(entries("end").size() == 1);
+
+        // The fresh one is still there, and ends when its own holder goes
+        REQUIRE(global->globalKeys().size() == 1);
+        REQUIRE_NO_ERROR(closeUnder(endpoint, fresh));
+    }
+
+    SECTION("two holders of a released slot both end cleanly after a third claim got a fresh one") {
+        // The released slot is no longer the map's entry, but it is still
+        // alive for every binding holding it: each lets go in its own time
+        // and the LAST one ends it, exactly once
+        auto config = labelConfig("two-holders");
+        Binding one, two;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, one,
+                                     caller("control-1", "user-1"), &config,
+                                     "a.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, two,
+                                     caller("control-1", "user-1"), &config,
+                                     "b.txt"));
+        REQUIRE(entries("begin").size() == 1);  // one slot, two holders
+
+        releaseNow("control-1");
+        REQUIRE(entries("end").empty());
+
+        Binding third;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, third,
+                                     caller("control-1", "user-1"), &config,
+                                     "c.txt"));
+        REQUIRE(entries("begin").size() == 2);
+
+        // The first holder leaving ends nothing: the other still holds it
+        REQUIRE_NO_ERROR(closeUnder(endpoint, one));
+        REQUIRE(entries("end").empty());
+
+        // The last holder leaving ends it, once
+        REQUIRE_NO_ERROR(closeUnder(endpoint, two));
+        REQUIRE(entries("end").size() == 1);
+
+        REQUIRE_NO_ERROR(closeUnder(endpoint, third));
+    }
+
+    SECTION("a release naming a configuration no slot was built from ends nothing") {
+        auto config = labelConfig("none-of-it");
+        Binding a;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
+                                     caller("control-1", "user-1"), &config,
+                                     "a.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+        REQUIRE(global->globalKeys().size() == 1);
+
+        releaseNow("control-1", "a-key-no-slot-has");
+
+        REQUIRE(entries("end").empty());
+        REQUIRE(global->globalKeys().size() == 1);
+    }
+
+    SECTION("a release ends EVERY caller's slot of its control, and no other control's") {
+        auto config = labelConfig("rel-cfg");
+        Binding mine, yours, other;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, mine,
+                                     caller("control-1", "user-1"), &config,
+                                     "mine.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, yours,
+                                     caller("control-1", "user-2"), &config,
+                                     "yours.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, other,
+                                     caller("control-2", "user-1"), &config,
+                                     "other.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, mine));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, yours));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, other));
+        REQUIRE(global->globalKeys().size() == 3);
+
+        // One release, both of that control's callers ended, in one step
+        releaseNow("control-1");
+        REQUIRE(entries("end").size() == 2);
+        REQUIRE(global->globalKeys().size() == 1);
+
+        // The other control's is untouched
+        auto keys = global->globalKeys();
+        REQUIRE(keys.size() == 1);
+        REQUIRE(keys[0].controlId == "control-2");
+    }
+
+    SECTION("two callers of one control and one user but different orgs do not share") {
+        // The org is in the key in its own right. Every other case moves the
+        // user and the org together, so this one moves ONLY the org: the same
+        // user id in two orgs is two callers, and one must not be served the
+        // other's IGlobal
+        auto config = labelConfig("org-cfg");
+        Binding here, there;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, here,
+                                     callerIn("control-1", "org-1", "user-1"),
+                                     &config, "here.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, there,
+                                     callerIn("control-1", "org-2", "user-1"),
+                                     &config, "there.txt"));
+
+        REQUIRE(entries("begin").size() == 2);
+        REQUIRE(global->globalKeys().size() == 2);
+        REQUIRE_NO_ERROR(closeUnder(endpoint, here));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, there));
+    }
+
+    SECTION("an anonymous caller and a named caller of one org do not share") {
+        // The same distinction with ONLY the user moving: the anonymous slot
+        // is the control's, and a named caller of the same control and org
+        // gets their own
+        auto config = labelConfig("user-cfg");
+        Binding anonymous, named;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, anonymous,
+                                     callerIn("control-1", "org-1", ""),
+                                     &config, "anon.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, named,
+                                     callerIn("control-1", "org-1", "user-1"),
+                                     &config, "named.txt"));
+
+        REQUIRE(entries("begin").size() == 2);
+        REQUIRE(global->globalKeys().size() == 2);
+        REQUIRE_NO_ERROR(closeUnder(endpoint, anonymous));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, named));
+    }
+
+    SECTION("a caller whose slot is still HELD does not serve a changed configuration") {
+        // The hole the fingerprint closes, and the reason it is in the key.
+        // A release can only MARK a slot a binding holds, so without the
+        // fingerprint this caller's next request would join the OLD IGlobal
+        // - for ever, for a slot that is never idle (the shared anonymous
+        // slot under steady traffic)
+        auto first = labelConfig("first-cfg");
+        Binding working;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, working,
+                                     caller("control-1", "user-1"), &first,
+                                     "working.txt"));
+
+        // The configuration changes and the server releases the control: the
+        // held slot is only marked
+        releaseNow("control-1");
+        REQUIRE(entries("end").empty());
+
+        // The same caller's next request, carrying the NEW configuration,
+        // while the first is still open
+        auto second = labelConfig("second-cfg");
+        Binding fresh;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, fresh,
+                                     caller("control-1", "user-1"), &second,
+                                     "fresh.txt"));
+
+        // It got an IGlobal built from ITS OWN configuration
+        auto begins = entries("begin");
+        REQUIRE(begins.size() == 2);
+        REQUIRE(begins[1] == Record{"begin", "control-1", "second-cfg"});
+
+        // And the old one ends when its own request does, not under it
+        REQUIRE(entries("end").empty());
+        REQUIRE_NO_ERROR(closeUnder(endpoint, working));
+        auto ends = entries("end");
+        REQUIRE(ends.size() == 1);
+        REQUIRE(ends[0] == Record{"end", "control-1", "first-cfg"});
+        REQUIRE_NO_ERROR(closeUnder(endpoint, fresh));
+    }
+
+    SECTION("a pipe opened before a change touches a node on its own configuration") {
+        // The other half of that hole: binding is lazy per node, so a pipe
+        // opened before the change can touch a node for the first time AFTER
+        // it - and must build from the configuration ITS frame carried,
+        // without that becoming the slot later requests reuse
+        auto old = labelConfig("old-cfg");
+        Binding early;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, early,
+                                     caller("control-1", "user-1"), &old,
+                                     "early.txt"));
+        REQUIRE(entries("begin").size() == 1);
+
+        // The SAME caller's later frame, on the new configuration: one user,
+        // two fingerprints, so only the fingerprint can separate the slots
+        auto fresh = labelConfig("fresh-cfg");
+        Binding later;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, later,
+                                     caller("control-1", "user-1"), &fresh,
+                                     "later.txt"));
+
+        // Two slots, each on its own configuration, and the second did not
+        // inherit the first's
+        auto begins = entries("begin");
+        REQUIRE(begins.size() == 2);
+        REQUIRE(begins[0] == Record{"begin", "control-1", "old-cfg"});
+        REQUIRE(begins[1] == Record{"begin", "control-1", "fresh-cfg"});
+        REQUIRE(global->globalKeys().size() == 2);
+
+        REQUIRE_NO_ERROR(closeUnder(endpoint, early));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, later));
+    }
+
+    SECTION("over the cap, the control's least recently used idle slot is ended") {
+        // A control with many callers holds callers x nodes IGlobals, each
+        // able to hold connections, clients and a credential. The cap is the
+        // bound that does not wait for the idle sweep. Lowered here, because
+        // the behaviour is the point and not the scale
+        CallerSlotCapScope cap{2};
+        auto config = labelConfig("cap-cfg");
+
+        Binding one, two;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, one,
+                                     caller("control-1", "user-1"), &config,
+                                     "one.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, one));
+        async::sleep(5ms);
+        Binding second;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, second,
+                                     caller("control-1", "user-2"), &config,
+                                     "two.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, second));
+        REQUIRE(global->globalKeys().size() == 2);
+        REQUIRE(entries("end").empty());
+
+        // The third caller takes the place of the idlest, which is the first
+        Binding third;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, third,
+                                     caller("control-1", "user-3"), &config,
+                                     "three.txt"));
+
+        // One end, and it was user-1's: the idlest, not just any
+        auto ends = entries("end");
+        REQUIRE(ends.size() == 1);
+        auto keys = global->globalKeys();
+        REQUIRE(keys.size() == 2);
+        for (const auto &key : keys) REQUIRE(key.userId != "user-1");
+        // And the two that remain are the two that should: user-2 and user-3
+        std::vector<std::string> users;
+        for (const auto &key : keys) users.push_back(std::string(key.userId));
+        std::sort(users.begin(), users.end());
+        REQUIRE(users == std::vector<std::string>{"user-2", "user-3"});
+        REQUIRE_NO_ERROR(closeUnder(endpoint, third));
+    }
+
+    SECTION("the same configuration again builds nothing new and ends nothing") {
+        // Every open carries a configuration and its fingerprint, so a key
+        // that got this wrong would build - or end - an IGlobal per request
+        Binding a, b;
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a,
+                                   caller("control-1", "user-1"), "same-cfg",
+                                   "a.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, b,
+                                   caller("control-1", "user-1"), "same-cfg",
+                                   "b.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, b));
+
+        REQUIRE(entries("begin").size() == 1);
+        REQUIRE(entries("end").empty());
+    }
+
+    SECTION("with every slot busy the new caller is served over the cap, never refused") {
+        // The cap is SOFT and this is the case that says so. Both slots are
+        // held, so there is nothing the cap may take - and honest work is
+        // neither refused nor made to wait for another caller to finish
+        CallerSlotCapScope cap{2};
+        auto config = labelConfig("over-cfg");
+
+        Binding one, two;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, one,
+                                     caller("control-1", "user-1"), &config,
+                                     "one.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, two,
+                                     caller("control-1", "user-2"), &config,
+                                     "two.txt"));
+
+        Binding third;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, third,
+                                     caller("control-1", "user-3"), &config,
+                                     "three.txt"));
+
+        REQUIRE(entries("end").empty());
+        REQUIRE(global->globalKeys().size() == 3);
+
+        REQUIRE_NO_ERROR(closeUnder(endpoint, one));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, two));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, third));
+    }
+
+    SECTION("callers arriving together at the cap all get a slot") {
+        // Check and insert are separate critical sections, so concurrent
+        // first touches can pass the check together and the control can end
+        // up over the cap. That is the stated bound rather than a defect -
+        // what must NOT happen is a refusal, a wait, or a caller served
+        // someone else's IGlobal
+        CallerSlotCapScope cap{2};
+        setBeginDelay(0.2);
+
+        std::mutex resultsLock;
+        std::vector<Error> results;
+        auto worker = [&](const char *user) {
+            Binding binding;
+            auto config = labelConfig("race-cfg");
+            auto ccode = openStamped(test, endpoint, binding,
+                                     caller("control-1", user), &config, user);
+            if (!ccode) ccode = closeUnder(endpoint, binding);
+            std::lock_guard<std::mutex> guard(resultsLock);
+            results.push_back(ccode);
+        };
+
+        async::Thread a{_location, "cap-a", worker, "user-1"};
+        async::Thread b{_location, "cap-b", worker, "user-2"};
+        async::Thread c{_location, "cap-c", worker, "user-3"};
+        REQUIRE_NO_ERROR(a.start());
+        REQUIRE_NO_ERROR(b.start());
+        REQUIRE_NO_ERROR(c.start());
+        REQUIRE_NO_ERROR(a.join());
+        REQUIRE_NO_ERROR(b.join());
+        REQUIRE_NO_ERROR(c.join());
+
+        REQUIRE(results.size() == 3);
+        for (auto &result : results) REQUIRE_NO_ERROR(result);
+
+        // Three callers, three IGlobals built: nobody was refused and nobody
+        // was handed another caller's. How many SURVIVE depends on what the
+        // cap managed to evict and when, so the case does not pin it
+        REQUIRE(entries("begin").size() == 3);
+        auto seen = records("seen");
+        REQUIRE(seen.size() == 3);
+        REQUIRE_FALSE(global->globalKeys().empty());
+    }
+
+    SECTION("a caller already holding a slot at the cap is not torn down and rebuilt") {
+        // The bug this exists for: at the cap, choosing the least recently
+        // used idle slot on EVERY request can choose the returning caller's
+        // own, ending and rebuilding its IGlobal on every call. A caller
+        // whose slot is already there needs no room made, so nothing goes
+        CallerSlotCapScope cap{2};
+        auto config = labelConfig("again-cfg");
+
+        Binding one, two;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, one,
+                                     caller("control-1", "user-1"), &config,
+                                     "one.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, one));
+        async::sleep(5ms);
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, two,
+                                     caller("control-1", "user-2"), &config,
+                                     "two.txt"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, two));
+        REQUIRE(entries("begin").size() == 2);
+
+        // user-1 comes back, and is the idlest: it must be served by the
+        // slot it already has, not by a fresh one
+        Binding again;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, again,
+                                     caller("control-1", "user-1"), &config,
+                                     "again.txt"));
+
+        REQUIRE(entries("end").empty());
+        REQUIRE(entries("begin").size() == 2);
+        REQUIRE(global->globalKeys().size() == 2);
+        REQUIRE_NO_ERROR(closeUnder(endpoint, again));
+    }
+
+    SECTION("a slot a binding holds is never taken to make room") {
+        // Honest work is never refused, or ended, to let another caller in
+        CallerSlotCapScope cap{1};
+        auto config = labelConfig("busy-cfg");
+
+        Binding busy;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, busy,
+                                     caller("control-1", "user-1"), &config,
+                                     "busy.txt"));
+
+        // Its binding is open, so the cap has nothing it may take: the new
+        // caller's slot is built beside it
+        Binding other;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, other,
+                                     caller("control-1", "user-2"), &config,
+                                     "other.txt"));
+
+        REQUIRE(entries("end").empty());
+        REQUIRE(global->globalKeys().size() == 2);
+
+        REQUIRE_NO_ERROR(closeUnder(endpoint, busy));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, other));
+    }
+
+    SECTION("a caller's glb names its control") {
         auto config = labelConfig("x-cfg");
         Binding x;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, x, {"", "control-x"}, &config,
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, x, caller("control-x", ""), &config,
                                      "x.txt"));
 
         auto begins = entries("begin");
@@ -417,66 +1348,187 @@ TEST_CASE("store::controls") {
         REQUIRE(begins[0] == Record{"begin", "control-x", "x-cfg"});
         auto keys = global->globalKeys();
         REQUIRE(keys.size() == 1);
-        REQUIRE(keys[0] == "control-x");
+        REQUIRE(keys[0].controlId == "control-x");
         REQUIRE_NO_ERROR(closeUnder(endpoint, x));
     }
 
-    SECTION("a write under a key whose open never reached the engine is refused") {
+    SECTION("a write for a control whose configuration never reached the engine is refused") {
         Binding a;
-        REQUIRE_ERROR(openUnder(test, endpoint, a, "key-x", nullptr),
-                      Ec::InvalidCommand, "did not reach this engine");
+        REQUIRE_ERROR(openUnder(test, endpoint, a, caller("control-x", "user-x"), nullptr),
+                      Ec::InvalidCommand,
+                      "no frame of this control has carried one");
         REQUIRE(entries("begin").empty());
         REQUIRE(global->globalKeys().empty());
         REQUIRE_NO_ERROR(endpoint->putPipe(a.pipe));
 
         // The next open with its config builds it
         Binding again;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, "key-x", "x-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, caller("control-x", "user-x"), "x-cfg"));
         REQUIRE(entries("begin").size() == 1);
         REQUIRE_NO_ERROR(closeUnder(endpoint, again));
     }
 
-    SECTION("a secret leaf stored encrypted reaches IGlobal.config decrypted on the build") {
-        ControlSecretScope secret{"example-control-token-secret"};
-        auto config = encryptedLabel("s3cret-label", "example-control-token-secret");
-
+    SECTION("the engine tells the IGlobal which node it is and which binding is building it") {
+        // What a credential request carries. A node asks for its credential
+        // in beginGlobal, and the request names this node and the binding
+        // whose request is building the slot - neither of which the IGlobal
+        // can know by itself, and neither of which may come from node code.
+        // Driven through the real bindings rather than a Python double,
+        // because what matters is what the ENGINE writes
+        auto config = labelConfig("asking-cfg");
         Binding a;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, a, keyed("key-a"), &config, "a.txt"));
-        auto begins = entries("begin");
-        REQUIRE(begins.size() == 1);
-        REQUIRE(begins[0] == Record{"begin", "", "s3cret-label"});
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
+                                     caller("control-1", "user-1"), &config,
+                                     "a.txt"));
+
+        auto asked = askedAs("asking");
+        REQUIRE(asked.size() == 1);
+        REQUIRE(asked[0].first == kNodeType);
+        REQUIRE_FALSE(asked[0].second.empty());
+        REQUIRE(asked[0].second == "cid-user-1");
+
+        // And once the build has returned the binding is GONE, so a
+        // credential asked for later finds none to borrow rather than
+        // borrowing one that has ended
+        auto left = askedAs("after");
+        REQUIRE(left.size() == 1);
+        REQUIRE(left[0].first == kNodeType);
+        REQUIRE(left[0].second.empty());
+
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
     }
 
-    SECTION("a token the deployment secret cannot open fails the build, as the launch did") {
-        ControlSecretScope secret{"the-engine-secret"};
-        auto config = encryptedLabel("s3cret-label", "another-secret");
+    SECTION("the engine tells the INSTANCE which node it is, not only the IGlobal") {
+        // A credential request from a node instance has to name the node
+        // asking, and the instance cannot read the IGlobal's copy: the
+        // attribute lookup does not reach through. Before the engine wrote
+        // it here, self.server.credentials() from an instance was refused
+        // before anything was sent, with no node to name
+        auto config = labelConfig("owner-cfg");
+        Binding a;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
+                                     caller("control-1", "user-1"), &config,
+                                     "a.txt"));
+
+        auto owners = askedAs("owners");
+        REQUIRE(owners.size() == 1);
+        // The instance's own, written by the ENGINE and not by the test
+        REQUIRE(owners[0].first == kNodeType);
+        // The same node the IGlobal was told, so the two never disagree
+        REQUIRE(owners[0].second == kNodeType);
+
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+    }
+
+    SECTION("a beginGlobal that KEEPS self and then raises leaves no binding on it") {
+        // The build's binding is the one a credential request would name.
+        // A node that hands itself to a helper and then fails would
+        // otherwise leave that dead binding on an object which outlives the
+        // build, so the helper's next request would name a request that has
+        // ended - and be billed to it - instead of naming none
+        auto config = labelConfig("raise-cfg");
+        setBeginRaise(true);
+        util::Guard stopRaising{[] {}, [] { setBeginRaise(false); }};
 
         Binding a;
-        REQUIRE(openStamped(test, endpoint, a, keyed("key-a"), &config, "a.txt"));
+        const auto ccode = openStamped(test, endpoint, a,
+                                       caller("control-1", "user-1"), &config,
+                                       "a.txt");
+        // The build failed, which is the point: the open carries it out
+        REQUIRE(ccode);
+
+        // beginGlobal saw the binding, as it must
+        auto asked = askedAs("asking");
+        REQUIRE(asked.size() == 1);
+        REQUIRE(asked[0].second == "cid-user-1");
+
+        // And the object the node kept is left holding NONE of it
+        _block() {
+            engine::python::LockPython lock;
+            const py::object keptGlobal =
+                py::module_::import(kNodePackage).attr("kept")["global"];
+            const py::object binding = keptGlobal.attr("_rr_binding");
+            REQUIRE(binding.is_none());
+            // The node it is stays: only the binding is for one request
+            REQUIRE(py::cast<std::string>(keptGlobal.attr("_rr_node"))
+                    == std::string(kNodeType));
+        }
+    }
+
+    SECTION("a leaf listed as sealed with no value beside it fails the build") {
+        // Nothing opens a stored sealed value now, so a config that holds
+        // ONLY the sealed form cannot run: building the IGlobal would hand
+        // the node nothing where its secret belongs. Refused, naming the
+        // setting, rather than built empty
+        auto config = sealedLabel("s3cret-label", false);
+
+        Binding a;
+        auto opened = openStamped(test, endpoint, a,
+                                  caller("control-a", "user-a"), &config,
+                                  "a.txt");
+        REQUIRE(opened);
+        REQUIRE(opened.message().find("label") != Text::npos);
         REQUIRE(entries("begin").empty());
         REQUIRE(global->globalKeys().empty());
         REQUIRE_NO_ERROR(endpoint->putPipe(a.pipe));
     }
 
+    SECTION("a leaf listed as sealed WITH a value beside it builds, the block ignored") {
+        // The ordinary case for a pipeline saved since the sealing stopped,
+        // and for one whose secret moved to a connection: nothing is
+        // missing, so the listing is simply not interesting
+        auto config = sealedLabel("s3cret-label", true);
+
+        Binding a;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
+                                     caller("control-a", "user-a"), &config,
+                                     "a.txt"));
+        auto begins = entries("begin");
+        REQUIRE(begins.size() == 1);
+        REQUIRE(begins[0] == Record{"begin", "control-a", "s3cret-label"});
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+    }
+
+    SECTION("a secureParameters that is not an object fails the build") {
+        // This path never reaches validate, so a block of the wrong SHAPE
+        // arrived unexamined: the engine reported itself ready for a config
+        // that could not work, and every send then failed. Both shapes the
+        // report named
+        for (const auto &block :
+             {json::Value{"a string"}, R"(["a","list"])"_json}) {
+            json::Value config = json::objectValue;
+            config["label"] = "plain-label";
+            config["secureParameters"] = block;
+
+            Binding a;
+            auto opened = openStamped(test, endpoint, a,
+                                      caller("control-a", "user-a"), &config,
+                                      "a.txt");
+            REQUIRE(opened);
+            REQUIRE(opened.message().find("secureParameters") != Text::npos);
+            REQUIRE(entries("begin").empty());
+            REQUIRE_NO_ERROR(endpoint->putPipe(a.pipe));
+        }
+    }
+
     SECTION("a binding without a caller binds the default slot on the task's config") {
         Binding none;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, none, "", nullptr));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, none, Stamp{}, nullptr));
         auto begins = entries("begin");
         REQUIRE(begins.size() == 1);
         REQUIRE(begins[0] == Record{"begin", "", kTaskLabel});
         REQUIRE_NO_ERROR(closeUnder(endpoint, none));
     }
 
-    SECTION("the sweep ends an idle key once and the next open rebuilds it") {
+    SECTION("the sweep ends an idle caller's slot once and the next open rebuilds it") {
         Binding a;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-a", "user-a"), "a-cfg"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
 
         sweepNow();
         auto ends = entries("end");
         REQUIRE(ends.size() == 1);
-        REQUIRE(ends[0] == Record{"end", "", "a-cfg"});
+        REQUIRE(ends[0] == Record{"end", "control-a", "a-cfg"});
         REQUIRE(global->globalKeys().empty());
 
         // A second sweep has nothing to end
@@ -485,10 +1537,10 @@ TEST_CASE("store::controls") {
 
         // The next open rebuilds it from THAT open's config
         Binding again;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, "key-a", "a-cfg-2"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, caller("control-a", "user-a"), "a-cfg-2"));
         auto begins = entries("begin");
         REQUIRE(begins.size() == 2);
-        REQUIRE(begins[1] == Record{"begin", "", "a-cfg-2"});
+        REQUIRE(begins[1] == Record{"begin", "control-a", "a-cfg-2"});
         REQUIRE_NO_ERROR(closeUnder(endpoint, again));
     }
 
@@ -498,7 +1550,7 @@ TEST_CASE("store::controls") {
         setStash(true);
         util::Guard unstash{[] {}, [] { setStash(false); }};
         Binding a;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-a", "user-a"), "a-cfg"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
 
         // The sweep ends the key and erases its slot: the engine releases
@@ -523,22 +1575,22 @@ TEST_CASE("store::controls") {
             REQUIRE(py::cast<std::string>(config.attr("label")) == "a-cfg");
 
             // The reserved config.node record: the node's identity as the
-            // engine filled it (plan 5.6.4). A keyed IGlobal names no
-            // control: every control of its configuration shares it
+            // engine filled it (plan 5.6.4). The IGlobal belongs to one
+            // caller of one control, so controlId NAMES that control
             auto node = config.attr("node");
             REQUIRE(py::cast<std::string>(node.attr("id")) == kNodeType);
             REQUIRE(py::cast<std::string>(node.attr("name")) == kNodeType);
             REQUIRE(py::cast<std::string>(node.attr("provider")) == kNodeType);
             REQUIRE(py::cast<std::string>(node.attr("physicalType")) == "python");
-            REQUIRE(py::cast<std::string>(node.attr("controlId")).empty());
+            REQUIRE(py::cast<std::string>(node.attr("controlId")) == "control-a");
             REQUIRE(py::isinstance<py::int_>(node.attr("capabilities")));
             stashed.attr("clear")();
         }
     }
 
-    SECTION("a key with an open binding is never swept") {
+    SECTION("a slot with an open binding is never swept") {
         Binding a;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-a", "user-a"), "a-cfg"));
 
         sweepNow();
         REQUIRE(entries("end").empty());
@@ -551,7 +1603,7 @@ TEST_CASE("store::controls") {
 
     SECTION("an endGlobal that raises is logged to ops and the slot is erased anyway") {
         Binding a;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-a", "user-a"), "a-cfg"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
         raiseOnEnd("a-cfg");
 
@@ -567,12 +1619,12 @@ TEST_CASE("store::controls") {
 
         // The next open rebuilds it
         Binding again;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, "key-a", "a-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, caller("control-a", "user-a"), "a-cfg"));
         REQUIRE(entries("begin").size() == 2);
         REQUIRE_NO_ERROR(closeUnder(endpoint, again));
     }
 
-    SECTION("concurrent bindings of one key build its IGlobal once") {
+    SECTION("concurrent bindings of one caller build its IGlobal once") {
         // A slow beginGlobal keeps the build window open while the second
         // binding arrives; it must wait on the slot, not build a second one
         setBeginDelay(0.3);
@@ -581,7 +1633,7 @@ TEST_CASE("store::controls") {
         std::vector<Error> results;
         auto worker = [&](const char *name) {
             Binding binding;
-            auto ccode = openUnder(test, endpoint, binding, "key-a", "a-cfg", name);
+            auto ccode = openUnder(test, endpoint, binding, caller("control-a", "user-a"), "a-cfg", name);
             if (!ccode) ccode = closeUnder(endpoint, binding);
             std::lock_guard<std::mutex> guard(resultsLock);
             results.push_back(ccode);
@@ -600,44 +1652,44 @@ TEST_CASE("store::controls") {
         REQUIRE(entries("begin").size() == 1);
         auto seen = records("seen");
         REQUIRE(seen.size() == 2);
-        REQUIRE(std::get<2>(seen[0]) == "key-a");
-        REQUIRE(std::get<2>(seen[1]) == "key-a");
+        REQUIRE(std::get<2>(seen[0]) == "user-a");
+        REQUIRE(std::get<2>(seen[1]) == "user-a");
         REQUIRE(global->globalKeys().size() == 1);
     }
 
-    SECTION("a released key's idle IGlobal ends at once and the next open builds a new one") {
+    SECTION("a released control's idle IGlobal ends at once and the next open builds a new one") {
         Binding a;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-a", "user-a"), "a-cfg"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
         REQUIRE(entries("end").empty());
 
         // No binding holds it: the release ends it now, no sweep needed
-        releaseNow("key-a");
+        releaseNow("control-a");
         auto ends = entries("end");
         REQUIRE(ends.size() == 1);
-        REQUIRE(ends[0] == Record{"end", "", "a-cfg"});
+        REQUIRE(ends[0] == Record{"end", "control-a", "a-cfg"});
         REQUIRE(global->globalKeys().empty());
 
         // A second release has nothing to end
-        releaseNow("key-a");
+        releaseNow("control-a");
         REQUIRE(entries("end").size() == 1);
 
         // The next open builds a fresh IGlobal: beginGlobal runs again
         Binding again;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, "key-a", "a-cfg-2"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, caller("control-a", "user-a"), "a-cfg-2"));
         auto begins = entries("begin");
         REQUIRE(begins.size() == 2);
-        REQUIRE(begins[1] == Record{"begin", "", "a-cfg-2"});
+        REQUIRE(begins[1] == Record{"begin", "control-a", "a-cfg-2"});
         REQUIRE_NO_ERROR(closeUnder(endpoint, again));
     }
 
-    SECTION("a held key's IGlobal ends at its last binding's release, not before") {
+    SECTION("a held IGlobal ends at its last binding's release, not before") {
         Binding a1, a2;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a1, "key-a", "a-cfg", "a1.txt"));
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a2, "key-a", "a-cfg", "a2.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a1, caller("control-a", "user-a"), "a-cfg", "a1.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a2, caller("control-a", "user-a"), "a-cfg", "a2.txt"));
 
         // Two bindings hold it: the release only marks it
-        releaseNow("key-a");
+        releaseNow("control-a");
         REQUIRE(entries("end").empty());
         REQUIRE(global->globalKeys().size() == 1);
 
@@ -654,23 +1706,23 @@ TEST_CASE("store::controls") {
         // The next open builds a fresh one, which carries no mark: its own
         // binding's release leaves it for the sweep or another release
         Binding again;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, "key-a", "a-cfg-2"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, again, caller("control-a", "user-a"), "a-cfg-2"));
         REQUIRE(entries("begin").size() == 2);
         REQUIRE_NO_ERROR(closeUnder(endpoint, again));
         REQUIRE(entries("end").size() == 1);
         REQUIRE(global->globalKeys().size() == 1);
     }
 
-    SECTION("a release ends only its key; an unknown key and the default slot are untouched") {
+    SECTION("a release ends only its control; an unknown control and the default slot are untouched") {
         Binding none, b;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, none, "", nullptr, "none.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, none, Stamp{}, nullptr, "none.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, none));
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, b, "key-b", "b-cfg", "b.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, b, caller("control-b", "user-b"), "b-cfg", "b.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, b));
         REQUIRE(global->globalKeys().size() == 2);
 
-        // An unknown key does nothing
-        releaseNow("key-unknown");
+        // An unknown control does nothing
+        releaseNow("control-unknown");
         REQUIRE(entries("end").empty());
         REQUIRE(global->globalKeys().size() == 2);
 
@@ -679,26 +1731,26 @@ TEST_CASE("store::controls") {
         REQUIRE(entries("end").empty());
         REQUIRE(global->globalKeys().size() == 2);
 
-        // The named key goes; the default slot stays
-        releaseNow("key-b");
+        // The named control goes; the default slot stays
+        releaseNow("control-b");
         auto ends = entries("end");
         REQUIRE(ends.size() == 1);
-        REQUIRE(ends[0] == Record{"end", "", "b-cfg"});
+        REQUIRE(ends[0] == Record{"end", "control-b", "b-cfg"});
         auto keys = global->globalKeys();
         REQUIRE(keys.size() == 1);
-        REQUIRE(keys[0].empty());
+        REQUIRE(keys[0].controlId.empty());
     }
 
     SECTION("a released endGlobal that raises is logged to ops and the slot is erased anyway") {
         Binding a;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-a", "user-a"), "a-cfg"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
         raiseOnEnd("a-cfg");
 
         auto &monitor = ::engine::config::monitor();
         const auto errorsBefore = monitor->errors().size();
 
-        releaseNow("key-a");
+        releaseNow("control-a");
         REQUIRE(entries("end").size() == 1);
         REQUIRE(monitor->errors().size() == errorsBefore + 1);
         REQUIRE(Text{monitor->errors().back().message()}.contains(
@@ -713,11 +1765,11 @@ TEST_CASE("store::controls") {
         constexpr int kRounds = 40;
         for (int round = 0; round < kRounds; ++round) {
             Binding a;
-            REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg"));
+            REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-a", "user-a"), "a-cfg"));
 
             Error closed;
             async::Thread releaser{_location, "ctl-release",
-                                   [] { releaseNow("key-a"); }};
+                                   [] { releaseNow("control-a"); }};
             REQUIRE_NO_ERROR(releaser.start());
             closed = closeUnder(endpoint, a);
             REQUIRE_NO_ERROR(releaser.join());
@@ -729,10 +1781,10 @@ TEST_CASE("store::controls") {
         }
     }
 
-    SECTION("ending the endpoint ends every key's IGlobal") {
+    SECTION("ending the endpoint ends every caller's IGlobal") {
         Binding a, b;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, "key-a", "a-cfg", "a.txt"));
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, b, "key-b", "b-cfg", "b.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-a", "user-a"), "a-cfg", "a.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, b, caller("control-b", "user-b"), "b-cfg", "b.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
         REQUIRE_NO_ERROR(closeUnder(endpoint, b));
 

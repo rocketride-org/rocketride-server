@@ -388,6 +388,17 @@ An authentication method with its credentials (see Authentication), a default
 repository, a read-only switch, a tool allowlist, a GraphQL mutation switch, a GraphQL
 response cap and a rate-limit retry budget. The behavioral ones are detailed below.
 
+Read-only mode, the tool allowlist, the GraphQL mutation switch and the two rate-limit
+settings are the node's configuration, read once when the pipeline starts: each widens
+what a call may do with the node's credential (write, reach more tools, run mutations,
+keep retrying against its rate limit), so a pipeline cannot hand them to its callers,
+and a call that sends one as a parameter is refused: remove it from the call to complete it. Writes are allowed only when `readOnly` is
+`false`, and mutations only when `graphqlAllowMutations` is `true`. A setting the stored
+configuration leaves unset takes its default: read-only mode is off (writes allowed), GraphQL
+mutations are off, and an empty tool list publishes every tool. The default repository and the GraphQL response cap are parameters of
+the call: every tool takes its repository as an argument anyway, and the cap only decides
+whether the node reads a response GitHub has already sent.
+
 ### Default Repository
 
 Fallback repo in `owner/repo` format used when a tool call omits its `repo`
@@ -537,53 +548,25 @@ Credentials are never tool arguments, so no client call carries one.
 
 | Mode | Holds the credential | Reaches GitHub |
 | --- | --- | --- |
-| Personal Access Token, no `credentialMap` | the node's GitHub connection | through the egress proxy, which writes the token |
+| Personal Access Token, no `credentialMap` | the node's GitHub connection | directly, with the connection's token |
 | Personal Access Token with a `credentialMap` | the map's rows, and `token` for the repositories no row names | directly |
 | GitHub App (`authType: app`), with or without a map | the node's App settings, and the map's rows | directly |
 
 ### Connection
 
-A personal access token node with no `credentialMap` holds no token. Its service declares
-the shared `github` credential type with `when` (`authType` `pat`, `credentialMap` empty),
-so such a node uses a **GitHub connection** chosen in **Settings > Agent Connections** (by a
-person, a team or the workspace). The connection holds the personal access token; the
-egress proxy writes it into each request as `Authorization: Bearer`, and the node sends
-every request, `graphql` included, to the proxy with no `Authorization` header of its own.
-A GitHub App node, and a node with a `credentialMap`, ask for no connection and run as
-before.
+A personal access token node with no `credentialMap` holds no token in its config. Its
+service declares the shared `github` credential type with `when` (`authType` `pat`,
+`credentialMap` empty), so such a node uses a **GitHub connection** chosen in **Settings >
+Agent Connections** (by a person, a team or the workspace). When the node starts it fetches
+the connection's personal access token from the server, once, and sends it to GitHub as
+`Authorization: Bearer` like any other token. A connection changed later is used when the
+node next starts. A GitHub App node, and a node with a `credentialMap`, ask for no
+connection and run as before.
 
-- **What the connection allows:** the `github` type lets through the requests this node's
-  tools send (the repository, issue, pull request, review, release, workflow, commit,
-  organization, user and search paths, and `POST /graphql`), each also under
-  `/repositories/<id>/`, where GitHub redirects a renamed or transferred repository. The
-  proxy points that redirect back at itself, so the followed request is judged the same
-  way. App-only calls (`GET /app`, `installation_repos`) are not among them: they need a
-  GitHub App.
-- **What the connection does not narrow:** no rule can read a GraphQL body, so `POST /graphql`
-  is not narrowed by the allow list: through GraphQL the connection reaches everything the
-  token can, in every repository and organization the token reaches (private repositories,
-  the owner's emails and organizations, and any mutation the token allows). The node's own
-  mutation check (`readOnly`, `graphqlAllowMutations`) runs in the node, not at the proxy.
-  The REST list has no per-repository scope either: each allowed call reaches every
-  repository the token can, not only `defaultRepo`. Give the token only the repositories
-  and permissions the node should have (a fine-grained token limited to them).
-- **A refusal by the proxy** is named in the proxy's own words (`GitHub request refused by
-  the egress proxy: ...`), which name the connection's type and what was refused, never a
-  value. It is read before anything else in the answer, so it is never taken for a GitHub
-  rate limit and never retried; a write the proxy refused was not applied. A request GitHub
-  broke off after the proxy had begun to send it (the proxy's `upstream_broken` or
-  `upstream_slow`) is no refusal: a write then says it may or may not have been applied, and
-  is not retried. A redirect to another host than the proxy is not followed (`GitHub request
-  not sent: ...`).
-- **A ref with a slash or a `%`** (`release/next`, `100%`) on `repo_tree`: the proxy refuses
-  an escaped `/` or `%` in a path, so the node first resolves the ref to its commit SHA and
-  reads the tree by that SHA (one request more; `data.sha` is that commit SHA, as before): a
-  slashed ref with `GET /repos/{owner}/{repo}/commits/{ref}`, a ref holding `%` with
-  `GET /repos/{owner}/{repo}/commits?sha={ref}&per_page=1`, where it is a query value the
-  proxy's path check never reads. Directly to GitHub the ref is sent escaped, as before.
-- **A file path with `%2F`** (`src%2Fmain.py`) on the connection is sent with that escape as
-  the `/` GitHub reads it as (a git file name cannot hold a slash), after the traversal
-  check has refused a dot or empty segment; directly to GitHub it is sent as given.
+- **What the connection reaches:** everything the token can, in every repository and
+  organization the token reaches. The node's own checks (`readOnly`,
+  `graphqlAllowMutations`, the tool allowlist) still apply. Give the token only the
+  repositories and permissions the node should have (a fine-grained token limited to them).
 - **Saved pipes:** a pipe saved with a `token` and no `credentialMap`, an old-profile pipe
   included, converts with the token dropped and a notice that names no value; create a
   GitHub connection with that token and choose it for the node. A pipe with a

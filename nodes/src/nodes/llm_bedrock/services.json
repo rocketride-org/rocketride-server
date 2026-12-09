@@ -95,6 +95,28 @@
 			"description": "Model id exactly as the provider names it",
 			"required": true
 		},
+		// The provider of a custom model given as an ARN (a provisioned, custom or imported model, or an
+		// application inference profile): Bedrock words each provider's request and reply its own way, and an
+		// ARN does not say whose model it is. A model id names its provider itself, so this is read for an
+		// ARN only. The choices are the providers whose replies the Bedrock client reads
+		"llm_bedrock.custom.modelProvider": {
+			"param": true,
+			"tool": false,
+			"type": "string",
+			"title": "Model provider",
+			"description": "For a model id that is an ARN only: whose model it is. A model id such as anthropic.claude-... names its provider itself.",
+			"enum": [
+				["anthropic", "Anthropic"],
+				["amazon", "Amazon"],
+				["cohere", "Cohere"],
+				["deepseek", "DeepSeek"],
+				["meta", "Meta"],
+				["mistral", "Mistral AI"],
+				["openai", "OpenAI"],
+				["qwen", "Qwen"],
+				["writer", "Writer"]
+			]
+		},
 		"llm_bedrock.custom.modelTotalTokens": { "param": true, "tool": false, "type": "number", "title": "Tokens", "description": "Total Tokens", "minimum": 1, "default": 256000 },
 		"llm_bedrock.custom.modelOutputTokens": {
 			"param": true,
@@ -247,7 +269,7 @@
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": ["llm_bedrock.customModel", "llm_bedrock.custom.modelTotalTokens", "llm_bedrock.custom.modelOutputTokens"]
+					"properties": ["llm_bedrock.customModel", "llm_bedrock.custom.modelProvider", "llm_bedrock.custom.modelTotalTokens", "llm_bedrock.custom.modelOutputTokens"]
 				}
 			}
 		},

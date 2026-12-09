@@ -26,138 +26,88 @@
 # ------------------------------------------------------------------------------
 from typing import Any, Dict, Mapping
 
-from rocketlib import warning
-
 from ai.common.store import StoreGlobalBase
 
 # How long one request to Qdrant may take, in seconds
 REQUEST_TIMEOUT = 60
 
-# The version check's words, as qdrant_client's own check says them
-NO_SERVER_VERSION = 'Failed to obtain server version. Unable to check client-server compatibility.'
-INCOMPATIBLE = (
-    'Qdrant client version {client} is incompatible with server version {server}. '
-    'Major versions should match and minor version difference must not exceed 1.'
-)
-
-
-def warn_if_incompatible(client: Any) -> None:
-    """
-    Warn when the Qdrant server's version is one this client does not support, as qdrant_client's own check does.
-
-    The server's version comes from ``GET /`` on the control's client, so
-    the request carries the proxy's hooks like every other. The SDK's own
-    check (``check_compatibility``) sends it with a bare ``httpx.get``,
-    which takes none of the client's TLS or proxy settings, so it stays
-    off. Like the SDK's, the check only warns and never raises: a server
-    that does not answer, or answers with no version, is reported as such.
-
-    Args:
-        client: The control's Qdrant client.
-    """
-    try:
-        from importlib.metadata import version
-
-        from qdrant_client.common.version_check import is_compatible
-
-        client_version = version('qdrant-client')
-        server_version = client.info().version
-    except Exception:
-        warning(NO_SERVER_VERSION)
-        return
-    if not server_version:
-        warning(NO_SERVER_VERSION)
-    elif not is_compatible(client_version, server_version):
-        warning(INCOMPATIBLE.format(client=client_version, server=server_version))
-
 
 class IGlobal(StoreGlobalBase):
-    """
-    The control's Qdrant client and its stores.
-
-    The node holds no address and no key: its service declares a ``qdrant``
-    credential, so the server resolves the connection its caller's levels
-    chose and the node reaches Qdrant through the egress proxy, which sends
-    each request to the connection's URL with its API key written in. One
-    client per control, built in ``beginGlobal`` and shared by every store
-    this control opens.
-    """
+    """The Qdrant client of one caller, built from the node's ``qdrant`` connection, and the stores on it."""
 
     serverName: str = 'qdrant'
 
-    # The control's client, aimed at the egress proxy; None outside beginGlobal..endGlobal
-    client: Any = None
+    CREDENTIAL_TYPE = 'qdrant'
 
-    def beginGlobal(self) -> None:
-        """Start the store cache, build the control's Qdrant client, and check the server's version beside the start."""
-        super().beginGlobal()
-        self.client = self._connect()
-        # In the background, as the SDK's own check ran: the start never waits on it
-        self.process.thread(warn_if_incompatible, self.client, name='qdrant-version-check', daemon=True)
+    # Its connection lists the collections it may reach, and a call names one
+    CREDENTIAL_TARGET = 'collection'
 
-    def _connect(self) -> Any:
-        """
-        Build the Qdrant client for this control's connection, aimed at the egress proxy.
-
-        REST only (``prefer_grpc=False``): the proxy allows a request by its
-        path (``/collections/<a collection the connection lists>/...``), and
-        gRPC carries the collection inside its message, where no path rule
-        can read it. ``qdrant_client`` builds its own ``httpx.Client`` from
-        the keyword arguments it does not know, so the proxy's hooks ride
-        there: ``auth`` adds the node's label and the engine's token to each
-        request, the request hook strips them from any request that leaves
-        the proxy's origin, ``verify`` is the hop's TLS setting and
-        ``trust_env`` is off so the request is not tunnelled through the
-        engine's ``HTTPS_PROXY``.
-
-        No ``api_key`` is given: the proxy drops any ``api-key`` header a
-        client sends and writes the connection's own (none for a keyless
-        connection), and the client warns about a key on the plain-HTTP hop
-        to the proxy. ``port=None`` keeps the client from adding Qdrant's
-        6333 to a proxy URL that names no port. The SDK's version check is
-        off: it sends ``GET /`` with a bare ``httpx.get`` that takes none of
-        these settings; :func:`warn_if_incompatible` makes the same check on
-        this client instead (the type allows exactly ``GET /``).
-
-        Returns:
-            The client.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the control has no connection.
-        """
-        # Imported here: the driver loads its requirements, and the validator
-        # path must not; the egress hooks are part of the engine's own process
-        from ai.egress.client import EgressAuth
+    def _build_client(self, creds: Any) -> Any:
+        """Build the Qdrant client from the connection's URL, its key if it has one, and its CA if it names one."""
+        # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
+        # roots, the server's outbound CA and the connection's own CA
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         from .qdrant import QdrantClient
 
-        credential = self.server.credential()
-        auth = EgressAuth(credential)
+        url = str(creds.fields['url'])
+        key = str(creds.fields.get('apikey') or '').strip() or None
+        if key and _in_clear(url):
+            # The SDK only warns; a key crossing a network unencrypted is the connection's own undoing
+            raise Exception(
+                'This Qdrant connection would send its API key in clear text: its URL is http://, not '
+                'https://, to a server that is not this machine. Use https for it, or clear its API key.'
+            )
+        ca = str(creds.fields.get('caCertificate') or '').strip()
         return QdrantClient(
-            url=credential.url,
-            port=None,
+            url=url,
+            api_key=key,
             prefer_grpc=False,
             timeout=REQUEST_TIMEOUT,
+            # qdrant_client passes what it does not take itself to httpx: nothing from the engine's environment,
+            # the operator's outbound proxy, and the usual roots with the operator's CA and the connection's own
+            # beside them, as every other converted node builds its client
+            **httpx_kwargs(extra_pem=ca),
+            cookies=no_cookies(),
+            # The SDK's version check runs on a thread of its own with a bare httpx.get, which follows the
+            # environment's proxy and sends the connection's API key with it; the node never needs the check
             check_compatibility=False,
-            auth=auth,
-            event_hooks={'request': [auth.on_request]},
-            verify=credential.verify,
-            trust_env=False,
         )
 
-    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any]):
-        """Return the driver's Store on the control's client, imported lazily so the validator path never loads the driver."""
+    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
+        """Return the driver's Store on the caller's client."""
         from .qdrant import Store
 
-        return Store(logical_type, config, bag, self.client)
+        return Store(logical_type, config, bag, client)
 
-    def endGlobal(self) -> None:
-        """Drop every cached store, then close the control's client."""
-        super().endGlobal()
-        client, self.client = self.client, None
-        if client is not None:
-            try:
-                client.close()
-            except Exception:
-                # A client that will not close cleanly is still let go
-                pass
+
+def _in_clear(url: str) -> bool:
+    """
+    Whether a key sent to this URL would cross a network unencrypted: plain HTTP to another machine.
+
+    A Qdrant on this machine over plain HTTP is how the node has always been
+    run in development, and nothing leaves the host, so a key is allowed
+    there. Anywhere else, http:// means the key is readable in transit.
+
+    Args:
+        url: The connection's URL.
+
+    Returns:
+        True when the key would be sent in clear text.
+    """
+    import ipaddress
+
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    if parts.scheme != 'http':
+        return False
+    host = (parts.hostname or '').strip().lower()
+    if host in ('localhost', '::1'):
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        # A name that is not an address, and not localhost: it resolves somewhere else
+        return True

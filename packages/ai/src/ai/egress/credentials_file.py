@@ -22,13 +22,13 @@
 # =============================================================================
 
 """
-The OSS keyring: credentials in a file the server owns (egress proxy plan §4).
+The OSS keyring: credentials in a file the server owns.
 
 On OSS the server keeps its keyring in ``credentials.json``; the SaaS extension
 registers its database backend in this one's place. Only the server reads and
-writes the file. Engines and nodes never see it, its key or anything decrypted
-from it: the egress proxy asks :meth:`FileKeyringBackend.secret` for a key at
-the moment it swaps a label for it.
+writes the file. Engines and nodes never see it or its key: the server's
+credential fetch asks :meth:`FileKeyringBackend.secret` for a connection's
+secret fields and hands a node only its own connection's fields.
 
 The file:
 
@@ -107,10 +107,11 @@ The file:
   see; a published pipeline's requirements have none and are the org's.
 - **Scopes** of an account are what it allows: catalog short names and
   targets (a collection's name), each non-empty printable text that is one
-  path segment the egress proxy can match (``rules.usable_target``: no
-  ``/``, ``\\``, ``%`` or dot segment; a server decodes ``%`` before it
-  routes, so ``a%62`` would reach ``ab``). Another is refused as it is
-  given; one read from the file is kept, and the proxy never matches it.
+  path segment the shared scope rule can match (``ai.common.scopes``,
+  ``usable_target``: no ``/``, ``\\``, ``%`` or dot segment; a server
+  decodes ``%`` before it routes, so ``a%62`` would reach ``ab``). Another
+  is refused as it is given; one read from the file is kept, so the keyring
+  still opens and an operator can remove it, and the rule never matches it.
 - **Writes** go to a temporary file in the same folder, are flushed to disk and
   swapped in with ``os.replace``, under an exclusive lock on
   ``credentials.json.lock`` (and a thread lock), so a crash or two writers
@@ -164,8 +165,8 @@ from typing import (
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .keyring import AccountRef, ScopeEdit, connection_id_from, secret_fields
-from .rules import target_refusal, usable_target
+from .keyring import AccountRef, RowCheck, ScopeEdit, connection_id_from, secret_fields
+from ai.common.scopes import target_refusal, usable_target
 
 if TYPE_CHECKING:
     from .origins import KeyGuard
@@ -190,8 +191,8 @@ SCOPE_KINDS = ('user', 'team', 'org')
 #: :meth:`~FileKeyringBackend.secret`.
 ACTIVE = 'active'
 
-#: Every status an account may have. ``auth_required`` is the one the proxy
-#: flips an OAuth account to when its refresh token is refused (plan §6.1).
+#: Every status an account may have. ``auth_required`` marks a sign-in to
+#: renew (an OAuth refresh refused), never one a person sets.
 STATUSES = ('active', 'disabled', 'auth_required')
 
 # An account name travels inside labels, so it follows the label's rule (label.py)
@@ -283,7 +284,7 @@ class AccountNotFound(CredentialsError, KeyError):
 
 
 class AccountInactive(AccountNotFound):
-    """The account exists but is not active: to the proxy, as good as gone, so its secret is not handed out."""
+    """The account exists but is not active: as good as gone, so the credential fetch never hands out its secret."""
 
 
 @dataclass(frozen=True)
@@ -492,13 +493,17 @@ def _check_scopes(value: Any) -> List[str]:
 
 def _check_given_scopes(value: Any) -> List[str]:
     """
-    Check the scopes a management call gives an account: what it allows, which the egress proxy grants.
+    Check the scopes a management call gives an account: what it allows, by the shared scope rule.
 
-    A scope the egress proxy could never match in a request's path
-    (:func:`~ai.egress.rules.usable_target`: ``/``, ``\\``, ``%``, a dot
-    segment) is refused, with the refusal every place that takes a target
-    gives. The file's own scopes are read without this check, so a keyring
-    holding one stored before it still opens; the proxy never matches it.
+    The rule is :mod:`ai.common.scopes`, which decides what a connection's
+    scopes admit (:func:`~ai.common.scopes.scopes_admit`). A scope it could
+    never match (:func:`~ai.common.scopes.usable_target`: ``/``, ``\\``,
+    ``%``, a dot segment) is refused on save, with the refusal every place
+    that takes a target gives (:func:`~ai.common.scopes.target_refusal`).
+    The file's own scopes are read without this check, so a keyring holding
+    one stored before it still opens and an operator can remove it; it
+    admits nothing, because a node's target that is not usable is refused at
+    start with the same refusal.
 
     Args:
         value: The value given; None is no scopes.
@@ -507,7 +512,7 @@ def _check_given_scopes(value: Any) -> List[str]:
         The scopes, sorted and without repeats.
 
     Raises:
-        CredentialsInvalid: As :func:`_check_scopes`, or a scope the proxy cannot match.
+        CredentialsInvalid: As :func:`_check_scopes`, or a scope the scope rule cannot match.
     """
     scopes = _check_scopes(value)
     if not all(usable_target(scope) for scope in scopes):
@@ -521,7 +526,7 @@ def _check_scope_edit(edit: Any, scopes: Any) -> Optional[ScopeEdit]:
 
     What it adds is checked as any scope given is (:func:`_check_given_scopes`).
     What it removes needs only to be names: removing a scope stored before
-    that check (one the proxy never matches) is how it goes.
+    that check (one the scope rule never matches) is how an operator removes it.
 
     Args:
         edit: The edit given, or None.
@@ -606,7 +611,9 @@ def _check_secret(value: Any) -> str:
             connection's, is one). The message says which, never what the
             value was. Several members are one secret: a database login's
             password and its read-only user's, an S3 key's session token;
-            the proxy reads every member a row holds.
+            a node is handed every member a row holds, except that a login
+            with a read-only user is handed a tier's user and password only
+            when the row's scopes grant that tier (``write``, ``read``).
     """
     if not isinstance(value, str) or not 0 < len(value) <= _MAX_SECRET:
         raise CredentialsInvalid('secret', f'A secret is text of 1 to {_MAX_SECRET} characters')
@@ -618,7 +625,7 @@ def _check_secret(value: Any) -> str:
     except UnicodeEncodeError:
         raise CredentialsInvalid('secret', 'A secret is text that can be written as UTF-8') from None
 
-    # The proxy reads what it opens with the same definition, so a secret
+    # The credential fetch reads what it opens with the same definition, so a secret
     # accepted here is one a node can use, not one that fails on first use.
     # It checks the members as decoded too: a JSON escape can spell in ASCII
     # an unpaired surrogate the check above never sees
@@ -1575,7 +1582,8 @@ class FileKeyringBackend:
             secret: The credential's secret fields (its key, password, private
                 key or refresh token) as one JSON object's text, each member
                 non-empty text (``{"apikey": "..."}``), as many members as the
-                type has secret fields (the proxy reads every one).
+                type has secret fields (a node is handed every one, but a
+                login with a read-only user only the tiers its scopes grant).
             origin: The destination the secret may be sent to.
             fields: Non-secret settings (host, port, region, ...).
             scopes: The scopes the credential holds.
@@ -1631,6 +1639,7 @@ class FileKeyringBackend:
         status: Optional[str] = None,
         scope_edit: Optional[ScopeEdit] = None,
         key_guard: Optional[KeyGuard] = None,
+        row_check: Optional[RowCheck] = None,
     ) -> StoredAccount:
         """
         Change an account. Each argument left as None keeps its value.
@@ -1663,6 +1672,12 @@ class FileKeyringBackend:
                 still replaces a secret that does not open. Never given with
                 ``origin``: the guard reads where the key goes with the
                 origin the account was saved with.
+            row_check: A check of the account as this write will keep it
+                (keyring.RowCheck): called inside this write, under the file's
+                lock, once the change is applied and the secret sealed, with
+                the account and a reader of the secret fields it would hold.
+                What it raises is raised as it came, and the file is not
+                written.
 
         Returns:
             The account as it is now, without its secret.
@@ -1735,6 +1750,12 @@ class FileKeyringBackend:
             if secret is not None or renamed:
                 key = self._master_key(doc, create=False)
                 _seal(key, row, secret if secret is not None else self._open(key, old))
+            if row_check is not None:
+                # The account as this write would keep it, and its secret fields opened only if asked:
+                # a rotation's new ones, else those it keeps
+                row_check(
+                    _stored(row), lambda: secret_fields(self._open(self._master_key(doc, create=False), row)) or {}
+                )
             accounts = [row if account['id'] == row_id else account for account in doc.accounts]
             return _Doc(doc.key_id, accounts, doc.choices, doc.requirements), _stored(row)
 

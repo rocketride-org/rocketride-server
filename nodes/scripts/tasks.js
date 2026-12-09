@@ -30,7 +30,6 @@
  *   clean - Remove build artifacts
  */
 const path = require('path');
-const os = require('os');
 const fs = require('fs');
 const crypto = require('crypto');
 const AdmZip = require('adm-zip');
@@ -53,6 +52,8 @@ const {
 	splitPytestOpts,
 	pytestPatternArgs,
 	withoutXdistArgs,
+	capXdistArgs,
+	cappedWorkers,
 	hasDistMode,
 	collectPytestReport,
 	parallel,
@@ -85,7 +86,7 @@ const PACKAGES_DIR = path.join(DIST_ROOT, 'nodes');
 const REQUIREMENTS_DIR = path.join(DIST_DIR, 'node-requirements');
 
 // The index format the engine reads; bump it when that format changes
-const NODES_CONTRACT = 1;
+const NODES_CONTRACT = 2;
 
 // The node the engine itself needs stays in the server; so do the C++ ones
 const SERVER_NODES = new Set(['core']);
@@ -398,6 +399,8 @@ function makeRunPytestAction(options = {}) {
 				const bracket = ctx.brackets?.['node-test-server'];
 				if (!bracket?.serverUri) throw new Error('node-test-server bracket missing — server did not start');
 				testEnv.ROCKETRIDE_URI = bracket.serverUri;
+				// The live suites that deploy and write on a server run only when told it is a test server (this one)
+				testEnv.RR_TEST_LIVE_SERVER = '1';
 				// A test that checks what a run left on disk looks in the store this server uses
 				if (bracket.storeUrl) testEnv.RR_STORE_URL = bracket.storeUrl;
 			} else if (options.taskserver) {
@@ -429,7 +432,8 @@ function makeRunPytestAction(options = {}) {
 
 			// Additional pytest options from --pytest="-s -v"; the collect-only
 			// modes run in one process, so xdist options are dropped for them.
-			extraArgs.push(...(mode === 'run' ? pytestTokens : withoutXdistArgs(pytestTokens)));
+			// A worker count given there is held to MAX_TEST_WORKERS.
+			extraArgs.push(...(mode === 'run' ? capXdistArgs(pytestTokens) : withoutXdistArgs(pytestTokens)));
 
 			// Allow filtering tests by marker or pattern
 			const markers = options.markers;
@@ -443,14 +447,13 @@ function makeRunPytestAction(options = {}) {
 			} else if (mode === 'list-skipped') {
 				extraArgs.push(`--list-skipped=${options.listSkipped}`);
 			} else {
-				// Parallel execution via pytest-xdist. Defaults to min(cpus, 8) when the
-				// flag is not set: empirically, cloud-LLM rate limits + node-subprocess
-				// fan-out make >8 workers counterproductive on this test shape. Explicit
-				// values (numeric or 'auto') pass through; 'off'/'0' disables xdist.
-				const parallelRaw = options.pytestParallel ?? String(Math.min(os.cpus().length, 8));
-				const parallelVal = String(parallelRaw).trim().toLowerCase();
+				// Parallel execution via pytest-xdist: 'auto' when the flag is not set, a
+				// number or 'auto' when it is, each held to MAX_TEST_WORKERS
+				// (scripts/lib/test-workers.js: a number capped, 'auto' through
+				// --maxprocesses unless one is given); 'off'/'0' disables xdist.
+				const parallelVal = cappedWorkers(options.pytestParallel ?? 'auto').trim().toLowerCase();
 				if (parallelVal && parallelVal !== 'off' && parallelVal !== '0') {
-					extraArgs.push('-n', parallelVal);
+					extraArgs.push(...capXdistArgs(['-n', parallelVal], extraArgs));
 					// Honor @pytest.mark.xdist_group (set in conftest._params): heavy
 					// tests (requiresHardware) share lanes, each lane on one worker, so
 					// they don't OOM-crash workers. The marker is ignored under other
@@ -492,6 +495,25 @@ function makeRunPytestAction(options = {}) {
 			await runPytest({
 				engine: ENGINE,
 				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_lint_node_code.py'),
+				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
+			});
+
+			// No name defined twice in one module or class body, private names
+			// included: ruff's F811 exempts every name starting with "_", and a
+			// merge once left a method doubled that way. Static.
+			await runPytest({
+				engine: ENGINE,
+				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_no_duplicate_definitions.py'),
+				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
+			});
+
+			// The connection-form lint: each rule's fixture, and every catalog form
+			// clean - including that every property name a service file names
+			// resolves without the central credentials file, which is what the
+			// removal of that file is gated on. Static, like the one above.
+			await runPytest({
+				engine: ENGINE,
+				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_lint_node_forms.py'),
 				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
 			});
 		},

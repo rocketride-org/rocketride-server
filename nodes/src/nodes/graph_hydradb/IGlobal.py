@@ -24,25 +24,21 @@
 """
 Global (connection-level) state for the HydraDB database node.
 
-Reads the resolved config and builds the HydraDB REST client on the node's
-connection at the egress proxy. Building the client performs no network I/O.
-
-The node holds no key: its service declares a ``hydradb`` credential, so the
-server resolves the connection the caller's levels chose, and the client
-reaches HydraDB through the egress proxy, which writes the connection's key
-into each request. The endpoint is the connection's too: HydraDB's public API,
-or a private deployment at the connection's Custom endpoint.
+Reads the resolved config, fetches the node's ``hydradb`` connection when the
+pipeline starts and builds the HydraDB REST client from its key: HydraDB's
+public API, or a private deployment at the connection's Custom endpoint (with
+its CA, when it names one). Building the client performs no network I/O.
 """
 
 from __future__ import annotations
 
 from typing import Any, Optional
 
+import httpx
+
 from rocketlib import IGlobalBase
 
-from ai.egress.client import http_client
-
-from .hydradb_client import HydraDBClient
+from .hydradb_client import DEFAULT_BASE_URL, HydraDBClient
 
 
 class IGlobal(IGlobalBase):
@@ -50,6 +46,8 @@ class IGlobal(IGlobalBase):
 
     client: Optional[HydraDBClient] = None
     database: str = ''
+    #: The collection every call reads and writes in, trimmed (the node's setting, never a call's)
+    collection: str = ''
     _http_client: Any = None
 
     # ------------------------------------------------------------------
@@ -57,12 +55,13 @@ class IGlobal(IGlobalBase):
     # ------------------------------------------------------------------
 
     def beginGlobal(self) -> None:
-        """Build the HydraDB client on the node's connection at the egress proxy (no network I/O here).
+        """Fetch the node's HydraDB connection and build the client from its key (no network I/O here).
 
         The schema marks the database required, so the resolver has refused a
-        config without one. The collection and the result count are per-call
-        parameters: every client method takes the collection per call, so the
-        instance passes its own.
+        config without one. The collection is the node's setting too, read here
+        once, so a call cannot point the node at another collection; the
+        instance passes it to every client method. The result count is a
+        per-call parameter.
 
         The node reads no environment variable (R427). An engine whose
         environment still names a private deployment in HYDRA_DB_BASE_URL, which
@@ -70,18 +69,43 @@ class IGlobal(IGlobalBase):
         server (task_engine ``CONST_ENGINE_ENV_REFUSALS``), never here.
 
         Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
+            ValueError: The configured collection is absent or blank after
+                trimming; the start fails before the connection is fetched.
         """
+        # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
+        # roots, the server's outbound CA and the connection's own CA
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import ssl_context
+
         config = self.config
 
         self.database = config.database.strip()
 
-        # Step 1: the connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The collection is the node's setting, not a param: a call cannot widen the node to
+        # another collection. An absent, None or blank value fails the start rather than let the
+        # client fall back to HydraDB's 'default' collection
+        collection = config.get('collection')
+        self.collection = collection.strip() if isinstance(collection, str) else ''
+        if not self.collection:
+            raise ValueError('graph_hydradb: the Collection setting is required: name the collection every call uses')
 
-        # Step 2: one httpx client carrying the proxy's hooks, its base URL the
-        # connection's at the proxy, shared by every call of this control
-        self._http_client = http_client(credential)
+        # The connection's key, and its private deployment and that deployment's CA when it names them
+        creds = self.server.credentials('hydradb')
+        fields = creds.fields
+        # The deployment's CA and the server's outbound CA are trusted beside the usual roots, never instead of
+        # them: the machine's store for a private deployment that names its CA (as before), certifi's otherwise
+        ca = str(fields.get('caCertificate') or '')
+        verify = ssl_context(system_store=bool(ca), extra_pem=ca)
+
+        # One httpx client, its base URL the connection's endpoint and the key on every request, shared by every
+        # call of this control
+        self._http_client = httpx.Client(
+            trust_env=False,
+            cookies=no_cookies(),
+            base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
+            headers={'Authorization': f'Bearer {fields["apikey"]}'},
+            verify=verify,
+        )
         self.client = HydraDBClient(self.database, self._http_client)
 
     def endGlobal(self) -> None:

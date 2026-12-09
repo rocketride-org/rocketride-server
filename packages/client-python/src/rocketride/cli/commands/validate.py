@@ -42,6 +42,7 @@ import os
 import sys
 from typing import Any, Dict, List, Optional
 
+from ..._json_numbers import parse_finite_float, reject_json_constant
 from ..utils.common import connect_client, run_cli_command
 from ..utils.output import Output
 
@@ -106,8 +107,16 @@ def _load_pipeline(file_path: str) -> Dict[str, Any]:
 
     try:
         with open(file_path, 'r', encoding='utf-8') as handle:
-            parsed = json.load(handle)
+            # One numeric policy, shared with the `.pipe` reader in `pipediff`: the named
+            # constants AND the literals that overflow to them. `JSON.parse` in the TypeScript
+            # client raises on `Infinity`, so a file this accepted was a syntax error to the other
+            # client; and `1e400`, which parse_constant never sees, arrives as `inf` just the same.
+            parsed = json.load(handle, parse_float=parse_finite_float, parse_constant=reject_json_constant)
     except json.JSONDecodeError as err:
+        raise ValueError(f'Invalid JSON in {file_path}: {err}') from err
+    except ValueError as err:
+        # What the numeric policy raises. JSONDecodeError is itself a ValueError, so this clause
+        # comes second; without it the refusal would escape bare and name no file.
         raise ValueError(f'Invalid JSON in {file_path}: {err}') from err
     except OSError as err:
         raise ValueError(f'Cannot read {file_path}: {err}') from err

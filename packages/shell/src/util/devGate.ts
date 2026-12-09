@@ -391,10 +391,10 @@ export function isRelayBounceTarget(origin: string): boolean {
 //      creator's origin) — and (b) the debug tab it opened with window.open —
 //      the sender is the OPENER, e.origin again the shell's own origin.
 //
-// Nobody else is a sender. A SAME-ORIGIN sender is safe to trust because the
-// attacker's page cannot be same-origin: e.origin is the origin of the
-// sender's document as the browser knows it, an attacker page on another
-// site has a different one, and one that can run script ON the shell's origin
+// Nobody else is a sender. A SAME-ORIGIN sender is safe to trust because a
+// page of another site is never same-origin: e.origin is the origin of the
+// sender's document as the browser knows it, a page on another site has a
+// different one, and one that can run script ON the shell's origin
 // has already won (it can read the session token from localStorage itself).
 //
 // The closed set is therefore exactly: `vscode-webview://<id>` as PARENT only,
