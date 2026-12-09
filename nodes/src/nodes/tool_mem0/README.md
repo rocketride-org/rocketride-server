@@ -30,7 +30,7 @@ Pipeline agents address these functions as `<node id>.<function>`, where the nod
 
 ## Configuration
 
-`api_key` is required, normally as a `${ROCKETRIDE_MEM0_APIKEY}` reference to the account variable
+`api_key` is required, written in the node's API Key setting (a secure field)
 (there is no process-environment fallback); a scope is required to store and recall. The full
 field set is in the [Schema](#schema) section below and in `services.json`.
 
@@ -70,7 +70,7 @@ fire-and-forget. `search` returns ranked rows (handled whether the API returns a
 ### Credentials
 
 Get an API key (`m0-…`) from [app.mem0.ai](https://app.mem0.ai) → API Keys. Never commit keys:
-put a `${ROCKETRIDE_MEM0_APIKEY}` reference in the API Key field and keep the value in the account variable.
+write the key in the API Key field, a secure setting of the node.
 
 ## Upstream docs
 

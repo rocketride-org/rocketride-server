@@ -193,11 +193,10 @@ Each entry is one of:
   `scopes`.
 - **`type: "upload"`** — a file upload; `"options": {"accept": "..."}`
   restricts the accepted file type.
-- **`env`** — names the account variable that supplies the value, e.g.
-  `"env": "ROCKETRIDE_OURA_TOKEN"`. Independent of `secret`: it is what lets
-  an agent wire the node up without handling the value itself. Set it on the
-  node's own definition (a shared one describes the field's shape, the
-  variable is per-node): `{"base": "vector.apikey", "env": "ROCKETRIDE_QDRANT_APIKEY"}`.
+- **`env`** — never declared: no field names a variable its value would be
+  filled from (no pipeline takes a `${...}` placeholder), and the forms lint's
+  `env-variable` rule refuses one. A secret belongs in the node's connection
+  (`credentials`); any other value is written in the setting.
 - **`param`** — `"param": true` makes the property a per-call parameter: a
   pipeline may expose it in its `parameters` map, and each call may then send
   its own value, which the node reads from `self.settings` (never
@@ -252,7 +251,7 @@ server takes a pin only when it is exactly one the rule makes: the pin's key
 is read back through `key`, and the rule over the values read must give that
 very key and those very store patterns, so a pin of an author's own making
 (another store's key, wider store patterns) gives no key, and a log line says
-so. A pin with no `store` (a key set from a `${ROCKETRIDE_*}` variable) takes
+so. A pin with no `store` takes
 the store the rule makes from its key, only when every way the key reads back
 through `key` makes the same store and the search ends within its bound; a key
 that reads back two ways (an Azure suffix ending in `/`) takes none, and gives
@@ -332,7 +331,7 @@ Change a type, or convert a node onto a new one, in one pass over:
    `tools/sync_models/test/test_new_providers.py`: a node on a connection takes
    no `apikey` or endpoint from `extra_profile_fields`.
 6. The node's own side: its `services.json` (`credentials`, `test.connection`,
-   `legacy`, no `env` on a moved field), `nodes/test/framework/pipeline.py`
+   `legacy`, no `env` on any field), `nodes/test/framework/pipeline.py`
    (its mock key goes), `nodes/test/test_c26_*_params.py` (no stored key),
    `examples/*.pipe` and `docs/agents/context/ROCKETRIDE_PIPELINES.md` (no key
    or endpoint in a shown config). A test that borrows a shipped node for the
@@ -387,11 +386,11 @@ keep working with none:
   empty because the resolver keeps a string as stored (only a credential
   type's secret is trimmed) and a node reads whitespace as no value. It may
   sit beside texts: `["x", null]` holds for `"x"` or for an empty key.
-- **A `${ROCKETRIDE_X}` reference** is kept unexpanded when the server
-  decides, and it is a set value like any other, compared as its text: it is
-  never empty, so `null` does not hold for it, and no enum value is it. A
-  Slack pipe whose `webhookUrl` is `${ROCKETRIDE_SLACK_WEBHOOK_URL}` is in
-  webhook mode, so `{"webhookUrl": [null]}` does not apply to it.
+- **A written value** is what the server decides on: no pipeline takes a
+  `${...}` placeholder. A Slack pipe whose `webhookUrl` is written in its
+  Incoming Webhook URL setting is in webhook mode, so `{"webhookUrl": [null]}`
+  does not apply to it; one that leaves the setting empty runs as a bot on its
+  Slack connection.
 - **A secret setting** (`"secret": true`): a `when` lists only `[null]` for
   it (whether it is set); its text is never compared. It is set only by a
   value in the config's tree. A `secureParameters` block an earlier version
@@ -433,7 +432,8 @@ A node that uses `when` is pinned with the rest of its type: item 9 of the
 
 `nodes/src/nodes/tool_oura/services.json` is a small complete example:
 metadata + a local `propertyDefinitions` block + a flat `properties` list,
-including a `secret` field wired to an account variable through `env`.
+including a `secret` field that, left empty, the node's Oura connection
+(`credentials`) stands in for.
 
 `nodes/src/nodes/store_qdrant/services.json` is the larger one: `lanes` +
 local `propertyDefinitions` that alias global `vector.*` properties under

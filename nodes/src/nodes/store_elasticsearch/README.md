@@ -119,7 +119,7 @@ The API key is the connection's, kept encrypted in the server's keyring. The nod
 
 A pipe saved with an Elastic Cloud profile before the node took a connection converts when it is opened, validated, started or published: its API key is dropped, with a notice that names nothing of it, and its host and port are dropped with a notice naming each, so you can make the connection for that deployment. A Hosted pipe that kept the default port reached the deployment on 9243: put `:9243` in the connection's URL. A self-managed pipe keeps its host and port.
 
-The node no longer reads `ROCKETRIDE_ELASTICSEARCH_APIKEY`. A pipe whose API key was `${ROCKETRIDE_ELASTICSEARCH_APIKEY}` (from a `.env` or an account variable) loses it on conversion, and the conversion's notice for its deployment names the variable: put that key on the Elasticsearch connection.
+The node no longer reads `ROCKETRIDE_ELASTICSEARCH_APIKEY`. A pipe whose API key came from that variable (as a placeholder) loses it on conversion, and the conversion's notice for its deployment names the variable: put that key on the Elasticsearch connection.
 
 What changes on the Elastic Cloud profiles: saving warns about an index whose name starts with `.` (Elasticsearch reserves such names for hidden and system indices); a key limited to the node's index keeps the node off them. On every profile the node's tile shows the deployment type instead of the host and port. Everything else the node did, it still does.
 
