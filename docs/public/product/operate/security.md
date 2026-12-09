@@ -80,6 +80,9 @@ No `AWS_*` variable reaches a task by default: the engine's AWS identity
 (boto3's environment chain: keys, profile, web-identity role, container
 credentials) is the engine's, not a pipeline's. On a self-hosted engine you
 can opt names in with `RR_SUBPROCESS_ENV` (`AWS_REGION`, or `AWS_*`).
+These rules, and the stricter ones below, are what the engine passes: under
+`--runtime=k8s` the cluster can add variables of its own to a task's pod (see
+[Tasks in containers](/operate/self-hosting/task-containers#what-the-cluster-needs)).
 
 A hosted engine, and any task that shares the engine's host, is stricter,
 whatever `RR_SUBPROCESS_ENV` says:

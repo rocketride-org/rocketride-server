@@ -149,7 +149,9 @@ address and `RR_STORE_SECRET_KEY` stay in the engine (see
 `RR_STORE_SECRET_KEY` takes its keys from `AWS_ACCESS_KEY_ID` and
 `AWS_SECRET_ACCESS_KEY` in the engine. A task, in a container as in a child
 process, gets an `AWS_*` variable only when `RR_SUBPROCESS_ENV` opts it in on
-a self-hosted engine, and never on a hosted one.
+a self-hosted engine, and never on a hosted one. That is what the engine
+passes: a Kubernetes cluster can add variables of its own to a task's pod
+(see [What the cluster needs](#what-the-cluster-needs)).
 
 The daemon must find the directories `RR_DOCKER_MOUNTS` names at the same
 paths, as it does when the engine runs on the daemon's host, which is how the
@@ -247,6 +249,13 @@ enforces the `restricted` Pod Security Standard.
   and get what a task gets: its task file, its environment, the
   `${ROCKETRIDE_...}` values written to its input as it starts, and its
   requests, with the files and state they reach through the engine.
+- No cloud identity on that namespace's `default` ServiceAccount, the one
+  every task's pod runs as. The cluster adds it to each pod, whatever the
+  engine passes: on EKS, a role on that account (an
+  `eks.amazonaws.com/role-arn` annotation or a Pod Identity association)
+  gives every task `AWS_*` variables and a token file for that role. Every
+  pod also gets `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT`, the
+  address of the cluster's API, without a token for it.
 - The node image of the engine's own version where the cluster's nodes get
   their images from. `rocketride/node:<version>` is never pulled:
   no registry of the project publishes that name, so it has to be on the node
