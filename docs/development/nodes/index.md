@@ -787,14 +787,18 @@ standalone catalog nodes.
 A node written for a 1.x server does not load on 4.0 until it follows the
 contract above. In order:
 
-1. **Definition.** Run `rocketride node convert nodes/<node>/services*.json`
-   (no connection needed). It rewrites `preconfig` / `fields` / `shape` into
-   `propertyDefinitions` / `properties` and adds the node's `legacy` block,
-   from which the server converts pipelines saved against the old definition.
-   It prints a warning for everything it cannot carry over.
+1. **Definition.** Rewrite `preconfig` / `fields` / `shape` as
+   `propertyDefinitions` / `properties` by hand, following
+   [the services schema](services-schema.md). Nothing converts a node
+   definition: the `rocketride node convert` command is removed. Check the
+   configurations already saved against the old definition by hand as well. The
+   server's pipeline conversion reads a node's `legacy` block to know which old
+   key belongs under which branch of the new selector, and a definition you
+   write by hand has no such block, so a stored config may not line up with the
+   definition that replaced it.
 2. **Layout.** Move each class into its own file (`IGlobal.py`,
    `IInstance.py`, `IEndpoint.py`, `IValidator.py`) and leave `__init__.py`
-   with the license header only. The converter does not touch Python files.
+   with the license header only.
 3. **Configuration.** Replace `Config.getNodeConfig(...)` and
    `getMultiProviderConfig(...)` (both deleted) with `self.config` in
    `IGlobal` and `self.settings` in `IInstance`. A `param`-flagged key is read
