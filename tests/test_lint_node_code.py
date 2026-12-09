@@ -4382,6 +4382,24 @@ def test_n8ns_own_verify_tls_setting_is_a_named_exception_in_its_two_request_cal
     assert [line for _, line, _ in other_node] == [6, 10, 14]
 
 
+_GUILD = """
+def call(http, url, *, verify_tls=True):
+    return http.request('GET', url, verify=verify_tls)
+
+
+def start_session(http, url, *, verify_tls=True):
+    return http.request('POST', url, verify=verify_tls)
+"""
+
+
+def test_guilds_own_verify_tls_setting_is_a_named_exception_in_its_call_helper_only(tmp_path):
+    # In tool_guild/guild_client.py only call's request carries the node's Verify TLS setting to requests
+    found = outbound_found(named_node(tmp_path / 'a', 'tool_guild', {'guild_client.py': _GUILD}))
+    assert found == [('guild_client.py', 7, 'verify=')]
+    other_node = outbound_found(named_node(tmp_path / 'b', 'tool_n8n', {'guild_client.py': _GUILD}))
+    assert [line for _, line, _ in other_node] == [3, 7]
+
+
 _WEAVIATE = """
 from weaviate.config import AdditionalConfig
 

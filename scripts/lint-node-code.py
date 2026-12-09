@@ -471,6 +471,14 @@ OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
         reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
     ),
     OutboundException(
+        node='tool_guild',
+        file='guild_client.py',
+        calls=('request',),
+        keyword='verify',
+        function='call',
+        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+    ),
+    OutboundException(
         node='store_weaviate',
         file='weaviate.py',
         calls=('AdditionalConfig',),
