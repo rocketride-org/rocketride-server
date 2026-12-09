@@ -87,8 +87,8 @@ class IGlobal(IGlobalBase):
         # A keyless Cognee gets no X-Api-Key at all
         headers = {'X-Api-Key': fields['apikey']} if fields.get('apikey') else {}
 
-        # A private CA is trusted beside the usual roots, never instead of them: with one, beside the system's
-        # store, as before; without one, httpx's own roots (verify=True), as before
+        # A connection that names its private CA trusts it and the server's outbound CA only; one naming none
+        # trusts httpx's own roots (verify=True), as before
         ca_pem = fields.get('caCertificate') or ''
 
         # The calls name /api/v1/...; each sends its own timeout (the call's request_timeout)

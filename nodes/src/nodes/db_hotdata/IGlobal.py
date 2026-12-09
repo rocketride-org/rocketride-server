@@ -114,8 +114,9 @@ class IGlobal(IGlobalBase):
         # one of Hotdata's alternate environments its address and private CA
         creds = self.server.credentials('hotdata')
         fields = creds.fields
-        # No environment, the operator's outbound proxy, and the usual roots (certifi's, which httpx otherwise
-        # uses) with the server's outbound CA and the connection's own CA beside them, never instead of them
+        # No environment, and the operator's outbound proxy. A connection that names its own CA trusts it and the
+        # server's outbound CA only; one naming none trusts the usual roots (certifi's, which httpx otherwise
+        # uses) and the server's outbound CA
         ca = str(fields.get('caCertificate') or '')
 
         # Step 3: the clients. The API client sends the key and workspace to
