@@ -1170,8 +1170,6 @@ class ConfigView(Mapping[str, Any]):
     @property
     def param_paths(self) -> frozenset[str]: ...
     @property
-    def env_keys(self) -> frozenset[str]: ...
-    @property
     def params(self) -> List[Dict[str, Any]]: ...
     @property
     def capabilities(self) -> int: ...
@@ -1241,7 +1239,6 @@ class Caller(NamedTuple):
     traceLevel: str
     correlationId: str
     params: Mapping[str, Mapping[str, Any]]
-    env: Mapping[str, str]
 
 NO_CALLER: Caller
 

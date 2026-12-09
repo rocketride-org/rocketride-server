@@ -59,11 +59,6 @@ from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 # ==== Constants ==============================================================
 
-#: A ``${ROCKETRIDE_*}`` placeholder inside a config VALUE. The server expands
-#: it from the control's environment before the config reaches the engine;
-#: a value still carrying one (the editor, validation) is not validated.
-ENV_PLACEHOLDER = re.compile(r'\$\{(ROCKETRIDE_[A-Za-z0-9_]*)\}')
-
 #: Root-level keys the editor owns that are not node configuration.
 EDITOR_OWNED_KEYS = frozenset({'name'})
 
@@ -352,17 +347,6 @@ def _set_path(tree: Dict[str, Any], segments: List[str], value: Any) -> None:
 # ==== Value helpers ==========================================================
 
 
-def _has_placeholder(value: Any) -> bool:
-    """Return True when ``value`` (or any string inside it) carries a ${ROCKETRIDE_*} placeholder."""
-    if isinstance(value, str):
-        return ENV_PLACEHOLDER.search(value) is not None
-    if isinstance(value, dict):
-        return any(_has_placeholder(item) for item in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_has_placeholder(item) for item in value)
-    return False
-
-
 def _enum_values(enum: Any) -> Optional[List[Any]]:
     """Return the allowed values of an enum member in any of its three forms, or None."""
     if isinstance(enum, dict):
@@ -373,7 +357,7 @@ def _enum_values(enum: Any) -> Optional[List[Any]]:
 
 
 def _coerce(value: Any, descriptor: Dict[str, Any]) -> Any:
-    """Coerce an expanded placeholder string to the leaf's declared scalar type."""
+    """Coerce a string to the leaf's declared scalar type; a value of any other kind, or text that does not parse, is returned as it is."""
     kind = descriptor.get('type')
     if not isinstance(value, str) or kind not in ('number', 'integer', 'boolean'):
         return value
@@ -414,15 +398,15 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
     """
     Check one value against its leaf descriptor, appending any problem to ``problems``.
 
-    Step 1: required leaves need a value. Step 2: a placeholder-bearing value is
-    typed only once expanded, so it passes here. Step 3: type, enum, bounds.
+    Step 1: required leaves need a value. Step 2: type, enum, bounds, every
+    value as written.
     """
     kind = descriptor.get('type')
     if value is None or value == '':
         if descriptor.get('required') and kind not in UNCHECKED_TYPES:
             problems.append(f'"{key}" is required')
         return
-    if kind in UNCHECKED_TYPES or _has_placeholder(value):
+    if kind in UNCHECKED_TYPES:
         return
 
     mismatch = _type_error(kind, value)
@@ -736,9 +720,7 @@ class ConfigView(Mapping):
     ``settings['maxEdge']``), and SCHEMA-ONLY: a key the schema does not declare
     is an ``AttributeError``/``KeyError``, never a silent None. The view knows
     which keys are ``param``-flagged, so ``IGlobal.config`` can refuse them
-    with a teaching message while ``settings`` serves them, and which keys
-    the spec sets from the environment (``${ROCKETRIDE_*}``; the server
-    expands them before the config reaches the control's IGlobal).
+    with a teaching message while ``settings`` serves them.
 
     ``config.node`` is the one reserved group: the node's identity as a
     read-only ``NodeInfo`` (plan 5.6.4), served by attribute, item and ``in``
@@ -757,7 +739,6 @@ class ConfigView(Mapping):
         '_paths',
         '_param_keys',
         '_param_paths',
-        '_env_keys',
         '_params',
         '_capabilities',
         '_node',
@@ -777,7 +758,6 @@ class ConfigView(Mapping):
         *,
         node: Optional[NodeInfo] = None,
         refuse_params: bool = False,
-        env_keys: Optional[frozenset] = None,
         schema: Optional[Dict[str, Any]] = None,
         stored: Optional[Dict[str, Any]] = None,
         shared: Optional['_Overlays'] = None,
@@ -796,10 +776,6 @@ class ConfigView(Mapping):
             node (NodeInfo): The node's identity record (``config.node``);
                 ``NO_NODE`` when the view has none.
             refuse_params (bool): Raise ``ConfigError`` on param-flagged keys.
-            env_keys (frozenset): The env-valued keys of the view this one
-                derives from. A derived view (overlaid, restricted) keeps
-                them: which keys the environment decides is a fact of the
-                SPEC, not of the values currently in them.
             schema (dict): The resolved schema the view came from; None for
                 a view built without one, which cannot move a selector.
             stored (dict): The stored config tree the view came from.
@@ -818,13 +794,6 @@ class ConfigView(Mapping):
         object.__setattr__(self, '_refuse_params', refuse_params)
         object.__setattr__(self, '_param_paths', param_paths)
         object.__setattr__(self, '_param_keys', frozenset(key for key, path in paths.items() if path in param_paths))
-        object.__setattr__(
-            self,
-            '_env_keys',
-            env_keys
-            if env_keys is not None
-            else frozenset(key for key, value in values.items() if _has_placeholder(value)),
-        )
         object.__setattr__(self, '_schema', schema)
         object.__setattr__(self, '_stored', stored if stored is not None else {})
         object.__setattr__(self, '_shared', shared if shared is not None else _Overlays())
@@ -896,11 +865,6 @@ class ConfigView(Mapping):
         return self._param_paths
 
     @property
-    def env_keys(self) -> frozenset:
-        """The keys whose value carries a ``${ROCKETRIDE_*}`` placeholder."""
-        return self._env_keys
-
-    @property
     def params(self) -> List[Dict[str, Any]]:
         """The node's self-contained ``params`` descriptors, as the engine emitted them."""
         return list(self._params)
@@ -959,7 +923,6 @@ class ConfigView(Mapping):
             self._capabilities,
             node=self._node,
             refuse_params=refuse_params,
-            env_keys=self._env_keys,
             schema=self._schema,
             stored=self._stored,
             shared=self._shared,
@@ -1048,7 +1011,7 @@ class ConfigView(Mapping):
     # ---- Internals --------------------------------------------------------
 
     def _with_values(self, values: Dict[str, Any]) -> 'ConfigView':
-        """Clone with ``values`` and no refusal (settings never refuses); the env-valued keys, the node record and the schema stay."""
+        """Clone with ``values`` and no refusal (settings never refuses); the node record and the schema stay."""
         return ConfigView(
             values,
             self._descriptors,
@@ -1056,7 +1019,6 @@ class ConfigView(Mapping):
             self._params,
             self._capabilities,
             node=self._node,
-            env_keys=self._env_keys,
             schema=self._schema,
             stored=self._stored,
             shared=self._shared,
@@ -1109,8 +1071,8 @@ class ConfigView(Mapping):
                 {target: f'selects a branch that does not resolve: {e}' for target in selector_targets}
             )
 
-        # The re-resolved view keeps what the environment decides (a fact of
-        # the spec) and shares the cache of the view it derives from
+        # The re-resolved view keeps the schema and the stored tree, and shares
+        # the cache of the view it derives from
         derived = ConfigView(
             view._values,
             view._descriptors,
@@ -1118,7 +1080,6 @@ class ConfigView(Mapping):
             view._params,
             view._capabilities,
             node=view._node,
-            env_keys=self._env_keys,
             schema=self._schema,
             stored=self._stored,
             shared=self._shared,
