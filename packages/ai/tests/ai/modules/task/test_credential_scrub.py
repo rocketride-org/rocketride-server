@@ -152,14 +152,27 @@ def test_an_event_that_carries_pipeline_data_or_values_read_by_code_is_never_mas
     assert body == {'message': SECRET, 'output': SECRET, 'data': {'text': SECRET}}
 
 
-def test_a_reply_masks_its_error_members_and_never_its_answer(control):
-    """A tool result's error is text; its answer is the pipeline's output, which may equal a secret."""
+def test_a_reply_masks_its_own_two_error_members_and_never_its_answer(control):
+    """
+    The close's error (the top of the body) and the tool result's error are failure text and are masked. Every other
+    member is the pipeline's output: a field named ``error`` anywhere inside it is data and arrives as written.
+    """
     credential_scrub.register_values(control, [SECRET])
-    body = {'result': {'answer': SECRET, 'error': f'the API said {SECRET}'}, 'items': [{'error': SECRET}]}
+    body = {
+        'error': f'the object failed: {SECRET}',
+        'result': {'answer': SECRET, 'error': f'the API said {SECRET}', 'rows': [{'error': SECRET}]},
+        'items': [{'error': SECRET}],
+        'answer': {'error': SECRET},
+    }
 
     masked = credential_scrub.mask_errors(body, [control])
 
-    assert masked == {'result': {'answer': SECRET, 'error': 'the API said ***'}, 'items': [{'error': '***'}]}
+    assert masked == {
+        'error': 'the object failed: ***',
+        'result': {'answer': SECRET, 'error': 'the API said ***', 'rows': [{'error': SECRET}]},
+        'items': [{'error': SECRET}],
+        'answer': {'error': SECRET},
+    }
     assert body['result']['error'] == f'the API said {SECRET}', 'the body itself is not changed'
 
 
@@ -292,10 +305,90 @@ def test_a_controls_values_outlive_its_end_while_an_engine_may_print_them(contro
 def _connection_forms():
     """What a realistic connection registers: three secrets (one a JSON key file) and four plain fields."""
     key_file = json.dumps({'client_email': 'svc@example.invalid', 'private_key': 'placeholder-' + 'k' * 64})
+    # Placeholder values built from parts: no key-shaped literal in the source for a secret scanner to flag
+    api_key, client_secret = 'placeholder-' + 'api-key-0123456789', 'placeholder-' + 'client-secret-abcdef'
+    fields = {
+        'apikey': api_key,
+        'clientSecret': client_secret,
+        'keyFile': key_file,
+        'user': 'svc-user',
+        'clientId': 'client-id-0123',
+        'host': 'db.example.invalid',
+        'port': '5432',
+    }
+    secrets = ('apikey', 'clientSecret', 'keyFile')
     return credential_scrub.handed_forms(
-        ['placeholder-api-key-0123456789', 'placeholder-client-secret-abcdef', key_file],
-        ['svc-user', 'client-id-0123', 'db.example.invalid', '5432'],
+        [fields[name] for name in secrets], credential_scrub.user_values(fields, secrets)
     )
+
+
+def _service_account_key():
+    """
+    The worst realistic key: a service account's JSON key file, its private key a 28-line PEM.
+
+    Built from placeholder text: no key-shaped value in the source for a secret scanner to flag.
+    """
+    kind = ' '.join(('PRIVATE', 'KEY'))
+    body = '\n'.join(f'placeholder{n:02d}' + 'x' * 53 for n in range(26)) + '\nplaceholdertail=='
+    pem = f'-----BEGIN {kind}-----\n{body}\n-----END {kind}-----\n'
+    return json.dumps(
+        {
+            'type': 'service_account',
+            'project_id': 'placeholder-project-123',
+            'private_key_id': 'placeholder' + '0' * 29,
+            'private_key': pem,
+            'client_email': 'svc-account@placeholder-project-123.iam.gserviceaccount.com',
+            'client_id': '123456789012345678901',
+            'auth_uri': 'https://accounts.google.com/o/oauth2/auth',
+            'token_uri': 'https://oauth2.googleapis.com/token',
+            'auth_provider_x509_cert_url': 'https://www.googleapis.com/oauth2/v1/certs',
+            'client_x509_cert_url': 'https://www.googleapis.com/robot/v1/metadata/x509/svc-account',
+            'universe_domain': 'googleapis.com',
+        }
+    )
+
+
+def test_a_service_account_key_registers_a_bounded_number_of_forms(control):
+    """
+    The count the scan pays per line: the key, its non-URL members, its PEM's lines, each in every form.
+
+    No Basic pair (a service account connection has no user-like plain field), and the four URL members are not
+    held. About 40 values in up to 8 forms each, deduplicated: a few hundred forms at most.
+    """
+    fields = {'serviceAccountKey': _service_account_key(), 'projectId': 'placeholder-project-123'}
+    values = credential_scrub.handed_forms(
+        [fields['serviceAccountKey']], credential_scrub.user_values(fields, ['serviceAccountKey'])
+    )
+    credential_scrub.register_values(control, values)
+
+    held = credential_scrub.held_count(control)
+    assert not any(value.startswith('https://') for value in values), 'URL members are public and not held'
+    # The PEM's lines come twice (the key file's own escaped lines and its member's), once when held
+    assert 30 <= len(set(values)) <= 45, len(set(values))
+    assert held <= 300, held
+
+
+def test_masking_a_line_with_a_service_account_key_costs_a_bounded_ratio_of_a_plain_pass(control):
+    """
+    The worst realistic key, against the least any value scan does: one substring test per held form, same set.
+    The 3x ratio allows the lock, the merge and noise. Trace lines are long: half the lines are 2 KB.
+    """
+    fields = {'serviceAccountKey': _service_account_key()}
+    credential_scrub.register_values(control, credential_scrub.handed_forms([fields['serviceAccountKey']], []))
+    forms = list(credential_scrub._held[control].ordered)
+    lines = [f'trace {n}: ' + 'node output, nothing secret here ' * 64 for n in range(25)]
+    lines += [f'2026-12-09 01:00:{n:02d} INFO node wrote line {n}, nothing secret' for n in range(25)]
+
+    def plain(line):
+        for form in forms:
+            if form in line:
+                pass
+
+    def masked(line):
+        credential_scrub.mask(line, [control])
+
+    plain_time, masked_time = _medians((plain, lines), (masked, lines))
+    assert masked_time < 3 * plain_time, (len(forms), plain_time, masked_time)
 
 
 def _measure(run, lines, repetitions):

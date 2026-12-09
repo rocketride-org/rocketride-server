@@ -890,8 +890,12 @@ async def test_a_data_reply_masks_its_error_text_with_the_frames_own_controls_va
     engine = control.task
     credential_scrub.register_values(control.key, [HANDED_OUT])
     stamp = {'_caller': {'controlId': control.key}}
+    # The answer holds a field named "error" as data: it is the pipeline's output and arrives as written
     answers = [
-        {'success': True, 'body': {'answer': HANDED_OUT, 'error': f'tool said {HANDED_OUT}'}},
+        {
+            'success': True,
+            'body': {'answer': {'error': HANDED_OUT}, 'error': f'tool said {HANDED_OUT}'},
+        },
         {'success': False, 'message': f'the API refused {HANDED_OUT}'},
     ]
     client = SimpleNamespace(
@@ -908,7 +912,7 @@ async def test_a_data_reply_masks_its_error_text_with_the_frames_own_controls_va
     finally:
         credential_scrub.release_control(control.key)
 
-    assert ok['body'] == {'answer': HANDED_OUT, 'error': 'tool said ***'}
+    assert ok['body'] == {'answer': {'error': HANDED_OUT}, 'error': 'tool said ***'}
     assert str(failed.value) == 'the API refused ***'
 
 
@@ -981,6 +985,47 @@ async def test_a_running_engine_keeps_an_ended_controls_values_until_its_iglobal
     answered.set()
     for _ in range(3):
         await asyncio.sleep(0)
+    assert credential_scrub.held_count(control.key) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_slot_a_request_still_holds_masks_its_teardown_after_the_release_is_answered(
+    catalog, engines, monkeypatch
+):
+    """
+    The engine answers a release before a slot a binding still holds has ended: that slot's endGlobal runs at the
+    binding's own release and may print the key. The control has ended meanwhile; its values keep masking the
+    engine's text until its last request here ends, then go.
+    """
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import EngineState
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    engine = control.task
+    engine.state = EngineState.RUNNING
+    _capture(ts)
+    _unlogged(engine)
+
+    async def release_globals(control_id, global_key=None):
+        return True
+
+    monkeypatch.setattr(engine, 'release_globals', release_globals)
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+
+    # A request of the control is in flight on the engine, holding its slot, when the control ends
+    with engine.request_in_flight(control.key):
+        ts._unregister_control(control)
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert credential_scrub.held_count(control.key) > 0, 'the release was answered; the held slot has not ended'
+
+        # The held slot's teardown prints the key as the request ends: masked
+        teardown = {'output': f'endGlobal closing session with {HANDED_OUT}'}
+        await engine.on_event({'event': 'output', 'body': teardown})
+        assert teardown == {'output': 'endGlobal closing session with ***'}
+
+    # The last request ended: nothing more of the control's prints here, and its values go
     assert credential_scrub.held_count(control.key) == 0
 
 

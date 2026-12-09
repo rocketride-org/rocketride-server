@@ -60,7 +60,7 @@ from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Mapping, Optional,
 
 from rocketlib import debug
 
-from .credential_scrub import handed_forms, register_values
+from .credential_scrub import handed_forms, register_values, user_values
 from .task_channel import ChannelRefused, ChannelReply, register_channel_command
 
 if TYPE_CHECKING:
@@ -436,10 +436,9 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
 
     # Step 4c: every secret handed out is masked in this control's logs, traces, statuses and errors from now on
     # (credential_scrub): each value, each member of a JSON one, each line of a multi-line one (a PEM key), and
-    # each plain field paired with each secret as an HTTP Basic pair, in every encoded form
+    # each user-like plain field paired with each secret as an HTTP Basic pair, in every encoded form
     handed = [value for name, value in fields.items() if name in secret_names]
-    plain = [value for name, value in fields.items() if name not in secret_names]
-    register_values(control.key, handed_forms(handed, plain))
+    register_values(control.key, handed_forms(handed, user_values(fields, secret_names)))
 
     # Step 5: a record of what was served to whom, at the level the failure line uses: ids and the type only,
     # never a field's value nor the row's scopes

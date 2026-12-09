@@ -27,8 +27,7 @@ The test nodes are refused on a hosted server: every service they declare carrie
 
 ``internal`` only keeps a node out of the catalog; a hand-written pipeline that
 names it still loads and runs it. The test nodes do what no shipped node may do
-for a stranger: ``test_crash`` ends its task process on request,
-``test_credentials`` writes its connection's secret out on purpose, and the doors
+for a stranger: ``test_crash`` ends its task process on request, and the doors
 probe ``test_doors`` runs any operation a script names on any door and scope
 word (``db.execute`` included) with none of the guards ``rocketride_sql`` puts
 in front of its door; its sources ``test_doors_scan`` and ``test_doors_listen``
@@ -53,7 +52,6 @@ NOSAAS = 'nosaas'
 #: still fails here
 REQUIRED = (
     'test_crash/services.json',
-    'test_credentials/services.json',
     'test_doors/services.json',
     'test_doors_source/services.listen.json',
     'test_doors_source/services.scan.json',
@@ -97,3 +95,38 @@ def test_every_test_node_service_declares_nosaas() -> None:
     assert {str(f.relative_to(NODES_SRC)).replace('\\', '/') for f in files} >= set(REQUIRED)
     missing = [str(f.relative_to(NODES_SRC)) for f in files if NOSAAS not in _capabilities(f)]
     assert not missing, f'these test node services do not declare "{NOSAAS}": {missing}'
+
+
+# ---------------------------------------------------------------------------
+# test_credentials: a test-tree node, never a shipped one
+# ---------------------------------------------------------------------------
+
+#: The credential masking test's node: it writes its connection's secret out on purpose, so it lives in the test
+#: tree and the live test copies it into its own server's node root for the run (test_credential_masking_live)
+TEST_TREE_NODE = Path(__file__).resolve().parent / 'test_nodes' / 'test_credentials'
+
+
+def test_the_secret_writing_test_node_lives_in_the_test_tree_and_declares_nosaas() -> None:
+    service = TEST_TREE_NODE / 'services.json'
+    assert service.is_file(), f'{service} is missing'
+    data = parse_service_json(service)
+    assert data is not None and NOSAAS in [str(cap).lower() for cap in data.get('capabilities') or []]
+
+
+def test_the_secret_writing_test_node_is_never_tracked_among_the_shipped_nodes() -> None:
+    """A copy the live test left behind (a crashed run) is git-ignored; it must never be committed under nodes/src."""
+    import subprocess
+
+    root = Path(__file__).resolve().parents[2]
+    try:
+        tracked = subprocess.run(
+            ['git', 'ls-files', '--', 'nodes/src/nodes/test_credentials'],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        pytest.skip(f'git is not available here: {e}')
+    assert tracked == '', f'test_credentials is tracked under nodes/src: {tracked}'

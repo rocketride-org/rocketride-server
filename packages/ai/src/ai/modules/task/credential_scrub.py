@@ -44,6 +44,21 @@ and lets go when that output is over (:func:`unpin`).
 The scan compiles nothing: each held form is looked for with a plain substring test, longest first. A regular
 expression built from the forms would put the secrets' text in the regular expression library's process-wide
 cache, which nothing here could empty.
+
+What is NOT masked, by design:
+
+- **A value shorter than 8 characters** (:data:`MIN_LENGTH`). Masking a short value would mask common text
+  everywhere the control writes (a 4-digit PIN matches dates, counts and ids), so a short password or PIN a node
+  prints is not protected.
+- **base64 inside a longer encoded text.** The value's own base64 is held, and so is the base64 of each
+  ``user:password`` pair (the HTTP Basic header). But base64 of a longer text that contains the value encodes it
+  differently unless the value starts on a 3-byte boundary of that text, so such a text is matched only when it is
+  aligned.
+- **What a node transforms.** A value split, reversed, XORed, hashed, or encoded in a way :data:`FORMS` does not
+  list.
+- **Dictionary keys, tuples and bytes.** Only text, and the values of mappings and lists, are walked.
+- **A key file's URL members** (its token and auth endpoints). They are public and the same in every key of their
+  kind, so they are not held. The key file's other members are held, secret or not.
 """
 
 import base64
@@ -221,7 +236,9 @@ def json_members(value: str) -> List[str]:
         if len(members) >= MAX_JSON_MEMBERS or depth > MAX_JSON_DEPTH:
             return
         if isinstance(node, str):
-            if len(node) >= MIN_LENGTH:
+            # A URL member (a key file's token or auth endpoint) is public and the same in every key of its kind:
+            # holding it would only mask the endpoint in every diagnostic of the control
+            if len(node) >= MIN_LENGTH and not node.lower().startswith(('http://', 'https://')):
                 members.append(node)
         elif isinstance(node, Mapping):
             for item in node.values():
@@ -234,33 +251,64 @@ def json_members(value: str) -> List[str]:
     return members[:MAX_JSON_MEMBERS]
 
 
-def handed_forms(secrets: Iterable[Any], plain: Iterable[Any]) -> List[str]:
+#: The plain fields that can be the user of an HTTP Basic pair, by name with case, underscores and dashes ignored
+USER_FIELDS = frozenset({'user', 'username', 'login', 'readuser', 'clientid', 'email', 'clientemail', 'account'})
+
+
+def user_values(fields: Mapping[str, Any], secret_names: Iterable[str]) -> List[str]:
+    """
+    The plain fields of a fetch that can be the user of an HTTP Basic pair (:data:`USER_FIELDS`).
+
+    Only these are paired with the secrets (:func:`handed_forms`): pairing every plain field (a host, a port, a
+    region) with every secret would multiply the held forms for pairs no client sends.
+
+    Args:
+        fields: The fields handed out, by name.
+        secret_names: The names of those that are secret.
+
+    Returns:
+        The user-like plain values.
+    """
+    secret = set(secret_names)
+    return [
+        value
+        for name, value in fields.items()
+        if name not in secret and re.sub(r'[_\-]', '', str(name)).lower() in USER_FIELDS
+    ]
+
+
+def handed_forms(secrets: Iterable[Any], users: Iterable[Any]) -> List[str]:
     """
     Everything one fetch's secrets may appear as, before encoding: each secret, each string member of one that is a
-    JSON document (:func:`json_members`), each line of a multi-line one (:func:`lines_of`), and each plain field
-    paired with each secret as an HTTP Basic pair (:func:`basic_form`; a client may send any two of a connection's
-    fields as ``user:password``). :func:`register_values` holds each of them in every form of :data:`FORMS`.
+    JSON document (:func:`json_members`), each line of a multi-line one (:func:`lines_of`), and each user-like field
+    paired with each secret as an HTTP Basic pair (:func:`basic_form`). :func:`register_values` holds each of them in
+    every form of :data:`FORMS`.
+
+    A pair is formed with the secrets as handed out, never with a JSON member or a line of one: a client sends a
+    connection's password as the password, not a member of its key file.
 
     Args:
         secrets: The secret values handed out.
-        plain: The other field values handed out (users, client ids, hosts).
+        users: The user-like plain values handed out (:func:`user_values`).
 
     Returns:
         The values to register.
     """
-    given = [value for value in secrets if isinstance(value, str) and value]
-    secrets = list(dict.fromkeys(given + [member for value in given for member in json_members(value)]))
-    users = {
+    given = list(dict.fromkeys(value for value in secrets if isinstance(value, str) and value))
+    members = [member for value in given for member in json_members(value)]
+    pairing = {
         value
-        for value in plain
+        for value in users
         if isinstance(value, str) and value and '\n' not in value and len(value) <= MAX_BASIC_USER
     }
-    values: List[str] = list(secrets)
-    for secret in secrets:
+    values: List[str] = list(dict.fromkeys(given + members))
+    for secret in list(values):
         values.extend(lines_of(secret))
-        # Every secret is paired, a multi-line one too: a one-line password may hold a literal backslash-n, which
-        # reads as a JSON-escaped break, and it must still be masked in a Basic header
-        values.extend(basic_form(user, secret) for user in users if user != secret)
+    for secret in given:
+        # Every secret as handed out is paired, a multi-line one too: a one-line password may hold a literal
+        # backslash-n, which reads as a JSON-escaped break, and it must still be masked in a Basic header. A user
+        # equal to the secret is paired too: the pair's base64 holds neither value's own form
+        values.extend(basic_form(user, secret) for user in pairing)
     return [value for value in values if value]
 
 
@@ -438,37 +486,32 @@ def mask_strings(value: Any, control_keys: Iterable[str]) -> Any:
         return WITHHELD
 
 
-#: How deep :func:`mask_errors` looks for ``error`` members in a response body
-MAX_ERROR_DEPTH = 16
-
-
-def mask_errors(body: Any, control_keys: Iterable[str], depth: int = 0) -> Any:
+def mask_errors(body: Any, control_keys: Iterable[str]) -> Any:
     """
-    ``body`` with the text under every ``error`` member masked (:func:`mask_strings`); everything else as it is.
+    ``body`` with the reply's own failure text masked (:func:`mask_strings`); everything else as it is.
 
-    A successful response can carry a failure's text: a close's ``error`` (the object's completion error), and a
-    tool call's result, whose ``error`` member is the node's own account of what went wrong. Either may quote a
-    credential a fetch handed out. The rest of a body is the pipeline's output and is never altered.
+    A successful response can carry a failure's text in exactly two places: a close's ``error`` (the object's
+    completion error, at the top of the body) and a tool call's result's ``error`` (``body['result']['error']``,
+    the node's own account of what went wrong). Either may quote a credential a fetch handed out. Nothing else is
+    touched: the rest of a body is the pipeline's output, where a field that happens to be named ``error`` is data.
 
     Args:
         body: A successful response's body.
         control_keys: As :func:`mask`: the frame's own control.
-        depth: How deep this call is; members below :data:`MAX_ERROR_DEPTH` are left as they are.
 
     Returns:
-        The body, its ``error`` members masked in new containers (the body itself is not changed).
+        The body, those two members masked in new containers (the body itself is not changed).
     """
     keys = _keys(control_keys)
-    if depth > MAX_ERROR_DEPTH or not _holds_any(keys):
+    if not isinstance(body, Mapping) or not _holds_any(keys):
         return body
-    if isinstance(body, Mapping):
-        return {
-            name: mask_strings(item, keys) if name == 'error' else mask_errors(item, keys, depth + 1)
-            for name, item in body.items()
-        }
-    if isinstance(body, list):
-        return [mask_errors(item, keys, depth + 1) for item in body]
-    return body
+    masked = dict(body)
+    if 'error' in masked:
+        masked['error'] = mask_strings(masked['error'], keys)
+    result = masked.get('result')
+    if isinstance(result, Mapping) and 'error' in result:
+        masked['result'] = {**result, 'error': mask_strings(result['error'], keys)}
+    return masked
 
 
 def mask_event(event_type: str, body: Any, control_keys: Iterable[str]) -> None:

@@ -23,7 +23,8 @@
 """
 The loopback proof: a value a node fetched reaches no reader in the open, and the node's data arrives as written.
 
-A real server, its own store and log, and the ``test_credentials`` node, which fetches an Exa connection holding a
+A real server, its own store and log, and the ``test_credentials`` node (it lives in ``nodes/test/test_nodes``, never
+among the shipped nodes; the fixture lends it to the server for the run), which fetches an Exa connection holding a
 fresh secret and writes the secret everywhere a node can write text: stdout and stderr at its IGlobal's build, at a
 request and at its end, a warning, an error, a status message, and an exception a caller receives. It runs twice:
 
@@ -110,6 +111,36 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+#: This test's own tree, and the test node it lends the server for the run (it lives in the test tree, never among
+#: the shipped nodes: it writes its connection's secret out on purpose)
+_TREE = Path(__file__).resolve().parents[6]
+_TEST_NODE = _TREE / 'nodes' / 'test' / 'test_nodes' / 'test_credentials'
+
+
+@contextlib.contextmanager
+def _lent_test_node():
+    """
+    The test node, copied into the node root of the engine this test starts, for the run only.
+
+    Only an engine copy in this test's own tree runs it (dev mode: the engine serves the tree's ``nodes/src/nodes``);
+    any other engine, a shared one among them, is skipped. A folder of the node's name already there is a crashed
+    run's leftover (git ignores it): the run refuses and says how to remove it. The copy is removed at the end.
+    """
+    import shutil
+
+    root = _TREE / 'nodes' / 'src' / 'nodes'
+    if not _SERVER_DIR.is_relative_to(_TREE) or not root.is_dir():
+        pytest.skip(f'needs an engine copy in this test tree ({_TREE}), never a shared one; this one is {_SERVER_DIR}')
+    lent = root / _TEST_NODE.name
+    if lent.exists():
+        pytest.fail(f'{lent} is a leftover of a crashed run of this test: remove that folder, then run it again')
+    shutil.copytree(_TEST_NODE, lent, ignore=shutil.ignore_patterns('__pycache__'))
+    try:
+        yield
+    finally:
+        shutil.rmtree(lent, ignore_errors=True)
+
+
 @pytest.fixture
 def server(tmp_path):
     """
@@ -137,7 +168,8 @@ def server(tmp_path):
         opened = Store._expand_url_path(env['RR_STORE_URL'])
     assert Path(opened.split('://', 1)[1]).resolve().is_relative_to(tmp_path.resolve()), opened
     log = tmp_path / 'server.log'
-    with open(log, 'wb') as out:
+    # The node is lent before the server starts: the engine reads its node root once, at its start
+    with _lent_test_node(), open(log, 'wb') as out:
         proc = subprocess.Popen(args, cwd=_SERVER_DIR, env=env, stdout=out, stderr=subprocess.STDOUT)
         try:
             yield {'uri': f'http://127.0.0.1:{port}', 'log': log, 'root': tmp_path, 'proc': proc}
@@ -228,6 +260,10 @@ async def _shared_run(client, seen: List[str], tmp: Path) -> None:
             f'{developer}.{project}', _NODE_ID, [{'level': {'kind': 'user'}, 'connectionId': mine}]
         )
         names.append(f'{audience}/{developer}.{project}')
+        # Watched before its first call: a monitor's catch-up replays only status and task snapshots, so a watch
+        # taken after the call would miss the events the call itself sent
+        seen.append(('shared project', project))
+        await client.add_monitor({'project_id': project, 'source': 'webhook_1', 'team_id': team}, _MONITOR_TYPES)
 
     # Each holder fetches its connection and leaks it; the first then raises with it
     tokens = []
@@ -300,7 +336,11 @@ async def test_a_value_a_node_fetched_reaches_no_reader_and_its_data_arrives_as_
     # The node's text reached the readers, masked: the search below looks at text that was there
     errors = [reply['error'] for reply in replies if 'error' in reply]
     assert len(errors) == 2 and all('test_credentials raise ***' in error for error in errors), errors
-    assert any('***' in json.dumps(event, default=str) for event in events), 'no masked text reached the client'
+    texts = [json.dumps(event, default=str) for event in events]
+    assert any('***' in text for text in texts), 'no masked text reached the client'
+    # Each shared publication's own events reached the client masked too, not only the private run's
+    for project in [value for kind, value in seen if kind == 'shared project']:
+        assert any(project in text and '***' in text for text in texts), f'no masked event of {project}'
 
     # No reader's text holds the secret in any form: replies other than the output, statuses, events, files, log
     places = {'error replies': '\n'.join(errors), 'statuses': json.dumps(statuses, default=str)}

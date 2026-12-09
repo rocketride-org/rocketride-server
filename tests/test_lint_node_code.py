@@ -3885,10 +3885,6 @@ IDENTITY_PERSISTERS: dict = {}
 #: shrinks by a fix; it changes only when the probe's attempts do.
 BOUNDARY_PROBES = {
     'test_doors': ['test_doors/IInstance.py: caller-write', 'test_doors/IInstance.py: caller-write'],
-    # Prints its connection's secret to stdout and stderr, so the masking test can show the server masks the
-    # engine's console output
-    'test_credentials': ['test_credentials/IGlobal.py: print-logging'] * 3
-    + ['test_credentials/IInstance.py: print-logging'] * 2,
 }
 
 #: Nodes whose state keys do not yet start with their provider, each with the
