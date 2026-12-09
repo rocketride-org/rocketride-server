@@ -205,7 +205,7 @@ def _new_team_name_form(name: str) -> str:
 
 def team_name_new_key(name: str) -> str:
     """
-    The key a NEW team's name is compared by: the trimmed name, NFC-normalized, casefolded.
+    The key a NEW team's name is compared by: trimmed, NFC-normalized, casefolded, NFC-normalized again.
 
     A new team's name may not have the same key as the name of any team
     already in its organization, so two names that differ only in case, or
@@ -217,13 +217,17 @@ def team_name_new_key(name: str) -> str:
     and is unique on, and the one names are looked up by, for every team
     already made; it stays as it is so no existing team's lookup changes.
 
+    The second normalization is needed: casefolding an NFC string can leave
+    it un-normalized. U+01F0 (j with caron) folds to ``j`` followed by a
+    combining caron, which NFC composes back, and 26 code points fold that way.
+
     Args:
         name: A team display name.
 
     Returns:
-        The NFC-normalized, casefolded, trimmed name.
+        The key: NFC of the casefolded NFC form of the trimmed name.
     """
-    return _new_team_name_form(name).casefold()
+    return unicodedata.normalize('NFC', _new_team_name_form(name).casefold())
 
 
 def check_new_team_name(name: str) -> str:

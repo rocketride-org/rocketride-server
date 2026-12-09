@@ -27,6 +27,8 @@ names ignore case while ids compare exactly, and every spelling of one
 location normalizes to one root. ``format_root`` is the inverse.
 """
 
+import unicodedata
+
 import pytest
 
 from ai.account.roots import (
@@ -255,6 +257,13 @@ class TestNewTeamNames:
     def test_the_new_key_ignores_case_and_encoding(self):
         assert team_name_new_key('Café') == team_name_new_key('  CAFÉ ') == 'café'
         assert team_name_new_key('Straße') == team_name_new_key('STRASSE')
+
+    def test_the_new_key_is_nfc_even_where_a_fold_decomposes(self):
+        # U+01F0 folds to j + a combining caron, which is not NFC: the key normalizes again
+        assert unicodedata.is_normalized('NFC', team_name_new_key('ǰ'))
+        assert team_name_new_key('ǰ') == team_name_new_key('ǰ') == 'ǰ'
+        for code_point in (0x1F0, 0x390, 0x3B0, 0x1E96):
+            assert unicodedata.is_normalized('NFC', team_name_new_key(chr(code_point)))
 
     def test_existing_names_keep_their_rule_and_their_key(self):
         # An existing team is never re-checked by the new rule, and its stored key is unchanged
