@@ -150,6 +150,11 @@ WHEN_EXCUSED = {
         'branch, which is what the rule looks for, because moving it under one would change the config path '
         'of every pipeline that already stores it'
     ),
+    'nodes/src/nodes/discord/services.json: parameters.botToken': (
+        'the bot token of the settings mode; with Sign in with a connection (authMode: [connection]) the endpoint '
+        'reads it only to refuse a token set beside the connection at the start, so the connection never serves a '
+        'call that uses it (authMode is a root setting, the token sits in the parameters group a "when" cannot name)'
+    ),
     'nodes/src/nodes/telegram/services.json: parameters.botToken': (
         'the bot token of the settings mode; with Sign in with a connection (authMode: [connection]) the endpoint '
         'reads it only to refuse a token set beside the connection at the start, so the connection never serves a '
