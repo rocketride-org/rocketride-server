@@ -434,7 +434,7 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
             "'clientSecret': 'connection-secret'}");
         auto endpoint = sharepointConnectionSource();
         REQUIRE(!endpoint);
-        INFO(endpoint.ccode().message().c_str());
+        INFO(endpoint.ccode().message());
         REQUIRE(endpoint.ccode().message().find("another-tenant")
                 != Text::npos);
         REQUIRE(endpoint.ccode().message().find(Tenant) != Text::npos);
@@ -447,7 +447,7 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
         auto scope = credentialChannel(_ts("{'tenant': '", Tenant, "'}"));
         auto endpoint = sharepointConnectionSource();
         REQUIRE(!endpoint);
-        INFO(endpoint.ccode().message().c_str());
+        INFO(endpoint.ccode().message());
         REQUIRE(endpoint.ccode().message().find("no client id") != Text::npos);
     }
 
@@ -467,7 +467,7 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
         // person reading the form is told the sign-in is checked at a run
         auto said = (*endpoint)->validateConfig(false);
         REQUIRE(said == Ec::Warning);
-        INFO(said.message().c_str());
+        INFO(said.message());
         REQUIRE(said.message().find("checked when the pipeline runs")
                 != Text::npos);
     }
@@ -521,7 +521,7 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
         // the connection now carries
         REQUIRE(credentialRequests(scope) == 2);
         REQUIRE(scanned);
-        INFO(scanned.message().c_str());
+        INFO(scanned.message());
         REQUIRE(scanned.message().find("another-tenant") != Text::npos);
         REQUIRE(files.empty());
     }

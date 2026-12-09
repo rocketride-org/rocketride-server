@@ -62,7 +62,7 @@ TEST_CASE("perms::a stored rights value that cannot be read is an error") {
     SECTION("a rights value nobody defined") {
         auto read = _fjc<perms::PermissionSet>(*json::parse(stored("+zz")));
         REQUIRE(read.hasCcode());
-        INFO(read.ccode().message().c_str());
+        INFO(read.ccode().message());
         REQUIRE(read.ccode().message().find("+zz") != Text::npos);
     }
 
