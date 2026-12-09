@@ -136,6 +136,48 @@ REFUSED = [
         "the connection string's tlsCRLFile reads a file on the engine's disk",
         id='tls-crl-file-name-encoded',
     ),
+    # A TLS option that turns the check of the cluster's certificate or name off, in any spelling of true, or TLS
+    # turned off whole: anyone on the path could pose as the cluster and take the password
+    pytest.param(
+        _signed_in('tlsInsecure=true'),
+        "the connection string's tlsInsecure turns off the check of the cluster's certificate",
+        id='tls-insecure',
+    ),
+    pytest.param(
+        _signed_in('TLSINSECURE=True'),
+        "the connection string's tlsInsecure turns off the check of the cluster's certificate",
+        id='tls-insecure-upper-case',
+    ),
+    pytest.param(
+        _signed_in('tls%49nsecure=1'),
+        "the connection string's tlsInsecure turns off the check of the cluster's certificate",
+        id='tls-insecure-name-encoded',
+    ),
+    pytest.param(
+        _signed_in('tlsAllowInvalidCertificates=true'),
+        "the connection string's tlsAllowInvalidCertificates turns off the check of the cluster's certificate",
+        id='tls-allow-invalid-certificates',
+    ),
+    pytest.param(
+        _signed_in('tlsallowinvalidhostnames=yes'),
+        "the connection string's tlsAllowInvalidHostnames turns off the check of the cluster's certificate",
+        id='tls-allow-invalid-hostnames',
+    ),
+    pytest.param(
+        _signed_in('tlsInsecure=false&tlsInsecure=true'),
+        "the connection string's tlsInsecure turns off the check of the cluster's certificate",
+        id='tls-insecure-repeated',
+    ),
+    pytest.param(
+        _signed_in('tls=false'),
+        "the connection string's tls option is false, so its password would cross the network unencrypted",
+        id='tls-off',
+    ),
+    pytest.param(
+        _signed_in('ssl=FALSE'),
+        "the connection string's tls option is false, so its password would cross the network unencrypted",
+        id='ssl-off',
+    ),
     # A second '?' in the option part: a parser that splits elsewhere could read an option out of this check's view
     pytest.param(
         _signed_in('appName=x?authMechanism=GSSAPI'),
@@ -150,6 +192,9 @@ SIGNED_IN = [
     pytest.param(_signed_in('authMechanism=SCRAM-SHA-256&authSource=admin'), id='scram-sha-256'),
     pytest.param(_signed_in('authMechanism=SCRAM-SHA-1'), id='scram-sha-1'),
     pytest.param(_signed_in('authMechanism=MONGODB-AWS&authMechanismProperties=AWS_SESSION_TOKEN:t'), id='aws-key'),
+    # The checks kept on, said out loud: false keeps them, and tls=true is TLS as the SRV form has it
+    pytest.param(_signed_in('tlsInsecure=false&tlsAllowInvalidHostnames=false'), id='tls-checks-kept'),
+    pytest.param(_signed_in('tls=true'), id='tls-on'),
 ]
 
 #: A string that signs in with nothing. The save names it for its shape (the Atlas form carries a user
