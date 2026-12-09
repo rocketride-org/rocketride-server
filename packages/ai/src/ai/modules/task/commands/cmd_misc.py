@@ -557,10 +557,11 @@ class MiscCommands(DAPConn):
                 components = [pipeline['component']]
                 submitted_components = [submitted['component']]
                 # The reply's component is the one the caller sent, never the
-                # engine's echo of it (the engine moves every secret it finds
-                # into a sealed secureParameters block, so a caller that stored
-                # the echo would lose those values). The caller sent it, so
-                # answering it back repeats nothing it did not already hold.
+                # engine's echo of it (the echo is the engine's working copy:
+                # it adds a source's mode and type, and an older engine moved
+                # secrets out of it, so a caller that stored the echo would not
+                # hold what it sent). The caller sent it, so answering it back
+                # repeats nothing it did not already hold.
                 answered = submitted['component']
                 if isinstance(data, dict) and 'component' in data:
                     data = {**data, 'component': answered}
