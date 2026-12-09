@@ -1,0 +1,28 @@
+[
+	{
+		"name": "unknown-flag-exit-2",
+		"why": "An unknown flag is a wrong command line: exit 2.",
+		"argv": ["list", "--nope", "--uri", "{DEAD}"],
+		"expect": { "exit": 2 }
+	},
+	{
+		"name": "no-command-exit-2",
+		"why": "No command at all exits 2, with the help on stderr and nothing on stdout.",
+		"argv": [],
+		"no_connect": true,
+		"expect": { "exit": 2, "stdout": "" }
+	},
+	{
+		"name": "group-no-verb-exit-2",
+		"why": "A command group with no verb exits 2 with nothing on stdout.",
+		"argv": ["store"],
+		"no_connect": true,
+		"expect": { "exit": 2, "stdout": "" }
+	},
+	{
+		"name": "extra-arg-exit-2",
+		"why": "A stray argument is a wrong command line: exit 2.",
+		"argv": ["list", "extra", "--uri", "{DEAD}"],
+		"expect": { "exit": 2 }
+	}
+]

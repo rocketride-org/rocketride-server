@@ -683,7 +683,7 @@ class TestCliDispatch:
     async def test_should_print_help_without_a_command(self):
         code, output = await run_cli()
 
-        assert code == 1
+        assert code == 2
         assert 'COMMAND' in output
 
     @pytest.mark.asyncio
@@ -701,12 +701,12 @@ class TestCliDispatch:
         # missing-subcommand path this test is about.
         code, output = await run_cli('store')
 
-        assert code == 1
+        assert code == 2
         assert 'Store subcommand is required' in output
 
     @pytest.mark.asyncio
     async def test_should_require_a_profile_subcommand(self):
         code, output = await run_cli('profile')
 
-        assert code == 1
+        assert code == 2
         assert 'Profile subcommand is required' in output
