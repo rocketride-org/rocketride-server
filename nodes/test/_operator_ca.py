@@ -147,6 +147,10 @@ def operator_setting(monkeypatch: Any, **setting: str) -> Any:
     outbound = real_utils('outbound')
     monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
     monkeypatch.setattr(outbound, '_current', outbound.Outbound(**setting))
+    # The CA bundle file is written once per process for the setting it is first asked under (_bundle_path); this
+    # setting's own is written fresh, and the one before put back after the test, so no later test reads this CA's
+    # bundle in place of its own
+    monkeypatch.setattr(outbound._bundle_path, 'cache', None, raising=False)
     return outbound
 
 
