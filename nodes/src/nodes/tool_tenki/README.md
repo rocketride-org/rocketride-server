@@ -102,18 +102,33 @@ dials the gateway only for SSH, which the node does not open.
 ## Authentication
 
 Create a Luxor workspace API key (`lx_...`) in the Luxor dashboard
-([Luxor: API keys](https://luxor.ai/docs/account/api-keys)), and set it as **API Key** or as
-`${ROCKETRIDE_TENKI_APIKEY}`. It never enters the VM. A Tenki key (`tk_...`) still works until
-2027-01-01, when Luxor retires the Tenki names
+([Luxor: API keys](https://luxor.ai/docs/account/api-keys)), and set it as **API Key**, or leave
+**API Key** empty and use a Luxor Sandbox connection (below). It never enters the VM. A Tenki key
+(`tk_...`) still works until 2027-01-01, when Luxor retires the Tenki names
 ([Luxor: migrate to Luxor](https://luxor.ai/docs/migrate-to-luxor)); the node warns about one until
 it is replaced. An **API URL** of `https://api.tenki.cloud` is read as `https://api.luxor.ai`, the
 same service, so a deployed pipeline keeps working past that date once its key is a Luxor key.
-Since the key is always set, an `http://` **API URL** (or a `ws://` **Sandbox gateway URL**) is
+Since a key is always sent, an `http://` **API URL** (or a `ws://` **Sandbox gateway URL**) is
 accepted only for a server on this machine (`localhost`, `127.0.0.1` or `::1`); any other server
-needs `https://` (or `wss://`).
+needs `https://` (or `wss://`). The same holds for a connection's addresses.
+
 Secret policies also need **Allow Secrets access**, chosen when the key is created
 ([Luxor: access permissions](https://luxor.ai/docs/secrets/manage-secrets#access-permissions)).
 That access can change every secret and policy in the workspace, so give the node its own key.
+
+### Agent Connections
+
+With **API Key** empty, the node holds no key of its own: it uses the one a **Luxor Sandbox**
+connection holds (Settings > Agent Connections > Add connection > Luxor Sandbox, then choose it
+for the node, for yourself, your team or the workspace). The connection holds the API key and,
+optionally, an **API URL** (empty is Luxor's public API, `https://api.luxor.ai`) and a
+**Sandbox gateway URL** (empty is the one derived from the API URL). The node fetches the
+connection when the pipeline starts and keeps its client until the pipeline ends; the key goes
+only to the connection's API URL and gateway. On a connection those addresses are the
+connection's: an **API URL** set on the node (other than Luxor's public API) or a **Sandbox
+gateway URL** set on the node fails the start saying so. A pipeline whose node has neither a key
+nor a connection fails to start with a sentence naming what to do. Every pipeline saved with a
+key runs exactly as before and asks for no connection.
 
 ## Notes
 
@@ -165,7 +180,7 @@ the pause retention is longer) is no longer reached by the node and is left to L
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `tenki.allow_domains` | `array` | **Allowed outbound domains**<br/>Restricts the sandbox's outbound traffic to these hostnames, such as pypi.org, on any port; one leading *. wildcard is accepted. Leave empty for open outbound access to any host and port. List every host the agent's work needs (pip needs pypi.org and files.pythonhosted.org, for example), and no more: a listed host is somewhere data can be sent. An entry Luxor would refuse (a URL, a port, an underscore) stops the pipeline at startup. | `[]` |
-| `tenki.apikey` | `string` | **API Key**<br/>Luxor workspace API key (starts with lx_), from the API Keys screen in the Luxor dashboard. A Tenki key (tk_) still works until 2027-01-01. | `""` |
+| `tenki.apikey` | `string` | **API Key**<br/>Luxor workspace API key (starts with lx_), from the API Keys screen in the Luxor dashboard. A Tenki key (tk_) still works until 2027-01-01. Leave it empty to use a Luxor Sandbox connection (Settings > Agent Connections) instead. | `""` |
 | `tenki.base_url` | `string` | **API URL**<br/>Luxor Sandbox API endpoint. The default is Luxor's public endpoint. https://api.tenki.cloud is read as https://api.luxor.ai; another tenki.cloud endpoint still works until 2027-01-01. | `"https://api.luxor.ai"` |
 | `tenki.cpu_cores` | `integer` | **CPU Cores**<br/>Virtual CPUs for the sandbox VM, 1 to 16. 0 leaves it to Luxor: 2, or what the Image sets. | `0` |
 | `tenki.disk_size_gb` | `integer` | **Disk Size (GB)**<br/>Root disk size, 5 to 100 GB. 0 leaves it to Luxor: 5, or the Image's own disk. Luxor recommends 20 for agents that clone repositories and install dependencies. | `0` |
