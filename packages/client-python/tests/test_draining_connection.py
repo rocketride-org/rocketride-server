@@ -1,0 +1,621 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""A connection that has begun closing is not one to start new work on.
+
+`disconnect()` sets the draining flag at once and schedules the close, so the transport stays
+CONNECTED for a while on purpose: in-flight handlers have to finish sending their replies before
+the socket goes. What must not happen is new work being started in that window -- the receive loop
+discards what arrives while draining, so a request sent then waits for a reply that cannot come.
+
+That is what a login straight after a refused call used to do.
+"""
+
+import asyncio
+from typing import Any, Dict
+
+import pytest
+
+from rocketride.mixins.connection import ConnectionMixin
+
+
+class _Scheduled:
+    """Stands in for the task `disconnect()` returns: awaitable, and does nothing."""
+
+    def __await__(self):
+        return iter(())
+
+
+class _Transport:
+    """A transport that is connected, and draining once asked to disconnect."""
+
+    def __init__(self) -> None:
+        self._connected = True
+        self._draining = False
+        self.sent: list = []
+
+    def is_connected(self) -> bool:
+        return self._connected
+
+    def is_draining(self) -> bool:
+        return self._draining
+
+    def disconnect(self) -> Any:
+        # As the real one does: the flag is set now, the close is scheduled. The returned object
+        # only has to be awaitable, and building it without a running loop is what the real
+        # transport never does -- so it is a plain sentinel here rather than a future.
+        self._draining = True
+        return _Scheduled()
+
+    async def send(self, message: Dict[str, Any]) -> None:
+        self.sent.append(message)
+
+
+class _Subject(ConnectionMixin):
+    """Just enough of a client to ask about its attachment."""
+
+    def __init__(self, transport: _Transport) -> None:  # noqa: D107 - class docstring covers it
+        self._transport = transport
+        self._desired_state = 'authenticated'
+        self._authenticated = True
+
+
+def test_a_transport_that_has_begun_closing_is_not_attached():
+    """The reading that mattered: attach() returns early when this says True.
+
+    Before the fix it said True for a draining transport, so the login that followed a dropped
+    call was sent into a socket that discards what it receives.
+    """
+    transport = _Transport()
+    subject = _Subject(transport)
+
+    assert subject.is_attached() is True
+
+    transport.disconnect()
+
+    assert transport.is_connected() is True, 'a draining transport stays connected, by design'
+    assert subject.is_attached() is False, 'but it is not something to attach to'
+
+
+def test_a_transport_still_reports_connected_while_draining():
+    """The distinction is the whole point, so it is asserted rather than assumed.
+
+    If `is_connected()` turned False here, the drain phase would break: it exists so in-flight
+    handlers can finish SENDING, and the server transport shares this class.
+    """
+    transport = _Transport()
+    transport.disconnect()
+
+    assert transport.is_draining() is True
+    assert transport.is_connected() is True
+
+
+@pytest.mark.asyncio
+async def test_a_request_during_the_drain_is_refused_by_name():
+    """Refused at once, rather than waiting for a reply the receive loop has already discarded."""
+    from rocketride.core.dap_client import DAPClient
+
+    class _Client(DAPClient):
+        def __init__(self, transport: _Transport) -> None:
+            self._transport = transport
+            self._pending_requests: Dict[int, Any] = {}
+
+        def raise_exception(self, exception: Exception) -> None:
+            raise exception
+
+    transport = _Transport()
+    client = _Client(transport)
+    transport.disconnect()
+
+    with pytest.raises(ConnectionError, match='Connection is closing'):
+        await asyncio.wait_for(
+            client.request({'type': 'request', 'seq': 1, 'command': 'login'}, timeout=1),
+            timeout=5,
+        )
+
+    assert transport.sent == [], 'nothing should have been written into a closing socket'
+
+
+def test_a_client_with_no_transport_is_not_attached():
+    """The other end of the same question, so the guard cannot be read as transport-only."""
+    subject = _Subject.__new__(_Subject)
+    subject._transport = None
+
+    assert subject.is_attached() is False
+
+
+def test_the_default_answer_is_not_draining():
+    """A transport that never set the flag answers False, so the guard cannot read as True."""
+    transport = _Transport()
+
+    assert transport.is_draining() is False
+    assert _Subject(transport).is_attached() is True
+
+
+def test_every_transport_this_package_ships_can_say_whether_it_is_draining():
+    """The guard asks with getattr, so this is what keeps it a real check.
+
+    A transport is any object with the transport protocol -- the tests here drive the client with
+    hand-written ones, and an embedder may pass its own -- so the client asks the question instead
+    of demanding the method, and a transport that cannot answer is treated as not draining. That
+    tolerance is only safe while the transports people actually connect with DO answer: if
+    TransportBase lost the method, the guard would read as "never draining" everywhere and the bug
+    it closes would be back with every test still green.
+    """
+    from rocketride.core.transport import TransportBase
+    from rocketride.core.transport_websocket import TransportWebSocket
+
+    for cls in (TransportBase, TransportWebSocket):
+        assert callable(getattr(cls, 'is_draining', None)), (
+            f'{cls.__name__} cannot say whether it is draining, so the client would send into a '
+            f'closing connection and wait for a reply that cannot arrive'
+        )
+
+
+def test_a_transport_without_the_method_breaks_neither_question():
+    """Both questions go through one helper, so a transport that cannot answer breaks neither.
+
+    The guard in the client's request path asked with getattr while `is_attached` called the method
+    outright, which is the same break in one place and not the other: a transport implementing only
+    what it uses -- every hand-written one in these tests, and an embedder's own -- answered the
+    request path and raised AttributeError on the attached check. One helper now, asked from both.
+    """
+
+    class _Spare:
+        """A transport with the protocol and nothing else: no is_draining."""
+
+        def is_connected(self):
+            return True
+
+    subject = _Subject.__new__(_Subject)
+    subject._transport = _Spare()
+
+    assert not hasattr(subject._transport, 'is_draining'), 'the case needs a transport without it'
+    assert subject.is_attached() is True, 'a transport that cannot say it is draining is not draining'
+
+
+def test_the_base_transport_keeps_its_own_connect_accept_disconnect_and_send():
+    """A module-level ``def`` written inside a class body silently ends the class.
+
+    The helper that answers "is this draining" was first written at column 0 in the MIDDLE of
+    TransportBase, which ends the class there: ``connect``, ``accept``, ``disconnect`` and ``send``
+    stopped being the class's methods and became functions nested inside the helper, after its
+    return, where nothing could ever reach them. Every test still passed, because the only
+    transport this package ships overrides all four, and because their bodies in the base are
+    ``pass`` -- so a missing override is silence, not an error. That is why this is checked
+    structurally, on the class's own namespace rather than through an instance.
+    """
+    from rocketride.core.transport import TransportBase, transport_is_draining
+
+    for name in ('bind', 'is_connected', 'is_draining', 'connect', 'accept', 'disconnect', 'send'):
+        assert name in vars(TransportBase), f'TransportBase no longer defines {name} itself'
+
+    # And the helper belongs to the module, not to the class
+    assert 'transport_is_draining' not in vars(TransportBase)
+    assert callable(transport_is_draining)
+
+
+@pytest.mark.asyncio
+async def test_a_second_disconnect_returns_the_drain_already_running():
+    """The docstring promised that disconnect is safe to call twice; this is what makes it true.
+
+    `disconnect()` used to create a task every call, so two callers tore the same socket down
+    twice -- and neither could wait for the other's drain, because the task was returned to one
+    caller and kept nowhere. Now the in-flight drain is kept, so a second call returns THAT task.
+    That is also what an attach waits on when it finds a transport draining.
+    """
+    from rocketride.core.transport_websocket import TransportWebSocket
+
+    transport = TransportWebSocket(uri='ws://127.0.0.1:9/task/service')
+
+    first = transport.disconnect()
+    second = transport.disconnect()
+
+    assert first is second, 'a second disconnect started a second drain'
+    assert transport.is_draining() is True
+    await asyncio.gather(first, return_exceptions=True)
+
+    # Once it has finished, a later disconnect is free to start a new one rather than hand back a
+    # task that is already done
+    third = transport.disconnect()
+    assert third is not first
+    await asyncio.gather(third, return_exceptions=True)
+
+
+# ---------------------------------------------------------------------------
+# WAITING FOR THE DRAIN MUST NOT BREAK IT
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_waiter_does_not_cancel_the_shared_drain():
+    """The drain closes the socket for everyone, so the caller that happens to wait is not its owner.
+
+    `await task` makes the waiter the canceller: asyncio cancels the future a cancelled coroutine is
+    parked on. So an application cancelling its own `attach()` used to cancel the drain in the
+    middle of its teardown, and the transport stayed connected and draining with nothing left to
+    finish it. The waiter must still be cancellable; the drain must survive it.
+    """
+    from rocketride.core.transport import wait_for_drain
+
+    finished = asyncio.Event()
+
+    async def drain() -> None:
+        try:
+            await asyncio.sleep(0.05)
+        finally:
+            finished.set()
+
+    class _Draining:
+        def __init__(self, task: asyncio.Task) -> None:
+            self._drain_task = task
+
+    task = asyncio.ensure_future(drain())
+    waiter = asyncio.ensure_future(wait_for_drain(_Draining(task)))
+    await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+
+    # The drain ran to its end on its own
+    await asyncio.wait_for(finished.wait(), timeout=1)
+    assert task.cancelled() is False, 'the waiter cancelled the drain it was only waiting for'
+
+
+@pytest.mark.asyncio
+async def test_a_handler_the_drain_is_waiting_for_does_not_wait_for_the_drain():
+    """Otherwise the handler waits for the drain, the drain waits for the handler, and both stop.
+
+    `_drain_message_tasks` picks the tasks it will gather ONCE, before it gathers them, so a
+    message handler that calls `login()` after that moment is in the gather and not excluded from
+    it. Waiting there would deadlock the pair with the login behind them. Such a caller returns at
+    once; an independent caller still waits, which the case above relies on.
+    """
+    from rocketride.core.transport import wait_for_drain
+
+    class _Draining:
+        def __init__(self) -> None:
+            self._drain_task = None
+            self._message_tasks: list = []
+
+    transport = _Draining()
+    reached = asyncio.Event()
+
+    async def handler() -> None:
+        # The drain is "waiting" for this task, and this task asks to wait for the drain
+        await wait_for_drain(transport)
+        reached.set()
+
+    async def never() -> None:
+        await asyncio.sleep(30)
+
+    transport._drain_task = asyncio.ensure_future(never())
+    task = asyncio.ensure_future(handler())
+    transport._message_tasks.append(task)
+
+    await asyncio.wait_for(reached.wait(), timeout=1)
+
+    transport._drain_task.cancel()
+    await asyncio.gather(transport._drain_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_task_a_handler_delegated_to_does_not_wait_for_the_drain_either():
+    """The handler's own task is not the only one that must not wait: its children must not either.
+
+    `await asyncio.create_task(client.attach())` inside an event handler runs in a CHILD task, which
+    is not in `_message_tasks` -- so a check on task identity alone sees an independent caller and
+    waits, for a drain that is waiting for the parent. The context variable is set in the message
+    task and a child inherits it, which is the whole reason it is a ContextVar and not a lookup.
+    """
+    from rocketride.core.transport import MESSAGE_HANDLER_TRANSPORT, wait_for_drain
+
+    class _Draining:
+        def __init__(self) -> None:
+            self._drain_task = None
+            self._message_tasks: list = []
+
+    transport = _Draining()
+    reached = asyncio.Event()
+
+    async def child() -> None:
+        # Not in _message_tasks, and never will be: it inherits the handler's context instead
+        await wait_for_drain(transport)
+        reached.set()
+
+    async def handler() -> None:
+        MESSAGE_HANDLER_TRANSPORT.set(transport)
+        await asyncio.create_task(child())
+
+    async def never() -> None:
+        await asyncio.sleep(30)
+
+    transport._drain_task = asyncio.ensure_future(never())
+    handler_task = asyncio.ensure_future(handler())
+    transport._message_tasks.append(handler_task)
+
+    await asyncio.wait_for(reached.wait(), timeout=1)
+    await asyncio.wait_for(handler_task, timeout=1)
+
+    transport._drain_task.cancel()
+    await asyncio.gather(transport._drain_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_an_independent_caller_still_waits_even_with_the_variable_set_for_another_transport():
+    """The variable names ONE transport, so a handler of transport A still waits for transport B.
+
+    Without that the fix would be a blanket "never wait inside a handler", which would skip the wait
+    in the case it exists for.
+    """
+    from rocketride.core.transport import MESSAGE_HANDLER_TRANSPORT, wait_for_drain
+
+    class _Draining:
+        def __init__(self) -> None:
+            self._drain_task = None
+            self._message_tasks: list = []
+
+    other = _Draining()
+    subject = _Draining()
+    finished = asyncio.Event()
+
+    async def drain() -> None:
+        await asyncio.sleep(0.02)
+        finished.set()
+
+    subject._drain_task = asyncio.ensure_future(drain())
+    MESSAGE_HANDLER_TRANSPORT.set(other)
+
+    await wait_for_drain(subject)
+
+    assert finished.is_set(), 'a handler of another transport skipped a drain it should have waited for'
+
+
+@pytest.mark.asyncio
+async def test_a_handler_that_detaches_during_a_drain_does_not_wait_for_that_drain():
+    """The same cycle as the attach, reached by the other door, and `detach()` is allowed in.
+
+    A transport stays connected while it drains, on purpose, so handlers in flight can finish
+    replying -- and that is exactly the test `detach()` asks before it closes anything. So a
+    gathered handler that detaches reaches `_internal_disconnect`, and `disconnect()` is safe to
+    call twice by handing back the drain that is already running: the one that is gathering this
+    handler. Awaiting it there was the handler waiting for itself, with the detach behind both.
+    """
+    from rocketride.core.transport import wait_for_drain  # noqa: F401 - the path under test
+
+    class _Draining:
+        """As much of a draining transport as detach() and the drain wait ask of one."""
+
+        def __init__(self) -> None:
+            self._drain_task: Any = None
+            self._message_tasks: list = []
+            self.disconnects = 0
+
+        def disconnect(self) -> Any:
+            # What TransportWebSocket does on a second call: hand back the drain already running
+            self.disconnects += 1
+            return self._drain_task
+
+        def is_connected(self) -> bool:
+            return True  # connected while it drains, which is why detach() gets this far
+
+        def is_draining(self) -> bool:
+            return True
+
+    class _Client(ConnectionMixin):
+        def __init__(self, transport: Any) -> None:
+            self._transport = transport
+            self._desired_state = 'authenticated'
+            self._authenticated = True
+            self._connect_result = {'stale': True}
+            self._reconnect_timer = None
+
+    transport = _Draining()
+    client = _Client(transport)
+    detached = asyncio.Event()
+
+    async def never() -> None:
+        await asyncio.sleep(30)
+
+    async def handler() -> None:
+        # Awaited directly, and NOT through `asyncio.wait_for`: before 3.12 that runs its
+        # argument in a child task, which is not the task registered in `_message_tasks`,
+        # so this case would have been asking about the identity path with the identity
+        # gone -- on a version the client supports (pyproject: requires-python >= 3.10).
+        # A double that sets no context variable has only its identity to be known by; the
+        # product sets one, and the case below is that path. The timeout lives on the task.
+        await ConnectionMixin.detach(client)
+        detached.set()
+
+    transport._drain_task = asyncio.ensure_future(never())
+    handler_task = asyncio.ensure_future(handler())
+    transport._message_tasks.append(handler_task)
+
+    await asyncio.wait_for(handler_task, timeout=5)
+
+    assert detached.is_set(), 'the detach waited for the drain that was waiting for it'
+    assert transport.disconnects == 1, 'the detach did not ask the transport to close'
+    assert not transport._drain_task.done(), 'the detach took the shared drain down with it'
+    assert client._desired_state == 'detached'
+    assert client._authenticated is False
+
+    transport._drain_task.cancel()
+    await asyncio.gather(transport._drain_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_handler_that_delegates_its_detach_is_exempt_on_every_supported_python():
+    """The product's own shape, and the one `asyncio.wait_for` forces before 3.12.
+
+    There, `wait_for` runs its argument in a child task, so a handler that detaches through it is
+    not the task the drain registered, and an exemption that went by task identity alone would
+    miss it -- the handler would wait for the drain that is waiting for the handler. The context
+    variable is what crosses that boundary: a real message task sets it
+    (`transport_websocket._receive_data`), and every task it starts inherits it. The client's
+    floor is 3.10, so this is the path that has to hold rather than an implementation detail of
+    one version.
+    """
+    from rocketride.core.transport import MESSAGE_HANDLER_TRANSPORT
+
+    class _Draining:
+        def __init__(self) -> None:
+            self._drain_task: Any = None
+            self._message_tasks: list = []
+            self.disconnects = 0
+
+        def disconnect(self) -> Any:
+            self.disconnects += 1
+            return self._drain_task
+
+        def is_connected(self) -> bool:
+            return True
+
+        def is_draining(self) -> bool:
+            return True
+
+    class _Client(ConnectionMixin):
+        def __init__(self, transport: Any) -> None:
+            self._transport = transport
+            self._desired_state = 'authenticated'
+            self._authenticated = True
+            self._connect_result = None
+            self._reconnect_timer = None
+
+    transport = _Draining()
+    client = _Client(transport)
+    detached = asyncio.Event()
+
+    async def never() -> None:
+        await asyncio.sleep(30)
+
+    async def handler() -> None:
+        # What the message task does before any handler of it runs
+        MESSAGE_HANDLER_TRANSPORT.set(transport)
+        # Delegated, as `wait_for` delegates it on 3.10 and 3.11: a child task, not this one
+        await asyncio.wait_for(ConnectionMixin.detach(client), timeout=5)
+        detached.set()
+
+    transport._drain_task = asyncio.ensure_future(never())
+    handler_task = asyncio.ensure_future(handler())
+    transport._message_tasks.append(handler_task)
+
+    await asyncio.wait_for(handler_task, timeout=5)
+
+    assert detached.is_set(), 'a delegated detach waited for the drain that was waiting for it'
+    assert transport.disconnects == 1
+    assert not transport._drain_task.done(), 'the detach took the shared drain down with it'
+
+    transport._drain_task.cancel()
+    await asyncio.gather(transport._drain_task, return_exceptions=True)
+
+
+# ---------------------------------------------------------------------------
+# A TEARDOWN HANDED BACK IS NOT A TEARDOWN DROPPED
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_detach_waits_for_a_teardown_the_transport_keeps_no_reference_to():
+    """`TransportBase.disconnect` declares the task return; keeping it in `_drain_task` is a
+    choice `TransportWebSocket` makes.
+
+    A transport that hands its teardown back without storing it leaves the caller holding the
+    only reference there is, so a drain wait that looks only at `_drain_task` finds nothing and
+    the detach returns before the close it has just asked for.
+    """
+    closed = asyncio.Event()
+
+    class _HandsItBack:
+        """Hands back its teardown and keeps nothing: there is no `_drain_task` to find."""
+
+        def __init__(self) -> None:
+            self._connected = True
+
+        def is_connected(self) -> bool:
+            return self._connected
+
+        def is_draining(self) -> bool:
+            return False
+
+        def disconnect(self) -> Any:
+            async def teardown() -> None:
+                await asyncio.sleep(0.02)
+                self._connected = False
+                closed.set()
+
+            return asyncio.ensure_future(teardown())
+
+    class _Client(ConnectionMixin):
+        def __init__(self, transport: Any) -> None:
+            self._transport = transport
+            self._desired_state = 'authenticated'
+            self._authenticated = True
+            self._connect_result = None
+            self._reconnect_timer = None
+
+    client = _Client(_HandsItBack())
+
+    await asyncio.wait_for(ConnectionMixin.detach(client), timeout=5)
+
+    assert closed.is_set(), 'the detach returned before the close it had just asked for'
+
+
+@pytest.mark.asyncio
+async def test_a_teardown_handed_back_as_a_coroutine_still_runs():
+    """A transport whose `disconnect` is a plain `async def` hands back a coroutine, not a task.
+
+    Dropped, it never starts at all: the socket stays open and Python reports only an un-awaited
+    coroutine. That shape is in this repository -- `TransportStdio` subclasses this very base
+    (`ai/common/dap/__init__.py` re-exports `rocketride.core.TransportBase`) and declares
+    `async def disconnect(self) -> None` -- so it is what the base admits, not a hypothesis.
+    """
+    closed = asyncio.Event()
+
+    class _Coroutine:
+        def __init__(self) -> None:
+            self._connected = True
+
+        def is_connected(self) -> bool:
+            return self._connected
+
+        def is_draining(self) -> bool:
+            return False
+
+        async def disconnect(self) -> None:
+            await asyncio.sleep(0)
+            self._connected = False
+            closed.set()
+
+    class _Client(ConnectionMixin):
+        def __init__(self, transport: Any) -> None:
+            self._transport = transport
+            self._desired_state = 'authenticated'
+            self._authenticated = True
+            self._connect_result = None
+            self._reconnect_timer = None
+
+    client = _Client(_Coroutine())
+
+    await asyncio.wait_for(ConnectionMixin.detach(client), timeout=5)
+
+    assert closed.is_set(), 'a teardown handed back as a coroutine was dropped and never ran'
+    assert client._transport is None or client._transport.is_connected() is False
