@@ -949,7 +949,7 @@ def _file_lines(path: str, seen: Optional[set] = None) -> list[str]:
     for line in raw:
         include = _INCLUDE_DIRECTIVE.match(line)
         if include:
-            target = include.group(1) or include.group(2) or include.group(3)
+            target = _expand_env(include.group(1) or include.group(2) or include.group(3))
             local = os.path.join(os.path.dirname(path), target)
             if '://' not in target and os.path.isfile(local):
                 lines.extend(_file_lines(local, seen))
@@ -2156,12 +2156,35 @@ def _file_digest(path: str) -> str:
 # ``-c``/``--constraint``, with the path after whitespace or ``=``.
 _INCLUDE_DIRECTIVE = re.compile(r'^\s*(?:-r|--requirement|-c|--constraint)(?:\s+|=)(?:"([^"]+)"|\'([^\']+)\'|(\S+))')
 
+# ``${VAR}`` in a requirements file, which pip and uv expand from the
+# environment - an include's path included. Their form exactly: ``$VAR`` and
+# ``%VAR%`` are not expanded by either, so neither is expanded here.
+_ENV_REFERENCE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}')
+
+
+def _expand_env(target: str) -> str:
+    """``target`` with every ``${VAR}`` the environment holds put in; an unset one is left as written.
+
+    Expanded BEFORE an include's file is looked for, in both resolvers. An
+    include that names a variable (``-r ${EXTRA}.txt``) names a real file
+    beside its own once the value is in, so its lines are what a lock has to
+    cover; keeping the directive instead handed it to the resolver to read
+    again, relative to the cache file the uncovered lines are written into,
+    where no such sibling exists. A variable that is NOT set leaves the
+    target as it is, so an include naming nothing is still the missing
+    include it looks like.
+    """
+    return _ENV_REFERENCE.sub(lambda match: os.environ.get(match.group(1), match.group(0)), target)
+
 
 def _requirements_closure(requirements_path: str) -> list[str]:
     """``requirements_path`` plus every file it pulls in through ``-r`` / ``-c``, recursively.
 
     Included paths resolve relative to the including file, as pip and uv resolve
-    them. Each file is visited once, so an include cycle terminates.
+    them, with ``${VAR}`` expanded as they expand it (``_expand_env``), so a
+    file an include names through a variable is one of the files whose digest
+    decides whether the resolve runs again. Each file is visited once, so an
+    include cycle terminates.
     """
     closure: list[str] = []
     pending = [os.path.abspath(requirements_path)]
@@ -2182,7 +2205,7 @@ def _requirements_closure(requirements_path: str) -> list[str]:
         for line in lines:
             match = _INCLUDE_DIRECTIVE.match(line)
             if match:
-                target = match.group(1) or match.group(2) or match.group(3)
+                target = _expand_env(match.group(1) or match.group(2) or match.group(3))
                 pending.append(os.path.normpath(os.path.join(os.path.dirname(path), target)))
     return closure
 
