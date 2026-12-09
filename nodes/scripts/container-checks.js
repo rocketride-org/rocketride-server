@@ -398,6 +398,17 @@ function withDotenv(env, values, platform) {
 	return result;
 }
 
+/**
+ * A copy of env without the names that send the docker CLI to a daemon:
+ * DOCKER_HOST and DOCKER_CONTEXT, in any case (Windows reads them so). The
+ * CLI then asks the daemon of its own current context.
+ * @param {Object<string, string>} env - The environment, left unchanged
+ * @returns {Object<string, string>} A copy of env without those names
+ */
+function withoutDockerTarget(env) {
+	return Object.fromEntries(Object.entries(env).filter(([key]) => !/^DOCKER_(HOST|CONTEXT)$/i.test(key)));
+}
+
 const KUBECTL_INSTALL_URL = 'https://kubernetes.io/docs/tasks/tools/';
 
 // The contexts of clusters that run on this machine: the node tests run against no other
@@ -711,6 +722,7 @@ module.exports = {
 	missingImage,
 	diagnoseTestTarget,
 	withDotenv,
+	withoutDockerTarget,
 	isLocalContext,
 	parseCluster,
 	isLocalServer,

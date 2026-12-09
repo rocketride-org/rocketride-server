@@ -76,6 +76,7 @@ const {
 	missingImage,
 	diagnoseTestTarget,
 	withDotenv,
+	withoutDockerTarget,
 	parseCluster,
 	k8sLabelValue,
 	diagnoseKubernetes,
@@ -847,8 +848,9 @@ function makeDockerPreflightAction() {
 // or with a sign of a tunnel, is refused before the cluster is asked anything. A tunnel the
 // kubeconfig does not name (ssh -L, kubectl port-forward) to a remote API server looks local
 // and is not seen.
-// Docker Desktop's cluster takes its images from the docker daemon, so there the node image
-// is checked as the docker runtime checks it; any other cluster has to be given the image.
+// Docker Desktop's cluster takes its images from Desktop's own docker daemon, so there the node
+// image is checked on it, without a DOCKER_HOST or DOCKER_CONTEXT the project .env may give the
+// docker runtime; any other cluster has to be given the image.
 // The project .env is loaded here first too, as the docker preflight does.
 function makeK8sPreflightAction() {
 	return {
@@ -901,8 +903,9 @@ function makeK8sPreflightAction() {
 				task.output = `${context}, namespace ${namespace}; ${image} must be loaded into the cluster`;
 				return;
 			}
-			await checkLocalDocker(name);
-			if ((await imageLabels(image)) === null)
+			const desktop = withoutDockerTarget(process.env);
+			await checkLocalDocker(name, desktop);
+			if ((await imageLabels(image, desktop)) === null)
 				throw new Error(formatDiagnosis(name, missingImage(os.platform(), image, named && 'RR_K8S_IMAGE')));
 			task.output = `${context}, namespace ${namespace}; ${image} is on the daemon`;
 		},

@@ -17,6 +17,7 @@ const {
 	missingImage,
 	diagnoseTestTarget,
 	withDotenv,
+	withoutDockerTarget,
 	isLocalContext,
 	parseCluster,
 	isLocalServer,
@@ -288,6 +289,13 @@ test('on Windows the engine holds each name in upper case, whatever case its .en
 		REFS: 'C:\\Windows||b',
 	});
 	assert.deepStrictEqual(withDotenv({}, { rr_docker_image: 'x' }, 'linux'), { rr_docker_image: 'x' });
+});
+
+test('the docker CLI is left to its own context: DOCKER_HOST and DOCKER_CONTEXT go, in any case', () => {
+	const env = { DOCKER_HOST: 'tcp://elsewhere:2375', docker_context: 'remote', DOCKER_CONFIG: '/c', HOME: '/h' };
+	assert.deepStrictEqual(withoutDockerTarget(env), { DOCKER_CONFIG: '/c', HOME: '/h' });
+	// A copy: the builder's own environment stays as it was
+	assert.strictEqual(env.DOCKER_HOST, 'tcp://elsewhere:2375');
 });
 
 test('Path and PATH are one name on Windows', { skip: process.platform !== 'win32' }, () => {
