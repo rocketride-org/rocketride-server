@@ -263,6 +263,25 @@ CONST_RESTART_OTHERS_MOVED = (
 CONST_RESTART_KEPT_FIELDS = ('env', 'threads', 'args', 'pipelineTraceLevel', 'ttl')
 
 
+def _dropped_env(env: Any, *, applied: bool) -> List[str]:
+    """
+    The names of a restart request's ``env`` that the restart did not apply, sorted: names, never values.
+
+    A restart applies the request's ``ROCKETRIDE_*`` values only to a ``@spec`` control restarted by its own
+    person; everywhere else (a team or org deployment's run, another person's restart, which keeps the run's own
+    values) it applies none. A name outside ``ROCKETRIDE_*`` is never applied.
+
+    Args:
+        env: The request's ``env``: a mapping, or None when it sent none.
+        applied: Whether this restart applies the request's ``ROCKETRIDE_*`` values.
+
+    Returns:
+        The names not applied, as sent, sorted; empty when it applied every one or the request sent none.
+    """
+    names = [str(name) for name in (env or {})]
+    return sorted(name for name in names if not (applied and name.startswith('ROCKETRIDE_')))
+
+
 def _canonical_pipeline(pipeline: Mapping[str, Any]) -> str:
     """
     The canonical text of a normalised pipeline, for comparing two of them as the engine would run them.
@@ -6707,7 +6726,9 @@ class TaskServer(DAPBase):
             the one its next request starts or joins); ``converged`` is
             ``'none'``: a restart starts no engine. A restart by another
             person adds ``ignored``: the names of the request fields the run
-            kept its own of (``CONST_RESTART_KEPT_FIELDS``).
+            kept its own of (``CONST_RESTART_KEPT_FIELDS``). A restart that
+            applied not every name of the request's ``env`` adds
+            ``droppedEnv``: those names, sorted, never a value (``_dropped_env``).
 
         Raises:
             ValueError: A missing control id or pipeline, or a source or
@@ -6824,6 +6845,7 @@ class TaskServer(DAPBase):
                 overrides = dict(kept_env)
                 kept_roots = control.roots
                 ignored = [name for name in CONST_RESTART_KEPT_FIELDS if name in args]
+            dropped_env = _dropped_env(args.get('env'), applied=control.rung == 'spec' and ignored is None)
 
             # Step 3: everything a start resolves for it, the new engine key
             # and global key included. The declared roots resolve through the
@@ -6947,6 +6969,11 @@ class TaskServer(DAPBase):
                     self.debug_message(
                         f'Task "{control.id}" restarted by another person; the run kept its own {", ".join(ignored)}'
                     )
+
+            # The request's env names the restart did not apply, by name only (no value is quoted)
+            if dropped_env:
+                result['droppedEnv'] = dropped_env
+                self.debug_message(f'Task "{control.id}" restarted without the env values of {", ".join(dropped_env)}')
             return result
 
         except Exception as e:
