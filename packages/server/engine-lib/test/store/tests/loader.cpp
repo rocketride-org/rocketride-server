@@ -283,6 +283,113 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
 // endpoint's own config while it is ALIVE and showing the held child cannot
 // see it - the same trick the case above uses, for the same reason.
 //-----------------------------------------------------------------------------
+// remove() REFUSES ANYTHING THAT IS NOT AN ARRAY, AND LEAVES IT ALONE
+//
+// It had no shape test at all. The body rebuilds an array by integer index
+// and then ASSIGNS it over the value, unconditionally, so on anything else it
+// did not fail - it destroyed:
+//
+//   - an OBJECT was indexed by number, which this json refuses, and whatever
+//     came back was assembled into an array that replaced the object;
+//   - a SCALAR or a null has size 0, so the loop copied nothing and the value
+//     became an EMPTY ARRAY, silently. A node calling remove on the wrong
+//     thing lost it and was told nothing.
+//
+// Its sibling insert has always had this test, which is where the wording of
+// the refusal comes from. An index out of range was not checked either: the
+// loop copied every element and the assignment put an identical array back,
+// so a caller was told it had removed something when nothing had gone -
+// delitem already refuses that, in the words reused here.
+//
+// EVERY REFUSING SECTION ASSERTS THE VALUE IS UNCHANGED, because the fault
+// was never the missing throw. It was what the old code did on its way past.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::remove refuses what is not an array") {
+    engine::python::LockPython lock;
+
+    const auto raises = [](py::object target, int index) {
+        try {
+            target.attr("remove")(index);
+        } catch (const py::error_already_set &raised) {
+            return std::string(py::str(raised.value()));
+        }
+        return std::string{};
+    };
+
+    SECTION("an array: first, middle and last remove the right element") {
+        json::Value value;
+        for (int i = 0; i < 4; ++i) value[json::ArrayIndex(i)] = i;
+        py::object list = py::cast(engine::python::IJson(&value));
+
+        SECTION("first") {
+            list.attr("remove")(0);
+            REQUIRE(value.size() == 3u);
+            REQUIRE(value[0u].asInt() == 1);
+            REQUIRE(value[2u].asInt() == 3);
+        }
+        SECTION("middle") {
+            list.attr("remove")(1);
+            REQUIRE(value.size() == 3u);
+            REQUIRE(value[0u].asInt() == 0);
+            REQUIRE(value[1u].asInt() == 2);
+        }
+        SECTION("last") {
+            list.attr("remove")(3);
+            REQUIRE(value.size() == 3u);
+            REQUIRE(value[2u].asInt() == 2);
+        }
+    }
+
+    SECTION("an index out of range is refused, and nothing is removed") {
+        json::Value value;
+        value[0u] = 1;
+        value[1u] = 2;
+
+        REQUIRE(raises(py::cast(engine::python::IJson(&value)), 9)
+                    .find("list index out of range")
+                != std::string::npos);
+        REQUIRE(value.size() == 2u);
+        REQUIRE(value[0u].asInt() == 1);
+        REQUIRE(value[1u].asInt() == 2);
+    }
+
+    SECTION("an OBJECT is refused, and is still an object afterwards") {
+        json::Value value;
+        value["a"] = 1;
+        value["b"] = 2;
+
+        REQUIRE(raises(py::cast(engine::python::IJson(&value)), 0)
+                    .find("must be an array")
+                != std::string::npos);
+        REQUIRE(value.isObject());
+        REQUIRE(value["a"].asInt() == 1);
+        REQUIRE(value["b"].asInt() == 2);
+    }
+
+    SECTION("a SCALAR is refused, and keeps its value") {
+        // The quiet one: size 0, so the loop copied nothing and the scalar
+        // became an empty array with no error at all
+        json::Value value;
+        value = 7;
+
+        REQUIRE(raises(py::cast(engine::python::IJson(&value)), 0)
+                    .find("must be an array")
+                != std::string::npos);
+        REQUIRE(value.isInt());
+        REQUIRE(value.asInt() == 7);
+    }
+
+    SECTION("a NULL is refused, and stays null") {
+        json::Value value;
+
+        REQUIRE(raises(py::cast(engine::python::IJson(&value)), 0)
+                    .find("must be an array")
+                != std::string::npos);
+        REQUIRE(value.isNull());
+    }
+}
+
+//-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
     engine::python::LockPython lock;
     auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
