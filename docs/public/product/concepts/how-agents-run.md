@@ -59,7 +59,8 @@ a second call in wave 2, and then answers.
 With `verify_tool` set, the agent must call the check after its last change,
 and it cannot finish with the reason `done` until that check has run without
 failing. Every call to another tool counts as a change, so a check that passed
-before a later change no longer counts.
+before a later change no longer counts. A run that calls no other tool makes no
+change, so it can finish with `done` without calling the check.
 
 A check fails when the call errors or its result reports a failure the agent
 recognizes, such as `ok: false`, a non-zero `exit_code` or, for `tool_python`, a
@@ -109,8 +110,9 @@ loop with its LLM, memory and tools, then returns its answer.
 `control`. They can be its own, or shared with other agents.)
 
 - Handoffs nest: a sub-agent can have sub-agents of its own.
-- The agent that receives questions on a data lane cannot also be another
-  agent's tool. The engine refuses to start that pipeline.
+- An agent that receives questions on a data lane and also sends its output on
+  a data lane to other nodes cannot also be another agent's tool. The engine
+  refuses to start that pipeline.
 - Two sub-agents can be wired as tools of each other. Nothing in the
   engine stops them from calling back and forth: each call starts a new run
   with its own `max_waves`, so prefer a tree: one coordinator, specialists

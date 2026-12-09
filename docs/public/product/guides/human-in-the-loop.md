@@ -69,7 +69,7 @@ async def main():
         proposal = answer.getJson()
         await client.terminate(task['token'])
 
-        if ask_reviewer(proposal):
+        if proposal.get('action') == 'issue_refund' and ask_reviewer(proposal):
             issue_refund(proposal['order_id'], proposal['amount_usd'])
         else:
             print('Rejected. Nothing ran.')
@@ -113,11 +113,15 @@ check the version your engine runs.
 
 Use [`tool_n8n`](/nodes/tool_n8n) in async mode with n8n's Wait node, which
 holds the call until a person acts or the node's `asyncTimeout` runs out (120
-seconds by default, at most 3600). For an agent, raise its `tool_timeout` (300
+seconds by default, at most 3600). Set the n8n Webhook node to respond
+immediately: if it waits for the workflow to finish, the call waits under
+`syncTimeout` (30 seconds by default) instead and can time out before anyone
+approves. For an agent, raise its `tool_timeout` (300
 by default) as well. An approval that comes later does not reach the run, but the n8n workflow still
 resumes and does the approved action, so a retried run can trigger it twice.
-Send a stable request ID with the call and have the workflow skip a request it
-already handled. See
+Send a stable request ID with the call, have the workflow record it before the
+Wait node, and skip a request whose ID it has already seen, whether that request
+is still waiting or done. See
 [Human-in-the-loop (approvals)](/connect/n8n#human-in-the-loop-approvals).
 
 ## 4. Review loops inside an agent
@@ -127,7 +131,7 @@ check on its own loop (see [How agents run](/concepts/how-agents-run)):
 
 | Setting | Effect |
 | --- | --- |
-| `verify_tool` | Names a connected tool that checks the work. The agent cannot finish with `done` until the check has passed after its last change, but it still answers at `max_waves`. What counts as a failed check, and what the rule does not guarantee, is under [The check tool](/concepts/how-agents-run#the-check-tool). |
+| `verify_tool` | Names a connected tool that checks the work. The agent cannot finish with `done` until the check has passed after its last change (a run that calls no other tool needs no check), but it still answers at `max_waves`. What counts as a failed check, and what the rule does not guarantee, is under [The check tool](/concepts/how-agents-run#the-check-tool). |
 | `verify_args` | The exact arguments of the check, as JSON text. Set it when the check tool can also change things, such as a code runner. |
 | `require_tool_call` | Refuses an answer from a run that called no real tool. |
 | `max_waves` | The most rounds the agent may take. At the limit it writes a best-effort answer and stops with the reason `max_waves`. |
