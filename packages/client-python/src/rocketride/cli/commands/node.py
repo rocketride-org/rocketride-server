@@ -142,7 +142,9 @@ async def run_node(args) -> int:
                 with open(path, encoding='utf-8') as handle:
                     old = load_json(handle.read())
                 conversion = convert_definition(old)
-            except (OSError, ValueError) as err:
+            # Broad on purpose: this is a batch, and one file's failure is reported with its
+            # message and counted while the run goes on.
+            except Exception as err:  # noqa: BLE001 - one file's failure, not the batch's
                 failed += 1
                 out.warn(f'{path}: {err}')
                 results.append({'file': path, 'error': str(err)})
