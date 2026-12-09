@@ -286,6 +286,11 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::remove refuses what is not an array") {
     engine::python::LockPython lock;
+    // The IJson python type exists once engLib's module body has run, and
+    // nothing in this binary's startup imports it: without this the case
+    // passes only because an earlier case happened to import it, and the
+    // cast below would fail when it runs alone (the pattern caller.cpp uses)
+    py::module_::import("engLib");
 
     const auto raises = [](py::object target, int index) {
         try {
