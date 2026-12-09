@@ -832,9 +832,14 @@ def uv_runs(monkeypatch):
 
     runs = Runs()
     runs.reply = SimpleNamespace(returncode=0, stdout='', stderr='', output='httpx==0.28.1\n--index-url https://x\n')
+    # What each compile was asked to resolve: its input file, read before depends removes it
+    runs.inputs = []
 
     def fake_run(args, cwd=None, **kwargs):
         runs.append(list(args))
+        if args[1:3] == ['pip', 'compile']:
+            with open(os.path.join(cwd, args[3]), encoding='utf-8') as f:
+                runs.inputs.append(f.read())
         reply = runs.reply
         if reply.returncode == 0 and '--output-file' in args:
             out = os.path.join(cwd, args[args.index('--output-file') + 1])
@@ -889,6 +894,17 @@ class TestNormalizeLine:
         assert depends._file_lines(str(top)) == ['pyjwt', 'httpx>=0.27']
         assert depends._file_lines(str(empty)) == []
 
+    def test_a_remote_include_is_kept_as_its_own_line_never_dropped(self, tmp_path):
+        """A remote file cannot be read without fetching it: its directive must not read as covered by an empty set."""
+        top = _write(tmp_path / 'requirements.txt', 'pyjwt\n-r https://example.com/more.txt\n')
+
+        assert depends._file_lines(str(top)) == ['pyjwt', '-r https://example.com/more.txt']
+
+    def test_a_message_shows_no_credential_of_a_line(self):
+        line = '--extra-index-url https://user:t0ken@private.example.com/simple'
+        assert depends._redact_line(line) == '--extra-index-url https://***@private.example.com/simple'
+        assert depends._redact_line('pyjwt>=2') == 'pyjwt>=2'
+
 
 @pytest.mark.usefixtures('site')
 class TestShippedLock:
@@ -922,6 +938,8 @@ class TestShippedLock:
         assert len(uv_runs) == 1
         args = uv_runs[0]
         assert args[1:3] == ['pip', 'compile'] and '-c' in args
+        # Only the line the lock lacks is resolved; the covered pyjwt is the lock's
+        assert uv_runs.inputs == ['httpx>=0.27\n']
         assert os.path.normpath(os.path.join(str(exe_dir), args[args.index('-c') + 1])) == str(
             exe_dir / 'cache' / 'constraints.txt'
         )
@@ -931,11 +949,17 @@ class TestShippedLock:
 
     def test_a_conflict_fails_that_file_naming_its_lines_and_shows_no_credential(self, exe_dir, uv_runs, monkeypatch):
         monkeypatch.setattr(depends, '_imported_ai_root', lambda: _TREE_AI, raising=False)
+        logged = []
+        monkeypatch.setattr(depends, 'error', lambda message: logged.append(message))
         _write(exe_dir / 'nodes' / 'x' / 'requirements.txt', 'pyjwt\n')
         lock_lines = sorted(depends._set_lines(depends._find_requirement_files()))
         override_lines = sorted(depends._set_lines(depends._find_override_files()))
         _lock(exe_dir, lock_lines + ['pyjwt'], overrides=override_lines)
-        store_node = _write(exe_dir / 'store' / 'requirements.txt', 'pyjwt==1.0\n')
+        # A private index line the lock lacks, with its credential in the URL: resolved as written, shown redacted
+        store_node = _write(
+            exe_dir / 'store' / 'requirements.txt',
+            'pyjwt==1.0\n--extra-index-url https://builder:LINESENTINEL@private.example.com/simple\n',
+        )
         uv_runs.reply = SimpleNamespace(
             returncode=1,
             stdout='',
@@ -952,13 +976,35 @@ class TestShippedLock:
 
         message = str(refused.value)
         assert 'pyjwt==1.0' in message and 'does not hold' in message
+        assert '--extra-index-url https://***@private.example.com/simple' in message
         assert 'SENTINEL' not in message and 's3cret' not in message
         assert len(message) < 1200
+        # The job log (engLib.error) gets the same sanitized text, never the resolver's raw output or the line's credential
+        assert len(logged) == 1 and 'pyjwt' in logged[0]
+        assert 'SENTINEL' not in logged[0] and 's3cret' not in logged[0]
+        # The resolve itself ran on the line as written
+        assert 'LINESENTINEL' in uv_runs.inputs[0]
+
+    def test_the_cached_resolve_is_keyed_by_the_lock_text_it_was_built_from(self, exe_dir, uv_runs):
+        """The lock file changing between the read and the key cannot pair the new lock's key with the old pins."""
+        lock_file = _lock(exe_dir, ['pyjwt'])
+        store_node = _write(exe_dir / 'store' / 'requirements.txt', 'httpx>=0.27\n')
+        # ensure_constraints makes the cache folder before it calls this
+        (exe_dir / 'cache').mkdir(exist_ok=True)
+        old = depends.ConstraintsLock(str(lock_file), '3.12', '0.11.25', {'pyjwt'}, set(), 'pyjwt==2.12.0\n')
+        new = depends.ConstraintsLock(str(lock_file), '3.12', '0.11.25', {'pyjwt'}, set(), 'pyjwt==2.13.0\n')
+
+        from_old = depends._constraints_for_uncovered(old, str(store_node), ['httpx>=0.27'], str(lock_file))
+        from_new = depends._constraints_for_uncovered(new, str(store_node), ['httpx>=0.27'], str(lock_file))
+
+        assert from_old != from_new and len(uv_runs) == 2
+        assert 'pyjwt==2.12.0' in open(from_old, encoding='utf-8').read()
+        assert 'pyjwt==2.13.0' in open(from_new, encoding='utf-8').read()
 
     def test_the_resolver_output_is_withheld_when_the_sanitizer_cannot_load(self, exe_dir):
         assert (
             depends._resolver_tail('https://u:SENTINEL@x/simple\nfailed')
-            == "the resolver's output is in the server log"
+            == "the resolver's output is withheld here; it is in the server's debug trace"
         )
 
     def test_no_lock_resolves_the_whole_set_and_says_so_once(self, exe_dir, monkeypatch, warnings_said):
@@ -1003,7 +1049,7 @@ class TestShippedLock:
 
         depends.ensure_constraints()
 
-        assert len(compiled) == 1 and "override lines ['mcp>=2']" in warnings_said[0]
+        assert len(compiled) == 1 and 'override lines [mcp>=2]' in warnings_said[0]
 
 
 @pytest.mark.usefixtures('site')
@@ -1032,6 +1078,24 @@ class TestCheckAndRefreshLock:
         assert depends.check_lock(str(exe_dir / 'lib' / 'constraints.lock')) == 1
         assert depends.check_lock(str(_lock(exe_dir, ['pyjwt'], python='2.7'))) == 1
         assert 'resolved for Python 2.7' in capsys.readouterr().out
+
+    def test_check_fails_for_a_remote_include_the_lock_was_not_resolved_with(self, exe_dir, no_index, capsys):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n-r https://u:t0ken@example.com/more.txt\n')
+        lock = _lock(exe_dir, ['pyjwt'])
+
+        assert depends.check_lock(str(lock)) == 1
+        out = capsys.readouterr().out
+        assert 'requirement line not in the lock: -r https://***@example.com/more.txt' in out and 't0ken' not in out
+
+    def test_a_lock_that_is_not_utf8_is_no_lock(self, exe_dir, no_index, capsys):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        lock = exe_dir / 'lib' / 'constraints.lock'
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_bytes(b'# rocketride-constraints-lock: 1\n\xff\xfe not text\n')
+
+        assert depends._read_lock(str(lock)) is None
+        assert depends.check_lock(str(lock)) == 1
+        assert 'Run ./builder server:refresh-lock' in capsys.readouterr().out
 
     def test_check_fails_when_the_bootstrap_pins_moved_since_the_refresh(self, exe_dir, no_index, capsys):
         _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
@@ -1097,6 +1161,58 @@ class TestConvergeInstalled:
 
         assert len(warnings_said) == 1
         assert 'Already loaded in this process' in warnings_said[0] and 'loadedpkg 1.0' in warnings_said[0]
+
+    def test_a_loaded_package_is_held_even_as_another_targets_dependency(
+        self, exe_dir, site, uv_runs, monkeypatch, warnings_said
+    ):
+        """
+        The package pyjwt is loaded and behind the lock; mcp is behind it too and depends on pyjwt. Dropping pyjwt from the
+        targets alone would still let the lock's pin move it as mcp's dependency: the move's constraints hold it.
+        """
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], body='mcp==1.26.0\npyjwt==2.13.0\n    # via mcp\n')
+        _installed(site, 'pyjwt', '2.10.1', top_level='jwt_test_loaded')
+        _installed(site, 'mcp', '1.20.0', top_level='mcp_test_absent')
+        monkeypatch.setitem(sys.modules, 'jwt_test_loaded', SimpleNamespace())
+        uv_runs.reply.output = ''
+
+        depends.ensure_constraints()
+
+        assert len(uv_runs) == 1
+        args = uv_runs[0]
+        assert args[1:4] == ['pip', 'install', 'mcp'] and 'pyjwt' not in args
+        constraints = open(os.path.join(str(exe_dir), args[args.index('-c') + 1]), encoding='utf-8').read()
+        assert 'pyjwt==2.10.1' in constraints.splitlines()
+        assert 'pyjwt==2.13.0' not in constraints and 'mcp==1.26.0' in constraints.splitlines()
+        assert 'pyjwt 2.10.1' in warnings_said[0]
+
+    def test_with_nothing_loaded_the_move_installs_within_the_lock_itself(self, exe_dir, site, uv_runs):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], body='mcp==1.26.0\npyjwt==2.13.0\n')
+        _installed(site, 'mcp', '1.20.0', top_level='mcp_test_absent')
+        uv_runs.reply.output = ''
+
+        depends.ensure_constraints()
+
+        args = uv_runs[0]
+        assert os.path.normpath(os.path.join(str(exe_dir), args[args.index('-c') + 1])) == str(
+            exe_dir / 'cache' / 'constraints.txt'
+        )
+
+    def test_the_engines_excludes_are_never_moved_nor_pulled_in(self, exe_dir, site, uv_runs):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], body='easyocr==1.7.2\nopencv-python-headless==4.12.0.88\npyjwt==2.13.0\n')
+        _installed(site, 'easyocr', '1.7.1', top_level='easyocr_test_absent')
+        _installed(site, 'opencv-python-headless', '4.10.0.84', top_level='cv2_test_absent')
+        uv_runs.reply.output = ''
+
+        depends.ensure_constraints()
+
+        assert len(uv_runs) == 1
+        args = uv_runs[0]
+        assert args[1:4] == ['pip', 'install', 'easyocr'] and 'opencv-python-headless' not in args
+        excludes = open(os.path.join(str(exe_dir), args[args.index('--excludes') + 1]), encoding='utf-8').read()
+        assert 'opencv-python-headless' in excludes.split() and 'uv' in excludes.split()
 
     def test_an_unreachable_index_starts_on_what_is_installed_and_says_which(
         self, exe_dir, site, uv_runs, warnings_said

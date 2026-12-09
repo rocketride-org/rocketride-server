@@ -838,13 +838,40 @@ def _normalize_line(line: str) -> Optional[str]:
     return f'{name}{spec}; {marker}' if marker else f'{name}{spec}'
 
 
+#: The user and password a URL carries before its host: ``scheme://user:password@``
+_URL_USERINFO = re.compile(r'([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@')
+
+
+def _redact_line(line: str) -> str:
+    """
+    A requirements line as a message may show it: the user and password of any URL in it replaced by ``***``.
+
+    Only for messages; the line itself is what resolves and what keys a cache.
+
+    Args:
+        line: A normalized requirements line (``--extra-index-url https://user:token@host/simple``).
+
+    Returns:
+        The line with every URL's credentials removed.
+    """
+    return _URL_USERINFO.sub(r'\1***@', line)
+
+
+def _redact_lines(lines) -> str:
+    """Lines joined by ``, `` for a message, each through ``_redact_line``."""
+    return ', '.join(_redact_line(line) for line in lines)
+
+
 def _file_lines(path: str, seen: Optional[set] = None) -> list[str]:
     """
     The normalized lines ``path`` asks for, every ``-r``/``-c`` include expanded in its place.
 
     Includes resolve relative to the including file, as pip and uv read them;
     each file is read once, so an include cycle ends. An unreadable file
-    contributes nothing.
+    contributes nothing. A remote include (``-r https://...``) is not fetched:
+    its directive is kept as a line of its own, so a lock covers it only when
+    it was resolved with it, and an install resolves it instead of trusting
+    the lock for what it would bring.
 
     Args:
         path: A requirements or overrides file.
@@ -871,6 +898,12 @@ def _file_lines(path: str, seen: Optional[set] = None) -> list[str]:
             target = include.group(1) or include.group(2) or include.group(3)
             if '://' not in target:
                 lines.extend(_file_lines(os.path.join(os.path.dirname(path), target), seen))
+            else:
+                # A remote include cannot be read without fetching it: kept as its own line, so the lock
+                # covers it only if it was resolved with it, and an install resolves it rather than trusting the lock
+                normalized = _normalize_line(line)
+                if normalized is not None:
+                    lines.append(normalized)
             continue
         normalized = _normalize_line(line)
         if normalized is not None:
@@ -929,6 +962,9 @@ def _read_lock(path: str) -> Optional[ConstraintsLock]:
     """
     The lock at ``path``, or None when there is none or it is not a lock of this format.
 
+    A file that is not UTF-8 is not a lock of this format: the install then
+    resolves without it, and ``--check-lock`` asks for a refresh.
+
     Args:
         path: The lock file.
 
@@ -938,7 +974,7 @@ def _read_lock(path: str) -> Optional[ConstraintsLock]:
     try:
         with open(path, 'r', encoding='utf-8') as f:
             text = f.read()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     lines = text.splitlines()
     if not lines or lines[0].strip() != f'{_LOCK_MAGIC}{_LOCK_FORMAT}':
@@ -1005,7 +1041,7 @@ def _resolver_tail(output: str) -> str:
         return module.sanitize_provider_message(tail, keep_end=True)
     except Exception as e:  # noqa: BLE001 - an unloadable sanitizer must withhold, never show raw text
         debug(f'  Could not load the message sanitizer ({e}); withholding the resolver output')
-        return "the resolver's output is in the server log"
+        return "the resolver's output is withheld here; it is in the server's debug trace"
 
 
 def _load_stored_hash(hash_file: str) -> Optional[str]:
@@ -1283,7 +1319,7 @@ def _usable_lock(override_files: list[str]) -> tuple[Optional[ConstraintsLock], 
     path = _shipped_lock_path()
     lock = _read_lock(path)
     if lock is None:
-        return None, f'No constraints lock ships with this engine ({path})'
+        return None, f'No constraints lock ships with this engine ({path}), or it is not a UTF-8 lock of this format'
     if lock.python != _python_minor():
         return None, (
             f'The constraints lock shipped with this engine was resolved for Python {lock.python or "unknown"}, '
@@ -1292,7 +1328,8 @@ def _usable_lock(override_files: list[str]) -> tuple[Optional[ConstraintsLock], 
     missing = sorted(_set_lines(override_files) - lock.overrides)
     if missing:
         return None, (
-            f'The constraints lock shipped with this engine was not resolved with the override lines {missing}'
+            'The constraints lock shipped with this engine was not resolved with the override lines '
+            f'[{_redact_lines(missing)}]'
         )
     return lock, ''
 
@@ -1423,6 +1460,44 @@ def _import_names(dist_info: str, name: str) -> list[str]:
     return [name.replace('-', '_')]
 
 
+#: A lock body line's project name, before its extras and ``==``
+_LOCK_PIN_NAME = re.compile(r'^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==')
+
+
+def _converge_constraints(lock: ConstraintsLock, constraints_path: str, protected: dict[str, str]) -> str:
+    """
+    The constraints a move to the lock installs within: the lock, with each protected distribution held where it is.
+
+    With nothing protected it is the cached copy of the lock itself. Otherwise
+    each protected distribution's lock lines are replaced by its installed
+    version, so the install can change it neither as a target nor as a
+    target's dependency; a target whose lock version needs it changed then
+    fails to resolve, and the move waits for the next start.
+
+    Args:
+        lock: The shipped lock.
+        constraints_path: The cached copy of the lock.
+        protected: PEP 503 name to installed version, of every distribution this process has imported.
+
+    Returns:
+        The constraints file to pass to uv.
+    """
+    if not protected:
+        return constraints_path
+    kept = []
+    for line in lock.text.splitlines():
+        match = _LOCK_PIN_NAME.match(line)
+        if match and re.sub(r'[-_.]+', '-', match.group(1)).lower() in protected:
+            continue
+        kept.append(line)
+    kept.append('')
+    kept.append('# Already loaded in this process: held at their installed versions')
+    kept.extend(f'{name}=={version}' for name, version in sorted(protected.items()))
+    path = os.path.join(engine_cache_dir(create=True), 'constraints-converge.txt')
+    _write_if_changed(path, '\n'.join(kept) + '\n')
+    return path
+
+
 def _converge_installed(lock: ConstraintsLock, constraints_path: str) -> None:
     """
     Once per process: move every installed package the lock pins at another version to the lock's version.
@@ -1433,9 +1508,14 @@ def _converge_installed(lock: ConstraintsLock, constraints_path: str) -> None:
     on Windows a loaded compiled module cannot be replaced from inside the
     process holding it. A package this process HAS already imported is left
     as it is and named, and its version is applied at the next start; it is
-    never attempted (a failed rename is the fault this prevents). One install
-    of only the differing packages, with the lock as constraints, so uv takes
-    each one's pin for this platform; a second process finds nothing to move.
+    never attempted (a failed rename is the fault this prevents), neither as
+    a target nor as another target's dependency: the install's constraints
+    hold every imported distribution at its installed version
+    (``_converge_constraints``), so a move that would need one changed fails
+    and waits for the next start. The engine's excludes are never moved and
+    never pulled in. One install of only the differing packages, with the
+    lock as constraints, so uv takes each one's pin for this platform; a
+    second process finds nothing to move.
     An install that fails (the index unreachable) is said once, and the
     process goes on with what is installed; a node that needs one of those
     pins then fails alone, as any install does.
@@ -1458,9 +1538,14 @@ def _converge_installed(lock: ConstraintsLock, constraints_path: str) -> None:
         debug('Installed packages agree with the constraints lock')
         return
 
-    loaded = sorted(
-        name for name in differing if any(module in sys.modules for module in _import_names(installed[name][1], name))
-    )
+    # Every distribution this process has imported stays exactly as installed: not only as a target, but
+    # as any target's dependency too, which the lock's pin would otherwise move in the same install
+    protected = {
+        name: version
+        for name, (version, dist_info) in installed.items()
+        if any(module in sys.modules for module in _import_names(dist_info, name))
+    }
+    loaded = sorted(name for name in differing if name in protected)
     for name in loaded:
         del differing[name]
     if loaded:
@@ -1468,6 +1553,10 @@ def _converge_installed(lock: ConstraintsLock, constraints_path: str) -> None:
             'Already loaded in this process, so left at their installed versions until the next start: '
             + ', '.join(f'{name} {installed[name][0]}' for name in loaded)
         )
+    # The engine's excludes (uv, onnxruntime off macOS, the opencv wheels but contrib) are never installed by a move
+    excluded = set(_excludes_content().split())
+    for name in sorted(set(differing) & excluded):
+        del differing[name]
     if not differing:
         return
     if not _uv_available():
@@ -1478,6 +1567,7 @@ def _converge_installed(lock: ConstraintsLock, constraints_path: str) -> None:
     updateProgress(f'Bringing {len(names)} installed packages to the constraints lock...')
     debug('To the lock: ' + ', '.join(f'{name} {differing[name]}' for name in names))
     exe_dir = _get_executable_dir()
+    constraints = _converge_constraints(lock, constraints_path, protected)
     args = [
         _uv_abs_path(),
         'pip',
@@ -1489,9 +1579,12 @@ def _converge_installed(lock: ConstraintsLock, constraints_path: str) -> None:
         'unsafe-best-match',
         '--no-build-isolation',
         '-c',
-        os.path.relpath(constraints_path, exe_dir),
+        os.path.relpath(constraints, exe_dir),
+        '--excludes',
+        os.path.relpath(_write_excludes_file(), exe_dir),
     ]
     args.extend(_override_args(exe_dir))
+    debug(f'Move to the lock: {args}')
     result = subprocess.run(
         args,
         capture_output=True,
@@ -1503,10 +1596,14 @@ def _converge_installed(lock: ConstraintsLock, constraints_path: str) -> None:
         cwd=exe_dir,
     )
     if result.returncode != 0:
-        error(f'Bringing installed packages to the constraints lock failed: {result.stderr}')
+        # The job log gets the sanitized tail; the raw output only the debug trace
+        tail = _resolver_tail(result.stderr + result.stdout)
+        debug(f'Bringing installed packages to the constraints lock failed, resolver output: {result.stderr}')
+        error(f'Bringing installed packages to the constraints lock failed: {tail}')
+        held = ' A move that needs a package already loaded here waits for the next start.' if protected else ''
         warning(
             f'{len(names)} installed packages stay at versions the constraints lock does not pin '
-            f'({", ".join(names)}): {_resolver_tail(result.stderr + result.stdout)}'
+            f'({", ".join(names)}): {tail}.{held}'
         )
         return
     importlib.invalidate_caches()
@@ -1540,7 +1637,9 @@ def _constraints_for_uncovered(lock: ConstraintsLock, requirements: str, uncover
         raise RuntimeError('uv executable not found')
     cache_dir = engine_cache_dir()
     exe_dir = _get_executable_dir()
-    parts = [_file_digest(lock.path), _file_digest(_get_overrides_path()), *uncovered]
+    # The key names the lock text the cached body is built from, not the file as it is now
+    lock_digest = hashlib.md5(lock.text.encode('utf-8')).hexdigest()
+    parts = [lock_digest, _file_digest(_get_overrides_path()), *uncovered]
     digest = hashlib.md5('\0'.join(parts).encode('utf-8')).hexdigest()[:16]
     result_path = os.path.join(cache_dir, f'constraints-{digest}.txt')
     if os.path.exists(result_path):
@@ -1580,10 +1679,13 @@ def _constraints_for_uncovered(lock: ConstraintsLock, requirements: str, uncover
             cwd=exe_dir,
         )
         if result.returncode != 0:
-            error(f'Resolving {requirements} within the constraints lock failed: {result.stderr}')
+            # The job log gets the sanitized tail; the raw output only the debug trace
+            tail = _resolver_tail(result.stderr)
+            debug(f'Resolving {requirements} within the constraints lock failed, resolver output: {result.stderr}')
+            error(f'Resolving {requirements} within the constraints lock failed: {tail}')
             raise RuntimeError(
-                f'{requirements} asks for {", ".join(uncovered)}, which the constraints lock shipped with this '
-                f'engine does not hold, and resolving that within the lock failed: {_resolver_tail(result.stderr)}'
+                f'{requirements} asks for {_redact_lines(uncovered)}, which the constraints lock shipped with this '
+                f'engine does not hold, and resolving that within the lock failed: {tail}'
             )
         with open(resolved_path, 'r', encoding='utf-8') as f:
             # Its index lines are the file's own and the lock's, already present: kept once
@@ -1689,8 +1791,11 @@ def refresh_lock(output_path: str) -> None:
             cwd=cache_dir,
         )
         if result.returncode != 0:
-            error(f'Failed to resolve the constraints lock: {result.stderr}')
-            raise RuntimeError(f'Failed to resolve the constraints lock: {_resolver_tail(result.stderr)}')
+            # The job log gets the sanitized tail; the raw output only the debug trace
+            tail = _resolver_tail(result.stderr)
+            debug(f'Resolving the constraints lock failed, resolver output: {result.stderr}')
+            error(f'Failed to resolve the constraints lock: {tail}')
+            raise RuntimeError(f'Failed to resolve the constraints lock: {tail}')
         with open(body_path, 'r', encoding='utf-8') as f:
             body = f.read()
     finally:
@@ -1750,9 +1855,9 @@ def check_lock(lock_path: str) -> int:
                 asked.setdefault(line, path)
         counts[kind] = len(asked)
         for line in sorted(set(asked) - recorded):
-            problems.append(f'{kind} line not in the lock: {line}  (asked for by {asked[line]})')
+            problems.append(f'{kind} line not in the lock: {_redact_line(line)}  (asked for by {asked[line]})')
         for line in sorted(recorded - set(asked)):
-            print(f'warning: the lock records a {kind} line no file asks for: {line}')
+            print(f'warning: the lock records a {kind} line no file asks for: {_redact_line(line)}')
     if problems:
         for problem in problems:
             print(f'error: {problem}')
