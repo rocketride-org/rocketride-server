@@ -118,7 +118,11 @@ class _AuthStrippingRedirectHandler(urllib.request.HTTPRedirectHandler):
         return new_req
 
 
-_opener = urllib.request.build_opener(_AuthStrippingRedirectHandler)
+# An empty ProxyHandler, which is NOT urllib's default: left to itself urllib builds one from
+# HTTP_PROXY, HTTPS_PROXY and NO_PROXY in the engine's environment, so a variable on the host would
+# decide where a request carrying the bearer token goes. Where it goes is the node's and its
+# connection's, as it is for every client a converted node builds (trust_env=False).
+_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _AuthStrippingRedirectHandler)
 
 
 def _urlopen(req, timeout=30):
@@ -433,8 +437,8 @@ def build_auth(svc: GraphService, auth_type: str, cfg: dict) -> GraphAuth:
 
     ``auth_type`` selects app-only (tenantId/clientId/clientSecret, client
     credentials) or delegated user OAuth (userAuth JSON, broker-refreshed).
-    The access tier is not part of the credential: each call checks its own
-    tier against a user grant with :func:`require_token_scopes`.
+    The access tier is not part of the credential: the control's tier is
+    checked against a user grant with :func:`require_token_scopes`.
     """
     if auth_type == 'user':
         info = json.loads(_decode_blob(str(cfg.get('userAuth') or '')))
@@ -472,16 +476,62 @@ def build_auth(svc: GraphService, auth_type: str, cfg: dict) -> GraphAuth:
     return AppOnlyAuth(svc, cfg['tenantId'].strip(), cfg['clientId'].strip(), cfg['clientSecret'].strip())
 
 
+#: What an acting user's name may never hold: a character that would leave the path segment or end
+#: the path, and whitespace. No directory writes a name with one of these, so such a name is refused
+#: at start rather than encoded. Everything else a name may legitimately hold -- a guest's "#EXT#"
+#: above all -- is encoded where the path is built, never refused.
+_UPN_REFUSED = frozenset('/?\\')
+
+
+def acting_user(cfg: dict) -> str:
+    """
+    The acting user's name, as both the connection's list is checked against and the path is built from.
+
+    One reading for both, so a name can never be admitted in one form and sent in another. It is
+    stripped (a padded name is the same name), and refused when it holds a character that would
+    leave the ``/users/<name>`` segment.
+
+    Args:
+        cfg: The control's resolved config.
+
+    Returns:
+        The name, stripped; an empty string where the node names none.
+
+    Raises:
+        ValueError: The name holds a character no name holds.
+    """
+    upn = str(cfg.get('userPrincipalName') or '').strip()
+    if not upn:
+        return ''
+    bad = sorted(
+        {
+            character
+            for character in upn
+            if character in _UPN_REFUSED or character.isspace() or ord(character) < 0x20 or ord(character) == 0x7F
+        }
+    )
+    if bad:
+        shown = ' '.join(repr(character) for character in bad)
+        raise ValueError(
+            f'Acting User (userPrincipalName) holds characters a user name cannot hold ({shown}). '
+            'Give the account its own name, as it is written in the directory.'
+        )
+    return upn
+
+
 def user_base(cfg: dict) -> str:
     """Return the Graph base path for the acting identity: '/me' (user) or '/users/{upn}' (app-only)."""
     if (str(cfg.get('authType') or 'service')).strip() == 'user':
         return '/me'
-    upn = str(cfg.get('userPrincipalName') or '').strip()
+    upn = acting_user(cfg)
     if not upn:
         raise ValueError(
             'Acting User (userPrincipalName) is required for App authentication: app-only Graph calls target /users/{upn}.'
         )
-    return f'/users/{upn}'
+    # Encoded as one path segment: a guest's UPN holds "#EXT#", which a URL would otherwise read as
+    # the start of a fragment and cut the rest of the path away. "@" is left as it is written, as
+    # Graph and every directory write it.
+    return f'/users/{urllib.parse.quote(upn, safe="@")}'
 
 
 def request(

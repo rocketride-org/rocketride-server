@@ -86,10 +86,15 @@ const PACKAGES_DIR = path.join(DIST_ROOT, 'nodes');
 const REQUIREMENTS_DIR = path.join(DIST_DIR, 'node-requirements');
 
 // The index format the engine reads; bump it when that format changes
-const NODES_CONTRACT = 1;
+const NODES_CONTRACT = 2;
 
 // The node the engine itself needs stays in the server; so do the C++ ones
 const SERVER_NODES = new Set(['core']);
+
+// A test node (a folder named test_*) is for this repository's suites, which load it from
+// nodes/src/nodes in a source tree; no packaged build carries it: not the archive, not the
+// index, not the server's nodes or their requirement files
+const isTestNode = (name) => name.startsWith('test_');
 
 // Build inputs or runtime files - none of it belongs in dist.
 const IGNORE = ['**/CMakeLists.txt', '**/src/**', '**/lib/**', '**/scripts/**', '**/target/**', '**/__pycache__/**'];
@@ -164,6 +169,14 @@ async function packageNodes(stats, { srcNodeDirs, distDir, libraryOf, copyFile, 
 
 		if (!(await isDirectory(src))) {
 			await copyFile(src, path.join(distDir, name), stats);
+			continue;
+		}
+
+		// Left out, and an older build's copy in the server goes (its requirement files go
+		// in dropStale, since it is not packaged)
+		if (isTestNode(name)) {
+			await removeDir(path.join(distDir, name));
+			await forget(src);
 			continue;
 		}
 
@@ -399,6 +412,8 @@ function makeRunPytestAction(options = {}) {
 				const bracket = ctx.brackets?.['node-test-server'];
 				if (!bracket?.serverUri) throw new Error('node-test-server bracket missing — server did not start');
 				testEnv.ROCKETRIDE_URI = bracket.serverUri;
+				// The live suites that deploy and write on a server run only when told it is a test server (this one)
+				testEnv.RR_TEST_LIVE_SERVER = '1';
 				// A test that checks what a run left on disk looks in the store this server uses
 				if (bracket.storeUrl) testEnv.RR_STORE_URL = bracket.storeUrl;
 			} else if (options.taskserver) {
@@ -493,6 +508,25 @@ function makeRunPytestAction(options = {}) {
 			await runPytest({
 				engine: ENGINE,
 				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_lint_node_code.py'),
+				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
+			});
+
+			// No name defined twice in one module or class body, private names
+			// included: ruff's F811 exempts every name starting with "_", and a
+			// merge once left a method doubled that way. Static.
+			await runPytest({
+				engine: ENGINE,
+				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_no_duplicate_definitions.py'),
+				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
+			});
+
+			// The connection-form lint: each rule's fixture, and every catalog form
+			// clean - including that every property name a service file names
+			// resolves without the central credentials file, which is what the
+			// removal of that file is gated on. Static, like the one above.
+			await runPytest({
+				engine: ENGINE,
+				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_lint_node_forms.py'),
 				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
 			});
 		},
@@ -778,6 +812,7 @@ module.exports = [module.exports, ...CPP_NODES.map(makeNodeModule)];
 module.exports.DIST_DIR = DIST_DIR;
 module.exports.TEST_DIR = TEST_DIR;
 module.exports.packageNode = packageNode;
+module.exports.isTestNode = isTestNode;
 module.exports.contentDigest = contentDigest;
 module.exports.syncNodes = syncNodes;
 module.exports.NODES_CONTRACT = NODES_CONTRACT;

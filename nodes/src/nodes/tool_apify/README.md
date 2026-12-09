@@ -12,18 +12,18 @@ Use this node when an agent needs Actor-produced structured items or an existing
 
 ## As a tool
 
-The registered prefix is `apify`, so the agent sees `apify.run_actor` and `apify.get_dataset_items`.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_apify_1.run_actor` for a node with id `tool_apify_1`).
 
 | Function | Description |
 |---|---|
-| `apify.run_actor` | Runs an Actor to completion, then reads items from its default dataset. |
-| `apify.get_dataset_items` | Reads items from an existing dataset. |
+| `run_actor` | Runs an Actor to completion, then reads items from its default dataset. |
+| `get_dataset_items` | Reads items from an existing dataset. |
 
-### `apify.run_actor`
+### `run_actor`
 
 `actor_id` is required and may be an Actor ID or name. `run_input` is an optional object passed directly to that Actor, so its shape depends on the chosen Actor. `limit` is optional and is clamped to the configured item cap. The result contains `success`, `dataset_id`, `count`, and `items`; a run without a default dataset succeeds with an empty dataset ID and item list. Invalid input raises an error, and client errors from the Actor or dataset request are surfaced as tool failures.
 
-### `apify.get_dataset_items`
+### `get_dataset_items`
 
 `dataset_id` is required; `limit` is optional and uses the same configured cap. The result contains `success`, `count`, and `items`. A missing dataset ID raises an error, and client request failures are surfaced rather than represented as an empty result.
 
@@ -31,17 +31,19 @@ The registered prefix is `apify`, so the agent sees `apify.run_actor` and `apify
 
 Choose an Apify connection for the node first (see Authentication). The settings are guardrails for agent-selected Actors; start with their defaults and increase them only when a known Actor needs more capacity.
 
+Max Items, Run Timeout and Max Cost are the node's settings, not per-call parameters: they bound what a run may take or spend on the account of the node's connection, so a call cannot raise them, and a pipeline cannot expose them in its `parameters` map. The node reads them once when the pipeline starts; a value the node refuses fails the start, naming the setting.
+
 ### Max Items
 
-This is the upper bound for items returned by either tool and defaults to 100. A per-call `limit` can reduce the result set but can never exceed this value; invalid or omitted call limits use the cap. Raise it when the agent needs a larger complete result set, and keep it small when sending results into a limited agent context. Invalid or non-positive configuration falls back to 100.
+This is the upper bound for items returned by either tool and defaults to 100. A per-call `limit` can reduce the result set but can never exceed this value; invalid or omitted call limits use the cap. Raise it when the agent needs a larger complete result set, and keep it small when sending results into a limited agent context. A value below 1 fails the start; an empty value is 100.
 
 ### Run Timeout (seconds)
 
-This setting bounds both the Actor's run timeout and how long the client waits for it, defaulting to 120 seconds. Increase it for an Actor that legitimately takes longer to finish; leave it conservative for agent-chosen work so a stuck run cannot hold the pipeline indefinitely. Invalid or non-positive configuration falls back to 120.
+This setting bounds both the Actor's run timeout and how long the client waits for it, defaulting to 120 seconds. Increase it for an Actor that legitimately takes longer to finish; leave it conservative for agent-chosen work so a stuck run cannot hold the pipeline indefinitely. A value below 1 fails the start; an empty value is 120.
 
 ### Max Cost (USD)
 
-This value is passed as the per-run total-charge limit for pay-per-event Actors and defaults to 1. Increase it only after establishing the expected cost of the specific Actor; the limit applies to `run_actor`, not dataset reads. A value that cannot be parsed as a decimal falls back to 1.
+This value is passed as the per-run total-charge limit for pay-per-event Actors and defaults to 1. Increase it only after establishing the expected cost of the specific Actor; the limit applies to `run_actor`, not dataset reads. A negative or non-finite value fails the start; an empty value is 1.
 
 ## Authentication
 
@@ -64,7 +66,7 @@ connections existed still opens: the `apikey` it stored is dropped when it is co
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `max_items` | `integer` | **Max Items**<br/>Upper cap on items returned per call (agent requests are clamped to this). | `100` |
+| `max_items` | `integer` | **Max Items**<br/>Upper cap on the items one tool call returns (agent requests are clamped to this). | `100` |
 | `run_timeout_secs` | `integer` | **Run Timeout (seconds)**<br/>Max seconds an Actor run may take before it is stopped. | `120` |
 | `max_cost_usd` | `number` | **Max Cost (USD)**<br/>Spend limit per run for pay-per-event Actors. | `1` |
 

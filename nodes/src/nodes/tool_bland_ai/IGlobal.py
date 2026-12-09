@@ -51,12 +51,19 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self) -> None:
         """Fetch the node's Bland AI connection and build the control's HTTP client from its key."""
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
+
         self.server_name = self.config.serverName
 
         # Bland AI takes the key raw in the authorization header, with no Bearer
         creds = self.server.credentials('bland')
         self.client = httpx.Client(
-            trust_env=False, base_url=BLAND_API_URL, headers={'authorization': creds.fields['apikey']}
+            **httpx_kwargs(),
+            cookies=no_cookies(),
+            base_url=BLAND_API_URL,
+            headers={'authorization': creds.fields['apikey']},
         )
 
     def endGlobal(self) -> None:

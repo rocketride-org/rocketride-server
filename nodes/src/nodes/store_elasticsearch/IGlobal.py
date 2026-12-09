@@ -35,6 +35,7 @@ from typing import Callable, Mapping
 from rocketlib import IGlobalBase, debug
 
 from ai.common.config import check_credential_resolved
+from ai.common.utils.outbound import with_operator_roots
 
 from .backend import normalize_opensearch_host, resolve_backend
 from .constants import (
@@ -159,7 +160,16 @@ class IGlobal(IGlobalBase):
         creds = self.server.credentials('elasticsearch') if on_connection else None
         self.store = Store(self.config.node.provider, config, bag, creds)
 
-        # The save no longer probes (R418): the start names what fails every call
+        # A start that fails from here on closes the store's client before the failure goes up
+        try:
+            self._check_elasticsearch(config, on_connection)
+        except BaseException:
+            self._close_elasticsearch()
+            raise
+
+    def _check_elasticsearch(self, config: Mapping, on_connection: bool) -> None:
+        """Make the store's first call to the server, then load the search options."""
+        # The save no longer probes: the start names what fails every call
         if on_connection:
             field = 'Elasticsearch connection'
             unreachable = "Elasticsearch: could not reach Elasticsearch ({reason}): check the node's " + field
@@ -207,46 +217,46 @@ class IGlobal(IGlobalBase):
         self.vector_dim = int(config['dim']) if 'dim' in config else 0
         self.score = float(config['score']) if 'score' in config else 0.0
         debug(f'OpenSearch client init host={self.host} collection={self.collection} auth={use_auth}')
-        self.client = OpenSearchClient(
-            host=self.host,
-            username=username,
-            password=password,
-            verify_certs=False,
-            ssl_show_warn=False,
-        )
+        # The server's certificate is always verified; nothing turns verification off. A cluster with a private
+        # or self-signed certificate needs its CA trusted by the server (its outbound CA setting), which the
+        # shared outbound helper adds beside the usual roots for an https host; until it is, the start check
+        # below fails as TLS refused
+        connect = {'host': self.host, 'username': username, 'password': password, 'verify_certs': True}
+        if self.host.lower().startswith('https://'):
+            trust = with_operator_roots(True)
+            if trust is not True:
+                # opensearch-py takes a context in place of verify_certs: it verifies the certificate and its name
+                connect = {'host': self.host, 'username': username, 'password': password, 'ssl_context': trust}
+        self.client = OpenSearchClient(**connect)
 
-        # The save no longer pings the server (R418): the start names what fails every call
-        field = 'Username and Password' if use_auth else 'Authentication'
-        # opensearch-py's query_params wrapper moves request_timeout into the
-        # call's params, which the transport reads as that request's timeout
-        # (opensearch-py 3.2 client/utils.py:166, transport.py:512). The timeout
-        # bounds one attempt, and the transport retries a connection error and
-        # 502, 503 and 504 up to max_retries (3) times; opensearch-py has no
-        # per-call retry setting (no options(), and perform_request reads the
-        # transport's own max_retries, transport.py:414), so the probe runs on
-        # a client of its own that makes one attempt, closed after it. The
-        # store's client keeps its retries
-        probe = OpenSearchClient(
-            host=self.host,
-            username=username,
-            password=password,
-            verify_certs=False,
-            ssl_show_warn=False,
-            max_retries=0,
-            retry_on_status=(),
-            retry_on_timeout=False,
-        )
+        # A start that fails from here on closes the client before the failure goes up
         try:
-            client = probe.client
-            self._check_reachable(
-                lambda: client.info(request_timeout=START_CHECK_TIMEOUT),
-                "OpenSearch: OpenSearch refused the sign-in: check the node's " + field,
-                "OpenSearch: could not reach OpenSearch ({reason}): check the node's Host",
-            )
-        finally:
-            probe.close()
+            # The save no longer pings the server: the start names what fails every call
+            field = 'Username and Password' if use_auth else 'Authentication'
+            # opensearch-py's query_params wrapper moves request_timeout into the
+            # call's params, which the transport reads as that request's timeout
+            # (opensearch-py 3.2 client/utils.py:166, transport.py:512). The timeout
+            # bounds one attempt, and the transport retries a connection error and
+            # 502, 503 and 504 up to max_retries (3) times; opensearch-py has no
+            # per-call retry setting (no options(), and perform_request reads the
+            # transport's own max_retries, transport.py:414), so the probe runs on
+            # a client of its own that makes one attempt, closed after it. The
+            # store's client keeps its retries
+            probe = OpenSearchClient(**connect, max_retries=0, retry_on_status=(), retry_on_timeout=False)
+            try:
+                client = probe.client
+                self._check_reachable(
+                    lambda: client.info(request_timeout=START_CHECK_TIMEOUT),
+                    "OpenSearch: OpenSearch refused the sign-in: check the node's " + field,
+                    "OpenSearch: could not reach OpenSearch ({reason}): check the node's Host",
+                )
+            finally:
+                probe.close()
 
-        self._load_search_flags(config)
+            self._load_search_flags(config)
+        except BaseException:
+            self._close_opensearch()
+            raise
         debug(f'OpenSearch beginGlobal host={self.host} collection={self.collection}')
 
     def _check_reachable(
@@ -288,17 +298,32 @@ class IGlobal(IGlobalBase):
             raise RuntimeError(unreachable.format(reason=reason)) from e
 
     def endGlobal(self) -> None:
-        """Release the store or client and clear the references."""
+        """Close the store's client or the OpenSearch client and clear the references."""
         if self.backend == BACKEND_ELASTICSEARCH:
-            self.store = None
+            self._close_elasticsearch()
         elif self.backend == BACKEND_OPENSEARCH:
-            if self.client is not None:
-                try:
-                    self.client.close()
-                except Exception:
-                    pass
-            self.client = None
+            self._close_opensearch()
             debug('OpenSearch endGlobal cleaning up client')
+
+    def _close_elasticsearch(self) -> None:
+        """Close the Elasticsearch store's client and drop the store; a client that will not close is let go."""
+        store, self.store = self.store, None
+        if store is None:
+            return
+        try:
+            store.close()
+        except Exception as e:
+            debug(f'Error closing Elasticsearch client: {type(e).__name__}')
+
+    def _close_opensearch(self) -> None:
+        """Close the OpenSearch client and drop it; a client that will not close is let go."""
+        client, self.client = self.client, None
+        if client is None:
+            return
+        try:
+            client.close()
+        except Exception as e:
+            debug(f'Error closing OpenSearch client: {type(e).__name__}')
 
     def _ensure_dependencies(self) -> None:
         """Load the node dependencies once (shared by the Elasticsearch and OpenSearch backends)."""

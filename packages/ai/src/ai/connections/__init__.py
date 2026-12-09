@@ -23,7 +23,7 @@
 """
 Credentials as a connection manager keeps them: the catalogue of credential types, their fields and forms.
 
-What lives here does not depend on how a node reaches its provider. The egress proxy's placement, rule and
-routing members of a type stay in ``ai.egress``; this package holds what the connection screens and the
-connection commands read.
+What lives here does not depend on how a node reaches its provider. The table of types the engine resolves
+stays in ``ai.egress.credential_types``; this package holds what the connection screens and the connection
+commands read.
 """

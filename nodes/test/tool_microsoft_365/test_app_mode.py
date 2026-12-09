@@ -96,6 +96,25 @@ def test_an_acting_user_the_connection_does_not_list_fails_the_start():
         glb.beginGlobal()
 
 
+def test_the_list_is_read_by_the_one_rule_every_connections_list_is_read_by():
+    """A list of "*", or of a pattern, admits as the server admits: a plain membership test admitted neither."""
+    for listed in (['*'], [f'*@{UPN.split("@")[1]}']):
+        server = StandInServer({'microsoft_users': {**APP, 'scopes': listed}})
+        glb, serving = _excel_global(server, {'authType': 'service', 'userPrincipalName': UPN})
+        with serving:
+            glb.beginGlobal()
+        assert glb.auth is not None, listed
+        glb.endGlobal()
+
+
+def test_a_node_that_names_no_acting_user_is_refused_whatever_the_list_says():
+    """An empty name is no user, so even "*" does not admit it: the node must name whom it acts as."""
+    server = StandInServer({'microsoft_users': {**APP, 'scopes': ['*']}})
+    glb, serving = _excel_global(server, {'authType': 'service', 'userPrincipalName': ''})
+    with serving, pytest.raises(ValueError, match='does not list'):
+        glb.beginGlobal()
+
+
 def test_a_refused_fetch_fails_the_start():
     glb, serving = _excel_global(StandInServer({}), {'authType': 'service', 'userPrincipalName': UPN})
     with serving, pytest.raises(CredentialRefused):
@@ -134,20 +153,14 @@ def _definition(service: str) -> Dict[str, Any]:
 @pytest.mark.parametrize('service', SERVICES)
 def test_the_app_mode_declares_a_microsoft_users_connection_scoped_to_its_acting_user(service):
     raw = _definition(service)
-    assert raw['credentials'] == {
+    assert {k: v for k, v in raw['credentials'].items() if k not in ('label', 'description')} == {
         'type': 'microsoft_users',
+        'properties': [f'{service}.{field}' for field in ('tenantId', 'clientId', 'clientSecret', 'scopes')],
         'when': {'authType': ['service']},
         'scopes': [{'field': 'userPrincipalName'}],
     }
-    legacy = raw['legacy']
-    assert legacy['dropped'] == ['tenantId', 'clientId', 'clientSecret']
-    warn = {rule['key']: rule for rule in legacy['warn']}
-    assert set(warn) == {'tenantId', 'clientId', 'clientSecret'}
-    assert '{value}' in warn['tenantId']['message'] and '{value}' in warn['clientId']['message']
-    # The secret's notice is fixed: it never quotes the value
-    assert warn['clientSecret']['secret'] is True and '{value}' not in warn['clientSecret']['message']
-    # The user mode keeps its sign-in, as before
-    assert legacy['credential'] == {'userToken': 'user.userAuth'}
+    # The old-format section is gone: no pipeline is converted any more
+    assert 'legacy' not in raw
 
 
 def test_the_app_branch_keeps_only_the_acting_user():
@@ -169,32 +182,23 @@ def _resolved(service: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     from rocketlib import IJson, getServiceDefinitions
 
     raw = _definition(service)
-    test_type = f'tool_{service}_m365_convert_test'
+    test_type = f'tool_{service}_m365_decl_test'
     custom = {**raw, 'protocol': f'{test_type}://'}
     custom.pop('icon', None)  # a custom service's icon must be inline
+    # The node's form is already registered: a custom service may only reference its type
+    custom['credentials'] = {
+        key: value for key, value in raw['credentials'].items() if key not in ('label', 'description', 'properties')
+    }
     try:
         listed = IJson.toDict(getServiceDefinitions([custom], True))
-    except Exception as error:  # registered by an earlier test in this process
-        if 'already registered' not in str(error):
+    except Exception as error:
+        # Only this test type, registered by an earlier call in this process, is let through; every
+        # other refusal (a form the engine will not take among them) is the test's failure
+        if f'The custom service {test_type} is already registered' not in str(error):
             raise
         listed = IJson.toDict(getServiceDefinitions([], True))
     entry = listed['services'][test_type]
     return {key: entry[key] for key in ('properties', 'params', 'capabilities') if key in entry}, raw
-
-
-def _convert(service: str, config: Dict[str, Any]):
-    """Convert one component of the service: ``(result, its config as it stands)``."""
-    from ai.modules.task.task_convert import convert_pipeline
-
-    schema, raw = _resolved(service)
-    provider = f'tool_{service}'
-    pipe = {
-        'name': 'Test',
-        'project_id': 'test',
-        'components': [{'id': 'm_1', 'provider': provider, 'name': 'M', 'config': config}],
-    }
-    result = convert_pipeline(pipe, lambda name: (schema, raw) if name == provider else (None, None))
-    return result, result.pipeline['components'][0]['config']
 
 
 def test_the_declaration_applies_to_the_app_mode_only():
@@ -206,33 +210,3 @@ def test_the_declaration_applies_to_the_app_mode_only():
     assert decl.when == (('authType', ('service',)),)
     assert applies(decl, 'tool_outlook_mail', {'authType': 'service', 'service': {'userPrincipalName': UPN}})
     assert not applies(decl, 'tool_outlook_mail', {'authType': 'user'})
-
-
-def test_an_old_app_pipe_drops_the_apps_credentials_names_them_and_keeps_its_user():
-    secret = 's3cr3t-value'
-    old = {
-        'authType': 'service',
-        'tenantId': 'contoso.onmicrosoft.com',
-        'clientId': '11111111-2222-3333-4444-555555555555',
-        'clientSecret': secret,
-        'userPrincipalName': UPN,
-    }
-    result, kept = _convert('outlook_mail', old)
-
-    assert result.errors == []
-    messages = [entry['message'] for entry in result.warnings]
-    assert any('contoso.onmicrosoft.com' in m and 'Microsoft 365 users connection' in m for m in messages)
-    assert any('11111111-2222-3333-4444-555555555555' in m for m in messages)
-    assert any('client secret' in m for m in messages)
-    assert all(secret not in m for m in messages)
-    flat = json.dumps(kept)
-    assert 'tenantId' not in flat and 'clientId' not in flat and 'clientSecret' not in flat and secret not in flat
-    assert UPN in flat
-
-
-def test_a_user_mode_pipe_converts_with_no_notice_about_the_app():
-    result, kept = _convert('word', {'authType': 'user'})
-
-    assert result.errors == []
-    assert not [entry for entry in result.warnings if 'Microsoft 365 users connection' in entry['message']]
-    assert kept.get('authType') == 'user'

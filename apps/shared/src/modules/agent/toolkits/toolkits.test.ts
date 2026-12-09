@@ -169,7 +169,7 @@ class MemoryWorkspace implements IWorkspaceFileSystem {
 const ALPHA = { 'apps/a-ui/package.json': JSON.stringify({ name: 'x', appManifest: { id: 'acme.a', name: 'Alpha' } }) };
 
 /** A workspace pipeline the agent runs with use({ filepath: 'pipelines/chat.pipe' }). */
-const CHAT_PIPE = { 'pipelines/chat.pipe': JSON.stringify({ components: [] }) };
+const CHAT_PIPE = { 'pipelines/chat.pipe': JSON.stringify({ schema: 2, components: [] }) };
 
 /** A control id as the server mints one (`=control/` and 32 lowercase hex): `hex`, padded with zeros. */
 const controlId = (hex: string): string => `=control/${hex.padEnd(32, '0')}`;
@@ -405,7 +405,7 @@ test('a run the user stops closes its open unsaved-changes question as Keep mine
 });
 
 test('a read is shown as whole lines under its line header: a .pipe as its text, a long file a page at a time that reading on walks without a gap, and a memory reference to the read copies the file exactly', async () => {
-	const pipe = JSON.stringify({ components: Array.from({ length: 6 }, (_, i) => ({ id: `extract_${i}`, provider: 'extract_data', config: { fields: [`field_${i}a`, `field_${i}b`], prompt: `Extract the fields of invoice section ${i}.` } })) }, null, 1);
+	const pipe = JSON.stringify({ schema: 2, components: Array.from({ length: 6 }, (_, i) => ({ id: `extract_${i}`, provider: 'extract_data', config: { fields: [`field_${i}a`, `field_${i}b`], prompt: `Extract the fields of invoice section ${i}.` } })) }, null, 1);
 	const lines = Array.from({ length: 300 }, (_, i) => `${i + 1}: ${'word '.repeat(i % 40)}`);
 	const ws = new MemoryWorkspace({ 'pipelines/extract.pipe': pipe, 'notes/long.md': lines.join('\n') });
 	const pages: string[] = [];
@@ -640,6 +640,7 @@ test('rocketride_client returns a large result whole, as JSON, and cuts only a r
 /** A pipeline whose model node holds an inline key beside a placeholder that only names one. */
 function inlineKeyPipe(key: string): string {
 	const pipeline = {
+		schema: 2,
 		components: [
 			{ id: 'chat_1', provider: 'chat', config: { mode: 'Source' } },
 			{ id: 'llm_1', provider: 'llm_openai', config: { apikey: key, fallback: '${ROCKETRIDE_OPENAI_KEY}' } },
@@ -734,6 +735,213 @@ test('a marker read from a NAME=value file is refused in app source and goes bac
 
 	await run(ws, 'edit_file', { path: 'deploy/prod.ini', oldString: `OPENAI_API_KEY=${marker}`, newString: `OPENAI_KEY=${marker}` });
 	assert.equal(ws.files.get('deploy/prod.ini'), `OPENAI_KEY=${key}\n`);
+});
+
+/**
+ * Asserts a write is refused because a value would land where a read would not hide it: the refusal
+ * names the marker and the key it came from, and never holds the value.
+ */
+async function refusedShown(pending: Promise<string>, marker: string, where: string, value: string): Promise<void> {
+	await assert.rejects(pending, (err: Error) => {
+		assert.equal(err.name, 'RefusedError');
+		assert.ok(err.message.includes(`${marker} (${where}) would land on `), err.message);
+		assert.match(err.message, /where a read would not hide it, so its key would show\. Keep the marker under a secret-named field, as the file holds it now\./);
+		assert.ok(!err.message.includes(value), 'the refusal holds the secret value');
+		return true;
+	});
+}
+
+test('a short secret is not un-hidden by renaming its key: write_file and edit_file that move its marker under a key a read would not hide are refused, and the file keeps the key', async () => {
+	// four characters: shorter than KNOWN_MIN_CHARS, so only its field name hides it
+	const key = 'k3y9';
+	const seed = `DEBUG=1\nAPI_KEY=${key}\n`;
+	const ws = new MemoryWorkspace({ 'deploy/prod.ini': seed });
+	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/prod.ini' }));
+
+	await refusedShown(run(ws, 'write_file', { path: 'deploy/prod.ini', content: `DEBUG=1\nNOTE=${marker}\n` }), marker, 'the value of API_KEY', key);
+	await refusedShown(run(ws, 'edit_file', { path: 'deploy/prod.ini', oldString: `API_KEY=${marker}`, newString: `NOTE=${marker}` }), marker, 'the value of API_KEY', key);
+	await refusedShown(run(ws, 'edit_file', { path: 'deploy/prod.ini', oldString: 'DEBUG=1', newString: `DEBUG=${marker}` }), marker, 'the value of API_KEY', key);
+	assert.equal(ws.files.get('deploy/prod.ini'), seed, 'a refused write changed the file');
+	assert.doesNotMatch(await run(ws, 'read_file', { path: 'deploy/prod.ini' }), new RegExp(key), 'the next read shows the key');
+});
+
+test('a word-like secret is not un-hidden by renaming its key: a YAML password moved under a plain key is refused', async () => {
+	// all letters and shorter than KNOWN_MIN_WORD_CHARS, so a read hides it only under a secret-named key
+	const password = 'postgresadmin';
+	const seed = `host: db\npassword: ${password}\n`;
+	const ws = new MemoryWorkspace({ 'deploy/db.yaml': seed });
+	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/db.yaml' }));
+
+	await refusedShown(run(ws, 'write_file', { path: 'deploy/db.yaml', content: `host: db\nuser: ${marker}\n` }), marker, 'the value of password', password);
+	await refusedShown(run(ws, 'edit_file', { path: 'deploy/db.yaml', oldString: `password: ${marker}`, newString: `user: ${marker}` }), marker, 'the value of password', password);
+	assert.equal(ws.files.get('deploy/db.yaml'), seed, 'a refused write changed the file');
+});
+
+test('a short secret whose marker stays under a secret-named key, renamed or not, still writes back with edit_file and write_file', async () => {
+	const key = 'k3y9';
+	const ws = new MemoryWorkspace({ 'deploy/prod.ini': `DEBUG=1\nAPI_KEY=${key}\n` });
+	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/prod.ini' }));
+	await run(ws, 'edit_file', { path: 'deploy/prod.ini', oldString: `API_KEY=${marker}`, newString: `SERVICE_API_KEY=${marker}` });
+	assert.equal(ws.files.get('deploy/prod.ini'), `DEBUG=1\nSERVICE_API_KEY=${key}\n`);
+
+	const again = markerIn(await run(ws, 'read_file', { path: 'deploy/prod.ini' }));
+	await run(ws, 'write_file', { path: 'deploy/prod.ini', content: `DEBUG=0\nSERVICE_API_KEY=${again}\nDB_PASSWORD=${again}\n` });
+	assert.equal(ws.files.get('deploy/prod.ini'), `DEBUG=0\nSERVICE_API_KEY=${key}\nDB_PASSWORD=${key}\n`);
+});
+
+test('an edit_file whose anchor sits beside a short secret, not on its marker, cannot rename its key to a plain one or turn it into a $NAME reference: refused, the file unchanged, and the next read still hides it', async () => {
+	const key = 'k3y9';
+	const seed = `DEBUG=1\nAPI_KEY=${key}\n`;
+	// a .env template and a shell script read `$NAME` as a reference to another variable, which a read shows
+	const edits: Array<[path: string, newString: string]> = [
+		['.env.example', 'NOTE='],
+		['.env.example', 'API_KEY=$'],
+		['deploy/run.sh', 'NOTE='],
+		['deploy/run.sh', 'API_KEY=$'],
+		['deploy/prod.ini', 'NOTE='],
+	];
+	for (const [path, newString] of edits) {
+		const ws = new MemoryWorkspace({ [path]: seed });
+		const marker = markerIn(await run(ws, 'read_file', { path }));
+		await refusedShown(run(ws, 'edit_file', { path, oldString: 'API_KEY=', newString }), marker, 'the value of API_KEY', key);
+		assert.equal(ws.files.get(path), seed, `${path} to ${newString}: a refused edit changed the file`);
+		assert.doesNotMatch(await run(ws, 'read_file', { path }), new RegExp(key), `${path} to ${newString}: the next read shows the key`);
+	}
+});
+
+test('an edit_file that renames a YAML password key or a JSON apikey key, its anchor beside the marker, is refused and the file keeps the key', async () => {
+	const password = 'postgresadmin';
+	const yaml = `host: db\npassword: ${password}\n`;
+	const ws = new MemoryWorkspace({ 'deploy/db.yaml': yaml, 'pipelines/a.pipe': '{"apikey": "k3y9", "model": "gpt-5"}\n' });
+	const yamlMarker = markerIn(await run(ws, 'read_file', { path: 'deploy/db.yaml' }));
+	await refusedShown(run(ws, 'edit_file', { path: 'deploy/db.yaml', oldString: 'password:', newString: 'user:' }), yamlMarker, 'the value of password', password);
+	assert.equal(ws.files.get('deploy/db.yaml'), yaml);
+
+	const jsonMarker = markerIn(await run(ws, 'read_file', { path: 'pipelines/a.pipe' }));
+	await refusedShown(run(ws, 'edit_file', { path: 'pipelines/a.pipe', oldString: '"apikey":', newString: '"note":' }), jsonMarker, 'the value of apikey', 'k3y9');
+	assert.equal(ws.files.get('pipelines/a.pipe'), '{"apikey": "k3y9", "model": "gpt-5"}\n');
+});
+
+test('edit_file cannot wrap a short secret into a ${NAME} placeholder a read shows, one side at a time: the edit that closes it is refused', async () => {
+	const key = 'k3y9';
+	const ws = new MemoryWorkspace({ 'deploy/prod.ini': `API_KEY=${key} # prod\n` });
+	markerIn(await run(ws, 'read_file', { path: 'deploy/prod.ini' }));
+	// step: `${k3y9` is no placeholder, so a read still hides it and the first half is accepted
+	await run(ws, 'edit_file', { path: 'deploy/prod.ini', oldString: 'API_KEY=', newString: 'API_KEY=${' });
+	const opened = `API_KEY=\${${key} # prod\n`;
+	assert.equal(ws.files.get('deploy/prod.ini'), opened);
+	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/prod.ini' }));
+
+	await refusedShown(run(ws, 'edit_file', { path: 'deploy/prod.ini', oldString: ' # prod', newString: '} # prod' }), marker, 'the value of API_KEY', key);
+	assert.equal(ws.files.get('deploy/prod.ini'), opened);
+});
+
+test('write_file of whole content that renames a secret key to a plain one, or turns its value into a $NAME reference or a ${NAME} placeholder, is refused and the file keeps the key', async () => {
+	const key = 'k3y9';
+	const cases: Array<[path: string, seed: string, content: (marker: string) => string, where: string]> = [
+		['.env.example', `DEBUG=1\nAPI_KEY=${key}\n`, (m) => `DEBUG=1\nNOTE=${m}\n`, 'the value of API_KEY'],
+		['deploy/db.yaml', `host: db\npassword: ${key}\n`, (m) => `host: db\nuser: ${m}\n`, 'the value of password'],
+		['pipelines/a.pipe', `{"apikey": "${key}"}\n`, (m) => `{"note": "${m}"}\n`, 'the value of apikey'],
+		['deploy/run.sh', `API_KEY=${key}\n`, (m) => `API_KEY=$${m}\n`, 'the value of API_KEY'],
+		['deploy/prod.ini', `API_KEY=${key}\n`, (m) => `API_KEY=\${${m}}\n`, 'the value of API_KEY'],
+	];
+	for (const [path, seed, content, where] of cases) {
+		const ws = new MemoryWorkspace({ [path]: seed });
+		const marker = markerIn(await run(ws, 'read_file', { path }));
+		await refusedShown(run(ws, 'write_file', { path, content: content(marker) }), marker, where, key);
+		assert.equal(ws.files.get(path), seed, `${path}: a refused write changed the file`);
+	}
+});
+
+test('a long mixed secret this run would still hide anywhere is not kept hidden by that memory: renaming its key by edit_file or write_file is refused, in YAML and NAME=value files', async () => {
+	// 8+ characters with a non-letter and no key shape: this run hides it wherever it appears, a new run only under a secret-named key
+	const password = 'Tr0ub4dor&3';
+	const cases: Array<[path: string, seed: string, oldString: string, newString: string, content: (marker: string) => string, where: string]> = [
+		['deploy/db.yaml', `host: db\npassword: ${password}\n`, 'password:', 'user:', (m) => `host: db\nuser: ${m}\n`, 'the value of password'],
+		['deploy/prod.ini', `DEBUG=1\nAPI_KEY=${password}\n`, 'API_KEY=', 'NOTE=', (m) => `DEBUG=1\nNOTE=${m}\n`, 'the value of API_KEY'],
+	];
+	for (const [path, seed, oldString, newString, content, where] of cases) {
+		const ws = new MemoryWorkspace({ [path]: seed });
+		const marker = markerIn(await run(ws, 'read_file', { path }));
+		await refusedShown(run(ws, 'edit_file', { path, oldString, newString }), marker, where, password);
+		await refusedShown(run(ws, 'write_file', { path, content: content(marker) }), marker, where, password);
+		assert.equal(ws.files.get(path), seed, `${path}: a refused write changed the file`);
+	}
+});
+
+test('what a run lets an edit or a write keep is hidden by the file text alone: a new run reading the file still hides a long mixed secret', async () => {
+	const password = 'Tr0ub4dor&3';
+	const ws = new MemoryWorkspace({ 'deploy/db.yaml': `host: db\npassword: ${password}\n` });
+	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/db.yaml' }));
+	await run(ws, 'edit_file', { path: 'deploy/db.yaml', oldString: 'host: db', newString: 'host: db2' });
+	await run(ws, 'write_file', { path: 'deploy/db.yaml', content: `host: db3\ndb_password: ${marker}\n` });
+	assert.equal(ws.files.get('deploy/db.yaml'), `host: db3\ndb_password: ${password}\n`);
+
+	// step: a new run starts with no memory of the value
+	toolkits.delete(ws);
+	const next = await run(ws, 'read_file', { path: 'deploy/db.yaml' });
+	assert.ok(!next.includes(password), 'a new run read shows the value');
+	markerIn(next);
+});
+
+test('a value a file already shows to a new run, hidden now only because another file names it as a secret, writes back in place: the write does not un-hide it', async () => {
+	const password = 'Tr0ub4dor&3';
+	const ws = new MemoryWorkspace({ 'deploy/db.yaml': `password: ${password}\n`, 'deploy/notes.ini': `NOTE=${password}\nDEBUG=1\n` });
+	await run(ws, 'read_file', { path: 'deploy/db.yaml' });
+	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/notes.ini' }));
+	await run(ws, 'write_file', { path: 'deploy/notes.ini', content: `NOTE=${marker}\nDEBUG=0\n` });
+	await run(ws, 'edit_file', { path: 'deploy/notes.ini', oldString: 'DEBUG=0', newString: 'DEBUG=1' });
+	assert.equal(ws.files.get('deploy/notes.ini'), `NOTE=${password}\nDEBUG=1\n`);
+});
+
+test('the write cap counts the text as the model wrote it, markers in place: write_file and edit_file at the cap are accepted though the saved file is longer, and one byte over is refused', async () => {
+	const cap = 4 * 1024 * 1024;
+	const bytes = (text: string): number => new TextEncoder().encode(text).length;
+	// 64 characters, longer than its 19-byte marker
+	const key = `sk-proj-canary-env-${'e'.repeat(45)}`;
+	const ws = new MemoryWorkspace({ 'deploy/big.ini': `API_KEY=${key}\n` });
+	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/big.ini' }));
+	const head = `API_KEY=${marker}\n`;
+	// short comment lines, so no field pattern scans one long line
+	const pad = (n: number): string => '#\n'.repeat(Math.floor(n / 2)) + (n % 2 ? '#' : '');
+	const atCap = head + pad(cap - bytes(head));
+	assert.equal(bytes(atCap), cap);
+
+	await assert.rejects(run(ws, 'write_file', { path: 'deploy/big.ini', content: `${atCap}#` }), { message: `write_file caps at ${cap} bytes per file (got ${cap + 1}).` });
+	await run(ws, 'write_file', { path: 'deploy/big.ini', content: atCap });
+	const saved = ws.files.get('deploy/big.ini') ?? '';
+	assert.equal(saved, atCap.replace(marker, key));
+	assert.ok(bytes(saved) > cap, 'the saved file holds the value, longer than its marker');
+
+	await assert.rejects(run(ws, 'edit_file', { path: 'deploy/big.ini', oldString: 'API_KEY=', newString: 'API_KEYS=' }), { message: `edit_file result exceeds the ${cap}-byte file cap.` });
+	await run(ws, 'edit_file', { path: 'deploy/big.ini', oldString: 'API_KEY=', newString: 'APIKEY=' });
+	await run(ws, 'edit_file', { path: 'deploy/big.ini', oldString: 'APIKEY=', newString: 'API_KEY=' });
+	assert.equal(ws.files.get('deploy/big.ini'), saved);
+});
+
+test('write_file reports the bytes of the content as the model wrote it, markers in place, so the count does not give away a secret value length', async () => {
+	const key = `sk-proj-canary-env-${'e'.repeat(24)}`;
+	const ws = new MemoryWorkspace({ 'deploy/prod.ini': `OPENAI_API_KEY=${key}\n` });
+	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/prod.ini' }));
+	const content = `DEBUG=1\nOPENAI_API_KEY=${marker}\n`;
+	const result = await run(ws, 'write_file', { path: 'deploy/prod.ini', content });
+	assert.equal(ws.files.get('deploy/prod.ini'), `DEBUG=1\nOPENAI_API_KEY=${key}\n`);
+	assert.ok(result.startsWith(`Wrote ${new TextEncoder().encode(content).length} bytes to deploy/prod.ini.`), result);
+});
+
+test('an edit_file elsewhere in the file, or one that renames a secret key to another secret-named key, is accepted and the key stays hidden', async () => {
+	const key = 'k3y9';
+	const ws = new MemoryWorkspace({ 'deploy/prod.ini': `DEBUG=1\nAPI_KEY=${key}\n` });
+	markerIn(await run(ws, 'read_file', { path: 'deploy/prod.ini' }));
+	await run(ws, 'edit_file', { path: 'deploy/prod.ini', oldString: 'DEBUG=1', newString: 'DEBUG=0\nLOG_LEVEL=info' });
+	assert.equal(ws.files.get('deploy/prod.ini'), `DEBUG=0\nLOG_LEVEL=info\nAPI_KEY=${key}\n`);
+
+	markerIn(await run(ws, 'read_file', { path: 'deploy/prod.ini' }));
+	await run(ws, 'edit_file', { path: 'deploy/prod.ini', oldString: 'API_KEY=', newString: 'SECRET_TOKEN=' });
+	assert.equal(ws.files.get('deploy/prod.ini'), `DEBUG=0\nLOG_LEVEL=info\nSECRET_TOKEN=${key}\n`);
+	const read = await run(ws, 'read_file', { path: 'deploy/prod.ini' });
+	assert.doesNotMatch(read, new RegExp(key), 'the next read shows the key');
+	markerIn(read);
 });
 
 test('no file tool reads, writes, edits, searches, moves or deletes a .env file or a credentials file (named as one), nor moves or deletes a folder holding one, and a workspace search passes over it', async () => {
@@ -1040,16 +1248,16 @@ test('a pipeline save validates each source when the file picks none, one at a t
 	const chatOnly: Entry = { id: 'llm_1', message: 'questions lane has no answer route' };
 	const unflagged = TWO_SOURCES.map((c) => ({ ...c, config: {} }));
 	const rows: Array<[name: string, file: JsonObject, found: Record<string, Entry[]>, sources: Array<string | null>, note: string, services?: Record<string, unknown>]> = [
-		['an error both find, and one only the second finds, twice', { components: TWO_SOURCES }, { webhook_1: [shared], chat_1: [shared, chatOnly, chatOnly] }, ['webhook_1', 'chat_1'], `\n\nvalidate: 2 errors:\n- llm_1: config is missing 'apikey' (sources webhook_1, chat_1)\n- llm_1: questions lane has no answer route (source chat_1)`],
-		['a picked source validates alone', { components: TWO_SOURCES, source: 'chat_1' }, { chat_1: [shared] }, [null], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'"],
-		['a picked source that is no component is reported, not replaced', { components: TWO_SOURCES, source: 'chat_2' }, { chat_2: [{ message: "'pipeline.source' references unknown component id: chat_2" }] }, [null], "\n\nvalidate: 1 error:\n- 'pipeline.source' references unknown component id: chat_2"],
-		['sources only the catalog names, where a clean first does not hide the second', { components: unflagged }, { chat_1: [chatOnly] }, ['webhook_1', 'chat_1'], '\n\nvalidate: 1 error:\n- llm_1: questions lane has no answer route (source chat_1)'],
-		['one flagged and one only the catalog names, in file order', { components: [unflagged[0], TWO_SOURCES[1], TWO_SOURCES[2]] }, {}, ['webhook_1', 'chat_1'], '\n\nvalidate: OK'],
-		['with no catalog, only the flag counts', { components: [unflagged[0], TWO_SOURCES[1], TWO_SOURCES[2]] }, { chat_1: [shared] }, ['chat_1'], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'", {}],
-		['one source is named, and its errors are not labelled', { components: TWO_SOURCES.slice(1) }, { chat_1: [shared] }, ['chat_1'], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'"],
-		['one source only the catalog names', { components: unflagged.slice(1) }, {}, ['chat_1'], '\n\nvalidate: OK'],
-		['no source validates as before', { components: TWO_SOURCES.slice(2) }, { none: [shared] }, [null], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'"],
-		['a wrapped file', { pipeline: { components: TWO_SOURCES }, version: 1 }, { webhook_1: [shared] }, ['webhook_1', 'chat_1'], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey' (source webhook_1)"],
+		['an error both find, and one only the second finds, twice', { schema: 2, components: TWO_SOURCES }, { webhook_1: [shared], chat_1: [shared, chatOnly, chatOnly] }, ['webhook_1', 'chat_1'], `\n\nvalidate: 2 errors:\n- llm_1: config is missing 'apikey' (sources webhook_1, chat_1)\n- llm_1: questions lane has no answer route (source chat_1)`],
+		['a picked source validates alone', { schema: 2, components: TWO_SOURCES, source: 'chat_1' }, { chat_1: [shared] }, [null], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'"],
+		['a picked source that is no component is reported, not replaced', { schema: 2, components: TWO_SOURCES, source: 'chat_2' }, { chat_2: [{ message: "'pipeline.source' references unknown component id: chat_2" }] }, [null], "\n\nvalidate: 1 error:\n- 'pipeline.source' references unknown component id: chat_2"],
+		['sources only the catalog names, where a clean first does not hide the second', { schema: 2, components: unflagged }, { chat_1: [chatOnly] }, ['webhook_1', 'chat_1'], '\n\nvalidate: 1 error:\n- llm_1: questions lane has no answer route (source chat_1)'],
+		['one flagged and one only the catalog names, in file order', { schema: 2, components: [unflagged[0], TWO_SOURCES[1], TWO_SOURCES[2]] }, {}, ['webhook_1', 'chat_1'], '\n\nvalidate: OK'],
+		['with no catalog, only the flag counts', { schema: 2, components: [unflagged[0], TWO_SOURCES[1], TWO_SOURCES[2]] }, { chat_1: [shared] }, ['chat_1'], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'", {}],
+		['one source is named, and its errors are not labelled', { schema: 2, components: TWO_SOURCES.slice(1) }, { chat_1: [shared] }, ['chat_1'], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'"],
+		['one source only the catalog names', { schema: 2, components: unflagged.slice(1) }, {}, ['chat_1'], '\n\nvalidate: OK'],
+		['no source validates as before', { schema: 2, components: TWO_SOURCES.slice(2) }, { none: [shared] }, [null], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'"],
+		['a wrapped file', { pipeline: { schema: 2, components: TWO_SOURCES }, version: 1 }, { webhook_1: [shared] }, ['webhook_1', 'chat_1'], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey' (source webhook_1)"],
 	];
 	for (const [name, file, found, sources, note, services] of rows) {
 		const { client, calls } = engineClient((source) => ({ errors: found[source ?? 'none'] ?? [], warnings: [{ message: 'a warning is not an error' }] }), services);
@@ -1060,13 +1268,14 @@ test('a pipeline save validates each source when the file picks none, one at a t
 	}
 });
 
-test('a save validate fails on a node with no usable connection, naming it and Agent Connections, leaves out the engine error that says the same, and carries warnings and conversion notes without failing', async () => {
+test('a save validate fails on a node with no usable connection, naming it and Agent Connections, leaves out the engine error that says the same, carries warnings without failing, and adds nothing for a conversion field', async () => {
 	const unboundSaid = 'llm_1 has no connection it may use';
 	const { client } = scriptedClient({
 		getServices: { services: CATALOG },
 		validate: {
 			errors: [{ id: 'llm_1', message: unboundSaid }, { id: 'llm_1', message: 'questions lane has no answer route' }],
 			warnings: [{ id: 'llm_1', message: 'model is deprecated' }],
+			// An older server's conversion notes: nothing reads them any more
 			conversion: [{ id: 'llm_1', message: 'apikey moved to the connection' }],
 			credentials: [
 				{ id: 'llm_1', provider: 'llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen', message: unboundSaid },
@@ -1075,15 +1284,15 @@ test('a save validate fails on a node with no usable connection, naming it and A
 			],
 		},
 	});
-	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ components: TWO_SOURCES.slice(1) }) });
+	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ schema: 2, components: TWO_SOURCES.slice(1) }) });
 	const validation = await validateSaved(() => client, ws, 'pipelines/p.pipe');
 	assert.deepEqual(validation, {
 		errors: ['llm_1: questions lane has no answer route', 'llm_1 (llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections', 'search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
-		notes: ['llm_1: model is deprecated', 'conversion: llm_1: apikey moved to the connection'],
+		notes: ['llm_1: model is deprecated'],
 	});
 	assert.equal(
 		validateNote(validation, (t) => t),
-		'\n\nvalidate: 3 errors:\n- llm_1: questions lane has no answer route\n- llm_1 (llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections\n- search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated\n- conversion: llm_1: apikey moved to the connection'
+		'\n\nvalidate: 3 errors:\n- llm_1: questions lane has no answer route\n- llm_1 (llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections\n- search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated'
 	);
 	// step: warnings and notes alone leave the save valid
 	assert.equal(validateNote({ errors: [], notes: ['llm_1: model is deprecated'] }, (t) => t), '\n\nvalidate: OK\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated');
@@ -1106,7 +1315,7 @@ test('a save validate leaves out the engine error for a node with no usable conn
 			],
 		},
 	});
-	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ components: TWO_SOURCES.slice(1) }) });
+	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ schema: 2, components: TWO_SOURCES.slice(1) }) });
 	assert.deepEqual(await validateSaved(() => client, ws, 'pipelines/p.pipe'), {
 		errors: ['llm_1: questions lane has no answer route', 'llm_1 (llm_openai): no connection it may use; choose a connection in Agent Connections', 'search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
 		notes: [],
@@ -1137,7 +1346,7 @@ test('a pipeline save that could not validate every source says which one, and n
 		['the catalog cannot be read', scriptedClient({ getServices: () => Promise.reject(new Error('services unavailable')), validate: { errors: [], warnings: [] } }), [], '\n\nvalidate: could not run (services unavailable)'],
 	];
 	for (const [name, { client, calls }, sources, note] of rows) {
-		assert.equal(await saveNote({ components: TWO_SOURCES }, client, calls), note, name);
+		assert.equal(await saveNote({ schema: 2, components: TWO_SOURCES }, client, calls), note, name);
 		assert.deepEqual(validateSources(calls), sources, `${name}: the sources validated`);
 	}
 });
@@ -1149,7 +1358,7 @@ test('write_file and edit_file of a two-source pipeline return the validate of e
 		const llm = (pipeline.components as JsonObject[]).find((c) => c.id === 'llm_1');
 		return { errors: (llm?.config as JsonObject).apikey ? [] : [{ id: 'llm_1', message: "config is missing 'apikey'" }] };
 	});
-	const model = scriptedModel([plan(['write_file', { path: 'pipelines/two.pipe', content: JSON.stringify({ components: TWO_SOURCES }, null, 1) }]), plan(['edit_file', { path: 'pipelines/two.pipe', oldString: '"config": {},', newString: '"config": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },' }]), done('Built the pipeline.')]);
+	const model = scriptedModel([plan(['write_file', { path: 'pipelines/two.pipe', content: JSON.stringify({ schema: 2, components: TWO_SOURCES }, null, 1) }]), plan(['edit_file', { path: 'pipelines/two.pipe', oldString: '"config": {},', newString: '"config": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },' }]), done('Built the pipeline.')]);
 	await agentTurn(ws, model, { client });
 	const [, afterWrite, afterEdit] = model.asked.map((request) => JSON.stringify(request));
 	// the tool results reach the question as text inside JSON, so each line is matched on its own
@@ -1579,7 +1788,7 @@ test("use and submit run a workspace file or a deployed app's pipe by its whole 
 	assert.deepEqual(
 		calls.map(([method, params]) => [method, params[0]]),
 		[
-			['use', { pipeline: { components: [] } }],
+			['use', { pipeline: { schema: 2, components: [] } }],
 			['use', { app }],
 			['submit', { app, data: 'hi' }],
 		],
@@ -1588,8 +1797,8 @@ test("use and submit run a workspace file or a deployed app's pipe by its whole 
 
 	const shape = '{"app": {"appId": "<developerId>.<slug>", "pipe": "pipelines/<name>.pipe", "version": <n>}}';
 	const refusals: Array<[method: string, options: Record<string, unknown>, message: string]> = [
-		['use', { pipeline: { components: [] } }, 'use runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "pipeline".'],
-		['restart', { token, projectId: 'p1', source: 'chat_1', pipeline: { components: [] } }, 'restart runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "pipeline".'],
+		['use', { pipeline: { schema: 2, components: [] } }, 'use runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "pipeline".'],
+		['restart', { token, projectId: 'p1', source: 'chat_1', pipeline: { schema: 2, components: [] } }, 'restart runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "pipeline".'],
 		['restart', { token, projectId: 'p1', source: 'chat_1', app }, 'restart can\'t take an app\'s pipe: terminate the run and use {"app": ...} again.'],
 		['use', { app: 'dev7.support' }, `Pass an app's pipe as ${shape}.`],
 		['use', { app: { pipe: 'chat' } }, `app.appId must be the app's registry id, <developerId>.<slug>; developerStatus gives the developer id. Pass ${shape}.`],
@@ -1633,7 +1842,7 @@ test("an app's pipe by reference asks; the appUse grant lets it run free only fo
 	assert.deepEqual([granted.cards.length, calls.length], [0, 2]);
 
 	// step: the agent writes into Alpha's folder and deploys Beta (deploy_app's act, let through by its grant), so neither is covered now
-	await ws.write('apps/a-ui/pipelines/chat.pipe', JSON.stringify({ components: [] }), AGENT_ORIGIN);
+	await ws.write('apps/a-ui/pipelines/chat.pipe', JSON.stringify({ schema: 2, components: [] }), AGENT_ORIGIN);
 	await (await approvals.approve({ name: 'deploy_app', params: ['acme.b', 'apps/b-ui'] }, async () => 'deployed'))();
 	assert.equal(granted.cards.length, 0, 'the deploy itself went through on its grant');
 	for (const appId of ['dev7.a', 'dev7.b']) await assert.rejects(tool.execute(byRef(appId)), /The user declined: Run pipelines\/chat\.pipe from /, appId);
@@ -1685,8 +1894,8 @@ test('submit runs a workspace file like use and refuses an inline pipeline; a su
 	await inAsk.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 
 	await inAsk.execute({ method: 'submit', params: [{ filepath: 'pipelines/chat.pipe', data: 'hello' }] });
-	assert.deepEqual(calls.find(([method]) => method === 'submit')?.[1], [{ pipeline: { components: [] }, data: 'hello' }], 'the saved file is what runs');
-	await assert.rejects(inAsk.execute({ method: 'submit', params: [{ pipeline: { components: [] }, data: 'hello' }] }), /"filepath"/);
+	assert.deepEqual(calls.find(([method]) => method === 'submit')?.[1], [{ pipeline: { schema: 2, components: [] }, data: 'hello' }], 'the saved file is what runs');
+	await assert.rejects(inAsk.execute({ method: 'submit', params: [{ pipeline: { schema: 2, components: [] }, data: 'hello' }] }), /"filepath"/);
 	assert.equal(asked.cards.length, 0, 'a workspace file runs with no card');
 
 	const foreign = [
@@ -1709,7 +1918,7 @@ test("a submit of a workspace file is free when it starts a run or lands on the 
 	const live = new Map<string, RunStatus>();
 	const { calls, asked, toolIn } = ownRunFixture({
 		runs: live,
-		vfs: new MemoryWorkspace({ 'pipelines/chat.pipe': JSON.stringify({ project_id: 'p1', source: 'chat_1', components: [] }) }),
+		vfs: new MemoryWorkspace({ 'pipelines/chat.pipe': JSON.stringify({ schema: 2, project_id: 'p1', source: 'chat_1', components: [] }) }),
 		script: {
 			submit: () => {
 				const [landed] = live.keys();
@@ -1741,7 +1950,7 @@ test("a submit of a workspace file is free when it starts a run or lands on the 
 test("a submit of a file the agent wrote that lands on a live run the conversation didn't start keeps the code ask: the send card also says the file's code may run", async () => {
 	const USERS = controlId('05e70004');
 	const vfs = new MemoryWorkspace({ 'pipelines/chat.pipe': '{}' });
-	await vfs.write('pipelines/chat.pipe', JSON.stringify({ project_id: 'p1', source: 'chat_1', components: [] }), AGENT_ORIGIN);
+	await vfs.write('pipelines/chat.pipe', JSON.stringify({ schema: 2, project_id: 'p1', source: 'chat_1', components: [] }), AGENT_ORIGIN);
 	const live = new Map<string, RunStatus>([[USERS, { project_id: 'p1', source: 'chat_1', startTime: 7, name: 'Support bot' }]]);
 	const { calls, asked, toolIn } = ownRunFixture({
 		runs: live,
@@ -1882,7 +2091,7 @@ test('a superseded run is never one the current turn started, and in Ask mode wi
 test('a run of a file the agent wrote last asks whatever the method: submit asks, and restart asks even with runRestarts on for its own run', async () => {
 	// step: submit of the agent's file asks; declined, it never reaches the client
 	const ws = new MemoryWorkspace(CHAT_PIPE);
-	await ws.write('pipelines/chat.pipe', JSON.stringify({ components: [] }), AGENT_ORIGIN);
+	await ws.write('pipelines/chat.pipe', JSON.stringify({ schema: 2, components: [] }), AGENT_ORIGIN);
 	const { client, calls } = scriptedClient({ submit: { answers: ['ok'] } });
 	const asked = fakeAsk(['deny']);
 	const approvals = new Approvals({ client: () => client, vfs: ws, ask: asked.ask, settings: fakeSettings('ask'), signal: new AbortController().signal });
@@ -1902,7 +2111,7 @@ test('a run of a file the agent wrote last asks whatever the method: submit asks
 	const restart = { method: 'restart', params: [{ token: MINE, projectId: 'p1', source: 'chat_1', filepath: 'pipelines/chat.pipe' }] };
 	await tool.execute(restart);
 	assert.equal(runAsked.cards.length, 0, "the grant covers a restart of its own run with the user's file");
-	await vfs.write('pipelines/chat.pipe', JSON.stringify({ components: [] }), AGENT_ORIGIN);
+	await vfs.write('pipelines/chat.pipe', JSON.stringify({ schema: 2, components: [] }), AGENT_ORIGIN);
 	await assert.rejects(tool.execute(restart), /The user declined: Restart the pipeline run chat_1 \(=control\/5e1f0002…\)\./);
 	assert.deepEqual(
 		runAsked.cards.map(({ title, detail, alwaysLabel }) => ({ title, detail, alwaysLabel })),
@@ -1928,14 +2137,14 @@ test('use asks before it runs a pipeline file the agent wrote or edited, still a
 	await useIn(asked.ask);
 	assert.equal(asked.cards.length, 0, 'a file nobody wrote this session runs free');
 	// step: the user's own save of a file the agent never wrote or edited still runs free
-	await ws.write('pipelines/chat.pipe', JSON.stringify({ components: [] }), 'editor');
+	await ws.write('pipelines/chat.pipe', JSON.stringify({ schema: 2, components: [] }), 'editor');
 	await useIn(asked.ask);
 	assert.deepEqual([asked.cards.length, calls.length], [0, 2], 'a file only the user wrote runs free');
 
 	// step: the agent writes it through write_file, which marks the path for good (markAgentPath)
 	const files = new FilesystemTools(ws);
 	await toolOf(files, 'read_file').execute({ path: 'pipelines/chat.pipe' });
-	await toolOf(files, 'write_file').execute({ path: 'pipelines/chat.pipe', content: JSON.stringify({ components: [] }) });
+	await toolOf(files, 'write_file').execute({ path: 'pipelines/chat.pipe', content: JSON.stringify({ schema: 2, components: [] }) });
 	await assert.rejects(useIn(asked.ask), /The user declined: Run the pipeline pipelines\/chat\.pipe\./);
 	assert.equal(calls.length, 2, 'the declined use never reached the client');
 	await useIn(asked.ask);
@@ -1948,7 +2157,7 @@ test('use asks before it runs a pipeline file the agent wrote or edited, still a
 	assert.deepEqual([auto.cards.length, calls.length], [0, 4], 'Auto shows no card');
 
 	// step: the user saves it from the editor: the agent is no longer the last writer, but its change is still in the file
-	await ws.write('pipelines/chat.pipe', JSON.stringify({ components: [] }), 'editor');
+	await ws.write('pipelines/chat.pipe', JSON.stringify({ schema: 2, components: [] }), 'editor');
 	assert.equal(ws.lastWriter('pipelines/chat.pipe'), 'editor');
 	await assert.rejects(useIn(asked.ask), /The user declined: Run the pipeline pipelines\/chat\.pipe\./);
 	assert.deepEqual([asked.cards.length, calls.length], [3, 4], "a pipe the agent wrote still asks after the user saves over it, and the declined use never reached the client");

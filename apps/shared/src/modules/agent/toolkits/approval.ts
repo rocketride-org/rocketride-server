@@ -329,7 +329,6 @@ const CLIENT_POLICY: ClientPolicy = {
 
 	// Pipelines: run, talk to, watch
 	validate: FREE,
-	convert: FREE,
 	interfaces: FREE,
 	// rocketride_client refuses a use, submit or restart with an inline pipeline, so they run only workspace files or a deployed app's pipe.
 	// On top of these rows, a use, submit or restart of a file the agent wrote or edited (a user save over it does not clear that), or of an app's pipe by reference, asks (runsCode).
@@ -489,12 +488,16 @@ const CLIENT_POLICY: ClientPolicy = {
 	'credentials.allow': never(CONNECTIONS),
 	'credentials.choose': never(CONNECTIONS),
 
+	// doors: the on-demand Test of a node door (reads; it creates no database), as a credential's Test is
+	'doors.probe': FREE,
+
 	// database: SQL on a database node of a pipeline the agent runs
 	'database.query': ask(async ([o]) => ({ title: 'Run SQL on a pipeline database', detail: brief(field(o, 'sql')) }), { grant: 'sqlQueries' }),
 	'database.beginTransaction': FREE,
 	'database.commit': FREE,
 	'database.rollback': FREE,
 	'database.dialect': FREE,
+	'database.dialectName': FREE,
 	'database.sequelize': never(NOT_JSON),
 	'database.transaction': never(NOT_JSON),
 

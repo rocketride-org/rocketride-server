@@ -35,13 +35,44 @@ from depends import depends  # type: ignore
 from typing import Any
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.egress_chat import sanitize_provider_message
+from ai.common.utils import close_async_client
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
+
 from google import genai
 from google.genai.types import Part, Content
+
+#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere.
+#: The client arguments here are added to the ones :func:`_http_options` builds from the outbound setting
+#: (a test adds its transport here); a node never reads a proxy, CA bundle or .netrc from the environment
+HTTP_OPTIONS = {
+    'base_url': 'https://generativelanguage.googleapis.com/',
+    'client_args': {},
+    'async_client_args': {},
+}
+
+
+def _http_options() -> dict:
+    """
+    The SDK's options for one client: the API by name, and both its clients' trust and proxy from the outbound setting.
+
+    The sync client is an httpx one: ``trust_env`` off and ``verify`` True, as before, with the operator's
+    CA as a context beside certifi's roots and the proxy when the install names them. The async path is the
+    SDK's aiohttp session when aiohttp is installed, else an httpx one: ``ssl`` is the CA context aiohttp
+    verifies with (certifi's roots, as before, with the operator's CA beside them; without one the SDK builds
+    it from SSL_CERT_FILE / SSL_CERT_DIR), and ``proxy`` the operator's proxy URL, a string both take.
+    """
+    # deferred: an engine-path import (a test may stand in for ai while the node loads)
+    from ai.common.utils.outbound import aiohttp_kwargs, httpx_kwargs
+
+    sync = {**httpx_kwargs(verify=True), **HTTP_OPTIONS['client_args']}
+    asynchronous = {**httpx_kwargs(verify=True), **aiohttp_kwargs(), **HTTP_OPTIONS['async_client_args']}
+    return {**HTTP_OPTIONS, 'client_args': sync, 'async_client_args': asynchronous}
+
 
 # Hazard priority prompt modifiers
 HAZARD_PROMPTS = {
@@ -103,15 +134,20 @@ class Chat(ChatBase):
         self._model = config.model
 
         try:
-            self._client = genai.Client(api_key=apikey, vertexai=False)
+            self._client = genai.Client(api_key=apikey, vertexai=False, http_options=_http_options())
         except Exception as e:
-            raise ValueError(f'Failed to initialize Google AI client: {e!s}') from e
+            # The SDK's text, sanitized: it is shown to the caller and logged. Not chained,
+            # so no traceback shows the SDK's raw error
+            raise ValueError(
+                f'Failed to initialize Google AI client ({type(e).__name__}): {sanitize_provider_message(str(e))}'
+            ) from None
 
         self._modelTotalTokens = config.modelTotalTokens
 
     def close(self) -> None:
-        """Close the google-genai client the chat opened."""
+        """Close the google-genai client the chat opened: its sync HTTP client, then its async one."""
         self._client.close()
+        close_async_client(self._client.aio)
 
     def getTotalTokens(self) -> int:
         """Get the total token limit for the current model."""
@@ -124,7 +160,13 @@ class Chat(ChatBase):
         return len(value) // 4
 
     def _format_user_error(self, error_msg: str) -> str:
-        """Convert API error messages to user-friendly format."""
+        """
+        Convert API error messages to user-friendly format.
+
+        A known case gets its fixed sentence; any other carries the provider's
+        text sanitized (no URL, host or key, one bounded line), never raw: it
+        reaches the caller and the log.
+        """
         error_lower = error_msg.lower()
         if any(phrase in error_lower for phrase in ['unauthorized', 'invalid api key', 'authentication', 'api_key']):
             return "Authentication failed. Please check the Google AI API key of the node's Gemini connection."
@@ -138,7 +180,7 @@ class Chat(ChatBase):
             return 'Request timed out. Please try again.'
         if any(phrase in error_lower for phrase in ['content policy', 'safety', 'blocked']):
             return 'Image was blocked by safety filters. Please try a different image.'
-        return f'Google AI error: {error_msg}'
+        return f'Google AI error: {sanitize_provider_message(error_msg)}'
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""
@@ -221,5 +263,6 @@ class Chat(ChatBase):
                     continue
                 break
 
+        # Not chained: the sanitized sentence is the whole error, and no traceback shows the SDK's raw one
         user_friendly_error = self._format_user_error(str(last_error))
-        raise AccessibilityVisionError(user_friendly_error) from last_error
+        raise AccessibilityVisionError(user_friendly_error) from None

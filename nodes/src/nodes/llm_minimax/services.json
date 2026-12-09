@@ -47,14 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to MiniMax's large language models for advanced ",
-		"natural language processing. It enables capabilities like long-context reasoning, ",
-		"agentic workflows, multi-step tool use, and high-quality conversational generation. ",
-		"MiniMax offers an OpenAI-compatible API with strong performance across reasoning, ",
-		"writing, and coding tasks. The component is suitable for integrating MiniMax models ",
-		"into pipelines where extended context windows and efficient inference are important."
-	],
+	"description": ["A component that connects to MiniMax's large language models for advanced ", "natural language processing. It enables capabilities like long-context reasoning, ", "agentic workflows, multi-step tool use, and high-quality conversational generation. ", "MiniMax offers an OpenAI-compatible API with strong performance across reasoning, ", "writing, and coding tasks. The component is suitable for integrating MiniMax models ", "into pipelines where extended context windows and efficient inference are important."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -84,6 +77,22 @@
 	//		connection's (see "credentials"), not the node's.
 	//
 	"propertyDefinitions": {
+		"llm_minimax.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
+		"llm_minimax.region": {
+			"type": "string",
+			"title": "Region",
+			"description": "Which MiniMax API the key belongs to: International (api.minimax.io) or China mainland (api.minimaxi.com).",
+			"enum": [
+				["global", "International"],
+				["china", "China (mainland)"]
+			],
+			"default": "global"
+		},
 		"llm_minimax.customModel": {
 			"param": true,
 			"tool": false,
@@ -202,25 +211,25 @@
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": [
-						"llm_minimax.customModel",
-						"llm_minimax.custom.modelTotalTokens",
-						"llm_minimax.custom.modelOutputTokens"
-					]
+					"properties": ["llm_minimax.customModel", "llm_minimax.custom.modelTotalTokens", "llm_minimax.custom.modelOutputTokens"]
 				}
 			}
 		}
 	],
 	//
 	// Optional:
-	//		The connection this node reaches MiniMax with: a keyring connection
-	//		of the shared "minimax" type (core/services.credentials.json), which
-	//		holds the API key and its region (International, api.minimax.io, or
-	//		China, api.minimaxi.com). The node's config names none and holds no
-	//		key: each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The fields of this node's MiniMax connection: its API key and the
+	//		region whose API the key belongs to. They are this node's own
+	//		fields, defined above; the API key is written on the shared LLM API
+	//		key definition. The node reads them with
+	//		self.server.credentials('minimax') when the pipeline starts.
 	//
-	"credentials": { "type": "minimax" },
+	"credentials": {
+		"type": "minimax",
+		"label": "MiniMax",
+		"description": "The MiniMax API, with an API key.",
+		"properties": ["llm_minimax.apikey", "llm_minimax.region"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
@@ -241,220 +250,6 @@
 				"expect": {
 					"answers": { "contains": "Mock LLM response" }
 				}
-			}
-		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "minimax-m2",
-		"profiles": {
-			"custom": {
-				"title": "Custom Model",
-				"model": "",
-				"modelTotalTokens": 200000,
-				"modelOutputTokens": 8192
-			},
-			"minimax-m2": {
-				"title": "MiniMax M2",
-				"model": "MiniMax-M2",
-				"modelSource": "provider",
-				"modelTotalTokens": 204800,
-				"modelOutputTokens": 65536,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"minimax-m2-1": {
-				"title": "MiniMax M2.1",
-				"model": "MiniMax-M2.1",
-				"modelSource": "provider",
-				"modelTotalTokens": 204800,
-				"modelOutputTokens": 65536,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"minimax-m2-1-highspeed": {
-				"title": "MiniMax M2.1 Highspeed",
-				"model": "MiniMax-M2.1-highspeed",
-				"modelSource": "provider",
-				"modelTotalTokens": 204800,
-				"modelOutputTokens": 65536
-			},
-			"minimax-m2-5": {
-				"title": "MiniMax M2.5",
-				"model": "MiniMax-M2.5",
-				"modelSource": "provider",
-				"modelTotalTokens": 204800,
-				"modelOutputTokens": 65536,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"minimax-m2-5-highspeed": {
-				"title": "MiniMax M2.5 Highspeed",
-				"model": "MiniMax-M2.5-highspeed",
-				"modelSource": "provider",
-				"modelTotalTokens": 204800,
-				"modelOutputTokens": 65536
-			},
-			"minimax-m2-7": {
-				"title": "MiniMax M2.7",
-				"model": "MiniMax-M2.7",
-				"modelSource": "provider",
-				"modelTotalTokens": 204800,
-				"modelOutputTokens": 65536,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"minimax-m2-7-highspeed": {
-				"title": "MiniMax M2.7 Highspeed",
-				"model": "MiniMax-M2.7-highspeed",
-				"modelSource": "provider",
-				"modelTotalTokens": 204800,
-				"modelOutputTokens": 65536
-			},
-			"minimax-m3": {
-				"title": "MiniMax M3",
-				"model": "MiniMax-M3",
-				"modelSource": "provider",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 131072,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"minimax-01": {
-				"title": "MiniMax: MiniMax-01",
-				"model": "minimax-01",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000192,
-				"modelOutputTokens": 900172
-			},
-			"minimax-m1": {
-				"title": "MiniMax: MiniMax M1",
-				"model": "minimax-m1",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 40000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"minimax-m2-her": {
-				"title": "MiniMax: MiniMax M2-her",
-				"model": "minimax-m2-her",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 65536,
-				"modelOutputTokens": 2048
-			},
-			"minimax-m2-7-free": {
-				"title": "MiniMax: MiniMax M2.7 (free)",
-				"model": "minimax-m2.7:free",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 196608,
-				"modelOutputTokens": 176947,
-				"deprecated": true,
-				"migration": "OpenRouter free routing alias — the MiniMax API serves no model with this ID. Please use 'MiniMax-M2.7' instead.",
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"minimax-m3-batch": {
-				"title": "MiniMax: MiniMax M3 (batch)",
-				"model": "minimax-m3:batch",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 524288,
-				"modelOutputTokens": 471859,
-				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the MiniMax API serves no model with this ID. Please use 'MiniMax-M3' instead.",
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"minimax-m3-free": {
-				"title": "MiniMax: MiniMax M3 (free)",
-				"model": "minimax-m3:free",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1048576,
-				"modelOutputTokens": 943718,
-				"deprecated": true,
-				"migration": "OpenRouter free routing alias — the MiniMax API serves no model with this ID. Please use 'MiniMax-M3' instead.",
-				"capabilities": {
-					"reasoning": true
-				}
-			}
-		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"deprecated",
-			"migration",
-			"modelSource",
-			"serverbase"
-		],
-		"renamed": {
-			"custom.model": "customModel"
-		},
-		//
-		// The node reaches only the MiniMax API (its "minimax" connection). A
-		// pipe saved on a server of its own (one of the self-hosted models or
-		// profiles the node used to offer, or a server URL other than the
-		// MiniMax API's in either region) is refused with this message, never
-		// re-aimed at the MiniMax API. A pipe on the MiniMax API loses its
-		// serverbase with the usual warning, and the warning below names it.
-		//
-		"refuse": [
-			{
-				"key": "serverbase",
-				// MiniMax's API in either region however it was written: /v1, the bare origin, :443 or http.
-				// MiniMax's older hosts (api.minimax.chat, api.minimaxi.chat) are its own too: never refused;
-				// the warning names them. Which country each served is not confirmed, so the warning does not say
-				"notIn": [
-					"https://api.minimax.chat",
-					"https://api.minimax.chat/v1",
-					"https://api.minimax.chat:443",
-					"https://api.minimax.chat:443/v1",
-					"http://api.minimax.chat",
-					"http://api.minimax.chat/v1",
-					"https://api.minimaxi.chat",
-					"https://api.minimaxi.chat/v1",
-					"https://api.minimaxi.chat:443",
-					"https://api.minimaxi.chat:443/v1",
-					"http://api.minimaxi.chat",
-					"http://api.minimaxi.chat/v1",
-					"https://api.minimax.io",
-					"https://api.minimax.io/v1",
-					"https://api.minimax.io:443",
-					"https://api.minimax.io:443/v1",
-					"http://api.minimax.io",
-					"http://api.minimax.io/v1",
-					"https://api.minimaxi.com",
-					"https://api.minimaxi.com/v1",
-					"https://api.minimaxi.com:443",
-					"https://api.minimaxi.com:443/v1",
-					"http://api.minimaxi.com",
-					"http://api.minimaxi.com/v1"
-				],
-				"message": "this node now reaches only MiniMax's API: remove the serverbase to use MiniMax's API, or for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
-			},
-			{
-				"key": "profile",
-				"in": ["minimax-m2-local", "minimax-m2-5-local", "minimax-m2-7-local"],
-				"message": "this node now reaches only MiniMax's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
-			},
-			{
-				"key": "model",
-				"in": ["MiniMaxAI/MiniMax-M2", "MiniMaxAI/MiniMax-M2.5", "MiniMaxAI/MiniMax-M2.7"],
-				"message": "this node now reaches only MiniMax's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
-			}
-		],
-		// The MiniMax endpoint a pipe used is named, so its connection is picked for that region
-		"warn": [
-			{
-				"key": "serverbase",
-				"message": "this pipe used the MiniMax endpoint {value}: choose a MiniMax connection of that endpoint's region in Settings > Agent Connections (api.minimax.io: International, api.minimaxi.com: China (mainland); the older hosts api.minimax.chat and api.minimaxi.chat are now reached through the region of the country your MiniMax key was issued in)"
 			}
 		]
 	}

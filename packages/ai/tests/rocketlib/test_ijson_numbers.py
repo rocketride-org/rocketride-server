@@ -94,10 +94,43 @@ def test_the_two_values_a_float_cannot_tell_apart_stay_apart():
 
 
 def test_a_real_number_is_still_a_float():
-    """The fix must not turn a double into an integer on the way back."""
-    for value in (1.5, -0.25, 1e300):
+    """The fix must not turn a double into an integer on the way back.
+
+    The values matter as much as the assertion. 1.5 and -0.25 are not whole,
+    and 1e300 is past int64, so isInt64() refuses all three whichever way
+    the engine asks - which means the first version of this case could not
+    fail however wrong the code was. A WHOLE real inside the int64 range is
+    the only shape that tests the claim: jsoncpp's isInt64() answers true
+    for one, so an engine that asks "could this be an integer" rather than
+    "is this an integer" turns 3e9 into an int and writes it back as one -
+    a JSON type the pipeline never chose.
+    """
+    for value in (1.5, -0.25, 1e300, 3e9, -3e9, float(2**53)):
         read = IJson({'n': value})['n']
-        assert isinstance(read, float)
+        assert isinstance(read, float), f'{value!r} came back as {type(read).__name__}'
+        assert read == value
+
+
+def test_a_whole_real_small_enough_for_an_int_still_arrives_as_one():
+    """Pinned as EXISTING behaviour, not as a thing this change wants.
+
+    jsoncpp's isInt() is true for a whole real inside int32, and the engine
+    has read one as an integer since long before the int64 work: 3.0 arrives
+    as 3. Nodes may be relying on either reading, so this change leaves it
+    exactly as it was and pins it, so that whoever decides a real should
+    always stay a real has to change this case on purpose.
+    """
+    read = IJson({'n': 3.0})['n']
+
+    assert isinstance(read, int) and not isinstance(read, bool)
+    assert read == 3
+
+
+def test_a_magnitude_stored_as_an_integer_is_an_integer_whatever_the_width():
+    """The other half: what R569 was for, and it must survive the narrowing."""
+    for value in (3_000_000_000, -3_000_000_000, 2**53, 2**53 + 1, INT64_MAX):
+        read = IJson({'n': value})['n']
+        assert isinstance(read, int), f'{value} came back as {type(read).__name__}'
         assert read == value
 
 

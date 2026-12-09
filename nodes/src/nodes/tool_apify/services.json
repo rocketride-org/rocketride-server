@@ -15,46 +15,52 @@
 	//
 	// Optional:
 	//		Local property definitions. The caps bound every agent-driven run.
+	//		They are the node's own settings, never a call's: a call cannot
+	//		raise what a run may take or spend on the builder's account.
 	//
 	"propertyDefinitions": {
+		"tool_apify.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
 		"tool_apify.max_items": {
 			"type": "integer",
 			"title": "Max Items",
-			"description": "Upper cap on items returned per call (agent requests are clamped to this).",
+			"description": "Upper cap on the items one tool call returns (agent requests are clamped to this).",
 			"default": 100,
-			"minimum": 1,
-			"param": true,
-			"tool": false
+			"minimum": 1
 		},
 		"tool_apify.run_timeout_secs": {
 			"type": "integer",
 			"title": "Run Timeout (seconds)",
 			"description": "Max seconds an Actor run may take before it is stopped.",
 			"default": 120,
-			"minimum": 1,
-			"param": true,
-			"tool": false
+			"minimum": 1
 		},
 		"tool_apify.max_cost_usd": {
 			"type": "number",
 			"title": "Max Cost (USD)",
 			"description": "Spend limit per run for pay-per-event Actors.",
 			"default": 1,
-			"minimum": 0,
-			"param": true,
-			"tool": false
+			"minimum": 0
 		}
 	},
 	"properties": ["type", "tool_apify.max_items", "tool_apify.run_timeout_secs", "tool_apify.max_cost_usd"],
 	//
 	// Optional:
-	//		The connection this node reaches Apify with: a keyring connection
-	//		of the shared "apify" type (core/services.credentials.json), which
-	//		holds the API token. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its token when the pipeline starts.
+	//		The fields of this node's Apify connection: its API key. They are
+	//		this node's own fields, defined above; beginGlobal reads them with
+	//		self.server.credentials('apify').
 	//
-	"credentials": { "type": "apify" },
+	"credentials": {
+		"type": "apify",
+		"label": "Apify",
+		"description": "The Apify API, with an API key.",
+		"properties": ["tool_apify.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "connection" is the
@@ -72,15 +78,5 @@
 				"text": "test query"
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Apify"
-			}
-		},
-		"dropped": ["apikey"]
 	}
 }

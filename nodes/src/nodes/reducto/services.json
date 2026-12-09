@@ -69,6 +69,19 @@
 	//		dictionaries and ignores the simple-mode switches.
 	//
 	"propertyDefinitions": {
+		"reducto.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
+		"reducto.customEndpoint": {
+			"type": "string",
+			"title": "Custom endpoint (optional)",
+			"description": "The provider's API at another address: a self-hosted or private deployment, a regional endpoint, or an emulator, such as https://api.example.internal. Empty, the provider's usual endpoint. The connection's key is sent there.",
+			"format": "url"
+		},
 		"reducto.parse_mode": {
 			"param": true,
 			"type": "boolean",
@@ -126,35 +139,18 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": [
-		"reducto.parse_mode",
-		"reducto.Contains_Handwritten_Text",
-		"reducto.Contains_Non_English_Text",
-		"reducto.Summarize_Text",
-		"reducto.options",
-		"reducto.advanced_options",
-		"reducto.experimental_options"
-	],
+	"properties": ["reducto.parse_mode", "reducto.Contains_Handwritten_Text", "reducto.Contains_Non_English_Text", "reducto.Summarize_Text", "reducto.options", "reducto.advanced_options", "reducto.experimental_options"],
 	//
 	// Optional:
-	//		The connection this node reaches Reducto with: a keyring connection
-	//		of the shared "reducto" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The fields of this node's Reducto connection: its API key, and its
+	//		endpoint when it is not Reducto's usual one. They are this node's
+	//		own fields, defined above; beginGlobal reads them with
+	//		self.server.credentials('reducto').
 	//
-	"credentials": { "type": "reducto" },
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"parse_mode": false
-			}
-		},
-		"dropped": [
-			"advanced_documentation",
-			"api_key"
-		]
+	"credentials": {
+		"type": "reducto",
+		"label": "Reducto",
+		"description": "The Reducto API, with an API key.",
+		"properties": ["reducto.apikey", "reducto.customEndpoint"]
 	}
 }

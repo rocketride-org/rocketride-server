@@ -47,15 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that integrates with Anthropic's Claude models for natural ",
-		"language understanding and generation. It enables tasks such as ",
-		"summarization, question answering, content generation, and conversational ",
-		"AI. Configurable with model selection and prompt settings, the component ",
-		"provides access to Claude's advanced language capabilities with a strong focus ",
-		"on safety, alignment, and reliability. Ideal for enterprise-grade workflows requiring ",
-		"trustworthy AI outputs."
-	],
+	"description": ["A component that integrates with Anthropic's Claude models for natural ", "language understanding and generation. It enables tasks such as ", "summarization, question answering, content generation, and conversational ", "AI. Configurable with model selection and prompt settings, the component ", "provides access to Claude's advanced language capabilities with a strong focus ", "on safety, alignment, and reliability. Ideal for enterprise-grade workflows requiring ", "trustworthy AI outputs."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -85,6 +77,12 @@
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
+		"llm_anthropic.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"llm_anthropic.extendedThinking": {
 			"param": true,
 			"tool": false,
@@ -295,11 +293,7 @@
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": [
-						"llm_anthropic.customModel",
-						"llm_anthropic.custom.modelTotalTokens",
-						"llm_anthropic.custom.modelOutputTokens"
-					]
+					"properties": ["llm_anthropic.customModel", "llm_anthropic.custom.modelTotalTokens", "llm_anthropic.custom.modelOutputTokens"]
 				}
 			}
 		},
@@ -307,13 +301,17 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Anthropic with: a keyring connection
-	//		of the shared "anthropic" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The field of this node's Anthropic connection: its API key, the
+	//		node's own field defined above on the shared LLM API key definition.
+	//		The node reads it with self.server.credentials('anthropic') when the
+	//		pipeline starts.
 	//
-	"credentials": { "type": "anthropic" },
+	"credentials": {
+		"type": "anthropic",
+		"label": "Anthropic",
+		"description": "The Anthropic API, with an API key.",
+		"properties": ["llm_anthropic.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
@@ -336,274 +334,5 @@
 				}
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "claude-sonnet-4-6",
-		"profiles": {
-			"custom": {
-				"model": "",
-				"modelTotalTokens": 200000
-			},
-			"claude-sonnet-4-6": {
-				"title": "Claude Sonnet 4.6",
-				"model": "claude-sonnet-4-6",
-				"modelSource": "manual",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-opus-4-6": {
-				"title": "Claude Opus 4.6",
-				"model": "claude-opus-4-6",
-				"modelSource": "manual",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-haiku-4-5": {
-				"title": "Claude Haiku 4.5",
-				"model": "claude-haiku-4-5",
-				"modelSource": "manual",
-				"modelTotalTokens": 200000,
-				"modelOutputTokens": 64000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-sonnet-4-5": {
-				"title": "Claude Sonnet 4.5",
-				"model": "claude-sonnet-4-5",
-				"modelSource": "manual",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 64000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-opus-4-5": {
-				"title": "Claude Opus 4.5",
-				"model": "claude-opus-4-5",
-				"modelSource": "manual",
-				"modelTotalTokens": 200000,
-				"modelOutputTokens": 64000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-opus-4-7": {
-				"title": "Anthropic: Claude Opus 4.7",
-				"model": "claude-opus-4-7",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-3-haiku": {
-				"title": "Anthropic: Claude 3 Haiku",
-				"model": "claude-3-haiku",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 200000,
-				"modelOutputTokens": 4096
-			},
-			"claude-fable-5": {
-				"title": "Anthropic: Claude Fable 5",
-				"model": "claude-fable-5",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-fable-latest": {
-				"title": "Anthropic: Claude Fable Latest",
-				"model": "claude-fable-latest",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-opus-4": {
-				"title": "Anthropic: Claude Opus 4",
-				"model": "claude-opus-4",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 200000,
-				"modelOutputTokens": 32000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-opus-4-1": {
-				"title": "Anthropic: Claude Opus 4.1",
-				"model": "claude-opus-4-1",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 200000,
-				"modelOutputTokens": 32000,
-				"deprecated": true,
-				"migration": "Please use 'claude-opus-5' instead",
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-opus-4-7-fast": {
-				"title": "Anthropic: Claude Opus 4.7 (Fast)",
-				"model": "claude-opus-4-7-fast",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"deprecated": true,
-				"deprecatedBy": "openrouter",
-				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-opus-4-8": {
-				"title": "Anthropic: Claude Opus 4.8",
-				"model": "claude-opus-4-8",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-opus-4-8-fast": {
-				"title": "Anthropic: Claude Opus 4.8 (Fast)",
-				"model": "claude-opus-4-8-fast",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"deprecated": true,
-				"deprecatedBy": "openrouter",
-				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-opus-latest": {
-				"title": "Anthropic: Claude Opus Latest",
-				"model": "claude-opus-latest",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-sonnet-4": {
-				"title": "Anthropic: Claude Sonnet 4",
-				"model": "claude-sonnet-4",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 64000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-sonnet-5": {
-				"title": "Anthropic: Claude Sonnet 5",
-				"model": "claude-sonnet-5",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-sonnet-latest": {
-				"title": "Anthropic Claude Sonnet Latest",
-				"model": "claude-sonnet-latest",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-opus-5-5": {
-				"title": "Claude Opus 5.5",
-				"model": "claude-opus-5-5",
-				"modelSource": "manual",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-sonnet-5-5": {
-				"title": "Claude Sonnet 5.5",
-				"model": "claude-sonnet-5-5",
-				"modelSource": "manual",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-haiku-5-5": {
-				"title": "Claude Haiku 5.5",
-				"model": "claude-haiku-5-5",
-				"modelSource": "manual",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-opus-5": {
-				"title": "Claude Opus 5",
-				"model": "claude-opus-5",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-opus-5-fast": {
-				"title": "Claude Opus 5 (Fast)",
-				"model": "claude-opus-5-fast",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"deprecated": true,
-				"deprecatedBy": "openrouter",
-				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"claude-fable-5-1": {
-				"title": "Anthropic: Claude Fable 5.1",
-				"model": "claude-fable-5-1",
-				"modelSource": "openrouter",
-				"modelTotalTokens": 1000000,
-				"modelOutputTokens": 128000,
-				"capabilities": {
-					"reasoning": true
-				}
-			}
-		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"deprecated",
-			"deprecatedBy",
-			"migration",
-			"modelSource"
-		],
-		"renamed": {
-			"custom.model": "customModel"
-		}
 	}
 }

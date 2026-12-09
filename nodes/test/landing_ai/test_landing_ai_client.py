@@ -393,19 +393,18 @@ def _extractor(nodes, monkeypatch, upstream):
 def test_each_service_declares_the_landing_ai_credential_and_no_key_or_region(services):
     service = _parse_service_json(str(NODE / services))
 
-    assert service['credentials'] == {'type': 'landing_ai'}
+    form = ['landing_ai.apikey', 'landing_ai.region']
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'landing_ai',
+        'properties': form,
+    }
+    # The node's config holds no key and no region: both are the connection's form fields, the key a secret
+    assert not set(form) & set(json.dumps(service['properties']).split('"'))
+    assert service['propertyDefinitions']['landing_ai.apikey']['secret'] is True
     declared = json.dumps([service['properties'], service['propertyDefinitions']])
-    assert 'api_key' not in declared and 'region' not in declared and '"env"' not in declared
-    # A pipe written with a key or a region converts: both are dropped, never refused
-    assert {'api_key', 'region'} <= set(service['legacy']['dropped'])
-    assert 'refuse' not in service['legacy']
-    # Two notices, by key: the key's loss, naming no value ("secret", which an old profile's pipe needs too), and
-    # the region a pipe stored, named so a connection of that region is chosen
-    warns = {warn['key']: warn for warn in service['legacy']['warn']}
-    assert set(warns) == {'api_key', 'region'}
-    assert warns['api_key'].get('secret') is True and '{value}' not in warns['api_key']['message']
-    assert 'choose a Landing.ai connection of the {value} region' in warns['region']['message']
-    assert 'secret' not in warns['region']
+    assert 'api_key' not in declared and '"env"' not in declared
+    # The old-format section is gone: no pipeline is converted any more
+    assert 'legacy' not in service
 
 
 @pytest.mark.parametrize(

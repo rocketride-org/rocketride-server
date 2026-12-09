@@ -926,7 +926,7 @@ case('kept', lambda: (len(written), '3' in m._build_snapshot()['traces']))
             tmp_path,
             """
 from rocketlib import gateway
-gateway.setNodeGateway(None)  # the engine's one call: this engine has no proxy
+gateway.setNodeGateway(None)  # the engine's one call: this engine installs no gateway
 gateway._seal_test_gateway()  # what ai.node does first thing
 case('node', lambda: gateway.setNodeGateway(object()))
 case('none', lambda: gateway.setNodeGateway(None))
@@ -1127,13 +1127,13 @@ CONST_CLASS_ALLOWED = {
 
 #: The public names of ``rocketlib.gateway`` (R389)
 CONST_GATEWAY_MODULE_ALLOWED = {
-    # The error self.server raises when the engine has no egress proxy
+    # The error self.server raises when the engine has no gateway installed
     'GatewayError',
     # Its subclass for a node with no connection of its own (a mode the server and the node read apart)
     'NoConnectionError',
     # The gateway's interface type: its own bodies do nothing, and installing one is the engine's one call
     'NodeGatewayLike',
-    # self.server's type: builds clients through the gateway the engine installed (CONST_NODE_SERVER_ALLOWED)
+    # self.server's type: the node's own credential's value (CONST_NODE_SERVER_ALLOWED)
     'NodeServer',
     # The unbound self.server every node without a credential shares
     'node_server',
@@ -1141,20 +1141,15 @@ CONST_GATEWAY_MODULE_ALLOWED = {
     'setNodeGateway',
 }
 
-#: The public members of ``NodeServer`` (``self.server``), each a client aimed at the proxy the engine installed
+#: The public members of ``NodeServer``, the engine's server a node's ``self.server`` wraps. A node asks
+#: for its credential through the wrapper (``rocketlib.credentials.BindingServer.credentials``), not here
 CONST_NODE_SERVER_ALLOWED = {
     'account',  # reads the node's own credential's resolved value
-    'async_http',  # an httpx asyncio client aimed at the proxy
-    'credential',  # a credential's proxy URL and label
-    'db_connect',  # a driver connection on the proxy's login lane
-    'db_engine',  # a SQLAlchemy engine on the proxy's login lane
-    'db_url',  # a SQLAlchemy URL to the proxy's database listener
-    'http',  # an httpx client aimed at the proxy
 }
 
 #: The metering names of top-level ``rocketlib`` and of the engine's ``engLib`` bindings
 CONST_ROCKETLIB_METERING_ALLOWED = {
-    # The error self.server raises when the engine has no egress proxy
+    # The error self.server raises when the engine has no gateway installed
     'GatewayError',
     # Reads the engine's busy CPU; changes nothing
     'busyCpuMs',

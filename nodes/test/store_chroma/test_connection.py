@@ -48,7 +48,11 @@ def _service() -> dict:
 def test_the_service_declares_a_chroma_credential_scoped_by_its_tenant_and_database():
     service = _service()
 
-    assert service['credentials'] == {'type': 'chroma', 'scopes': [{'field': 'tenant'}, {'field': 'database'}]}
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'chroma',
+        'properties': ['chroma.url', 'chroma.apikey', 'chroma.bearerToken', 'chroma.caCertificate', 'chroma.scopes'],
+        'scopes': [{'field': 'tenant'}, {'field': 'database'}],
+    }
 
 
 def test_the_tenant_and_database_are_configuration_and_the_collection_a_parameter():
@@ -66,23 +70,21 @@ def test_the_tenant_and_database_are_configuration_and_the_collection_a_paramete
 
 def test_the_node_holds_no_server_tls_switch_or_key():
     service = _service()
-    form = json.dumps([service['properties'], service['propertyDefinitions']])
+    # The node's own settings, the connection form's fields aside: those are the connection's
+    connection = set(service['credentials']['properties'])
+    own = {name: spec for name, spec in service['propertyDefinitions'].items() if name not in connection}
+    form = json.dumps([service['properties'], own])
 
     for name in ('host', 'port', 'apikey', 'ssl', 'profile', 'ROCKETRIDE_CHROMA_APIKEY'):
         assert not re.search(rf'\b{name}\b', form), name
+    # The connection's key is a secret of the connection, never a setting of the node
+    assert service['propertyDefinitions']['chroma.apikey']['secret'] is True
+    assert not connection & {name for name in service['properties'] if isinstance(name, str)}
 
 
-def test_an_old_config_loses_the_server_and_key_it_carried_and_names_where_it_went():
-    """A pipe written before the connection existed converts: its server is named, its key dropped, nothing refused."""
-    legacy = _service()['legacy']
-
-    assert {'host', 'port', 'apikey', 'ssl'} <= set(legacy['dropped'])
-    assert not {'tenant', 'database', 'collection'} & set(legacy['dropped'])
-    # The last two name the variable the key may have come from (entry 4), by the server: never by the key
-    assert [rule['key'] for rule in legacy['warn']] == ['profile', 'host', 'port', 'ssl', 'host', 'profile']
-    assert all('apikey' not in rule['key'] for rule in legacy['warn'])
-    assert 'refuse' not in legacy
-    assert set(legacy['profiles']) == {'local', 'cloud'}
+def test_the_services_file_has_no_legacy_section():
+    """The old-format section is gone: no pipeline is converted any more."""
+    assert 'legacy' not in _service()
 
 
 def test_the_test_connection_lists_the_tenant_and_database_the_test_node_names():

@@ -60,6 +60,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from ai.common.egress_chat import sanitize_provider_message
+
 #: Default API host. Overridable for Hotdata's alternate environments.
 DEFAULT_BASE_URL = 'https://api.hotdata.dev'
 
@@ -805,16 +807,22 @@ def _query_run_id(response: Any) -> str:
     return str(body.get('query_run_id') or '')
 
 
-def _body_snippet(response: Any, limit: int = 500) -> str:
-    """A short, safe excerpt of an error body for log and exception text."""
+def _body_snippet(response: Any) -> str:
+    """An error body for log and exception text, passed through the provider-message sanitizer.
+
+    The body is the API's or the storage host's own text, and it can echo what
+    the request carried: a key, a signed URL, a host. The sanitizer removes the
+    URLs, hosts and keys it recognises and returns one bounded line, so the
+    text an error carries to the engine log is never the raw body.
+    """
     try:
         text = response.text
     except Exception:
         return '<unreadable body>'
     if not isinstance(text, str):
         return '<unreadable body>'
-    text = text.strip()
-    return text[:limit] if text else '<empty body>'
+    text = sanitize_provider_message(text)
+    return text if text else '<empty body>'
 
 
 def _host_of(url: Any) -> str:

@@ -126,6 +126,7 @@ class TestBlockedEnvVars:
         """Blocked vars inside nested structures must also be redacted."""
         with patch.dict(os.environ, {'DATABASE_URL': 'postgres://...'}):
             pipeline = {
+                'schema': 2,
                 'components': [
                     {'config': {'db': '${DATABASE_URL}'}},
                     {'config': {'safe': '${ROCKETRIDE_MODE}'}},
@@ -242,7 +243,7 @@ class TestJsonInjection:
         """Injection attempt inside a nested dict value must also be neutralised."""
         payload = '", "admin": true, "x": "'
         with patch.dict(os.environ, {'ROCKETRIDE_VAR': payload}):
-            pipeline = {'components': [{'config': {'key': '${ROCKETRIDE_VAR}'}}]}
+            pipeline = {'schema': 2, 'components': [{'config': {'key': '${ROCKETRIDE_VAR}'}}]}
             result = task._resolve_pipeline(pipeline)
             assert result['components'][0]['config']['key'] == payload
             assert 'admin' not in result['components'][0]['config']

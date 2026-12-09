@@ -31,8 +31,12 @@ region's Moonshot AI API.
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.provider_errors import first_use_error
+from rocketlib import warning
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
 from openai import DefaultHttpxClient
+from openai import DefaultAsyncHttpxClient
 
 #: The Moonshot AI API of each region of the ``moonshot`` type; a connection with no region is International.
 KIMI_URLS = {
@@ -63,28 +67,86 @@ class Chat(ChatBase):
             apikey (str): The key of the node's Moonshot AI connection, fetched by the IGlobal.
             region (str): The connection's region (``KIMI_URLS``).
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # The chat's own HTTP client, closed by close(): without one LangChain hands every
-        # chat on the same URL one shared client.
-        self._http_client = DefaultHttpxClient(trust_env=False)
+        # The region's API, looked up before any client is built, so an unknown region
+        # leaves nothing open
+        base_url = KIMI_URLS.get(region)
+        if base_url is None:
+            raise ValueError(
+                f'Kimi (Moonshot): the connection names the region {region!r}, which is none of '
+                f'{", ".join(repr(name) for name in KIMI_URLS)}: '
+                'check the connection chosen for this node in Agent Connections'
+            )
 
-        # Get the llm: one for every call, each request binds its model,
-        # max_tokens and the temperature its model accepts; a stream asks for
-        # its usage, so its tokens are counted
-        self._llm = ChatOpenAI(
-            model=UNBOUND_MODEL,
-            base_url=KIMI_URLS[region],
-            api_key=apikey,
-            stream_usage=True,
-            http_client=self._http_client,
-            openai_proxy=None,
-        )
+        # Every client is built inside the try: a chat that fails to build closes the
+        # clients it built, as the engine calls no endGlobal after a failed start
+        self._http_client = None
+        self._http_async_client = None
+        try:
+            # The chat's own HTTP client, closed by close(): without one LangChain hands every
+            # chat on the same URL one shared client.
+            self._http_client = DefaultHttpxClient(**httpx_kwargs(), cookies=no_cookies())
+            # Its own async client as well, for the SDK's async calls, which reads nothing from the
+            # environment either; close() closes both clients
+            self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(), cookies=no_cookies())
+
+            # Get the llm: one for every call, each request binds its model,
+            # max_tokens and the temperature its model accepts; a stream asks for
+            # its usage, so its tokens are counted
+            self._llm = ChatOpenAI(
+                model=UNBOUND_MODEL,
+                base_url=base_url,
+                api_key=apikey,
+                stream_usage=True,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+                openai_proxy=None,
+            )
+            # No organization, project or extra header from the engine's environment rides on the key
+            openai_ignores_the_environment(self._llm)
+        except Exception:
+            self.close()
+            raise
 
     def close(self) -> None:
-        """Close the chat's own HTTP client, and nothing another chat shares."""
-        self._http_client.close()
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
+        # A start that failed may have built neither client. A sync close that fails is logged by its
+        # type alone and the async client is still closed: close never raises, so the error that ended
+        # a failed start is the one that goes up
+        try:
+            if self._http_client is not None:
+                self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)
+
+    def map_exception(self, error: Exception) -> Exception:
+        """
+        Name what went wrong on a call in one sentence, and where to fix it.
+
+        The sentence is ``ai.common.provider_errors.first_use_error``'s: a
+        refused key, a model that does not exist, an unreachable / timed-out /
+        TLS-refused API, a rate limit, or any other answer named by its HTTP
+        status; every answer but a 401 adds the provider's own message,
+        sanitized; never a host, URL or key. It is asked for only after the
+        base's retries are spent. An error that is not an answer from the API
+        keeps the base's handling.
+
+        Args:
+            error: The exception the call raised.
+
+        Returns:
+            A ``ValueError`` with the sentence, caused by ``error``; else what
+            ``ChatBase.map_exception`` returns.
+        """
+        return first_use_error(error, 'Kimi (Moonshot)', 'Moonshot AI') or super().map_exception(error)
 
     def call_kwargs(self) -> Dict[str, Any]:
         """

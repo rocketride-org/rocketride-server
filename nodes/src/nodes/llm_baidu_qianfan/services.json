@@ -47,12 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to Baidu Qianfan ERNIE large language models through ",
-		"Qianfan's OpenAI-compatible chat-completions API. It supports chat-based text generation, ",
-		"question answering, summarization, and Chinese-language enterprise AI workflows, on a Baidu ",
-		"Qianfan connection of either region (China or international)."
-	],
+	"description": ["A component that connects to Baidu Qianfan ERNIE large language models through ", "Qianfan's OpenAI-compatible chat-completions API. It supports chat-based text generation, ", "question answering, summarization, and Chinese-language enterprise AI workflows, on a Baidu ", "Qianfan connection of either region (China or international)."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -82,6 +77,22 @@
 	//		connection's (see "credentials"), not the node's.
 	//
 	"propertyDefinitions": {
+		"llm_baidu_qianfan.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
+		"llm_baidu_qianfan.region": {
+			"type": "string",
+			"title": "Region",
+			"description": "Which Qianfan API the key belongs to: China mainland (qianfan.baidubce.com) or International (api.baiduqianfan.ai).",
+			"enum": [
+				["china", "China (mainland)"],
+				["global", "International"]
+			],
+			"default": "china"
+		},
 		"llm_baidu_qianfan.customModel": {
 			"param": true,
 			"tool": false,
@@ -146,26 +157,25 @@
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": [
-						"llm_baidu_qianfan.customModel",
-						"llm_baidu_qianfan.custom.modelTotalTokens",
-						"llm_baidu_qianfan.custom.modelOutputTokens"
-					]
+					"properties": ["llm_baidu_qianfan.customModel", "llm_baidu_qianfan.custom.modelTotalTokens", "llm_baidu_qianfan.custom.modelOutputTokens"]
 				}
 			}
 		}
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Qianfan with: a keyring connection of
-	//		the shared "qianfan" type (core/services.credentials.json), which holds
-	//		the API key and its region: China (https://qianfan.baidubce.com/v2, the
-	//		default) or international (https://api.baiduqianfan.ai/v1), each origin
-	//		with its own API version. The node's config names none and holds no
-	//		key: each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The fields of this node's Qianfan connection: its API key and the
+	//		region whose API the key belongs to. They are this node's own
+	//		fields, defined above; the API key is written on the shared LLM API
+	//		key definition. The node reads them with
+	//		self.server.credentials('qianfan') when the pipeline starts.
 	//
-	"credentials": { "type": "qianfan" },
+	"credentials": {
+		"type": "qianfan",
+		"label": "Baidu Qianfan",
+		"description": "The Baidu Qianfan API, with an API key.",
+		"properties": ["llm_baidu_qianfan.apikey", "llm_baidu_qianfan.region"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
@@ -186,78 +196,6 @@
 				"expect": {
 					"answers": { "contains": "Mock LLM response" }
 				}
-			}
-		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "ernie-4-5-turbo-128k",
-		"profiles": {
-			"ernie-4-5-turbo-128k": {
-				"title": "ERNIE 4.5 Turbo 128K",
-				"model": "ernie-4.5-turbo-128k",
-				"modelSource": "provider",
-				"modelTotalTokens": 128000,
-				"modelOutputTokens": 4096
-			},
-			"ernie-4-5-turbo-32k": {
-				"title": "ERNIE 4.5 Turbo 32K",
-				"model": "ernie-4.5-turbo-32k",
-				"modelSource": "provider",
-				"modelTotalTokens": 32768,
-				"modelOutputTokens": 4096
-			},
-			"ernie-5-0-thinking-preview": {
-				"title": "ERNIE 5.0 Thinking Preview",
-				"model": "ernie-5.0-thinking-preview",
-				"modelSource": "provider",
-				"modelTotalTokens": 128000,
-				"modelOutputTokens": 8192
-			},
-			"custom": {
-				"title": "Custom",
-				"model": "",
-				"modelSource": "manual",
-				"modelTotalTokens": 32768,
-				"modelOutputTokens": 4096
-			}
-		},
-		"dropped": [
-			"apikey",
-			"modelSource",
-			"serverbase"
-		],
-		"renamed": {
-			"custom.model": "customModel"
-		},
-		// A base URL off Qianfan's two regional APIs was a server of the user's own:
-		// refused, never re-aimed at Qianfan
-		"refuse": [
-			{
-				"key": "serverbase",
-				// Each regional API however it was written: its version path or the bare origin, :443 or http
-				"notIn": [
-					"https://qianfan.baidubce.com/v2",
-					"https://qianfan.baidubce.com",
-					"https://qianfan.baidubce.com:443/v2",
-					"https://qianfan.baidubce.com:443",
-					"http://qianfan.baidubce.com/v2",
-					"http://qianfan.baidubce.com",
-					"https://api.baiduqianfan.ai/v1",
-					"https://api.baiduqianfan.ai",
-					"https://api.baiduqianfan.ai:443/v1",
-					"https://api.baiduqianfan.ai:443",
-					"http://api.baiduqianfan.ai/v1",
-					"http://api.baiduqianfan.ai"
-				],
-				"message": "this node now reaches only Baidu Qianfan's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
-			}
-		],
-		// The endpoint (and so the region) a pipe used is named, so its connection is picked for it
-		"warn": [
-			{
-				"key": "serverbase",
-				"message": "this pipe used the Baidu Qianfan endpoint {value} (qianfan.baidubce.com: China, api.baiduqianfan.ai: International): choose a Baidu Qianfan connection for that region in Settings > Agent Connections"
 			}
 		]
 	}

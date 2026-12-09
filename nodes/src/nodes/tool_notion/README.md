@@ -14,7 +14,7 @@ Notion's current API splits what older documentation calls a "database" into a *
 
 ## As a tool
 
-The server-name prefix is `notion`, producing these registered functions.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_notion_1.notion_search` for a node with id `tool_notion_1`).
 
 | Function | Description |
 |---|---|

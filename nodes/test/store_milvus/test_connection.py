@@ -27,6 +27,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from .._operator_ca import no_operator_ca, operator_ca
 from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_milvus'
@@ -114,14 +115,19 @@ def _load_iglobal(monkeypatch):
     spec = importlib.util.spec_from_file_location(f'{PACKAGE}.IGlobal', str(NODE / 'IGlobal.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # The outbound helper the IGlobal imports: the real one, with no server CA (_begun sets one when asked)
+    no_operator_ca(monkeypatch)
     return module.IGlobal, driver
 
 
-def _begun(monkeypatch, fields=None, refuse=None):
+def _begun(monkeypatch, fields=None, refuse=None, operator=''):
     """An IGlobal past ``beginGlobal`` on a connection the server served: ``(iglobal, driver, server)``."""
     from rocketlib.testing.credentials import StandInServer
 
     IGlobal, driver = _load_iglobal(monkeypatch)
+    if operator:
+        # The server's outbound CA, by this common name
+        operator_ca(monkeypatch, operator)
     server = StandInServer({'milvus': dict(FIELDS if fields is None else fields)})
     if refuse is not None:
         server.refuse('milvus', *refuse)
@@ -160,6 +166,15 @@ def test_begin_global_fetches_the_connection_once_and_builds_one_client_from_its
         assert sent['token'] == FIELDS['apikey']
         assert sent['timeout'] == driver.DEFAULT_TIMEOUT
         assert iglobal.client is driver.MilvusClient.return_value
+
+
+def test_the_channel_follows_no_proxy_the_environment_names():
+    """The channel turns off what gRPC otherwise reads: grpc_proxy, https_proxy and http_proxy."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.example:3128')
+        _iglobal, driver, _server = _begun(monkeypatch)
+
+        assert driver.MilvusClient.call_args.kwargs['grpc_options'] == {'grpc.enable_http_proxy': 0}
 
 
 def test_a_connection_without_a_key_sends_an_empty_token():

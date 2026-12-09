@@ -35,11 +35,13 @@ from depends import depends  # type: ignore
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.utils import close_async_client
 from rocketlib import warning
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
+
 
 from google import genai
 from google.genai.types import Part, Content
@@ -50,6 +52,33 @@ _HARD_TIMEOUT = 30
 #: Each request's own limit, in milliseconds (HttpOptions.timeout): a little past
 #: _HARD_TIMEOUT, so a request its call gave up on still ends and frees its connection.
 _REQUEST_TIMEOUT_MS = 35_000
+
+#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere.
+#: The client arguments here are added to the ones :func:`_http_options` builds from the outbound setting
+#: (a test adds its transport here); a node never reads a proxy, CA bundle or .netrc from the environment
+HTTP_OPTIONS = {
+    'base_url': 'https://generativelanguage.googleapis.com/',
+    'client_args': {},
+    'async_client_args': {},
+}
+
+
+def _http_options() -> dict:
+    """
+    The SDK's options for one client: the API by name, and both its clients' trust and proxy from the outbound setting.
+
+    The sync client is an httpx one: ``trust_env`` off and ``verify`` True, as before, with the operator's
+    CA as a context beside certifi's roots and the proxy when the install names them. The async path is the
+    SDK's aiohttp session when aiohttp is installed, else an httpx one: ``ssl`` is the CA context aiohttp
+    verifies with (certifi's roots, as before, with the operator's CA beside them; without one the SDK builds
+    it from SSL_CERT_FILE / SSL_CERT_DIR), and ``proxy`` the operator's proxy URL, a string both take.
+    """
+    # deferred: an engine-path import (a test may stand in for ai while the node loads)
+    from ai.common.utils.outbound import aiohttp_kwargs, httpx_kwargs
+
+    sync = {**httpx_kwargs(verify=True), **HTTP_OPTIONS['client_args']}
+    asynchronous = {**httpx_kwargs(verify=True), **aiohttp_kwargs(), **HTTP_OPTIONS['async_client_args']}
+    return {**HTTP_OPTIONS, 'client_args': sync, 'async_client_args': asynchronous}
 
 
 class Chat(ChatBase):
@@ -98,11 +127,14 @@ class Chat(ChatBase):
         Returns:
             The client.
         """
-        return genai.Client(api_key=self._api_key, vertexai=False, http_options={'timeout': _REQUEST_TIMEOUT_MS})
+        return genai.Client(
+            api_key=self._api_key, vertexai=False, http_options={**_http_options(), 'timeout': _REQUEST_TIMEOUT_MS}
+        )
 
     def close(self) -> None:
-        """Close the google-genai client the chat opened."""
+        """Close the google-genai client the chat opened: its sync HTTP client, then its async one."""
         self._client.close()
+        close_async_client(self._client.aio)
 
     def getTokens(self, value: str) -> int:
         """Approximate token count (4 chars per token heuristic)."""
@@ -216,13 +248,17 @@ class Chat(ChatBase):
                 def _invoke():
                     try:
                         # Fresh SDK client per call, so concurrent calls from multiple
-                        # threads share no SDK state; closed here when the request ends
+                        # threads share no SDK state; both its HTTP clients, the sync one
+                        # (by the with) and the async one, are closed here when the request ends
                         with self._genai_client() as client:
-                            result[0] = client.models.generate_content(
-                                model=model,
-                                contents=contents,
-                                config=generate_config if generate_config else None,
-                            )
+                            try:
+                                result[0] = client.models.generate_content(
+                                    model=model,
+                                    contents=contents,
+                                    config=generate_config if generate_config else None,
+                                )
+                            finally:
+                                close_async_client(client.aio)
                     except Exception as e:
                         exc[0] = e
 

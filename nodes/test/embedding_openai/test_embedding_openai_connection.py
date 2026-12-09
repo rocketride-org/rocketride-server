@@ -34,6 +34,7 @@ class _Embeddings:
         self.kwargs = kwargs
         self.closed = False
         self.client = SimpleNamespace(_client=self)
+        self.http_async_client = kwargs.get('http_async_client')
         BUILT.append(self)
 
     def embed_query(self, text):
@@ -75,8 +76,13 @@ def test_the_key_is_fetched_once_and_the_clients_closed_at_the_end(monkeypatch):
     assert [embedder.kwargs['openai_api_key'] for embedder in BUILT] == [KEY]
     assert [embedder.kwargs['base_url'] for embedder in BUILT] == ['https://api.openai.com/v1']
 
+    # The embedder's async client is its own, and reads nothing from the environment either
+    async_client = BUILT[0].kwargs['http_async_client']
+    assert async_client.trust_env is False and not async_client.is_closed
+
     glb.endGlobal()
     assert BUILT[0].closed, 'endGlobal closed the client'
+    assert async_client.is_closed, 'endGlobal closed the async client'
 
 
 def test_a_failed_probe_closes_its_embedder_and_a_later_success_is_cached(monkeypatch):
@@ -91,6 +97,7 @@ def test_a_failed_probe_closes_its_embedder_and_a_later_success_is_cached(monkey
         glb.embedding.getVectorSize('text-embedding-3-small')
     [failed] = BUILT
     assert failed.closed, 'the embedder the failed probe built is closed'
+    assert failed.http_async_client.is_closed, 'and its async client'
 
     monkeypatch.setattr(_Embeddings, 'embed_query', lambda self, text: [0.0, 1.0])
     assert glb.embedding.getVectorSize('text-embedding-3-small') == 2

@@ -169,6 +169,7 @@ def _pipeline(project_id: str, *, label: str = 'doors', node_id: str = NODE_ID) 
         The pipeline, with every probe parameter exposed by public name.
     """
     return {
+        'schema': 2,
         'name': 'Doors probe',
         'project_id': project_id,
         'source': 'webhook_1',
@@ -176,7 +177,7 @@ def _pipeline(project_id: str, *, label: str = 'doors', node_id: str = NODE_ID) 
             {
                 'id': 'webhook_1',
                 'provider': 'webhook',
-                'config': {'hideForm': True, 'mode': 'Source', 'parameters': {}, 'type': 'webhook'},
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
             },
             {
                 'id': node_id,
@@ -493,7 +494,12 @@ async def rig(tmp_path_factory):
     from rocketride import RocketRideClient
 
     # Step 1: a server on this machine, and a store on its disk
-    uri = os.getenv('ROCKETRIDE_URI', 'http://127.0.0.1:5565')
+    # Opt-in on an explicit server: the rung test deploys probes, publishes to @public and writes databases there
+    uri = os.getenv('ROCKETRIDE_URI', '')
+    if not uri or os.getenv('RR_TEST_LIVE_SERVER') != '1':
+        pytest.skip(
+            'set ROCKETRIDE_URI to a test server and RR_TEST_LIVE_SERVER=1 to run (the nodes:test bracket sets both)'
+        )
     if urlparse(uri).hostname not in LOCAL_HOSTS:
         pytest.skip(f'{uri} is not on this machine; the rung test deploys to @public')
     store = _store_root()
@@ -699,8 +705,9 @@ async def test_every_rung_reaches_the_callers_one_node_storage_and_one_state_poo
 
 @pytest.mark.parametrize('rung', RUNGS)
 async def test_each_scope_word_reaches_its_scope_through_the_caller(rig, rung):
-    """Unscoped and @me are the caller's own, @team and a member's team name the default team, @org the org."""
+    """Unscoped and @me are the caller's own, @team and a member's team by name or id the default team, @org the org."""
     folder, key, named = f'{rig.folder}/scopes-{rung}', rig.key(f'scope-{rung}'), f'@{rig.team_name}'
+    by_id = f'=team/{rig.team}'
     report = await rig.call(
         rung,
         [
@@ -710,34 +717,41 @@ async def test_each_scope_word_reaches_its_scope_through_the_caller(rig, rung):
             {'op': 'files.write', 'path': f'{folder}/team.txt', 'text': 'team', 'scope': '@team'},
             {'op': 'files.write', 'path': f'@org/{folder}/org.txt', 'text': 'org'},
             {'op': 'files.write', 'path': f'{folder}/named.txt', 'text': 'named', 'scope': named},
+            {'op': 'files.write', 'path': f'{folder}/by-id.txt', 'text': 'by id', 'scope': by_id},
             # One value per scope under one key: three pools
             {'op': 'state.put', 'key': key, 'value': 'own'},
             {'op': 'state.put', 'key': key, 'value': 'team', 'scope': '@team'},
             {'op': 'state.put', 'key': key, 'value': 'org', 'scope': '@org'},
             {'op': 'state.get', 'key': key, 'scope': '@me'},
             {'op': 'state.get', 'key': key, 'scope': named},
+            {'op': 'state.get', 'key': key, 'scope': by_id},
             {'op': 'state.get', 'key': key},
         ],
     )
-    for index in range(8):
+    for index in range(9):
         report.value(index)
 
-    # @me is the caller's own, a member's team by name is the default team's
-    assert [report.value(index) for index in (8, 9, 10)] == ['own', 'team', 'own']
+    # @me is the caller's own, a member's team by name and by id is the default team's
+    assert [report.value(index) for index in (9, 10, 11, 12)] == ['own', 'team', 'team', 'own']
 
     # The caller's own, the default team's and the org's .node-storage on disk
     user, team, org = (rig.node_storage(kind) / folder for kind in ('user', 'team', 'org'))
     assert sorted(p.name for p in user.iterdir() if not p.name.startswith('.')) == ['me.txt', 'own.txt']
-    assert sorted(p.name for p in team.iterdir() if not p.name.startswith('.')) == ['named.txt', 'team.txt']
+    assert sorted(p.name for p in team.iterdir() if not p.name.startswith('.')) == [
+        'by-id.txt',
+        'named.txt',
+        'team.txt',
+    ]
     assert sorted(p.name for p in org.iterdir() if not p.name.startswith('.')) == ['org.txt']
 
 
 @pytest.mark.parametrize('rung', RUNGS)
 async def test_a_team_the_caller_is_no_member_of_and_a_word_that_is_no_scope_are_refused(rig, rung):
     """A team of nobody and every word that is no scope are refused on both doors, writing nothing."""
-    # A team of nobody, the two rungs that are no storage, an identity, a bare word, a path: each on both doors
+    # A team of nobody by name and by id, the two rungs that are no storage, an identity (a person's: a team by id,
+    # =team/<tid>, is a scope word, a member's only), a bare word, a path: each on both doors
     stranger = f'@not-a-team-{rig.nonce}'
-    words = (stranger, '@spec', '@public', f'=team/{rig.team}', 'team', '@team/x')
+    words = (stranger, f'=team/not-a-team-{rig.nonce}', '@spec', '@public', f'=user/{rig.user}', 'team', '@team/x')
     ops = [{'op': 'state.put', 'key': rig.key('refused'), 'value': 1, 'scope': word} for word in words]
     ops += [
         {'op': 'files.write', 'path': f'{rig.folder}/refused-{index}.txt', 'text': 'x', 'scope': word}

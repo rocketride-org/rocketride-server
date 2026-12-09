@@ -7,11 +7,7 @@
 	"node": "python",
 	"path": "nodes.landing_ai.extract",
 	"prefix": "landing_ai_extract",
-	"description": [
-		"Extracts structured fields from parsed Markdown using Landing.ai ADE and a ",
-		"JSON Schema you upload. Runs downstream of Landing.ai Parse, consuming the ",
-		"Markdown it produces and emitting the extracted key-value data."
-	],
+	"description": ["Extracts structured fields from parsed Markdown using Landing.ai ADE and a ", "JSON Schema you upload. Runs downstream of Landing.ai Parse, consuming the ", "Markdown it produces and emitting the extracted key-value data."],
 	"icon": "landing_ai.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/landing_ai/extract",
 	"lanes": {
@@ -24,6 +20,23 @@
 	//		never its config's.
 	//
 	"propertyDefinitions": {
+		"landing_ai.region": {
+			"type": "string",
+			"title": "Region",
+			"description": "The region whose Landing.ai API this connection uses.",
+			"default": "production",
+			"enum": [
+				["production", "US (production)"],
+				["eu", "EU (eu-west-1)"]
+			]
+		},
+		"landing_ai.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
 		"landing_ai_extract.schema_file": {
 			"type": "upload",
 			"title": "Extraction Schema (JSON Schema file)",
@@ -46,41 +59,13 @@
 	"properties": ["landing_ai_extract.schema_file", "landing_ai_extract.strict"],
 	//
 	// Optional:
-	//		The connection this node reaches Landing.ai with: a keyring connection
-	//		of the shared "landing_ai" type (core/services.credentials.json), which
-	//		holds the API key and the region (US production or EU eu-west-1). The
-	//		node's config names none and holds no key: each level (a person, a
-	//		team, the workspace) chooses a connection for the node, and the node
-	//		fetches its key when the pipeline starts.
+	//     The fields of this node's own landing_ai connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('landing_ai')
 	//
-	"credentials": { "type": "landing_ai" },
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"strict": false,
-				"region": "production",
-				"schema_file": "{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"}}}"
-			}
-		},
-		// The key is not carried into a connection (the accepted loss: the person
-		// chooses one); the region is the connection's now
-		"dropped": ["api_key", "region"],
-		"warn": [
-			// The key is never named, but its loss is: a secret rule (no {value})
-			// tells every pipe that stored one, an old profile with no stored
-			// region included, whose dropped keys otherwise go without a word
-			{
-				"key": "api_key",
-				"secret": true,
-				"message": "landing_ai_extract no longer holds a Landing.ai API key: the key this pipe stored, its own or a variable's, is not read. Create a Landing.ai connection with that key and choose it for this node (Settings > Agent Connections)"
-			},
-			// The region a pipe used is named, so its connection is picked for it
-			{
-				"key": "region",
-				"message": "this pipe used Landing.ai region {value} (production: US, eu: EU eu-west-1): choose a Landing.ai connection of the {value} region in Settings > Agent Connections"
-			}
-		]
+	"credentials": {
+		"type": "landing_ai",
+		"label": "Landing.ai",
+		"description": "The Landing.ai Agentic Document Extraction (ADE) API of one region, with an API key.",
+		"properties": ["landing_ai.apikey", "landing_ai.region"]
 	}
 }

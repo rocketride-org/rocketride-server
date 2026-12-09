@@ -28,7 +28,7 @@ tool from the agent.
 
 ## As a tool
 
-Tools are published as `gohighlevel.<tool>`. The **Writes** column marks the tools that
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_gohighlevel_1.request` for a node with id `tool_gohighlevel_1`). The **Writes** column marks the tools that
 read-only mode hides.
 
 ### `appointment_notes` (4 tools, opt in)
@@ -258,6 +258,13 @@ anything else but a URL (`://` is refused anywhere in the path, as before).
 
 ## Configuration
 
+**Read-only mode**, **Tool groups** (and with them `message_sending`) and **Allow raw API
+requests** are the node's configuration, read once when the pipeline starts. They are not
+parameters of a call, so no call can turn writes, message sending or the `request` tool
+back on. A setting the stored configuration leaves unset takes its default: read-only mode
+is off (writes allowed) and the `request` tool is published. Set read-only mode, or turn the
+raw request tool off, to narrow them.
+
 ### Tool groups
 
 Full coverage here is 101 tools across 18 groups. That is more than an LLM can choose
@@ -279,10 +286,9 @@ Available groups:
 `opportunities`, `pipelines`, `users`.
 
 A tool in a group that is not published is invisible to the agent and refused if invoked
-anyway. Group names are matched case-insensitively. A name this node does not implement is
-reported as a warning in the editor; at runtime it is dropped from the selection with a
-warning in the job log, and a `toolGroups` value that names *only* unknown groups stops
-the pipeline at startup. Falling back to the defaults there would publish more tools than
+anyway. Group names are matched case-insensitively. A `toolGroups` value that is not a list
+of groups this node implements stops the pipeline at startup, with a message that names the
+field but not its value. Falling back to the defaults there would publish more tools than
 the misspelled config asked for.
 
 ### Pagination

@@ -18,6 +18,13 @@
 	//		key is the node's connection's (see "credentials"), never its config's.
 	//
 	"propertyDefinitions": {
+		"tool_crustdata.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
 		"tool_crustdata.defaultLimit": {
 			"type": "integer",
 			"title": "Default Result Limit",
@@ -31,14 +38,16 @@
 	"properties": ["type", "tool_crustdata.defaultLimit"],
 	//
 	// Optional:
-	//		The connection this node reaches Crustdata with: a keyring
-	//		connection of the shared "crustdata" type
-	//		(core/services.credentials.json), which holds the API key. The
-	//		node's config names none and holds no key: each level (a person, a
-	//		team, the workspace) chooses a connection for the node, and the
-	//		node fetches its key when the pipeline starts.
+	//		The fields of this node's Crustdata connection: its API key. They
+	//		are this node's own fields, defined above; beginGlobal reads them
+	//		with self.server.credentials('crustdata').
 	//
-	"credentials": { "type": "crustdata" },
+	"credentials": {
+		"type": "crustdata",
+		"label": "Crustdata",
+		"description": "The Crustdata API, with an API key.",
+		"properties": ["tool_crustdata.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "connection" is the
@@ -57,16 +66,5 @@
 				"text": "test query"
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Crustdata",
-				"defaultLimit": 10
-			}
-		},
-		"dropped": ["apikey"]
 	}
 }

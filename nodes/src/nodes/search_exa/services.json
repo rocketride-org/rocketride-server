@@ -73,6 +73,13 @@
 	//		is the node's connection's (see "credentials"), never its config's.
 	//
 	"propertyDefinitions": {
+		"search_exa.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
 		"search_exa.type": {
 			"param": true,
 			"type": "string",
@@ -113,36 +120,17 @@
 	//		order. The model and its context size are pinned: the chat base the
 	//		search client is built on reads them, and Exa has one search model.
 	//
-	"properties": [
-		"search_exa.type",
-		"search_exa.numResults",
-		"search_exa.includeHighlights",
-		"search_exa.highlightChars",
-		{ "name": "model", "type": "constant", "default": "exa-search" },
-		{ "name": "modelTotalTokens", "type": "constant", "default": 16384 }
-	],
+	"properties": ["search_exa.type", "search_exa.numResults", "search_exa.includeHighlights", "search_exa.highlightChars", { "name": "model", "type": "constant", "default": "exa-search" }, { "name": "modelTotalTokens", "type": "constant", "default": 16384 }],
 	//
 	// Optional:
-	//		The connection this node reaches Exa with: a keyring connection of
-	//		the shared "exa" type (core/services.credentials.json), which holds
-	//		the API key. The node's config names none and holds no key: each
-	//		level (a person, a team, the workspace) chooses a connection for the
-	//		node, and the node fetches its key when the pipeline starts.
+	//		The fields of this node's Exa connection: its API key. They are
+	//		this node's own fields, defined above; beginGlobal reads them with
+	//		self.server.credentials('exa').
 	//
-	"credentials": { "type": "exa" },
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"model": "exa-search",
-				"modelTotalTokens": 16384,
-				"type": "auto",
-				"numResults": 5,
-				"includeHighlights": true,
-				"highlightChars": 600
-			}
-		},
-		"dropped": ["apikey"]
+	"credentials": {
+		"type": "exa",
+		"label": "Exa",
+		"description": "The Exa API, with an API key.",
+		"properties": ["search_exa.apikey"]
 	}
 }

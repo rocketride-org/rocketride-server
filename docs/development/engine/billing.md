@@ -8,18 +8,18 @@ RocketRide charges for the work your pipelines do in **tokens**: one balance tha
 
 The rates are set by RocketRide and can change; these are the defaults.
 
-| What is charged                                     | How it is measured                                                                                                                    | Default rate                                                 |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| **CPU time**                                        | CPU used by the engine running your pipeline, including any programs it starts                                                        | 1 token per CPU-second                                       |
-| **GPU inference**                                   | Time a model spends running on a GPU for your request (OCR, transcription, embeddings, captioning and the like)                       | 5 tokens per GPU-second                                      |
-| **GPU memory**                                      | The model's GPU memory, for as long as it is running your request                                                                     | 2 tokens per GB-second                                       |
-| **AI model and network usage through a connection** | Measured by the platform as the traffic passes through it: model tokens read from the provider's own replies, bytes sent and received | Only where RocketRide sets a rate for that model or provider |
+| What is charged   | How it is measured                                                                                              | Default rate            |
+| ----------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| **CPU time**      | CPU used by the engine running your pipeline, including any programs it starts                                  | 1 token per CPU-second  |
+| **GPU inference** | Time a model spends running on a GPU for your request (OCR, transcription, embeddings, captioning and the like) | 5 tokens per GPU-second |
+| **GPU memory**    | The model's GPU memory, for as long as it is running your request                                               | 2 tokens per GB-second  |
 
 **Never charged:**
 
 - memory held by the engine;
 - time a request spends waiting, for example for a GPU or for another service;
 - data you send in;
+- AI model and network usage through a connection (model tokens read from the provider's own replies, bytes sent and received): it is recorded, not charged;
 - any count or measurement a node reports about itself.
 
 ## When you are charged
@@ -57,5 +57,5 @@ Your balance is checked when a run or request starts. If it is below what your p
 
 ## Seeing your usage
 
-- **A running pipeline's status** shows the tokens it has used so far, split into CPU, GPU inference, GPU memory, and anything charged through a connection. On a shared engine, you see only your own share.
+- **A running pipeline's status** shows the tokens it has used so far, split into CPU, GPU inference and GPU memory. Usage through a connection is recorded, not charged, so it is not among them. On a shared engine, you see only your own share.
 - **Your usage history** lists what you were charged, by pipeline or app and by who made the requests, with the number of requests.

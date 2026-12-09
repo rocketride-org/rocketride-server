@@ -63,6 +63,16 @@ class _Client:
         self.closed = True
 
 
+class _Parsed:
+    """The key as google-auth parses it: the credentials it gives are its info, its scopes and how they sign in."""
+
+    def __init__(self, info, scopes):
+        self.signed_in = ('signed-in', info, scopes)
+
+    def with_always_use_jwt_access(self, value):
+        return (*self.signed_in, 'self-signed' if value else 'token endpoint')
+
+
 class _View(dict):
     """A resolved config stand-in: keys read as attributes too, like ConfigView."""
 
@@ -80,12 +90,10 @@ def glb(monkeypatch):
     monkeypatch.setattr(module, 'firestore', types.SimpleNamespace(Client=_Client))
     monkeypatch.setattr(module, 'debug', lambda *_a: None)
 
-    # google.oauth2.service_account: the key's info becomes the credentials the client is given
+    # google.oauth2.service_account: the key's info becomes the credentials the client is given, and how they sign in
     oauth2 = types.ModuleType('google.oauth2')
     oauth2.service_account = types.SimpleNamespace(
-        Credentials=types.SimpleNamespace(
-            from_service_account_info=lambda info, scopes: ('signed-in', info, tuple(scopes))
-        )
+        Credentials=types.SimpleNamespace(from_service_account_info=lambda info, scopes: _Parsed(info, tuple(scopes)))
     )
     monkeypatch.setitem(sys.modules, 'google.oauth2', oauth2)
     BUILT.clear()
@@ -111,7 +119,8 @@ def test_the_key_is_fetched_once_and_signs_the_client_in_and_end_global_closes_i
     [client] = BUILT
     assert client.kwargs == {
         'project': 'acme',
-        'credentials': ('signed-in', KEY, ('https://www.googleapis.com/auth/datastore',)),
+        # The key signs its own tokens: none is fetched (test_firestore_no_environment.py)
+        'credentials': ('signed-in', KEY, ('https://www.googleapis.com/auth/datastore',), 'self-signed'),
         'database': '(default)',
     }
     assert node.client is client

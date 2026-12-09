@@ -33,6 +33,7 @@ const SPINE = [
 		items: [
 			{ id: 'quickstart', label: 'Overview' },
 			{ id: 'quickstart/coding-agents', label: 'Use from a coding agent' },
+			{ id: 'quickstart/first-agent', label: 'Build your first agent' },
 			{ id: 'quickstart/ide-walkthrough', label: 'Build in your IDE' },
 			{ id: 'quickstart/sdk-integration', label: 'Integrate with an SDK' },
 			{ id: 'quickstart/cli', label: 'Run from the CLI' },
@@ -80,6 +81,7 @@ const SPINE = [
 	{
 		label: 'Examples',
 		items: [
+			{ id: 'examples/agent-templates', label: 'Agent Templates' },
 			{ id: 'examples/rag-pipeline', label: 'RAG Pipeline' },
 			{ id: 'examples/webhook-pipeline', label: 'Webhook Pipeline' },
 			{ id: 'examples/document-extraction', label: 'Document Extraction' },

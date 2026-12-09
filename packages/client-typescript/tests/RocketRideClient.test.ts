@@ -1128,6 +1128,7 @@ describe('RocketRideClient Integration Tests', () => {
 			async () => {
 				// Pipeline with no explicit source field — webhook_1 has config.mode == 'Source'
 				const pipeline = {
+					schema: 2,
 					components: [
 						{
 							id: 'webhook_1',
@@ -1161,6 +1162,7 @@ describe('RocketRideClient Integration Tests', () => {
 				// 'response_1' takes input from a component id that does not exist
 				// (Rule 9, 'input references unknown component id').
 				const invalidPipeline = {
+					schema: 2,
 					components: [
 						{
 							id: 'webhook_1',
@@ -1206,6 +1208,7 @@ describe('RocketRideClient Integration Tests', () => {
 			'should handle invalid pipeline configuration',
 			async () => {
 				const invalidPipeline = {
+					schema: 2,
 					components: [
 						{
 							id: 'invalid_1',
