@@ -340,3 +340,33 @@ def test_end_global_closes_the_callers_client():
 
         assert client.close.called
         assert iglobal.client is None
+
+
+def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_sentence(tmp_path):
+    """The client the node builds trusts only the connection's CA (and the operator's): a public one is refused, in words."""
+    import httpx
+
+    from .._operator_ca import public_stand_in_server
+    from .._real_utils import real_utils
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        no_operator_ca(monkeypatch)
+        url, server = public_stand_in_server(monkeypatch, tmp_path)
+        try:
+            for ca, reached in ((private_ca('Qdrant connection CA'), False), ('', True)):
+                fields = {**FIELDS, 'url': url, **({'caCertificate': ca} if ca else {})}
+                _, driver, _ = _begun(monkeypatch, fields=fields)
+                kwargs = driver.QdrantClient.call_args.kwargs
+                # The keywords qdrant_client hands its httpx client, as the node built them
+                sent = {
+                    name: kwargs[name] for name in ('trust_env', 'transport', 'verify', 'cookies') if name in kwargs
+                }
+                with httpx.Client(**sent) as client:
+                    if reached:
+                        assert client.get(url).status_code == 200
+                    else:
+                        with pytest.raises(httpx.ConnectError) as refused:
+                            client.get(url)
+                        assert str(refused.value) == real_utils('outbound').PINNED_REFUSAL
+        finally:
+            server.shutdown()
