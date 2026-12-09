@@ -4977,3 +4977,143 @@ def send(url):
 """
     (message,) = outbound_messages(named_node(tmp_path, 'fixture_node', {'client.py': source}))
     assert 'urllib_opener' in message and "operator's outbound proxy and CA bundle" in message
+
+
+# -----------------------------------------------------------------------------
+# instance-shared: an instance keeps nothing of itself where another binding reaches
+# -----------------------------------------------------------------------------
+
+
+def _instance_shared(node):
+    """The instance-shared findings for one node, as 'file:line'."""
+    return [f'{Path(f.path).name}:{f.line}' for f in LINT.lint_node(node) if f.rule == 'instance-shared']
+
+
+def test_an_instance_stored_on_a_holder_another_binding_reaches_is_refused(tmp_path):
+    # One spelling per line: each holder, each way of storing, and each thing that carries the instance
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                import functools
+
+                BINDINGS = {}
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        self.IGlobal.current = self
+                        self.IEndpoint.pipes[self.key] = self.instance
+                        self.IGlobal.waiting.append(self)
+                        setattr(self.IGlobal, 'last', self)
+                        BINDINGS[self.key] = self
+                        IInstance.latest = self
+                        type(self).latest = self
+                        self.__class__.latest = self
+                        self.IGlobal.handlers += [self.on_event]
+                        self.IEndpoint.callbacks.setdefault(self.key, lambda event: self.on_event(event))
+                        self.IGlobal.work.put(functools.partial(self.on_event, 1))
+
+                    def on_event(self, event):
+                        global LATEST
+                        LATEST = self
+
+                        def answer():
+                            return self.key
+
+                        self.IGlobal.answer = answer
+            """
+        },
+    )
+    assert _instance_shared(node) == [
+        f'IInstance.py:{line}' for line in (9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 23, 28)
+    ]
+
+
+def test_a_registry_in_another_file_of_the_node_is_reached_by_its_imported_name(tmp_path):
+    # Seen: the registry by its imported name. Not seen (the guide says so): a helper of the node's own that keeps
+    # its argument, since passing self to a call is not a store
+    node = write_node(
+        tmp_path,
+        {
+            'registry.py': """
+                INSTANCES = []
+                BY_KEY = {}
+
+
+                def register(instance):
+                    INSTANCES.append(instance)
+            """,
+            'IInstance.py': """
+                from . import registry
+                from .registry import BY_KEY, INSTANCES, register
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        INSTANCES.append(self)
+                        registry.BY_KEY[self.key] = self
+                        BY_KEY.update({self.key: self})
+                        register(self)
+            """,
+        },
+    )
+    assert _instance_shared(node) == ['IInstance.py:8', 'IInstance.py:9', 'IInstance.py:10']
+
+
+def test_what_an_instance_keeps_on_itself_or_hands_to_a_call_passes(tmp_path):
+    # Its own attributes, its own objects on the IGlobal, self passed as an argument (the shapes nodes use today),
+    # a local of a module name's spelling, and taking itself back out of a shared holder
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                ENTRIES = []
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        self.me = self
+                        self.IGlobal.count += 1
+                        self.IGlobal.results.append(self.result)
+                        descriptor = self.IGlobal.agent.describe(self)
+                        metadata = DocMetadata(self)
+                        session = _RecoveringSession(self)
+                        ENTRIES = []
+                        ENTRIES.append(self)
+                        self.IGlobal.waiting.remove(self)
+                        return descriptor, metadata, session
+            """
+        },
+    )
+    assert _instance_shared(node) == []
+
+
+def test_only_an_instance_class_is_read(tmp_path):
+    # An IGlobal keeping itself on its endpoint is the IGlobal's own business, not a binding's instance
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        self.IEndpoint.globals.append(self)
+            """
+        },
+    )
+    assert _instance_shared(node) == []
+
+
+def test_the_message_says_what_was_kept_and_where(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        self.IEndpoint.pipe = self.instance
+            """
+        },
+    )
+    (finding,) = [f for f in LINT.lint_node(node) if f.rule == 'instance-shared']
+    assert 'its pipe (self.instance)' in finding.message and 'self.IEndpoint' in finding.message
