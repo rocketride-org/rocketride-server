@@ -70,7 +70,7 @@
     {
       "id": "embedding_transformer_1",
       "provider": "embedding_transformer",
-      "config": {"miniLM": {"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1"}, "profile": "miniLM"},
+      "config": {"profile": "miniLM"},
       "input": [
         {
           "lane": "documents",
@@ -139,7 +139,7 @@
     {
       "id": "embedding_transformer_2",
       "provider": "embedding_transformer",
-      "config": {"miniLM": {"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1"}, "profile": "miniLM"},
+      "config": {"profile": "miniLM"},
       "input": [
         {
           "lane": "questions",

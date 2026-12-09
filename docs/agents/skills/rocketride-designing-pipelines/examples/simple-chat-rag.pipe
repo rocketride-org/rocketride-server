@@ -1,7 +1,7 @@
 {
   "components": [
     { "id": "chat_1", "provider": "chat", "config": { "hideForm": true, "mode": "Source", "type": "chat" } },
-    { "id": "embedding_1", "provider": "embedding_transformer", "config": { "profile": "miniAll", "miniAll": {"model": "sentence-transformers/all-MiniLM-L6-v2"} }, "input": [{ "lane": "questions", "from": "chat_1" }] },
+    { "id": "embedding_1", "provider": "embedding_transformer", "config": { "profile": "miniAll" }, "input": [{ "lane": "questions", "from": "chat_1" }] },
     { "id": "qdrant_1", "provider": "qdrant", "config": { "collection": "docs" }, "input": [{ "lane": "questions", "from": "embedding_1" }] },
     { "id": "llm_1", "provider": "llm_openai", "config": { "model": "gpt-4o" }, "input": [{ "lane": "questions", "from": "qdrant_1" }] },
     { "id": "response_1", "provider": "response_answers", "config": { "laneName": "answers" }, "input": [{ "lane": "answers", "from": "llm_1" }] }

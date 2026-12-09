@@ -3,7 +3,7 @@
     { "id": "webhook_1", "provider": "webhook", "config": { "hideForm": true, "mode": "Source", "type": "webhook" } },
     { "id": "parse_1", "provider": "parse", "config": {}, "input": [{ "lane": "tags", "from": "webhook_1" }] },
     { "id": "preprocessor_1", "provider": "preprocessor_langchain", "config": { "mode": "strlen", "splitter": "RecursiveCharacterTextSplitter", "strlen": 512 }, "input": [{ "lane": "text", "from": "parse_1" }] },
-    { "id": "embedding_1", "provider": "embedding_transformer", "config": { "profile": "miniAll", "miniAll": {"model": "sentence-transformers/all-MiniLM-L6-v2"} }, "input": [{ "lane": "documents", "from": "preprocessor_1" }] },
+    { "id": "embedding_1", "provider": "embedding_transformer", "config": { "profile": "miniAll" }, "input": [{ "lane": "documents", "from": "preprocessor_1" }] },
     { "id": "qdrant_1", "provider": "qdrant", "config": { "collection": "docs" }, "input": [{ "lane": "documents", "from": "embedding_1" }] }
   ],
   "project_id": "b8e4d3f2-1c5e-4f9a-9d2e-6c7f8a9b0c1d",

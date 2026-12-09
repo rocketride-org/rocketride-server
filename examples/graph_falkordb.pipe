@@ -27,8 +27,7 @@
           "host": "${ROCKETRIDE_FALKORDB_HOST}",
           "username": "${ROCKETRIDE_FALKORDB_USER}",
           "port": 6379,
-          "tls": false,
-          "mode": "manual"
+          "tls": false
         },
         "graph": "smoke",
         "password": "${ROCKETRIDE_FALKORDB_PASSWORD}",
