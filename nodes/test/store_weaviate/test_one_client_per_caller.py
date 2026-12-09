@@ -108,7 +108,8 @@ def test_grpc_trusts_certifis_roots_with_the_operators_ca_beside_them(monkeypatc
     driver._additional_config()
     roots = sys.modules['grpc'].ssl_channel_credentials.call_args.kwargs['root_certificates'].decode('ascii')
     certifis = Path(certifi.where()).read_text(encoding='ascii').strip()
-    assert roots.startswith(certifis[:200]) and ca.strip() in roots
+    # certifi's bundle first (its leading blank line aside), then the operator's CA
+    assert roots.lstrip().startswith(certifis[:200]) and ca.strip() in roots
     # With none, certifi's roots alone
     monkeypatch.setattr(outbound, '_current', None)
     driver._additional_config()
