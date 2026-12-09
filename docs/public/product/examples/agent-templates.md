@@ -47,8 +47,9 @@ no connection chosen yet, and the validate added it to Settings > Agent
 Connections.
 
 The Anthropic key is a connection, not part of the template. Open Settings >
-Agent Connections in the RocketRide VS Code extension or the RocketRide web app,
-add an Anthropic connection and choose it for the template's `llm_1` node. From
+Agent Connections in the RocketRide VS Code extension or the RocketRide web app
+(the engine serves it at its own address, http://localhost:5565 for the engine
+above), add an Anthropic connection and choose it for the template's `llm_1` node. From
 code, the Python SDK does the same with `client.credentials.create()` and
 `client.credentials.choose()`. Then validate again; it now prints
 `support-triage.pipe: valid`:
