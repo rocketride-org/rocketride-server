@@ -17,10 +17,11 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
     (#2263). Full pipelines are wrapped in the ``{'pipeline': ...}`` envelope.
 
     The reply answers the component or pipeline handed to the engine, never
-    the engine's echo of it: the echo carries every secret moved into a
-    sealed ``secureParameters`` block, so a caller that stored the echo would
-    lose those values. A whole pipeline without its format marker (the root
-    ``schema: 2``) is refused; the single-component form carries none.
+    the engine's echo of it: the echo is the engine's working copy (it adds a
+    source's ``mode`` and ``type``, and an older engine moved secrets out of
+    it), so a caller that stored the echo would not hold what it sent. A whole
+    pipeline without its format marker (the root ``schema: 2``) is refused; the
+    single-component form carries none.
 
     Args:
         pipeline (Dict[str, Any]): The configuration for the pipeline to validate,
