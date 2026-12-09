@@ -440,6 +440,7 @@ def test_scaffold_writes_the_pipe_with_the_default_block_a_readme_and_assets_and
     pipe = json.loads((tmp_path / 'pipelines' / 'ingest' / 'ingest.pipe').read_text(encoding='utf-8'))
     assert pipe == {
         'components': [],
+        'schema': 2,
         'project_id': 'ingest',
         'name': 'Document ingest',
         'description': '',

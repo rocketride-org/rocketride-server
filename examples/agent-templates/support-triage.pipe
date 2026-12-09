@@ -124,5 +124,6 @@
 		}
 	],
 	"project_id": "template-support-triage",
+	"schema": 2,
 	"version": 1
 }

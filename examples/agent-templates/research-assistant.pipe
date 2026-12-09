@@ -114,5 +114,6 @@
 		}
 	],
 	"project_id": "template-research-assistant",
+	"schema": 2,
 	"version": 1
 }

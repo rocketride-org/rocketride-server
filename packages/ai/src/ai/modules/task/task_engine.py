@@ -2534,6 +2534,8 @@ class TaskEngine(DAPBase):
         config = {
             'keystore': 'kvsfile://data/keystore.json',
             'pipeline': {
+                # The pipeline format marker of every pipeline the engine loads
+                'schema': 2,
                 'version': pipeline.get('version', 1),
                 'source': pipeline.get('source'),
                 'project_id': pipeline.get('project_id'),

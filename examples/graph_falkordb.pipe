@@ -127,6 +127,7 @@
       }
     }
   ],
+  "schema": 2,
   "version": 1,
   "isLocked": false,
   "project_id": "747c6165-57ab-4e84-95a8-a1d0267005a3"

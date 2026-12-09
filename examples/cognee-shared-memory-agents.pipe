@@ -112,6 +112,7 @@
 	],
 	"project_id": "c09ee000-1501-4c09-8000-000000001501",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1,
 	"isLocked": false
 }

@@ -382,6 +382,7 @@ pipeline = {
         },
     ],
     'source': 'webhook_1',
+    'schema': 2,
     'project_id': '{guid}',  # Replace with your unique GUID
 }
 
@@ -1338,6 +1339,7 @@ pipeline = {
         }
     ],
     'source': str,  # Entry point component ID
+    'schema': int,  # The pipeline format marker: 2
     'project_id': str,  # Project identifier
 }
 ```

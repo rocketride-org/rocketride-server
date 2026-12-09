@@ -28,6 +28,7 @@ import type { TaskStatus } from 'shared/tools/pipelines/types';
 import { ConnectionManager } from '../connection/connection';
 import { CloudAuthProvider } from '../auth/CloudAuthProvider';
 import { ConfigManager } from '../config';
+import { PIPELINE_FORMAT_SCHEMA } from 'rocketride';
 import type { PipelineConfig } from 'rocketride';
 import { besidePath } from 'shared/components/assets/assetsModel';
 import { appIconDataUri, MAX_README_IMAGE_BYTES } from 'shared/tools/appdev';
@@ -941,7 +942,7 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 		// seed the empty-pipeline template so the starting-point wizard shows.
 		if (document.isUntitled && document.getText().trim() === '') {
 			const backup = this.context.workspaceState.get<string>(`${UNTITLED_BACKUP_PREFIX}${document.uri.toString()}`);
-			const seedText = backup && backup.trim() !== '' ? backup : JSON.stringify({ components: [] }, null, 2);
+			const seedText = backup && backup.trim() !== '' ? backup : JSON.stringify({ components: [], schema: PIPELINE_FORMAT_SCHEMA }, null, 2);
 			const seed = new vscode.WorkspaceEdit();
 			seed.insert(document.uri, new vscode.Position(0, 0), seedText);
 			await vscode.workspace.applyEdit(seed);

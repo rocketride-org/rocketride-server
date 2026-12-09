@@ -88,6 +88,7 @@ from .pipeline import (
     PipelineControlConnection,
     PipelineComponent,
     PipelineConfig,
+    PIPELINE_FORMAT_SCHEMA,
     PipelineTraceLevel,
     SUBMIT_RESULT,
 )
@@ -301,6 +302,7 @@ __all__ = [
     'PipelineControlConnection',
     'PipelineComponent',
     'PipelineConfig',
+    'PIPELINE_FORMAT_SCHEMA',
     'PipelineTraceLevel',
     'SUBMIT_RESULT',
     # Task types

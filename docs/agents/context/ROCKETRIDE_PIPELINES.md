@@ -37,7 +37,7 @@ in `ROCKETRIDE_APPS.md`.
 
 ### Exact field order
 
-`components` **must be the first field**. `project_id`, `viewport`, and `version` go at the
+`components` **must be the first field**. `project_id`, `viewport`, `schema` and `version` go at the
 bottom. This is the canonical layout the editor tooling expects and every shipped example uses.
 
 > **Pitfall 2 — `project_id` at the top.** Files with `project_id` or `source` before
@@ -56,6 +56,7 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 	],
 	"project_id": "echo",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }
 ```
@@ -67,6 +68,7 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 | `components` | yes | FIRST | Array of pipeline component objects; every `id` unique |
 | `project_id` | yes | bottom | Literal short id, unique per file: one dot-free segment of letters, digits, `_` or `-`. Never a variable |
 | `viewport` | yes | bottom | Editor pan/zoom state; default `{ "x": 0, "y": 0, "zoom": 1 }` |
+| `schema` | yes | bottom | The pipeline format marker; write `2` |
 | `version` | yes | bottom | Pipeline format version; write `1` |
 | `source` | optional | — | ID of the entry-point component; see Source Nodes |
 | `name`, `description` | optional | — | Display name (the registry's `pipelineName`; the file stem when absent) and store description |
@@ -1330,6 +1332,7 @@ through `ocr`, whose text merges into the same `ner` node.
 	],
 	"project_id": "6744c740-0cdb-4667-b471-6c31d17d92d2",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }
 ```
@@ -1364,6 +1367,7 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 	],
 	"project_id": "1327e7c0-8479-4ab7-a319-c4dc944daeb5",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }
 ```
@@ -1408,7 +1412,7 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
 ## Validation Checklist
 
 - [ ] File named with `.pipe` extension
-- [ ] `components` is the FIRST field; `project_id`, `viewport`, `version` at the bottom
+- [ ] `components` is the FIRST field; `project_id`, `viewport`, `schema: 2`, `version` at the bottom
 - [ ] `project_id` is a fresh literal short id, one dot-free segment (never a variable, never reused)
 - [ ] Every component `id` unique; every `provider` exists in the catalog (`getServices()`)
 - [ ] Every component has a `config` object (even `{}`)

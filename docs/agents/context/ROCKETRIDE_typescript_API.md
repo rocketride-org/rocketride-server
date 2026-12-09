@@ -101,6 +101,7 @@ ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 
 ```typescript
 const pipeline = {
+	schema: 2,
 	project_id: '{guid}', // Replace with your unique GUID
 	source: 'webhook_1',
 	components: [
@@ -419,7 +420,7 @@ A Node script has no workspace to read the id from: it passes the app's registry
 ```typescript
 // From a .pipe file / from a flat config / reusing an existing pipeline:
 const result = await client.use({ filepath: './chat.pipe' });
-const result2 = await client.use({ pipeline: { components: [/* ... */], source: 'chat_1', project_id: '...' } });
+const result2 = await client.use({ pipeline: { components: [/* ... */], schema: 2, source: 'chat_1', project_id: '...' } });
 const result3 = await client.use({ filepath: './chat.pipe', useExisting: true, ttl: 3600 });
 console.log(`Pipeline started with token: ${result.token}`);
 ```

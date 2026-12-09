@@ -167,6 +167,7 @@
   ],
   "source": "chat_1",
   "project_id": "f1ca1b37-78bf-4ab0-a2f1-015446f5f9a2",
+  "schema": 2,
   "version": 1,
   "isLocked": false,
   "snapToGrid": true,

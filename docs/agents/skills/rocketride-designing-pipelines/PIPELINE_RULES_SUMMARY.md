@@ -87,6 +87,7 @@ Always read the node's `invoke` cardinality in the index and satisfy min/max.
   "components": [ { "id": "...", "provider": "...", "config": {}, "input": [] } ],
   "project_id": "literal-guid-here",
   "viewport": { "x": 0, "y": 0, "zoom": 1 },
+  "schema": 2,
   "version": 1
 }
 ```
