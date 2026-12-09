@@ -103,17 +103,10 @@ def parse_pipe_json(text: str, source: str) -> dict:
     silently collapsing distinct input values or emitting invalid JSON later.
     """
     try:
-        obj = json.loads(text, parse_float=_parse_finite_float, parse_constant=_reject_json_constant)
+        obj = json.loads(text, parse_float=parse_finite_float, parse_constant=reject_json_constant)
     except (ValueError, RecursionError) as exc:
         raise PipeDiffError(f'Invalid JSON in {source}: {exc}') from exc
     return validate_pipe(obj, source)
-
-
-#: The numeric policy lives in `rocketride._json_numbers`, so the `validate` command reads a
-#: `.pipe` by the same rules this does. Kept under the old names: this module's callers and its
-#: tests name them, and a policy with two spellings is how two readers come to disagree.
-_parse_finite_float = parse_finite_float
-_reject_json_constant = reject_json_constant
 
 
 def validate_pipe(obj: Any, source: str) -> dict:

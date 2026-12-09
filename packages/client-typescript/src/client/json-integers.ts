@@ -47,15 +47,23 @@
  */
 
 /**
- * Refuse an integer literal a JavaScript number cannot hold exactly.
+ * Refuse a number literal this client cannot read back as the file wrote it.
  *
- * Scanned as TEXT rather than over the parsed value, because by the time
- * `JSON.parse` has returned, the rounding has already happened and the original
- * digits are gone -- `9007199254740993` and `9007199254740992` are the same
- * double, so no check on the result can tell them apart. String contents are
- * skipped: an id CARRIED as a string is exact and is none of this function's
- * business. A number with a fraction or an exponent is skipped too: those are
- * doubles by nature and are not expected to survive to the last digit.
+ * Three shapes, all of which leave the parsed value and the file's own bytes saying different
+ * things:
+ *
+ * - an integer beyond 2^53 - 1, which comes back rounded;
+ * - a literal that overflows, which comes back `Infinity` -- and `JSON.stringify` then writes
+ *   `null`, so the value sent on is not even a number;
+ * - a nonzero literal that underflows, which comes back `0`.
+ *
+ * Scanned as TEXT, because by the time `JSON.parse` has returned the original digits are gone:
+ * `9007199254740993` and `9007199254740992` are the same double, and `1e400` is indistinguishable
+ * from any other infinity. String contents are skipped -- a value CARRIED as a string is exact and
+ * is none of this function's business.
+ *
+ * The Python client refuses the same three through its own numeric policy, so one file reads the
+ * same way in both.
  *
  * @param text - The file's text, with comments already removed. A `//` inside a
  *   comment is not a string delimiter, so a caller that leaves comments in can
@@ -80,12 +88,24 @@ export function refuseUnsafeIntegers(text: string, subject: string): void {
 			i += 1;
 			continue;
 		}
-		const match = /^-?\d+(?![\d.eE])/.exec(text.slice(i, i + 400));
+		// One number literal, whatever its shape: digits, a fraction, an exponent
+		const match = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(i, i + 400));
 		if (match && (i === 0 || !/[\w.]/.test(text[i - 1]))) {
-			if (!Number.isSafeInteger(Number(match[0]))) {
-				throw new Error(`the integer ${match[0]} in ${subject} is outside the range this client can read exactly; use the Python client (pip install rocketride), which keeps it`);
+			const literal = match[0];
+			const value = Number(literal);
+			const isInteger = !/[.eE]/.test(literal);
+			if (!Number.isFinite(value)) {
+				// JSON.stringify writes a non-finite number as null, so the value sent on is not
+				// even a number of the right kind
+				throw new Error(`the number ${literal} in ${subject} is outside the range this client can read (it becomes Infinity, and is sent on as null); use the Python client (pip install rocketride), which keeps it`);
 			}
-			i += match[0].length;
+			if (value === 0 && /[1-9]/.test(literal.split(/[eE]/)[0])) {
+				throw new Error(`the number ${literal} in ${subject} underflows to zero in this client, so it would be sent on as 0; use the Python client (pip install rocketride), which keeps it`);
+			}
+			if (isInteger && !Number.isSafeInteger(value)) {
+				throw new Error(`the integer ${literal} in ${subject} is outside the range this client can read exactly; use the Python client (pip install rocketride), which keeps it`);
+			}
+			i += literal.length;
 			continue;
 		}
 		i += 1;
