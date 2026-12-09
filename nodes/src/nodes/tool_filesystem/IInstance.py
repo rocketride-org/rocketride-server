@@ -101,8 +101,9 @@ class IInstance(IInstanceBase):
         """
         The node's gates, path whitelist and sink settings.
 
-        Every call reads the control's policy, never its own settings, so a
-        call that sends one of these settings has it ignored.
+        Every call reads the control's policy, never its own settings; a call
+        that sends one of these settings as a parameter is refused before this
+        runs (the call's settings overlay refuses a key that is not a parameter).
 
         Returns:
             The policy the control read from its configuration when it started.

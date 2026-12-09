@@ -80,7 +80,8 @@ class IInstance(IInstanceBase):
 
         Read-only mode, deletion, public sharing, the credit cap and the share page
         are the control's, read from its configuration when it started; a call that
-        sends one has it ignored.
+        sends one as a parameter is refused before this runs (the call's settings
+        overlay refuses a key that is not a parameter).
 
         Returns:
             The settings mapping (action, defaults, gates, budgets, per-action options).
