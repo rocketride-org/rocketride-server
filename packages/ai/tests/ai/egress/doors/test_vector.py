@@ -3211,7 +3211,7 @@ def test_pg_render_reads_the_page_through_the_server_side_cursor_and_stops_at_it
     (conn,) = pg.conns
     assert (
         _fill('render_page'),
-        (3, 7, 'a', 0, vector.RENDER_WINDOW, 'a', 0, vector.RENDER_WINDOW, 3, 7),
+        (3, 7, 'a', 0, vector.RENDER_WINDOW, 'a', 0, vector.RENDER_WINDOW, 'a', 0, vector.RENDER_WINDOW, 3, 7),
     ) in conn.statements()
     assert conn.named == ['rr_vector_rows'] == conn.named_closed
     # the third row came in the second batch but was never used
@@ -3834,6 +3834,9 @@ def test_pg_keyword_list_paths_render_mark_delete(pg):
             (
                 1,
                 1 + vector.RENDER_PAGE_CHARS,
+                'a',
+                0,
+                vector.RENDER_WINDOW,
                 'a',
                 0,
                 vector.RENDER_WINDOW,

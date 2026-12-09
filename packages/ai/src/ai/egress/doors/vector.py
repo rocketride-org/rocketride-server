@@ -357,7 +357,7 @@ PG_SQL = {
     # length, where its text ends in the whole and the whole's length; only the chunks a page [offset, end) covers,
     # with their content, and the last chunk (its content NULL unless covered), in chunkId order, so a page reads
     # what it needs. render_document stays as rocketride_vector wrote it, unused by the door.
-    # Every row also carries the object's version, of this same snapshot (one statement, one snapshot): ``v``, the
+    # Every row also carries the object's version, of this same snapshot (one statement, one snapshot): the
     # count of the rows the window holds (all of them, before one per chunkId is kept) and a digest bound to their
     # content. Each row is hashed as md5(id || ':' || md5(content)), a NULL content as ''; the row hashes are
     # joined in id order and the join is hashed again: md5(string_agg(row hash, ',' ORDER BY id)). The digest is
@@ -370,11 +370,17 @@ PG_SQL = {
     # same. md5 is a fingerprint here, not a secret: the rows are the tenant's own, so only the tenant could
     # contrive a collision, and only against its own reads. SQLite makes the same digest with rr_digest.
     # Each page reads every row's content of the window to hash it; nothing is stored or migrated for it.
+    # The count and the digest are uncorrelated scalar subqueries, which PostgreSQL runs as InitPlans: once a
+    # statement, whatever the plan, on every version. As a joined subquery, the planner recomputed them for every
+    # page row whenever it took the page's rows for one (a nested loop with no Materialize): 251 full digests of the
+    # object for one page.
     'render_page': (
         'SELECT w.chunkId AS chunk_id, w.len AS len, w.pos_end AS pos_end, w.total AS total, '
         'CASE WHEN w.pos_end > %s AND w.pos_end - w.len < %s '
         'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content, '
-        'v.n_rows AS n_rows, v.digest AS digest '
+        '(SELECT COUNT(*) FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS n_rows, '
+        "(SELECT md5(string_agg(md5(id::text || ':' || md5(COALESCE(content, ''))), ',' ORDER BY id)) "
+        'FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS digest '
         'FROM (SELECT id, chunkId, len, '
         'SUM(len) OVER (ORDER BY chunkId ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS pos_end, '
         'SUM(len) OVER () AS total '
@@ -382,9 +388,6 @@ PG_SQL = {
         'ROW_NUMBER() OVER (PARTITION BY chunkId ORDER BY id DESC) AS rn '
         'FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS latest '
         'WHERE rn = 1) AS w '
-        "CROSS JOIN (SELECT COUNT(*) AS n_rows, md5(string_agg(md5(id::text || ':' || md5(COALESCE(content, ''))), "
-        "',' ORDER BY id)) AS digest "
-        'FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS v '
         'WHERE (w.pos_end > %s AND w.pos_end - w.len < %s) OR w.pos_end = w.total ORDER BY w.chunkId'
     ),
     # fmt: off
@@ -470,7 +473,9 @@ SQLITE_SQL = {
         'SELECT w.chunkId AS chunk_id, w.len AS len, w.pos_end AS pos_end, w.total AS total, '
         'CASE WHEN w.pos_end > ? AND w.pos_end - w.len < ? '
         'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content, '
-        'v.n_rows AS n_rows, v.digest AS digest '
+        '(SELECT COUNT(*) FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) AS n_rows, '
+        '(SELECT rr_digest(id, content) FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) '
+        'AS digest '
         'FROM (SELECT id, chunkId, len, '
         'SUM(len) OVER (ORDER BY chunkId ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS pos_end, '
         'SUM(len) OVER () AS total '
@@ -478,8 +483,6 @@ SQLITE_SQL = {
         'ROW_NUMBER() OVER (PARTITION BY chunkId ORDER BY id DESC) AS rn '
         'FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) AS latest '
         'WHERE rn = 1) AS w '
-        'CROSS JOIN (SELECT COUNT(*) AS n_rows, rr_digest(id, content) AS digest '
-        'FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) AS v '
         'WHERE (w.pos_end > ? AND w.pos_end - w.len < ?) OR w.pos_end = w.total ORDER BY w.chunkId'
     ),
     # Only a blob of the collection's width is read whole (length() reads no blob): a batch is bounded in bytes
@@ -1966,7 +1969,9 @@ class _Store:
         total = 0
         version = EMPTY_RENDER_VERSION
         statement = self.format('render_page', collection)
-        params = (offset, end, object_id, 0, RENDER_WINDOW, object_id, 0, RENDER_WINDOW, offset, end)
+        # In the statement's order: the page, the count's window, the digest's window, the rows' window, the page
+        window = (object_id, 0, RENDER_WINDOW)
+        params = (offset, end, *window, *window, *window, offset, end)
         with closing(self.stream(cur, statement, params, _Budget(count_rows=False), _RENDER_SHAPE)) as chunks:
             for chunk in chunks:
                 total = int(chunk['total'] or 0)
