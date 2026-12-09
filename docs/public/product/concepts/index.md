@@ -28,9 +28,13 @@ and [Advanced agents](/guides/advanced-agents).
 
 Pipelines execute on a multithreaded **C++ engine** (the runtime). It loads the `.pipe`
 definition, instantiates the nodes, and streams data through the graph. Every node in a
-run writes to the same run log, so the whole run lands on one timeline. Each
-pipeline runs in its own engine process, separate from other pipelines. Callers
-of the same pipeline share it. The same engine runs locally, on-premises, and
+run writes to the same run log, so the whole run lands on one timeline. Pipelines
+with the same shape (the same nodes, wiring and source, whatever their settings)
+share one engine process. Unpublished runs share it only with the same user's
+runs; published pipelines share it with every caller, whoever owns them. Each
+run keeps its own settings and connections, but a crash stops the requests in
+progress on all of them. A pipeline whose source runs by itself, such as
+Telegram, Discord or a scan, gets a process of its own. The same engine runs locally, on-premises, and
 on RocketRide Cloud. A run that stops is started again, not resumed: the
 engine keeps no checkpoints. See [Runtime & engine](/concepts/runtime-engine).
 
@@ -96,8 +100,8 @@ A **meta-harness** works one level up: instead of running one agent loop, it
 runs and coordinates several agent harnesses. In RocketRide, that means several
 agents, from different frameworks, run in one runtime and can call each other as
 tools, next to the parts that are not agents (models, tools, vector, graph and
-SQL stores, OCR, anonymization). All of it shares one run log, process
-isolation per pipeline and one way to deploy. RocketRide also has limits a
+SQL stores, OCR, anonymization). All of it shares one run log, one engine
+process per pipeline shape and one way to deploy. RocketRide also has limits a
 reader should know: a run that stops is re-run, not resumed, and there is no built-in node
 that pauses a run to wait for a person's approval.
 
