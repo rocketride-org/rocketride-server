@@ -962,8 +962,16 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		does nothing; the empty control (the default slot) is never
     ///		released.
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(releaseGlobals, [](py::str &controlId,
-                                              py::str &globalKey) {
+    // THE KEY IS OPTIONAL AT THE BINDING, not only at rocketlib's wrapper.
+    // The second argument arrived with the configuration-scoped release, and
+    // a native function whose Python signature gains a REQUIRED argument is
+    // a trap for the next caller: a one-argument call raises TypeError where
+    // it used to release every slot of the control. Nothing calls it that
+    // way today - rocketlib's wrapper is its only caller and passes both -
+    // so this is not a break being fixed, it is one being prevented, and an
+    // empty key already means exactly what the one-argument call meant
+    engLib.PYBIND_FUNCTION(releaseGlobals,
+                           [](py::str controlId, py::str globalKey) {
         // The control as the slots are keyed, read while the GIL is held
         const Text key = controlId.cast<std::string>();
 
@@ -979,7 +987,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // the slot both need the interpreter meanwhile
         engine::python::UnlockPython unlock;
         IPythonGlobalBase::releaseGlobals(key, fingerprint);
-    });
+    }, py::arg("controlId"), py::arg("globalKey") = "");
 
     //-------------------------------------------------------------
     /// @details
