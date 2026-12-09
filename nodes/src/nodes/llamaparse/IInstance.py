@@ -381,10 +381,8 @@ class IInstance(IInstanceBase):
                             f'LlamaParse Instance: Parser returned {len(text) if text else 0} characters (legacy format)'
                         )
 
+                    # The type and the length above are logged; the text is the caller's document and never is
                     debug(f'LlamaParse Instance: Parser result type: {type(result)}')
-
-                    if text:
-                        debug(f'LlamaParse Instance: First 200 chars of result: {str(text)[:200]}')
                 else:
                     debug('LlamaParse Instance: No parser available')
                     text = ''

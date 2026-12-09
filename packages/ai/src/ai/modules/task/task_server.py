@@ -117,6 +117,7 @@ from ai.account.audience import org_audience, team_audience, user_audience
 from ai.account.base import OutOfCreditsError
 from ai.account.models import (
     AccountInfo,
+    home_team,
     resolve_org_permissions,
     resolve_run_permissions,
     resolve_task_permissions,
@@ -156,6 +157,7 @@ from .task_control import (
     mint_control_id,
 )
 from .engine_key import (
+    CONST_REQUEST_SOURCE_KIND,
     EngineContent,
     engine_content,
     key_for_control,
@@ -166,16 +168,14 @@ from .engine_key import (
 )
 from .node_id import node_id
 from .task_engine import (
-    CONST_SELF_DRIVEN_SECURE_PARAMETERS,
     TaskEngine,
     _is_saas_engine,
     component_facts,
-    decoded_parameter_refusal,
+    provider_source_kind,
     hosted_pipeline_args_refusal,
     hosted_refusal,
-    resolve_parameter_tokens,
-    secure_parameter_nodes,
 )
+from .node_credentials import _speaks_for_control
 from .launcher import Launcher, create_launcher
 from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
 from .task_credentials import resolve_credentials
@@ -1556,7 +1556,7 @@ class TaskServer(DAPBase):
 
     @staticmethod
     def _env_chain(
-        org_id: str, team_id: str, user_id: str, overrides: Optional[Dict[str, str]] = None
+        org_id: str, team_id: Optional[str], user_id: str, overrides: Optional[Dict[str, str]] = None
     ) -> Callable[[], Awaitable[Dict[str, str]]]:
         """
         THE environment chain (plan 6.2): org, then a team layer, then a user layer, then a ``@spec`` call's overrides.
@@ -1569,7 +1569,7 @@ class TaskServer(DAPBase):
 
         Args:
             org_id: The org layer.
-            team_id: The team layer ('' for none).
+            team_id: The team layer ('' or None for none).
             user_id: The user layer ('' for none: a run with no caller never
                 borrows one).
             overrides: A ``@spec`` call's own ``ROCKETRIDE_*`` values, on top.
@@ -1600,6 +1600,33 @@ class TaskServer(DAPBase):
         any pipe; with no caller, the publication's (``Attribution``).
         """
         return self._env_chain(control.orgId, control.env_team, control.userId, overrides)
+
+    async def binding_env(self, control: TaskControl, account_info: Optional[AccountInfo]) -> Optional[Dict[str, str]]:
+        """
+        The ``ROCKETRIDE_*`` values one request through ``control`` runs with, by the rule ``credential.get`` keeps.
+
+        The control's own person (the same user in the same org) and every
+        request on a run with no person get the run's values. Any other caller
+        gets their OWN chain: their org, their home team and their user layer,
+        through the provider's ``get_merged_env`` (``_env_chain``), limited to
+        the names the pipeline references (``_resolve_control_env``), exactly
+        as a start of theirs would resolve it. A name their chain does not
+        define is absent, as at a start.
+
+        Args:
+            control: The control the request resolved to.
+            account_info: The request's account.
+
+        Returns:
+            None for the run's own values (``control.env``), else the caller's.
+        """
+        if not control.caller_id or _speaks_for_control(control, account_info):
+            return None
+        organization = getattr(account_info, 'organization', None) or {}
+        org_id = str(organization.get('id') or '') if isinstance(organization, dict) else ''
+        user_id = str(getattr(account_info, 'userId', '') or '')
+        chain = self._env_chain(org_id, home_team(account_info) or None, user_id)
+        return await self._resolve_control_env(control, chain)
 
     def _owner_chain(
         self, control: TaskControl, overrides: Optional[Dict[str, str]] = None
@@ -2507,6 +2534,38 @@ class TaskServer(DAPBase):
         components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
         return source, source in {c.get('id') for c in components}
 
+    @staticmethod
+    def _drives_itself(components: List[Dict[str, Any]], source: str) -> bool:
+        """
+        Whether an artifact's entry source drives itself (a listener or a scan), read as its engine will read it.
+
+        The kind is the one the engine's shape is keyed by
+        (``provider_source_kind``, through ``interfaces.source_kind``: a
+        service that declares no ``sourceKind`` is a scan). It is read from
+        the provider's service alone, never by resolving the stored config: a
+        config the schema no longer accepts (a legacy key an older artifact
+        still holds) does not turn a request source into a self-driven one.
+        A source whose kind cannot be read here (an unknown provider, a
+        provider named through a variable that only the start resolves)
+        counts as one that drives itself: the start's permission is then the
+        stricter one, never the looser.
+
+        Args:
+            components: The artifact's components.
+            source: The entry source's component id.
+
+        Returns:
+            True for a listener or a scan, or a source whose kind cannot be read.
+        """
+        component = next((c for c in components if c.get('id') == source), None)
+        if component is None:
+            return True
+        try:
+            kind = provider_source_kind(str(component.get('provider') or ''))
+        except Exception:
+            return True
+        return kind != CONST_REQUEST_SOURCE_KIND
+
     async def _read_pin(self, pin: Pin, parsed: Address) -> Optional[Dict[str, Any]]:
         """
         The pinned artifact when ``pin`` answers a ``read`` of ``parsed``; None when it yields.
@@ -2626,6 +2685,7 @@ class TaskServer(DAPBase):
         address = build_address(parsed.developer_id, parsed.pipe_id, source)
         endpoints = getattr(account_info, 'endpoints', None)
         check_endpoint_scope(endpoints, address)
+        self_driven = self._drives_itself(components, source)
 
         # Step 2: the run's row of the rung table, and a team member's permission
         attribution = caller_attribution(
@@ -2683,6 +2743,14 @@ class TaskServer(DAPBase):
                     reason='superseded',
                     version=superseded.version,
                 )
+            # Starting a listener or a scan is controlling a task: on the team
+            # rung it needs task.control on the pipe's team, whatever the
+            # request asks for. A request source answers the request's own
+            # permission (task.data), as before. Checked here, at the start:
+            # a caller's control already running is attached to above
+            if self_driven and pin.rung == 'team':
+                if 'task.control' not in resolve_task_permissions(account_info, attribution.owner_id):
+                    raise PermissionError("Permission 'task.control' denied for this task")
             pipeline['source'] = source
             started = await start_server_task_as_team(
                 self,
@@ -4125,6 +4193,10 @@ class TaskServer(DAPBase):
             try:
                 await self.remove_task(control.key, reason='unpublished')
                 released += 1
+            except TaskError as exc:
+                # Removed meanwhile (a stop, another release): nothing is left to release, which is no failure
+                if exc.code != TaskError.NOT_REGISTERED:
+                    failures.append(f'{control.key}: {exc!r}')
             except Exception as exc:  # noqa: BLE001 - every remaining control is still released
                 failures.append(f'{control.key}: {exc!r}')
         if released:
@@ -4204,6 +4276,10 @@ class TaskServer(DAPBase):
             try:
                 await self.remove_task(control.key, reason=CONST_DELETED_REASON)
                 released += 1
+            except TaskError as exc:
+                # Removed meanwhile (a stop, another release): nothing is left to release, which is no failure
+                if exc.code != TaskError.NOT_REGISTERED:
+                    failures.append(f'{control.key}: {exc!r}')
             except Exception as exc:  # noqa: BLE001 - every remaining control is still released
                 failures.append(f'{control.key}: {exc!r}')
         kind, org_id, team_id = scope
@@ -5195,9 +5271,8 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for a root the owner cannot reach,
-                an env value that does not fit its typed leaf, a pipeline
-                writing the server's ``credential`` key or a self-driven
-                source's spec with secure parameters;
+                an env value that does not fit its typed leaf, or a pipeline
+                writing the server's ``credential`` key;
                 TASK_ENGINE_START_FAILED for a spec that cannot be keyed;
                 TASK_AUTH_REQUIRED naming every node no keyring row can be
                 chosen for.
@@ -5259,19 +5334,9 @@ class TaskServer(DAPBase):
         # key from its SHAPE, the control's configuration from its resolved
         # config by stack index (an unkeyable spec is engine_start_failed).
         # The open carries the config as the spec stores it (the engine
-        # resolves it); the resolved view, with its encrypted sections beside
-        # it, identifies the control, so a spelled-out default is not another
-        # control and an encrypted secret apart is
+        # resolves it); the resolved view identifies the control, so a
+        # spelled-out default is not another control
         key, threads, content = self._engine_shape(control, launch_args)
-
-        # Step 5b: a self-driven source's task file carries its control's
-        # config, which holds a secure parameter's plain value once the
-        # deployment secret decrypts it; such a spec is refused here, before
-        # any engine exists, on a start, a restart and a submit alike (R286
-        # is the proper fix). The task-file writer refuses it again
-        secure = secure_parameter_nodes(control.pipeline) if content.self_driven else []
-        if secure:
-            raise TaskError(TaskError.INVALID_ARGUMENT, CONST_SELF_DRIVEN_SECURE_PARAMETERS, field=secure[0])
         control.config = [dict(entry) for entry in content.stored_by_index]
         control.config_hash = config_hash(content)
 
@@ -5552,7 +5617,8 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_ENGINE_UNAVAILABLE when, once the barrier lifted,
-                the control is removed, restarted or its engine stopped by an operator.
+                the control is removed, restarted or its engine stopped by an operator;
+                TASK_STOPPED when a stop is ending the control.
         """
         # Step 1: the pipeline the control was chosen on is kept; whatever holds the barrier goes first, and no await
         # separates the wait from setting this submit's own, so these run one at a time
@@ -5574,8 +5640,10 @@ class TaskServer(DAPBase):
                 engineKey=control.spec_engine_key,
             )
 
-        # Step 1b: an operator who stopped its engine meanwhile marked it: refused once, as a restart is
+        # Step 1b: an operator who stopped its engine meanwhile marked it: refused once, as a restart is; and one a
+        # stop is ending is refused as a restart is, its values never moving it onto an engine that stop never stops
         self._check_engine_available(control)
+        self._refuse_stopping(control)
 
         # Step 2: the values go on the control under the barrier, and a move is
         # told before the barrier lifts
@@ -5869,16 +5937,11 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_ENGINE_START_FAILED when the spec cannot be keyed.
-            ValueError: On a hosted engine, a secure parameter whose decoded
-                value holds the engine's ``$ENV[...]`` macro (the pre-launch
-                refusal's words).
         """
         try:
-            # Step 1: the content. Parameter tokens are decoded here when the
-            # deployment secret is set: the config rides the open as plain
-            # values, like the task file carried them until now
-            spec = resolve_parameter_tokens(copy.deepcopy(control.pipeline))
-            content = engine_content(spec, control.source, component_facts)
+            # Step 1: the content, read from a copy of the spec, so the stored
+            # configs it keeps share nothing with the control's pipeline
+            content = engine_content(copy.deepcopy(control.pipeline), control.source, component_facts)
         except Exception as exc:
             # An unknown node or a config outside its schema: the spec cannot
             # be keyed, so it is refused here instead of starting over its raw
@@ -5889,11 +5952,6 @@ class TaskServer(DAPBase):
                 address=control.address,
                 engineKey='',
             ) from exc
-        # Step 1a: on a hosted engine, the decoded values, filled from the control's own, may not hold the
-        # engine's $ENV[...] macro either: the pre-launch refusal read them still encoded (R468 (b))
-        refusal = decoded_parameter_refusal(spec, control.env)
-        if refusal:
-            raise ValueError(refusal)
         # Step 2: the engine properties. Policy outside @spec; a @spec call's
         # own threads/args, when they depart from policy, key an engine of
         # their own
@@ -5916,36 +5974,6 @@ class TaskServer(DAPBase):
             control_id=control.control_id,
         )
         return key, threads, content
-
-    @staticmethod
-    def _retained_spec(control: TaskControl) -> Dict[str, Any]:
-        """
-        The control's retained decoded settings as a spec: each component's id and provider, with its kept ``config``.
-
-        ``control.config`` holds each component's config by stack index as ``_engine_shape`` stored it, its
-        parameter tokens decoded, and is what the control's open carries to the engine (``caller_config``). Put
-        back on its component, in that same stack order, so a refusal names the component and the field.
-
-        Args:
-            control: The control (its pipeline, index map and config set).
-
-        Returns:
-            ``{'components': [{id, provider, config}, ...]}``, one entry per component the control keeps a config for.
-        """
-        # A control that keeps no decoded config (none admitted yet, or no index map to place it by) has nothing
-        if not control.config or control.index_map is None:
-            return {'components': []}
-        components = control.index_map.order((control.pipeline or {}).get('components', []) or [])
-        return {
-            'components': [
-                {
-                    **{field: component[field] for field in ('id', 'provider') if field in component},
-                    'config': stored,
-                }
-                for component, stored in zip(components, control.config)
-                if isinstance(component, dict)
-            ]
-        }
 
     def _new_engine(self, control: TaskControl, shape: EngineShape) -> TaskEngine:
         """
@@ -6139,7 +6167,9 @@ class TaskServer(DAPBase):
                     raise
             return engine
 
-    async def ensure_engine(self, control: TaskControl) -> Optional[TaskEngine]:
+    async def ensure_engine(
+        self, control: TaskControl, *, authorize: Optional[Callable[[Any], None]] = None
+    ) -> Optional[TaskEngine]:
         """
         The engine a request through ``control`` runs on, started again if dormant.
 
@@ -6165,6 +6195,12 @@ class TaskServer(DAPBase):
 
         Args:
             control: The resolved control.
+            authorize: Called with the shape of the engine a dormant control is
+                about to start (the one a restart moved it to, else its stopped
+                engine's), once the waits for drains and restarts are over and
+                with no await before the start gate; it raises to refuse the
+                start. A restart that moved the control while this waited is
+                judged on the shape it moved it to.
 
         Returns:
             The engine to send the request to.
@@ -6199,14 +6235,6 @@ class TaskServer(DAPBase):
         if refusal:
             raise ValueError(refusal)
 
-        # Step 1b: and the settings the control keeps DECODED (``config``, from _engine_shape's decoded spec), which
-        # its open carries to the engine: the check above reads the spec with its parameter tokens still encoded,
-        # and a join of an engine already running never reaches TaskEngine.start_task's decoded check, so a control
-        # admitted while the engine was self-hosted is asked again here, as _engine_shape asks a new one (R468 (b))
-        refusal = decoded_parameter_refusal(self._retained_spec(control), control.env)
-        if refusal:
-            raise ValueError(refusal)
-
         # Step 2: the engine to start or join: the one a restart moved the
         # spec to, else the stopped engine's own key and shape (key, sharing,
         # threads, launch args, env source); the identity is the control's.
@@ -6215,6 +6243,11 @@ class TaskServer(DAPBase):
         moved = control.moved_to
         shape = moved if moved is not None else self._shape_of(current)
         spec = control.pipeline
+        # The caller's say on the engine that will actually start (a restart
+        # during the waits above may have moved the control onto another);
+        # the gate below refuses a pair replaced after this
+        if authorize is not None:
+            authorize(shape)
 
         # What the start gate did for this request: whether it built the
         # engine, and whether its hold is what moved the control onto it
@@ -6503,7 +6536,8 @@ class TaskServer(DAPBase):
                 its body is the app's version's, R252), or the deployment the control
                 resolved through was revoked (engine_unavailable,
                 ``reason='unpublished'``) or a team or org of its run was
-                deleted (``reason='deleted'``).
+                deleted (``reason='deleted'``), or a stop is ending the control
+                (TASK_STOPPED).
         """
         try:
             args = request.get('arguments', {})
@@ -6642,6 +6676,9 @@ class TaskServer(DAPBase):
             # hold
             if self._task_control.get(control.key) is not control:
                 raise PermissionError('Access denied: not your control, or it no longer exists')
+            # One a stop is ending (a terminate, an idle expiry) is refused: the
+            # restart would move it onto an engine that stop never stops
+            self._refuse_stopping(control)
             revoked = self._revoked_after(control, control.registered_at)
             if revoked is not None:
                 self._unregister_control(control, keep_hold=True)
@@ -6682,9 +6719,11 @@ class TaskServer(DAPBase):
                 moved = await self._apply_spec(control, candidate, shape)
 
                 # Step 6: what belongs to the control and to neither key, refused as above when a terminate landed
-                # while the apply settled its drains; an omitted setting keeps the control's value as it is now
+                # while the apply settled its drains (or is still ending the control); an omitted setting keeps the
+                # control's value as it is now
                 if self._task_control.get(control.key) is not control:
                     raise PermissionError('Access denied: not your control, or it no longer exists')
+                self._refuse_stopping(control)
                 ttl = candidate.ttl if takes_ttl else control.ttl
                 trace_level = (
                     control.trace_level if ignored is not None else args.get('pipelineTraceLevel', control.trace_level)
@@ -6727,74 +6766,123 @@ class TaskServer(DAPBase):
             self.debug_message(f'Failed to restart task: {str(e)}')
             raise
 
-    async def stop_task(self, key: str, reason: str = 'user'):
+    @staticmethod
+    def _refuse_stopping(control: TaskControl) -> None:
+        """
+        Refuse a restart, or a submit's values, on a control a stop is ending.
+
+        Either could move the control onto a new engine (the next request
+        starts it), which the stop, holding the engine it captured, never
+        stops: the stop would report the task ended while it runs on.
+
+        Raises:
+            TaskError: TASK_STOPPED while ``control.stopping`` is set.
+        """
+        if control.stopping:
+            raise TaskError(
+                TaskError.STOPPED,
+                f'Task "{control.id}" is stopping and cannot be restarted or given other values; '
+                'start it again once it has stopped',
+                address=control.address,
+            )
+
+    async def stop_task(self, key: str, reason: str = 'user') -> bool:
         """
         Terminate a control: release its hold, stopping the engine if it was the last.
 
         ``terminate`` is a release (plan 7.2): an engine other controls hold
         keeps serving them and only this control goes. When this was the last
         hold the engine stops at once: there is no linger. A dormant control
-        (its engine already stopped on its inactivity timer) just goes.
+        (its engine already stopped on its inactivity timer) just goes. The
+        idle expiry (reason ``'ttl'``) comes through here too.
+
+        The control is marked stopping (``TaskControl.stopping``) before the
+        first await, so a restart or a submit's values arriving while the stop
+        runs is refused and cannot move the control onto a new engine. The
+        stop waits on the engine it captured and stopped, never on whatever
+        the control holds afterwards.
 
         Args:
             key (str): The control's registry key (resolved by the caller
                 under the request's account)
             reason (str): Why the task stops ('user', 'ttl', ...)
 
-        Termination Logic:
-        - Only EXECUTE type tasks are terminated by stop requests
-        - ATTACH type tasks are not terminated (clients can detach safely)
-        - Graceful error handling for non-existent or already-stopped tasks
-        - Always returns success to client regardless of actual termination result
+        Returns:
+            False when a @spec run's engine did not finish its teardown within
+            ``CONST_TEARDOWN_WAIT_TIMEOUT``: it was told to stop, and the
+            control is left, still marked stopping, to the cleanup pass. True
+            otherwise: the stop finished, or there was nothing to stop.
 
         Error Handling:
+        - Only EXECUTE type tasks are terminated (every start is)
         - Missing tasks are handled gracefully (may have been auto-cleaned up)
-        - Authentication failures are ignored for stop requests
-        - Task termination errors are logged but don't propagate to client
+        - Other termination errors are logged and not propagated
         """
         try:
             # Locate the task by its key (ownership was validated by the caller)
             control = self.control_by_key(key)
+        except Exception as e:
+            # Gone already (removed, or cleaned up): nothing is left to stop
+            self.debug_message(f'Task stop request handled (may have been already stopped): {e}')
+            return True
 
-            # Only terminate tasks started by execute (every start is)
-            if control.launch_type == LAUNCH_TYPE.EXECUTE:
-                engine = control.task
+        # Only terminate tasks started by execute (every start is)
+        if control.launch_type != LAUNCH_TYPE.EXECUTE:
+            return True
 
-                # Other controls hold the engine (it keeps serving them), or
-                # the engine already stopped: the control goes, that is all
-                if self._shares_engine(control) or control.dormant:
-                    await self.remove_task(control.key, reason=reason)
-                    self.debug_message(f'Task "{control.id}" released its engine (reason: {reason})')
-                    return
+        # Marked before the first await: a restart or a submit's values landing
+        # while this stop runs is refused (_refuse_stopping)
+        control.stopping += 1
+        left_to_cleanup = False
+        try:
+            # The engine this stop ends, captured once: everything below acts on it
+            engine = control.task
 
-                # The last hold: the engine stops with it, at once
-                self._drop_engine(engine)
-                await engine.stop_task(reason)
-                self.debug_message(f'Task "{control.id}" stopped on request (reason: {reason})')
+            # Other controls hold the engine (it keeps serving them), or
+            # the engine already stopped: the control goes, that is all
+            if self._shares_engine(control) or control.dormant:
+                await self.remove_task(control.key, reason=reason)
+                self.debug_message(f'Task "{control.id}" released its engine (reason: {reason})')
+                return True
 
-                # A @spec control ends with its run: no grace window and no
-                # reaper (plan 7.1). Wait for the teardown first, because the
-                # final status, the terminal events and the run-log close are
-                # delivered through the registered control. A new run started
-                # under the same key meanwhile is not this control's to remove.
-                # The wait is bounded: a stalled terminal-event forward must not
-                # hold this caller (the ttl monitor stops tasks serially); on a
-                # timeout the control is left to the cleanup pass instead.
-                if control.run_kind == 'dev':
-                    try:
-                        await asyncio.wait_for(control.task.wait_terminated(), timeout=CONST_TEARDOWN_WAIT_TIMEOUT)
-                    except asyncio.TimeoutError:
-                        self.debug_message(
-                            f'Task "{control.id}" teardown exceeded {CONST_TEARDOWN_WAIT_TIMEOUT}s; left to cleanup'
-                        )
-                        return
-                    # The engine stopped above: the removal only drops the control
-                    if self._task_control.get(control.key) is control:
-                        await self.remove_task(control.key)
+            # The last hold: the engine stops with it, at once
+            self._drop_engine(engine)
+            await engine.stop_task(reason)
+            self.debug_message(f'Task "{control.id}" stopped on request (reason: {reason})')
+
+            # A @spec control ends with its run: no grace window and no
+            # reaper (plan 7.1). Wait for the teardown of the engine stopped
+            # above, never one read off the control again, because the
+            # final status, the terminal events and the run-log close are
+            # delivered through the registered control. A new run started
+            # under the same key meanwhile is not this control's to remove.
+            # The wait is bounded: a stalled terminal-event forward must not
+            # hold this caller (the ttl monitor stops tasks serially); on a
+            # timeout the control is left to the cleanup pass instead, and
+            # the stop says it did not finish.
+            if control.run_kind == 'dev':
+                try:
+                    await asyncio.wait_for(engine.wait_terminated(), timeout=CONST_TEARDOWN_WAIT_TIMEOUT)
+                except asyncio.TimeoutError:
+                    self.debug_message(
+                        f'Task "{control.id}" teardown exceeded {CONST_TEARDOWN_WAIT_TIMEOUT}s; left to cleanup'
+                    )
+                    left_to_cleanup = True
+                    return False
+                # The engine stopped above: the removal only drops the control
+                if self._task_control.get(control.key) is control:
+                    await self.remove_task(control.key)
+            return True
 
         except Exception as e:
             # Log but ignore errors - task may already be stopped or removed
             self.debug_message(f'Task stop request handled (may have been already stopped): {e}')
+            return True
+
+        finally:
+            # A control left to the cleanup pass stays marked: it is still ending
+            if not left_to_cleanup:
+                control.stopping -= 1
 
     def get_connection_count(self) -> int:
         """

@@ -339,9 +339,35 @@ TrustBundle &TrustBundle::operator=(TrustBundle &&other) noexcept {
 ///		The connection's CA, as PEM text
 //-------------------------------------------------------------------------
 ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
-    if (certificate.empty())
+    return make(certificate, {});
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The engine's roots, then the server's outbound CA, then the
+///		connection's own CA, each decoded and written back as certificates
+///		alone. The roots are chosen as make(certificate) chooses them
+///	@param[in]	certificate
+///		The connection's CA, as PEM text; empty for none
+///	@param[in]	operatorCertificates
+///		The server's outbound CA, as PEM text; empty for none
+//-------------------------------------------------------------------------
+ErrorOr<TrustBundle> TrustBundle::make(TextView certificate,
+                                       TextView operatorCertificates) noexcept {
+    if (certificate.empty() && operatorCertificates.empty())
         return APERR(Ec::InvalidParam,
                      "A trust bundle was asked for with no certificate");
+    // The server's CA decodes as the connection's does; a damaged one is
+    // the server's setting, and the error says so (the server checked it
+    // at its start, so this is a line damaged on its way)
+    Text operators;
+    if (!operatorCertificates.empty()) {
+        if (auto problem = certificatesDecode(operatorCertificates, operators);
+            !problem.empty())
+            return APERR(Ec::InvalidParam,
+                         "The server's outbound CA certificates could not "
+                         "be read");
+    }
     // Every certificate in the text has to DECODE, not merely begin. A
     // BEGIN line followed by rubbish used to pass here and then surface as a
     // TLS error on the first provider call, because the SDKs read the file
@@ -353,9 +379,11 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
     // as given may carry other PEM blocks beside them, and a private key
     // among them would otherwise be copied into the engine's cache
     Text certificates;
-    if (auto problem = certificatesDecode(certificate, certificates);
-        !problem.empty())
-        return APERR(Ec::InvalidParam, problem);
+    if (!certificate.empty()) {
+        if (auto problem = certificatesDecode(certificate, certificates);
+            !problem.empty())
+            return APERR(Ec::InvalidParam, problem);
+    }
 
     // Step 1: WHICH ROOTS this certificate is added beside.
     // The engine's own bundle when it ships one, otherwise the platform's
@@ -402,9 +430,12 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
 #endif
     }
 
-    // Step 2: the connection's certificates after them, as they decoded
+    // Step 2: the server's outbound CA after them, then the connection's
+    // own certificates, each as they decoded
+    bundle += operators;
+    if (!bundle.empty() && bundle.back() != '\n') bundle += "\n";
     bundle += certificates;
-    if (bundle.back() != '\n') bundle += "\n";
+    if (!bundle.empty() && bundle.back() != '\n') bundle += "\n";
 
     // Step 3: in the engine's own cache, one file per connection. The name
     // carries no value from the connection - a certificate is not a secret,
@@ -466,6 +497,54 @@ bool verifyCertificate(const json::Value &fields) noexcept {
     // Anything else - a number, a null, an object - is not the form's
     // "false", and turning verification off needs saying outright
     return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The server's outbound CA, from the launch line's egress section
+///		(launch.egress().outboundCaPem); empty when it carries none
+//-------------------------------------------------------------------------
+Text operatorCertificates() noexcept {
+    const auto section = launch::egress();
+    if (!section.isObject() || !section.isMember("outboundCaPem")) return {};
+    const auto &value = section["outboundCaPem"];
+    return value.isString() ? Text{value.asString()} : Text{};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The trust a connection's client is built with (see the header):
+///		none when it does not verify, or when neither it nor the server
+///		names a CA; none, too, for the server's CA alone where the engine
+///		has no roots file, since a bundle there would replace the system
+///		store with that one CA
+///	@param[in]	fields
+///		The connection's fields
+///	@param[in]	operatorPem
+///		The server's outbound CA, as PEM text; empty for none
+//-------------------------------------------------------------------------
+ErrorOr<Opt<TrustBundle>> connectionTrust(const json::Value &fields,
+                                          TextView operatorPem) noexcept {
+    // A CA beside verification that is off is IGNORED, the documented rule:
+    // parsing one would make a damaged certificate fail a start that the
+    // off switch says should not care
+    if (!verifyCertificate(fields)) return Opt<TrustBundle>{};
+    const Text ca = fields.isObject()
+                        ? fields.lookup<Text>("caCertificate", "")
+                        : Text{};
+    if (ca.empty() && operatorPem.empty()) return Opt<TrustBundle>{};
+    if (ca.empty()) {
+        // The server's CA alone: only beside roots this engine can read
+        file::Path roots;
+        if (!engineRootsFile(roots)) return Opt<TrustBundle>{};
+    }
+    auto bundle = TrustBundle::make(ca, operatorPem);
+    if (!bundle) return bundle.ccode();
+    return Opt<TrustBundle>{_mv(*bundle)};
+}
+
+ErrorOr<Opt<TrustBundle>> connectionTrust(const json::Value &fields) noexcept {
+    return connectionTrust(fields, operatorCertificates());
 }
 
 //-------------------------------------------------------------------------

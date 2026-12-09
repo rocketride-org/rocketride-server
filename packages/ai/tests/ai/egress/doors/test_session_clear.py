@@ -516,6 +516,7 @@ def _objects_left(cur, name, key, other):
 
 
 @pytest.mark.parametrize('read_only', [False, True])
+@pytest.mark.live_pg
 def test_live_each_statement_of_the_clear_runs_inside_a_transaction_block(read_only):
     """PostgreSQL allows every statement of the clear inside a transaction block, a READ ONLY one too."""
     conn = _connect(_dsn())
@@ -534,6 +535,7 @@ def test_live_each_statement_of_the_clear_runs_inside_a_transaction_block(read_o
         conn.close()
 
 
+@pytest.mark.live_pg
 def test_live_discard_all_is_refused_inside_a_transaction_block():
     """The reason the clear is not DISCARD ALL: 25001 active_sql_transaction."""
     psycopg2 = pytest.importorskip('psycopg2')
@@ -547,6 +549,7 @@ def test_live_discard_all_is_refused_inside_a_transaction_block():
 
 
 @pytest.mark.parametrize('opening', ['unit', 'begin', 'read'])
+@pytest.mark.live_pg
 def test_live_the_doors_opening_message_clears_what_an_earlier_client_left(opening):
     """The exact message each door path sends first, on a session another client left objects on."""
     conn = _connect(_dsn())
@@ -587,6 +590,7 @@ def test_live_the_doors_opening_message_clears_what_an_earlier_client_left(openi
         other.close()
 
 
+@pytest.mark.live_pg
 def test_live_a_unit_opens_read_write_before_the_clear_whatever_the_roles_default():
     """transaction_read_only = off must come before any statement that takes a snapshot: the clear comes after it."""
     conn = _connect(_dsn())
@@ -618,6 +622,7 @@ def _rows(body):
     return [json.loads(row) if isinstance(row, (bytes, bytearray)) else row for row in body['rows']]
 
 
+@pytest.mark.live_pg
 def test_live_a_temp_table_or_held_cursor_of_a_unit_is_gone_at_the_next_unit():
     """The stated behaviour change: such an object lives for its one unit, on any server connection."""
     door = _door(_dsn())
@@ -639,6 +644,7 @@ def test_live_a_temp_table_or_held_cursor_of_a_unit_is_gone_at_the_next_unit():
         door.close()
 
 
+@pytest.mark.live_pg
 def test_live_inside_the_nodes_transaction_a_held_cursor_and_a_temp_table_work_to_its_end():
     """Nothing is cleared between the node's statements: its held cursor keeps its identity and its rows."""
     door = _door(_dsn())
@@ -689,6 +695,7 @@ def _tracked(conn):
 
 
 @pytest.mark.parametrize('pooled', [False, True])
+@pytest.mark.live_pg
 def test_live_the_reset_puts_the_settings_a_pooler_tracks_back_to_the_connections_own(pooled):
     """
     A node's session SET of TimeZone or application_name lasts one unit, and the pooler agrees.
@@ -720,6 +727,7 @@ def test_live_the_reset_puts_the_settings_a_pooler_tracks_back_to_the_connection
         conn.close()
 
 
+@pytest.mark.live_pg
 def test_live_nothing_one_handle_leaves_on_a_pooled_server_connection_reaches_the_next_handle():
     """
     Behind PgBouncer: handle A leaves a temporary table and session settings past its unit; handle B never sees them.

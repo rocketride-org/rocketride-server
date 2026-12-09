@@ -37,15 +37,12 @@ test asks for ``/login`` and reads whether the cookie came with the hop to ``/ho
 
 from __future__ import annotations
 
-import importlib.util
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import Any, Callable, Iterator, List, Optional, Tuple
 
-#: The engine's shared utilities, for the one function these tests load out of them.
-_UTILS = Path(__file__).resolve().parents[2] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils'
+from ._real_utils import real_utils
 
 #: The cookie the server sets on the redirect, and the one a clean hop does not carry.
 COOKIE = 'sid=abc'
@@ -57,16 +54,13 @@ def real_no_cookie_session() -> Callable[[], Any]:
     A node whose tests replace ``ai.common.utils`` with a stand-in needs the REAL function in it,
     not a stand-in for it: a stand-in returning a plain session would keep no cookie between calls
     and carry one through a redirect, which is exactly the defect these nodes moved off, so the
-    test would pass on a session that still had it. The file imports nothing of the engine's, so it
-    loads on its own.
+    test would pass on a session that still had it. It is loaded with the module it imports
+    (``_real_utils``), not as a lone file.
 
     Returns:
         The function, to put on the stand-in module under its own name.
     """
-    spec = importlib.util.spec_from_file_location('_nodes_test_no_env_http', _UTILS / 'no_env_http.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.no_cookie_session
+    return real_utils('no_env_http').no_cookie_session
 
 
 class _Handler(BaseHTTPRequestHandler):

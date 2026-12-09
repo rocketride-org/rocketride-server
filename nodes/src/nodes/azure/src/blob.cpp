@@ -110,13 +110,11 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
         // bundle first left every client already derived from the old
         // service client - and the old service client itself, when the
         // rebuild then failed - naming a file that was gone
-        Opt<egress::TrustBundle> held;
-        if (const Text ca = fields->lookup<Text>("caCertificate", "");
-            !ca.empty() && egress::verifyCertificate(*fields)) {
-            auto bundle = egress::TrustBundle::make(ca);
-            if (!bundle) return bundle.ccode();
-            held = _mv(*bundle);
-        }
+        // The connection's CA and the server's outbound CA beside the engine's
+        // roots, or none for the SDK's own trust (egress::connectionTrust)
+        auto trusted = egress::connectionTrust(*fields);
+        if (!trusted) return trusted.ccode();
+        Opt<egress::TrustBundle> held = _mv(*trusted);
 
         auto options = clientOptions(*fields, held);
         if (!options) return options.ccode();

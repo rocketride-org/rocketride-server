@@ -1,0 +1,141 @@
+# =============================================================================
+# RocketRide Engine
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""The server's outbound CA, set for one test, and what a client's TLS context trusts.
+
+A node trusts the usual roots, the operator's CA (the server's ``RR_OUTBOUND_CA_FILE``, which an
+engine reads from its launch line) and its connection's own CA through
+``ai.common.utils.outbound``. ``operator_ca`` sets the operator's CA for one test on the real
+module, loaded from its file (``_real_utils``) and put where a node imports it from, so a node test
+that stands in for ``ai`` still builds its context with the real helper. ``private_ca`` makes a CA
+no usual root list holds, and ``common_names`` reads what a context trusts.
+"""
+
+from __future__ import annotations
+
+import datetime
+import ssl
+import sys
+from typing import Any, List
+
+import pytest
+
+from ._real_utils import real_utils
+
+
+def private_ca(common_name: str) -> str:
+    """A self-signed CA certificate, PEM, that no usual trusted root list holds.
+
+    Args:
+        common_name: The certificate's subject (and issuer) common name, to find it among a context's roots.
+
+    Returns:
+        The certificate's PEM text.
+    """
+    x509 = pytest.importorskip('cryptography.x509')
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return certificate.public_bytes(serialization.Encoding.PEM).decode('ascii')
+
+
+def operator_ca(monkeypatch: Any, common_name: str = 'RocketRide test operator CA') -> str:
+    """Set the server's outbound CA to a new private CA for this test, where a node's import finds it.
+
+    Args:
+        monkeypatch: The test's monkeypatch, which puts everything back after it.
+        common_name: The operator CA's common name.
+
+    Returns:
+        The operator CA's PEM text.
+    """
+    outbound = real_utils('outbound')
+    pem = private_ca(common_name)
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(ca_pem=pem))
+    return pem
+
+
+def no_operator_ca(monkeypatch: Any) -> None:
+    """Set no outbound CA for this test (an engine whose server has none), where a node's import finds it."""
+    outbound = real_utils('outbound')
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+    monkeypatch.setattr(outbound, '_current', None)
+
+
+def built_contexts(monkeypatch: Any) -> List[ssl.SSLContext]:
+    """Record every context the outbound helper builds in this test; call after ``operator_ca`` or ``no_operator_ca``.
+
+    Args:
+        monkeypatch: The test's monkeypatch, which puts the helper back after it.
+
+    Returns:
+        The list each context is appended to, in the order built.
+    """
+    outbound = sys.modules['ai.common.utils.outbound']
+    built: List[ssl.SSLContext] = []
+    real = outbound.ssl_context
+
+    def recording(**kwargs: Any) -> ssl.SSLContext:
+        context = real(**kwargs)
+        built.append(context)
+        return context
+
+    monkeypatch.setattr(outbound, 'ssl_context', recording)
+    return built
+
+
+def common_names(context: ssl.SSLContext) -> List[str]:
+    """The common names of the CA certificates a context was given, in the order loaded.
+
+    Args:
+        context: The context.
+
+    Returns:
+        Each loaded CA's common name ('' for one without).
+    """
+    return [dict(part[0] for part in cert['subject']).get('commonName', '') for cert in context.get_ca_certs()]
+
+
+def certifi_names() -> List[str]:
+    """The common names of certifi's roots: the usual roots a client that names no store trusts."""
+    import certifi
+
+    return common_names(ssl.create_default_context(cafile=certifi.where()))

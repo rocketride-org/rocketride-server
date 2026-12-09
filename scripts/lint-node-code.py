@@ -629,7 +629,88 @@ def catches_missing_import(handler: ast.excepthandler) -> bool:
     return False
 
 
-def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, str]:
+def _is_type_checking_test(test: ast.expr) -> bool:
+    """Whether an ``if``'s test is the ``TYPE_CHECKING`` flag, by either spelling.
+
+    ``TYPE_CHECKING`` is False whenever the program actually runs; only a type checker reads the
+    branch as taken. Both ``from typing import TYPE_CHECKING`` and ``typing.TYPE_CHECKING`` are
+    read. A negated or compound test (``if not TYPE_CHECKING``, ``if TYPE_CHECKING and x``) is
+    deliberately NOT read as one: this answer takes a name's run-time binding away, so it is only
+    given for the shape whose meaning is beyond doubt.
+    """
+    if isinstance(test, ast.Name):
+        return test.id == 'TYPE_CHECKING'
+    if isinstance(test, ast.Attribute):
+        return test.attr == 'TYPE_CHECKING'
+    return False
+
+
+def _collect_import_names(
+    body: List[ast.stmt], type_only: bool, under_guard: set, at_run_time: set, aliases: tuple
+) -> None:
+    """Sort this scope's imported names into those only a type checker sees and those that run."""
+    for stmt in body:
+        # A name assigned from importlib is bound at RUN TIME, as surely as an import statement
+        # binds one -- it is the same library under the same name, which is why the rule below
+        # gives it the module's tag. Counting only statements here made the two rules in this
+        # change contradict each other: `if TYPE_CHECKING: import requests` beside
+        # `requests = importlib.import_module('requests')` in a try with a None fallback went
+        # silent, where the same file without the TYPE_CHECKING lines was reported.
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and _import_module_root(getattr(stmt, 'value', None), aliases):
+            targets = [stmt.target] if isinstance(stmt, ast.AnnAssign) else stmt.targets
+            for target in targets:
+                (under_guard if type_only else at_run_time).update(assigned_names(target))
+            continue
+        if isinstance(stmt, ast.Import):
+            (under_guard if type_only else at_run_time).update(
+                alias.asname or alias.name.split('.')[0] for alias in stmt.names
+            )
+            continue
+        if isinstance(stmt, ast.ImportFrom):
+            (under_guard if type_only else at_run_time).update(alias.asname or alias.name for alias in stmt.names)
+            continue
+        # A nested function or class is its own scope, as in own_statements_guarded
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(stmt, ast.If) and _is_type_checking_test(stmt.test):
+            # The body is type-only; the `else` is what runs, so it keeps the enclosing answer
+            _collect_import_names(stmt.body, True, under_guard, at_run_time, aliases)
+            _collect_import_names(stmt.orelse, type_only, under_guard, at_run_time, aliases)
+            continue
+        for field in ('body', 'orelse', 'finalbody'):
+            _collect_import_names(getattr(stmt, field, None) or [], type_only, under_guard, at_run_time, aliases)
+        for handler in getattr(stmt, 'handlers', None) or []:
+            _collect_import_names(handler.body, type_only, under_guard, at_run_time, aliases)
+
+
+def type_only_imports(body: List[ast.stmt]) -> set:
+    """Names this scope imports ONLY under a ``TYPE_CHECKING`` guard, so nothing binds them at all.
+
+    The distinction this draws is between two bindings that look identical and mean opposite
+    things::
+
+        if TYPE_CHECKING:          try:
+            import requests            import requests
+        else:                      except OSError:
+            requests = None            requests = None
+
+    On the left, the ``else`` is the only branch that ever runs: the name is None every time the
+    program executes, a call through it raises ``AttributeError``, and no request is made and no
+    credential goes anywhere -- which is what these rules are about, so silence is the right
+    answer. On the right the import normally SUCCEEDS; the fallback is for the rare failure, so
+    the name does hold the library and the call below it really does reach out.
+
+    Keying on the value alone cannot tell them apart, and a pinned fixture for the left-hand shape
+    is what caught it: ``test_a_type_checking_guard_leaves_the_name_none_at_run_time``, whose
+    docstring says that if it ever starts reporting, that is a change of mind and not a bug fix.
+    """
+    under_guard: set = set()
+    at_run_time: set = set()
+    _collect_import_names(body, False, under_guard, at_run_time, importlib_aliases(body))
+    return under_guard - at_run_time
+
+
+def http_bindings(body: List[ast.stmt], inherited: Dict[str, str], aliases: Optional[tuple] = None) -> Dict[str, str]:
     """What each name in this scope is bound to, as far as the HTTP-client rules care.
 
     One word can be two classes in one file -- httpx's ``Client`` in one function and a storage
@@ -638,6 +719,14 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
     that it shadows a binding of the same name from an enclosing scope.
     """
     bound = dict(inherited)
+    #: Names nothing binds at run time, so a None beside them is the whole truth, not a fallback
+    type_only = type_only_imports(body)
+    #: What `importlib` and its `import_module` are called in this FILE, so the rule below can
+    #: ask whether a call IS importlib's rather than whether it is spelled like it. The file's,
+    #: not this scope's: `import importlib` sits at the top and the call is inside a function, so
+    #: a scope-local answer found no alias and silently tagged nothing at all.
+    if aliases is None:
+        aliases = importlib_aliases(body)
     for stmt, guarded in own_statements_guarded(body):
         if isinstance(stmt, ast.Import):
             for alias in stmt.names:
@@ -719,6 +808,35 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
                 # real shadow of the same word -- `for requests in things` and a local
                 # `requests = {}` still mean the node's own, and are still not reported.
                 if guarded:
+                    continue
+                # Nor does assigning None to the library's own name, wherever it is written. That
+                # is a fallback whatever handler holds it, which is what the handler list cannot
+                # say: `except OSError: requests = None`, or `except _IMPORT_ERRORS:` naming a
+                # tuple constant, is as much a fallback as `except ImportError:` and used to take
+                # the tag away, leaving every call below it silent. Nothing is lost by keeping the
+                # tag: if the import really failed, `requests.get(...)` fails on None at run time,
+                # and a finding on the call is the right answer either way.
+                #
+                # EXCEPT when nothing binds the name at run time in the first place. Under a
+                # `if TYPE_CHECKING:` guard the `else` is the only branch that ever executes, so
+                # the name is None on every run, no call through it can reach the library, and
+                # there is no credential going anywhere to report. That shape and an import
+                # guard's fallback are written identically and mean opposite things, which is why
+                # this asks type_only_imports rather than reading the value again.
+                if bound.get(name) in LIBRARY_TAGS and _is_none_literal(value) and name not in type_only:
+                    continue
+                # A name bound from importlib carries what it imported: `requests =
+                # importlib.import_module('requests')` is the library under its own name, and the
+                # call below it is a call on the library.
+                imported = _import_module_root(value, aliases)
+                if imported is not None:
+                    bound[name] = (
+                        'httpx-module'
+                        if imported in HTTPX_MODULES
+                        else 'requests-module'
+                        if imported == 'requests'
+                        else 'other'
+                    )
                     continue
                 # Nor does a binding shadow the name its own value reads: `session = session()`
                 # calls the imported one and then rebinds the word to what it returned.
@@ -856,6 +974,66 @@ def assigned_value(stmt: ast.AST) -> Optional[ast.AST]:
     """Return the value an Assign / AnnAssign stores, else None."""
     if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
         return stmt.value
+    return None
+
+
+def _is_none_literal(value: Optional[ast.AST]) -> bool:
+    """Whether a binding's value is the literal ``None``: the shape every import fallback uses."""
+    return isinstance(value, ast.Constant) and value.value is None
+
+
+def importlib_aliases(body: List[ast.stmt]) -> tuple:
+    """The names in this file that mean ``importlib``, and those that mean its ``import_module``.
+
+    Read so that the rule below can ask whether a call IS importlib's, rather than whether it is
+    spelled like it. ``import importlib.util`` binds ``importlib`` as well, and either name may be
+    aliased.
+    """
+    modules, functions = set(), set()
+    for stmt in ast.walk(ast.Module(body=list(body), type_ignores=[])):
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                if alias.name.split('.')[0] != 'importlib':
+                    continue
+                # `import importlib as il` binds il; `import importlib.util` binds importlib
+                modules.add(alias.asname or alias.name.split('.')[0])
+        elif isinstance(stmt, ast.ImportFrom) and (stmt.module or '') == 'importlib':
+            for alias in stmt.names:
+                if alias.name == 'import_module':
+                    functions.add(alias.asname or alias.name)
+    return frozenset(modules), frozenset(functions)
+
+
+def _import_module_root(value: Optional[ast.AST], aliases: tuple = ((), ())) -> Optional[str]:
+    """The root module an ``importlib.import_module('x.y')`` call imports, when it can be read.
+
+    A name bound from one of these is the module, under whatever name the node chose for it, so it
+    carries the module's tag. Only a constant argument can be read; ``import_module(name)`` with a
+    variable says nothing, and returns None here so the binding is treated as any other.
+
+    The callee must RESOLVE to importlib's function, not merely be spelled like it. Any callee
+    named ``import_module`` used to qualify, so a node's own helper of that name --
+    ``table = import_module('requests')`` over a mapping of readers -- tagged an ordinary
+    dictionary as the requests module and reported ``table.get('ok')`` as an HTTP call. A lint that
+    reports working code gets switched off, which costs more than the rule earns.
+    """
+    if not isinstance(value, ast.Call) or not value.args:
+        return None
+    modules, functions = aliases
+    func = value.func
+    if isinstance(func, ast.Attribute):
+        # `importlib.import_module(...)`, or an alias of importlib
+        if func.attr != 'import_module' or not isinstance(func.value, ast.Name) or func.value.id not in modules:
+            return None
+    elif isinstance(func, ast.Name):
+        # a bare name, only when `from importlib import import_module` bound it
+        if func.id not in functions:
+            return None
+    else:
+        return None
+    first = value.args[0]
+    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+        return first.value.split('.')[0]
     return None
 
 
@@ -2286,6 +2464,9 @@ class FileLint:
                 header != 'authorization' and any(name in header for name in CREDENTIAL_HEADERS) for header in headers
             )
 
+        # Read once for the file: see http_bindings on why this cannot be per-scope
+        file_aliases = importlib_aliases(self.tree.body)
+
         def scope(
             body: List[ast.stmt],
             inherited: Dict[str, str],
@@ -2297,7 +2478,7 @@ class FileLint:
             A class body's imports are the class's: its methods see what the class saw, not what
             the class body bound, which is what ``shares`` is for.
             """
-            bound = http_bindings(body, inherited)
+            bound = http_bindings(body, inherited, file_aliases)
             mappings = header_mappings(body, visible)
             for stmt in own_statements(body):
                 if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):

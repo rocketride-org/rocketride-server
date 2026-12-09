@@ -52,6 +52,7 @@ from rocketlib import debug
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
+from ai.common.utils.outbound import current as outbound_setting
 
 
 # How long a trash update pauses after a page that left the number of pending
@@ -282,18 +283,35 @@ def _additional_config() -> AdditionalConfig:
     gRPC reads, and its trust roots are certifi's, which a secure channel
     otherwise takes from ``GRPC_DEFAULT_SSL_ROOTS_FILE_PATH`` when it is set.
 
+    The operator's outbound setting (ai.common.utils.outbound), when the
+    install names one: REST sends through its proxy, and gRPC trusts its CA
+    beside certifi's roots. REST's own roots stay httpx's (the driver takes
+    none), and gRPC takes no proxy (``grpc.enable_http_proxy`` stays off).
+
     Returns:
         The configuration every client mode is opened with.
     """
     import certifi
     from grpc import ssl_channel_credentials
 
+    outbound = outbound_setting()
     with open(certifi.where(), 'rb') as roots:
-        credentials = ssl_channel_credentials(root_certificates=roots.read())
+        root_certificates = roots.read()
+    if outbound is not None and outbound.ca_pem:
+        root_certificates = root_certificates.rstrip(b'\n') + b'\n' + outbound.ca_pem.encode('ascii')
+    credentials = ssl_channel_credentials(root_certificates=root_certificates)
+    # Only when the install names a proxy: unset, the client takes none, as before
+    proxies: Dict[str, Any] = {}
+    if outbound is not None and outbound.proxy:
+        # Imported only here, so a client with no proxy loads exactly what it did before
+        from weaviate.classes.init import Proxies
+
+        proxies['proxies'] = Proxies(http=outbound.proxy_url(), https=outbound.proxy_url())
     return AdditionalConfig(
         timeout=Timeout(init=30, query=60, insert=120),  # Values in seconds
         trust_env=False,
         grpc_config=GrpcConfig(channel_options=[_NO_ENVIRONMENT_PROXY], credentials=credentials),
+        **proxies,
     )
 
 

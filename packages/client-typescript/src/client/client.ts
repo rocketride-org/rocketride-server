@@ -1768,6 +1768,9 @@ export class RocketRideClient extends DAPClient {
 	 * `pipeline`, as on {@link use}): the server loads it from the app's
 	 * version exactly as a run does, and checks its connections, and records
 	 * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
+	 * A by-reference validate answers its diagnostics only (no `pipeline`,
+	 * `component` or `converted`): the pipe is the publisher's, not the caller's;
+	 * its text is the app's own file (`pipe`), read from the app's source.
 	 *
 	 * @param options.pipeline - Pipeline configuration to validate (XOR with app)
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)

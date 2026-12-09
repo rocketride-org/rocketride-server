@@ -29,8 +29,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import base64
-import copy
 import hashlib
 import json
 import re
@@ -48,7 +46,6 @@ from ai.modules.task.launcher import SubprocessLauncher
 from ai.modules.task.task_engine import (
     CONST_ENGINE_ENV_REFUSALS,
     CONST_HYDRADB_DEFAULT_BASE_URL,
-    CONST_PARAM_TOKEN_SECRET_ENV,
     CONST_TRACE_PAYLOAD_CAP,
     CONST_TRACE_PREVIEW_BYTES,
     TaskEngine,
@@ -57,7 +54,6 @@ from ai.modules.task.task_engine import (
     filter_subprocess_env,
     merge_status_notes,
     presenting_credential,
-    resolve_parameter_tokens,
     saas_pipeline_violation,
 )
 from ai.modules.task.trace_owner import TraceOwners
@@ -1595,86 +1591,6 @@ async def test_a_hosted_engine_refuses_a_start_whose_args_could_read_its_environ
     await _start_argv(monkeypatch, saas=False, user=user)
 
 
-# ---------------------------------------------------------------------------
-# Secure parameters on a hosted engine: the decoded values (R468 (b))
-# ---------------------------------------------------------------------------
-
-#: A synthetic token text: the base64 of fake bytes, never a real key's output
-_VERSIONED_TOKEN = base64.b64encode(b'RRPT\x02' + bytes(16) + bytes(12) + b'ciphertext' + bytes(16)).decode()
-
-
-def _secure_pipeline(token, *, nested=False):
-    """A spec whose component carries a secure parameter token, at the config root or nested deeper."""
-    block = {'secure': ['apikey'], 'token': token}
-    config = {'branch': {'secureParameters': block}} if nested else {'secureParameters': block}
-    return {'source': 'src', 'components': [{'id': 'src', 'provider': 'tools', 'config': config}]}
-
-
-def _decoding_to(monkeypatch, value):
-    """Stub the engine's decode: every secure parameter decodes to ``{'apikey': value}``."""
-
-    def resolve(pipeline):
-        decoded = copy.deepcopy(pipeline)
-        for component in decoded['components']:
-            component['config'].pop('secureParameters', None)
-            component['config']['apikey'] = value
-        return decoded
-
-    monkeypatch.setattr(sys.modules['rocketlib'], 'resolveSecureParameters', resolve, raising=False)
-    monkeypatch.setenv(CONST_PARAM_TOKEN_SECRET_ENV, 'param-token-secret')
-
-
-@pytest.mark.parametrize(
-    ('value', 'env'),
-    [
-        ('$ENV[ROCKETRIDE_OPENAI_KEY]', {}),
-        ('$env[HOME]', {}),
-        # A decoded value that is a placeholder, filled with the macro from the values the start runs with
-        ('${ROCKETRIDE_KEY}', {'ROCKETRIDE_KEY': '$ENV[ROCKETRIDE_OPENAI_KEY]'}),
-    ],
-)
-def test_a_hosted_engine_refuses_a_decoded_secure_parameter_holding_the_macro(monkeypatch, value, env):
-    """6: the pre-launch refusal reads tokens still encoded; asked again on the decoded spec, with its words."""
-    import ai.modules.task.task_engine as engine
-
-    _decoding_to(monkeypatch, value)
-    monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
-    decoded = resolve_parameter_tokens(_secure_pipeline(_VERSIONED_TOKEN))
-
-    refusal = engine.decoded_parameter_refusal(decoded, env)
-    assert refusal and 'holds $ENV[...]' in refusal and refusal.startswith('src: config.apikey holds')
-    assert 'OPENAI' not in refusal
-
-    monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
-    assert engine.decoded_parameter_refusal(decoded, env) is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ('token', 'decoded', 'refused'),
-    [
-        (_VERSIONED_TOKEN, '$ENV[ROCKETRIDE_OPENAI_KEY]', 'holds $ENV[...]'),
-        (_VERSIONED_TOKEN, 'sk-plain', None),
-    ],
-)
-async def test_a_hosted_engines_start_checks_its_secure_parameters_where_it_decodes_them(
-    monkeypatch, token, decoded, refused
-):
-    """6: the engine's own start refuses a decoded value holding the macro; anything else is launched. A
-    self-hosted engine launches both.
-    """
-    _decoding_to(monkeypatch, decoded)
-    pipeline = _secure_pipeline(token)
-    pipeline['components'][0]['config']['mode'] = 'Source'
-
-    if refused:
-        with pytest.raises(ValueError, match=re.escape(refused)):
-            await _start_argv(monkeypatch, saas=True, user=[], pipeline=pipeline)
-    else:
-        await _start_argv(monkeypatch, saas=True, user=[], pipeline=pipeline)
-    await _start_argv(monkeypatch, saas=False, user=[], pipeline=copy.deepcopy(pipeline))
-
-
 @pytest.mark.parametrize('saas', [True, False])
 def test_hosted_refusal_asks_the_gate_for_the_shared_host_on_a_hosted_engine_only(monkeypatch, saas):
     """The server's per-control check: the gate is asked, told the task shares the host, on a hosted engine only."""
@@ -2696,63 +2612,10 @@ def test_no_opt_in_forwards_the_servers_own_credentials(opt_in):
     assert ('RR_OTHER' in env) == (opt_in in ('RR_*', '*'))
 
 
-# ---------------------------------------------------------------------------
-# resolve_parameter_tokens — the child gets values, not tokens it cannot read
-# ---------------------------------------------------------------------------
-
-_TOKEN_PIPELINE = {
-    'source': 'source_1',
-    'components': [
-        {
-            'id': 'source_1',
-            'provider': 'filesys',
-            'config': {'parameters': {'secureParameters': {'secure': ['password'], 'token': 'UlJQVAI='}}},
-        }
-    ],
-}
-
-
-@pytest.fixture
-def engine_resolve(monkeypatch):
-    """Record calls to rocketlib.resolveSecureParameters and return a decoded pipeline."""
-    calls = []
-    decoded = {'source': 'source_1', 'components': [{'id': 'source_1', 'config': {'parameters': {'password': 'pw'}}}]}
-
-    def resolve(pipeline):
-        calls.append(pipeline)
-        return decoded
-
-    monkeypatch.setattr(sys.modules['rocketlib'], 'resolveSecureParameters', resolve, raising=False)
-    return SimpleNamespace(calls=calls, decoded=decoded)
-
-
-def test_resolve_parameter_tokens_without_secret_passes_through(engine_resolve):
-    """Without the deployment secret the child decodes its own tokens, as before."""
-    assert resolve_parameter_tokens(_TOKEN_PIPELINE, environ={}) is _TOKEN_PIPELINE
-    assert resolve_parameter_tokens(_TOKEN_PIPELINE, environ={CONST_PARAM_TOKEN_SECRET_ENV: ''}) is _TOKEN_PIPELINE
-    assert engine_resolve.calls == []
-
-
-def test_resolve_parameter_tokens_with_secret_decodes_in_engine(engine_resolve):
-    """With the deployment secret set, the engine decodes the tokens before the task file is written."""
-    result = resolve_parameter_tokens(_TOKEN_PIPELINE, environ={CONST_PARAM_TOKEN_SECRET_ENV: 'param-token-secret'})
-    assert result is engine_resolve.decoded
-    assert engine_resolve.calls == [_TOKEN_PIPELINE]
-
-
-def test_resolve_parameter_tokens_reads_process_environment(engine_resolve, monkeypatch):
-    """The default environment is the engine process's own."""
-    monkeypatch.delenv(CONST_PARAM_TOKEN_SECRET_ENV, raising=False)
-    assert resolve_parameter_tokens(_TOKEN_PIPELINE) is _TOKEN_PIPELINE
-
-    monkeypatch.setenv(CONST_PARAM_TOKEN_SECRET_ENV, 'param-token-secret')
-    assert resolve_parameter_tokens(_TOKEN_PIPELINE) is engine_resolve.decoded
-
-
 def test_param_token_secret_stays_out_of_subprocess():
-    """The child never gets the secret, which is why the engine decodes for it."""
+    """The child never gets the deployment's parameter-token secret: it is the server's own."""
     env = filter_subprocess_env(
-        {'PATH': '/usr/bin', CONST_PARAM_TOKEN_SECRET_ENV: 'param-token-secret'}, hosted_or_shared_host=False
+        {'PATH': '/usr/bin', 'RR_PARAM_TOKEN_SECRET': 'param-token-secret'}, hosted_or_shared_host=False
     )
     assert env == {'PATH': '/usr/bin'}
 
@@ -4364,85 +4227,6 @@ async def test_a_self_driven_engine_that_names_no_one_control_fails_its_start(mo
     # The start failed and ended its run before any process was launched
     assert launches == [] and t._start_failed
     t._terminated.assert_awaited_once()
-
-
-#: A secure parameter's value once the deployment secret decrypts it.
-PLAIN_SECRET = 'decrypted-bot-token-7c41-never-in-a-task-file'
-
-
-@pytest.mark.parametrize('decrypting', [True, False])
-async def test_a_self_driven_start_with_secure_parameters_is_refused_before_any_task_file_is_written(
-    monkeypatch, decrypting
-):
-    """R286 not built yet: secure parameters on a scan or a listener are refused, decrypted or not; no file is written.
-
-    With RR_PARAM_TOKEN_SECRET set the server decrypts them into the config
-    (``resolve_parameter_tokens``), so a self-driven engine's task file would
-    carry their plain values. Without it they stay encrypted: refused the same.
-    """
-    import rocketlib
-    from ai.modules.task import task_engine
-    from ai.modules.task.launcher import subprocess as subprocess_launcher
-
-    # A deployment secret, and a decrypter that merges the plain value into the config as the engine's does
-    if decrypting:
-        monkeypatch.setenv(CONST_PARAM_TOKEN_SECRET_ENV, 'deployment-secret')
-    else:
-        monkeypatch.delenv(CONST_PARAM_TOKEN_SECRET_ENV, raising=False)
-
-    def decrypt(pipeline):
-        for component in pipeline['components']:
-            secure = component['config'].pop('secureParameters', None)
-            if secure:
-                component['config'].setdefault('parameters', {})['botToken'] = PLAIN_SECRET
-        return pipeline
-
-    monkeypatch.setattr(rocketlib, 'resolveSecureParameters', decrypt)
-    written = []
-
-    async def write_task_file(task_id, data):
-        written.append(data)
-        raise AssertionError('no task file may be written')
-
-    monkeypatch.setattr(subprocess_launcher, 'write_task_file', write_task_file)
-
-    # A listener's engine whose stored config carries a secure parameter, with the real task-file writer
-    t, launches = _startable_task(monkeypatch)
-    t.self_driven = True
-    t.started_env = {}
-    t.started_config = None
-    t._default_env = AsyncMock(return_value={})
-    t._pipeline = {
-        'source': 'telegram_1',
-        'components': [
-            {
-                'id': 'telegram_1',
-                'provider': 'telegram',
-                'config': {'parameters': {'mode': 'polling'}, 'secureParameters': {'token': 'encrypted-blob'}},
-            }
-        ],
-    }
-    del t._task_file_bytes
-    built = []
-    real_build = TaskEngine._build_task
-
-    def recording_build(self, *args, **kwargs):
-        built.append(args[0])
-        return real_build(self, *args, **kwargs)
-
-    monkeypatch.setattr(task_engine.TaskEngine, '_build_task', recording_build)
-
-    with pytest.raises(RuntimeError) as refused:
-        await TaskEngine.start_task(t)
-
-    # The fixed refusal, before any file: nothing written, nothing launched, the run ended
-    assert str(refused.value) == task_engine.CONST_SELF_DRIVEN_SECURE_PARAMETERS
-    assert written == [] and launches == [] and t._start_failed
-    t._terminated.assert_awaited_once()
-    # The writer saw the decrypted value (with the secret set) and refused it
-    assert len(built) == 1
-    assert (PLAIN_SECRET in json.dumps(built[0])) is decrypting
-    assert t.started_config is None
 
 
 async def test_data_connection_presents_the_token(monkeypatch):

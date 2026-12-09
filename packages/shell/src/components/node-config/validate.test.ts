@@ -25,7 +25,7 @@
  * node:test suite for the browser half of the resolver's validation — the
  * matrix of plan §14 Step 2 as the form sees it: required / type / enum /
  * bounds on reachable leaves, unknown keys, stale selector values, tolerated
- * switched-away branches, hoisted leaves, encrypted secrets. Run via
+ * switched-away branches, hoisted leaves, a retired secret block. Run via
  * `./builder shell:test`.
  */
 
@@ -123,7 +123,7 @@ test('a key under the switched-away branch is tolerated, kept and not validated'
 test('an unknown key and a flat dotted key are hard errors', () => {
 	assert.deepEqual(messages({ profile: 'local', bogus: 1 }), ['bogus: unknown config key "bogus"']);
 	assert.deepEqual(messages({ profile: 'local', 'local.host': 'h' }), ['local.host: config key "local.host" must be written nested, not as one dotted key']);
-	// Editor- and engine-owned root keys pass
+	// The editor-owned root key, and a retired one an old pipe may still carry, pass
 	assert.deepEqual(messages({ profile: 'local', name: 'My store', secureParameters: { secure: [], token: '' } }), []);
 });
 
@@ -131,7 +131,7 @@ test('a stale selector value is an error, never a silent fallback', () => {
 	assert.deepEqual(messages({ profile: 'edge' }), ['profile: is set to "edge", which is not one of its options cloud, local']);
 });
 
-test('a secret held in the encrypted section satisfies its requirement', () => {
+test('a stale secureParameters block holds no secret: a required secret it lists is still required', () => {
 	const config = { cloud: { host: 'x.qdrant.io' }, secureParameters: { secure: ['cloud.apikey'], token: 'abc' } };
-	assert.deepEqual(messages(config), []);
+	assert.deepEqual(messages(config), ['cloud.apikey: is required']);
 });

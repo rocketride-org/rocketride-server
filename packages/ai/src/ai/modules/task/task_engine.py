@@ -470,7 +470,7 @@ CONST_SUBPROCESS_ENV_NEVER = frozenset(
         'RR_STORE_SECRET_KEY',
         # The fetch-URL signing key (ai.account.file_store, ai.modules.task.fetch)
         'RR_SIGNING_KEY',
-        # The parameter-token key's secret (CONST_PARAM_TOKEN_SECRET_ENV): the engine decodes for its tasks
+        # The deployment's parameter-token secret, a server secret no task has any use for
         'RR_PARAM_TOKEN_SECRET',
         # The hosted server's (the SaaS extension's): its master encryption key, its
         # database and Redis URLs (both may carry credentials), its Stripe key and
@@ -830,30 +830,6 @@ CONST_DOTENV_DISABLED_ENV = 'PYTHON_DOTENV_DISABLED'
 CONST_HF_IMPLICIT_TOKEN_ENV = 'HF_HUB_DISABLE_IMPLICIT_TOKEN'
 
 
-# Deployment secret the engine derives the parameter token key from. Like the
-# other deployment keys it is not in the subprocess allowlist above.
-CONST_PARAM_TOKEN_SECRET_ENV = 'RR_PARAM_TOKEN_SECRET'
-
-
-def resolve_parameter_tokens(pipeline: Dict[str, Any], environ: Mapping[str, str] = os.environ) -> Dict[str, Any]:
-    """Return ``pipeline`` with its parameter tokens decoded, when a deployment secret is set.
-
-    With ``RR_PARAM_TOKEN_SECRET`` set, the engine encrypts new parameter
-    tokens (``secureParameters.token``) with a key derived from it. The task
-    subprocess never gets that variable, so the engine decodes the tokens here
-    and drops the ``secureParameters`` blocks; the subprocess then reads plain
-    values from its owner-only task file, like resolved ``${...}`` values.
-    Without the variable the pipeline is returned unchanged and the subprocess
-    decodes the tokens itself.
-    """
-    if not environ.get(CONST_PARAM_TOKEN_SECRET_ENV):
-        return pipeline
-
-    from rocketlib import resolveSecureParameters
-
-    return resolveSecureParameters(pipeline)
-
-
 def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
     """
     The first place ``pipeline`` holds the engine's ``$ENV[...]`` macro, as the hosted refusal words it, or None.
@@ -866,28 +842,6 @@ def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
     """
     macros = engine_env_macro_errors(pipeline)
     return macros[0]['message'] if macros else None
-
-
-def decoded_parameter_refusal(decoded: Dict[str, Any], env: Mapping[str, str]) -> Optional[str]:
-    """
-    On a hosted engine, why a spec whose secure parameters were just decoded is refused, or None (R468 (b)).
-
-    ``hosted_refusal`` reads the spec with its tokens still encoded, so a secure parameter's value is not seen
-    there; this asks again, with the same words, on the spec AFTER ``resolve_parameter_tokens`` decoded them,
-    and its ``${ROCKETRIDE_*}`` placeholders filled from the values the control or the engine runs with (a
-    decoded value may itself be a placeholder). Called wherever the tokens are decoded
-    (``TaskServer._engine_shape``, ``TaskEngine.start_task``).
-
-    Args:
-        decoded: The spec, its tokens decoded.
-        env: The ``ROCKETRIDE_*`` values it runs with.
-
-    Returns:
-        The refusal, or None (always None on a self-hosted engine).
-    """
-    if not _is_saas_engine():
-        return None
-    return _env_macro_refusal(resolve_pipeline_env(decoded, dict(env)))
 
 
 # Nodes a hosted (SaaS) engine refuses to launch. The canvas already hides
@@ -1287,44 +1241,6 @@ CONST_NO_PAYING_UNIT = (
     'or its payer has no organization'
 )
 
-# What a self-driven start answers when a component's config carries secure
-# parameters: its task file would carry their values (decrypted, with the
-# deployment secret set), so it is refused before any file is written (R286
-# is the proper fix)
-CONST_SELF_DRIVEN_SECURE_PARAMETERS = (
-    'Refusing to run: secure parameters (secureParameters) on scan and listener sources are not supported yet'
-)
-
-# The config key a component's secure parameters sit under (rocketlib.config.ENGINE_OWNED_KEYS)
-CONST_SECURE_PARAMETERS_KEY = 'secureParameters'
-
-
-def secure_parameter_nodes(pipeline: Any) -> List[str]:
-    """
-    The ids of the components whose config carries secure parameters, in spec order.
-
-    Read from a spec as stored (a control's ``pipeline``, which is never
-    decrypted, so the block is there whether or not the deployment secret is
-    set) or from any copy of it. A self-driven source's spec with one is
-    refused, at admission (``TaskServer._build_spec``) and by the task-file
-    writer (``TaskEngine._self_driven_configs``), until R286.
-
-    Args:
-        pipeline: A spec, or anything else (which carries none).
-
-    Returns:
-        The component ids, empty when none carries the block.
-    """
-    if not isinstance(pipeline, dict):
-        return []
-    return [
-        str(component.get('id') or '')
-        for component in pipeline.get('components', []) or []
-        if isinstance(component, dict)
-        and isinstance(component.get('config'), dict)
-        and CONST_SECURE_PARAMETERS_KEY in component['config']
-    ]
-
 
 # The label a shared engine carries where a private one carries its starting
 # control's address (the DAP name, the task file's name, its metrics): a
@@ -1499,8 +1415,7 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
 
     # Step 2: on a hosted engine (whose tasks all share its host), no string may hold the engine's $ENV[...]
     # macro, which the engine would expand from the task's own environment (R468 (b)); the pipeline as it
-    # will run, its ${ROCKETRIDE_*} values resolved, so a variable cannot carry one in either. Its secure
-    # parameters are still encoded here: each place that decodes them asks again (decoded_parameter_refusal)
+    # will run, its ${ROCKETRIDE_*} values resolved, so a variable cannot carry one in either
     refusal = _env_macro_refusal(pipeline)
     if refusal:
         return refusal
@@ -1646,16 +1561,36 @@ def component_facts(provider: str, stored: Dict[str, Any]) -> Tuple[Dict[str, An
             keyed is refused at start (``TaskServer._engine_shape``), never
             run under a private key over its raw config.
     """
-    from rocketlib import getServiceDefinition
-
     # Step 1: the config as the node's schema resolves it (refuses an unknown
     # node or a config outside its schema before anything else is read)
     config = resolve_node_config(provider, stored).to_dict()
 
     # Step 2: the kind the service declares, read by the same rule the
     # schedule refusal reads, so the two never disagree on a source
+    return config, provider_source_kind(provider)
+
+
+def provider_source_kind(provider: str) -> str:
+    """
+    The source kind a provider's service declares, read from the catalog alone.
+
+    The kind belongs to the service, never to a component's config, so it is
+    read without resolving one: a stored config the schema no longer accepts
+    does not change what kind of source the provider is. Read by the rule
+    component_facts keys an engine by (interfaces.source_kind); a
+    service that declares none, or a provider the catalog does not know, is a
+    scan.
+
+    Args:
+        provider: The component's provider.
+
+    Returns:
+        The declared source kind.
+    """
+    from rocketlib import getServiceDefinition
+
     service = getServiceDefinition(provider) or node_store.served(provider) or {}
-    return config, source_kind(service)
+    return source_kind(service)
 
 
 # ==== The presenting connection =============================================
@@ -2425,8 +2360,9 @@ class TaskEngine(DAPBase):
             # is (a leading ~ that its tool would expand is expanded against the
             # operator's home here), and each it leaves unset or empty names its
             # library's default under the operator's home, not the launch's
-            # (downloaded models, shared by the launches of one container as before)
-            subprocess_env.update(model_cache_env(os.environ))
+            # (downloaded models, shared by the launches of one container as before);
+            # an opted-in MODULE_PATH that passed stands in for an unset EASYOCR_MODULE_PATH
+            subprocess_env.update(model_cache_env(os.environ, passed=subprocess_env))
 
         # No library in the child reads a .env into it (CONST_DOTENV_DISABLED_ENV):
         # its environment is the allowlist and what is added below, whatever
@@ -2680,11 +2616,6 @@ class TaskEngine(DAPBase):
         engine is not alone to would run one control's values and credential
         for another.
 
-        A config that carries secure parameters is refused first, before any
-        control is read: with the deployment secret set the server decrypts
-        them into the config (``resolve_parameter_tokens``), so the file would
-        carry their plain values (R286 is the proper fix).
-
         The digest of what is returned, the configs as written, is kept on
         the engine (``started_config``): a restart or a join with another
         configuration moves off it (``TaskServer._self_driven_config_differs``).
@@ -2697,8 +2628,7 @@ class TaskEngine(DAPBase):
             ``{component id: config}``, an entry for every component of ``pipeline``.
 
         Raises:
-            RuntimeError: Secure parameters in a component's config, or the
-                engine names no one holding control whose spec it runs.
+            RuntimeError: The engine names no one holding control whose spec it runs.
             CallerConfigError: A value does not fit its typed leaf.
         """
 
@@ -2706,18 +2636,6 @@ class TaskEngine(DAPBase):
             """The refusal of this start, logged with the engine it names."""
             self.debug_message(f'Self-driven engine "{self.engine_key}": {reason}; refusing to write its task file')
             return RuntimeError(f"Refusing to run: the source's engine {reason}, so it has no configuration to run on")
-
-        # Step 0: no secure parameters, in the spec as stored (still
-        # encrypted) or as it is written from (decrypted, or kept encrypted
-        # without the deployment secret)
-        def refuse_secure(spec: Any) -> None:
-            """Refuse the start, logged, when ``spec`` carries secure parameters."""
-            if secure_parameter_nodes(spec):
-                self.debug_message(f'Self-driven engine "{self.engine_key}": secure parameters; refusing to run')
-                raise RuntimeError(CONST_SELF_DRIVEN_SECURE_PARAMETERS)
-
-        refuse_secure(self._pipeline)
-        refuse_secure(pipeline)
 
         # Step 1: the one control its key names (a self-driven key always names one)
         named = key_control(self.engine_key)
@@ -2737,18 +2655,9 @@ class TaskEngine(DAPBase):
         except TaskError:
             raise refuse('is held by a control that is not registered') from None
 
-        # Step 3a: the spec the control holds NOW, as stored. Its config is
-        # what is written, and a restart may have put another spec on it
-        # while this start awaited (the request that builds an engine raises
-        # no restart barrier): with the deployment secret set that config
-        # is decrypted and keeps no secureParameters key, but the stored
-        # spec always does
-        refuse_secure(control.pipeline)
-
         # Step 4: its config, for every component this engine runs, of the
         # same provider in the control's spec
         configs = control.caller_config_by_id(dict(env or {}))
-        refuse_secure({'components': [{'id': key, 'config': value} for key, value in configs.items()]})
         providers = {
             str(component.get('id') or ''): component.get('provider')
             for component in (control.pipeline or {}).get('components', []) or []
@@ -5752,15 +5661,9 @@ class TaskEngine(DAPBase):
             # for a self-driven source, which gets no open for its own work,
             # in the task file the writer fills with the values this start
             # loaded (_self_driven_configs). The default env written beside
-            # the spec is not read to fill a config. Parameter tokens the
-            # subprocess has no key for are decoded. On a hosted engine the
-            # decoded values, filled from this start's values, are checked for
-            # the engine's $ENV[...] macro again, which the check above could
-            # not see inside a token (R468 (b))
-            spec = resolve_parameter_tokens(copy.deepcopy(self._pipeline))
-            refusal = decoded_parameter_refusal(spec, default_env)
-            if refusal:
-                raise ValueError(refusal)
+            # the spec is not read to fill a config. The task file is written
+            # from a copy, which the writer may change
+            spec = copy.deepcopy(self._pipeline)
 
             # The egress service's addresses and this launch's token,
             # registered before the task file is written; from here on any end

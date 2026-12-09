@@ -42,8 +42,9 @@ from depends import depends
 # merely opening the node's settings panel.
 depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
+import requests
 from arango import ArangoClient
-from arango.exceptions import ArangoError, ServerConnectionError
+from arango.exceptions import ArangoError, JWTExpiredError, JWTRefreshError
 from arango.http import DefaultHTTPClient
 
 from ai.common.utils import no_cookie_session
@@ -51,6 +52,74 @@ from rocketlib import IGlobalBase, debug, error, warning
 
 from .IValidator import open_database
 from .utils import _is_aql_safe, _plan_is_modification
+
+
+def _chain(e: BaseException) -> List[BaseException]:
+    """``e`` and the errors it was raised from or during, outermost first.
+
+    ``ArangoClient.db(verify=True)`` re-raises a ServerConnectionError as it is but wraps any other error its
+    ping raised (a refused token's JWTRefreshError, a refused connection) in ``ArangoClientError("bad
+    connection: ...")``, so what went wrong is on the wrapper's context.
+    """
+    chain: List[BaseException] = []
+    while e is not None and e not in chain:
+        chain.append(e)
+        e = e.__cause__ or e.__context__
+    return chain
+
+
+def _one_kind(e: BaseException) -> str:
+    """One error by its type, HTTP status and ArangoDB's numeric error code, never by its text."""
+    status = getattr(e, 'http_code', None)
+    code = getattr(e, 'error_code', None)
+    detail = ', '.join(part for part in (f'HTTP {status}' if status else '', f'error {code}' if code else '') if part)
+    return f'{type(e).__name__} ({detail})' if detail else type(e).__name__
+
+
+def _failure_kind(e: BaseException) -> str:
+    """Name a driver failure and what it was raised from, by type, status and error code, never by text."""
+    return ' from '.join(_one_kind(one) for one in _chain(e))
+
+
+def _start_error(e: BaseException, database: str) -> ValueError:
+    """
+    The one sentence a failed start raises: what went wrong, and which setting fixes it.
+
+    Args:
+        e: The driver's error: a connection failure, or an ArangoDB answer.
+        database: The node's database name (the node's own setting).
+
+    Returns:
+        The error to raise, naming no host, key or server text.
+    """
+    chain = _chain(e)
+    # An expired token is refused by the driver before any request: it has no HTTP status
+    if any(isinstance(one, JWTExpiredError) for one in chain):
+        return ValueError("ArangoDB: the token has expired: renew the token of the node's ArangoDB connection")
+    # A token the server refuses (401, ArangoDB error 11) makes the driver try to refresh it, which a token
+    # login has no user and password for: that refusal has no HTTP status either, and arrives wrapped
+    if any(isinstance(one, JWTRefreshError) for one in chain):
+        return ValueError(
+            "ArangoDB refused the login: check the user and password, or the token, of the node's ArangoDB connection"
+        )
+    # The status first: python-arango raises ServerConnectionError WITH a status for a refused login (its
+    # ping's 401 or 403) and for a database the login cannot open (404); only a failure with no status at all
+    # (no answer: a refused or timed-out connection) means the server was not reached
+    status = next((one.http_code for one in chain if getattr(one, 'http_code', None)), None)
+    if not status:
+        return ValueError(
+            "ArangoDB: the server could not be reached: check the node's Endpoint and that the server is running"
+        )
+    if status in (401, 403):
+        return ValueError(
+            "ArangoDB refused the login: check the user and password, or the token, of the node's ArangoDB connection"
+        )
+    if status == 404:
+        return ValueError(
+            f"ArangoDB: the database {database!r} does not exist or this login cannot use it: check the node's Database"
+        )
+    return ValueError(f"ArangoDB: the start failed with HTTP {status}: check the node's Endpoint and Database")
+
 
 DEFAULT_MAX_EXECUTE_ROWS = 25000
 
@@ -148,9 +217,13 @@ class IGlobal(IGlobalBase):
                 # Probe the configured database explicitly so a wrong name or missing
                 # permissions fail fast rather than mid-pipeline.
                 self.db.aql.execute('RETURN 1')
-            except (ServerConnectionError, ArangoError) as e:
-                error(f'ArangoDB connection failed: {e}')
-                raise
+            except (ArangoError, requests.exceptions.RequestException, ConnectionError) as e:
+                # The driver's text can carry the endpoint and the server's own words, and a requests error
+                # (a refused or timed-out connection, which python-arango does not wrap) names the host and
+                # port: the log names the kind, status and error code, the start fails with one sentence
+                # saying where to fix it
+                error(f'ArangoDB connection failed: {_failure_kind(e)}')
+                raise _start_error(e, self.database) from None
 
             self.graph_schema = self._reflect_schema()
         except BaseException:
@@ -166,7 +239,7 @@ class IGlobal(IGlobalBase):
             try:
                 self.client.close()
             except Exception as e:
-                warning(f'Error closing ArangoDB client: {e}')
+                warning(f'Error closing ArangoDB client: {_failure_kind(e)}')
             finally:
                 self.client = None
                 self.db = None
@@ -276,7 +349,7 @@ class IGlobal(IGlobalBase):
         try:
             collections = self.db.collections()
         except ArangoError as e:
-            warning(f'ArangoDB schema reflection failed: {e}')
+            warning(f'ArangoDB schema reflection failed: {_failure_kind(e)}')
             return schema
 
         for coll in collections:
@@ -307,7 +380,7 @@ class IGlobal(IGlobalBase):
                     if key not in fields:
                         fields[key] = _json_type(value)
         except ArangoError as e:
-            warning(f'Field sampling failed for collection {name}: {e}')
+            warning(f'Field sampling failed for collection {name}: {_failure_kind(e)}')
         return [(key, fields[key]) for key in fields]
 
     def _reflect_indexes(self, name: str) -> List[str]:
@@ -321,7 +394,7 @@ class IGlobal(IGlobalBase):
                     if isinstance(field, str) and field not in indexed:
                         indexed.append(field)
         except ArangoError as e:
-            warning(f'Index reflection failed for collection {name}: {e}')
+            warning(f'Index reflection failed for collection {name}: {_failure_kind(e)}')
         return indexed
 
     def _reflect_graphs(self) -> List[Dict[str, Any]]:
@@ -341,7 +414,7 @@ class IGlobal(IGlobalBase):
                     )
                 graphs.append({'name': graph.get('name', ''), 'edge_definitions': edge_defs})
         except ArangoError as e:
-            warning(f'Graph reflection failed: {e}')
+            warning(f'Graph reflection failed: {_failure_kind(e)}')
         return graphs
 
     def _reflect_views(self) -> List[Dict[str, str]]:
@@ -351,7 +424,7 @@ class IGlobal(IGlobalBase):
             for view in self.db.views():
                 views.append({'name': view.get('name', ''), 'type': view.get('type', '')})
         except ArangoError as e:
-            warning(f'View reflection failed: {e}')
+            warning(f'View reflection failed: {_failure_kind(e)}')
         return views
 
 
