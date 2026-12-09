@@ -29,7 +29,7 @@ def test_the_pages_list_is_the_trees():
     page = (ROOT / NODES.PAGE).read_text(encoding='utf-8')
     present = NODES.current_block(page)
     assert present is not None, 'the outbound-nodes markers are missing from the page'
-    assert present == NODES.rendered(NODES.outbound_nodes(ROOT)), 'run scripts/outbound-nodes.py --write'
+    assert present == NODES.rendered(NODES.outbound_nodes(ROOT)), 'run python scripts/outbound-nodes.py --write'
 
 
 def test_each_helper_counted_reaches_the_outbound_module():
@@ -57,10 +57,36 @@ def test_each_helper_counted_reaches_the_outbound_module():
                 for other in names & set(local) - seen:
                     seen.add(other)
                     todo.append(other)
-            found[name] = used & (outbound_names | (NODES.CARRIER_HELPERS - {name}))
+            found[name] = (bool(used & outbound_names), used & (NODES.CARRIER_HELPERS - {name}))
     assert set(found) == NODES.CARRIER_HELPERS, 'a counted helper is no longer defined in ai.common.utils'
-    for name, reached in found.items():
-        assert reached, f'{name} no longer reaches ai.common.utils.outbound'
+
+    for name in found:
+        assert _reaches_outbound(found, name), f'{name} no longer reaches ai.common.utils.outbound'
+
+
+def _reaches_outbound(found: dict, name: str, seen: frozenset = frozenset()) -> bool:
+    """
+    Whether a counted helper reaches the outbound module: itself, or through a chain of counted helpers ending in one.
+
+    Two helpers naming each other, and neither the outbound module, reach nothing: a helper met again on the chain
+    is a cycle, never a proof.
+
+    Args:
+        found: {helper: (whether it names an outbound name itself, the other counted helpers it names)}.
+        name: The helper.
+        seen: The helpers already on the chain.
+    """
+    direct, others = found[name]
+    return direct or any(_reaches_outbound(found, other, seen | {name}) for other in others - seen - {name})
+
+
+def test_a_helper_counts_only_through_a_chain_that_ends_at_the_outbound_module():
+    # Two helpers that name each other, neither the outbound module: neither counts
+    cycle = {'a': (False, {'b'}), 'b': (False, {'a'})}
+    assert not _reaches_outbound(cycle, 'a') and not _reaches_outbound(cycle, 'b')
+    # One that delegates to a helper reaching it counts, through any length of chain
+    chain = {'a': (False, {'b'}), 'b': (False, {'c'}), 'c': (True, set())}
+    assert all(_reaches_outbound(chain, name) for name in chain)
 
 
 def _tree(tmp_path, files):
