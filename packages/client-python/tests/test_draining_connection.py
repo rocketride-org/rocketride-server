@@ -191,3 +191,51 @@ def test_a_transport_without_the_method_breaks_neither_question():
 
     assert not hasattr(subject._transport, 'is_draining'), 'the case needs a transport without it'
     assert subject.is_attached() is True, 'a transport that cannot say it is draining is not draining'
+
+
+def test_the_base_transport_keeps_its_own_connect_accept_disconnect_and_send():
+    """A module-level ``def`` written inside a class body silently ends the class.
+
+    The helper that answers "is this draining" was first written at column 0 in the MIDDLE of
+    TransportBase, which ends the class there: ``connect``, ``accept``, ``disconnect`` and ``send``
+    stopped being the class's methods and became functions nested inside the helper, after its
+    return, where nothing could ever reach them. Every test still passed, because the only
+    transport this package ships overrides all four, and because their bodies in the base are
+    ``pass`` -- so a missing override is silence, not an error. That is why this is checked
+    structurally, on the class's own namespace rather than through an instance.
+    """
+    from rocketride.core.transport import TransportBase, transport_is_draining
+
+    for name in ('bind', 'is_connected', 'is_draining', 'connect', 'accept', 'disconnect', 'send'):
+        assert name in vars(TransportBase), f'TransportBase no longer defines {name} itself'
+
+    # And the helper belongs to the module, not to the class
+    assert 'transport_is_draining' not in vars(TransportBase)
+    assert callable(transport_is_draining)
+
+
+@pytest.mark.asyncio
+async def test_a_second_disconnect_returns_the_drain_already_running():
+    """The docstring promised that disconnect is safe to call twice; this is what makes it true.
+
+    `disconnect()` used to create a task every call, so two callers tore the same socket down
+    twice -- and neither could wait for the other's drain, because the task was returned to one
+    caller and kept nowhere. Now the in-flight drain is kept, so a second call returns THAT task.
+    That is also what an attach waits on when it finds a transport draining.
+    """
+    from rocketride.core.transport_websocket import TransportWebSocket
+
+    transport = TransportWebSocket(uri='ws://127.0.0.1:9/task/service')
+
+    first = transport.disconnect()
+    second = transport.disconnect()
+
+    assert first is second, 'a second disconnect started a second drain'
+    assert transport.is_draining() is True
+    await asyncio.gather(first, return_exceptions=True)
+
+    # Once it has finished, a later disconnect is free to start a new one rather than hand back a
+    # task that is already done
+    third = transport.disconnect()
+    assert third is not first
+    await asyncio.gather(third, return_exceptions=True)

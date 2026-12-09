@@ -84,6 +84,11 @@ class TransportBase(ABC):
         self._on_caller_disconnected = None
         self._on_caller_closing = None
 
+        #: The in-flight disconnect, while there is one. Kept so that a second disconnect returns
+        #: the same drain instead of starting another, and so anything that has to wait for the
+        #: socket to finish closing has something to await (see ``wait_for_drain``).
+        self._drain_task: Optional['asyncio.Task'] = None
+
         self._connected = False
 
     def _debug_message(self, message: str) -> None:
@@ -235,27 +240,6 @@ class TransportBase(ABC):
         """
         return getattr(self, '_draining', False)
 
-
-def transport_is_draining(transport: Any) -> bool:
-    """
-    Ask a transport whether it has begun closing, taking silence for no.
-
-    A transport here is any object with the transport protocol, not only the class above: this
-    repository drives the client with hand-written ones in its tests, and an embedder may pass its
-    own. Requiring a new method of all of them to ask a question with a safe answer would break
-    them, so it is asked and an object that cannot answer is treated as not draining. Every
-    transport this package ships does answer; a test holds TransportBase and TransportWebSocket
-    to that, so this cannot quietly become a check of nothing where it matters.
-
-    Args:
-        transport: The transport to ask, or None.
-
-    Returns:
-        bool: True only if the transport says it has begun closing.
-    """
-    draining = getattr(transport, 'is_draining', None)
-    return bool(draining()) if callable(draining) else False
-
     async def connect(self, timeout: Optional[float] = None) -> None:
         """
         Establish connection to remote endpoint (client-side).
@@ -351,4 +335,51 @@ def transport_is_draining(transport: Any) -> bool:
                 # Send over transport
                 # Handle errors appropriately
         """
+        pass
+
+
+def transport_is_draining(transport: Any) -> bool:
+    """
+    Ask a transport whether it has begun closing, taking silence for no.
+
+    A transport here is any object with the transport protocol, not only the class above: this
+    repository drives the client with hand-written ones in its tests, and an embedder may pass its
+    own. Requiring a new method of all of them to ask a question with a safe answer would break
+    them, so it is asked and an object that cannot answer is treated as not draining. Every
+    transport this package ships does answer; a test holds TransportBase and TransportWebSocket
+    to that, so this cannot quietly become a check of nothing where it matters.
+
+    Args:
+        transport: The transport to ask, or None.
+
+    Returns:
+        bool: True only if the transport says it has begun closing.
+    """
+    draining = getattr(transport, 'is_draining', None)
+    return bool(draining()) if callable(draining) else False
+
+
+async def wait_for_drain(transport: Any) -> None:
+    """
+    Wait for a transport's in-flight disconnect to finish, when there is one to wait for.
+
+    A drain is not instant: ``disconnect()`` returns at once and the socket closes later, and the
+    teardown clears the client's transport reference when it finishes. So anything that wants to
+    connect again has to let the drain finish first, or the teardown lands on the connection that
+    followed it.
+
+    Asked rather than required, like ``transport_is_draining``: a transport that keeps no drain
+    task, or none right now, is nothing to wait for and returns at once. A drain that fails is not
+    this caller's error -- it is reported through the disconnect handler -- so the exception is
+    swallowed here rather than raised at whoever was only waiting.
+
+    Args:
+        transport: The transport to wait on, or None.
+    """
+    task = getattr(transport, '_drain_task', None)
+    if task is None or task.done():
+        return
+    try:
+        await task
+    except Exception:  # noqa: BLE001 - the drain reports its own failure through on_disconnected
         pass

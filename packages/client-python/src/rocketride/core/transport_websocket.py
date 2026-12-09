@@ -555,12 +555,18 @@ class TransportWebSocket(TransportBase):
             await self._transport.disconnect()    # wait for completion (normal callers)
 
         Both forms are valid — asyncio.Task is awaitable.
-        Safe to call multiple times.
+
+        Safe to call multiple times, and this is what makes that true: a second
+        call while the first drain is still running returns THAT task rather than
+        starting another, so two callers cannot tear the same socket down twice
+        and either of them can await the one drain that is happening.
         """
         # Set draining synchronously before any event-loop switch so the
         # receive loop stops creating new tasks immediately.
         self._draining = True
-        return asyncio.create_task(self._do_disconnect())
+        if self._drain_task is None or self._drain_task.done():
+            self._drain_task = asyncio.create_task(self._do_disconnect())
+        return self._drain_task
 
     async def send(self, message: Dict[str, Any]) -> None:
         """

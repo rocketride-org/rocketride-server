@@ -62,7 +62,7 @@ from ..core import (
     CONST_DEFAULT_WEB_PROTOCOL,
 )
 from ..core.constants import WIRE_PROTOCOL
-from ..core.transport import transport_is_draining
+from ..core.transport import transport_is_draining, wait_for_drain
 from ..core.exceptions import AuthenticationException
 from ..types.client import ConnectResult
 
@@ -143,8 +143,19 @@ class ConnectionMixin(DAPClient):
     # =========================================================================
 
     async def _internal_attach(self, timeout: Optional[float] = None) -> None:
-        """Create transport if needed and open the WebSocket. No auth."""
-        if self._transport is None:
+        """Create transport if needed and open the WebSocket. No auth.
+
+        A transport that has begun closing is never connected on again. It would look available --
+        it is still connected while it drains, by design, so that handlers in flight can finish
+        replying -- but the drain discards what arrives, and when it finishes its teardown clears
+        this client's transport, which would clear a connection made in the meantime. So the drain
+        is waited out and the next attach starts on a new transport. ``is_attached()`` answering
+        False for a draining transport is what brings a caller here instead of returning early,
+        which is why this is the place that has to be careful.
+        """
+        if transport_is_draining(self._transport):
+            await wait_for_drain(self._transport)
+        if self._transport is None or transport_is_draining(self._transport):
             self._transport = TransportWebSocket(uri=self._uri)
             self._bind_transport(self._transport)
         await DAPClient.connect(self, timeout)
@@ -252,6 +263,15 @@ class ConnectionMixin(DAPClient):
                 if self._desired_state == 'detached':
                     self._reconnect_timer = None
                     return
+
+            # Success is only success if the socket this attempt opened is still there. The attach
+            # and the login both await, and a drop during either one runs on_disconnected, which
+            # clears the transport -- so declaring success here without looking would reset the
+            # backoff and clear the timer for a connection that is already gone, leaving nothing
+            # retrying. That is the failure this whole path exists to prevent, so it is checked
+            # rather than assumed.
+            if not self.is_attached():
+                raise ConnectionError('the connection was lost again while reconnecting')
 
             # Success — reset backoff
             self._reconnect_timer = None

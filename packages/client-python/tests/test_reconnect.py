@@ -30,22 +30,48 @@ no server, no transport, just the two methods and a subject that records what th
 
 import asyncio
 from typing import Any, List
+from unittest.mock import patch
 
 import pytest
 
 from rocketride.mixins.connection import ConnectionMixin
 
 
+class _Transport:
+    """A transport that is open, or draining, or gone -- as much as this path asks of one."""
+
+    def __init__(self, uri: Any = None, connected: bool = True, draining: bool = False) -> None:  # noqa: D107
+        # `uri` first, because this also stands in for TransportWebSocket, which takes one
+        self._uri = uri
+        self._connected = connected
+        self._draining = draining
+
+    def bind(self, **callbacks: Any) -> None:
+        """Accept the client's callbacks; nothing here calls them."""
+
+    def is_connected(self) -> bool:
+        return self._connected
+
+    def is_draining(self) -> bool:
+        return self._draining
+
+
 class _Subject(ConnectionMixin):
     """The least a reconnect needs: it records what it was asked rather than doing it."""
 
-    def __init__(self, attach_error: Any = None) -> None:  # noqa: D107 - the docstring above covers it
+    def __init__(self, attach_error: Any = None, lose_socket: bool = False) -> None:  # noqa: D107
         # ConnectionMixin.__init__ builds a transport and a protocol; the reconnect path touches
         # none of that, and constructing them would make this a connection test instead.
         self._current_reconnect_delay = 0.0
         self._reconnect_timer = None
         self._desired_state = 'attached'
         self._attach_error = attach_error
+        self._lose_socket = lose_socket
+        self._uri = 'ws://127.0.0.1:9/task/service'
+        # No transport until an attach opens one, which is what a client that has just dropped
+        # looks like. A successful attach leaves a connected one, so `is_attached()` -- which the
+        # reconnect now consults before calling the attempt a success -- can be asked honestly.
+        self._transport = None
         self.attaches = 0
         self.logins = 0
         self.errors: List[BaseException] = []
@@ -58,6 +84,9 @@ class _Subject(ConnectionMixin):
         self.attaches += 1
         if self._attach_error is not None:
             raise self._attach_error
+        # The socket this attempt opened. `lose_socket` is the drop that happens WHILE the attempt
+        # is still running, which is what the recheck is for.
+        self._transport = None if self._lose_socket else _Transport()
 
     async def _internal_login(self) -> None:
         self.logins += 1
@@ -136,3 +165,70 @@ async def test_a_reconnect_stops_when_the_caller_has_detached():
     assert subject.attaches == 1, 'the attempt in flight still completes'
     assert subject._reconnect_timer is None
     assert 'Reconnect successful' not in subject.messages
+
+
+@pytest.mark.asyncio
+async def test_a_reconnect_that_loses_its_socket_again_is_not_a_success():
+    """The attach and the login both await, so the socket can go during the attempt.
+
+    Reported as a success, that would reset the backoff and clear the timer for a connection that
+    is already gone -- and nothing would be retrying, which is the exact failure this path exists
+    to prevent. So the attempt asks whether it is still attached before saying it worked, and a
+    lost socket is a transient failure like any other: another attempt is scheduled.
+    """
+    subject = _Subject(lose_socket=True)
+
+    subject._schedule_reconnect()
+    first = subject._reconnect_timer
+    await asyncio.wait_for(first, timeout=5)
+
+    assert subject.attaches == 1, 'the attempt should have run'
+    assert 'Reconnect successful' not in subject.messages, 'a lost socket was reported as success'
+    assert subject.errors and isinstance(subject.errors[0], ConnectionError)
+    assert subject._reconnect_timer is not None and subject._reconnect_timer is not first, (
+        'a lost socket should have scheduled another attempt'
+    )
+
+    subject._reconnect_timer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await subject._reconnect_timer
+
+
+@pytest.mark.asyncio
+async def test_an_attach_during_a_drain_waits_for_it_and_starts_clean():
+    """A draining transport is never connected on again.
+
+    It looks available -- it stays connected while it drains so handlers in flight can reply --
+    but the drain discards what arrives, and its teardown clears the client's transport when it
+    finishes, which would clear a connection made in the meantime. So the drain is waited out and
+    a new transport is made. Without the wait, `_internal_attach` would connect on the draining
+    one, because `is_attached()` answering False is what brings a caller here in the first place.
+    """
+    drained = asyncio.Event()
+
+    class _Draining(_Transport):
+        def __init__(self) -> None:
+            super().__init__(uri=None, connected=True, draining=True)
+            self._drain_task = asyncio.get_running_loop().create_task(self._drain())
+
+        async def _drain(self) -> None:
+            await asyncio.sleep(0)
+            self._connected = False
+            drained.set()
+
+    subject = _Subject()
+    subject._transport = _Draining()
+    first = subject._transport
+
+    connected = []
+
+    async def _connect(client, timeout=None):
+        connected.append(client._transport)
+
+    with patch('rocketride.core.dap_client.DAPClient.connect', _connect):
+        with patch('rocketride.mixins.connection.TransportWebSocket', _Transport):
+            await ConnectionMixin._internal_attach(subject)
+
+    assert drained.is_set(), 'the attach did not wait for the drain to finish'
+    assert connected and connected[0] is not first, 'it connected on the draining transport'
+    assert subject._transport is not first
