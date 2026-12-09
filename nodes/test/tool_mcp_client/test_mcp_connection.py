@@ -312,8 +312,14 @@ def _real_client(monkeypatch, handler, origin=None, headers=None):
     import httpx
 
     iglobal = _modules()
-    real = httpx.Client
-    monkeypatch.setattr(httpx, 'Client', lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    # The genuine class, even when a case builds a second client (its red half) after patching it for the first
+    real = getattr(httpx.Client, '_genuine', httpx.Client)
+
+    def client(**kw):
+        return real(transport=httpx.MockTransport(handler), **kw)
+
+    client._genuine = real
+    monkeypatch.setattr(httpx, 'Client', client)
     return iglobal._open_http(
         'https://mcp.example.com/v1/mcp',
         headers or {'Authorization': 'Bearer conn-token-5678'},
