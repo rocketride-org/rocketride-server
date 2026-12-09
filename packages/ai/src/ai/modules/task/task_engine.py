@@ -268,18 +268,28 @@ class AdmittedBinding(NamedTuple):
 # encryption) next to the pipeline-facing ROCKETRIDE_* namespace, and pipeline
 # code — plus anything it launches, e.g. a stdio MCP server — reads its
 # environment freely. So the child gets an allowlist, never a copy of the whole
-# environment: the process-runtime baseline below, the ROCKETRIDE_* namespace,
-# and whatever the operator opts in through RR_SUBPROCESS_ENV.
+# environment: the process-runtime baseline below and whatever the operator
+# opts in through RR_SUBPROCESS_ENV.
+#
+# No ROCKETRIDE_* name passes, by default or by opt-in, on any engine
+# (CONST_SUBPROCESS_ENV_CLIENT_PREFIX): that is the clients' namespace (the
+# address and key an SDK, a CLI or the extension reads), and a client may write
+# it (the account set_env command, a request's env). A pipeline's
+# ${ROCKETRIDE_*} values reach its nodes through their config, filled in by the
+# server before the engine reads it, never through the engine's environment.
 #
 # RR_SUBPROCESS_ENV is a comma- or space-separated list of extra names; a
 # trailing '*' passes a prefix ('SLACK_BOT_TOKEN,GH_*'). A bare '*' hands the
-# child the entire environment, which is the pre-allowlist behaviour — only
-# sensible on a single-user install, and refused on a hosted or shared-host
-# engine, as is any prefix that spans a name such an engine never passes
-# (_wide_opt_ins). It lives in the operator-only RR_* tier on purpose:
-# ROCKETRIDE_* is writable by any authenticated client through the account
-# set_env command, so an opt-in there could be flipped by a user.
+# child the entire environment but the names no task ever gets, which is the
+# pre-allowlist behaviour — only sensible on a single-user install, and refused
+# on a hosted or shared-host engine, as is any prefix that spans a name such an
+# engine never passes (_wide_opt_ins). It lives in the operator-only RR_* tier
+# on purpose: ROCKETRIDE_* is writable by any authenticated client, so an
+# opt-in there could be flipped by a user.
 CONST_SUBPROCESS_ENV_OPT_IN = 'RR_SUBPROCESS_ENV'
+
+# The clients' namespace, which no task subprocess gets, whatever RR_SUBPROCESS_ENV opts in
+CONST_SUBPROCESS_ENV_CLIENT_PREFIX = 'ROCKETRIDE_'
 
 CONST_SUBPROCESS_ENV_NAMES = frozenset(
     {
@@ -391,9 +401,6 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
 )
 
 CONST_SUBPROCESS_ENV_PREFIXES = (
-    # The pipeline-facing namespace (same rule as ${VAR} expansion, see
-    # pipeline.ALLOWED_ENV_PREFIX)
-    'ROCKETRIDE_',
     # Interpreter and package tooling
     'PYTHON',
     'UV_',
@@ -461,10 +468,10 @@ CONST_SUBPROCESS_ENV_FLAG_ONLY = frozenset({OAUTH_BROKER_SETTING, MEDIA_FFMPEG_S
 # database, and the broker token is the provisioner's bearer (RR_DB_BROKER_TOKEN;
 # its URL, RR_DB_BROKER_URL, may carry credentials too).
 # rocketride-saas #975. The broker's retired ROCKETRIDE_ spellings refuse to
-# start the server (R29) and nothing reads them; they are kept out of every task
-# here too, as defence in depth: a process started without that startup check
-# (a harness, another entry point) would otherwise hand the bearer to pipeline
-# code through the ROCKETRIDE_ prefix every task gets. The server's own API key and its
+# start the server and nothing reads them; no ROCKETRIDE_* name reaches a task
+# (CONST_SUBPROCESS_ENV_CLIENT_PREFIX), and they are named here too, as defence
+# in depth, so a hosted engine refuses an opt-in prefix that spans them in words
+# (_wide_opt_ins). The server's own API key and its
 # MCP credential are what every client presents to this server: pipeline code
 # holding them could act as the server's operator. The rest are the server's
 # own secrets, which no task has any use for: each is read by the server
@@ -567,7 +574,7 @@ CONST_SUBPROCESS_ENV_HOSTED_NEVER = CONST_SUBPROCESS_ENV_HF_TOKENS | {
 }
 
 # On a hosted or shared-host engine a name admitted only by a prefix (a
-# default one, ROCKETRIDE_ included, or an operator's opt-in prefix), never by
+# default one, or an operator's opt-in prefix), never by
 # its exact name, does not pass when it looks like a secret
 # (_looks_like_a_secret, ai.common.secret_names: one of its '_'-separated parts
 # starts or ends with one of CONST_SUBPROCESS_ENV_SECRET_WORDS, and it is not
@@ -582,7 +589,7 @@ CONST_SUBPROCESS_ENV_HOSTED_NEVER = CONST_SUBPROCESS_ENV_HF_TOKENS | {
 # On a hosted or shared-host engine a task's start is REFUSED in words while
 # a variable it would get holds a URL with userinfo (scheme://user[:password]@
 # in any item of a whitespace- or comma-separated list), WHATEVER its name
-# (PIP_CONSTRAINT, UV_OVERRIDE, HF_ENDPOINT, a ROCKETRIDE_*_URL, ...): naming
+# (PIP_CONSTRAINT, UV_OVERRIDE, HF_ENDPOINT, an opted-in *_URL, ...): naming
 # the variable, never its value; so is the server's start
 # (subprocess_env_refusals). Dropping it would not do: pip and uv would fall
 # back to the public index (a private PIP_EXTRA_INDEX_URL's package names then
@@ -682,9 +689,10 @@ def _wide_opt_ins(opt_prefixes: Tuple[str, ...]) -> List[str]:
     return refusals
 
 
-#: The database names a task's environment never inherits: ``TaskEngine._build_subprocess_env`` removes each, as
-#: spelled, from what the filter passes; no connection string reaches an engine (R7, the database doors). An
-#: inherited value is no task's, so the credentialed-URL check passes over it as the removal does.
+#: The database names a task's environment never inherits: the filter passes no ROCKETRIDE_* name
+#: (``CONST_SUBPROCESS_ENV_CLIENT_PREFIX``), and ``TaskEngine._build_subprocess_env`` removes each by name too, as a
+#: second fence; no connection string reaches an engine (the database doors). An inherited value is no task's, so
+#: the credentialed-URL check passes over it as the removal does.
 CONST_SUBPROCESS_ENV_DB_SCRUBBED = frozenset({'ROCKETRIDE_DB_DSNS', 'ROCKETRIDE_DB_DSN', 'ROCKETRIDE_DB_RESOLVE_ERROR'})
 
 
@@ -745,7 +753,9 @@ def filter_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host: 
     Names are matched case-insensitively: Windows treats them that way, and the
     POSIX proxy variables are conventionally lowercase. Original spelling is
     kept in the result. Names in CONST_SUBPROCESS_ENV_NEVER are never passed,
-    on any engine. No ``AWS_*`` name passes by default, and the Hugging Face
+    on any engine, and nor is any ``ROCKETRIDE_*`` name, the clients'
+    namespace (CONST_SUBPROCESS_ENV_CLIENT_PREFIX), whatever the opt-in names.
+    No ``AWS_*`` name passes by default, and the Hugging Face
     tokens (CONST_SUBPROCESS_ENV_HF_TOKENS) pass only by the operator's opt-in,
     never through the default prefixes.
 
@@ -813,7 +823,8 @@ def _passing_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host
     allowed: Dict[str, str] = {}
     for name, value in environ.items():
         key = name.upper()
-        if key in never:
+        # The clients' namespace, on every engine, whatever the opt-in names (a bare '*' included)
+        if key in never or key.startswith(CONST_SUBPROCESS_ENV_CLIENT_PREFIX):
             continue
         if hosted_or_shared_host and key.startswith(CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES):
             continue
@@ -2445,20 +2456,22 @@ class TaskEngine(DAPBase):
 
         The child never gets a copy of the engine's environment: it runs user
         pipeline code, so it only inherits the allowlist in
-        :func:`filter_subprocess_env` (runtime baseline + ROCKETRIDE_* + the
-        services the child reaches itself + operator opt-ins). Anything the
+        :func:`filter_subprocess_env` (runtime baseline + the services the
+        child reaches itself + operator opt-ins), and no ``ROCKETRIDE_*`` name,
+        the clients' namespace: a pipeline's ``${ROCKETRIDE_*}`` values reach
+        its nodes in their config, filled in by the server. Anything the
         engine process was started with that the allowlist does not name —
         identity provider, platform database, encryption keys, the object
         store and its signing key, the state store — stays behind: a node's
         files and state go through the server (plan 5.7).
 
-        No database credential reaches the child (R7 §7.4): a node's cloud
+        No database credential reaches the child: a node's cloud
         database, vector index and graph are reached through the server's
         doors, which authorize each handle at its open. The names the
-        connection strings used to travel under live in the ROCKETRIDE_*
-        namespace, so the allowlist alone does not keep them out: a value of
-        one inherited from the parent environment is stripped here, so no
-        pipeline reads a DSN that points at who-knows-which tenant.
+        connection strings used to travel under are ``ROCKETRIDE_*`` names,
+        which the filter never passes; a value of one inherited from the
+        parent environment is stripped here by name as well, so no pipeline
+        reads a DSN that points at who-knows-which tenant.
 
         Identity is NOT delivered through the environment (the ROCKETRIDE_*
         env namespace is caller-influenced by design): it rides each

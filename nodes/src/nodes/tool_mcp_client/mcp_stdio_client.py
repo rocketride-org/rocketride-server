@@ -163,9 +163,9 @@ class McpStdioClient:
             )
 
         # The server inherits nothing else from the engine: the OS basics it needs to
-        # start and the pipelines' ROCKETRIDE_* namespace (child_environment), then the
-        # node's own env setting, which wins (a variable the server needs, AWS_PROFILE
-        # say, goes in that setting)
+        # start (child_environment, no ROCKETRIDE_* name), then the node's own env
+        # setting, which wins (a variable the server needs, AWS_PROFILE or
+        # ROCKETRIDE_URI say, goes in that setting)
         env = child_environment(self._env)
 
         self._proc = self._process.popen(
