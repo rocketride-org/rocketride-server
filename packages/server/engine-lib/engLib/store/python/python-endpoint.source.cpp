@@ -81,9 +81,24 @@ Error IPythonEndpointBase::scanObjects(Path &path,
             if (isSyncEndpoint()) {
                 if (dict.isMember("operation"))
                     entry.operation(dict.asText("operation"));
-                if (dict.isMember("syncScanType"))
-                    entry.syncScanType(
-                        _fs<Entry::SyncScanType>(dict.asText("syncScanType")));
+                if (dict.isMember("syncScanType")) {
+                    // THE CHECKED FORM, because this value is a NODE's. `_fs`
+                    // is fromString with Format::NOFAIL and a .value() on the
+                    // end (string/fromString.h), so its ASSERTD fires in
+                    // release builds too: a sync source answering
+                    // `syncScanType: "oops"` aborted the engine and every
+                    // task in it. It fails the scan now, naming the field and
+                    // what it carried
+                    const auto given = dict.asText("syncScanType");
+                    auto parsed = _fsc<Entry::SyncScanType>(given);
+                    if (parsed.hasCcode()) {
+                        pendingError =
+                            APERR(Ec::InvalidParam, "syncScanType", given,
+                                  "is not a scan type");
+                        return -1;
+                    }
+                    entry.syncScanType(*parsed);
+                }
                 if (dict.isMember("changeKey"))
                     entry.changeKey(dict.asText("changeKey"));
                 if (dict.isMember("uniqueName"))
