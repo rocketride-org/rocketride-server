@@ -255,17 +255,20 @@ _MISSING = 'ValueError: Missing required environment variable: ROCKETRIDE_URI'
 #: What every script below prints on stderr besides why it stops: a key, which no error may carry
 _PRINTED = f'connecting with api_key={_SECRET}'
 
-#: A server that starts a process holding its stderr (30 s), prints, and exits
+#: How long a script below keeps the server's stderr open: a client that waited on stderr would wait this long
+_HELD_S = 30
+
+#: A server that starts a process holding its stderr (_HELD_S), prints, and exits
 _EXITS_WHILE_A_DESCENDANT_HOLDS_STDERR = f"""
 import subprocess, sys
-held = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],
+held = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({_HELD_S})'],
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=sys.stderr)
 open(sys.argv[1], 'w').write(str(held.pid))
 sys.stderr.write({_PRINTED!r} + '\\n' + {_MISSING!r} + '\\n')
 sys.stderr.flush()
 """
 
-#: A server that prints, closes its stdin and stdout, and lives on with stderr open (30 s)
+#: A server that prints, closes its stdin and stdout, and lives on with stderr open (_HELD_S)
 _HOLDS_STDERR_ITSELF = f"""
 import os, sys, time
 open(sys.argv[1], 'w').write(str(os.getpid()))
@@ -273,7 +276,7 @@ sys.stderr.write({_PRINTED!r} + '\\n' + {_MISSING!r} + '\\n')
 sys.stderr.flush()
 os.close(0)
 os.close(1)
-time.sleep(30)
+time.sleep({_HELD_S})
 """
 
 #: A server that prints and exits, nothing left holding its streams
@@ -377,9 +380,11 @@ def test_a_server_that_stops_at_start_is_reported_without_its_output_and_stopped
     stdio = _module('mcp_stdio_client')
     message, to_error, to_stop, pid = _stopped_at_start(tmp_path, script)
     try:
-        assert to_error < 5.0, to_error
+        # Far from both sides (#3531): a server on the sanitizer-built engine takes about 5 s to start, and a client
+        # that waited on stderr would wait the _HELD_S its holder keeps it open
+        assert to_error < _HELD_S / 2, to_error
         # The stop's own waits are for the process: 2 s for it to exit, 2 s after terminate. Never for stderr
-        assert to_stop < 5.0, to_stop
+        assert to_stop < _HELD_S / 2, to_stop
         assert message.startswith('MCP server exited ')
         assert message.endswith(stdio.ENV_SETTING_HINT)
         assert _SECRET not in message and 'api_key' not in message and 'Missing required' not in message
