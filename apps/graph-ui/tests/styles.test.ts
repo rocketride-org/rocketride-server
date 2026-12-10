@@ -74,7 +74,7 @@ describe('label styles', () => {
 		assert.deepEqual({ ...stylesFor(prefs.getPref(STYLES_PREF), KEY) }, { Person: { slot: 1 } });
 
 		const many = Object.fromEntries(Array.from({ length: MAX_STYLED_LABELS + 2 }, (_, i) => [`L${i}`, { size: 'S' }]));
-		const full = prefsFile({ [STYLES_PREF]: { [KEY]: { labels: many } } }).realm();
+		const full = prefsFile({ 'graph.styles': { [KEY]: { labels: many } } }).realm();
 		assert.equal(editStyles(full, KEY, { action: 'set', label: 'Person', patch: { slot: 1 } }), 'Not saved: this connection styles 102 labels, past the 100 shown. Clear the style of 3 to style another.');
 	});
 

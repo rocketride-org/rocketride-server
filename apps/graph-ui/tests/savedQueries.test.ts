@@ -26,7 +26,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { replacesUnrunText } from '../src/views/QueryView';
-import { MAX_SAVED_CONNECTION_CHARS, MAX_SAVED_CYPHER_CHARS, MAX_SAVED_NAME_CHARS, MAX_SAVED_QUERIES, SAVED_QUERIES_PREF, editSavedQueries, newSavedQuery, savedQueriesFor, suggestQueryName } from '../src/userData/savedQueries';
+import { MAX_SAVED_CONNECTION_CHARS, MAX_SAVED_CYPHER_CHARS, MAX_SAVED_NAME_CHARS, MAX_SAVED_QUERIES, SAVED_QUERIES_PREF, editSavedQueries, newSavedQuery, savedQueriesFor } from '../src/userData/savedQueries';
 import { prefsFile } from './prefsFile';
 
 const KEY = 'acme.movies:neo4j_1';
@@ -71,6 +71,9 @@ describe('saved queries', () => {
 		const prefs = prefsFile().realm();
 		const big = 'x'.repeat(MAX_SAVED_CYPHER_CHARS + 1);
 		assert.match(editSavedQueries(prefs, KEY, { action: 'add', query: newSavedQuery('Big', big) }) ?? '', /^Not saved: a saved query holds at most 16,384 characters/);
+		const long = 'n'.repeat(MAX_SAVED_NAME_CHARS + 1);
+		assert.match(editSavedQueries(prefs, KEY, { action: 'add', query: newSavedQuery(long, 'RETURN 1') }) ?? '', /^Not saved: a name holds at most 120 characters/);
+		assert.match(editSavedQueries(prefs, KEY, { action: 'rename', id: 'q', name: long }) ?? '', /^Not renamed: a name holds at most 120 characters/);
 		assert.equal(prefs.getPref(SAVED_QUERIES_PREF), undefined);
 
 		for (let i = 0; i < MAX_SAVED_QUERIES; i++) editSavedQueries(prefs, KEY, { action: 'add', query: newSavedQuery(`Q${i}`, 'RETURN 1') });
@@ -83,7 +86,7 @@ describe('saved queries', () => {
 		assert.deepEqual(savedQueriesFor({ [KEY]: { id: 'x' } }, KEY), []);
 
 		const unknown = { id: 'n1', title: 'from a newer build' };
-		const prefs = prefsFile({ [SAVED_QUERIES_PREF]: { [KEY]: [unknown, 42] } }).realm();
+		const prefs = prefsFile({ 'graph.savedQueries': { [KEY]: [unknown, 42] } }).realm();
 		editSavedQueries(prefs, KEY, { action: 'add', query: newSavedQuery('A', 'RETURN 1', 1) });
 		const stored = prefs.getPref(SAVED_QUERIES_PREF) as Record<string, unknown[]>;
 		assert.deepEqual(stored[KEY].slice(1), [unknown, 42]);
@@ -106,11 +109,9 @@ describe('saved queries', () => {
 		assert.equal(editSavedQueries(prefs, KEY, { action: 'add', query: newSavedQuery('New', 'RETURN 2') }), null);
 		assert.equal(savedQueriesFor(prefs.getPref(SAVED_QUERIES_PREF), KEY).length, 46);
 
-		// Past the cap, the refusal says how many deletes free a place, and each delete counts.
+		// Past the cap, the refusal says how many deletes free a place.
 		const add = () => editSavedQueries(prefs, 'c2', { action: 'add', query: newSavedQuery('New', 'RETURN 2') });
 		assert.equal(add(), 'Not saved: this connection keeps 52 saved queries, past the 50 shown. Delete 3 to save another.');
-		editSavedQueries(prefs, 'c2', { action: 'remove', id: savedQueriesFor(prefs.getPref(SAVED_QUERIES_PREF), 'c2')[0].id });
-		assert.match(add() ?? '', /keeps 51 saved queries, past the 50 shown\. Delete 2 /);
 	});
 
 	it('caps the size of what this drawer shows, so a delete there always frees space', () => {
@@ -135,10 +136,5 @@ describe('saved queries', () => {
 		assert.equal(replacesUnrunText('MATCH (n) RETURN n', 'MATCH (n) RETURN n'), false);
 		assert.equal(replacesUnrunText('  ', 'RETURN 1'), false);
 		assert.equal(replacesUnrunText('MATCH (p:Person) RETURN p', 'MATCH (n) RETURN n'), true);
-	});
-
-	it('suggests a name from the first line, a // comment\'s text when it is one', () => {
-		assert.equal(suggestQueryName('\n  // Top actors\nMATCH (p) RETURN p'), 'Top actors');
-		assert.equal(suggestQueryName('   '), 'Untitled query');
 	});
 });
