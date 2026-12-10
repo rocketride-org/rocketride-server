@@ -3933,17 +3933,59 @@ class FileLint:
                 else:
                     todo.extend((sub, True) for sub in ast.iter_child_nodes(child))
 
-        mine = list(own_scope(method))
-        declared = {name for sub in mine if isinstance(sub, ast.Global) for name in sub.names}
-        local = {a.arg for a in ast.walk(method.args) if isinstance(a, ast.arg)}
-        closures: Set[str] = set()
-        for sub in mine:
-            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id not in declared:
-                local.add(sub.id)
-            elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                local.add(sub.name)
-                if not isinstance(sub, ast.ClassDef) and uses_self(sub):
-                    closures.add(sub.name)
+        def bindings(scope: ast.AST) -> Tuple[List[ast.AST], Set[str], Set[str]]:
+            """A function's own nodes, the names it declares global, and the names it binds itself."""
+            nodes = list(own_scope(scope))
+            declared = {name for sub in nodes if isinstance(sub, ast.Global) for name in sub.names}
+            # A nonlocal name is the enclosing function's, so it is looked up there, never bound here
+            outer = {name for sub in nodes if isinstance(sub, ast.Nonlocal) for name in sub.names}
+            local = {a.arg for a in ast.walk(scope.args) if isinstance(a, ast.arg)}
+            for sub in nodes:
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id not in declared | outer:
+                    local.add(sub.id)
+                elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    local.add(sub.name)
+            return nodes, declared, local
+
+        mine, declared, local = bindings(method)
+        closures = {
+            sub.name for sub in mine if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and uses_self(sub)
+        }
+
+        # Each function (and lambda) under the method, with what it binds and the function it sits in, and for
+        # every node the function whose own scope holds it. A store in a nested function is resolved with that
+        # function's bindings first, then each enclosing one's, out to the method: its own `BINDINGS = []` makes
+        # its BINDINGS.append(self) a local store, and its own `global BINDINGS` makes it the module's whatever
+        # the method binds. A header (decorator, default) belongs to the function it is written in, which is
+        # walked first, so the first owner recorded stands. A node in a nested class's body has no owner here
+        # and is read with the method's bindings
+        scopes: Dict[int, Tuple[Set[str], Set[str], Optional[ast.AST]]] = {}
+        owner: Dict[int, ast.AST] = {}
+        todo: List[Tuple[ast.AST, Optional[ast.AST]]] = [(method, None)]
+        while todo:
+            scope, enclosing = todo.pop()
+            nodes, names_declared, names_local = (mine, declared, local) if scope is method else bindings(scope)
+            scopes[id(scope)] = (names_declared, names_local, enclosing)
+            for sub in nodes:
+                owner.setdefault(id(sub), scope)
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    todo.append((sub, scope))
+
+        def declared_at(node: ast.AST) -> Set[str]:
+            """The names the function whose own scope holds ``node`` declares global."""
+            return scopes[id(owner.get(id(node), method))][0]
+
+        def module_name_at(name: str, node: ast.AST) -> bool:
+            """Whether ``name`` read at ``node`` is the module's: no function from node's own out to the method binds it."""
+            scope: Optional[ast.AST] = owner.get(id(node), method)
+            while scope is not None:
+                names_declared, names_local, scope_enclosing = scopes[id(scope)]
+                if name in names_declared:
+                    return True
+                if name in names_local:
+                    return False
+                scope = scope_enclosing
+            return True
 
         def holds_self(value: Optional[ast.AST]) -> Optional[str]:
             """What of the instance a stored value carries, or None."""
@@ -3982,7 +4024,7 @@ class FileLint:
                     return f'self.{chain[0]}' if chain and chain[0] in ('IGlobal', 'IEndpoint', '__class__') else None
                 if root.id == cls.name:
                     return f'the class {cls.name}'
-                if root.id in module and (root.id not in local or root.id in declared):
+                if root.id in module and module_name_at(root.id, root):
                     return f'the module name {root.id}'
             if isinstance(root, ast.Call) and call_name(root) == 'type' and root.args and uses_self(root.args[0]):
                 return 'type(self)'
@@ -4015,7 +4057,7 @@ class FileLint:
                     if not carried:
                         continue
                     if isinstance(target, ast.Name):
-                        where = f'the module global {target.id}' if target.id in declared else None
+                        where = f'the module global {target.id}' if target.id in declared_at(target) else None
                     elif isinstance(target, (ast.Attribute, ast.Subscript)):
                         where = shared(target.value)
                     else:
