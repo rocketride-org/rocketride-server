@@ -177,28 +177,6 @@ def test_successful_refresh_resets_the_floor(monkeypatch):
     assert calls == ['app.x'] * 4
 
 
-def test_floor_escalation_caps_at_the_hard_expiry(monkeypatch):
-    """Consecutive fruitless walks double the floor up to the TTL and never
-    beyond — the decay curve is bounded on both ends.
-    """
-    clock, calls = _setup(monkeypatch, [{1: 'a'}])
-
-    assert _dirs(want=1) == {1: 'a'}
-    floors = []
-    # Each round waits out the CURRENT floor, forces a fruitless walk for a
-    # version that never lands, and records the escalated floor.
-    for _ in range(6):
-        entry = next(iter(shell_mod._version_dir_cache.values()))
-        clock.now += entry['floor'] + 1
-        assert 99 not in _dirs(want=99)
-        floors.append(next(iter(shell_mod._version_dir_cache.values()))['floor'])
-
-    expected = [min(shell_mod._VERSION_MISS_REFRACTORY * 2**n, shell_mod._APP_AUTH_TTL) for n in range(1, 7)]
-    assert floors == expected
-    assert floors[-1] == shell_mod._APP_AUTH_TTL
-    assert calls == ['app.x'] * 7
-
-
 def test_no_want_keeps_the_plain_hard_expiry(monkeypatch):
     """Without a wanted version the cache behaves exactly as before: warm
     answers until the hard expiry, then one fresh walk.

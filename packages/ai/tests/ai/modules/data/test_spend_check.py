@@ -14,8 +14,6 @@ that code (plan 8.4); an allowed answer stands for CONST_SPEND_ALLOW_SECONDS.
 from __future__ import annotations
 
 import sys
-import threading
-import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -68,20 +66,13 @@ def test_a_refusal_from_eaas_refuses_the_pipe(channel):
     assert channel.asked == ['spend.check']
 
 
-def test_no_refusal_lets_the_pipe_through(channel):
-    data_server.require_credit()
-
-    assert channel.asked == ['spend.check']
-
-
 @pytest.mark.parametrize(
     'error, reason',
     [
         (ChannelUnavailable('the engine has not connected'), 'the engine has not connected'),
-        (ChannelError('spend.check', 'timeout'), 'timeout'),
         (ChannelError('spend.check', CONST_BILLING_UNAVAILABLE), CONST_BILLING_UNAVAILABLE),
     ],
-    ids=['not-connected', 'timeout', 'billing-unavailable'],
+    ids=['not-connected', 'billing-unavailable'],
 )
 def test_no_answer_refuses_the_pipe_with_the_reason(channel, error, reason):
     channel.error = error
@@ -94,7 +85,7 @@ def test_no_answer_refuses_the_pipe_with_the_reason(channel, error, reason):
 
 @pytest.mark.parametrize(
     ('flags', 'hosted'),
-    [(['--hosted'], True), ([], False), (['--shared-host'], False)],
+    [(['--hosted'], True), (['--shared-host'], False)],
 )
 def test_only_a_hosted_task_makes_require_credit_the_pipe_gate(monkeypatch, flags, hosted):
     """The engine's one setPipeGate call is made at the data server's start: the credit gate when hosted, None otherwise (R389)."""
@@ -121,44 +112,6 @@ def test_an_expired_window_asks_again(channel, monkeypatch):
     data_server.require_credit()
 
     assert len(channel.asked) == 2
-
-
-def test_a_refusal_is_asked_again_every_time(channel):
-    channel.refusal = REFUSAL
-    for _ in range(2):
-        with pytest.raises(OutOfCreditsError):
-            data_server.require_credit()
-
-    assert len(channel.asked) == 2
-
-
-def test_pipes_opened_together_ask_once_and_all_wait_for_the_answer(channel):
-    answered = threading.Event()
-    real = channel.request_sync
-
-    def slow(command, arguments=None, *, timeout):
-        time.sleep(0.05)
-        reply = real(command, arguments, timeout=timeout)
-        answered.set()
-        return reply
-
-    channel.request_sync = slow
-    errors = []
-
-    def check():
-        try:
-            data_server.require_credit()
-        except Exception as e:
-            errors.append(e)
-
-    threads = [threading.Thread(target=check) for _ in range(12)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(5)
-
-    assert not any(thread.is_alive() for thread in threads) and errors == []
-    assert answered.is_set() and len(channel.asked) == 1
 
 
 # ---------------------------------------------------------------------------

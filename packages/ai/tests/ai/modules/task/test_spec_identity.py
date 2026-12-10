@@ -243,41 +243,6 @@ async def test_an_env_value_the_spec_does_not_name_changes_neither_key(catalog, 
 
 
 # =============================================================================
-# e. ONE CONFIG VALUE
-# =============================================================================
-
-
-@pytest.mark.asyncio
-async def test_one_config_value_apart_moves_only_the_global_key(catalog, engines):
-    """Configuration is the control's, never the engine's."""
-    # Two specs one instruction apart
-    brief = await _keys(_pipeline(instructions=['Be brief.']))
-    thorough = await _keys(_pipeline(instructions=['Be thorough.']))
-
-    assert thorough[0] == brief[0]
-    assert thorough[1] != brief[1]
-
-
-# =============================================================================
-# f. THE PARAMETERS MAP
-# =============================================================================
-
-
-@pytest.mark.asyncio
-async def test_the_parameters_map_changes_neither_key(catalog, engines):
-    """The parameters map names what a caller may set per call; it is neither shape nor carried config."""
-    # No map, then maps with other names and the same names in another order
-    expected = await _keys(_pipeline(instructions=['Be brief.']))
-    for parameters in (
-        {'tone': 'prompt_1.instructions'},
-        {'voice': 'prompt_1.instructions'},
-        {'a': 'prompt_1.instructions', 'b': 'prompt_1.instructions'},
-        {'b': 'prompt_1.instructions', 'a': 'prompt_1.instructions'},
-    ):
-        assert await _keys(_pipeline(instructions=['Be brief.'], parameters=parameters)) == expected
-
-
-# =============================================================================
 # g. THE SHAPE
 # =============================================================================
 

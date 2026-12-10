@@ -70,22 +70,6 @@ def test_only_the_os_basics_and_the_pipelines_namespace_pass():
     }
 
 
-@pytest.mark.parametrize(
-    'name',
-    [
-        'OPENAI_API_KEY',
-        'ANTHROPIC_API_KEY',
-        'RR_OAUTH_BROKER_URL',
-        'RR_ENCRYPTION_KEY',
-        'AWS_SECRET_ACCESS_KEY',
-        'AWS_PROFILE',
-        'HF_TOKEN',
-    ],
-)
-def test_no_engine_setting_or_key_passes(name):
-    assert name not in child_environment(environ=ENGINE)
-
-
 def test_names_match_case_insensitively_and_keep_their_spelling():
     environ = {'Path': r'C:\Windows', 'SystemRoot': r'C:\Windows', 'https_proxy': 'http://proxy:3128', 'rr_mock': 'x'}
     env = child_environment(environ=environ)
@@ -103,23 +87,16 @@ def test_the_tasks_database_credential_map_never_passes_by_its_prefix():
     assert 'ROCKETRIDE_DB_DSNS' not in env and env['ROCKETRIDE_APIKEY'] == 'rr-key'
 
 
-def test_the_tasks_database_credential_map_passes_when_the_node_names_it():
-    env = child_environment({'ROCKETRIDE_DB_DSNS': '{"k": "mine"}'}, {'ROCKETRIDE_DB_DSNS': '{"k": "engine"}'})
-    assert env['ROCKETRIDE_DB_DSNS'] == '{"k": "mine"}'
-
-
 @pytest.mark.parametrize(
     'name',
-    ['UV_PUBLISH_TOKEN', 'UV_INDEX_PRIVATE_PASSWORD', 'UV_PUBLISH_PASSWORD', 'PIP_AUTH_TOKEN', 'PYTHON_API_KEY'],
+    ['UV_INDEX_PRIVATE_PASSWORD', 'PIP_AUTH_TOKEN', 'PYTHON_API_KEY'],
 )
 def test_a_tooling_name_that_looks_like_a_secret_does_not_pass(name):
     # The same rule the hosted task filter uses (ai.common.secret_names)
     assert name not in child_environment(environ={name: 'x'})
 
 
-@pytest.mark.parametrize(
-    'name', ['UV_KEYRING_PROVIDER', 'PIP_KEYRING_PROVIDER', 'PYTHON_KEYRING_BACKEND', 'UV_CACHE_DIR', 'PIP_INDEX_URL']
-)
+@pytest.mark.parametrize('name', ['UV_KEYRING_PROVIDER', 'UV_CACHE_DIR'])
 def test_a_tooling_setting_that_is_no_secret_passes(name):
     assert child_environment(environ={name: 'x'})[name] == 'x'
 

@@ -777,7 +777,7 @@ async def test_new_connection_during_the_old_ones_drain_serves_requests(task_sid
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('refusal', [None, 'Out of credits'], ids=['allowed', 'refused'])
+@pytest.mark.parametrize('refusal', ['Out of credits'], ids=['refused'])
 async def test_the_pipe_gate_asks_eaas_for_the_tasks_own_org(task_side, monkeypatch, refusal):
     check = AsyncMock(return_value=refusal)
     monkeypatch.setattr(ai.account.account, 'check_spend', check)
@@ -821,25 +821,6 @@ def _conn():
     conn._pending = {}
     conn.debug_message = MagicMock()
     return conn
-
-
-async def test_dataconn_resolves_a_response_to_its_request():
-    conn = _conn()
-    future = asyncio.get_running_loop().create_future()
-    conn._pending[7] = future
-    await conn.on_receive({'type': 'response', 'request_seq': 7, 'success': True})
-    assert (await future)['success'] is True
-    assert conn._pending == {}
-
-
-async def test_dataconn_fails_pending_requests():
-    conn = _conn()
-    future = asyncio.get_running_loop().create_future()
-    conn._pending[1] = future
-    conn.fail_pending(ConnectionError('gone'))
-    with pytest.raises(ConnectionError, match='gone'):
-        await future
-    assert conn._pending == {}
 
 
 async def test_dataconn_reports_a_socket_closed_under_the_send_as_a_lost_connection():

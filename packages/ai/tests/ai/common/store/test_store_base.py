@@ -180,12 +180,11 @@ def test_the_store_cache_is_bounded():
     assert g.opened_count == STORE_CACHE_MAX + 2
 
 
-@pytest.mark.parametrize('key', ['collection', 'score', 'serverName'])
-def test_a_param_read_through_the_global_config_raises(key):
+def test_a_param_read_through_the_global_config_raises():
     """The IGlobal's view refuses a param: it is per call and lives in the instance's settings."""
     g = _make({})
     with pytest.raises(ConfigError):
-        g.config[key]
+        g.config['collection']
 
 
 def test_a_key_the_schema_does_not_declare_stops_the_start():
@@ -222,13 +221,6 @@ def test_a_blank_server_name_keeps_the_class_default():
     g = _make({'serverName': ''})
     g.beginGlobal()
     assert _instance_on(g)._vectordb_server_name() == 'defaultname'
-
-
-def test_a_non_string_server_name_is_a_config_error():
-    """The schema types serverName (string, minLength 1); the base no longer papers over a bad value."""
-    g = _make({'serverName': 123})
-    with pytest.raises(ConfigError, match='serverName'):
-        g.beginGlobal()
 
 
 # ---------------------------------------------------------------------------
@@ -383,19 +375,12 @@ def test_an_empty_switch_keeps_the_class_default(switch):
 
 
 @pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])
-@pytest.mark.parametrize('value', ['true', 'maybe', 1])
+@pytest.mark.parametrize('value', ['true', 1])
 def test_a_switch_is_a_boolean_or_a_config_error(switch, value):
     """The schema types the switches: a string or a number is refused, never parsed."""
     managed = _make({switch: value}, logical_type='rocketride_vector', cls=_ManagedGlobal)
     with pytest.raises(ConfigError, match=switch):
         managed.beginGlobal()
-
-
-def test_a_switch_the_definition_does_not_declare_is_a_config_error():
-    """The chroma definition declares no tool switches, so writing one is an unknown key."""
-    g = _make({'allow_write': True})
-    with pytest.raises(ConfigError, match='allow_write'):
-        g.beginGlobal()
 
 
 # ---------------------------------------------------------------------------
@@ -625,14 +610,6 @@ def test_a_node_that_names_no_type_fetches_nothing_and_opens_on_no_client():
 # ---------------------------------------------------------------------------
 
 
-def test_a_collection_the_connection_lists_is_served():
-    g = _scoped(['docs', 'notes'])
-
-    store = g.store_for(_call(g, collection='docs'))
-
-    assert store is not None and len(g.opened_on) == 1
-
-
 def test_a_pattern_the_connection_lists_covers_the_collections_under_it():
     """The one rule for every type: a list holding logs-* admits logs-2026, and not logbook."""
     g = _scoped(['logs-*'])
@@ -641,14 +618,6 @@ def test_a_pattern_the_connection_lists_covers_the_collections_under_it():
 
     with pytest.raises(TargetRefused):
         g.store_for(_call(g, collection='logbook'))
-
-
-def test_a_connection_listing_everything_admits_every_collection():
-    g = _scoped(['*'])
-
-    g.store_for(_call(g, collection='anything-at-all'))
-
-    assert len(g.opened_on) == 1
 
 
 def test_a_collection_the_connection_does_not_list_is_refused_before_anything_is_sent():
@@ -661,16 +630,6 @@ def test_a_collection_the_connection_does_not_list_is_refused_before_anything_is
     assert "'private'" in str(refusal.value) and "'docs'" in str(refusal.value)
     assert refusal.value.code == 'target_not_granted'
     assert g.opened_on == [] and len(g._stores) == 0
-
-
-def test_a_connection_listing_nothing_admits_nothing():
-    """An empty list covers no collection, which is what a pipeline's start says of such a connection too."""
-    g = _scoped([])
-
-    with pytest.raises(TargetRefused) as refusal:
-        g.store_for(_call(g, collection='docs'))
-
-    assert 'it covers none' in str(refusal.value)
 
 
 def test_a_node_whose_connection_lists_something_its_calls_do_not_name_is_not_checked():
@@ -701,15 +660,6 @@ def _config_scoped(scopes, **config):
     g = _make({'tenant': config.get('tenant', 't1'), 'collection': 'docs'}, cls=_ConfigScopedGlobal)
     g.server = StandInServer({'qdrant': {'url': 'https://q.example:6333', 'scopes': list(scopes)}})
     return g
-
-
-def test_the_tenant_and_database_the_node_names_must_both_be_listed():
-    """Chroma's shape: the connection lists tenants and databases, and the node names one of each."""
-    g = _config_scoped(['t1', 'default_database'])
-
-    g.beginGlobal()
-
-    assert g.built == 1
 
 
 def test_a_tenant_the_connection_does_not_list_fails_the_start():

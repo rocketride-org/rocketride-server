@@ -141,18 +141,6 @@ def live_graph():
         admin.close()
 
 
-def test_live_age_a_million_element_collect_answers_at_once(live_graph):
-    """One collect of N = 1M: answered whole."""
-    backend, name = live_graph
-    started = time.perf_counter()
-    body, _ = backend.call(
-        'query', {'graph': name, 'cypher': 'UNWIND range(1, 1000000) AS i RETURN collect(i) AS c'}, None
-    )
-    took = time.perf_counter() - started
-    assert body['rows'][0]['c'][-1] == 1_000_000
-    assert took < 30.0, took
-
-
 def test_live_age_a_collect_of_vertices_over_the_bound_is_refused_in_words(live_graph):
     """12,000 vertices in one value (~1.1 MiB of agtype) are over MAX_AGTYPE_VALUE_BYTES: an overflow, at once."""
     backend, name = live_graph

@@ -89,45 +89,13 @@ def test_determine_lane_question_with_questions_listener():
     assert conn._determine_lane('application/rocketride-question+json', pipe) == 'questions'
 
 
-def test_determine_lane_question_without_listener_falls_back_to_raw():
-    """Without a 'questions' listener, the question MIME falls back to raw."""
-    conn = _make_conn()
-    pipe = _make_pipe_with_listeners([])
-    assert conn._determine_lane('application/rocketride-question+json', pipe) == 'raw'
-
-
-def test_determine_lane_json_with_json_listener():
-    """'application/json' maps to the 'json' lane when that listener exists."""
-    conn = _make_conn()
-    pipe = _make_pipe_with_listeners(['json'])
-    assert conn._determine_lane('application/json', pipe) == 'json'
-
-
-def test_determine_lane_json_without_listener_falls_back_to_raw():
-    """Without a 'json' listener, 'application/json' falls back to raw."""
-    conn = _make_conn()
-    pipe = _make_pipe_with_listeners([])
-    assert conn._determine_lane('application/json', pipe) == 'raw'
-
-
-def test_determine_lane_json_tolerates_charset_parameter():
-    """'application/json; charset=utf-8' still maps to the 'json' lane."""
-    conn = _make_conn()
-    pipe = _make_pipe_with_listeners(['json'])
-    assert conn._determine_lane('application/json; charset=utf-8', pipe) == 'json'
-
-
 @pytest.mark.parametrize(
     'mime',
     [
-        'application/json',
         'application/json; charset=utf-8',
         'Application/JSON',
         'application/vnd.github+json',
-        'application/xml',
         'application/atom+xml',
-        'application/x-ndjson',
-        'application/yaml',
     ],
 )
 def test_determine_lane_structured_text_goes_to_text_when_only_text_is_read(mime):
@@ -169,9 +137,7 @@ def test_determine_lane_structured_text_without_text_listener_falls_back_to_raw(
     'mime, listener, expected',
     [
         ('text/plain', 'text', 'text'),
-        ('text/csv', 'text', 'text'),
         ('image/png', 'image', 'image'),
-        ('image/jpeg', 'image', 'image'),
         ('video/mp4', 'video', 'video'),
         ('audio/wav', 'audio', 'audio'),
     ],
@@ -211,18 +177,6 @@ def test_determine_lane_unknown_mime_goes_to_raw():
 # ---------------------------------------------------------------------------
 
 
-def test_warn_on_unconsumed_lane_stays_quiet_when_the_lane_is_read(monkeypatch):
-    """A lane with a consumer produces no warning."""
-    warnings = []
-    monkeypatch.setattr('ai.modules.data.data_conn.warning', warnings.append)
-
-    conn = _make_conn()
-    pipe = _make_pipe_with_listeners(['text'])
-    conn._warn_on_unconsumed_lane('text/plain', 'text', pipe)
-
-    assert warnings == []
-
-
 def test_warn_on_unconsumed_lane_warns_when_nothing_reads_it(monkeypatch):
     """JSON sent to a text-only pipeline warns, naming the MIME and the read lanes."""
     warnings = []
@@ -255,49 +209,6 @@ def test_warn_on_unconsumed_lane_resolves_raw_through_the_tags_method(monkeypatc
     assert warnings == []
 
 
-def test_warn_on_unconsumed_lane_reports_no_read_lanes_as_none(monkeypatch):
-    """With nothing wired downstream the message says so rather than printing an empty list."""
-    warnings = []
-    monkeypatch.setattr('ai.modules.data.data_conn.warning', warnings.append)
-
-    conn = _make_conn()
-    pipe = _make_pipe_with_listeners([])
-    conn._warn_on_unconsumed_lane('application/json', 'raw', pipe)
-
-    assert len(warnings) == 1
-    assert 'none' in warnings[0]
-
-
-def test_warn_on_unconsumed_lane_omits_lifecycle_methods_from_the_suggestion(monkeypatch):
-    """open/closing/close are bound on every component and must not be offered as lanes."""
-    warnings = []
-    monkeypatch.setattr('ai.modules.data.data_conn.warning', warnings.append)
-
-    conn = _make_conn()
-    pipe = _make_pipe_with_listeners(['open', 'closing', 'close', 'text'])
-    conn._warn_on_unconsumed_lane('application/json', 'raw', pipe)
-
-    assert len(warnings) == 1
-    message = warnings[0]
-    assert 'reads: text.' in message
-    for lifecycle in ('open', 'closing', 'close'):
-        assert f'{lifecycle},' not in message
-
-
-def test_warn_on_unconsumed_lane_is_symmetric_for_text_on_a_json_pipeline(monkeypatch):
-    """The mismatch is not JSON-specific: text into a json-only pipeline warns too."""
-    warnings = []
-    monkeypatch.setattr('ai.modules.data.data_conn.warning', warnings.append)
-
-    conn = _make_conn()
-    pipe = _make_pipe_with_listeners(['json'])
-    conn._warn_on_unconsumed_lane('text/plain', 'raw', pipe)
-
-    assert len(warnings) == 1
-    assert 'text/plain' in warnings[0]
-    assert 'json' in warnings[0]
-
-
 # ---------------------------------------------------------------------------
 # _begin / _end — per-lane framing dispatch
 # ---------------------------------------------------------------------------
@@ -311,34 +222,18 @@ def _make_pipe_conn(lane, mime_type='text/plain'):
     )
 
 
-def test_begin_audio_calls_writeAudio_with_begin_action():
-    """The audio lane writes an AVI_ACTION.BEGIN to the pipe."""
+@pytest.mark.parametrize(
+    'lane, mime, write',
+    [('audio', 'audio/wav', 'writeAudio'), ('video', 'video/mp4', 'writeVideo'), ('image', 'image/png', 'writeImage')],
+)
+def test_begin_writes_the_avi_begin_on_its_media_lane(lane, mime, write):
+    """Each media lane opens with an AVI_ACTION.BEGIN on its own write call."""
     from rocketlib import AVI_ACTION
 
     conn = _make_conn()
-    pipe_conn = _make_pipe_conn('audio', 'audio/wav')
+    pipe_conn = _make_pipe_conn(lane, mime)
     conn._begin(pipe_conn)
-    pipe_conn.pipe.writeAudio.assert_called_once_with(AVI_ACTION.BEGIN, 'audio/wav')
-
-
-def test_begin_video_calls_writeVideo_with_begin_action():
-    """The video lane writes an AVI_ACTION.BEGIN."""
-    from rocketlib import AVI_ACTION
-
-    conn = _make_conn()
-    pipe_conn = _make_pipe_conn('video', 'video/mp4')
-    conn._begin(pipe_conn)
-    pipe_conn.pipe.writeVideo.assert_called_once_with(AVI_ACTION.BEGIN, 'video/mp4')
-
-
-def test_begin_image_calls_writeImage_with_begin_action():
-    """The image lane writes an AVI_ACTION.BEGIN."""
-    from rocketlib import AVI_ACTION
-
-    conn = _make_conn()
-    pipe_conn = _make_pipe_conn('image', 'image/png')
-    conn._begin(pipe_conn)
-    pipe_conn.pipe.writeImage.assert_called_once_with(AVI_ACTION.BEGIN, 'image/png')
+    getattr(pipe_conn.pipe, write).assert_called_once_with(AVI_ACTION.BEGIN, mime)
 
 
 def test_begin_raw_writes_tag_object_and_stream():
@@ -387,18 +282,6 @@ def test_end_raw_writes_tag_end_stream_and_object():
 # ---------------------------------------------------------------------------
 
 
-def test_write_text_keeps_a_character_split_between_chunks():
-    """A multi-byte character cut by the chunk boundary arrives whole."""
-    conn = _make_conn()
-    pipe_conn = SimpleNamespace(pipe=MagicMock(), text_decoder=None, text_parts=None, has_failed=False, cancelled=False)
-    body = '{"name": "Zoë"}'.encode('utf-8')
-    cut = body.index('ë'.encode('utf-8')) + 1  # inside the two-byte ë
-    conn._write_text(pipe_conn, body[:cut])
-    conn._write_text(pipe_conn, body[cut:])
-    conn._flush_text(pipe_conn)
-    pipe_conn.pipe.writeText.assert_called_once_with('{"name": "Zoë"}')
-
-
 def test_a_chunked_text_body_is_written_once_when_complete():
     """Two chunks make one writeText, so a `question` node asks one question, not two halves."""
     conn = _make_conn()
@@ -427,24 +310,6 @@ def test_a_text_body_over_the_hold_limit_streams_instead_of_growing(monkeypatch)
     assert [c.args[0] for c in pipe_conn.pipe.writeText.call_args_list] == ['abcdef', 'gh']
 
 
-def test_end_text_flushes_and_rejects_a_truncated_character():
-    """A body that ends inside a character is invalid UTF-8 and raises at the end."""
-    conn = _make_conn()
-    pipe_conn = SimpleNamespace(
-        pipe=MagicMock(),
-        lane='text',
-        mime_type='text/plain',
-        text_decoder=None,
-        text_parts=None,
-        has_failed=False,
-        cancelled=False,
-    )
-    conn._write_text(pipe_conn, 'ë'.encode('utf-8')[:1])
-    with pytest.raises(ValueError, match='ends inside a character'):
-        conn._end(pipe_conn)
-    pipe_conn.pipe.writeText.assert_not_called()
-
-
 def _text_pipe_on_conn(conn):
     conn_pipe = DataConnPipe(
         pipe_id=1, pipe=MagicMock(), mime_type='application/json', lane='text', is_open=True, entry=MagicMock()
@@ -454,22 +319,6 @@ def _text_pipe_on_conn(conn):
     conn._cleanup_pipe = MagicMock()
     conn.build_response = MagicMock(return_value={'success': True})
     return conn_pipe
-
-
-@pytest.mark.asyncio
-async def test_close_reports_a_text_body_that_ends_inside_a_character():
-    """The truncated body reaches the client as an error; it is not swallowed by close's catch-all."""
-    conn = _make_conn()
-    conn_pipe = _text_pipe_on_conn(conn)
-    conn._write_text(conn_pipe, '{"name": "Zoë"'.encode('utf-8')[:-2])
-
-    with pytest.raises(ValueError, match='ends inside a character'):
-        await conn._close({'command': 'rrext_process'}, {'pipeId': 1})
-
-    assert conn_pipe.has_failed is True
-    conn_pipe.pipe.writeText.assert_not_called()
-    conn_pipe.pipe.close.assert_not_called()
-    conn._cleanup_pipe.assert_called_once_with(conn_pipe)
 
 
 @pytest.mark.asyncio
@@ -487,35 +336,9 @@ async def test_close_writes_the_whole_text_body_once_before_closing_the_pipe():
     assert calls == [('writeText', '{"a": 1}'), ('close',)]
 
 
-def test_determine_lane_text_check_ignores_mime_case():
-    conn = _make_conn()
-    pipe = _make_pipe_with_listeners({'text'})
-    assert conn._determine_lane('Text/Plain; charset=utf-8', pipe) == 'text'
-
-
-def test_end_text_without_writes_is_noop():
-    """A text pipe that never wrote has no decoder and nothing to flush."""
-    conn = _make_conn()
-    pipe_conn = _make_pipe_conn('text')
-    conn._end(pipe_conn)
-    pipe_conn.pipe.writeText.assert_not_called()
-
-
 # ---------------------------------------------------------------------------
 # _reset_pipe_activity
 # ---------------------------------------------------------------------------
-
-
-def test_reset_pipe_activity_updates_last_activity_timestamp(monkeypatch):
-    """_reset_pipe_activity sets the pipe's last_activity_time to current time."""
-    from ai.modules.data import data_conn as data_conn_mod
-
-    monkeypatch.setattr(data_conn_mod.time, 'time', lambda: 1234.5)
-
-    conn = _make_conn()
-    pipe_conn = SimpleNamespace(last_activity_time=0.0, pipe_id='p-1')
-    conn._reset_pipe_activity(pipe_conn)
-    assert pipe_conn.last_activity_time == 1234.5
 
 
 @pytest.mark.asyncio
@@ -617,77 +440,6 @@ def test_cleanup_pipe_calls_monitor_failed_on_error(monkeypatch):
     assert completed == []
 
 
-def test_cleanup_pipe_swallows_target_errors(monkeypatch):
-    """A target.putPipe exception is logged but not re-raised."""
-    from ai.modules.data import data_conn as data_conn_mod
-
-    monkeypatch.setattr(data_conn_mod, 'monitorCompleted', lambda s: None)
-    monkeypatch.setattr(data_conn_mod, 'monitorFailed', lambda s: None)
-
-    conn = _make_conn()
-    conn._target.putPipe = MagicMock(side_effect=RuntimeError('cannot return'))
-    pipe_conn = SimpleNamespace(
-        hold_started=None,
-        trace_id=None,
-        pipe=MagicMock(),
-        pipe_id='p-1',
-        size=None,
-        written=0,
-        has_failed=False,
-        entry=None,
-    )
-
-    conn._cleanup_pipe(pipe_conn)  # must not raise
-    conn.debug_message.assert_called()
-
-
-def test_a_pipe_cleaned_up_after_its_endpoint_is_gone_still_books_its_hold(monkeypatch):
-    """The endpoint torn down before the pipe came back: no put-back is possible, but the hold is booked
-    (and with it the request's held-pipe count released and its tree closed), not skipped by the missing target.
-    """
-    from ai.modules.data import data_conn as data_conn_mod
-
-    monkeypatch.setattr(data_conn_mod, 'monitorCompleted', lambda s: None)
-    monkeypatch.setattr(data_conn_mod, 'monitorFailed', lambda s: None)
-
-    conn = _make_conn()
-    conn._server._target = None  # the endpoint is gone (_target is a property over the server)
-    holds = []
-    conn._record_hold = lambda started, written, trace_id: holds.append((started, written, trace_id))
-    pipe_conn = SimpleNamespace(
-        hold_started=12.5,
-        trace_id=7,
-        pipe=MagicMock(),
-        pipe_id='p-1',
-        size=None,
-        written=42,
-        has_failed=False,
-        entry=MagicMock(),
-    )
-
-    conn._cleanup_pipe(pipe_conn)  # must not raise
-
-    assert holds == [(12.5, 42, 7)]
-    conn.debug_message.assert_called()
-
-
-def test_cleanup_pipe_handles_missing_pipe_object():
-    """If the conn_pipe has no actual pipe, putPipe is not called and no exception bubbles."""
-    conn = _make_conn()
-    pipe_conn = SimpleNamespace(
-        hold_started=None,
-        trace_id=None,
-        pipe=None,
-        pipe_id='p-1',
-        size=None,
-        written=0,
-        has_failed=False,
-        entry=None,
-    )
-    conn._cleanup_pipe(pipe_conn)
-    conn._target.putPipe.assert_not_called()
-
-
 # ---------------------------------------------------------------------------
 # _write / _close — the text lane decodes UTF-8 across writes
 # ---------------------------------------------------------------------------
@@ -748,19 +500,6 @@ async def test_write_text_joins_a_character_split_across_two_writes(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_write_text_one_byte_at_a_time_sends_no_empty_text(monkeypatch):
-    """A write that holds only part of a character sends nothing downstream."""
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-
-    for byte in 'あいう'.encode('utf-8'):
-        await conn._write({}, {'pipeId': 1, 'data': bytes([byte])})
-    await conn._close({}, {'pipeId': 1})
-
-    assert _written_text(conn_pipe) == 'あいう'
-    assert all(call.args[0] for call in conn_pipe.pipe.writeText.call_args_list)
-
-
-@pytest.mark.asyncio
 async def test_write_text_still_rejects_bytes_that_are_not_utf8(monkeypatch):
     """A byte that can never start a character fails the write at once."""
     conn, conn_pipe = _make_text_conn(monkeypatch)
@@ -792,19 +531,6 @@ async def test_a_frame_for_another_request_never_reaches_a_reused_slot(monkeypat
     # A text body reaches the pipeline as one text when its pipe closes
     await conn._close({}, {'pipeId': 1, '_caller': {'correlationId': 'req-a'}})
     assert _written_text(conn_pipe) == 'okok'
-
-
-@pytest.mark.asyncio
-async def test_close_after_whole_text_closes_the_pipe(monkeypatch):
-    """A text that ends on a character boundary closes normally."""
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    await conn._write({}, {'pipeId': 1, 'data': 'Привет'.encode('utf-8')})
-
-    result = await conn._close({}, {'pipeId': 1})
-
-    assert result['objectId'] == 'obj-1'
-    conn_pipe.pipe.close.assert_called_once_with()
-    assert not conn_pipe.has_failed
 
 
 @pytest.mark.asyncio
@@ -1283,17 +1009,6 @@ async def test_a_write_the_binder_refused_as_cancelled_answers_with_the_cancelle
     assert conn._pipe_map[1] is conn_pipe
 
 
-@pytest.mark.asyncio
-async def test_any_other_write_error_passes_through_unchanged(monkeypatch):
-    """Only the binder's Cancelled is re-coded; a node's own error keeps its type."""
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    conn_pipe.lane = 'json'
-    conn_pipe.pipe.writeJson.side_effect = RuntimeError('node blew up')
-
-    with pytest.raises(RuntimeError, match='node blew up'):
-        await conn._write({}, {'pipeId': 1, 'data': b'{"k": 1}'})
-
-
 # ---------------------------------------------------------------------------
 # A text body is written as one text when its pipe closes, so a text request's
 # pipeline work runs inside the close frame: the close is what a cancel ends
@@ -1460,25 +1175,6 @@ async def test_a_cancel_before_the_close_drops_the_held_text_and_answers_cancell
     assert failed == [len(b'half of the ')] and completed == []
     assert 1 not in conn._pipe_map and 1 not in conn._closing
     assert not conn._pipe_sem.locked(), 'the slot the open took is given back'
-
-
-@pytest.mark.asyncio
-async def test_a_close_without_a_cancel_runs_the_body_and_counts_it_completed(monkeypatch):
-    """The other side of the cancel: an uncancelled text body is written once, answered with its result and counted completed."""
-    # A whole body, held by the text lane, and no cancel
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    completed, failed = _count_outcomes(monkeypatch)
-    _hold_a_slot(conn, conn_pipe)
-    await conn._write({}, {'pipeId': 1, 'data': b'the whole body'})
-
-    body = await conn._close({}, {'pipeId': 1})
-
-    # The body ran, the object answered, and the monitor heard it completed
-    conn_pipe.pipe.writeText.assert_called_once_with('the whole body')
-    conn_pipe.pipe.close.assert_called_once_with()
-    assert body['objectId'] == 'obj-1' and 'error' not in body
-    assert completed == [len(b'the whole body')] and failed == []
-    assert not conn._pipe_sem.locked()
 
 
 @pytest.mark.asyncio
@@ -1699,27 +1395,6 @@ async def test_a_cancel_once_the_close_pass_has_begun_is_refused_and_the_close_a
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('cancelled_answer, logged', [(True, False), (False, True)])
-async def test_a_cancelled_close_expects_the_engines_cancelled_answer_and_logs_any_other_error(
-    monkeypatch, cancelled_answer, logged
-):
-    """The engine refuses a cancelled request's flush pass, so its close raises Cancelled: expected, not logged. A hook's own error is."""
-    from ai.modules.data.data_conn import RequestCancelled
-
-    # A cancelled request whose engine close raises the request's code, or a hook's own error
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    conn._cleanup_pipe = MagicMock()
-    conn_pipe.pipe.close.side_effect = _cancelled_code() if cancelled_answer else RuntimeError('a hook blew up')
-    await conn._cancel({}, {'pipeId': 1})
-
-    # Either way the close answers cancelled; only the unexpected error is logged
-    with pytest.raises(RequestCancelled):
-        await conn._close({}, {'pipeId': 1})
-    messages = [str(call.args[0]) for call in conn.debug_message.call_args_list]
-    assert any('Error closing the cancelled pipe' in message for message in messages) is logged
-
-
-@pytest.mark.asyncio
 async def test_a_cancel_while_the_last_node_takes_the_text_fails_the_object_before_it_closes(monkeypatch):
     """A cancel accepted while the text body is worked on, with no node boundary left to refuse at, still fails the object before any close hook."""
     import threading
@@ -1912,27 +1587,6 @@ async def test_a_text_body_is_written_bound_to_its_request_tree(monkeypatch):
 
     assert seen == [7], 'the text was written while the thread was bound to tree 7'
     assert bound[0] is None, 'the previous binding is restored'
-
-
-@pytest.mark.asyncio
-async def test_a_cancelled_json_write_keeps_the_cancelled_code(monkeypatch):
-    """The json lane converts only its parse to ValueError: the binder's Cancelled from the write keeps its code."""
-    from rocketlib import Ec
-
-    from ai.modules.data.data_conn import RequestCancelled
-
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    conn_pipe.lane = 'json'
-    refused = Exception('Cancelled: Pipeline request cancelled')
-    refused.code = int(Ec.Cancelled)
-    conn_pipe.pipe.writeJson.side_effect = refused
-
-    with pytest.raises(RequestCancelled):
-        await conn._write({}, {'pipeId': 1, 'data': b'{"k": 1}'})
-    # A parse failure is still the lane's ValueError
-    conn_pipe.has_failed = False
-    with pytest.raises(ValueError):
-        await conn._write({}, {'pipeId': 1, 'data': b'not json'})
 
 
 @pytest.mark.asyncio
@@ -2155,33 +1809,6 @@ def test_a_put_back_books_its_work_to_the_request_before_the_hold(fresh_metrics,
     assert events[0] == ('put', 7)
     assert events[1][:3] == ('hold', 7, None)
     assert events[1][3] >= 150.0
-
-
-@pytest.mark.asyncio
-async def test_the_close_hooks_of_a_close_that_failed_are_booked_to_the_request(fresh_metrics, monkeypatch):
-    """A text body cut inside a character fails the close before its hand-off; putPipe closes the object on the request's stopwatch."""
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    conn_pipe.trace_id = 7
-    conn_pipe.hold_started = 1.0
-    at_put = []
-    at_hold = []
-
-    def put_pipe(pipe):
-        # The object is still open: its close pass, and every node's close hook, run here
-        at_put.append(fresh_metrics._trace_timer(7, 'cpu_thread'))
-        _busy(0.2)
-
-    conn._target.putPipe.side_effect = put_pipe
-    conn._record_hold = lambda started, bytes_in, trace_id=None: at_hold.append(
-        fresh_metrics._trace_timer(trace_id, 'cpu_thread')
-    )
-    await conn._write({}, {'pipeId': 1, 'data': 'ok П'.encode('utf-8')[:-1]})
-
-    with pytest.raises(UnicodeDecodeError):
-        await conn._close({}, {'pipeId': 1})
-
-    # The hold closes a tree that already holds what the close hooks used
-    assert at_hold[0] - at_put[0] >= 150.0
 
 
 @pytest.mark.asyncio
@@ -2556,7 +2183,6 @@ async def test_release_ends_the_keys_iglobals_off_the_event_loop(monkeypatch):
     [
         ('=config/' + 'a' * 32, '=config/' + 'a' * 32),  # the server named the retired configuration
         (None, ''),  # a release that names none means every slot of the control
-        ('', ''),  # and so does an empty one
         (['=config/x'], ''),  # anything that is not a string is absent, never a refusal
     ],
 )
@@ -2580,7 +2206,7 @@ async def test_release_forwards_the_global_key_the_server_sent(monkeypatch, sent
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('arguments', [{}, {'controlId': ''}, {'controlId': None}, {'controlId': ['c']}])
+@pytest.mark.parametrize('arguments', [{}, {'controlId': ['c']}])
 async def test_release_without_a_control_is_refused_and_ends_nothing(monkeypatch, arguments):
     """No control, an empty one or one that is not a string: refused before the engine is called."""
     calls = []

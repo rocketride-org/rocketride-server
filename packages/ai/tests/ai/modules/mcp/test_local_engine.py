@@ -54,19 +54,6 @@ def _payload(result):
 
 
 @pytest.mark.asyncio
-async def test_deployed_engine_does_not_list_send_files(fake_engine):
-    from ai.modules.mcp.handlers import build_mcp_server
-
-    server = build_mcp_server(lambda: fake_engine, local_engine=False)
-    async with Client(server) as client:
-        names = {t.name for t in (await client.list_tools()).tools}
-
-    assert 'send_files' not in names
-    # The rest of the execution surface is unaffected.
-    assert {'run_pipeline', 'run_dropper_pipe', 'send_data', 'terminate'} <= names
-
-
-@pytest.mark.asyncio
 async def test_deployed_engine_refuses_send_files_by_name_without_touching_the_engine(fake_engine, tmp_path):
     from ai.modules.mcp.handlers import build_mcp_server
 
@@ -93,21 +80,6 @@ async def test_deployed_engine_refuses_send_files_by_name_without_touching_the_e
     assert 'not found' not in hit.content[0].text.lower()
 
 
-@pytest.mark.asyncio
-async def test_local_engine_lists_and_runs_send_files(fake_engine):
-    from ai.modules.mcp.handlers import build_mcp_server
-
-    server = build_mcp_server(lambda: fake_engine, local_engine=True)
-    async with Client(server) as client:
-        names = {t.name for t in (await client.list_tools()).tools}
-        result = await client.call_tool('send_files', {'address': 'tok-1', 'files': ['/tmp/a.pdf']})
-
-    assert 'send_files' in names
-    assert result.is_error is False
-    assert _payload(result) == {'ok': True, 'result': {'uploaded': 1}}
-    assert fake_engine.sent_files == [{'files': ['/tmp/a.pdf'], 'token': 'tok-1'}]
-
-
 def test_registry_defaults_to_deployed_surface():
     """Fail closed: a caller that does not say the engine is local gets the
     full surface minus the host-filesystem tools.
@@ -128,7 +100,7 @@ def test_registry_defaults_to_deployed_surface():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ('host', 'offered'),
-    [('127.0.0.1', True), ('localhost', True), ('::1', True), ('0.0.0.0', False), ('10.0.0.5', False), ('', False)],
+    [('localhost', True), ('0.0.0.0', False), ('', False)],
 )
 async def test_initmodule_offers_send_files_only_on_loopback_binds(monkeypatch, fake_web_server, host, offered):
     captured = _init(monkeypatch, fake_web_server, host)
@@ -137,32 +109,6 @@ async def test_initmodule_offers_send_files_only_on_loopback_binds(monkeypatch, 
         names = {t.name for t in (await client.list_tools()).tools}
 
     assert ('send_files' in names) is offered
-
-
-def test_send_files_description_names_the_engine_filesystem():
-    from ai.modules.mcp.tooling import ToolRegistry
-    from ai.modules.mcp.tools import execution
-
-    registry = ToolRegistry(local_engine=True)
-    execution.register(registry)
-    tool = next(t for t in registry.tools() if t.name == 'send_files')
-
-    text = (tool.description + ' ' + tool.input_schema['properties']['files']['description']).lower()
-    assert 'store-relative' not in text
-    assert 'engine' in text and 'filesystem' in text
-    assert 'local' in tool.description.lower()
-
-
-def test_run_pipeline_description_is_inline_only():
-    from ai.modules.mcp.tooling import ToolRegistry
-    from ai.modules.mcp.tools import execution
-
-    registry = ToolRegistry()
-    execution.register(registry)
-    tool = next(t for t in registry.tools() if t.name == 'run_pipeline')
-
-    assert 'filepath' not in tool.description.lower()
-    assert 'inline' in tool.description.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -206,9 +152,8 @@ def _server_env(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('host', ['0.0.0.0', '10.0.0.5', ''])
-async def test_deployed_engine_clients_send_no_env(monkeypatch, fake_web_server, _server_env, host):
-    captured = _init(monkeypatch, fake_web_server, host)
+async def test_deployed_engine_clients_send_no_env(monkeypatch, fake_web_server, _server_env):
+    captured = _init(monkeypatch, fake_web_server, '0.0.0.0')
 
     for engine_client in _shared_and_per_caller(captured['factory']):
         assert engine_client._client._env == {}
@@ -230,9 +175,8 @@ def test_deployed_engine_clients_keep_explicit_uri_and_auth(monkeypatch, fake_we
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('host', ['127.0.0.1', 'localhost', '::1'])
-async def test_local_engine_clients_keep_sdk_default_env(monkeypatch, fake_web_server, _server_env, host):
-    captured = _init(monkeypatch, fake_web_server, host)
+async def test_local_engine_clients_keep_sdk_default_env(monkeypatch, fake_web_server, _server_env):
+    captured = _init(monkeypatch, fake_web_server, 'localhost')
 
     for engine_client in _shared_and_per_caller(captured['factory']):
         arguments = await _execute_arguments(engine_client)

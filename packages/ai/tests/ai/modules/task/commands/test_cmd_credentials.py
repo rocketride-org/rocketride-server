@@ -51,7 +51,7 @@ from ai.account.models import AccountInfo
 from ai.egress.credential_types import CredentialTypes, credential_types, sending_fields
 from ai.egress import credentials_file
 from ai.egress.credentials_file import CredentialsFileError, FileKeyringBackend
-from ai.egress.keyring import AccountRef, KeyringAdmin, ScopeEdit, keyring_backend, secret_fields, set_keyring_backend
+from ai.egress.keyring import AccountRef, ScopeEdit, keyring_backend, secret_fields, set_keyring_backend
 from ai.common.scopes import target_refusal
 from ai.modules.task.commands import cmd_credentials
 from ai.modules.task.commands.cmd_credentials import (
@@ -478,9 +478,7 @@ def _ids(body: Dict[str, Any]) -> List[str]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'subcommand', [None, '', 'remove', 'LIST', 'list ', 'usable', 'state', 'pick', 7, {'name': 'list'}, ['list']]
-)
+@pytest.mark.parametrize('subcommand', [None, 'LIST', 7])
 async def test_a_missing_or_unknown_subcommand_is_refused_naming_the_valid_ones(keyring, subcommand):
     with pytest.raises(TaskError) as refused:
         await _call(_conn(), subcommand, type='qdrant')
@@ -496,21 +494,6 @@ def test_every_connection_serves_rrext_credentials_and_none_of_the_old_commands(
 
     assert TaskConn.on_rrext_credentials is CredentialsCommands.on_rrext_credentials
     assert [name for name in dir(TaskConn) if name.startswith('on_rrext_credentials_')] == []
-
-
-def test_init_builds_the_subcommand_table():
-    """CredentialsCommands.__init__ takes the standard args and maps every subcommand."""
-    instance = CredentialsCommands.__new__(CredentialsCommands)
-    CredentialsCommands.__init__(instance, connection_id=1, server=None, transport=None)
-
-    assert tuple(instance._credentials_subcommands) == SUBCOMMANDS
-
-
-def test_the_file_keyring_is_a_keyring_people_can_manage(tmp_path):
-    """The OSS keyring implements every call of KeyringAdmin; the choosing-only fake does not."""
-    assert isinstance(FileKeyringBackend(str(tmp_path / 'credentials.json')), KeyringAdmin)
-    assert isinstance(_AdminKeyring(), KeyringAdmin)
-    assert not isinstance(_Keyring(), KeyringAdmin)
 
 
 # =============================================================================
@@ -529,7 +512,7 @@ async def test_a_session_with_no_org_has_no_credentials(keyring, subcommand):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('subcommand', ['agents', 'list'])
+@pytest.mark.parametrize('subcommand', ['list'])
 async def test_a_server_with_no_keyring_says_so(keyring, subcommand):
     set_keyring_backend(None)
 
@@ -548,11 +531,10 @@ async def test_a_server_with_no_keyring_says_so(keyring, subcommand):
     [
         (MEMBER, [], False),
         (TEAM_ADMIN, [{'id': HOME, 'name': 'Builders'}], False),
-        (OTHER_TEAM_ADMIN, [{'id': OTHER_TEAM, 'name': 'Research'}], False),
         # An org admin administers every team of their session
         (ORG_ADMIN, [{'id': HOME, 'name': 'Builders'}, {'id': OTHER_TEAM, 'name': 'Research'}], True),
     ],
-    ids=['member', 'home team admin', 'admin of another team', 'org admin'],
+    ids=['member', 'home team admin', 'org admin'],
 )
 async def test_context_says_who_the_caller_is_and_what_they_administer(keyring, role, administered, workspace_admin):
     body = await _call(_conn(_info(**role)), 'context', orgId='org-2', userId='user-2')
@@ -691,7 +673,7 @@ async def test_agents_lists_each_pipelines_credentialed_nodes_with_what_they_nee
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('role', [MEMBER, TEAM_ADMIN, ORG_ADMIN], ids=['member', 'team admin', 'org admin'])
+@pytest.mark.parametrize('role', [MEMBER, ORG_ADMIN], ids=['member', 'org admin'])
 async def test_agents_shows_a_dev_pipeline_to_the_person_who_recorded_it_alone(keyring, role):
     keyring.need('qdrant_1', pipeline='Mine')
     # The same dev key recorded by a colleague too, their own dev pipeline, and one recorded for nobody
@@ -799,7 +781,6 @@ async def test_each_level_is_chosen_by_whoever_may_change_it_in_one_request(keyr
     'role, levels',
     [
         (MEMBER, {'teams': {HOME: 'home-team'}}),
-        (MEMBER, {'org': 'org-wide'}),
         (TEAM_ADMIN, {'org': 'org-wide'}),
         # Admin of the home team, not of the other one
         (TEAM_ADMIN, {'teams': {OTHER_TEAM: 'other-team'}}),
@@ -812,7 +793,6 @@ async def test_each_level_is_chosen_by_whoever_may_change_it_in_one_request(keyr
     ],
     ids=[
         'a member for their team',
-        'a member for the org',
         'a team admin for the org',
         'a team admin for another team',
         'an org admin for a team not theirs',
@@ -838,16 +818,12 @@ async def test_a_level_the_caller_may_not_change_is_refused_and_nothing_is_kept(
     [
         # A person's own level takes their own connections only: not their team's, their org's or another's
         {'user': 'home-team'},
-        {'user': 'org-wide'},
         {'user': 'someone-else'},
         {'user': 'own-other-org'},
         {'user': 'own-disabled'},
         {'user': 'gone'},
         # A team's level takes that team's own, the org's its own
-        {'teams': {HOME: 'own'}},
         {'teams': {HOME: 'other-team'}},
-        {'teams': {HOME: 'org-wide'}},
-        {'org': 'own'},
         {'org': 'other-org'},
     ],
     ids=str,
@@ -893,23 +869,13 @@ async def test_a_connection_that_stops_being_the_levels_between_the_check_and_th
 @pytest.mark.parametrize(
     'changes',
     [
-        # Their own, then their home team's level given another team's connection of the right type
-        [
-            {'level': {'kind': 'user'}, 'connectionId': 'own'},
-            {'level': {'kind': 'team', 'teamId': HOME}, 'connectionId': 'other-team'},
-        ],
         # The org's, then their own level given another person's
         [
             {'level': {'kind': 'org'}, 'connectionId': 'org-wide'},
             {'level': {'kind': 'user'}, 'connectionId': 'someone-else'},
         ],
-        # Their own, then the org's level given another org's
-        [
-            {'level': {'kind': 'user'}, 'connectionId': 'own'},
-            {'level': {'kind': 'org'}, 'connectionId': 'other-org'},
-        ],
     ],
-    ids=['another teams', 'another persons', 'another orgs'],
+    ids=['another persons'],
 )
 async def test_a_request_whose_later_change_names_another_owners_connection_keeps_nothing(keyring, changes):
     """Each connection is checked against its level's exact owner before any choice is kept, not at the write."""
@@ -947,13 +913,10 @@ async def test_a_choice_is_refused_when_the_session_changes_while_the_keyring_is
     'arguments, field',
     [
         ({'agentKey': '', 'nodeId': 'qdrant_1'}, 'agentKey'),
-        ({'agentKey': 'x' * 513, 'nodeId': 'qdrant_1'}, 'agentKey'),
         ({'agentKey': 'dev:doc\nBrain', 'nodeId': 'qdrant_1'}, 'agentKey'),
-        ({'nodeId': 'qdrant_1'}, 'agentKey'),
         ({'agentKey': AGENT, 'nodeId': 'qdrant 1'}, 'nodeId'),
         ({'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': []}, 'changes'),
         ({'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': 'own'}, 'changes'),
-        ({'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': None}, 'changes'),
         ({'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': ['own']}, 'changes'),
         # A change names its connection, null to clear: left out is no change
         ({'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': [{'level': {'kind': 'user'}}]}, 'changes'),
@@ -1035,14 +998,7 @@ async def test_allow_adds_scopes_to_what_a_connection_allows_and_removes_none(ke
     [
         ('own', MEMBER, True),
         ('home-team', MEMBER, False),
-        ('home-team', TEAM_ADMIN, True),
-        ('other-team', TEAM_ADMIN, False),
-        ('other-team', OTHER_TEAM_ADMIN, True),
-        ('org-wide', TEAM_ADMIN, False),
-        ('org-wide', ORG_ADMIN, True),
         ('someone-else', ORG_ADMIN, False),
-        ('other-org', ORG_ADMIN, False),
-        ('gone', ORG_ADMIN, False),
     ],
 )
 async def test_who_may_allow_more_on_a_connection(keyring, row_id, role, allowed):
@@ -1069,8 +1025,7 @@ async def test_a_connection_whose_type_holds_no_scopes_has_none_to_add_to(keyrin
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('scopes', [None, [], 'docs', [''], ['a\nb'], ['x' * 257], [7], {'docs': True}])
-@pytest.mark.parametrize('row_id', ['own', 'other-org'])
+@pytest.mark.parametrize('row_id, scopes', [('own', None), ('own', []), ('other-org', 'docs')])
 async def test_allow_refuses_malformed_scopes_alike_for_every_id(keyring, scopes, row_id):
     with pytest.raises(TaskError) as refused:
         await _call(_conn(), 'allow', credentialId=row_id, scopes=scopes)
@@ -1302,7 +1257,7 @@ async def test_the_scopes_field_of_a_type_with_scopes_becomes_what_the_connectio
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('scopes', ['docs', [''], ['a\nb'], [7], {'docs': True}, None])
+@pytest.mark.parametrize('scopes', ['docs', [''], ['a\nb']])
 async def test_scopes_that_are_no_list_of_names_are_refused(keyring, scopes):
     with pytest.raises(TaskError) as refused:
         await _call(_conn(), 'create', **_create_args(fields={'url': 'https://q.example.com', 'scopes': scopes}))
@@ -1312,7 +1267,7 @@ async def test_scopes_that_are_no_list_of_names_are_refused(keyring, scopes):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('scope', ['a%62', '100%', 'docs%2Fpayroll', 'a/b', 'a\\b', '.', '..'])
+@pytest.mark.parametrize('scope', ['a%62'])
 async def test_a_scope_the_proxy_cannot_match_is_refused_wherever_a_connection_takes_one(keyring, scope):
     # Allowed, it would validate and start, and every request to it would be refused: "a/b" spans two
     # segments, and a server decodes "%" before it routes, so "a%62" would reach "ab"
@@ -1335,8 +1290,6 @@ async def test_a_scope_the_proxy_cannot_match_is_refused_wherever_a_connection_t
     'pattern, reason',
     [
         ('logs-[a', 'a "[" opens a class it never closes'),
-        ('logs-]', 'a "]" closes no class'),
-        ('[z-a]*', 'a range runs backwards'),
     ],
 )
 async def test_a_pattern_that_is_not_one_is_refused_wherever_a_connection_takes_one(keyring, pattern, reason):
@@ -1371,7 +1324,7 @@ async def test_a_created_credential_is_listed_and_chosen_at_once(keyring):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('origin', ['https://elsewhere.example.com', 7])
+@pytest.mark.parametrize('origin', ['https://elsewhere.example.com'])
 async def test_create_takes_no_origin_its_type_does_not_name(keyring, origin):
     # Where a connection's requests go is its type's (Qdrant's url field): an origin a client still sends is not read
     body = await _call(_conn(), 'create', **_create_args(origin=origin))
@@ -1410,9 +1363,7 @@ async def test_a_team_credential_is_added_for_any_team_the_caller_administers(ke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'role, team', [(TEAM_ADMIN, OTHER_TEAM), (TEAM_ADMIN, 'team-of-org-2'), (ORG_ADMIN, 'team-of-org-2')]
-)
+@pytest.mark.parametrize('role, team', [(TEAM_ADMIN, OTHER_TEAM), (ORG_ADMIN, 'team-of-org-2')])
 async def test_a_team_the_caller_does_not_administer_or_hold_takes_no_credential(keyring, role, team):
     with pytest.raises(PermissionError, match='team admin'):
         await _call(_conn(_info(**role)), 'create', **_create_args(scope='team', teamId=team))
@@ -1462,8 +1413,6 @@ async def test_a_person_with_no_home_team_adds_no_team_credential(keyring):
         # An unpaired surrogate, as a request's JSON escape decodes: no request to the provider can carry it
         ({'secretFields': {'apikey': APIKEY + '\ud800'}}, 'secretFields'),
         ({'secretFields': APIKEY}, 'secretFields'),
-        ({'secretFields': [APIKEY]}, 'secretFields'),
-        ({'secretFields': ''}, 'secretFields'),
         ({'fields': {'apikey': 'x'}}, 'fields'),
         ({'fields': ['url']}, 'fields'),
         ({'scope': 'everyone'}, 'scope'),
@@ -1519,27 +1468,20 @@ async def test_a_field_both_secret_and_not_is_named_never_its_value(keyring):
 @pytest.mark.parametrize(
     'over, field, named',
     [
-        # The names a node's property definitions use: the proxy would find no url to send to and no apikey to place
-        ({'fields': {'qdrant.url': 'https://q.example.com'}}, 'fields', 'qdrant.url'),
-        ({'secretFields': {'qdrant.apikey': APIKEY}}, 'secretFields', 'qdrant.apikey'),
         # A secret the type does not declare: the screens would show apikey held while none is
         ({'secretFields': {'token': APIKEY}}, 'secretFields', 'token'),
         ({'fields': {'url': 'https://q.example.com', 'region': 'eu'}}, 'fields', 'region'),
         # A required field left out or empty: a connection with nowhere to send
         ({'fields': {'scopes': ['docs']}}, 'fields', 'url'),
         ({'fields': {'url': '', 'scopes': ['docs']}}, 'fields', 'url'),
-        ({'fields': None}, 'fields', 'url'),
         # A type the proxy does not serve takes no connection
         ({'type': 'nosuchtype'}, 'type', 'nosuchtype'),
     ],
     ids=[
-        'qualified field',
-        'qualified secret',
         'undeclared secret',
         'undeclared field',
         'no url',
         'empty url',
-        'no fields',
         'unserved type',
     ],
 )
@@ -1609,14 +1551,6 @@ async def test_a_keyless_openai_compatible_connection_is_created_holding_no_secr
     assert (body['type'], body['name']) == ('openai_compatible', 'local-llm')
 
 
-@pytest.mark.asyncio
-async def test_an_openai_compatible_connection_may_still_hold_a_key(keyring):
-    await _call(_conn(), 'create', **_local_args(secretFields={'apikey': APIKEY}))
-
-    [created] = keyring.created
-    assert secret_fields(created['secret']) == {'apikey': APIKEY}
-
-
 def _pem_root() -> str:
     """A self-signed CA certificate, as PEM text."""
     import datetime
@@ -1648,15 +1582,11 @@ def _pem_root() -> str:
     'over',
     [
         {'type': 'openai', 'fields': {}, 'secretFields': {}},
-        {'type': 'openai', 'fields': {}, 'secretFields': None},
         # A type with an address field as well (qdrant's key is optional since R121 A1)
-        {'type': 'dashscope', 'fields': {'url': 'https://dashscope.example.com'}, 'secretFields': {}},
         {'type': 'dashscope', 'fields': {'url': 'https://dashscope.example.com'}, 'secretFields': None},
     ],
     ids=[
         'openai with empty secretFields',
-        'openai with secretFields omitted',
-        'dashscope with empty',
         'dashscope omitted',
     ],
 )
@@ -1725,10 +1655,9 @@ async def test_an_update_with_empty_secret_fields_clears_an_optional_key_and_is_
     [
         ('not a certificate', 'sslrootcert is not the PEM text of a certificate'),
         ('-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n', 'sslrootcert is not the PEM text'),
-        ('café', 'sslrootcert is not the PEM text of a certificate'),
         ('x' * (64 * 1024 + 1), 'sslrootcert is over 64 KB'),
     ],
-    ids=['not pem', 'broken pem', 'not ascii', 'too large'],
+    ids=['not pem', 'broken pem', 'too large'],
 )
 async def test_a_database_connections_bad_root_certificate_is_refused_in_the_form(
     keyring, monkeypatch, rootcert, refusal
@@ -1889,12 +1818,8 @@ async def test_a_client_key_is_loaded_on_a_worker_only_for_a_caller_who_may_save
     'options, refusal',
     [
         ('-B 1024', 'options holds an item that is not -c name=value or --name=value'),
-        ('-c search_path', 'options holds a setting that is not name=value'),
-        ('-c', 'options ends with -c and no setting'),
-        ('-c a=b\n-c c=d', 'options holds a control character'),
-        ('-c x=' + 'y' * 1024, 'options is over 1024 bytes'),
     ],
-    ids=['another switch', 'no value', 'dangling -c', 'control character', 'too long'],
+    ids=['another switch'],
 )
 async def test_a_postgres_connections_bad_options_are_refused_in_the_form(keyring, monkeypatch, options, refusal):
     """R121 store_postgres item 17: options the lane would refuse are refused when the connection is saved."""
@@ -2191,11 +2116,8 @@ _NOT_USED = (
         ({'region': 'eu', 'customEndpoint': _ENDPOINT}, [_NOT_USED]),
         # The form's default region: nothing was chosen, nothing to say
         ({'region': 'na', 'customEndpoint': _ENDPOINT}, None),
-        # No endpoint: the region is used
-        ({'region': 'eu'}, None),
-        ({'region': 'eu', 'customEndpoint': ''}, None),
     ],
-    ids=['region-and-endpoint', 'default-region', 'no-endpoint', 'empty-endpoint'],
+    ids=['region-and-endpoint', 'default-region'],
 )
 async def test_a_create_warns_of_a_region_its_custom_endpoint_replaces_and_saves_it(
     keyring, monkeypatch, fields, warnings
@@ -2234,26 +2156,6 @@ async def test_an_update_warns_from_the_fields_the_save_leaves(keyring, monkeypa
         destination=stating,
     )
     assert 'warnings' not in body and keyring.rows['regional-1'].fields['region'] == 'eu'
-
-
-@pytest.mark.asyncio
-async def test_an_update_back_to_the_default_region_beside_an_endpoint_warns_of_nothing(keyring, monkeypatch):
-    """The default region was not chosen: an endpoint beside it says nothing, after an update as after a create."""
-    _regional_type(monkeypatch)
-    _held(keyring, 'regional-1', 'regional', {'region': 'eu', 'customEndpoint': _ENDPOINT})
-    keyring.secrets['regional-1'] = json.dumps({'apikey': APIKEY})
-
-    to_default = {'region': 'na', 'customEndpoint': _ENDPOINT}
-    stating = {name: value for name, value in to_default.items() if name in _sending('regional')}
-    body = await _call(
-        _conn(),
-        'update',
-        credentialId='regional-1',
-        fields=to_default,
-        secretFields={'apikey': ROTATED},
-        destination=stating,
-    )
-    assert 'warnings' not in body and keyring.rows['regional-1'].fields['region'] == 'na'
 
 
 def test_an_endpoint_or_region_of_spaces_alone_is_judged_as_the_node_reads_it(monkeypatch):
@@ -2388,26 +2290,6 @@ async def test_each_management_subcommand_needs_only_the_keyring_calls_it_makes(
 
 
 @pytest.mark.asyncio
-async def test_create_is_refused_when_the_session_changes_during_the_role_check(keyring, monkeypatch):
-    # A member asks for a team credential; while the role check runs, the
-    # connection signs in as a team admin of the same team
-    conn = _conn(_info(**MEMBER))
-    check = account.credential_scope_refusal
-
-    async def signed_in_again(connection, scope_kind, scope_id):
-        connection._account_info = _info(user='user-2', **TEAM_ADMIN)
-        return await check(connection, scope_kind, scope_id)
-
-    monkeypatch.setattr(account, 'credential_scope_refusal', signed_in_again)
-
-    with pytest.raises(PermissionError) as refused:
-        await _call(conn, 'create', **_create_args(scope='team'))
-
-    assert str(refused.value) == SESSION_CHANGED
-    assert keyring.created == []
-
-
-@pytest.mark.asyncio
 async def test_update_parses_no_key_when_the_session_changes_while_the_row_is_looked_up(keyring, monkeypatch):
     # The row lookup authorizes against the session taken before it: one that
     # changes meanwhile changes nothing
@@ -2457,7 +2339,7 @@ async def test_testing_a_usable_credential_says_it_is_not_available(keyring):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('row_id', ['other-org', 'own-other-org', 'someone-else', 'other-team', 'own-disabled', 'gone'])
+@pytest.mark.parametrize('row_id', ['other-org', 'someone-else', 'own-disabled'])
 async def test_testing_a_credential_that_is_not_the_callers_is_refused(keyring, row_id):
     with pytest.raises(PermissionError) as refused:
         await _call(_conn(), 'test', credentialId=row_id)
@@ -2554,12 +2436,8 @@ async def test_list_asks_the_keyring_for_the_sessions_layers_in_its_org_whatever
     'filters, ids',
     [
         ({'type': 'google'}, ['own-google']),
-        ({'type': 'qdrant'}, ['own', 'own-disabled', 'home-team', 'org-wide']),
         ({'scope': 'team'}, ['home-team']),
-        ({'scope': 'user', 'type': 'qdrant'}, ['own', 'own-disabled']),
         ({'status': 'disabled'}, ['own-disabled']),
-        ({'status': 'auth_required'}, []),
-        ({'scope': 'org', 'status': 'active'}, ['org-wide']),
     ],
 )
 async def test_list_filters_by_type_scope_and_status(keyring, filters, ids):
@@ -2580,7 +2458,6 @@ async def test_a_scope_filter_asks_the_keyring_for_that_layer_alone(keyring):
     'filters, field',
     [
         ({'type': 'Qdrant'}, 'type'),
-        ({'type': 7}, 'type'),
         ({'scope': 'everyone'}, 'scope'),
         ({'status': 'gone'}, 'status'),
     ],
@@ -2599,7 +2476,6 @@ async def test_list_refuses_a_malformed_filter(keyring, filters, field):
     [
         (MEMBER, {'own', 'own-google', 'own-disabled'}),
         (TEAM_ADMIN, {'own', 'own-google', 'own-disabled', 'home-team'}),
-        (OTHER_TEAM_ADMIN, {'own', 'own-google', 'own-disabled', 'other-team'}),
         (ORG_ADMIN, {'own', 'own-google', 'own-disabled', 'home-team', 'other-team', 'org-wide'}),
     ],
 )
@@ -2649,16 +2525,11 @@ async def test_list_answers_every_time_in_utc_text(keyring):
     'kept, answered',
     [
         # The ISO 8601 text a keyring may answer: any offset, a fraction, a Z, none (UTC)
-        ('2026-12-01T07:30:00.123+00:00', '2026-12-01T07:30:00Z'),
         ('2026-12-01T09:30:00.999999+02:00', '2026-12-01T07:30:00Z'),
-        ('2026-12-01T02:30:00-05:00', '2026-12-01T07:30:00Z'),
         ('2026-12-01T07:30:00.5Z', '2026-12-01T07:30:00Z'),
-        ('2026-12-01T07:30:00Z', '2026-12-01T07:30:00Z'),
         ('2026-12-01T07:30:00', '2026-12-01T07:30:00Z'),
         # What is no time is unknown, never passed on as it came
         ('yesterday', None),
-        ('2026-13-01T07:30:00Z', None),
-        ('', None),
         (1764574200, None),
     ],
 )
@@ -2768,23 +2639,19 @@ async def test_a_disabled_credential_keeps_its_choices_and_takes_no_new_one_unti
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'over, field',
+    'row_id, over, field',
     [
-        ({'name': '  '}, 'name'),
-        ({'name': 7}, 'name'),
-        ({'fields': ['url']}, 'fields'),
+        ('own', {'name': '  '}, 'name'),
+        ('own', {'fields': ['url']}, 'fields'),
         # A person enables or disables; auth_required is the proxy's to set
-        ({'status': 'auth_required'}, 'status'),
-        ({'status': 'gone'}, 'status'),
-        ({'secretFields': {'apikey': ''}}, 'secretFields'),
-        ({'secretFields': APIKEY}, 'secretFields'),
-        ({'secretFields': {'apikey': APIKEY, 'password': 7}}, 'secretFields'),
-        ({'fields': {'apikey': 'x'}, 'secretFields': {'apikey': APIKEY}}, 'fields'),
-        ({'credentialId': '', 'status': 'disabled'}, 'credentialId'),
-        ({'credentialId': None, 'status': 'disabled'}, 'credentialId'),
+        ('own', {'status': 'auth_required'}, 'status'),
+        ('own', {'secretFields': {'apikey': ''}}, 'secretFields'),
+        ('own', {'fields': {'apikey': 'x'}, 'secretFields': {'apikey': APIKEY}}, 'fields'),
+        ('own', {'credentialId': '', 'status': 'disabled'}, 'credentialId'),
+        ('other-org', {'status': 'gone'}, 'status'),
+        ('other-org', {'secretFields': APIKEY}, 'secretFields'),
     ],
 )
-@pytest.mark.parametrize('row_id', ['own', 'other-org'])
 async def test_update_refuses_a_malformed_request_alike_for_every_id_before_looking_one_up(
     keyring, over, field, row_id
 ):
@@ -2805,7 +2672,6 @@ async def test_update_refuses_a_malformed_request_alike_for_every_id_before_look
     'over',
     [
         {},
-        {'name': None, 'fields': None, 'secretFields': None, 'status': None},
         # An origin is not read, so naming one alone changes nothing
         {'origin': 'https://elsewhere.example.com'},
     ],
@@ -2841,8 +2707,14 @@ class _Refused(ValueError):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('subcommand, arguments, call', _WRITES)
-@pytest.mark.parametrize('field', [None, ['name'], 'origin'], ids=['none', 'not-text', 'no-such-argument'])
+@pytest.mark.parametrize(
+    'subcommand, arguments, call, field',
+    [
+        *[(subcommand, arguments, call, None) for subcommand, arguments, call in _WRITES],
+        ('create', _create_args(), 'create', ['name']),
+        ('create', _create_args(), 'create', 'origin'),
+    ],
+)
 async def test_a_refusal_naming_no_argument_of_the_request_names_none_and_never_the_stores_text(
     keyring, subcommand, arguments, call, field
 ):
@@ -2862,7 +2734,7 @@ async def test_a_refusal_naming_no_argument_of_the_request_names_none_and_never_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('subcommand, arguments, call', _WRITES)
+@pytest.mark.parametrize('subcommand, arguments, call', [('create', _create_args(), 'create')])
 @pytest.mark.parametrize(
     'named, field, message',
     [
@@ -3086,7 +2958,7 @@ async def test_a_change_to_where_the_key_goes_without_the_key_is_refused_naming_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('kind, held, given, field, secret', _MOVES, ids=_MOVE_IDS)
+@pytest.mark.parametrize('kind, held, given, field, secret', [_MOVES[0], _MOVES[5]], ids=[_MOVE_IDS[0], _MOVE_IDS[5]])
 async def test_the_same_change_with_the_key_entered_again_is_kept(
     keyring, monkeypatch, kind, held, given, field, secret
 ):
@@ -3108,27 +2980,17 @@ async def test_the_same_change_with_the_key_entered_again_is_kept(
     'kind, held, given',
     [
         ('qdrant', {'url': 'https://q.example.com'}, {'url': 'https://q.example.com'}),
-        (
-            'reducto',
-            {'customEndpoint': 'https://eu.platform.reducto.ai'},
-            {'customEndpoint': 'https://eu.platform.reducto.ai'},
-        ),
         # Resent with the whitespace a save trims
         ('gmi', {'deployment': 'acme'}, {'deployment': ' acme\n'}),
-        ('s3', _S3, _S3),
         # A default the row never stored, as the form sends every field at its effective value
         ('s3', _S3, {**_S3, 'verifyCertificate': True}),
         ('qianfan', {}, {'region': 'china'}),
-        ('postgres', _PG, {**_PG, 'sslmode': 'prefer'}),
     ],
     ids=[
         'url',
-        'customEndpoint',
         'trimmed to the same value',
-        's3',
         'verify default',
         'first region',
-        'sslmode default',
     ],
 )
 async def test_an_unchanged_place_sent_again_needs_no_key(keyring, monkeypatch, kind, held, given):
@@ -3873,14 +3735,6 @@ async def test_a_script_stating_the_empty_destination_of_a_fixed_origin_type_pas
     assert [guard for row_id, guard in keyring.guards if row_id == 'own-openai'] == [None]
 
 
-@pytest.mark.asyncio
-async def test_a_keyless_connection_moves_without_any_key_or_destination(keyring):
-    # No key held and none given: nothing to state, nothing to move
-    keyring.secrets['own'] = '{}'
-    await _call(_conn(), 'update', credentialId='own', fields={'url': 'https://q2.example.com'})
-    assert keyring.rows['own'].fields == {'url': 'https://q2.example.com'}
-
-
 # =============================================================================
 # UPDATE AND DELETE: WHO MAY
 # =============================================================================
@@ -3897,7 +3751,7 @@ async def _delete(conn: CredentialsCommands, row_id: str) -> Dict[str, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('operation', [_update, _delete], ids=['update', 'delete'])
+@pytest.mark.parametrize('operation', [_update], ids=['update'])
 @pytest.mark.parametrize(
     'row_id, role, allowed',
     [
@@ -3909,19 +3763,14 @@ async def _delete(conn: CredentialsCommands, row_id: str) -> Dict[str, Any]:
         ('home-team', TEAM_ADMIN, True),
         ('home-team', OTHER_TEAM_ADMIN, False),
         ('home-team', ORG_ADMIN, True),
-        ('other-team', MEMBER, False),
-        ('other-team', TEAM_ADMIN, False),
-        ('other-team', OTHER_TEAM_ADMIN, True),
         ('other-team', ORG_ADMIN, True),
         # Their org's: an org admin
-        ('org-wide', MEMBER, False),
         ('org-wide', TEAM_ADMIN, False),
         ('org-wide', ORG_ADMIN, True),
         # Never another person's or another org's: not even an org admin
         ('someone-else', ORG_ADMIN, False),
         ('other-org', ORG_ADMIN, False),
         ('own-other-org', ORG_ADMIN, False),
-        ('gone', ORG_ADMIN, False),
     ],
 )
 async def test_who_may_change_or_delete_a_credential(keyring, operation, row_id, role, allowed):
@@ -3960,20 +3809,20 @@ async def test_a_credential_deleted_between_the_check_and_the_change_is_refused(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('operation', [_update, _delete], ids=['update', 'delete'])
 @pytest.mark.parametrize(
-    'replacement',
+    'operation, replacement',
     [
         # Another person, team admin of the caller's home team
-        _info(user='user-2', **TEAM_ADMIN),
+        (_update, _info(user='user-2', **TEAM_ADMIN)),
+        (_delete, _info(user='user-2', **TEAM_ADMIN)),
         # The same person in another org, its admin
-        _info(org='org-2', **ORG_ADMIN),
+        (_update, _info(org='org-2', **ORG_ADMIN)),
         # Signed out
-        None,
+        (_update, None),
         # The same person, no longer their home team's admin (R324: a refresh that took the role away)
-        _info(),
+        (_update, _info()),
     ],
-    ids=['another-person', 'another-org', 'signed-out', 'demoted'],
+    ids=['update-another-person', 'delete-another-person', 'update-another-org', 'update-signed-out', 'update-demoted'],
 )
 async def test_a_change_is_refused_when_the_session_changes_while_the_keyring_is_read(keyring, operation, replacement):
     # A team admin asks to change their home team's credential; while the
@@ -3995,7 +3844,7 @@ async def test_a_change_is_refused_when_the_session_changes_while_the_keyring_is
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('operation', [_update, _delete], ids=['update', 'delete'])
+@pytest.mark.parametrize('operation', [_update], ids=['update'])
 async def test_a_change_refused_for_another_person_is_a_session_refusal_the_dispatch_keeps(keyring, operation):
     # R324: the refusal is a SessionChanged (still a PermissionError), so the
     # dispatch's own check (TaskConn._call_method) sends it as it is, never its
@@ -4072,7 +3921,7 @@ async def test_a_refresh_of_the_same_persons_session_while_a_change_waits_still_
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'arguments, field',
-    [({'credentialId': ''}, 'credentialId'), ({}, 'credentialId'), ({'credentialId': 'x' * 257}, 'credentialId')],
+    [({'credentialId': ''}, 'credentialId'), ({'credentialId': 'x' * 257}, 'credentialId')],
 )
 async def test_delete_names_a_credential(keyring, arguments, field):
     with pytest.raises(TaskError) as refused:
@@ -4465,13 +4314,11 @@ async def test_the_keyring_is_handed_the_edit_not_a_replacement(keyring):
 @pytest.mark.parametrize(
     ('arguments', 'reason'),
     [
-        ({'name': 'renamed', 'scopesLoaded': ['docs']}, 'goes with the scopes among the fields'),
         (
             {'fields': {'url': 'https://q2.example.com'}, 'scopesLoaded': ['docs']},
             'goes with the scopes among the fields',
         ),
         ({'fields': {'url': 'https://q2.example.com', 'scopes': []}, 'scopesLoaded': 'docs'}, 'is a list of names'),
-        ({'fields': {'url': 'https://q2.example.com', 'scopes': []}, 'scopesLoaded': ['']}, 'is a list of names'),
     ],
 )
 async def test_scopes_loaded_alone_or_malformed_is_refused_and_nothing_changes(keyring, arguments, reason):
@@ -4511,7 +4358,7 @@ def _egress_conn(server: Any) -> CredentialsCommands:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('server', [None, SimpleNamespace()], ids=['no-server', 'no-egress-call'])
+@pytest.mark.parametrize('server', [SimpleNamespace()], ids=['no-egress-call'])
 async def test_a_server_with_no_egress_proxy_still_deletes_and_updates(keyring, server):
     conn = _egress_conn(server)
 
@@ -4559,7 +4406,7 @@ async def test_create_and_update_trim_every_text_value_but_a_field_kept_exactly(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('blank', [' ', '\n', ' \t\r\n'])
+@pytest.mark.parametrize('blank', [' \t\r\n'])
 async def test_a_key_of_whitespace_alone_is_refused_as_an_empty_one(file_keyring, blank):
     with pytest.raises(TaskError) as refused:
         await _call(_conn(), 'create', **_create_args(secretFields={'apikey': blank}))

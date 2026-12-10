@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The statement scanner's cost stays linear in the text, on every shape a node can send.
+The statement scanner's cost stays linear in the text, on the shapes a node can send that could make it rescan.
 
 The module states: "The scanner is linear in the text". A node sends up to
 ``MAX_STATEMENT_CHARS`` characters per call, and every call is scanned on a
@@ -52,28 +52,14 @@ def _fill(unit: str, total: int, head: str = 'SELECT ', tail: str = '') -> str:
     return head + unit * (room // len(unit)) + tail
 
 
-#: Shapes a node can send. Each takes a size and returns the text.
+#: Shapes a node can send whose scan could rescan: an unterminated comment or dollar quote, continuations with
+#: comments between, and the per-token path. The shapes that were once quadratic in the count-only scan are
+#: database/test_statements.py's.
 _SHAPES = {
-    'nested comment openers': lambda n: _fill('/*', n - 20, tail='') + '*/' * 0,
-    'nested comments closed': lambda n: 'SELECT ' + '/*' * (n // 8) + '*/' * (n // 8) + ' 1',
-    'string continuations by newline': lambda n: _fill("'a'\n", n),
-    'E-string continuations': lambda n: "SELECT E'a'" + "\n'\\''" * ((n - 20) // 6),
     'continuation with comments between': lambda n: "SELECT 'a'" + "\n-- c\n'b'" * ((n - 20) // 9),
-    'many dollar quotes': lambda n: _fill('$a$x$a$,', n, tail='1'),
-    'dollar opener lookalikes': lambda n: _fill('$a', n),
-    'long dollar tag': lambda n: 'SELECT $' + 'a' * (n // 2 - 10) + '$x$' + 'a' * (n // 2 - 10) + '$',
-    'unicode escapes U&': lambda n: _fill("U&'\\0041' UESCAPE '\\',", n, tail="''"),
-    'quoted identifiers with UESCAPE': lambda n: _fill('U&"a" UESCAPE \'!\',', n, tail='1'),
-    'many placeholders': lambda n: _fill('$1,', n, tail='1'),
     'many tiny tokens': lambda n: _fill('1+', n, tail='1'),
-    'one long string': lambda n: "SELECT '" + 'x' * (n - 20) + "'",
-    'backslashes in E string': lambda n: "SELECT E'" + '\\\\' * ((n - 20) // 2) + "'",
-    'semicolons in comments': lambda n: _fill('/*;*/', n, tail='1'),
-    'dash comments': lambda n: _fill('--x\n', n, tail='1'),
     'unterminated block comment': lambda n: 'SELECT 1 ' + '/*' + 'x' * (n - 20),
     'unterminated dollar quote': lambda n: 'SELECT $a$' + '$a' * ((n - 20) // 2),
-    'non-ASCII identifiers': lambda n: _fill('é$é ', n),
-    'numbers with underscores': lambda n: _fill('1_0_0_0+', n, tail='1'),
 }
 
 
@@ -96,10 +82,9 @@ def test_the_scanner_is_linear_on_every_shape(shape):
     assert_linear_time(_parse, make(_SMALL), make(_LARGE))
 
 
-@pytest.mark.parametrize('shape', ['many tiny tokens', 'many placeholders', 'string continuations by newline'])
-def test_the_wire_check_is_linear(shape):
+def test_the_wire_check_is_linear():
     """``one_wire_statement`` has no size limit (bound values lengthen the text): its cost stays linear too."""
-    make = _SHAPES[shape]
+    make = _SHAPES['many tiny tokens']
 
     def wire(text):
         _st.one_wire_statement(text, 'postgresql', 'select', rules=True)

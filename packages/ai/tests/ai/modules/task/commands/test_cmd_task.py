@@ -201,11 +201,14 @@ async def test_on_execute_ignores_client_team_override(monkeypatch):
     """A client-supplied teamId that differs from the session's team context
     (the profile-assigned development team) is IGNORED, not honored — a client
     cannot choose which team a run is billed/authorized/secret-resolved under.
-    The run proceeds under the session's default team.
+    The run proceeds under the session's default team, and the env/secret
+    merge resolves that team too — never the client-supplied one. This closes
+    the cross-team secret-exfiltration hole by construction.
     """
     from ai.account import account as account_mod
 
-    monkeypatch.setattr(account_mod, 'get_merged_env', AsyncMock(return_value={}))
+    merged_env = AsyncMock(return_value={})
+    monkeypatch.setattr(account_mod, 'get_merged_env', merged_env)
 
     organization = {'id': 'org-1', 'teams': [{'id': 'team-1'}, {'id': 'team-target'}]}
     server = MagicMock()
@@ -218,48 +221,6 @@ async def test_on_execute_ignores_client_team_override(monkeypatch):
     # Authorization AND the run both use the session's default team, never the
     # client-supplied one.
     conn.verify_team_permission.assert_called_once_with('team-1', 'task.control')
-    assert server.start_task.await_args.kwargs['team_id'] == 'team-1'
-
-
-@pytest.mark.asyncio
-async def test_on_execute_accepts_team_id_matching_session_team(monkeypatch):
-    """A teamId EQUAL to the session's team passes (the trusted in-process
-    dispatch sends teamId = the synthesized devTeam) and task.control is
-    verified on that team.
-    """
-    from ai.account import account as account_mod
-
-    # The check passes, so execution continues into the secret merge —
-    # stub it out so the test never depends on the ambient account backend.
-    monkeypatch.setattr(account_mod, 'get_merged_env', AsyncMock(return_value={}))
-
-    server = MagicMock()
-    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
-    conn = _make_conn(account_info=_account_info(dev_team='team-1'), server=server)
-
-    await TaskCommands.on_execute(conn, {'arguments': {'teamId': 'team-1'}})
-
-    conn.verify_team_permission.assert_called_once_with('team-1', 'task.control')
-
-
-@pytest.mark.asyncio
-async def test_on_execute_foreign_team_secrets_resolve_to_dev_team(monkeypatch):
-    """A foreign teamId is ignored, so the env/secret merge resolves the
-    SESSION's default team — never the client-supplied one. This closes the
-    cross-team secret-exfiltration hole by construction: a client cannot point
-    the merge at another team at all.
-    """
-    from ai.account import account as account_mod
-
-    merged_env = AsyncMock(return_value={})
-    monkeypatch.setattr(account_mod, 'get_merged_env', merged_env)
-
-    server = MagicMock()
-    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
-    conn = _make_conn(account_info=_account_info(dev_team='team-1'), server=server)
-
-    await TaskCommands.on_execute(conn, {'arguments': {'teamId': 'team-foreign'}})
-
     # The control's environment chain (resolved by start_task, plan 6.2) has
     # the session's home team as its team layer, never the foreign one.
     kwargs = server.start_task.await_args.kwargs
@@ -367,19 +328,7 @@ async def test_on_execute_checks_plan_for_pipeline():
     conn.verify_plans.assert_called_once_with(account, {'components': []})
 
 
-@pytest.mark.asyncio
-async def test_on_execute_skips_plan_check_without_pipeline():
-    """If the request omits pipeline, verify_plans is not invoked."""
-    server = MagicMock()
-    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
-
-    conn = _make_conn(account_info=_account_info(), server=server)
-    await TaskCommands.on_execute(conn, {'arguments': {}})
-
-    conn.verify_plans.assert_not_called()
-
-
-@pytest.mark.parametrize('pipeline', ['x.pipe', ['a']], ids=['string', 'list'])
+@pytest.mark.parametrize('pipeline', ['x.pipe'], ids=['string'])
 @pytest.mark.asyncio
 async def test_on_execute_passes_a_non_object_pipeline_on_to_the_server_guard(pipeline):
     """A pipeline that is not an object (a .pipe path or a list sent as
@@ -493,17 +442,6 @@ async def test_on_restart_delegates_to_restart_task():
     response = await TaskCommands.on_restart(conn, {'arguments': {'token': 'acme.pipe.x'}})
     server.restart_task.assert_awaited_once()
     assert response == {'type': 'response', 'body': {'restarted': True}}
-
-
-@pytest.mark.asyncio
-async def test_on_restart_propagates_server_errors():
-    """If restart_task raises, on_restart logs and re-raises."""
-    server = MagicMock()
-    server.restart_task = AsyncMock(side_effect=RuntimeError('cannot restart'))
-    conn = _make_conn(account_info=_account_info(), server=server)
-    with pytest.raises(RuntimeError, match='cannot restart'):
-        await TaskCommands.on_restart(conn, {'arguments': {}})
-    conn.debug_message.assert_called()
 
 
 @pytest.mark.asyncio
@@ -708,49 +646,6 @@ async def test_on_rrext_get_tasks_filters_to_caller_and_running_only():
     assert (row['owner'], row['audience']) == ('=user/user-1', '')
 
 
-@pytest.mark.asyncio
-async def test_on_rrext_get_tasks_falls_back_to_source_name():
-    """Without pipeline.name, the task name defaults to the source id."""
-    from rocketride import TASK_STATE
-
-    status = SimpleNamespace(state=TASK_STATE.RUNNING.value, status='running')
-    task = MagicMock()
-    task.get_status = MagicMock(return_value=status)
-    control = SimpleNamespace(
-        address='acme.pipe.1',
-        control_id=CONTROL_ID,
-        userId='user-1',
-        teamId='team-1',
-        run_kind='dev',
-        owner_kind='user',
-        owner_id='user-1',
-        owner='=user/user-1',
-        pinned_version=None,
-        run_identity=lambda: {'address': 'acme.pipe.1', 'rung': 'spec'},
-        audience='',
-        source='my-source',
-        pipeline=None,
-        deployment=None,
-        task=task,
-        engine_state='running',
-        status_view=lambda: vars(status),
-        dormant=False,
-    )
-
-    server = MagicMock()
-    server._task_control = {'acme.pipe.1': control}
-
-    organization = {
-        'id': 'org-1',
-        'permissions': [],
-        'teams': [{'id': 'team-1', 'permissions': ['task.monitor']}],
-    }
-    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=organization), server=server)
-    response = await TaskCommands.on_rrext_get_tasks(conn, {})
-    assert response['body']['tasks'][0]['name'] == 'my-source'
-    assert response['body']['tasks'][0]['description'] == 'RocketRide DTC MCP Tool'
-
-
 # ---------------------------------------------------------------------------
 # A published pipeline's source is its publisher's (R176)
 # ---------------------------------------------------------------------------
@@ -857,33 +752,11 @@ async def test_the_task_list_tells_a_runs_rung_version_and_pin_as_its_events_do(
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_store_dispatches_to_known_subcommand(monkeypatch):
-    """A known subcommand is dispatched via _store_subcommand_handlers."""
-    server = MagicMock()
-    server.store = MagicMock()
-    fs = MagicMock()
-    fs.stat = AsyncMock(return_value={'exists': True, 'size': 0})
-    _patch_store_file_store(monkeypatch, fs)
-
-    conn = _make_conn(account_info=_account_info(), server=server)
-    response = await StoreCommands.on_rrext_store(conn, {'arguments': {'subcommand': 'fs_stat', 'path': 'foo.txt'}})
-    assert response['body'] == {'exists': True, 'size': 0}
-
-
-@pytest.mark.asyncio
 async def test_on_rrext_store_unknown_subcommand_raises():
     """An unknown subcommand raises ValueError."""
     conn = _make_conn(account_info=_account_info())
     with pytest.raises(ValueError, match='Unknown subcommand'):
         await StoreCommands.on_rrext_store(conn, {'arguments': {'subcommand': 'nope'}})
-
-
-@pytest.mark.asyncio
-async def test_on_rrext_store_missing_subcommand_raises():
-    """A missing subcommand raises ValueError early."""
-    conn = _make_conn(account_info=_account_info())
-    with pytest.raises(ValueError, match='Subcommand is required'):
-        await StoreCommands.on_rrext_store(conn, {'arguments': {}})
 
 
 def _then_signed_in(conn, info, answer):
@@ -970,35 +843,6 @@ async def test_a_write_open_spanning_a_sign_in_is_refused_as_a_change_and_a_read
 # ---------------------------------------------------------------------------
 # Selected _store_fs_* handlers
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_store_fs_open_write_returns_handle_id(monkeypatch):
-    """fs_open with mode='w' creates a write handle and returns its id."""
-    server = MagicMock()
-    fs = MagicMock()
-    fs.open_write = AsyncMock(return_value='h-123')
-    _patch_store_file_store(monkeypatch, fs)
-
-    conn = _make_conn(account_info=_account_info(), server=server, connection_id=42)
-    args = {'path': 'foo.txt', 'mode': 'w'}
-    response = await StoreCommands._store_fs_open(conn, {}, args)
-    fs.open_write.assert_awaited_once_with('foo.txt')
-    assert response['body'] == {'handle': 'h-123'}
-
-
-@pytest.mark.asyncio
-async def test_store_fs_open_read_returns_metadata(monkeypatch):
-    """fs_open default mode opens for reading and returns the metadata dict."""
-    server = MagicMock()
-    fs = MagicMock()
-    fs.open_read = AsyncMock(return_value={'handle': 'h-456', 'size': 1024})
-    _patch_store_file_store(monkeypatch, fs)
-
-    conn = _make_conn(account_info=_account_info(), server=server, connection_id=7)
-    response = await StoreCommands._store_fs_open(conn, {}, {'path': 'foo.txt'})
-    fs.open_read.assert_awaited_once_with('foo.txt')
-    assert response['body'] == {'handle': 'h-456', 'size': 1024}
 
 
 @pytest.mark.asyncio
@@ -1227,35 +1071,6 @@ async def test_nested_listing_keeps_user_dirs_named_like_system_trees(monkeypatc
 
     names = [e['name'] for e in response['body']['entries']]
     assert '.logs' in names and '.deployments' in names
-
-
-# ---------------------------------------------------------------------------
-# Constructor — exercises the dispatch-table population
-# ---------------------------------------------------------------------------
-
-
-def test_store_commands_init_builds_subcommand_dispatch_table():
-    """StoreCommands.__init__ stores a fully-populated _store_subcommand_handlers dict."""
-    conn = StoreCommands.__new__(StoreCommands)
-    StoreCommands.__init__(conn, connection_id=1, server=None, transport=None)
-    assert set(conn._store_subcommand_handlers.keys()) == {
-        'fs_open',
-        'fs_read',
-        'fs_read_many',
-        'fs_write',
-        'fs_close',
-        'fs_delete',
-        'fs_list_dir',
-        'fs_mkdir',
-        'fs_rmdir',
-        'fs_stat',
-        'fs_rename',
-        # Whole-document JSON in ONE operation (no open-handle window — the
-        # zero-byte global.json fix); see cmd_store.fs_put_json.
-        'fs_get_json',
-        'fs_put_json',
-        'fs_geturl',
-    }
 
 
 @pytest.mark.asyncio

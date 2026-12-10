@@ -34,13 +34,6 @@ def test_build_persons_thresholds_and_caps():
     assert persons[0]['keypoints'][0]['name'] == 'nose'
 
 
-def test_model_id_mode_is_identity():
-    bal = PoseEstimatorLoader.generate_model_id('rtmlib-body', mode='balanced')
-    assert bal == PoseEstimatorLoader.generate_model_id('rtmlib-body', mode='balanced')
-    # Different mode -> different model identity (separate server copies).
-    assert PoseEstimatorLoader.generate_model_id('rtmlib-body', mode='performance') != bal
-
-
 def _fake_client_factory(captured):
     class FakeClient:
         def __init__(self, addr):

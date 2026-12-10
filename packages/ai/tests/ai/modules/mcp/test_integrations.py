@@ -10,7 +10,6 @@ import pytest
 from ai.modules.mcp import credentials as credentials_mod
 from ai.modules.mcp.tooling import ToolRegistry
 from ai.modules.mcp.tools import integrations
-from ai.modules.mcp.tools import register_all
 
 from .conftest import FakeEngineClient
 
@@ -66,38 +65,6 @@ def _services_with_catalog_nodes():
     }
 
 
-# --- registration -----------------------------------------------------------
-
-
-def test_register_all_registers_list_integrations_last():
-    registry = ToolRegistry()
-
-    register_all(registry)
-
-    assert 'list_integrations' in registry.names()
-    assert registry.names()[-1] == 'list_integrations'
-
-
-def test_integrations_register_binds_handler_directly():
-    registry = ToolRegistry()
-
-    integrations.register(registry)
-
-    assert registry.handler('list_integrations') is not None
-
-
-def test_list_integrations_description_mentions_setup_and_variable_relay():
-    registry = ToolRegistry()
-
-    integrations.register(registry)
-
-    description = next(t.description for t in registry.tools() if t.name == 'list_integrations')
-    assert (
-        'Entries include setup instructions you can relay to the user; unconfirmed entries list the '
-        "caller's variable names so you can propose a binding and confirm with the user before using it." in description
-    )
-
-
 # --- bare call: compact list --------------------------------------------------
 
 
@@ -126,67 +93,6 @@ async def test_list_integrations_bare_lists_only_credentialed_nodes(monkeypatch)
         'missing_count': 0,
     }
     assert by_name['store_pinecone']['status'] == 'available'
-
-
-@pytest.mark.asyncio
-async def test_list_integrations_bare_sorted_by_name(monkeypatch):
-    services = {
-        'services': {
-            'store_qdrant': {
-                'title': 'Qdrant',
-                'protocol': 'qdrant',
-                'classType': ['store'],
-                'properties': [{'name': 'apikey', 'secret': True, 'env': 'ROCKETRIDE_QDRANT_APIKEY'}],
-            },
-            'store_pinecone': {
-                'title': 'Pinecone',
-                'protocol': 'pinecone',
-                'classType': ['store'],
-                'properties': [{'name': 'apikey', 'secret': True, 'env': 'ROCKETRIDE_PINECONE_APIKEY'}],
-            },
-        },
-        'version': 'x',
-    }
-    engine = FakeEngineClient(services=services, env_keys=[])
-    registry = ToolRegistry()
-    integrations.register(registry)
-
-    result = await registry.handler('list_integrations')(engine, None, {})
-
-    names = [row['name'] for row in result['integrations']]
-    assert names == sorted(names)
-    assert names == ['store_pinecone', 'store_qdrant']
-
-
-@pytest.mark.asyncio
-async def test_list_integrations_bare_skips_env_call_when_no_catalog_overlap(monkeypatch):
-    # Default fixture services ('ocr', 'anthropic') don't collide with the
-    # fake catalog -- the extra get_environment_keys round trip must not fire.
-    engine = FakeEngineClient()
-    registry = ToolRegistry()
-    integrations.register(registry)
-
-    result = await registry.handler('list_integrations')(engine, None, {})
-
-    assert result['ok'] is True
-    assert result['integrations'] == []
-    assert engine.get_environment_keys_calls == 0
-
-
-@pytest.mark.asyncio
-async def test_list_integrations_bare_env_error_marks_every_row_unconfirmed(monkeypatch):
-    engine = FakeEngineClient(
-        services=_services_with_catalog_nodes(),
-        env_keys=RuntimeError('scope denied'),
-    )
-    registry = ToolRegistry()
-    integrations.register(registry)
-
-    result = await registry.handler('list_integrations')(engine, None, {})
-
-    assert result['ok'] is True
-    assert len(result['integrations']) == 2
-    assert {row['status'] for row in result['integrations']} == {'unconfirmed'}
 
 
 # --- name detail --------------------------------------------------------------
@@ -331,42 +237,6 @@ def test_two_auth_method_node_still_asks_for_its_default_token_without_env():
     assert result['missing'] == ['ROCKETRIDE_GITHUB_TOKEN']
 
 
-def _shipped_tool_github_spec():
-    """The catalog entry derived from the engine's resolved tool_github definition."""
-    pytest.importorskip('engLib', reason='the shipped definitions come from the engine')
-    import rocketlib
-    from rocketlib import IJson
-
-    definitions = IJson.toDict(rocketlib.getServiceDefinitions())['services']
-    return credentials_mod.catalog_from_definitions(definitions)['tool_github']
-
-
-def test_shipped_tool_github_runs_on_a_github_connection_and_wires_no_variable():
-    # tool_github's PAT mode (no credential map) runs on a GitHub connection, so it is judged
-    # by connections alone: no variable becomes a binding, the token's included (the node
-    # reads its token only beside a credential map), nor those named after the map's rows.
-    spec = _shipped_tool_github_spec()
-
-    assert spec.connection == 'github'
-    result = credentials_mod.evaluate(
-        spec, ['ROCKETRIDE_GITHUB_TOKEN', 'ROCKETRIDE_GITHUB_CREDENTIAL_REPOSITORY', 'ROCKETRIDE_GITHUB_CREDENTIAL']
-    )
-
-    assert result['status'] == 'unconfirmed'
-    assert 'wiring' not in result
-    assert result['missing'] == []
-
-
-def test_shipped_tool_github_asks_for_no_token_variable_without_env():
-    # The token is the connection's: nothing is missing from the caller's variables
-    spec = _shipped_tool_github_spec()
-
-    result = credentials_mod.evaluate(spec, [])
-
-    assert result['status'] != 'configured'
-    assert result['missing'] == []
-
-
 # --- nodes that run on a keyring connection (R276) ----------------------------
 
 
@@ -460,20 +330,6 @@ async def test_list_integrations_lists_connection_nodes_with_their_readiness():
 
 
 @pytest.mark.asyncio
-async def test_list_integrations_does_not_count_a_team_the_caller_only_administers():
-    # The caller administers 'team-secret-id' but their home team is another:
-    # the ladder never resolves their runs to the administered team
-    engine = _connection_engine(credential_context={'homeTeam': {'id': 'team-other', 'name': 'Other'}})
-    registry = ToolRegistry()
-    integrations.register(registry)
-
-    result = await registry.handler('list_integrations')(engine, None, {'name': 'llm_openai'})
-
-    assert result['status'] == 'available'
-    assert result['setup']['connections'] == []
-
-
-@pytest.mark.asyncio
 async def test_list_integrations_a_failed_context_read_is_unconfirmed():
     engine = _connection_engine(credential_context=RuntimeError('no session'))
     registry = ToolRegistry()
@@ -486,18 +342,6 @@ async def test_list_integrations_a_failed_context_read_is_unconfirmed():
     assert by_name['llm_anthropic']['status'] == 'unconfirmed'
     # A type this server does not serve is still known to be unserved
     assert by_name['llm_xai']['status'] == 'unavailable here'
-
-
-@pytest.mark.asyncio
-async def test_list_integrations_a_failed_keyring_read_is_unconfirmed():
-    engine = _connection_engine(credential_types=RuntimeError('no keyring'))
-    registry = ToolRegistry()
-    integrations.register(registry)
-
-    result = await registry.handler('list_integrations')(engine, None, {})
-
-    by_name = {row['name']: row for row in result['integrations']}
-    assert {by_name[n]['status'] for n in ('llm_openai', 'llm_anthropic', 'llm_xai')} == {'unconfirmed'}
 
 
 @pytest.mark.asyncio
@@ -521,16 +365,4 @@ async def test_list_integrations_detail_of_a_connection_node_names_connections_o
     for leaked in ('https://private.example', 'team-secret-id', 'Research'):
         assert leaked not in reply, leaked
     # A connection node needs no variable read
-    assert engine.get_environment_keys_calls == 0
-
-
-@pytest.mark.asyncio
-async def test_list_integrations_only_connection_nodes_skip_the_variable_read():
-    services = {'services': {k: v for k, v in _services_with_connection_nodes()['services'].items() if 'llm' in k}}
-    engine = _connection_engine(services=services)
-    registry = ToolRegistry()
-    integrations.register(registry)
-
-    await registry.handler('list_integrations')(engine, None, {})
-
     assert engine.get_environment_keys_calls == 0

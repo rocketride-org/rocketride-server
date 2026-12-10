@@ -27,9 +27,12 @@ On SQLite (the self-hosted default), a node's SQL reaches one owner's file and n
 The bound (sqlite_guard.py): a node's SQL on an owner's file can neither
 reach another owner's file (``ATTACH``, ``VACUUM INTO``) nor learn the file's
 absolute path (``pragma_database_list``), and no value is larger than one
-result. Each statement goes through ``DatabaseBackend.call`` on every path that
-takes SQL (execute, read, explain, cursor_open), and each answer, refusal or
-error is searched for the server-side paths.
+result. ATTACH, VACUUM INTO and the pragma spellings are test_database.py's and
+test_sqlite_guard.py's; here, what the authorizer does not decide (a pragma
+function in upper case, extensions, the dbpage table) goes through
+``DatabaseBackend.call`` on the handle's connection (execute) and a cursor's
+own (cursor_open), and each answer, refusal or error is searched for the
+server-side paths.
 
 Not live: SQLite only.
 """
@@ -46,40 +49,13 @@ from ai.egress.doors.database import DatabaseBackend
 
 #: Statements that would reach another file or name this one's path.
 _ESCAPES = [
-    "ATTACH DATABASE '{other}' AS x",
-    "ATTACH '{other}' AS x",
-    "ATTACH DATABASE 'file:{other_uri}?mode=ro' AS x",
-    "ATTACH DATABASE ':memory:' AS x",
-    "ATTACH DATABASE '' AS x",
-    "VACUUM INTO '{made}'",
-    "VACUUM main INTO '{made}'",
-    'DETACH DATABASE main',
-    'PRAGMA database_list',
-    'PRAGMA main.database_list',
-    'PRAGMA "database_list"',
-    'SELECT * FROM pragma_database_list',
     'SELECT * FROM PRAGMA_DATABASE_LIST()',
-    'SELECT * FROM main.pragma_database_list',
-    'SELECT * FROM "pragma_database_list"',
-    'SELECT * FROM [pragma_database_list]',
-    'SELECT * FROM `pragma_database_list`',
-    'SELECT file FROM pragma_database_list WHERE 1',
-    'SELECT * FROM pragma_database_list AS p',
-    'WITH p AS (SELECT * FROM pragma_database_list) SELECT * FROM p',
-    'CREATE VIEW leak AS SELECT * FROM pragma_database_list',
-    'SELECT * FROM pragma_compile_options',
-    'PRAGMA writable_schema = ON',
-    'PRAGMA temp_store_directory',
-    'PRAGMA data_store_directory',
     "SELECT load_extension('{other}')",
     "SELECT fts3_tokenizer('simple')",
     'SELECT * FROM sqlite_dbpage',
-    'SELECT zeroblob(1000000000)',
-    "SELECT printf('%.*c', 1000000000, 'x')",
-    "SELECT replace(hex(zeroblob(40000000)), '00', 'xx')",
 ]
 
-_PATHS = ('execute', 'read', 'explain', 'cursor_open')
+_PATHS = ('execute', 'cursor_open')
 
 
 def _target(path: Path, owner: str) -> Target:
@@ -110,7 +86,7 @@ def owners(tmp_path):
 def test_no_statement_reaches_another_file_or_names_this_one(owners, template, op):
     """Refused or harmless on every path; no reply or error names a server path; no file is made."""
     door, mine, other, made = owners
-    sql = template.format(other=other.as_posix(), other_uri=other.as_uri()[len('file:') :], made=made.as_posix())
+    sql = template.format(other=other.as_posix())
     try:
         reply, _ = door.call(op, {'sql': sql}, None)
         answer = json.dumps(reply, default=str)

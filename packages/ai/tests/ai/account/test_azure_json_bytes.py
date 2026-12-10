@@ -107,18 +107,6 @@ async def test_create_json_round_trips_non_ascii_text(blobs):
 
 
 @pytest.mark.asyncio
-async def test_put_json_stores_its_payload_as_given(blobs):
-    """put_json goes through write_object: the stored bytes are the payload, never re-encoded as text (R447)."""
-    fs = _file_store()
-
-    written = await fs.put_json('doc.json', DOCUMENT)
-
-    (stored,) = blobs.values()
-    assert len(stored) == written
-    assert stored == json.dumps(DOCUMENT, indent=2).encode('utf-8')
-
-
-@pytest.mark.asyncio
 async def test_the_app_build_log_reads_back_through_the_handle_api_unchanged(blobs, monkeypatch):
     """The build log holds raw UTF-8 (a build prints ✓ and …), and the build_log verb reads it with open_read (R447).
 

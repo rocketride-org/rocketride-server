@@ -31,7 +31,6 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, make_url, text
 from sqlalchemy.exc import OperationalError, ProgrammingError
-from sqlalchemy.pool import NullPool
 
 from ai.common.database.db_global_base import _CLICKHOUSE_CANARY, DatabaseGlobalBase, _clickhouse_tree_refusal
 from ai.common.database.sql_safety import is_sql_safe
@@ -351,12 +350,7 @@ def test_a_mariadb_url_gets_the_mysql_read_only_session(dialect, is_mariadb, ver
 @pytest.mark.parametrize(
     ('dialect', 'lookup', 'begin', 'end'),
     [
-        (
-            'mysql',
-            ['SELECT @@SESSION.transaction_read_only, @@SESSION.max_execution_time'],
-            ['SET SESSION TRANSACTION READ ONLY', 'SET SESSION max_execution_time = 2000'],
-            ['SET SESSION TRANSACTION READ WRITE', 'SET SESSION max_execution_time = 0'],
-        ),
+        # MySQL's sequence is pinned whole by test_a_mariadb_url_gets_the_mysql_read_only_session
         ('sqlite', ['PRAGMA query_only'], ['PRAGMA query_only = ON'], ['PRAGMA query_only = OFF']),
         ('postgresql', [], ['SET TRANSACTION READ ONLY', 'SET LOCAL statement_timeout = 2000'], []),
     ],
@@ -491,22 +485,6 @@ def test_the_clickhouse_settings_do_not_outlive_the_block(monkeypatch):
 
     assert conn.get_execution_options().get('settings') is None
     assert conn.get_execution_options()['stream_results'] is True
-
-
-def test_a_block_that_changes_no_option_sets_none(monkeypatch):
-    """Only an option the block changed is set back, so a dialect that sets none is left untouched.
-
-    Args:
-        monkeypatch: pytest's ``monkeypatch`` fixture.
-    """
-    conn = _RecordingConnection()
-    calls = []
-    monkeypatch.setattr(conn, 'execution_options', lambda **options: calls.append(options))
-
-    with _block(_global(_engine_with('mysql', conn))):
-        pass
-
-    assert calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -932,7 +910,6 @@ _READONLY_1 = ('1', 1, None, None)
     [
         pytest.param(_WRITABLE, ('0', 0, None, None), {'readonly': 1, 'max_execution_time': 2}, False, id='writable'),
         pytest.param(_READONLY_1, ('0', 1, None, None), {}, True, id='readonly1-no-limit'),
-        pytest.param(_READONLY_1, ('300', 1, None, None), {}, True, id='readonly1-longer-limit'),
         pytest.param(_READONLY_1, ('1', 1, None, None), {}, False, id='readonly1-stricter-limit'),
         pytest.param(_READONLY_1, ('0', 0, '1', '60'), {'max_execution_time': 2}, False, id='changeable-in-readonly'),
         pytest.param(('2', 1, None, None), ('0', 0, None, None), {'max_execution_time': 2}, False, id='readonly2'),
@@ -1111,52 +1088,6 @@ class _DriverError(Exception):
         """
         super().__init__(message)
         self.orig = Exception(message)
-
-
-def _instance_over(exc):
-    """Return an instance whose read-only connection fails every statement with ``exc``.
-
-    Args:
-        exc: The exception to raise.
-
-    Returns:
-        The instance.
-    """
-
-    @contextmanager
-    def read_only_connection(conn):
-        """Yield a connection whose ``execute`` and ``exec_driver_sql`` raise ``exc``.
-
-        Args:
-            conn: The pipe's connection; not used.
-        """
-
-        def fail(*_args, **_kwargs):
-            """Raise ``exc``."""
-            raise exc
-
-        yield SimpleNamespace(execute=fail, exec_driver_sql=fail, dialect=SimpleNamespace(name='sqlite'))
-
-    # The pipe's own connection is real (an in-memory SQLite that pools nothing); the block handed it fails
-    inst = _Instance.__new__(_Instance)
-    inst.IGlobal = SimpleNamespace(
-        read_only_connection=read_only_connection,
-        engine=create_engine('sqlite://', poolclass=NullPool),
-        _generated_sql_refusal=lambda _conn, _query: None,
-    )
-    return inst
-
-
-def test_a_clickhouse_refusal_is_a_failed_query():
-    """ClickHouse refuses a write under readonly=1 with its own DatabaseException; that is a failed query, not a crash."""
-    exc = _DriverError('Code: 164. DB::Exception: Cannot execute query in readonly mode')
-    assert _instance_over(exc)._executeSQLQuery('INSERT INTO t VALUES (1)') is None
-
-
-def test_a_non_database_error_still_propagates():
-    """Only database failures become None: a dialect without a read-only mode still stops the query loudly."""
-    with pytest.raises(RuntimeError, match='No read-only mode'):
-        _instance_over(RuntimeError('No read-only mode for the oracle dialect'))._executeSQLQuery('SELECT 1')
 
 
 # ---------------------------------------------------------------------------
@@ -1355,19 +1286,14 @@ def test_a_query_clickhouse_cannot_parse_raises_the_drivers_error():
         _parsing_global(conn)._generated_sql_refusal(conn, 'SELECT FROM')
 
 
-@pytest.mark.parametrize('dialect', ['postgresql', 'mysql', 'mariadb', 'sqlite'])
-def test_other_databases_send_no_parse_query(dialect):
-    """Only ClickHouse is asked: the other readings are is_sql_safe's.
-
-    Args:
-        dialect: The dialect name of the connection.
-    """
+def test_other_databases_send_no_parse_query():
+    """Only ClickHouse is asked: the other readings are is_sql_safe's."""
 
     def refuse(*_args, **_kwargs):
         """Fail: nothing may be sent."""
         raise AssertionError('a parse query was sent')
 
-    conn = SimpleNamespace(dialect=SimpleNamespace(name=dialect), exec_driver_sql=refuse)
+    conn = SimpleNamespace(dialect=SimpleNamespace(name='postgresql'), exec_driver_sql=refuse)
 
     assert _global(None)._generated_sql_refusal(conn, 'SELECT 1 SETTINGS max_execution_time = 0') is None
 

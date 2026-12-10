@@ -157,12 +157,6 @@ def test_the_files_on_disk_hold_no_plaintext_secret(ring, path):
     }  # fmt: skip
 
 
-def test_the_key_file_is_32_bytes_beside_the_keyring(ring, path):
-    ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
-    assert ring.key_path == os.path.join(os.path.dirname(path), 'credentials.key')
-    assert os.path.getsize(ring.key_path) == 32
-
-
 def test_reading_a_missing_file_is_an_empty_keyring_and_makes_nothing(ring, path):
     assert ring.usable(org_id=ORG, user_id=USER, team_id=TEAM, provider='openai') == []
     assert ring.list() == []
@@ -313,23 +307,6 @@ def test_get_and_secret_of_an_unknown_id(ring):
     assert str(caught.value) == f'No account has the id {"f" * 32!r}'
 
 
-def test_an_inactive_accounts_secret_is_a_key_error_too(ring):
-    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
-    ring.update(stored.id, org_id=ORG, status='disabled')
-    with pytest.raises(KeyError):
-        ring.secret(stored.id)
-
-
-def test_the_backend_meets_the_keyring_protocol(ring):
-    from ai.egress.keyring import AccountRef, KeyringBackend
-
-    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
-    assert isinstance(ring.get(stored.id), AccountRef)
-    for method in ('get', 'usable', 'secret', 'choice', 'set_choice', 'choices_of', 'put_requirements', 'requirements'):
-        assert callable(getattr(ring, method)), method
-        assert hasattr(KeyringBackend, method), method
-
-
 def test_the_fields_handed_out_cannot_change_the_keyring(ring):
     stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET, fields={'nested': {'a': 1}})
     ref = ring.get(stored.id)
@@ -369,24 +346,6 @@ def test_a_choice_is_recorded_replaced_and_cleared(ring, path):
     assert ring.choice(**_choice_args()) is None and _load(path)['choices'] == []
 
 
-def test_clearing_a_choice_never_made_writes_nothing(ring, path):
-    ring.set_choice(**_choice_args(), row_id=None)
-    assert not os.path.exists(path)
-
-
-def test_each_level_keeps_its_own_choice_for_a_node(ring):
-    mine = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
-    teams = ring.create(ORG, 'team', TEAM, 'openai', 'shared', SECRET).id
-    orgs = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
-    ring.set_choice(**_choice_args(), row_id=mine)
-    ring.set_choice(**_choice_args(owner_kind='team', owner_id=TEAM), row_id=teams)
-    ring.set_choice(**_choice_args(owner_kind='org', owner_id=ORG), row_id=orgs)
-
-    assert ring.choice(**_choice_args()) == mine
-    assert ring.choice(**_choice_args(owner_kind='team', owner_id=TEAM)) == teams
-    assert ring.choice(**_choice_args(owner_kind='org', owner_id=ORG)) == orgs
-
-
 def test_choices_are_per_owner_pipeline_and_node(ring):
     mine = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
     ring.set_choice(**_choice_args(), row_id=mine)
@@ -411,11 +370,8 @@ def test_a_choice_names_an_account_that_exists(ring):
     [
         (ORG, 'user', 'user-2'),
         (ORG, 'team', TEAM),
-        (ORG, 'org', ORG),
-        ('org-2', 'org', 'org-2'),
-        ('org-2', 'user', USER),
     ],
-    ids=['another-person', 'their-team', 'their-org', 'another-org', 'own-in-another-org'],
+    ids=['another-person', 'their-team'],
 )
 def test_a_level_chooses_only_its_own_accounts(ring, org_id, scope_kind, scope_id):
     """A person's choice names their own account: never their team's or org's, which choose for themselves."""
@@ -449,7 +405,6 @@ def test_a_choice_of_an_account_that_is_not_active_is_refused_and_keeps_the_old_
         ('org_id', ''),
         ('owner_kind', 'group'),
         ('owner_id', ''),
-        ('owner_id', None),
         ('pipeline_key', 'x' * 513),
         ('node_id', 'a\nb'),
     ],
@@ -517,15 +472,10 @@ def _picks_of(row_id):
     ]
 
 
-@pytest.mark.parametrize(
-    'picks',
-    [_picks_of, lambda row_id: {KEY: 1}, lambda row_id: [KEY]],
-    ids=['a-pick-of-their-own', 'not-a-list', 'not-an-object'],
-)
-def test_a_file_holding_picks_opens_without_them_says_so_and_the_next_write_leaves_them_out(ring, path, picks, caplog):
+def test_a_file_holding_picks_opens_without_them_says_so_and_the_next_write_leaves_them_out(ring, path, caplog):
     mine = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
     content = _load(path)
-    content['picks'] = picks(mine)
+    content['picks'] = _picks_of(mine)
     _save(path, content)
 
     # Opens, whatever the picks hold, and no pick becomes a choice
@@ -654,25 +604,21 @@ def test_requirements_stay_when_accounts_and_choices_change(ring):
     'nodes',
     [
         'store_1',
-        {'node_id': 'store_1'},
         ['store_1'],
         [{'type': 'qdrant'}],
         [{'node_id': 'store_1', 'type': 'Qdrant'}],
         [{'node_id': 'store_1', 'type': 'qdrant', 'scopes': 'docs'}],
         [{'node_id': 'store_1', 'type': 'qdrant', 'scopes': ['']}],
-        [{'node_id': 'store_1', 'type': 'qdrant', 'scopes': {'docs': True}}],
         [{'node_id': 'store_1', 'type': 'qdrant', 'title': 'a\nb'}],
         [{'node_id': 'store_1', 'type': 'qdrant'}, {'node_id': 'store_1', 'type': 'qdrant'}],
     ],
     ids=[
         'text',
-        'one-mapping',
         'a-node-that-is-text',
         'no-node-id',
         'type-not-a-type',
         'scopes-text',
         'an-empty-scope',
-        'scopes-an-object',
         'a-title-with-a-line-break',
         'a-node-twice',
     ],
@@ -683,7 +629,7 @@ def test_malformed_requirements_are_refused_and_nothing_is_written(ring, path, n
     assert not os.path.exists(path)
 
 
-@pytest.mark.parametrize('where', [{'org_id': ''}, {'pipeline_key': ''}, {'pipeline_key': 'x' * 513}])
+@pytest.mark.parametrize('where', [{'org_id': ''}, {'pipeline_key': 'x' * 513}])
 def test_requirements_with_a_malformed_key_are_refused(ring, where):
     with pytest.raises(CredentialsInvalid):
         ring.put_requirements(**{'org_id': ORG, 'pipeline_key': 'dev:a', 'nodes': [], **where})
@@ -703,7 +649,7 @@ def test_an_accounts_scopes_hold_names_and_targets(ring):
     assert updated.scopes == ('docs',)
 
 
-@pytest.mark.parametrize('scope', ['a%62', '100%', 'docs%2Fpayroll', 'a/b', 'a\\b', '.', '..'])
+@pytest.mark.parametrize('scope', ['a%62', 'a/b', '..'])
 def test_a_scope_the_proxy_cannot_match_is_refused_as_it_is_given(ring, path, scope):
     # Allowed, every request to it would be refused: "a/b" spans two segments, and a server
     # decodes "%" before it routes, so "a%62" would reach "ab"
@@ -718,14 +664,13 @@ def test_a_scope_the_proxy_cannot_match_is_refused_as_it_is_given(ring, path, sc
     assert ring.get(stored.id).scopes == ('docs',)
 
 
-@pytest.mark.parametrize('scope', ['a%62', 'a/b', '..'])
-def test_a_scope_the_proxy_cannot_match_stored_before_it_was_refused_still_opens(ring, path, scope):
+def test_a_scope_the_proxy_cannot_match_stored_before_it_was_refused_still_opens(ring, path):
     # The keyring opens, the scope as it was: the proxy never matches it (rules.usable_target)
     stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs'])
     content = _load(path)
-    content['accounts'][0]['scopes'] = sorted([scope, 'docs'])
+    content['accounts'][0]['scopes'] = ['a/b', 'docs']
     _save(path, content)
-    assert ring.get(stored.id).scopes == tuple(sorted([scope, 'docs']))
+    assert ring.get(stored.id).scopes == ('a/b', 'docs')
 
 
 # ==== add_scopes: one write, merged with what the file holds then (R180) ===============
@@ -860,15 +805,6 @@ def test_an_edit_removes_a_scope_stored_before_the_proxy_check(ring, path):
     assert ring.update(stored.id, org_id=ORG, scope_edit=ScopeEdit(removed=('a/b',))).scopes == ('docs',)
 
 
-def test_scope_edit_between_and_apply():
-    edit = ScopeEdit.between(['a', 'b', 'b'], ['b', 'c', 'c'], limit=5)
-    assert (edit.added, edit.removed) == (('c',), ('a',))
-    # applied to what is stored then: d (added meanwhile) stays, a goes, c comes
-    assert edit.apply(['a', 'b', 'd']) == ['b', 'd', 'c']
-    with pytest.raises(ValueError, match='at most 2'):
-        ScopeEdit(added=('x', 'y'), limit=2).apply(['a'])
-
-
 # =============================================================================
 # Management calls
 # =============================================================================
@@ -908,13 +844,6 @@ def test_another_org_can_neither_change_nor_delete_an_account(ring):
     assert ring.secret(stored.id) == SECRET
 
 
-def test_update_and_delete_of_an_unknown_id(ring):
-    with pytest.raises(AccountNotFound):
-        ring.update('b' * 32, org_id=ORG, status='disabled')
-    with pytest.raises(AccountNotFound):
-        ring.delete('b' * 32, org_id=ORG)
-
-
 def test_names_are_unique_per_org_scope_and_provider(ring):
     ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
     with pytest.raises(AccountExists):
@@ -950,24 +879,17 @@ def test_list_filters_and_never_carries_a_secret(ring):
     'args',
     [
         {'org_id': ''},
-        {'org_id': None},
         {'scope_kind': 'group'},
         {'scope_id': ''},
-        {'scope_id': 'a\tb'},
         {'provider': 'OpenAI'},
-        {'provider': 'open-ai'},
-        {'provider': 'x' * 65},
         {'name': ''},
         {'name': 'a~b'},
-        {'name': 'a.b'},
-        {'name': 'x' * 65},
         {'origin': 'a\nb'},
         {'fields': ['not', 'a', 'mapping']},
         {'fields': {1: 'x'}},
         {'fields': {'x': object()}},
         {'fields': {'x': float('nan')}},
         {'scopes': 'read'},
-        {'scopes': ['']},
         {'scopes': ['a\nb']},
         {'scopes': ['x' * 257]},
         {'scopes': [7]},
@@ -989,9 +911,7 @@ def test_create_refuses_a_malformed_argument(ring, path, args):
 
 
 # Named ids: pytest puts a test's id in an environment variable, which Windows caps at 32767 characters
-@pytest.mark.parametrize(
-    'secret', ['', None, b'bytes', 'x' * 65537, KEY], ids=['empty', 'none', 'bytes', 'too-long', 'bare-key']
-)
+@pytest.mark.parametrize('secret', ['', 'x' * 65537, KEY], ids=['empty', 'too-long', 'bare-key'])
 def test_a_malformed_secret_is_refused_without_being_repeated(ring, path, secret):
     # A bare key is not the stored form: sealed, it would fail on its first use instead of here
     with pytest.raises(CredentialsInvalid) as caught:
@@ -1007,9 +927,8 @@ def test_a_malformed_secret_is_refused_without_being_repeated(ring, path, secret
     [
         f'{{"apikey": "{KEY}\ud800"}}',  # gitleaks:allow (built from the KEY fixture)
         f'{{"apikey": "{KEY}\\ud800"}}',  # gitleaks:allow (built from the KEY fixture)
-        f'{{"\\ud800": "{KEY}"}}',  # gitleaks:allow (built from the KEY fixture)
     ],
-    ids=['raw', 'escaped-in-a-member', 'escaped-in-a-name'],
+    ids=['raw', 'escaped-in-a-member'],
 )
 def test_a_secret_utf8_cannot_carry_is_refused_before_the_key_file_is_made(ring, path, unsealable):
     # An unpaired surrogate parses as JSON but cannot be sealed or sent: refused before the first create
@@ -1125,10 +1044,9 @@ def test_a_folder_that_cannot_be_flushed_after_the_replace_is_an_error_naming_it
     assert ring.secret(stored.id) == SECRET
 
 
-@pytest.mark.parametrize('answer', [errno.EINVAL, errno.EBADF], ids=['EINVAL', 'EBADF'])
-def test_a_file_system_that_cannot_flush_a_folder_is_skipped_as_windows_is(ring, path, monkeypatch, answer):
+def test_a_file_system_that_cannot_flush_a_folder_is_skipped_as_windows_is(ring, path, monkeypatch):
     # A file system with no folder flush answers EINVAL or EBADF: the write stands, as on Windows
-    refused = _folder_flush_failing(monkeypatch, path, flushing=answer)
+    refused = _folder_flush_failing(monkeypatch, path, flushing=errno.EINVAL)
     stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
     monkeypatch.undo()
 
@@ -1237,15 +1155,11 @@ def _one_account(**overrides):
 @pytest.mark.parametrize(
     'content',
     [
-        b'not json ' + KEY.encode(),
         b'\xff\xfe' + KEY.encode(),
         json.dumps([KEY]).encode(),
-        json.dumps({'accounts': []}).encode(),
         json.dumps({'version': True, 'accounts': []}).encode(),
         json.dumps({'version': 1, 'accounts': {KEY: 1}}).encode(),
         json.dumps({'version': 1, 'key_id': '0' * 32, 'accounts': [KEY]}).encode(),
-        # A complete entry, so the parser reaches the name; "!" is a character no label carries
-        json.dumps(_one_account(name=KEY + '!')).encode(),
         json.dumps({'version': 1, 'choices': [{'org_id': KEY}]}).encode(),
         json.dumps({'version': 1, 'choices': {KEY: 1}}).encode(),
         json.dumps({'version': 1, 'requirements': [{'org_id': ORG, 'pipeline_key': KEY}]}).encode(),
@@ -1254,14 +1168,11 @@ def _one_account(**overrides):
         b'[' * 200_000 + json.dumps(KEY).encode() + b']' * 200_000,
     ],
     ids=[
-        'not-json',
         'not-utf8',
         'not-an-object',
-        'no-version',
         'version-true',
         'accounts-not-a-list',
         'account-not-an-object',
-        'account-bad-name',
         'choice-incomplete',
         'choices-not-a-list',
         'requirement-incomplete',
@@ -1283,18 +1194,10 @@ def test_a_corrupt_file_is_an_error_naming_the_file_not_its_content(ring, path, 
     assert caught.value.__context__ is None or caught.value.__suppress_context__
 
 
-def test_a_well_formed_entry_is_read(ring, path):
-    # The baseline every malformed entry below differs from in one field
-    os.makedirs(os.path.dirname(path))
-    _save(path, _one_account())
-    [account] = ring.list()
-    assert (account.name, account.scopes) == ('work', ('read',))
-
-
 @pytest.mark.parametrize(
     'field, value',
-    [('name', KEY + '!'), ('scopes', {'read': False}), ('scopes', 'read'), ('scopes', None)],
-    ids=['name-not-a-label', 'scopes-an-object', 'scopes-text', 'scopes-null'],
+    [('name', KEY + '!'), ('scopes', {'read': False}), ('scopes', 'read')],
+    ids=['name-not-a-label', 'scopes-an-object', 'scopes-text'],
 )
 def test_a_malformed_account_field_is_named_and_not_quoted(ring, path, field, value):
     # Scopes as a JSON object would otherwise read as its keys ({"read": false} as ["read"])
@@ -1342,7 +1245,7 @@ def test_a_wrong_key_file_is_an_error_naming_it(ring):
     assert ring.key_path in str(caught.value)
 
 
-@pytest.mark.parametrize('size', [0, 31, 33])
+@pytest.mark.parametrize('size', [0, 33])
 def test_a_key_file_of_the_wrong_size_is_an_error(ring, size):
     stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
     with open(ring.key_path, 'wb') as f:

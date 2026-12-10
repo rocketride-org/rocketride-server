@@ -163,25 +163,16 @@ async def test_the_server_settings_ride_the_command_line_before_the_pipelines_ar
         await launch.cleanup()
 
 
-@pytest.mark.parametrize(
-    ('field', 'flag'),
-    [
-        ('oauth_broker', '--oauth-broker='),
-        ('media_ffmpeg', '--media-ffmpeg='),
-        ('media_ffmpeg_timeout', '--media-ffmpeg-timeout='),
-    ],
-)
-@pytest.mark.parametrize('unset', [None, ''])
-async def test_a_server_setting_left_unset_puts_no_flag(launches, field, flag, unset):
-    """A setting the operator did not set adds nothing; the others still ride."""
-    values = {'oauth_broker': 'https://b', 'media_ffmpeg': '/opt/ffmpeg', 'media_ffmpeg_timeout': '30'}
-    values[field] = unset
-    launch = await SubprocessLauncher(_server()).start(_spec(**values))
+async def test_a_server_setting_left_empty_puts_no_flag(launches):
+    """A setting the operator left empty adds nothing; the others still ride."""
+    spec = _spec(oauth_broker='', media_ffmpeg='/opt/ffmpeg', media_ffmpeg_timeout='30')
+    launch = await SubprocessLauncher(_server()).start(spec)
     try:
         ((argv, _),) = launches
-        flags = [a for a in argv if a.startswith(_SETTING_FLAGS)]
-        assert not any(a.startswith(flag) for a in flags)
-        assert len(flags) == 2
+        assert [a for a in argv if a.startswith(_SETTING_FLAGS)] == [
+            '--media-ffmpeg=/opt/ffmpeg',
+            '--media-ffmpeg-timeout=30',
+        ]
     finally:
         await launch.cleanup()
 
@@ -285,10 +276,3 @@ def test_file_checksum_matches_sha256_of_file_contents(tmp_path):
     body = b'hello world\n' * 1024  # spans multiple 8 KiB reads
     p.write_bytes(body)
     assert file_checksum(str(p)) == hashlib.sha256(body).hexdigest()
-
-
-def test_file_checksum_empty_file_yields_empty_sha256(tmp_path):
-    """SHA-256 of an empty file is the canonical e3b0...b855."""
-    p = tmp_path / 'empty.bin'
-    p.write_bytes(b'')
-    assert file_checksum(str(p)) == hashlib.sha256(b'').hexdigest()

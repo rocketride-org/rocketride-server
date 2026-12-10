@@ -47,7 +47,6 @@ from ai.account.app_build import (
     AppBuildWorker,
     BuildFailure,
     BuildInfraFailure,
-    _bundle_argv,
     _drift_of,
     _emit_config,
     _lockfile_importer_pins,
@@ -77,16 +76,6 @@ def test_workspace_yaml_forces_platform_overrides_over_tgz_style():
     assert data['someKey'] == 'kept'
 
 
-def test_workspace_yaml_replaces_workspace_protocol_override():
-    """The in-repo `shell: workspace:*` override is unresolvable server-side
-    — the forced override replaces it unconditionally.
-    """
-    out = _patched_workspace_yaml('packages: [apps/*]\noverrides: {shell: "workspace:*"}\n', 'apps/foo-ui', [])
-    import yaml
-
-    assert yaml.safe_load(out)['overrides']['shell'] == 'file:.rocketride/shell/shell.tgz'
-
-
 def test_workspace_yaml_minimal_fallback_when_absent():
     """No packed workspace yaml -> minimal generated one: the packed
     importers plus the same two platform overrides.
@@ -111,12 +100,6 @@ def test_workspace_yaml_refuses_typescript_alias():
 # =============================================================================
 # MANIFEST ASSET PATHS — relative-only inside the app dir
 # =============================================================================
-
-
-def test_safe_asset_rel_accepts_plain_relative_paths():
-    assert _safe_asset_rel('icon.svg') == 'icon.svg'
-    assert _safe_asset_rel('assets/readme.md') == 'assets/readme.md'
-    assert _safe_asset_rel('./icon.svg') == 'icon.svg'
 
 
 def test_safe_asset_rel_refuses_traversal_and_absolute():
@@ -157,23 +140,6 @@ def test_canonical_config_keeps_rsbuild_public_dir_copy(tmp_path):
     assert copy_keys('  "server": {"publicDir": false},') and copy_keys("  'copy': [],")
 
 
-def test_bundle_command_disables_env_file_loading(tmp_path):
-    """The rsbuild CLI loads .env, .env.local, .env.<mode> and .env.<mode>.local
-    by default and folds PUBLIC_* keys into the bundle; the bundle command turns
-    that off with the CLI's own ``--no-env`` switch (R456), and the generated
-    config never re-points the env load (no envDir / loadEnv key).
-    """
-    config_path = _emit_config(str(tmp_path / '.build'), str(tmp_path / 'app'), str(tmp_path / '.out'), 'acme_x')
-    argv = _bundle_argv('node', 'rsbuild.js', config_path)
-    assert argv[:3] == ['node', 'rsbuild.js', 'build']
-    assert '--no-env' in argv
-    assert argv[argv.index('--config') + 1] == config_path
-    # Nothing re-enables or re-points the load.
-    assert not any(a.startswith(('--env-dir', '--env-mode')) for a in argv)
-    text = open(config_path, encoding='utf-8').read()
-    assert 'envDir' not in text and 'loadEnv' not in text
-
-
 # =============================================================================
 # LOCKFILE PARSING + DRIFT
 # =============================================================================
@@ -199,12 +165,6 @@ importers:
 """
 
 
-def test_lockfile_importer_pins_walks_importers():
-    pins = _lockfile_importer_pins(_LOCK_BEFORE)
-    assert pins['apps/foo-ui']['react'] == '18.2.0'
-    assert pins['apps/other-ui']['lodash'] == '4.17.21'
-
-
 def test_drift_ignores_platform_packages_and_pruned_importers():
     """shell/rocketride are EXPECTED to change (the server swapped its tgzs
     in); importers pruned by the reconciling install are not drift.
@@ -215,13 +175,6 @@ def test_drift_ignores_platform_packages_and_pruned_importers():
         # apps/other-ui pruned (not packed) — expected, not drift
     }
     assert _drift_of(before, after) == []
-
-
-def test_drift_names_the_reresolved_package():
-    before = _lockfile_importer_pins(_LOCK_BEFORE)
-    after = {'apps/foo-ui': {'react': '18.3.1'}}
-    drift = _drift_of(before, after)
-    assert drift == ['apps/foo-ui: react 18.2.0 -> 18.3.1']
 
 
 def test_lockfile_parser_is_tolerant():

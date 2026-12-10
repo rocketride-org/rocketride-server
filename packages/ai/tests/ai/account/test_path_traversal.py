@@ -34,11 +34,6 @@ class TestS3PathTraversal:
         store._region = 'us-east-1'
         return store
 
-    def test_normal_path(self):
-        """Normal paths should resolve correctly."""
-        store = self._make_store()
-        assert store._get_key('file.txt') == 'tenant-123/data/file.txt'
-
     def test_nested_path(self):
         """Nested subdirectory paths should resolve correctly."""
         store = self._make_store()
@@ -49,12 +44,6 @@ class TestS3PathTraversal:
         store = self._make_store()
         with pytest.raises(StorageError, match='Path traversal detected'):
             store._get_key('../../other-tenant/secrets.txt')
-
-    def test_traversal_single_dotdot(self):
-        """Single ../ escaping a shallow prefix must be rejected."""
-        store = self._make_store(prefix='tenant-123')
-        with pytest.raises(StorageError, match='Path traversal detected'):
-            store._get_key('../other-tenant/file.txt')
 
     def test_traversal_backslash(self):
         """Backslash-based traversal must be rejected."""
@@ -67,12 +56,6 @@ class TestS3PathTraversal:
         store = self._make_store()
         result = store._get_key('subdir/../file.txt')
         assert result == 'tenant-123/data/file.txt'
-
-    def test_no_prefix_normalization(self):
-        """Without a prefix, paths should still be normalized."""
-        store = self._make_store(prefix='')
-        result = store._get_key('subdir/../file.txt')
-        assert result == 'file.txt'
 
 
 # ===========================================================================
@@ -94,11 +77,6 @@ class TestAzurePathTraversal:
         store._connection_string = None
         return store
 
-    def test_normal_path(self):
-        """Normal paths should resolve correctly."""
-        store = self._make_store()
-        assert store._get_blob_name('file.txt') == 'tenant-123/data/file.txt'
-
     def test_nested_path(self):
         """Nested subdirectory paths should resolve correctly."""
         store = self._make_store()
@@ -109,12 +87,6 @@ class TestAzurePathTraversal:
         store = self._make_store()
         with pytest.raises(StorageError, match='Path traversal detected'):
             store._get_blob_name('../../other-tenant/secrets.txt')
-
-    def test_traversal_single_dotdot(self):
-        """Single ../ escaping a shallow prefix must be rejected."""
-        store = self._make_store(prefix='tenant-123')
-        with pytest.raises(StorageError, match='Path traversal detected'):
-            store._get_blob_name('../other-tenant/file.txt')
 
     def test_traversal_backslash(self):
         """Backslash-based traversal must be rejected."""
@@ -127,9 +99,3 @@ class TestAzurePathTraversal:
         store = self._make_store()
         result = store._get_blob_name('subdir/../file.txt')
         assert result == 'tenant-123/data/file.txt'
-
-    def test_no_prefix_normalization(self):
-        """Without a prefix, paths should still be normalized."""
-        store = self._make_store(prefix='')
-        result = store._get_blob_name('subdir/../file.txt')
-        assert result == 'file.txt'

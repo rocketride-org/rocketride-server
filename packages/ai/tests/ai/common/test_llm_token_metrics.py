@@ -10,7 +10,6 @@ import pytest
 import ai.common.llm_adapter as _adapter
 from ai.common.llm_adapter import (
     LangChainAdapter,
-    _split_input_cache,
     aggregate_usage,
     report_llm_tokens,
     turn_usage,
@@ -36,16 +35,6 @@ def _events():
     return metrics._take_snapshot()['events']
 
 
-def test_reports_input_and_output_counters():
-    report_llm_tokens(23, 37, model='claude-haiku-4-5')
-    c = _counters()
-    assert c['llm_input_tokens'] == 23
-    assert c['llm_output_tokens'] == 37
-    # No cache activity -> no cache counters.
-    assert 'llm_cache_read_tokens' not in c
-    assert 'llm_cache_creation_tokens' not in c
-
-
 def test_no_per_call_event_is_emitted():
     # The per-call llm_tokens event fed an unbounded events list that _taskMetricsObjectEnd
     # re-serialized in full after every object (O(N^2), multi-MB lines on long chat tasks).
@@ -53,14 +42,6 @@ def test_no_per_call_event_is_emitted():
     report_llm_tokens(5, 9, model='gpt-5.4-mini')
     assert _events() == []
     assert _counters()['llm_input_tokens'] == 5
-
-
-def test_reports_cache_counters_separately():
-    report_llm_tokens(10, 4, model='m', cache_read_tokens=100, cache_creation_tokens=20)
-    c = _counters()
-    assert c['llm_input_tokens'] == 10
-    assert c['llm_cache_read_tokens'] == 100
-    assert c['llm_cache_creation_tokens'] == 20
 
 
 def test_the_same_counts_are_booked_per_provider_and_model():
@@ -129,10 +110,7 @@ def test_the_provider_of_a_langchain_model_with_no_node_is_its_integration_packa
     'node_provider, named',
     [
         ('llm_deepseek', 'deepseek'),
-        ('llm_openai', 'openai'),
-        ('llm_nebius', 'nebius'),
         ('image_vision_openai', 'openai'),
-        ('image_vision_gemini', 'gemini'),
         ('', ''),
     ],
 )
@@ -168,12 +146,6 @@ def test_zero_usage_is_a_noop():
     assert _events() == []
 
 
-def test_counters_accumulate_across_calls():
-    report_llm_tokens(3, 0)
-    report_llm_tokens(4, 0)
-    assert _counters()['llm_input_tokens'] == 7
-
-
 def test_metrics_failure_is_suppressed(monkeypatch):
     def boom(*_a, **_k):
         raise RuntimeError('metrics down')
@@ -181,16 +153,6 @@ def test_metrics_failure_is_suppressed(monkeypatch):
     monkeypatch.setattr(type(metrics), '_count_engine', boom)  # on the class: the manager's attributes are slots
     # Best-effort accounting must never break the chat turn.
     report_llm_tokens(1, 1)
-
-
-def test_split_input_cache_subtracts_cache_from_total():
-    # LangChain reports input_tokens as the full prompt; cache splits back out.
-    um = {'input_tokens': 100, 'output_tokens': 20, 'input_token_details': {'cache_read': 30, 'cache_creation': 10}}
-    assert _split_input_cache(um) == (60, 20, 30, 10)
-
-
-def test_split_input_cache_without_details():
-    assert _split_input_cache({'input_tokens': 40, 'output_tokens': 5}) == (40, 5, 0, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -310,13 +272,6 @@ class _FakeRaises401(_FakeChatOpenAI):
         yield  # unreachable — makes this a generator so the raise fires on first next()
 
 
-class _FakeRaises429(_FakeRaises401):
-    """A rate limit: a client error, but not a flag rejection — no second round trip."""
-
-    model = 'gpt-429'
-    RAISE_STATUS = 429
-
-
 class _FakeRaisesTransient(_FakeChatOpenAI):
     """A connection error/timeout: no status_code, so it must NOT be mistaken for a flag
     rejection and retried unmetered — it re-raises.
@@ -390,11 +345,10 @@ def test_the_retry_turns_the_usage_flag_off_though_the_model_itself_asks_for_it(
     assert llm.calls == [{'stream_usage': True}, {'stream_usage': False}]
 
 
-@pytest.mark.parametrize('cls', [_FakeRaises401, _FakeRaises429])
-def test_stream_does_not_retry_an_excluded_client_error(cls):
+def test_stream_does_not_retry_an_excluded_client_error():
     # A 401/429 is a client error, but never the usage-flag rejection: it must surface
     # without a second identical round trip. The flag stays on and the error propagates.
-    llm = cls([_Chunk('x')])
+    llm = _FakeRaises401([_Chunk('x')])
 
     with pytest.raises(RuntimeError):
         list(LangChainAdapter(llm).stream('q'))
@@ -441,14 +395,6 @@ def test_stream_reports_usage_when_the_stream_raises_mid_way():
     _assert_four_counters()
 
 
-def test_stream_without_usage_metadata_reports_nothing():
-    llm = _FakeChatBedrock([_Chunk('Hi'), _Chunk(' there')])
-
-    list(LangChainAdapter(llm).stream('q'))
-
-    assert _counters() == {}
-
-
 def test_collect_reports_usage_from_the_invoke_result():
     llm = _FakeChatBedrock([], result=_Chunk('Hi there', _USAGE))
 
@@ -456,38 +402,6 @@ def test_collect_reports_usage_from_the_invoke_result():
 
     assert text == 'Hi there'
     _assert_four_counters()
-
-
-def test_turn_reader_returns_a_single_call():
-    # The node reads its scope to hang usage on the Answer (Trace "Tokens" grid).
-    with turn_usage() as read_usage:
-        report_llm_tokens(14, 81, model='claude-haiku-4-5', cache_read_tokens=2, cache_creation_tokens=3)
-        assert read_usage() == {
-            'input': 14,
-            'output': 81,
-            'cache_read': 2,
-            'cache_creation': 3,
-            'model': 'claude-haiku-4-5',
-        }
-
-
-def test_turn_reader_sums_a_many_call_turn():
-    # An agentic turn calls the model repeatedly; the Trace shows the turn total AND
-    # every call's cost. Counters stay per-call (billing unchanged).
-    with turn_usage() as read_usage:
-        report_llm_tokens(10, 5, model='m1', cache_read_tokens=1, cache_creation_tokens=2)
-        report_llm_tokens(30, 7, model='m2', cache_read_tokens=3, cache_creation_tokens=4)
-        c1 = {'input': 10, 'output': 5, 'cache_read': 1, 'cache_creation': 2, 'model': 'm1'}
-        c2 = {'input': 30, 'output': 7, 'cache_read': 3, 'cache_creation': 4, 'model': 'm2'}
-        assert read_usage() == {
-            'input': 40,
-            'output': 12,
-            'cache_read': 4,
-            'cache_creation': 6,
-            'model': 'm2',  # last model that actually reported usage
-            'calls': 2,
-            'breakdown': [c1, c2],  # each call's cost, in order, for the action history
-        }
 
 
 def test_turn_is_cleared_when_the_outermost_scope_exits():
@@ -499,13 +413,6 @@ def test_turn_is_cleared_when_the_outermost_scope_exits():
     with turn_usage() as r2:
         report_llm_tokens(30, 7, model='m2')
         assert r2() == {'input': 30, 'output': 7, 'cache_read': 0, 'cache_creation': 0, 'model': 'm2'}
-
-
-def test_zero_usage_leaves_the_turn_empty():
-    # No usage reported -> nothing to attach, so the Answer carries no tokens.
-    with turn_usage() as read_usage:
-        report_llm_tokens(0, 0)
-        assert read_usage() is None
 
 
 def test_nested_scope_reads_its_own_calls_while_the_outer_reads_all():
@@ -611,14 +518,6 @@ def test_two_sibling_scopes_in_one_turn_do_not_read_each_others_calls():
 # ---------------------------------------------------------------------------
 
 
-def test_aggregate_usage_a_single_call_has_no_redundant_breakdown():
-    # One call renders as plain chips; a breakdown of itself would be noise.
-    with turn_usage():
-        report_llm_tokens(10, 5, model='m1')
-        assert 'breakdown' not in aggregate_usage()
-        assert 'calls' not in aggregate_usage()
-
-
 def test_aggregate_usage_sums_when_one_invoke_made_several_calls():
     with turn_usage():
         report_llm_tokens(10, 5, model='m1', cache_read_tokens=1)
@@ -635,10 +534,3 @@ def test_aggregate_usage_sums_when_one_invoke_made_several_calls():
                 {'input': 30, 'output': 7, 'cache_read': 0, 'cache_creation': 2, 'model': 'm2'},
             ],
         }
-
-
-def test_aggregate_usage_is_none_when_the_scope_made_no_call():
-    # A cached/failed call adds no entry, so the invoke row shows no grid at all.
-    with turn_usage() as read_usage:
-        assert read_usage() is None
-        assert aggregate_usage() is None

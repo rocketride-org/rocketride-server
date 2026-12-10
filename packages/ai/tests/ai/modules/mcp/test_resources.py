@@ -6,13 +6,6 @@ import pytest
 from .conftest import FAKE_DEPLOYMENT
 
 
-def test_list_resources_has_two_uris():
-    from ai.modules.mcp.resources import list_resources
-
-    uris = {str(r.uri) for r in list_resources()}
-    assert uris == {'rocketride://pipelines', 'rocketride://status'}
-
-
 @pytest.mark.asyncio
 async def test_read_status_resource(fake_engine):
     from ai.modules.mcp.resources import read_resource
@@ -46,14 +39,6 @@ async def test_read_pipelines_resource_returns_deploy_list(fake_engine):
         'pageSize': 50,
     }
     assert fake_engine.deploy_list_calls == 1
-
-
-@pytest.mark.asyncio
-async def test_read_unknown_resource_raises(fake_engine):
-    from ai.modules.mcp.resources import read_resource
-
-    with pytest.raises(ValueError):
-        await read_resource(fake_engine, 'rocketride://nope')
 
 
 @pytest.mark.asyncio

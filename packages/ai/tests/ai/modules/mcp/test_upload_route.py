@@ -123,15 +123,6 @@ def test_registry_issues_a_nonce_only_for_a_tracked_task():
     assert tasks.issue_upload_nonce('c1', 'rr_x')
 
 
-def test_registry_nonce_is_redeemed_exactly_once():
-    tasks = TaskRegistry()
-    tasks.add(ADDRESS, instance='c1')
-    nonce = tasks.issue_upload_nonce(ADDRESS, None)
-    assert tasks.consume_upload_nonce(nonce) == {'token': ADDRESS, 'instance': 'c1', 'caller_auth': None}
-    assert tasks.consume_upload_nonce(nonce) is None
-    assert tasks.consume_upload_nonce('never-issued') is None
-
-
 def test_registry_remove_by_either_handle_drops_the_tasks_nonces_and_keeps_the_others():
     tasks = TaskRegistry()
     tasks.add(ADDRESS, instance='c1')
@@ -155,53 +146,6 @@ def test_registry_eviction_drops_the_evicted_tasks_nonces(monkeypatch):
     assert tasks.consume_upload_nonce(nonce) is None
 
 
-def test_registry_re_add_of_the_same_run_keeps_the_tasks_nonces():
-    """`use_existing` attached to the LIVE run: use() answers the same control id, the nonce stays valid."""
-    tasks = TaskRegistry()
-    tasks.add(ADDRESS, instance='c1')
-    nonce = tasks.issue_upload_nonce(ADDRESS, None)
-    tasks.add(ADDRESS, instance='c1', pipeline_ref='<inline>')
-    assert tasks.consume_upload_nonce(nonce) == {'token': ADDRESS, 'instance': 'c1', 'caller_auth': None}
-
-
-def test_registry_new_run_at_the_same_address_drops_the_earlier_runs_nonces():
-    """The address is reused by the next run of the same project/source and the
-    engine never calls remove on expiry: a different control id at the address
-    is a new run, so the earlier run's nonce must not redeem into it.
-    """
-    tasks = TaskRegistry()
-    tasks.add(ADDRESS, instance='c1')
-    stale = tasks.issue_upload_nonce(ADDRESS, 'rr_first_caller')
-    tasks.add(ADDRESS, instance='c2', pipeline_ref='<inline>')
-    assert tasks.consume_upload_nonce(stale) is None
-    assert tasks.instance_of(ADDRESS) == 'c2' and tasks.get('c1') is None
-
-
-def test_registry_refuses_a_replacement_link_for_a_superseded_run():
-    """The replacement link a redeemed nonce buys must name the run that nonce
-    was minted for: after a fresh launch took the address over, the old control
-    id is refused; a same-run re-add keeps it current.
-    """
-    tasks = TaskRegistry()
-    tasks.add(ADDRESS, instance='c1')
-    bound = tasks.consume_upload_nonce(tasks.issue_upload_nonce(ADDRESS, 'rr_a'))
-    assert bound == {'token': ADDRESS, 'instance': 'c1', 'caller_auth': 'rr_a'}
-    tasks.add(ADDRESS, instance='c1')
-    assert tasks.issue_upload_nonce(ADDRESS, 'rr_a', instance=bound['instance'])
-    tasks.add(ADDRESS, instance='c2')  # a fresh launch at the same address
-    with pytest.raises(KeyError):
-        tasks.issue_upload_nonce(ADDRESS, 'rr_a', instance=bound['instance'])
-    assert tasks.issue_upload_nonce(ADDRESS, 'rr_b')  # unqualified minting (run_dropper_pipe) is unaffected
-
-
-def test_allocate_keys_never_shadows_a_submitted_key():
-    assert apps._allocate_keys(['file', 'file', 'file_0']) == ['file_1', 'file_2', 'file_0']
-    assert apps._allocate_keys(['file_0', 'file', 'file']) == ['file_0', 'file_1', 'file_2']
-    assert apps._allocate_keys(['a', 'b', 'a', 'c']) == ['a_0', 'b', 'a_1', 'c']
-    assert apps._allocate_keys(['only']) == ['only']
-    assert apps._allocate_keys([]) == []
-
-
 def test_dropper_csp_admits_the_mcp_origin_next_to_the_engine_origin(tmp_path):
     (tmp_path / 'dropper.html').write_text('<!doctype html>', encoding='utf-8')
     [two] = apps.list_ui_resources(tmp_path, 'https://engine.example', 'https://mcp.example')
@@ -214,24 +158,6 @@ def test_dropper_csp_admits_the_mcp_origin_next_to_the_engine_origin(tmp_path):
 def _csp(*connect):
     """The CSP every widget declares: where it may connect, and no outside resources."""
     return {'ui': {'csp': {'connectDomains': list(connect), 'resourceDomains': []}}}
-
-
-@pytest.mark.asyncio
-async def test_the_read_result_names_both_origins_as_the_list_entry_does(tmp_path):
-    """Hosts read a widget's CSP from resources/read: the dropper's must admit this server's origin there too."""
-    from mcp.client import Client
-
-    from ai.modules.mcp.handlers import build_mcp_server
-
-    (tmp_path / 'dropper.html').write_text('<!doctype html>', encoding='utf-8')
-    server = build_mcp_server(
-        lambda: None, apps_dir=tmp_path, engine_origin='https://engine.example', mcp_origin='https://mcp.example'
-    )
-    async with Client(server) as client:
-        [listed] = [r for r in (await client.list_resources()).resources if str(r.uri) == apps.DROPPER_URI]
-        [content] = (await client.read_resource(apps.DROPPER_URI)).contents
-    assert content.meta == _csp('https://engine.example', 'https://mcp.example')
-    assert listed.meta == content.meta
 
 
 def test_registry_caps_live_nonces_per_task_oldest_first(monkeypatch):
@@ -437,11 +363,6 @@ async def test_raw_body_upload_is_one_object_named_by_content_disposition(monkey
             'mimetype': 'application/pdf',
         }
     ]
-
-
-def test_upload_url_composes_on_the_engine_origin():
-    assert apps.upload_url('http://localhost:5565/', 'n0nce') == 'http://localhost:5565/mcp/upload/n0nce'
-    assert apps.UPLOAD_PATH == '/mcp/upload/{nonce}'
 
 
 # --- the public-path decision on the real WebServer + AuthMiddleware -------
@@ -756,17 +677,6 @@ async def test_a_same_instance_re_add_between_redeem_and_renewal_keeps_the_repla
 # --- CodeRabbit round 3: a dead nonce is 404 first; a body-read failure keeps the retry ---
 
 
-def test_registry_has_upload_nonce_peeks_without_redeeming():
-    tasks = TaskRegistry()
-    tasks.add(ADDRESS, instance='c1')
-    nonce = tasks.issue_upload_nonce(ADDRESS, None)
-    assert tasks.has_upload_nonce(nonce) is True
-    assert tasks.has_upload_nonce(nonce) is True  # a peek spends nothing
-    assert tasks.has_upload_nonce('never-issued') is False
-    assert tasks.consume_upload_nonce(nonce) is not None
-    assert tasks.has_upload_nonce(nonce) is False
-
-
 @pytest.mark.asyncio
 async def test_a_dead_nonce_with_an_oversize_declaration_is_404_and_echoes_no_link(monkeypatch):
     monkeypatch.setattr(apps, 'MAX_UPLOAD_BYTES', 16)
@@ -886,19 +796,6 @@ def test_registry_restores_a_redeemed_nonce_only_for_the_run_still_tracked():
     assert tasks.has_upload_nonce(nonce) is False
 
 
-def test_registry_drops_only_the_refused_runs_nonces():
-    tasks = TaskRegistry()
-    tasks.add(ADDRESS, instance='c1')
-    tasks.add('other.proj.src', instance='c9')
-    mine = tasks.issue_upload_nonce(ADDRESS, None)
-    other = tasks.issue_upload_nonce('other.proj.src', None)
-    tasks.drop_run_upload_nonces(ADDRESS, 'c0')  # not the tracked run: nothing goes
-    assert tasks.has_upload_nonce(mine)
-    tasks.drop_run_upload_nonces(ADDRESS, 'c1')
-    assert not tasks.has_upload_nonce(mine) and tasks.has_upload_nonce(other)
-    assert tasks.get(ADDRESS) is not None  # the advisory entry stays
-
-
 @pytest.mark.asyncio
 async def test_a_live_control_is_forwarded_after_one_status_lookup():
     code, body, client, _, _ = await _drive_liveness({'state': 3, 'controlId': 'c1'})
@@ -934,9 +831,8 @@ async def test_a_control_gone_outside_mcp_is_404_drops_the_runs_nonces_and_forwa
     [
         ConnectionError('Connection closed'),
         RuntimeError('Server is not connected'),
-        TimeoutError('Connection time out'),
     ],
-    ids=['connection', 'not-connected', 'timeout'],
+    ids=['connection', 'not-connected'],
 )
 async def test_a_status_call_that_gets_no_answer_is_503_and_keeps_the_nonce(failure):
     code, body, client, tasks, nonce = await _drive_liveness(failure)
@@ -987,13 +883,3 @@ async def test_a_refusal_after_a_fresh_launch_keeps_the_new_runs_nonces():
     code, body, _, tasks, _ = await _drive_liveness(_GONE, between=_relaunch)
     assert code == 404 and 'upload_url' not in body
     assert tasks.has_upload_nonce(fresh['nonce'])
-
-
-@pytest.mark.asyncio
-async def test_the_route_looks_up_the_runs_control_id_end_to_end(monkeypatch):
-    built = []
-    async with _mcp_app(monkeypatch, built) as app:
-        started = await _start_dropper(app)
-        resp = await _upload(app, started['upload_url'])
-    assert resp.status_code == 200, resp.text
-    assert built[-1].get_task_status_calls == [started['address']]

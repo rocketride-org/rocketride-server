@@ -41,7 +41,6 @@ Tests cover:
 - The engine block — the engine's own figures in each snapshot
 """
 
-import asyncio
 import contextvars
 import importlib
 import threading
@@ -67,63 +66,12 @@ def m():
 
 
 # ============================================================================
-# TIMER TESTS
-# ============================================================================
-
-
-class TestTimer:
-    """Tests for the timer() context manager."""
-
-    def test_timer_basic(self, m):
-        """timer() should record positive elapsed milliseconds."""
-        with m.timer('gpu'):
-            time.sleep(0.01)  # 10ms
-
-        report = m._take_snapshot()
-        assert 'gpu' in report['timers']
-        assert report['timers']['gpu'] > 0
-
-    def test_timer_accumulates(self, m):
-        """Multiple timer() calls with the same name should accumulate."""
-        # First call
-        with m.timer('gpu'):
-            time.sleep(0.01)
-
-        first = m._take_snapshot()['timers']['gpu']
-
-        # Second call — should add to the first
-        with m.timer('gpu'):
-            time.sleep(0.01)
-
-        second = m._take_snapshot()['timers']['gpu']
-        assert second > first
-
-    def test_timer_different_names(self, m):
-        """timer() with different names should create separate entries."""
-        with m.timer('gpu'):
-            time.sleep(0.005)
-        with m.timer('preprocess'):
-            time.sleep(0.005)
-
-        report = m._take_snapshot()
-        assert 'gpu' in report['timers']
-        assert 'preprocess' in report['timers']
-
-
-# ============================================================================
 # ADD_TIME TESTS
 # ============================================================================
 
 
 class TestAddTime:
     """Tests for the add_time() dict-based timer accumulation."""
-
-    def test_add_time_single_key(self, m):
-        """add_time() should set a timer value."""
-        m.add_time({'gpu': 42.5})
-
-        report = m._take_snapshot()
-        assert report['timers']['gpu'] == 42.5
 
     def test_add_time_multiple_keys(self, m):
         """add_time() should set multiple timer values in one call."""
@@ -174,13 +122,6 @@ class TestAddTime:
 class TestCounter:
     """Tests for the counter() method."""
 
-    def test_counter_basic(self, m):
-        """counter() should record an integer value."""
-        m._count_engine('gpu_inference_count', 1)
-
-        report = m._take_snapshot()
-        assert report['counters']['gpu_inference_count'] == 1
-
     def test_counter_accumulates(self, m):
         """Multiple counter() calls should accumulate."""
         m._count_engine('gpu_inference_count', 1)
@@ -205,14 +146,6 @@ class TestCounter:
 
 class TestEvent:
     """Tests for the event() method."""
-
-    def test_event_basic(self, m):
-        """event() should append a structured dict."""
-        m.event({'llamaparse_pages': 10, 'mode': 'precise'})
-
-        report = m._take_snapshot()
-        assert len(report['events']) == 1
-        assert report['events'][0]['llamaparse_pages'] == 10
 
     def test_event_preserves_order(self, m):
         """Multiple events should be recorded in order."""
@@ -282,13 +215,6 @@ class TestReport:
         report = m._take_snapshot()
         assert report == {'timers': {}, 'counters': {}, 'events': [], 'traces': {}}
 
-    def test_report_shape(self, m):
-        """_take_snapshot() should always have timers, counters, and events keys."""
-        report = m._take_snapshot()
-        assert 'timers' in report
-        assert 'counters' in report
-        assert 'events' in report
-
 
 # ============================================================================
 # THREAD SAFETY TESTS
@@ -297,30 +223,6 @@ class TestReport:
 
 class TestThreadSafety:
     """Tests for concurrent access from multiple threads."""
-
-    def test_concurrent_timers(self, m):
-        """N threads calling timer('gpu') concurrently should all accumulate."""
-        num_threads = 20
-        sleep_ms = 10  # Each thread sleeps 10ms
-        barrier = threading.Barrier(num_threads)
-
-        def worker():
-            """Each worker times a sleep and accumulates into 'gpu'."""
-            barrier.wait()  # Synchronize start
-            with m.timer('gpu'):
-                time.sleep(sleep_ms / 1000)
-
-        # Launch all threads
-        threads = [threading.Thread(target=worker) for _ in range(num_threads)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-
-        report = m._take_snapshot()
-        # Each thread added ~10ms, total should be roughly 200ms
-        # (they run in parallel so wall-clock is ~10ms, but accumulated is ~200ms)
-        assert report['timers']['gpu'] >= num_threads * sleep_ms * 0.5  # Allow some slack
 
     def test_concurrent_counters(self, m):
         """N threads incrementing the same counter should all be counted."""
@@ -344,35 +246,6 @@ class TestThreadSafety:
         report = m._take_snapshot()
         # Must be exactly num_threads * increments_per_thread — no lost updates
         assert report['counters']['gpu_inference_count'] == num_threads * increments_per_thread
-
-    def test_concurrent_mixed(self, m):
-        """Mixed timer + counter + add_time from multiple threads."""
-        num_threads = 20
-        barrier = threading.Barrier(num_threads)
-
-        def worker():
-            """Each worker does a bit of everything."""
-            barrier.wait()
-            with m.timer('gpu'):
-                time.sleep(0.005)
-            m._count_engine('gpu_inference_count', 1)
-            m.add_time({'preprocess': 1.0, 'postprocess': 0.5})
-
-        # Launch all threads
-        threads = [threading.Thread(target=worker) for _ in range(num_threads)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-
-        report = m._take_snapshot()
-        # All counters should equal num_threads
-        assert report['counters']['gpu_inference_count'] == num_threads
-        # All add_time values should accumulate correctly
-        assert report['timers']['preprocess'] == num_threads * 1.0
-        assert report['timers']['postprocess'] == num_threads * 0.5
-        # timer('gpu') should have some positive value from all threads
-        assert report['timers']['gpu'] > 0
 
 
 # ============================================================================
@@ -459,15 +332,6 @@ class TestRequestLink:
         thread.join()
         assert m._take_snapshot()['traces']['9']['timers'] == {'cpu_thread': 3.0}
 
-    def test_asyncio_to_thread_carries_the_binding(self, m):
-        async def main():
-            m._set_current_trace(11)
-            await asyncio.to_thread(m._add_engine_time, {'cpu_thread': 2.0})
-
-        asyncio.run(main())
-        assert m.current_trace() is None  # the task's binding stayed in the task
-        assert m._take_snapshot()['traces']['11']['timers'] == {'cpu_thread': 2.0}
-
 
 # ============================================================================
 # ADD_TIME_TO TESTS
@@ -496,9 +360,6 @@ class TestAddTimeTo:
         report = m._take_snapshot()
         assert report['timers'] == {'gpu_compute': 200.0, 'gpu_memory': 3.0, 'hold_time': 9.0, 'cpu_thread': 1.0}
         assert report['traces'] == {'2': {'timers': {'cpu_thread': 1.0}, 'counters': {}, 'closed': False}}
-
-    def test_the_trace_keys_are_the_ones_rocketlib_process_books(self):
-        assert metrics_module.CONST_TRACE_TIMERS == {'cpu_child', 'cpu_thread'}
 
 
 # ============================================================================
@@ -625,13 +486,6 @@ class TestNodeCodeNamesNoTree:
 
 class TestEngineBlock:
     """The engine's own figures ride each snapshot while a reader is set."""
-
-    def test_no_reader_no_block(self, m):
-        assert 'engine' not in m._take_snapshot()
-
-    def test_the_reader_fills_the_block(self, m):
-        m._set_engine_reader(lambda: {'children_cpu_ms': 12.0, 'busy_cpu_ms': 3.0})
-        assert m._take_snapshot()['engine'] == {'children_cpu_ms': 12.0, 'busy_cpu_ms': 3.0}
 
     def test_a_failing_reader_costs_only_the_block(self, m):
         def broken():

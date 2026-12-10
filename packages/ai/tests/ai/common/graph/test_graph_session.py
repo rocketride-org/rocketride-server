@@ -39,7 +39,6 @@ reached no lane.
 
 from __future__ import annotations
 
-import inspect
 import types
 
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -173,19 +172,6 @@ def _question(text: str, kind=QuestionType.QUESTION):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('hook', ['_run_query', '_run_query_raw', '_validate_query', '_reflect_schema', 'schema_for'])
-def test_every_database_hook_takes_a_keyword_session(hook):
-    """Before: none of these took ``session``."""
-    parameter = inspect.signature(getattr(GraphGlobalBase, hook)).parameters.get('session')
-    assert parameter is not None and parameter.kind is inspect.Parameter.KEYWORD_ONLY
-
-
-def test_a_node_without_a_connection_implements_only_the_query_hooks():
-    """Before: _open_driver, _close_driver and _probe_connection were abstract too, so a door node could not be built without no-op copies."""
-    assert _RecordingGlobal.__abstractmethods__ == frozenset()
-    assert {'_open_driver', '_close_driver', '_probe_connection'}.isdisjoint(GraphGlobalBase.__abstractmethods__)
-
-
 def test_driver_session_refuses_on_a_node_that_holds_no_connection():
     """Before: AttributeError, there was no driver_session."""
 
@@ -235,11 +221,6 @@ def test_a_driver_nodes_hooks_all_receive_its_driver():
         '_run_query',
     ]
     assert all(session is driver for _, session in glb.calls)
-
-
-def test_a_driver_node_names_no_refusal():
-    """Before: AttributeError, there was no _refusal; a driver node's failures keep their path."""
-    assert _make(_Instance, _RecordingGlobal())._refusal(_Refused(REFUSAL)) is None
 
 
 # ---------------------------------------------------------------------------

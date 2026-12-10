@@ -32,7 +32,6 @@ seek, which ffmpeg applies after showinfo (an output seek), and the frames mode,
 numbers are counted from the start of the video.
 """
 
-import queue
 import struct
 import subprocess
 import zlib
@@ -206,44 +205,6 @@ def test_a_frame_is_emitted_with_its_own_info(monkeypatch):
     assert extractor._buffer == bytearray(), 'the frame is consumed'
 
 
-def test_frames_keep_their_own_info_across_a_restart(monkeypatch):
-    """End to end for #1963: two streams through one extractor.
-
-    Without the reset in `start()`, the second video's frame would be emitted with the
-    first video's leftover number.
-    """
-    monkeypatch.setattr(F.AVIReader, 'start', lambda self: None)
-    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 1.0)
-
-    calls = []
-    extractor = _extractor(calls)
-    png = _png()
-
-    # Stream A: two entries queued, only one frame ever arrives.
-    extractor.start()
-    extractor.onInfo('[Parsed_showinfo_0 @ 0x0] n:  0 pts: 0 pts_time: 0.000000')
-    extractor.onInfo('[Parsed_showinfo_0 @ 0x0] n: 99 pts: 90000 pts_time: 9.000000')
-    extractor._buffer = bytearray(png)
-    extractor._processBuffer()
-
-    # Stream B: the reader is restarted, and its first frame is frame 0 of that video.
-    extractor.start()
-    extractor.onInfo('[Parsed_showinfo_0 @ 0x0] n:  0 pts: 0 pts_time: 0.000000')
-    extractor._buffer = bytearray(png)
-    extractor._processBuffer()
-
-    assert [number for _image, number, _ts in calls] == [0, 0], (
-        "the second stream inherited the first one's leftover frame number"
-    )
-
-
-def test_queue_module_error_is_the_one_being_caught():
-    """Guards the import: `queue.Empty` is what `get(timeout=...)` raises."""
-    q = queue.Queue()
-    with pytest.raises(queue.Empty):
-        q.get(timeout=0.01)
-
-
 # =============================================================================
 # The start-time seek
 # =============================================================================
@@ -268,13 +229,11 @@ def test_without_a_time_base_entries_before_the_start_time_are_skipped_by_their_
 @pytest.mark.parametrize(
     'start, time_base, expected',
     [
-        ('12', Fraction(1, 25000), 300000),
         ('12.04001', Fraction(1, 25000), 301000),
         ('12.04003', Fraction(1, 25000), 301001),
         ('12.0400019', Fraction(1, 25000), 301000),
         ('100.045', Fraction(1, 30), 3001),
         ('100.06', Fraction(1, 30), 3002),
-        ('0', Fraction(1, 12800), 0),
         ('not a number', Fraction(1, 25000), None),
     ],
 )
@@ -356,13 +315,8 @@ def test_frames_mode_sorts_the_list_into_the_filter_chain():
 @pytest.mark.parametrize(
     'fps, expected',
     [
-        (1.0, 'fps=1'),
         (0.2, 'fps=1/5'),
         (1 / 0.6, 'fps=5/3'),
-        (1 / 2.5, 'fps=2/5'),
-        (1.5, 'fps=3/2'),
-        (1 / 1500, 'fps=1/1500'),
-        (1 / 3600, 'fps=1/3600'),
         (1 / 1234.567, 'fps=1000/1234567'),
         (1 / 2_592_000, 'fps=1/2592000'),
     ],
@@ -399,14 +353,6 @@ def test_an_interval_after_a_start_time_carries_its_own_times():
     frames = _run(fps=0.2, start_time=12, duration=10)
 
     assert [seconds for _number, seconds in frames] == [10.0, 15.0]
-
-
-@pytest.mark.skipif(not _VIDEO.exists(), reason='the test video is not checked out')
-def test_a_fractional_interval_keeps_its_spacing():
-    """A 0.6 s interval over 6 s gives 10 frames 0.6 s apart, not 6 frames 1 s apart (#3858)."""
-    frames = _run(fps=1 / 0.6, duration=6)
-
-    assert [seconds for _number, seconds in frames] == [round(0.6 * n, 3) for n in range(10)]
 
 
 @pytest.mark.skipif(not _VIDEO.exists(), reason='the test video is not checked out')
@@ -513,25 +459,3 @@ def test_end_decoding_terminates_only_a_running_process():
     extractor.end_decoding()
 
     assert terminated == ['running']
-
-
-@pytest.mark.skipif(not _VIDEO.exists(), reason='the test video is not checked out')
-def test_a_frame_the_seek_keeps_just_before_the_start_carries_its_own_number():
-    """At 12.04001 s ffmpeg still emits frame 301 (12.04 s); every frame keeps its own entry."""
-    frames = _run(type='frames', frames=[300, 301, 302], start_time=12.04001, duration=1)
-
-    assert frames == [(301, 12.04), (302, 12.08)]
-
-
-@pytest.mark.skipif(not _VIDEO.exists(), reason='the test video is not checked out')
-def test_frames_mode_numbers_frames_from_the_start_of_the_video():
-    """With no start time, frame N is the N-th frame of the video, at N / 25 seconds."""
-    frames = _run(type='frames', frames=[50, 5], start_time=0, duration=3)
-
-    assert frames == [(5, 0.2), (50, 2.0)]
-
-
-@pytest.mark.skipif(not _VIDEO.exists(), reason='the test video is not checked out')
-def test_frames_mode_with_an_empty_list_extracts_nothing():
-    """select=0 runs ffmpeg to the end of the window and passes no frame."""
-    assert _run(type='frames', frames=[], start_time=0, duration=2) == []

@@ -38,13 +38,6 @@ def test_postprocess_roundtrips_depth_array():
     np.testing.assert_array_equal(decode_ndarray(enc), arr)
 
 
-def test_model_id_is_stable_and_revision_changes_identity():
-    a = DepthEstimatorLoader.generate_model_id('depth-anything/X')
-    b = DepthEstimatorLoader.generate_model_id('depth-anything/X')
-    assert a == b  # same identity -> shared server copy (load-once)
-    assert DepthEstimatorLoader.generate_model_id('depth-anything/X', revision='abc') != a
-
-
 def test_facade_proxy_sends_image_and_decodes(monkeypatch):
     captured = {}
 

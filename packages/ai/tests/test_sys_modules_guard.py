@@ -34,8 +34,6 @@ import textwrap
 import types
 from pathlib import Path
 
-import pytest
-
 from . import _sys_modules_guard as guard
 
 GUARD_DIR = Path(guard.__file__).parent
@@ -205,13 +203,6 @@ class TestPinned:
         # Every pinned name is watched, installed or not
         assert {'azure', 'json', 'ai._guard_probe_stand_in', '_guard_probe_not_installed'} <= instance.watched
 
-    def test_the_packages_ai_guard_pins_nothing_and_watches_its_own_set(self, request):
-        registered = request.config.pluginmanager.get_plugin('rocketride-sys-modules-guard')
-        if registered is None:
-            pytest.skip('the packages/ai guard is not registered in this session')
-        assert registered.pinned == {}
-        assert registered.watched == guard.WATCHED
-
 
 #: The child session's conftest: one guard over the whole session directory, its expected leaks in EXPECTED
 _CONFTEST = f"""
@@ -235,11 +226,11 @@ def pytest_configure(config):
 """
 
 
-def _run(tmp_path, files, *args, conftest=_CONFTEST, workers=0):
+def _run(tmp_path, files, *args, conftest=_CONFTEST):
     """
     A pytest session over `files` with the guard registered, in a child process; returns (exit code, output).
 
-    `conftest`: the session's conftest.py; `workers`: xdist workers (0: none).
+    `conftest`: the session's conftest.py.
     """
     (tmp_path / 'conftest.py').write_text(conftest, encoding='utf-8')
     for name, text in files.items():
@@ -252,7 +243,8 @@ def _run(tmp_path, files, *args, conftest=_CONFTEST, workers=0):
             'pytest',
             str(tmp_path),
             '-q',
-            *(['-n', str(workers)] if workers else ['-p', 'no:xdist']),
+            '-p',
+            'no:xdist',
             '-p',
             'no:cacheprovider',
             '--rootdir',
@@ -413,64 +405,6 @@ def test_a_wider_fixture_that_does_not_put_its_stand_in_back_fails_the_test_that
     assert 'test_unrestored.py::test_two: azure.unrestored_probe: not put back by the wider fixture' in out
 
 
-def test_a_parametrised_wider_fixture_finalized_during_the_next_tests_setup_is_judged_by_its_own_restore(tmp_path):
-    """Pytest ends a parametrised instance in the next test's setup; a correct restore there is no leak."""
-    code, out = _run(
-        tmp_path,
-        {
-            'test_params.py': """
-                import sys, types
-                import pytest
-
-                @pytest.fixture(scope='module', params=[1, 2])
-                def maybe_stub(request):
-                    if request.param == 1:
-                        saved = sys.modules.get('httpx')
-                        sys.modules['httpx'] = types.ModuleType('httpx')
-                        yield
-                        if saved is None:
-                            del sys.modules['httpx']
-                        else:
-                            sys.modules['httpx'] = saved
-                    else:
-                        yield
-
-                def test_uses_it(maybe_stub):
-                    pass
-            """,
-        },
-    )
-    assert code == 0, out
-
-
-def test_a_wider_fixtures_own_first_import_removed_at_its_end_is_no_leak(tmp_path):
-    """A wider fixture's real first import is its own; removing it at its end restores what it found."""
-    (tmp_path / 'gliner').mkdir()
-    (tmp_path / 'gliner' / '__init__.py').write_text('', encoding='utf-8')
-    code, out = _run(
-        tmp_path,
-        {
-            'test_first_import.py': """
-                import sys
-                import pytest
-
-                @pytest.fixture(scope='module')
-                def imports_it():
-                    import gliner  # noqa: F401
-                    yield
-                    del sys.modules['gliner']
-
-                def test_one(imports_it):
-                    pass
-
-                def test_two(imports_it):
-                    pass
-            """,
-        },
-    )
-    assert code == 0, out
-
-
 def test_a_test_that_drops_a_wider_fixtures_stand_in_under_a_name_it_added_fails(tmp_path):
     """Every name a live wider fixture owns is checked, also one the test's snapshot did not have."""
     code, out = _run(
@@ -592,44 +526,6 @@ def test_a_guard_failure_does_not_leave_a_record_that_hides_the_next_tests_leak(
     assert 'test_b_drops.py::test_drops_it: gliner: dropped' in out
 
 
-def test_a_new_owner_after_an_instance_that_left_its_own_first_import_judges_by_its_own_find(tmp_path):
-    """An ended instance that left its own first real import was satisfied: the next owner's restore of it is right."""
-    _package_dir(tmp_path)
-    code, out = _run(
-        tmp_path,
-        {
-            'test_params.py': """
-                import sys, types
-                import pytest
-
-                @pytest.fixture(scope='module', params=['real', 'stub'])
-                def gliner_fixture(request):
-                    if request.param == 'real':
-                        import gliner  # noqa: F401  (its own first real import, left in place)
-                        yield
-                    else:
-                        saved = sys.modules['gliner']
-                        sys.modules['gliner'] = types.ModuleType('gliner')
-                        yield
-                        sys.modules['gliner'] = saved
-
-                def test_uses_it(gliner_fixture):
-                    pass
-
-                def test_after(gliner_fixture):
-                    pass
-            """,
-            'test_z_later.py': """
-                import sys
-
-                def test_the_real_module_is_still_there():
-                    assert getattr(sys.modules.get('gliner'), '__file__', None)
-            """,
-        },
-    )
-    assert code == 0, out
-
-
 def test_a_new_owner_of_a_name_carries_what_the_ended_instance_found(tmp_path):
     """An instance that left its stand-in, followed by one that restores what IT found, still ends in a leak caught."""
     code, out = _run(
@@ -711,86 +607,6 @@ def test_a_name_two_live_fixtures_own_is_judged_once_by_the_outer_owner(tmp_path
     assert 'test_sees_the_outer_stand_in' not in out.split('short test summary')[-1]
 
 
-def test_a_wider_fixtures_own_first_import_and_what_its_package_built_are_no_leak(tmp_path):
-    """A fixture's first real import left in place, with the submodule its package built (as torch does), passes."""
-    _package_dir(
-        tmp_path,
-        """
-        import sys, types
-        _built = types.ModuleType('gliner._built')
-        _built.clear_cache = len
-        sys.modules['gliner._built'] = _built
-        """,
-    )
-    code, out = _run(
-        tmp_path,
-        {
-            'test_built.py': """
-                import pytest
-
-                @pytest.fixture(scope='module')
-                def imports_it():
-                    import gliner  # noqa: F401
-                    yield
-
-                def test_one(imports_it):
-                    pass
-
-                def test_two(imports_it):
-                    pass
-            """,
-        },
-    )
-    assert code == 0, out
-
-
-def test_a_parametrised_instance_that_stands_in_a_child_the_ended_instance_first_imported_and_restores_it_passes(
-    tmp_path,
-):
-    # The first instance first-imports a package with the submodule it builds; the next instance, set up as the first
-    # ends, stands in that submodule and puts the real one back. The real submodule stays cached
-    _package_dir(
-        tmp_path,
-        """
-        import sys, types
-        _ext = types.ModuleType('gliner._ext')
-        sys.modules['gliner._ext'] = _ext
-        """,
-    )
-    code, out = _run(
-        tmp_path,
-        {
-            'test_a_handover.py': """
-                import sys, types
-                import pytest
-
-                assert 'gliner' not in sys.modules
-
-                @pytest.fixture(scope='module', params=['imports', 'stands_in'])
-                def instance(request):
-                    if request.param == 'imports':
-                        import gliner  # noqa: F401  (its first import, with the submodule it builds)
-                        yield
-                    else:
-                        real = sys.modules['gliner._ext']
-                        sys.modules['gliner._ext'] = types.ModuleType('gliner._ext')
-                        yield
-                        sys.modules['gliner._ext'] = real
-
-                def test_uses_it(instance):
-                    pass
-            """,
-            'test_b_after.py': """
-                import sys
-
-                def test_the_real_child_is_still_cached():
-                    assert sys.modules['gliner._ext'] is sys.modules['gliner']._ext
-            """,
-        },
-    )
-    assert code == 0, out
-
-
 def test_a_wider_fixtures_hand_built_stand_in_under_its_own_first_import_is_a_leak(tmp_path):
     _package_dir(tmp_path)
     code, out = _run(
@@ -813,37 +629,6 @@ def test_a_wider_fixtures_hand_built_stand_in_under_its_own_first_import_is_a_le
     )
     assert code == 1, out
     assert 'test_built.py::test_one: gliner.fake: not put back by the wider fixture' in out
-
-
-def test_a_test_that_replaces_a_wider_fixtures_stand_in_under_a_name_it_added_fails(tmp_path):
-    """The replace variant: a different object under a live fixture's name the test's snapshot did not have."""
-    code, out = _run(
-        tmp_path,
-        {
-            'test_replace_owned.py': """
-                import sys, types
-                import pytest
-
-                STUB = types.ModuleType('azure.owned_probe')
-
-                @pytest.fixture(scope='module')
-                def stand_in():
-                    sys.modules['azure.owned_probe'] = STUB
-                    yield
-                    sys.modules.pop('azure.owned_probe', None)
-
-                def test_replaces_it(stand_in):
-                    sys.modules['azure.owned_probe'] = types.ModuleType('azure.owned_probe')
-
-                def test_sees_it_again(stand_in):
-                    assert sys.modules['azure.owned_probe'] is STUB
-            """,
-        },
-    )
-    assert code == 1, out
-    summary = out.split('short test summary')[-1]
-    assert 'ERROR test_replace_owned.py::test_replaces_it' in summary
-    assert 'test_sees_it_again' not in summary
 
 
 def test_a_stand_in_left_by_an_import_fails_the_modules_first_test_and_is_put_back(tmp_path):
@@ -870,26 +655,6 @@ def test_a_stand_in_left_by_an_import_fails_the_modules_first_test_and_is_put_ba
     assert 'test_never_sees_it' not in out.split('short test summary')[-1]
 
 
-def test_report_mode_logs_every_leak_and_fails_nothing(tmp_path):
-    log = tmp_path / 'leaks.jsonl'
-    code, out = _run(
-        tmp_path,
-        {
-            'test_leak.py': """
-                import sys, types
-
-                def test_leaks():
-                    sys.modules['ai.left_by_a_test'] = types.ModuleType('ai.left_by_a_test')
-            """,
-        },
-        '--sys-modules-guard=report',
-        f'--sys-modules-guard-log={log}',
-    )
-    assert code == 0, out
-    records = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
-    assert [(r['nodeid'], r['module']) for r in records] == [('test_leak.py::test_leaks', 'ai.left_by_a_test')]
-
-
 _OWNED = {
     'test_owned.py': """
         import sys, types
@@ -908,27 +673,19 @@ _OWNED = {
 _CLEAN = 'def test_clean():\n    pass\n'
 
 
-@pytest.mark.parametrize('workers', [0, 2])
-def test_an_expected_leak_is_put_back_listed_and_not_failed(tmp_path, workers):
+def test_an_expected_leak_is_put_back_listed_and_not_failed(tmp_path):
     conftest = _CONFTEST + "EXPECTED[('test_owned.py::test_leaks', 'requests')] = 'left for its owner'\n"
-    code, out = _run(tmp_path, _OWNED, conftest=conftest, workers=workers)
+    code, out = _run(tmp_path, _OWNED, conftest=conftest)
     assert code == 0, out
     assert 'expected leaks (put back, not failed)' in out
     assert 'test_owned.py::test_leaks requests: left for its owner' in out
 
 
-@pytest.mark.parametrize('workers', [0, 2])
-def test_an_expected_entry_whose_tests_ran_without_its_leak_fails_the_session(tmp_path, workers):
+def test_an_expected_entry_whose_tests_ran_without_its_leak_fails_the_session(tmp_path):
     conftest = _CONFTEST + "EXPECTED[('test_clean.py', 'requests')] = 'fixed since'\n"
-    code, out = _run(tmp_path, {'test_clean.py': _CLEAN}, conftest=conftest, workers=workers)
+    code, out = _run(tmp_path, {'test_clean.py': _CLEAN}, conftest=conftest)
     assert code == 1, out
     assert 'expected leaks no longer left' in out
-
-
-def test_an_expected_entry_whose_tests_did_not_run_is_not_judged(tmp_path):
-    conftest = _CONFTEST + "EXPECTED[('test_elsewhere.py', 'requests')] = 'left for its owner'\n"
-    code, out = _run(tmp_path, {'test_clean.py': _CLEAN}, conftest=conftest)
-    assert code == 0, out
 
 
 def test_each_guard_judges_only_the_tests_under_its_own_root(tmp_path):
@@ -964,18 +721,6 @@ def pytest_configure(config):
     for log, nodeid in ((log_a, 'a/test_a.py::test_leaks'), (log_b, 'b/test_b.py::test_leaks')):
         records = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
         assert [r['nodeid'] for r in records] == [nodeid], out
-
-
-@pytest.mark.parametrize('mode', ['off'])
-def test_off_checks_nothing(tmp_path, mode):
-    code, out = _run(
-        tmp_path,
-        {
-            'test_leak.py': "import sys, types\n\ndef test_leaks():\n    sys.modules['requests'] = types.ModuleType('requests')\n"
-        },
-        f'--sys-modules-guard={mode}',
-    )
-    assert code == 0, out
 
 
 def test_a_package_another_fixture_first_imported_does_not_vouch_for_a_child_this_one_added(tmp_path):

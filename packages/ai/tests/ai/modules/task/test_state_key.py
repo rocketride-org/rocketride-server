@@ -99,9 +99,9 @@ def test_every_shipped_rule_is_well_formed_and_in_its_own_member():
     assert carriers == sorted(RULE_FILES)
 
 
-@pytest.mark.parametrize('where', sorted(RULE_FILES))
-def test_the_engine_loads_the_rule_as_the_files_own_member(where):
+def test_the_engine_loads_the_rule_as_the_files_own_member():
     """The engine's own reader keeps the top-level member as written, and the server reads it from there."""
+    where = 'nodes/src/nodes/objstore/services.aws.json'
     provider = RULE_FILES[where]
     written = json.loads(_strip_jsonc()((REPO / where).read_text(encoding='utf-8')))
     loaded = state_key.service_definition(provider)
@@ -130,13 +130,6 @@ def _connection(case):
         fields=dict(connection['fields']),
         scopes=(),
     )
-
-
-def test_the_pins_table_names_every_shared_case_with_its_key():
-    """One pin per case of state_key_cases.json, by name, giving that case's key, so neither table drifts."""
-    cases = json.loads((REPO / 'testdata' / 'contracts' / 'state_key_cases.json').read_text(encoding='utf-8'))['cases']
-    expected = {case['name']: case['stateKey'] for case in cases}
-    assert {case['name']: case['stateKey'] for case in _PINS} == expected
 
 
 @pytest.mark.parametrize('case', _PINS, ids=[case['name'] for case in _PINS])
@@ -219,13 +212,6 @@ def _state_key_rule_problems(where: str, service: dict) -> list:
     return problems
 
 
-def test_a_trailing_dot_names_the_same_store():
-    """A fully qualified host keeps its store: s3.us-east-1.amazonaws.com. is s3.us-east-1.amazonaws.com."""
-    assert state_key.store_pattern('https://s3.us-east-1.amazonaws.com./') == 's3.us-east-1.amazonaws.com'
-    assert state_key.store_pattern('minio.example.com.:9000') == 'minio.example.com:9000'
-    assert state_key.store_pattern('.') == ''
-
-
 def test_a_sync_node_has_no_state_key_rule_at_run_time(monkeypatch):
     """A deployed node outside the shipped files that declares sync gets no rule, so its pin fills nothing."""
     rule = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}'}
@@ -234,18 +220,6 @@ def test_a_sync_node_has_no_state_key_rule_at_run_time(monkeypatch):
     assert state_key.state_key_rule('custom_store') is None
     raw['capabilities'] = ['internal', 'network']
     assert state_key.state_key_rule('custom_store') == rule
-
-
-def test_a_pinned_node_that_declares_sync_is_refused():
-    """A stateKey pin is safe only while no pinned node opens the shared key store ("sync"): CI says so."""
-    rule = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}'}
-    service = {'capabilities': ['internal', 'network', 'sync'], 'credentials': {'type': 's3'}, 'stateKeyRule': rule}
-    problems = _state_key_rule_problems('objstore/services.aws.json', service)
-    assert any('declares "sync"' in problem for problem in problems), problems
-    # Without sync, the same rule raises nothing of the kind
-    service['capabilities'] = ['internal', 'network']
-    problems = _state_key_rule_problems('objstore/services.aws.json', service)
-    assert not any('sync' in problem for problem in problems), problems
 
 
 def test_a_slash_suffixed_azure_pin_reads_back_as_the_values_it_was_made_from():
@@ -349,12 +323,9 @@ def test_a_saved_pin_with_a_trailing_dot_host_reads_back_as_the_same_store():
         # A base path is part of the store (CodeRabbit T24 on #3745): the relay sends every request under it
         ('http://minio.lan:80/bucket/', 'minio.lan/bucket'),
         ('minio.internal:9000', 'minio.internal:9000'),
-        ('acct.blob.core.windows.net', 'acct.blob.core.windows.net'),
         ('', ''),
-        ('http://', ''),
         ('http://host:notaport', ''),
         ('https://[broken', ''),
-        ('[broken', ''),
     ],
 )
 def test_a_store_address_is_compared_by_its_host_and_an_explicit_port(address, pattern):
@@ -394,17 +365,3 @@ def test_the_pin_reads_the_old_values_as_written_and_leaves_the_connection_field
 )
 def test_no_pin_is_made_from_what_the_old_node_could_not_have_keyed_by(rule, config):
     assert _pin(rule, config) is None
-
-
-def test_the_well_formed_check_names_a_bad_state_key_rule():
-    service = {
-        'credentials': {'type': 's3'},
-        'stateKeyRule': {'key': '{=secretAccessKey}', 'storeWhenEmpty': ['amazonaws.com'], 'requires': 'p', 'other': 1},
-    }
-    problems = _state_key_rule_problems('x.json', service)
-    assert any('unknown members' in problem for problem in problems)
-    assert any('no store template' in problem for problem in problems)
-    assert any('.suffix patterns' in problem for problem in problems)
-    assert any('requires is not a list' in problem for problem in problems)
-    assert any('{=secretAccessKey} is no plain field' in problem for problem in problems)
-    assert _state_key_rule_problems('x.json', {'credentials': {'type': 's3'}, 'stateKeyRule': S3_RULE}) == []

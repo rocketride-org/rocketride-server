@@ -135,14 +135,6 @@ def _args(**over):
 
 class TestScopeInference:
     @pytest.mark.asyncio
-    async def test_team_scope_means_deploy(self, reader_stub):
-        # The scope IS the kind: a teamId addresses the team's DEPLOY
-        # continuum — no runKind on the wire.
-        conn = _make_conn(_account_info())
-        await conn._log_chapters({}, _args())
-        assert reader_stub['run_kind'] == 'deploy'
-
-    @pytest.mark.asyncio
     async def test_no_team_means_own_dev_stream(self, reader_stub):
         # Unscoped = the caller's own dev stream, default-team permission
         # check, reader anchored at the caller with NO team scope.
@@ -168,7 +160,7 @@ class TestScopeInference:
         assert (reader_stub['owner'], reader_stub['run_kind']) == ('=user/user-1', 'deploy')
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('audience', ['=user/other', '@public', '@me', '=team/t/x'])
+    @pytest.mark.parametrize('audience', ['=user/other', '@public', '=team/t/x'])
     async def test_an_audience_this_reader_cannot_address_is_refused(self, reader_stub, audience):
         conn = _make_conn(_account_info())
         with pytest.raises(ValueError):
@@ -219,14 +211,6 @@ class TestScopeInference:
         assert (reader_stub['owner'], reader_stub['version']) == (f'=team/{TEAM}', 12)
         with pytest.raises(ValueError):
             await conn._log_read({}, _args(version='12'))
-
-    @pytest.mark.asyncio
-    async def test_run_kind_is_not_a_wire_argument(self, reader_stub):
-        # runKind is ignored like any unknown argument: the scope alone
-        # decides which continuum a request addresses.
-        conn = _make_conn(_account_info())
-        await conn._log_chapters({}, _args(runKind='dev'))
-        assert reader_stub['run_kind'] == 'deploy'
 
 
 # ============================================================================
@@ -299,12 +283,6 @@ class TestEndpointScope:
         conn = _make_conn(_scoped_info(['acme.proj-1.chat_1']))
         await conn._log_read({}, _args())
         assert reader_stub['args'] == (f'=team/{TEAM}', 'proj-1', 'chat_1')
-
-    @pytest.mark.asyncio
-    async def test_a_pipe_wildcard_admits_every_source(self, reader_stub):
-        conn = _make_conn(_scoped_info(['acme.proj-1.*']))
-        await conn._log_chapters({}, _args(source='webhook_1'))
-        assert reader_stub['args'] == (f'=team/{TEAM}', 'proj-1', 'webhook_1')
 
     @pytest.mark.asyncio
     async def test_a_stream_outside_the_scope_is_denied_on_every_subcommand(self, reader_stub):

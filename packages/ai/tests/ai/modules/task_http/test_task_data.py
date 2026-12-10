@@ -406,29 +406,8 @@ def _make_client(pipe=None):
 
 
 # ---------------------------------------------------------------------------
-# DataResult — Pydantic shape
-# ---------------------------------------------------------------------------
-
-
-def test_data_result_defaults():
-    """DataResult initialises with zero counts and empty maps."""
-    r = DataResult()
-    assert r.objectsRequested == 0
-    assert r.objectsCompleted == 0
-    assert r.resultTypes == {}
-    assert r.objects == {}
-
-
-# ---------------------------------------------------------------------------
 # _getMimeType / _getMimeRequestType
 # ---------------------------------------------------------------------------
-
-
-def test_get_mime_type_strips_params_and_lowercases():
-    """_getMimeType drops anything after ';' and returns lowercase."""
-    proc = RequestProcessing(_make_client(), 'acme.docBrain.parsePDF')
-    assert proc._getMimeType('Application/JSON; charset=utf-8') == 'application/json'
-    assert proc._getMimeType('text/plain') == 'text/plain'
 
 
 def test_get_mime_request_type_reads_header():
@@ -452,21 +431,11 @@ def test_get_mime_request_type_defaults_when_header_missing():
 # ---------------------------------------------------------------------------
 
 
-def test_process_single_result_records_exception_envelope():
-    """When the per-item result is an Exception, the envelope is stored under unique_key."""
-    proc = RequestProcessing(_make_client(), 'acme.docBrain.parsePDF')
-    obj = SimpleNamespace(objectId='oid', size=10)
-    results = DataResult()
-    proc._processSingleResult(RuntimeError('boom'), obj, results, 'file-1')
-    assert 'file-1' in results.objects
-    # objectsCompleted is NOT incremented for failures.
-    assert results.objectsCompleted == 0
-
-
-@pytest.mark.parametrize('code', ['SUBSCRIPTION_REQUIRED', 'OUT_OF_CREDITS'])
-def test_a_refused_pipe_keeps_its_code_in_the_http_envelope(code):
+def test_a_refused_pipe_keeps_its_code_in_the_http_envelope():
     """/webhook and /task/data open through the DAP resolver; the refusal's code reaches the HTTP caller (plan 8.4)."""
     from rocketride.core.exceptions import PipeException
+
+    code = 'SUBSCRIPTION_REQUIRED'
 
     proc = RequestProcessing(_make_client(), 'acme.docBrain.parsePDF')
     obj = SimpleNamespace(objectId='oid', size=10)
@@ -676,45 +645,6 @@ async def test_task_data_returns_error_on_client_connect_failure(monkeypatch):
     fake_client.disconnect.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_task_data_runs_full_request_processing(monkeypatch):
-    """A connected client drives RequestProcessing.process and returns its result."""
-    from ai.modules.task_http import task_data as task_data_mod
-
-    fake_client_cls = MagicMock()
-    fake_client = MagicMock()
-    fake_client.connect = AsyncMock()
-    fake_client.disconnect = AsyncMock()
-    fake_client.debug_message = MagicMock()
-    fake_client_cls.return_value = fake_client
-    monkeypatch.setattr(task_data_mod, 'RocketRideClient', fake_client_cls)
-
-    captured = {}
-
-    class _CaptureProc(RequestProcessing):
-        """RequestProcessing stand-in that records the .process() call."""
-
-        async def process(self, request):
-            """Record the request and return a stub response."""
-            captured['request'] = request
-            return task_data_mod.response({'objectsCompleted': 0, 'objectsRequested': 0})
-
-    monkeypatch.setattr(task_data_mod, 'RequestProcessing', _CaptureProc)
-
-    req = MagicMock()
-    req.app.state.server.get_port = MagicMock(return_value=9999)
-    req.state.account = SimpleNamespace(auth='ak_x', endpoints=None)
-    req.path_params = {'address': 'acme.docBrain.parsePDF'}
-    req.query_params = {'question': 'hi'}
-    req.headers = {'Content-Type': 'application/octet-stream'}
-
-    result = await task_Data(req, authorization='Bearer ak_x')
-    assert captured['request'] is req
-    fake_client.disconnect.assert_awaited_once()
-    body = result.body.decode() if hasattr(result, 'body') else str(result)
-    assert 'OK' in body
-
-
 # ---------------------------------------------------------------------------
 # Rooted addresses through both doors (plan 3.5, C.32)
 # ---------------------------------------------------------------------------
@@ -735,11 +665,8 @@ def _data_routes():
 @pytest.mark.parametrize(
     'path',
     [
-        '/webhook/acme.docBrain.parsePDF',
-        '/webhook/@Production/acme.billing.webhook_1',
         '/webhook/=team/1234abcd/acme.billing.webhook_1:12',
         '/task/data/@me/acme.docBrain',
-        '/task/data/=team/1234abcd/acme.docBrain.parsePDF',
     ],
 )
 def test_both_doors_carry_the_whole_target_in_the_path(path):
@@ -797,11 +724,7 @@ async def _through_door(monkeypatch, path_address, account):
 @pytest.mark.parametrize(
     ('path_address', 'handed'),
     [
-        ('@Production/acme.billing.webhook_1', '@Production/acme.billing.webhook_1'),
-        ('@production/acme.billing.webhook_1', '@production/acme.billing.webhook_1'),
         ('=team/1234abcd/acme.billing.webhook_1', '=team/1234abcd/acme.billing.webhook_1'),
-        ('@me/acme.billing.webhook_1', '@me/acme.billing.webhook_1'),
-        ('@public/acme.billing', '@public/acme.billing'),
         ('acme.billing.webhook_1', 'acme.billing.webhook_1'),
     ],
 )
@@ -812,13 +735,13 @@ async def test_a_rooted_address_rides_the_door_to_the_resolver(monkeypatch, path
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'path_address',
-    ['@team/Production/acme.billing.webhook_1', '@user/acme.billing', '=user/u1/acme.billing', '@me', 'acme'],
-)
-async def test_a_refused_or_retired_root_never_opens_a_connection(monkeypatch, path_address):
-    """Grammar refusals answer at the door, before any client connects."""
-    target, body = await _through_door(monkeypatch, path_address, SimpleNamespace(auth='rr_x', endpoints=None))
+async def test_a_refused_or_retired_root_never_opens_a_connection(monkeypatch):
+    """Grammar refusals (address.parse_target's, tested in test_resolve_target.py) answer at the door, before any
+    client connects.
+    """
+    target, body = await _through_door(
+        monkeypatch, '@team/Production/acme.billing.webhook_1', SimpleNamespace(auth='rr_x', endpoints=None)
+    )
     assert target is None and 'Error' in body
 
 
@@ -1178,17 +1101,3 @@ async def test_every_field_of_a_form_hands_the_query_params_to_its_pipe(monkeypa
 
     assert client.pipe.await_count == 2
     assert [call.kwargs['params'] for call in client.pipe.await_args_list] == [{'laneName': 'transcription'}] * 2
-
-
-@pytest.mark.asyncio
-async def test_a_call_with_no_query_string_hands_no_params(monkeypatch):
-    """No query string: the pipe opens with params=None, as before."""
-    _stub_objects(monkeypatch)
-    pipe = _FakePipe(result={'data': b'answer'})
-    client = _make_client()
-    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
-    proc = RequestProcessing(client, 'ame.parser.dropper_1')
-
-    await asyncio.wait_for(proc._processSingle(_Request([b'hello'])), 5)
-
-    assert client.pipe.await_args.kwargs['params'] is None

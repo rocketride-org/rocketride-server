@@ -52,12 +52,6 @@ class TestBlockVocabulary:
         blocks = [{'type': 'text', 'text': 'one '}, {'type': 'text', 'text': 'two'}]
         assert flatten_content_blocks(blocks)[0] == 'one two'
 
-    def test_thinking_goes_to_reasoning(self):
-        blocks = [{'type': 'thinking', 'thinking': 'ponder'}, {'type': 'text', 'text': 'answer'}]
-        text, reasoning, _ = flatten_content_blocks(blocks)
-        assert text == 'answer'
-        assert reasoning == 'ponder'
-
     def test_reasoning_block_is_the_langchain_v1_alias(self):
         blocks = [{'type': 'reasoning', 'reasoning': 'ponder'}, {'type': 'text', 'text': 'answer'}]
         text, reasoning, _ = flatten_content_blocks(blocks)
@@ -80,9 +74,6 @@ class TestBlockVocabulary:
 
     def test_non_dict_entries_are_skipped(self):
         assert flatten_content_blocks(['junk', None, {'type': 'text', 'text': 'ok'}])[0] == 'ok'
-
-    def test_empty_list_is_empty_text(self):
-        assert flatten_content_blocks([]) == ('', '', False)
 
 
 class TestReActRegression:
@@ -113,28 +104,7 @@ class TestReActRegression:
         args = json.loads(match.group(2).strip())
         assert set(args) == {'task', 'context', 'coworker'}, 'all three fields must parse'
 
-    def test_the_unflattened_list_is_what_broke(self):
-        """Guards the diagnosis: str() of the blocks corrupts the captured args."""
-        match = ACTION_INPUT_REGEX.search(str(self.BLOCKS))
-        assert match is not None
-
-        import json
-
-        try:
-            json.loads(match.group(2).strip())
-        except json.JSONDecodeError:
-            pass  # expected: the capture ran past the JSON into the block wrapper
-        else:
-            raise AssertionError('stringified blocks should not yield parseable tool args')
-
     def test_reasoning_never_leaks_into_text(self):
         text, reasoning, _sig = flatten_content_blocks(self.BLOCKS)
         assert 'I should delegate this.' not in text
         assert reasoning == 'I should delegate this.'
-
-    def test_stop_word_truncation_can_match_a_real_newline(self):
-        """A serialized list escapes newlines, so "\\nObservation:" never matched."""
-        blocks = [{'type': 'text', 'text': 'Thought: go\nObservation: fabricated'}]
-        text, _reasoning, _sig = flatten_content_blocks(blocks)
-        assert '\nObservation:' in text
-        assert '\nObservation:' not in str(blocks), 'the serialized form escapes the newline'

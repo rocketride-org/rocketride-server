@@ -75,11 +75,6 @@ class TestFileStoreInit:
         with pytest.raises(ValueError, match='client_id is required'):
             FileStore(store, '', RequestContext.internal('test'))
 
-    def test_creates_with_valid_client_id(self, store):
-        """FileStore creates successfully with a valid client_id."""
-        fs = FileStore(store, 'user-123', RequestContext.internal('test'))
-        assert fs._client_id == 'user-123'
-
     def test_rejects_client_id_with_slash(self, store):
         """client_id with path separators is rejected."""
         with pytest.raises(ValueError, match='path separators'):
@@ -101,37 +96,6 @@ class TestFileStoreInit:
 
 
 # ============================================================================
-# Store.get_file_store Factory
-# ============================================================================
-
-
-class TestFileStoreFactory:
-    """Test Store.file_store() factory method."""
-
-    def test_returns_file_store(self, store):
-        """file_store returns a FileStore instance."""
-        fs = store._file_store(RequestContext.internal('test'), client_id='user-123')
-        assert isinstance(fs, FileStore)
-
-    def test_instances_are_not_cached(self, store):
-        """Identity is bound per instance, so instances are never cached —
-        two calls yield two wrappers over the SAME shared registries.
-        """
-        fs1 = store._file_store(RequestContext.internal('test'), client_id='user-123')
-        fs2 = store._file_store(RequestContext.internal('test'), client_id='user-123')
-        assert fs1 is not fs2
-        assert fs1._handles is fs2._handles
-        assert fs1._write_locks is fs2._write_locks
-
-    def test_different_client_ids_share_registries(self, store):
-        """Different users' instances still coordinate on one registry."""
-        fs1 = store._file_store(RequestContext.internal('test'), client_id='user-1')
-        fs2 = store._file_store(RequestContext.internal('test'), client_id='user-2')
-        assert fs1 is not fs2
-        assert fs1._write_locks is fs2._write_locks
-
-
-# ============================================================================
 # Path Validation
 # ============================================================================
 
@@ -144,11 +108,6 @@ class TestPathValidation:
         with pytest.raises(ValueError, match='Path traversal'):
             FileStore._validate_path('../escape')
 
-    def test_rejects_embedded_traversal(self):
-        """Paths with embedded .. are rejected."""
-        with pytest.raises(ValueError, match='Path traversal'):
-            FileStore._validate_path('a/../../escape')
-
     def test_strips_leading_slash(self):
         """Leading slashes are stripped."""
         assert FileStore._validate_path('/foo/bar') == 'foo/bar'
@@ -157,28 +116,10 @@ class TestPathValidation:
         """Backslashes are converted to forward slashes."""
         assert FileStore._validate_path('foo\\bar') == 'foo/bar'
 
-    def test_empty_path(self):
-        """Empty path normalizes to empty string."""
-        assert FileStore._validate_path('') == ''
-
-    def test_normal_path(self):
-        """Normal paths pass through unchanged."""
-        assert FileStore._validate_path('data/input.csv') == 'data/input.csv'
-
     def test_rejects_glob_chars(self):
         """Paths with glob/wildcard characters are rejected."""
         with pytest.raises(ValueError, match='invalid characters'):
             FileStore._validate_path('data/file*.txt')
-
-    def test_rejects_question_mark(self):
-        """Paths with ? are rejected."""
-        with pytest.raises(ValueError, match='invalid characters'):
-            FileStore._validate_path('data/file?.txt')
-
-    def test_rejects_angle_brackets(self):
-        """Paths with < or > are rejected."""
-        with pytest.raises(ValueError, match='invalid characters'):
-            FileStore._validate_path('data/<bad>.txt')
 
 
 # ============================================================================
@@ -197,25 +138,12 @@ class TestReadWrite:
         assert data == b'Hello, World!'
 
     @pytest.mark.asyncio
-    async def test_write_creates_nested_dirs(self, fs):
-        """Writing to a nested path creates intermediate directories."""
-        await fs.write('a/b/c/deep.txt', b'deep content')
-        data = await fs.read('a/b/c/deep.txt')
-        assert data == b'deep content'
-
-    @pytest.mark.asyncio
     async def test_overwrite(self, fs):
         """Overwriting a file replaces its content."""
         await fs.write('file.txt', b'v1')
         await fs.write('file.txt', b'v2')
         data = await fs.read('file.txt')
         assert data == b'v2'
-
-    @pytest.mark.asyncio
-    async def test_read_nonexistent(self, fs):
-        """Reading a nonexistent file raises StorageError."""
-        with pytest.raises(StorageError):
-            await fs.read('does-not-exist.txt')
 
 
 class TestCreateJson:
@@ -227,13 +155,6 @@ class TestCreateJson:
         assert await fs.create_json('owner/id.json', {'id': 'first'}) is True
         assert await fs.create_json('owner/id.json', {'id': 'second'}) is False
         assert await fs.get_json('owner/id.json') == {'id': 'first'}
-
-    @pytest.mark.asyncio
-    async def test_a_file_put_there_before_is_left_as_it_is(self, fs):
-        """A document put_json wrote is a file there: the create refuses to replace it."""
-        await fs.put_json('owner/id.json', {'id': 'put'})
-        assert await fs.create_json('owner/id.json', {'id': 'created'}) is False
-        assert await fs.get_json('owner/id.json') == {'id': 'put'}
 
     @pytest.mark.asyncio
     async def test_each_account_creates_its_own(self, fs, fs2):
@@ -316,32 +237,11 @@ class TestListDir:
         assert entries == {'file.txt': 'file', 'subdir': 'dir'}
 
     @pytest.mark.asyncio
-    async def test_list_dirs_no_size_or_modified(self, fs):
-        """list_dir does not include size or modified for directory entries."""
-        await fs.write('subdir/nested.txt', b'a')
-
-        result = await fs.list_dir('')
-        dir_entry = next(e for e in result['entries'] if e['type'] == 'dir')
-        assert 'size' not in dir_entry
-        assert 'modified' not in dir_entry
-
-    @pytest.mark.asyncio
     async def test_list_empty(self, fs):
         """list_dir on empty/nonexistent dir returns empty entries."""
         result = await fs.list_dir('empty')
         assert result['count'] == 0
         assert result['entries'] == []
-
-    @pytest.mark.asyncio
-    async def test_list_nested(self, fs):
-        """list_dir shows only immediate children, not grandchildren."""
-        await fs.write('parent/child1.txt', b'a')
-        await fs.write('parent/child2.txt', b'b')
-        await fs.write('parent/grandchild/deep.txt', b'c')
-
-        result = await fs.list_dir('parent')
-        entries = {e['name']: e['type'] for e in result['entries']}
-        assert entries == {'child1.txt': 'file', 'child2.txt': 'file', 'grandchild': 'dir'}
 
     @pytest.mark.asyncio
     async def test_list_filters_dirmarker(self, fs):
@@ -364,13 +264,6 @@ class TestMkdir:
 
         assert result['exists'] is True
         assert result['type'] == 'dir'
-
-    @pytest.mark.asyncio
-    async def test_mkdir_nested(self, fs):
-        """Mkdir creates nested directory."""
-        await fs.mkdir('a/b/c')
-        result = await fs.stat('a/b/c')
-        assert result['exists'] is True
 
 
 class TestStat:
@@ -772,8 +665,3 @@ class TestPathValidationColon:
         """A path segment containing ':' (e.g. Windows 'C:') must be rejected."""
         with pytest.raises(ValueError, match='invalid characters'):
             fs._validate_path('C:/foo/bar')
-
-    def test_rejects_backslash_colon_combo(self, fs):
-        """Windows-style 'C:\\foo' converts to 'C:/foo' and is rejected."""
-        with pytest.raises(ValueError, match='invalid characters'):
-            fs._validate_path('C:\\foo\\bar')

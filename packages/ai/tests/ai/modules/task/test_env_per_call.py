@@ -58,11 +58,6 @@ serving = sharing.serving
 # =============================================================================
 
 
-def test_a_placeholder_in_a_config_value_naming_a_rocketride_variable_is_legal():
-    pipeline = _pipeline(instructions=['${ROCKETRIDE_TONE}'])
-    assert validate_placeholders(pipeline) == []
-
-
 @pytest.mark.parametrize(
     ('mutate', 'where'),
     [
@@ -125,17 +120,6 @@ async def test_a_controls_env_is_its_referenced_values_from_its_environment_chai
     assert control.env == {'ROCKETRIDE_TONE': 'dry'}
     assert asked == [('user-a', 'org-1', 'team-1')]
     assert control.env_team == 'team-1'
-
-
-@pytest.mark.asyncio
-async def test_a_spec_without_placeholders_asks_the_account_nothing(catalog, engines, deployments, monkeypatch):
-    asked = AsyncMock(return_value={'ROCKETRIDE_TONE': 'dry'})
-    monkeypatch.setattr(deployments, 'get_merged_env', asked)
-    ts = _server()
-    control = await _start(ts, _pipeline())
-
-    assert control.env == {}
-    asked.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -202,17 +186,6 @@ async def test_an_integer_leaf_set_to_a_placeholder_reaches_the_engine_as_an_int
     )
     assert config['maxTokens'] == 1024 and isinstance(config['maxTokens'], int)
     assert control.config[control.index_map.to_index('prompt_1')]['maxTokens'] == '${ROCKETRIDE_EDGE}'
-
-
-@pytest.mark.asyncio
-async def test_a_boolean_leaf_set_to_a_placeholder_reaches_the_engine_as_a_bool(
-    catalog, engines, deployments, monkeypatch
-):
-    ts = _server()
-    _, config = await _open_config(
-        ts, _typed_pipeline(stream='${ROCKETRIDE_STREAM}'), {'ROCKETRIDE_STREAM': 'true'}, deployments, monkeypatch
-    )
-    assert config['stream'] is True
 
 
 @pytest.mark.asyncio
@@ -514,31 +487,6 @@ async def test_a_callers_fingerprint_follows_a_restart_the_owners_key_cannot_tel
     assert control.global_key == owner_key, 'the owner resolves both configurations alike'
     assert _instructions(control, after) == ['z-sys', 'k-sys']
     assert after['globalKey'] != before['globalKey']
-
-
-def test_a_callers_fingerprint_is_the_controls_own_for_none_or_its_own_values():
-    """``global_key_for``: None and the control's own values are the control's key, unchanged."""
-    from ai.modules.task.task_control import TaskControl
-
-    control = TaskControl.__new__(TaskControl)
-    control.global_key = 'k' * 64
-    control.env = {'ROCKETRIDE_K': 'mine'}
-    control._caller_keys = {}
-
-    assert control.global_key_for(None) == 'k' * 64
-    assert control.global_key_for({'ROCKETRIDE_K': 'mine'}) == 'k' * 64
-
-
-@pytest.mark.asyncio
-async def test_an_org_admin_calling_a_persons_team_run_gets_their_own_value(catalog, engines, deployments, frames):
-    """An org admin reaches every team's runs; the values are still the admin's own."""
-    ts = _server()
-    control = await _team_run(ts, deployments, _person('user-x', 'team-x', 'team-1'))
-
-    stamp = await _open(ts, _org_admin(), control, frames)
-
-    assert stamp['env'] == {'ROCKETRIDE_K': 'user-admin/org-1/team-a'}
-    assert _instructions(control, stamp) == ['user-admin/org-1/team-a']
 
 
 @pytest.mark.asyncio

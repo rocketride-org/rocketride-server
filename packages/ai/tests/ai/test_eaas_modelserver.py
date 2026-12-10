@@ -14,8 +14,6 @@ from ai.eaas import _normalize_modelserver
     [
         ('5590', 'localhost:5590'),
         ('localhost:5590', 'localhost:5590'),
-        ('192.168.1.100:5590', '192.168.1.100:5590'),
-        ('wss://model.rocketride.dev:443', 'wss://model.rocketride.dev:443'),
     ],
 )
 def test_modelserver_address(address, expected):

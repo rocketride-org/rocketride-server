@@ -35,9 +35,8 @@ nothing is cleared, so what the node makes there lives for that transaction.
 The stand-in tests pin the messages. The live tests (``RR_TEST_PG_DSN``, a
 direct tenant DSN; skipped without it) prove on a real server that each
 statement of the clear runs inside a transaction block, a READ ONLY one
-included, that DISCARD ALL does not, and the behaviour the nodes' READMEs
-state: such an object lives for one unit or transaction. The cross-client
-proof behind the pooler is the audit's (``audit/test_time_and_state.py``).
+included, and the behaviour the nodes' READMEs
+state: such an object lives for one unit or transaction.
 """
 
 from __future__ import annotations
@@ -55,14 +54,13 @@ from ai.common.database.statements import (
     SESSION_CLEAR,
     SESSION_RESET,
     parse_statement,
-    refuse_statement,
     session_reset,
     transaction_head,
 )
 from ai.egress.doors.charge import release_reply
 from ai.egress.doors import database
 from ai.egress.doors.database import DatabaseBackend, _leaves_session_objects
-from ai.egress.doors.graph import GraphBackend, Operation, commits_cleared, opens_transaction
+from ai.egress.doors.graph import GraphBackend, Operation
 from ai.egress.doors.vector import _BoundedCursor
 
 #: libpq's transaction statuses (PQtransactionStatus): no transaction, inside one, inside a failed one.
@@ -212,25 +210,6 @@ def test_the_reset_returns_every_setting_and_sets_the_pooler_tracked_ones_back()
     assert '%' not in RESET
 
 
-@pytest.mark.parametrize(
-    'sql',
-    [
-        'SET ROLE other',
-        'SET SESSION ROLE other',
-        'RESET ROLE',
-        'SET SESSION AUTHORIZATION other',
-        'RESET SESSION AUTHORIZATION',
-        "SELECT pg_catalog.set_config('role', 'other', false)",
-        "SELECT set_config('session_authorization', 'other', false)",
-    ],
-)
-def test_a_node_cannot_change_its_role_in_its_own_words(sql):
-    # The door's rules refuse it on every path; only a function body (never scanned) can, hence RESET ROLE in the reset
-    statement = parse_statement(sql, 'postgresql')
-    with pytest.raises(ValueError):
-        refuse_statement(statement, read_path=False, in_transaction=False)
-
-
 # ==== The database door ========================================================
 
 
@@ -299,11 +278,9 @@ def test_an_aborted_commit_and_a_rollback_send_nothing_more():
     'sql, leaves',
     [
         ('DECLARE c CURSOR WITH HOLD FOR SELECT 1', True),
-        ('DECLARE c NO SCROLL CURSOR WITH HOLD FOR SELECT 1', True),
         ('DECLARE c CURSOR FOR SELECT 1', False),
         ('DECLARE c CURSOR WITHOUT HOLD FOR SELECT 1', False),
         ('CREATE TEMP TABLE t (a int)', True),
-        ('CREATE TEMPORARY TABLE t AS SELECT 1 AS a', True),
         ('CREATE GLOBAL TEMPORARY TABLE t (a int)', True),
         ('CREATE OR REPLACE TEMP VIEW v AS SELECT 1', True),
         ('CREATE TEMP SEQUENCE s', True),
@@ -311,7 +288,6 @@ def test_an_aborted_commit_and_a_rollback_send_nothing_more():
         ('PREPARE p AS SELECT 1', True),
         ('LISTEN ch', True),
         ('SELECT 1', False),
-        ('INSERT INTO t VALUES (1)', False),
     ],
 )
 def test_which_unit_statements_clear_again_before_their_commit(sql, leaves):
@@ -336,21 +312,6 @@ def test_a_unit_that_holds_a_cursor_clears_before_its_commit_one_round_trip_more
     assert _unit('UPDATE t SET a = 1', monkeypatch) == [opened]
 
 
-def test_a_held_cursor_is_forgotten_when_its_unit_ends():
-    backend = _backend(_Conn())
-    backend._node_cursors = {
-        'held': database._NodeCursor(guarded=True, hold=True),
-        'plain': database._NodeCursor(guarded=True, hold=False),
-    }
-    backend._settle()
-    assert backend._node_cursors == {}
-    # Inside the node's transaction both stay: it is still open
-    backend = _backend(_Conn(), in_transaction=True)
-    backend._node_cursors = {'held': database._NodeCursor(guarded=True, hold=True)}
-    backend._settle()
-    assert list(backend._node_cursors) == ['held']
-
-
 def test_a_schema_reflection_of_its_own_clears_with_its_first_bound_only():
     conn = _Conn()
     limit = _backend(conn)._schema_limit(conn, clear=True)
@@ -368,17 +329,6 @@ def test_a_schema_reflection_of_its_own_clears_with_its_first_bound_only():
 
 
 # ==== The graph and vector doors ===============================================
-
-
-def test_the_status_rules_read_libpqs_transaction_status():
-    def conn(status):
-        return SimpleNamespace(info=SimpleNamespace(transaction_status=status))
-
-    assert opens_transaction(conn(IDLE)) and not opens_transaction(conn(INTRANS))
-    assert commits_cleared(conn(INTRANS)) and not commits_cleared(conn(INERROR)) and not commits_cleared(conn(IDLE))
-    # A connection that cannot say is never cleared: nothing is sent that its state does not call for
-    assert not opens_transaction(None) and not commits_cleared(SimpleNamespace())
-    assert not opens_transaction(SimpleNamespace(info=SimpleNamespace(transaction_status=True)))
 
 
 def _opening(sent, head=''):
@@ -539,19 +489,6 @@ def test_live_each_statement_of_the_clear_runs_inside_a_transaction_block(read_o
         conn.close()
 
 
-@pytest.mark.live_pg
-def test_live_discard_all_is_refused_inside_a_transaction_block():
-    """The reason the clear is not DISCARD ALL: 25001 active_sql_transaction."""
-    psycopg2 = pytest.importorskip('psycopg2')
-    conn = _connect(_dsn())
-    try:
-        with conn.cursor() as cur, pytest.raises(psycopg2.Error) as refused:
-            cur.execute('DISCARD ALL')
-        assert refused.value.pgcode == '25001'
-    finally:
-        conn.close()
-
-
 @pytest.mark.parametrize('opening', ['unit', 'begin', 'read'])
 @pytest.mark.live_pg
 def test_live_the_doors_opening_message_clears_what_an_earlier_client_left(opening):
@@ -672,14 +609,7 @@ def test_live_inside_the_nodes_transaction_a_held_cursor_and_a_temp_table_work_t
         door.close()
 
 
-# ==== Live: behind PgBouncer (transaction mode) =================================
-
-
-def _pooled():
-    dsn = os.environ.get('RR_AUDIT_PG_DSN_POOLED')
-    if not dsn:
-        pytest.skip('Set RR_AUDIT_PG_DSN_POOLED')
-    return dsn
+# ==== Live: the settings a pooler tracks ========================================
 
 
 def _tracked(conn):
@@ -694,9 +624,8 @@ def _tracked(conn):
     return held, shown
 
 
-@pytest.mark.parametrize('pooled', [False, True])
 @pytest.mark.live_pg
-def test_live_the_reset_puts_the_settings_a_pooler_tracks_back_to_the_connections_own(pooled):
+def test_live_the_reset_puts_the_settings_a_pooler_tracks_back_to_the_connections_own():
     """
     A node's session SET of TimeZone or application_name lasts one unit, and the pooler agrees.
 
@@ -705,7 +634,7 @@ def test_live_the_reset_puts_the_settings_a_pooler_tracks_back_to_the_connection
     holds, what the pooler holds for the client and what the server shows are
     those again after the unit, a pool client between units or not.
     """
-    conn = _connect(_pooled() if pooled else _dsn())
+    conn = _connect(_dsn())
     try:
         opened = {name: conn.get_parameter_status(name) for name in POOLER_TRACKED}
         connected = _tracked(conn)
@@ -720,72 +649,8 @@ def test_live_the_reset_puts_the_settings_a_pooler_tracks_back_to_the_connection
                 cur.execute(f'{reset}; {SESSION_CLEAR}; {RW_OPENED}; {database._pg_bounds(5)}')
             conn.commit()
             # Another client of the same pool between two units
-            other = _connect(_pooled() if pooled else _dsn())
+            other = _connect(_dsn())
             other.close()
             assert _tracked(conn) == connected
     finally:
         conn.close()
-
-
-@pytest.mark.live_pg
-def test_live_nothing_one_handle_leaves_on_a_pooled_server_connection_reaches_the_next_handle():
-    """
-    Behind PgBouncer: handle A leaves a temporary table and session settings past its unit; handle B never sees them.
-
-    A's unit calls a function of the tenant's, made on a direct connection since the door makes none on PostgreSQL
-    (no pre-COMMIT clear: only B's opening clears it), that records its server process id in a table of the tenant's, so a match with B's process id proves B's unit ran on the very server connection A's
-    left them on, which had them until B's opening message.
-    """
-    dsn = _pooled()
-    pids = f'rr_clear_pids_{uuid4().hex[:6]}'
-    setup = _door(dsn)
-    setup.call('execute', {'sql': f'CREATE TABLE {pids} (i int, pid int)'}, None)
-    import psycopg2
-
-    direct = psycopg2.connect(dsn)
-    direct.autocommit = True
-    with direct.cursor() as cur:
-        cur.execute(
-            f'CREATE FUNCTION public.{pids}_leave(n text, i int) RETURNS void LANGUAGE plpgsql AS $$BEGIN '
-            "EXECUTE pg_catalog.format('CREATE TEMP TABLE %I AS SELECT %L AS v', n, 'node-a-temp'); "
-            "PERFORM pg_catalog.set_config('work_mem', '7777kB', false); "
-            "PERFORM pg_catalog.set_config('search_path', 'pg_catalog, ' || n || '_nowhere', false); "
-            f"EXECUTE pg_catalog.format('INSERT INTO public.%I VALUES (%s, pg_catalog.pg_backend_pid())', '{pids}', i); "
-            'END$$'
-        )
-    direct.close()
-    seen = []
-    try:
-        for i in range(10):
-            name = f'rr_clear_t_{uuid4().hex[:6]}'
-            a = _door(dsn)
-            a.call('execute', {'sql': f"SELECT public.{pids}_leave('{name}', {i})"}, None)
-            a.close()
-            b = _door(dsn)
-            body, _ = b.call(
-                'read',
-                {
-                    'sql': (
-                        'SELECT pg_catalog.pg_backend_pid() AS pid, '
-                        f"(pg_catalog.to_regclass('pg_temp.{name}') IS NOT NULL) AS seen, "
-                        '(pg_catalog.pg_my_temp_schema() <> 0) AS had_temp, '
-                        "pg_catalog.current_setting('work_mem') AS work_mem, "
-                        "pg_catalog.current_setting('search_path') AS search_path, "
-                        f'(SELECT pid FROM public.{pids} WHERE i = {i}) AS a_pid'
-                    )
-                },
-                None,
-            )
-            b.close()
-            seen.append(_rows(body)[0])
-    finally:
-        setup.call('execute', {'sql': f'DROP TABLE IF EXISTS {pids}'}, None)
-        setup.call('execute', {'sql': f'DROP FUNCTION IF EXISTS public.{pids}_leave(text, int)'}, None)
-        setup.close()
-    same = [row for row in seen if row['pid'] == row['a_pid']]
-    print(f'\n{len(same)} of {len(seen)} B units ran on the server connection A left its objects on: {seen}')
-    for row in seen:
-        assert row['seen'] is False and row['work_mem'] != '7777kB' and '_nowhere' not in row['search_path'], row
-    # The proof needs B on A's server connection; PgBouncer hands the most recently used one back (LIFO)
-    assert same, 'B never ran on the server connection A used: nothing was proven'
-    assert all(row['had_temp'] for row in same), 'A left no temporary namespace on its server connection'

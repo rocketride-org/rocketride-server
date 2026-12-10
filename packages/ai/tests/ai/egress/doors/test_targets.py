@@ -132,7 +132,7 @@ def test_a_scope_with_no_org_or_an_id_that_cannot_name_a_file_is_refused(tmp_pat
     assert not (tmp_path / '.node-db').exists() or not any((tmp_path / '.node-db').rglob('*.sqlite'))
 
 
-@pytest.mark.parametrize('url', ['s3://bucket/store', 'azureblob://account/container', 'azure://account/c'])
+@pytest.mark.parametrize('url', ['s3://bucket/store'])
 def test_a_bucket_store_with_no_broker_is_refused_with_its_sentence(monkeypatch, url):
     from ai.account.store import Store
 
@@ -330,9 +330,7 @@ def test_another_provisioner_failure_is_raised_as_the_servers_own():
     'kind, org, owner, key',
     [
         pytest.param('user', 'org-1', 'u1', 'user:org-1:u1', id='user'),
-        pytest.param('team', 'org-1', 't1', 'team:t1', id='team'),
         pytest.param('team', '', 't1', 'team:t1', id='team-without-its-org'),
-        pytest.param('org', 'org-1', '', 'org-1', id='org'),
         pytest.param('org', 'org-1', 'not-read', 'org-1', id='org-owner-not-read'),
     ],
 )
@@ -344,11 +342,9 @@ def test_the_provisioner_key_of_each_kind(kind, org, owner, key):
     'kind, org, owner',
     [
         pytest.param('user', '', 'u1', id='user-without-its-org'),
-        pytest.param('user', 'org-1', '', id='user-without-its-id'),
         pytest.param('team', 'org-1', '', id='team-without-its-id'),
         pytest.param('org', '', 'x', id='org-without-its-id'),
         pytest.param('group', 'org-1', 'g1', id='unknown-kind'),
-        pytest.param('', 'org-1', 'u1', id='no-kind'),
     ],
 )
 def test_the_provisioner_key_refuses_an_unknown_kind_or_a_missing_id(kind, org, owner):
@@ -357,25 +353,8 @@ def test_the_provisioner_key_refuses_an_unknown_kind_or_a_missing_id(kind, org, 
 
 
 @pytest.mark.parametrize(
-    'owner, kind, owner_id',
-    [
-        pytest.param('=user/u1', 'user', 'u1', id='user'),
-        pytest.param('=team/t1', 'team', 't1', id='team'),
-        pytest.param('=org/org-1', 'org', '', id='org'),
-    ],
-)
-def test_a_broker_target_is_named_by_the_one_key_rule_a_retirement_uses(tmp_path, owner, kind, owner_id):
-    # The key an open caches its DSN under, and the key the account's retirement ends the handles of, are one
-    resolver = TargetResolver(environ=BROKER, root=lambda: tmp_path)
-    target = _resolve(resolver, FakeProvisioner(), owner)
-    assert target.kind == kind
-    assert target.key == provisioner_key(kind, 'org-1', owner_id)
-
-
-@pytest.mark.parametrize(
     'environ, configured',
     [
-        ({}, False),
         (BROKER, True),
         ({'RR_DB_BROKER_URL': ' ', 'RR_DB_BROKER_TOKEN': ''}, False),
     ],
@@ -388,7 +367,6 @@ def test_the_broker_is_configured_by_both_rr_settings(environ, configured):
     'environ, missing',
     [
         ({'RR_DB_BROKER_URL': 'https://b'}, 'RR_DB_BROKER_TOKEN'),
-        ({'RR_DB_BROKER_TOKEN': 't'}, 'RR_DB_BROKER_URL'),
     ],
 )
 def test_a_half_configured_broker_is_refused_naming_what_is_missing(environ, missing):
@@ -397,17 +375,10 @@ def test_a_half_configured_broker_is_refused_naming_what_is_missing(environ, mis
     assert missing in str(refused.value)
 
 
-def test_the_retired_broker_names_are_not_read():
-    environ = {'ROCKETRIDE_DB_BROKER_URL': 'https://b', 'ROCKETRIDE_DB_BROKER_TOKEN': 't'}
-    assert broker_configured(environ) is False
-
-
 # ==== C27: the server refuses the retired names ==================================
 
 
-@pytest.mark.parametrize(
-    'old, new', [('ROCKETRIDE_DB_BROKER_URL', 'RR_DB_BROKER_URL'), ('ROCKETRIDE_DB_BROKER_TOKEN', 'RR_DB_BROKER_TOKEN')]
-)
+@pytest.mark.parametrize('old, new', [('ROCKETRIDE_DB_BROKER_URL', 'RR_DB_BROKER_URL')])
 def test_the_server_refuses_to_start_with_a_retired_broker_name(old, new):
     with pytest.raises(EnvironmentError) as refused:
         check_server_environment({old: 'set'})

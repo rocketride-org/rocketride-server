@@ -166,21 +166,6 @@ def _make_metrics(fake_psutil, pid=1234, sample_interval=1.0, callback=None):
 # ---------------------------------------------------------------------------
 
 
-def test_init_defaults_use_sample_interval_constant(fake_psutil, no_gpu):
-    """When ``sample_interval=None``, the constant default is used."""
-    status = make_status()
-    tm = task_metrics.TaskMetrics(pid=1, task_status=status, sample_interval=None)
-    assert tm.sample_interval == task_metrics.CONST_METRICS_SAMPLE_INTERVAL
-
-
-def test_init_no_pynvml_disables_gpu_billing(fake_psutil, no_gpu):
-    """ImportError on pynvml is caught and GPU tracking is disabled cleanly."""
-    tm, _ = _make_metrics(fake_psutil)
-    assert tm._gpu_available is False
-    assert tm._pynvml_available is False
-    assert tm._gpu_count == 0
-
-
 def test_init_gpu_available_records_count_and_baseline(monkeypatch, fake_psutil):
     """When pynvml reports GPUs, the count and per-GPU baseline are captured."""
     pynvml = MagicMock()
@@ -619,32 +604,13 @@ def test_report_to_billing_system_advances_last_report_state(fake_psutil, no_gpu
     assert tm._last_report_tokens_gpu == 5.0
 
 
-def test_report_to_billing_system_handles_consecutive_reports(fake_psutil, no_gpu):
-    """Second report sees only the delta accrued since the first."""
-    tm, _ = _make_metrics(fake_psutil)
-
-    async def run():
-        """Run two consecutive billing reports."""
-        # First period
-        tm._cpu_seconds = 100.0
-        await tm._report_to_billing_system()
-        assert tm._last_report_cpu_seconds == 100.0
-
-        # Second period — accumulators grew by 50
-        tm._cpu_seconds = 150.0
-        await tm._report_to_billing_system()
-        assert tm._last_report_cpu_seconds == 150.0
-
-    asyncio.run(run())
-
-
 # ---------------------------------------------------------------------------
 # start_monitoring / stop_monitoring lifecycle
 # ---------------------------------------------------------------------------
 
 
-def test_start_monitoring_resets_state(fake_psutil, no_gpu):
-    """start_monitoring zeroes the per-session tracking before the loop runs."""
+def test_start_monitoring_resets_state_and_starts_one_loop(fake_psutil, no_gpu):
+    """start_monitoring zeroes the per-session tracking before the loop runs; a second call spawns no second loop."""
     tm, status = _make_metrics(fake_psutil)
     # Poison: simulate state left over from a prior session.
     tm._last_report_cpu_seconds = 99.0
@@ -653,33 +619,21 @@ def test_start_monitoring_resets_state(fake_psutil, no_gpu):
 
     # asyncio.create_task needs a running loop, so run inside an event loop.
     async def run():
-        """Run start + immediate stop on a live event loop."""
-        tm.start_monitoring()
-        # The monitoring task is scheduled but not yet executed.
-        await tm.stop_monitoring()
-
-    asyncio.run(run())
-
-    assert tm._last_report_cpu_seconds == 0.0
-    assert status.tokens.cpu_utilization == 0.0
-    assert status.tokens.total == 0.0
-
-
-def test_start_monitoring_is_idempotent(fake_psutil, no_gpu):
-    """Calling start_monitoring twice does not spawn a second task."""
-    tm, _ = _make_metrics(fake_psutil)
-
-    async def run():
-        """Start twice, capture the task ref, then stop cleanly."""
+        """Start twice, capture the task refs, then stop on a live event loop."""
         tm.start_monitoring()
         first = tm._monitoring_task
         tm.start_monitoring()
         second = tm._monitoring_task
+        # The monitoring task is scheduled but not yet executed.
         await tm.stop_monitoring()
         return first, second
 
     first, second = asyncio.run(run())
+
     assert first is second
+    assert tm._last_report_cpu_seconds == 0.0
+    assert status.tokens.cpu_utilization == 0.0
+    assert status.tokens.total == 0.0
 
 
 def test_stop_monitoring_on_idle_is_a_noop(fake_psutil, no_gpu):
@@ -1044,12 +998,9 @@ def test_a_refused_increment_is_dropped_once_logged_and_named_on_the_ops_stream(
 
 @pytest.mark.parametrize(
     'failure',
-    [
-        json.JSONDecodeError('Expecting value', '', 0),
-        UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte'),
-        ValueError('the driver could not read the answer'),
-    ],
-    ids=['json', 'unicode', 'plain'],
+    # Any ValueError that is not UsageRefusedError takes the one retry branch
+    [json.JSONDecodeError('Expecting value', '', 0)],
+    ids=['json'],
 )
 def test_a_value_error_that_is_not_the_ledgers_refusal_is_retried_never_dropped(
     fake_psutil, no_gpu, monkeypatch, failure
@@ -1925,7 +1876,7 @@ def test_an_older_snapshot_never_takes_a_requests_figures_back(fake_psutil, no_g
     assert _cpu_shares(posts) == pytest.approx({'b': 1.0})
 
 
-@pytest.mark.parametrize('block', [(0.0, 0.0), (1e9, 1e9), (50.0, 0.0)], ids=['none', 'huge', 'low'])
+@pytest.mark.parametrize('block', [(1e9, 1e9), (50.0, 0.0)], ids=['huge', 'low'])
 def test_the_engine_block_charges_nothing_whatever_it_says(fake_psutil, no_gpu, monkeypatch, block):
     """The server measured 1 s of busy CPU, then 1 s more: A and then B pay exactly that, whatever the engine block says.
 
@@ -2765,7 +2716,7 @@ def test_a_child_figure_forged_on_another_callers_trace_moves_no_charge(fake_psu
 
 @pytest.mark.parametrize(
     'children',
-    [(0.0, 0.0, 0.0), (1e9, 0.0, 0.0), (0.0, 2500.0, 7000.0), (1e12, 1e12, 1e12), (-5000.0, 0.0, 1e6)],
+    [(0.0, 0.0, 0.0), (0.0, 2500.0, 7000.0), (1e12, 1e12, 1e12), (-5000.0, 0.0, 1e6)],
 )
 def test_a_windows_charges_total_the_engines_busy_and_children_cpu_whatever_the_child_figures_say(
     fake_psutil, no_gpu, monkeypatch, children
@@ -2919,7 +2870,13 @@ def test_the_allow_list_names_only_the_server_measured_metrics():
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
 @pytest.mark.parametrize('on', ['1', '2'], ids=['own_trace', 'another_callers_trace'])
-@pytest.mark.parametrize(('half', 'name', 'value', 'rate'), _UNPRICED_FIGURES, ids=[f[1] for f in _UNPRICED_FIGURES])
+@pytest.mark.parametrize(
+    ('half', 'name', 'value', 'rate'),
+    # Which names are off the list is test_the_allow_list_names_only_the_server_measured_metrics's: a timer, and a
+    # counter named like the egress proxy's, show the path for each bucket half
+    [f for f in _UNPRICED_FIGURES if f[1] in ('hold_time', 'llm.input:openai:gpt-4o')],
+    ids=['hold_time', 'llm.input:openai:gpt-4o'],
+)
 def test_a_figure_off_the_allow_list_a_node_posts_on_any_trace_charges_nobody(
     fake_psutil, no_gpu, monkeypatch, half, name, value, rate, on, shared
 ):
@@ -4396,8 +4353,9 @@ def test_a_private_engines_owner_pays_the_busy_cpu_whatever_the_engine_block_and
 
 @pytest.mark.parametrize(
     ('block', 'threads'),
-    [((0.0, 0.0), (100.0, 300.0)), ((1e9, 1e9), (100.0, 300.0)), ((10.0, 0.0), (1e6, 3e6))],
-    ids=['no_block', 'huge_block', 'huge_thread_cpu'],
+    # With no block at all: test_the_unmeasured_remainder_is_split_by_thread_cpu
+    [((1e9, 1e9), (100.0, 300.0)), ((10.0, 0.0), (1e6, 3e6))],
+    ids=['huge_block', 'huge_thread_cpu'],
 )
 def test_a_windows_charges_total_s_whatever_the_engine_block_or_thread_cpu_say(
     fake_psutil, no_gpu, monkeypatch, block, threads

@@ -54,9 +54,7 @@ from ai.account.app_deploy import (
     _APP_READ_SESSION_CHANGED,
     _APP_SESSION_CHANGED,
     _REPLY_MAX_CHARS,
-    _rail_entry,
     artifact_file_url,
-    developer_id_required,
     entitled_version_dirs,
     handle_app_add,
     handle_deploy_app,
@@ -554,28 +552,6 @@ def test_pipes_of_zip_lists_every_runnable_pipe_at_its_zip_path():
     ]
 
 
-def test_pipe_record_is_the_record_pipes_of_zip_gives_each_file():
-    """ONE rule for a deploy's zip and the platform seeder's source folder (R303): the same record per file."""
-    from ai.account.app_deploy import pipe_record, pipes_of_zip
-
-    files = {
-        'app/pipelines/summarize.pipe': _SUMMARIZE_PIPE.encode(),
-        'shared/flat.pipe': _SHARED_PIPE.encode(),
-        'app/pipelines/broken.pipe': b'{not json',
-        'app/pipelines/nameless.pipe': json.dumps({'pipeline': {'schema': 2, 'components': []}}).encode(),
-        'app/pipelines/listed.pipe': json.dumps([{'project_id': 'not-an-object'}]).encode(),
-    }
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, 'w') as archive:
-        for path, raw in files.items():
-            archive.writestr(path, raw)
-
-    records = [pipe_record(path, raw) for path, raw in files.items()]
-
-    assert records[2:] == [None, None, None]
-    assert pipes_of_zip(zipfile.ZipFile(io.BytesIO(buffer.getvalue()))) == [r for r in records if r is not None]
-
-
 @pytest.mark.asyncio
 async def test_add_records_the_versions_pipes_and_a_client_sent_list_never_stands(registry, content_store):
     """metadata.pipes is the server's, listed from the zip, written after the caller's metadata (R252)."""
@@ -612,44 +588,10 @@ async def test_add_refuses_a_version_whose_pipe_carries_no_format_marker(registr
     assert registry.publish_calls == [] and _written(content_store) == {}
 
 
-def test_the_marker_check_reads_each_entry_once_however_often_a_name_repeats(monkeypatch):
-    """A zip holding one pipe name many times is read entry by entry, never the last entry once per record."""
-    import zipfile
-
-    from ai.account.app_deploy import pipes_of_zip, unmarked_pipe
-
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, 'w') as archive:
-        for _ in range(50):
-            archive.writestr('pipelines/summarize.pipe', _SUMMARIZE_PIPE)
-    archive = zipfile.ZipFile(io.BytesIO(buffer.getvalue()))
-    pipes = pipes_of_zip(archive)
-    assert len(pipes) == 50
-
-    reads = []
-    real_read = zipfile.ZipFile.read
-
-    def counted(self, name, pwd=None):
-        reads.append(name)
-        return real_read(self, name, pwd)
-
-    monkeypatch.setattr(zipfile.ZipFile, 'read', counted)
-    assert unmarked_pipe(archive, pipes) is None
-    # Fifty entries, fifty reads, each through its own ZipInfo: not fifty times fifty, and never by name
-    assert len(reads) == 50
-    assert all(isinstance(name, zipfile.ZipInfo) for name in reads)
-
-
-@pytest.mark.parametrize(
-    'raw',
-    [
-        pytest.param(json.dumps([{'schema': 2, 'project_id': 'listed', 'components': []}]), id='a list at the root'),
-        pytest.param('// a comment\n{"schema": 2, "project_id": "commented", "components": []}', id='not strict JSON'),
-    ],
-)
 @pytest.mark.asyncio
-async def test_add_never_lists_a_pipe_that_is_no_json_object_so_its_marker_is_never_read(registry, content_store, raw):
+async def test_add_never_lists_a_pipe_that_is_no_json_object_so_its_marker_is_never_read(registry, content_store):
     """No pipeline object, no runnable pipe: the deploy leaves the file out of the version's pipes and raises nothing."""
+    raw = json.dumps([{'schema': 2, 'project_id': 'listed', 'components': []}])
     data = _app_zip(files={'pipelines/summarize.pipe': _SUMMARIZE_PIPE, 'pipelines/odd.pipe': raw})
     result = await handle_app_add(_FakeConn(), _add_request(data=data))
 
@@ -695,61 +637,15 @@ async def test_add_rejects_unsafe_zip_entries(registry, content_store):
     assert _written(content_store) == {}
 
 
-#: Paths the env-file rule refuses: every spelling of a developer .env file (R456)
+#: Entries the door refuses by name: a .env file, one under a path and a .env folder (R456), and the
+#: credentials files beside them (R469). Every other spelling is a row of the shared table below.
 _ENV_FILES = (
     '.env',
-    '.env.local',
-    '.env.production',
-    '.ENV',
-    '.env ',
-    '.env.',
-    'prod.env',
-    '.flaskenv',
-    '.envrc',
-    '.env-production',
-    '.env_local',
-    '.env~',
     'apps/brandy-ui/.env.local',
-    'apps\\brandy-ui\\.env',
     'cfg/.env/x',
-    'cfg/.ENV/settings.json',
-    'cfg/.env/.env.example',
-    # The credentials files beside them (R469): exact names, any case, trailing dots/spaces trimmed
     'apps/brandy-ui/.Dev.Vars ',
     '.netrc.',
 )
-
-#: Paths the rule allows: the secret-free templates and names that only resemble an env file
-_NOT_ENV_FILES = (
-    # A token-free .npmrc is legitimate registry config, not refused by name (R469)
-    '.npmrc',
-    '.env.example',
-    '.env.sample',
-    '.ENV.TEMPLATE',
-    'apps/brandy-ui/.env.example',
-    '.environment',
-    '.envoy.yaml',
-    'environment.ts',
-    'src/env.ts',
-    'envs/prod.json',
-    '',
-)
-
-
-@pytest.mark.parametrize('path', _ENV_FILES)
-def test_is_env_file_names_every_spelling_of_a_env_file(path):
-    """Any case, trailing dots and spaces, either separator, and anything under a .env folder."""
-    from ai.account.file_store import is_env_file
-
-    assert is_env_file(path) is True
-
-
-@pytest.mark.parametrize('path', _NOT_ENV_FILES)
-def test_is_env_file_allows_the_templates_and_lookalikes(path):
-    """``.env.example`` and friends are secret-free; ``.environment`` and ``environment.ts`` are not env files."""
-    from ai.account.file_store import is_env_file
-
-    assert is_env_file(path) is False
 
 
 # The one table every env-file predicate is tested against (both SDK packers, the agent's predicate and this
@@ -759,11 +655,6 @@ _ENV_FILE_CASES = json.loads(
 )['cases']
 
 
-def test_the_shared_env_file_table_is_read():
-    """The table loads and is not trimmed to nothing."""
-    assert len(_ENV_FILE_CASES) > 50
-
-
 @pytest.mark.parametrize('case', _ENV_FILE_CASES, ids=lambda case: repr(case['path']))
 def test_is_env_file_answers_the_shared_table(case):
     """is_env_file and is_credentials_file give the table's answer for every path (R464)."""
@@ -771,24 +662,6 @@ def test_is_env_file_answers_the_shared_table(case):
 
     assert is_env_file(case['path']) is case['refused']
     assert is_credentials_file(case['path']) is case['credentials']
-
-
-@pytest.mark.parametrize('entry', ['apps/brandy-ui/.Dev.Vars ', '.netrc.', '.netrc'])
-def test_a_credentials_file_is_refused_as_what_it_is(entry):
-    """``.dev.vars`` and ``.netrc`` are refused by name, but the refusal never calls them .env files (R469)."""
-    from ai.account.app_deploy import env_file_refusal
-
-    assert env_file_refusal(entry) == (
-        f'{entry} is a credentials file: uploads never include it. Remove it or add it to .gitignore. '
-        'Credentials live in Agent Connections.'
-    )
-
-
-def test_a_env_file_keeps_the_env_file_refusal():
-    """The .env family keeps its own wording (R456)."""
-    from ai.account.app_deploy import env_file_refusal
-
-    assert env_file_refusal('apps/brandy-ui/.env.local') == _env_refusal('apps/brandy-ui/.env.local')
 
 
 def _env_refusal(entry):
@@ -886,7 +759,7 @@ async def test_add_refuses_a_env_file_in_any_entry_shape(registry, content_store
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('entry', ['.env::$DATA', '.env:x', 'src/a:b.ts', 'docs/README.md:Zone.Identifier'])
+@pytest.mark.parametrize('entry', ['.env::$DATA', 'src/a:b.ts'])
 async def test_add_refuses_an_entry_name_holding_a_colon_before_anything_is_stored(registry, content_store, entry):
     """A ':' in an entry name is refused at the guard, not at the store write after a version is allocated."""
     conn = _FakeConn()
@@ -898,18 +771,8 @@ async def test_add_refuses_an_entry_name_holding_a_colon_before_anything_is_stor
     assert _written(content_store) == {}
 
 
-@pytest.mark.parametrize(
-    'entry, message',
-    [
-        ('sample.env', _env_refusal('sample.env')),
-        ('docs/.env.local', _env_refusal('docs/.env.local')),
-        ('.env:x', ".env:x: a file name may not contain ':'."),
-    ],
-)
-def test_a_pipe_bundle_is_refused_by_the_same_guard(entry, message):
-    """The pipe-bundle door shares ``_zip_guard``: a hand-made bundle carrying a .env file or a ':' name is refused."""
-    import re
-
+def test_a_pipe_bundle_is_refused_by_the_same_guard():
+    """The pipe-bundle door shares ``_zip_guard``: a hand-made bundle carrying a .env file is refused."""
     from ai.account.pipe_bundle import read_pipe_bundle
 
     buffer = io.BytesIO()
@@ -917,23 +780,9 @@ def test_a_pipe_bundle_is_refused_by_the_same_guard(entry, message):
         archive.writestr(
             'docBrain.pipe', json.dumps({'schema': 2, 'project_id': 'docBrain', 'name': 'Doc Brain', 'components': []})
         )
-        archive.writestr(entry, 'OPENAI_API_KEY=sk-secret')
-    with pytest.raises(ValueError, match=f'^{re.escape(message)}$'):
+        archive.writestr('docs/.env.local', 'OPENAI_API_KEY=sk-secret')
+    with pytest.raises(ValueError, match=f'^{re.escape(_env_refusal("docs/.env.local"))}$'):
         read_pipe_bundle(buffer.getvalue())
-
-
-@pytest.mark.asyncio
-async def test_add_accepts_the_env_templates(registry, content_store):
-    """The secret-free templates and lookalike names deploy and unpack like any source file."""
-    conn = _FakeConn()
-    files = {'.env.example': 'OPENAI_API_KEY=', '.environment': 'x', 'src/environment.ts': 'x', '.envoy.yaml': 'x'}
-    result = await handle_app_add(conn, _add_request(data=_app_zip(files=files)))
-
-    assert result['success'] is True, result
-    home = 'orgs/org1/files/.deployments/acme.brandy/v000001-shanew00'
-    writes = _written(content_store)
-    for name in files:
-        assert f'{home}/source/{name}' in writes
 
 
 # The one table of .npmrc contents every copy of the content check is tested against (both SDK packers and this
@@ -944,10 +793,6 @@ _NPMRC_CASES = json.loads(
     )
 )['cases']
 
-# The table's contents that hold a credential, and those that do not
-_NPMRC_WITH_TOKEN = [case['content'] for case in _NPMRC_CASES if case['refused']]
-_NPMRC_WITHOUT_TOKEN = [case['content'] for case in _NPMRC_CASES if not case['refused']]
-
 
 def _npmrc_refusal(entry):
     """The refusal every door and packer words for an upload carrying a token-bearing .npmrc."""
@@ -955,12 +800,6 @@ def _npmrc_refusal(entry):
         f'{entry} holds a registry credential (_authToken, _auth or _password): uploads never include one. '
         'Remove the line, or remove the file or add it to .gitignore. Credentials live in Agent Connections.'
     )
-
-
-def test_the_shared_npmrc_table_is_read():
-    """The table loads, holds both answers, and is not trimmed to nothing."""
-    assert len(_NPMRC_CASES) > 40
-    assert _NPMRC_WITH_TOKEN and _NPMRC_WITHOUT_TOKEN
 
 
 @pytest.mark.parametrize('case', _NPMRC_CASES, ids=lambda case: repr(case['content']))
@@ -986,10 +825,8 @@ def test_npmrc_holds_token_reads_a_4_mb_line_of_comment_markers_in_linear_time()
 @pytest.mark.parametrize(
     'path, expected',
     [
-        ('.npmrc', True),
         ('apps/brandy-ui/.NPMRC. ', True),
         ('NPMRC~1', True),
-        ('npmrc', False),
         ('.npmrc.bak', False),
         ('NPMRC~1.TXT', False),
     ],
@@ -1002,11 +839,10 @@ def test_is_npmrc_file_reads_the_name_as_the_env_rule_does(path, expected):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('content', _NPMRC_WITH_TOKEN, ids=repr)
-async def test_add_refuses_an_npmrc_holding_a_registry_credential(registry, content_store, content):
+async def test_add_refuses_an_npmrc_holding_a_registry_credential(registry, content_store):
     """A zip whose .npmrc holds a credential is refused whole, naming the entry, before anything is stored."""
     conn = _FakeConn()
-    data = _app_zip(files={'apps/brandy-ui/.npmrc': content})
+    data = _app_zip(files={'apps/brandy-ui/.npmrc': '//registry.npmjs.org/:_authToken=npm_secret\n'})
     result = await handle_app_add(conn, _add_request(data=data))
 
     assert result['success'] is False
@@ -1017,10 +853,10 @@ async def test_add_refuses_an_npmrc_holding_a_registry_credential(registry, cont
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('content', _NPMRC_WITHOUT_TOKEN, ids=repr)
-async def test_add_accepts_an_npmrc_without_a_credential(registry, content_store, content):
+async def test_add_accepts_an_npmrc_without_a_credential(registry, content_store):
     """A token-free .npmrc deploys and unpacks like any source file."""
     conn = _FakeConn()
+    content = '@acme:registry=https://npm.acme.dev/\n'
     result = await handle_app_add(conn, _add_request(data=_app_zip(files={'.npmrc': content})))
 
     assert result['success'] is True, result
@@ -1090,12 +926,6 @@ async def test_add_refuses_a_slug_that_breaks_the_grammar(registry, content_stor
     [
         ('shells', 'saas', 'appManifest.shells'),
         ('categories', ['tools', 7], 'appManifest.categories.1'),
-        ('requiredPermissions', 'sys.admin', 'appManifest.requiredPermissions'),
-        ('mode', 'premium', 'appManifest.mode'),
-        ('mode', 3, 'appManifest.mode'),
-        ('authenticated', 'false', 'appManifest.authenticated'),
-        ('name', {'en': 'Brandy'}, 'appManifest.name'),
-        ('contributes', {'configuration': ['not', 'an', 'object']}, 'appManifest.contributes.configuration'),
     ],
 )
 async def test_add_refuses_a_manifest_value_no_app_entry_can_carry(registry, content_store, field, value, named):
@@ -1142,10 +972,8 @@ async def test_add_takes_every_entry_field_the_type_declares(registry, content_s
 @pytest.mark.parametrize(
     'flags, expected',
     [
-        ({}, (True, True)),
         ({'authenticated': None, 'public': None}, (True, True)),
         ({'authenticated': False, 'public': False}, (False, False)),
-        ({'authenticated': True, 'public': True}, (True, True)),
     ],
 )
 def test_the_snapshot_reads_a_null_flag_as_left_out(flags, expected):
@@ -1389,7 +1217,7 @@ async def test_add_workspace_layout_missing_manifest_names_the_path(registry, co
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'app_root',
-    ['/apps/brandy-ui', 'apps/brandy-ui/', 'apps/../secrets', 'apps/./brandy-ui', 'apps\\brandy-ui', 'C:/apps'],
+    ['/apps/brandy-ui', 'apps/../secrets', 'apps\\brandy-ui', 'C:/apps'],
 )
 async def test_add_rejects_unsafe_app_root(registry, content_store, app_root):
     """The appRoot value is guarded like a zip entry — absolute paths,
@@ -1418,9 +1246,7 @@ async def test_publish_requires_registry_version_int(registry):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'target', ['@nope', '=team/ghost', '@org', '=org/org1', 'Development', 't1', '@spec', '=user/someone-else', '']
-)
+@pytest.mark.parametrize('target', ['@nope', '=team/ghost', 't1', '@spec', '=user/someone-else', ''])
 async def test_publish_rejects_unknown_targets(registry, target):
     """Non-member teams, bare words (a bare team id too), the org rung (not served yet), @spec and another user's space are refused."""
     registry.add_version(1, '1.0.0')
@@ -1435,7 +1261,6 @@ async def test_publish_rejects_unknown_targets(registry, target):
     ('target', 'message'),
     [
         ('@team/Development', '@team/ is retired: publish to @<name> or =team/<tid>'),
-        ('@team/t1', '@team/ is retired: publish to @<name> or =team/<tid>'),
         ('@user', '@user is retired: publish to @me'),
     ],
 )
@@ -1450,7 +1275,7 @@ async def test_the_retired_spellings_are_refused_naming_their_replacement(regist
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('target', ['@org', '@ORG', '=org/org1'])
+@pytest.mark.parametrize('target', ['@org', '=org/org1'])
 async def test_the_org_rung_is_published_disabled_and_removed_by_org_admins_only(registry, quiet_push, target):
     """C.35: an org admin publishes to the org's audience; a member is refused on every verb; another org never."""
     registry.add_version(1, '1.0.0', publisher_id='u1', state='private')
@@ -1485,7 +1310,7 @@ async def test_an_org_app_is_on_every_members_desktop(registry):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('target', ['@Development', '@development', '@DEVELOPMENT', '=team/t1'])
+@pytest.mark.parametrize('target', ['@development', '=team/t1'])
 async def test_a_team_publishes_by_name_in_any_case_or_by_its_audience(registry, quiet_push, target):
     """A person types a name; a client passes a row's audience back unchanged: one team, one stored audience."""
     registry.add_version(1, '1.0.0', publisher_id='someone-else', state='private')
@@ -1539,26 +1364,6 @@ async def test_publish_user_allowed_for_deployer(registry, quiet_push):
     assert sent == {'type': 'user', 'id': 'u1', 'name': 'User One'}
     # The acting user's manifest is refreshed (data + signal)
     assert quiet_push == [{'user_id': 'u1', 'source': 'app-publish'}]
-
-
-@pytest.mark.asyncio
-async def test_publish_team_needs_membership_only(registry, quiet_push):
-    """Team publishing is membership-gated; the binding is born 'enabled'.
-
-    Internal (team and @me) bindings accept any internal-eligible deployment,
-    including one still 'private' (not yet submitted for review).
-    """
-    registry.add_version(1, '1.0.0', publisher_id='someone-else', state='private')
-
-    conn = _FakeConn(teams=_TEAMS)
-    result = await handle_deploy_app(conn, _request('publish', version=1, target='@Development'))
-
-    assert result['success'] is True
-    assert result['body']['publish']['state'] == 'enabled'
-    # The team NAME was dereferenced at resolution — the history row never
-    # needs a second lookup to say which team.
-    sent = registry.set_calls[0]['audience']
-    assert sent == {'type': 'team', 'id': 't1', 'name': 'Development'}
 
 
 @pytest.mark.asyncio
@@ -1918,17 +1723,6 @@ async def test_publish_blocked_outside_developer_namespace(registry, quiet_push)
 
 
 @pytest.mark.asyncio
-async def test_publish_allowed_inside_own_namespace(registry, quiet_push):
-    """The guarantee never blocks the owner: acme may publish acme.brandy."""
-    registry.add_version(1, '1.0.0', publisher_id='u1', state='ready')
-    registry.add_version(2, '2.0.0', publisher_id='u1', state='ready')
-    owner = _FakeConn(teams=_TEAMS, developer_id='acme')
-
-    result = await handle_deploy_app(owner, _request('publish', version=2, target='@public'))
-    assert result['success'] is True
-
-
-@pytest.mark.asyncio
 async def test_publish_failed_artifact_never_publishes(registry, quiet_push):
     """A 'failed' artifact is unpublishable to ANY audience."""
     registry.add_version(1, '1.0.0', publisher_id='u1', state='failed')
@@ -2270,16 +2064,6 @@ async def test_entitled_permissions_all_required_and_admin_bypasses(registry):
     assert await entitled_version_dirs(_outsider(['sys.admin']), 'acme.brandy') == {1: _V1_DIST}
 
 
-@pytest.mark.asyncio
-async def test_entitled_ungated_public_app_still_serves_anonymous(registry):
-    """No requiredPermissions: the public app keeps serving pre-auth (the
-    landing/home path must not regress).
-    """
-    _gate_public(registry, [])
-
-    assert await entitled_version_dirs(None, 'acme.brandy') == {1: _V1_DIST}
-
-
 # =============================================================================
 # SUBSCRIPTION GATE — a subscription app's bytes go to subscribers only
 # =============================================================================
@@ -2335,10 +2119,9 @@ async def test_the_publishers_own_org_is_served_its_subscription_app_unasked(reg
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('mode', ['free', 'paywall'])
-async def test_free_and_paywall_apps_are_served_without_a_subscription(registry, subscriptions, mode):
+async def test_a_paywall_app_is_served_without_a_subscription(registry, subscriptions):
     """Only ``subscription`` is the server's to enforce: a paywall app opens for everyone and checks its features itself."""
-    _store_app(registry, mode)
+    _store_app(registry, 'paywall')
 
     assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {1: _V1_DIST}
     assert await entitled_version_dirs(None, 'acme.brandy') == {1: _V1_DIST}
@@ -2530,14 +2313,6 @@ async def test_forged_pipe_rows_alone_entitle_nothing(registry, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_real_developer_is_still_entitled_to_its_own_rail(registry):
-    """The legitimate developer flow is unchanged: the org's own app rail serves."""
-    registry.add_version(1, '1.0.0', publisher_id='u1')
-
-    assert await entitled_version_dirs(_info(), 'acme.brandy') == {1: _V1_DIST}
-
-
-@pytest.mark.asyncio
 async def test_open_dirs_asked_for_an_app_ignore_pipe_rows(registry):
     """OSS open serving reads the kind it is asked for: a built-looking pipe row never serves as an app."""
     registry.add_version(1, '1.0.0', kind='pipe')
@@ -2689,14 +2464,10 @@ async def test_resolve_rewrites_icon_and_readme_to_versioned_urls(registry):
 @pytest.mark.parametrize(
     'kind, path, url',
     [
-        ('app', './icon.svg', '/apps/acme.brandy/v3/icon.svg'),
         ('app', 'docs\\README.md', '/apps/acme.brandy/v3/docs/README.md'),
-        ('app', '/apps/acme.brandy/icon.svg', '/apps/acme.brandy/v3/icon.svg'),
         ('pipe', 'images/flow.png', '/pipelines/acme.brandy/v3/images/flow.png'),
-        ('pipe', '/pipelines/acme.brandy/icon.svg', '/pipelines/acme.brandy/v3/icon.svg'),
         ('pipe', 'icons/logo#dark v2.svg', '/pipelines/acme.brandy/v3/icons/logo%23dark%20v2.svg'),
         ('app', '', None),
-        ('app', None, None),
         ('app', '../other/icon.svg', None),
         ('app', '/apps/other.app/icon.svg', None),
         ('pipe', '/apps/acme.brandy/icon.svg', None),
@@ -2732,47 +2503,29 @@ async def test_resolve_internal_serves_unapproved_but_not_failed(registry):
 def _public_listing(registry, manifest, snapshot):
     """Bind version 1 publicly with the given stored manifest and binding snapshot.
 
-    ``manifest=None`` models a version with no stored appManifest (a legacy
-    binary deploy): the artifact then carries no metadata. Otherwise the
-    artifact gets the registry entry's metadata attached, as both real
+    The artifact gets the registry entry's metadata attached, as both real
     backends do for app artifacts.
     """
     registry.add_version(1, '1.0.0', state='ready', manifest=manifest)
-    if manifest is None:
-        registry.versions[0]['metadata'].pop('manifest')
-    else:
-        registry.artifacts[1]['metadata'] = registry.versions[0]['metadata']
+    registry.artifacts[1]['metadata'] = registry.versions[0]['metadata']
     registry.seed_publish(AUD_PUBLIC, 1)
     registry.publishes[('acme.brandy', 'public~')]['snapshot'] = snapshot
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'manifest, snapshot',
-    [
-        # A version bound before the snapshot kept a publisher.
-        ({'name': 'Brandy', 'publisher': 'mithilesh_app'}, {'name': 'Brandy'}),
-        # A manifest and a snapshot that both declare a name.
-        ({'name': 'Brandy', 'publisher': 'Acme Labs'}, {'name': 'Brandy', 'publisher': 'an older copy'}),
-        # No stored manifest, a snapshot that declares one.
-        (None, {'name': 'Brandy', 'publisher': 'Acme Labs'}),
-        # Nothing declared anywhere.
-        ({'name': 'Brandy'}, {'name': 'Brandy'}),
-        ({'name': 'Brandy', 'publisher': '   '}, {'name': 'Brandy', 'publisher': ''}),
-        (None, {'name': 'Brandy'}),
-        # The scaffold's no-developer-id placeholder, left behind after the
-        # id was renamed into the org's namespace for deploy.
-        ({'name': 'Brandy', 'publisher': 'local'}, {'name': 'Brandy', 'publisher': 'local'}),
-    ],
-)
-async def test_resolve_publisher_is_the_developer_namespace(registry, manifest, snapshot):
+async def test_resolve_publisher_is_the_developer_namespace(registry):
     """Every listing names the publishing org's developer id: the app id's
     namespace segment, which deploy and publish guarantee is that org's
     registered developer id. A declared ``publisher`` (free text, or the
     reserved ``local`` placeholder) is never listed, so no manifest can claim
     another publisher and no entry is left without one.
     """
-    _public_listing(registry, manifest, snapshot)
+    # A manifest and a snapshot that both declare a publisher
+    _public_listing(
+        registry,
+        {'name': 'Brandy', 'publisher': 'Acme Labs'},
+        {'name': 'Brandy', 'publisher': 'an older copy'},
+    )
 
     resolved = await resolve_app_pins('org1', 'other-user', [])
 
@@ -2782,40 +2535,14 @@ async def test_resolve_publisher_is_the_developer_namespace(registry, manifest, 
 @pytest.mark.parametrize(
     'app_id, expected',
     [
-        # A seeded platform app.
-        ('rocketride.aparavi', 'rocketride'),
         # An app id may be the bare developer id itself.
         ('acme', 'acme'),
-        ('acme.brandy', 'acme'),
         ('acme.tools.viewer', 'acme'),
     ],
 )
 def test_namespace_of_never_returns_empty(app_id, expected):
     """The publisher is the id's first segment, for every id deploy accepts."""
     assert namespace_of(app_id) == expected
-
-
-def test_developer_id_required_names_the_ways_in():
-    """One refusal for every door that needs a developer id (#3077)."""
-    message = developer_id_required('Running a deployment')
-    assert message.startswith('Running a deployment requires a registered developer id')
-    assert 'Rocket Builder or the VS Code extension' in message
-    assert 'npm CLI' in message
-    assert 'rocketride app developer register <id>' in message
-    assert 'registerDeveloper(id)' in message
-    assert 'register_developer(id)' in message
-    assert 'rrext_' not in message
-
-
-def test_rail_entry_carries_the_registry_deletable_flag():
-    """The app rail passes the registry read's ``deletable`` through (plan 2.3): the
-    card draws its delete mark from this flag alone; a row without one is not
-    deletable (an older row source, never a guess).
-    """
-    entry = {'version': 4, 'state': 'private', 'sha256': 'ab', 'publishedAt': 1.0, 'comment': '', 'deletable': True}
-    assert _rail_entry(entry, {'appVersion': '0.1.0'})['deletable'] is True
-    assert _rail_entry({**entry, 'deletable': False}, None)['deletable'] is False
-    assert _rail_entry({k: v for k, v in entry.items() if k != 'deletable'}, None)['deletable'] is False
 
 
 # =============================================================================

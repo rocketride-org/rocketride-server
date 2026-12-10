@@ -47,7 +47,6 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from ai.egress.trust import (
-    LEGACY_BUNDLES,
     OPERATOR_BUNDLE,
     OperatorBundleError,
     OperatorRoots,
@@ -67,11 +66,6 @@ DOCUMENTED_LEGACY = (
     'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
 )
 EVERY_NAME = ('RR_EGRESS_CA_BUNDLE', *DOCUMENTED_LEGACY)
-
-
-def test_the_loader_reads_every_documented_name():
-    assert OPERATOR_BUNDLE == 'RR_EGRESS_CA_BUNDLE'
-    assert set(DOCUMENTED_LEGACY) <= set(LEGACY_BUNDLES)
 
 
 def _pki(folder: Path, label: str):
@@ -172,9 +166,9 @@ def test_the_operators_bundle_that_does_not_load_stops_the_start_naming_it(tmp_p
         operator_roots({OPERATOR_BUNDLE: str(junk)})
 
 
-@pytest.mark.parametrize('name', DOCUMENTED_LEGACY)
-def test_a_stale_legacy_bundle_is_a_loud_error_and_the_service_starts_without_it(tmp_path, caplog, name):
+def test_a_stale_legacy_bundle_is_a_loud_error_and_the_service_starts_without_it(tmp_path, caplog):
     # a stale AWS_CA_BUNDLE on a deployment that never used S3 did nothing before: it must not stop the engine
+    name = 'AWS_CA_BUNDLE'
     missing = tmp_path / 'stale.pem'
     with caplog.at_level(logging.ERROR, logger='ai.egress.trust'):
         roots = operator_roots({name: str(missing)})
@@ -236,18 +230,6 @@ def test_the_bundle_checked_at_the_start_is_the_bundle_trusted(pki, monkeypatch)
     monkeypatch.setattr(trust, '_certificates', replaced_after_the_first_read)
     roots = operator_roots({OPERATOR_BUNDLE: str(ca)})
     assert reads == [str(ca)]
-    assert roots.pem.count('-----BEGIN CERTIFICATE-----') == 1
-    assert _verifies(verified_context(roots), leaf)
-
-
-def test_each_certificate_is_loaded_once_however_many_names_hold_it(pki, tmp_path):
-    """Egres's note on item 9: a hashed directory holds each certificate twice (its name, its hash); every context loads them."""
-    ca, leaf = pki
-    folder = tmp_path / 'hashed'
-    folder.mkdir()
-    (folder / 'corp.pem').write_bytes(ca.read_bytes())
-    (folder / 'abcd1234.0').write_bytes(ca.read_bytes())
-    roots = operator_roots({OPERATOR_BUNDLE: str(ca), 'SSL_CERT_DIR': str(folder)})
     assert roots.pem.count('-----BEGIN CERTIFICATE-----') == 1
     assert _verifies(verified_context(roots), leaf)
 

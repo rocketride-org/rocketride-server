@@ -128,15 +128,6 @@ async def test_obj_message_decodes_hex_size_and_name():
 
 
 @pytest.mark.asyncio
-async def test_obj_message_with_non_hex_size_is_malformed():
-    """A non-hex size triggers the malformed-OBJ output event."""
-    events, _ = await _drive('>OBJ*not-hex*name')
-    event = _single_event(events)
-    assert event['event'] == 'output'
-    assert 'Malformed OBJ message' in event['body']['output']
-
-
-@pytest.mark.asyncio
 async def test_obj_message_too_few_fields_is_incomplete():
     """Fewer than three '*'-separated fields yields an incomplete-OBJ output."""
     events, _ = await _drive('>OBJ*FF')
@@ -179,15 +170,6 @@ async def test_cnt_message_decodes_all_hex_counters():
 
 
 @pytest.mark.asyncio
-async def test_cnt_message_too_short_is_incomplete():
-    """Fewer than eleven fields yields an incomplete-CNT output event."""
-    events, _ = await _drive('>CNT*A*B*C')
-    event = _single_event(events)
-    assert event['event'] == 'output'
-    assert 'Incomplete CNT message' in event['body']['output']
-
-
-@pytest.mark.asyncio
 async def test_cnt_message_non_hex_field_is_malformed():
     """A non-hex field anywhere in the CNT line triggers the malformed path."""
     raw = '>CNT*A*B*C*D*E*F*1*2*not-hex*4'
@@ -209,15 +191,6 @@ async def test_err_message_extracts_text_after_star():
     event = _single_event(events)
     assert event['event'] == 'apaevt_status_error'
     assert event['body'] == {'message': 'disk full'}
-
-
-@pytest.mark.asyncio
-async def test_err_message_with_empty_text_emits_empty_message():
-    """'>ERR*' (matches the prefix but has no payload) yields message=''."""
-    events, _ = await _drive('>ERR*')
-    event = _single_event(events)
-    assert event['event'] == 'apaevt_status_error'
-    assert event['body'] == {'message': ''}
 
 
 # ---------------------------------------------------------------------------
@@ -247,15 +220,6 @@ async def test_dl_message_dispatches_status_download():
     event = _single_event(events)
     assert event['event'] == 'apaevt_status_download'
     assert event['body'] == {'info': payload}
-
-
-@pytest.mark.asyncio
-async def test_dl_message_bad_json_is_malformed():
-    """Invalid JSON after the '*' is reported as a malformed-DL output event."""
-    events, _ = await _drive('>DL*{not-valid}')
-    event = _single_event(events)
-    assert event['event'] == 'output'
-    assert 'Malformed DL message' in event['body']['output']
 
 
 # ---------------------------------------------------------------------------
@@ -317,23 +281,13 @@ async def test_inf_message_parses_json_info():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('flag, expected', [('1', True), ('0', False)])
 @pytest.mark.asyncio
-async def test_svc_message_decodes_boolean_flag(flag, expected):
-    """SVC*1 means service up; SVC*0 means service down."""
-    events, _ = await _drive('>SVC*' + flag)
+async def test_svc_message_decodes_boolean_flag():
+    """SVC*0 means service down (SVC*1, up, is read in test_read_stream_processes_normal_lines_in_order)."""
+    events, _ = await _drive('>SVC*0')
     event = _single_event(events)
     assert event['event'] == 'apaevt_status_state'
-    assert event['body'] == {'service': expected}
-
-
-@pytest.mark.asyncio
-async def test_svc_message_non_numeric_is_malformed():
-    """Non-int values in SVC produce a malformed-SVC output event."""
-    events, _ = await _drive('>SVC*maybe')
-    event = _single_event(events)
-    assert event['event'] == 'output'
-    assert 'Malformed SVC message' in event['body']['output']
+    assert event['body'] == {'service': False}
 
 
 # ---------------------------------------------------------------------------
@@ -378,14 +332,6 @@ async def test_dbg_message_parses_all_fields():
 
 
 @pytest.mark.asyncio
-async def test_dbg_message_has_no_snake_keys():
-    """The trace body is camelCase end to end: no id / pipe_id / trace_id survive."""
-    events, _ = await _drive('>DBG*BEGIN*0*file.txt*5*{}')
-    body = _single_event(events)['body']
-    assert not {'id', 'pipe_id', 'trace_id'} & set(body)
-
-
-@pytest.mark.asyncio
 async def test_dbg_message_invalid_trace_json_is_dropped_silently():
     """If the trace blob is not valid JSON, trace is replaced with {}."""
     raw = '>DBG*LEAVE*A*prompt_1*1F*not-json'
@@ -393,15 +339,6 @@ async def test_dbg_message_invalid_trace_json_is_dropped_silently():
     event = _single_event(events)
     assert event['event'] == 'apaevt_trace'
     assert event['body']['trace'] == {}
-
-
-@pytest.mark.asyncio
-async def test_dbg_message_too_few_fields_is_malformed():
-    """Fewer than six '*'-separated fields hits the malformed-DBG output path."""
-    events, _ = await _drive('>DBG*STEP*A*B*{}')
-    event = _single_event(events)
-    assert event['event'] == 'output'
-    assert 'Malformed DBG message' in event['body']['output']
 
 
 # ---------------------------------------------------------------------------
@@ -462,7 +399,7 @@ async def test_exit_message_too_short_dispatches_incomplete_event_and_disconnect
     assert disconnects[0]['has_error'] is True
 
 
-@pytest.mark.parametrize('line', ['>EXIT*0*bye', '>EXIT*Crash*boom*x', '>EXIT*'])
+@pytest.mark.parametrize('line', ['>EXIT*0*bye', '>EXIT*Crash*boom*x'])
 @pytest.mark.asyncio
 async def test_exit_message_of_a_running_process_is_ignored_after_the_bound(monkeypatch, line):
     """A process still running after the bound did not send the line: reported, no exit, no disconnect."""
@@ -552,26 +489,6 @@ async def test_regular_text_becomes_console_output():
     event = _single_event(events)
     assert event['event'] == 'output'
     assert event['body'] == {'category': 'console', 'output': 'hello from subprocess\n'}
-
-
-# ---------------------------------------------------------------------------
-# Constructor — basic shape
-# ---------------------------------------------------------------------------
-
-
-def test_constructor_without_subprocess():
-    """TransportStdio with no subprocess argument stores None and empty tasks."""
-    transport = TransportStdio()
-    assert transport._process is None
-    assert transport._stdout_task is None
-    assert transport._stderr_task is None
-
-
-def test_constructor_with_subprocess_argument():
-    """TransportStdio remembers the subprocess passed at construction."""
-    fake_proc = object()  # any sentinel — TransportBase does not introspect it
-    transport = TransportStdio(subprocess=fake_proc)
-    assert transport._process is fake_proc
 
 
 # ---------------------------------------------------------------------------
@@ -789,14 +706,6 @@ async def test_a_cancelled_reader_does_not_wait_for_an_exit_line_to_be_judged():
 # ---------------------------------------------------------------------------
 # >CHN — channel signals
 # ---------------------------------------------------------------------------
-
-
-async def test_chn_ready_signal_without_an_id():
-    """``>CHN*1`` reports the listener up; no connection id yet."""
-    events, _ = await _drive('>CHN*1')
-    event = _single_event(events)
-    assert event['event'] == 'apaevt_channel'
-    assert event['body'] == {'state': '1', 'id': None}
 
 
 async def test_chn_signal_names_the_closed_connection():

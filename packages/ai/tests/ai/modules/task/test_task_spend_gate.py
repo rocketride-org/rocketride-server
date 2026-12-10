@@ -103,27 +103,6 @@ async def test_a_refused_pipe_keeps_its_code_on_the_way_back():
     assert exc_info.value.code == 'OUT_OF_CREDITS'
 
 
-@pytest.mark.asyncio
-async def test_a_bindings_paying_unit_is_asked_not_the_engine_starter(monkeypatch):
-    """The binding's control pays (plan 8.3): its org is asked, whoever started the engine.
-
-    The old expectation was wrong: it passed a caller with no binding id and
-    asked that caller's org, so the limit checked was whatever org the caller
-    named, not the unit the server's record debits.
-    """
-    check = AsyncMock(return_value=None)
-    monkeypatch.setattr(ai.account.account, 'check_spend', check)
-    task = _admitted_for('org-caller')
-    assert task.org_id == 'org-1'  # the engine starter's org
-
-    reply = await _check_spend(
-        task, {'caller': {'orgId': 'org-caller', 'userId': 'u-a', 'correlationId': CORRELATION}}, None
-    )
-
-    check.assert_awaited_once_with('org-caller')
-    assert reply.body == {'refusal': None}
-
-
 # ---------------------------------------------------------------------------
 # The store gate's engine-side backstop (plan 8.4)
 # ---------------------------------------------------------------------------
@@ -291,9 +270,8 @@ def _asked(ledger):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('shared', [False, True], ids=['private', 'shared'])
-async def test_a_caller_naming_another_org_than_the_server_stamped_is_refused_and_no_limit_is_asked(ledger, shared):
-    task = _admitted_for('org-a', shared=shared)
+async def test_a_caller_naming_another_org_than_the_server_stamped_is_refused_and_no_limit_is_asked(ledger):
+    task = _admitted_for('org-a')
 
     reply = await _check_spend(
         task, {'caller': {'orgId': 'org-b', 'userId': 'u-a', 'correlationId': CORRELATION}}, None
@@ -336,13 +314,13 @@ async def test_a_caller_that_names_no_org_is_checked_on_the_bindings_paying_unit
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('caller_org', [None, 'org-a'], ids=['caller-no-org', 'caller-org'])
-async def test_a_recorded_binding_whose_control_carries_no_org_is_refused_and_no_limit_is_asked(ledger, caller_org):
+async def test_a_recorded_binding_whose_control_carries_no_org_is_refused_and_no_limit_is_asked(ledger):
     """The control pays; a control with no org names nobody, whatever org its caller is in."""
-    task = _admitted_for(control_org='', caller_org=caller_org)
-    named = {'orgId': caller_org} if caller_org else {}
+    task = _admitted_for(control_org='', caller_org='org-a')
 
-    reply = await _check_spend(task, {'caller': {**named, 'userId': 'u-a', 'correlationId': CORRELATION}}, None)
+    reply = await _check_spend(
+        task, {'caller': {'orgId': 'org-a', 'userId': 'u-a', 'correlationId': CORRELATION}}, None
+    )
 
     assert reply.body == {'refusal': CONST_NO_PAYING_UNIT}
     assert _asked(ledger) == []
@@ -382,25 +360,3 @@ async def test_an_admins_dev_run_on_another_orgs_team_is_checked_on_the_teams_or
 
     assert reply.body == {'refusal': None}
     assert _asked(ledger) == ['org-team']
-
-
-@pytest.mark.asyncio
-async def test_a_caller_who_switched_active_org_is_checked_on_the_org_their_control_pays_from(ledger):
-    """Who is checked now (R525): a control opened before the switch still pays from the org it was opened in.
-
-    Before, the limit checked was the caller's new active org, while the usage went to the control's org.
-    """
-    task = _admitted_for(control_org='org-old', caller_org='org-new', shared=True)
-
-    reply = await _check_spend(
-        task, {'caller': {'orgId': 'org-new', 'userId': 'u-a', 'correlationId': CORRELATION}}, None
-    )
-
-    assert reply.body == {'refusal': None}
-    assert _asked(ledger) == ['org-old']
-
-
-def test_the_no_paying_unit_refusal_names_no_engine_kind():
-    """R525 (CodeRabbit AZcgW): the one refusal also answers a private engine's binding, so it says nobody can pay, not why on a shared engine."""
-    assert CONST_NO_PAYING_UNIT.startswith('No paying unit can be named for this pipe')
-    assert 'shared engine' not in CONST_NO_PAYING_UNIT

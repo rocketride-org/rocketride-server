@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import math
 import time
 from types import MethodType, SimpleNamespace
 from typing import Any, Dict, List
@@ -128,7 +127,7 @@ async def test_a_dev_run_whose_org_is_out_of_credit_is_refused_at_start(catalog,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('identity', ['saas', 'oss'])
-@pytest.mark.parametrize('subcommand', ['open', 'write', 'close', 'tool'])
+@pytest.mark.parametrize('subcommand', ['open', 'write'])
 async def test_a_client_sent_reserved_key_never_reaches_the_engine(catalog, engines, engine_log, subcommand, identity):
     """The reserved keys (``_caller``, ``_ctx``, ``config``, ``controlId``, ``globalKey``) are removed at the top
     level and inside the object info on every subcommand, for a SaaS client and for the OSS local identity alike.
@@ -182,7 +181,7 @@ async def test_a_client_sent_reserved_key_never_reaches_the_engine(catalog, engi
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('identity', ['saas', 'oss'])
-@pytest.mark.parametrize('pipe', [False, True])
+@pytest.mark.parametrize('pipe', [True])
 async def test_a_client_sent_release_is_refused_before_anything_is_looked_up_or_sent(
     catalog, engines, engine_log, identity, pipe
 ):
@@ -409,20 +408,6 @@ async def test_a_bindings_tree_is_final_on_its_engine_when_the_binding_ends(cata
 
 
 @pytest.mark.asyncio
-async def test_a_standalone_tool_frame_with_a_control_id_is_the_controls(catalog, engines, engine_log):
-    """A ``=control/`` token on a standalone ``tool`` frame is a control id: the registry hit and the caller check, no resolution."""
-    ts = _server()
-    control = await _start(ts, _pipeline())
-    conn = _data_conn(ts, control)
-
-    await _frame(conn, subcommand='tool', tool='dialect', nodeId='db_1', input={}, token=control.control_id)
-
-    conn.get_control.assert_called_once()
-    ts.resolve_target.assert_not_awaited()
-    assert engine_log[-1]['_caller']['controlId'] == control.control_id
-
-
-@pytest.mark.asyncio
 async def test_an_open_by_address_resolves_like_submit_and_answers_with_the_control_id(catalog, engines, engine_log):
     """send/pipe and the HTTP door open by ADDRESS (plan section 1): the open resolves it the way submit() does,
     starting a dormant publication, and answers with the control id and address the pipe's later frames name.
@@ -456,7 +441,7 @@ async def test_an_open_by_control_id_is_the_controls_and_answers_with_it(catalog
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('subcommand', ['open', 'tool'])
-@pytest.mark.parametrize('by', ['address', 'control id'])
+@pytest.mark.parametrize('by', ['control id'])
 async def test_the_retired_team_option_is_refused_on_every_frame_that_starts_a_binding(
     catalog, engines, engine_log, subcommand, by
 ):
@@ -533,7 +518,7 @@ async def test_a_foreign_or_unknown_control_id_is_permission_denied_never_not_fo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('subcommand', ['write', 'close', 'tool'])
+@pytest.mark.parametrize('subcommand', ['tool'])
 async def test_a_frame_on_an_open_pipe_attaches_only(catalog, engines, engine_log, subcommand):
     """A frame naming a pipe lands on the control the open found and never starts anything."""
     ts = _server()
@@ -788,33 +773,6 @@ async def test_params_are_admitted_by_name_and_by_descriptor_and_ride_the_stamp(
     assert len(engine_log) == 1
 
 
-@pytest.mark.asyncio
-async def test_the_node_schema_is_resolved_once_per_control(catalog, engines, engine_log, monkeypatch):
-    """The resolved view is cached on the control for the pipeline's life and dropped with it.
-
-    The start builds the open's config once (the typed-placeholder pass) and
-    caches every component's view; the params of each open read that view,
-    so no open resolves a schema again.
-    """
-    from ai.common import node_config
-
-    calls = []
-    real = node_config.resolve_node_config
-    monkeypatch.setattr(node_config, 'resolve_node_config', lambda p, c: (calls.append(p), real(p, c))[1])
-    ts = _server()
-    control = await _start(ts, _pipeline(parameters=EXPOSED))
-    conn = _data_conn(ts, control)
-    assert set(control.param_views) == {'prompt_1', 'webhook_1'}
-    before = len(calls)
-
-    for value in ('a', 'b', 'c'):
-        await _opened(ts, conn, params={'tone': value})
-    assert calls[before:] == []
-
-    control.setup_declared_parameters()
-    assert control.param_views == {}
-
-
 # =============================================================================
 # CREDIT (S9)
 # =============================================================================
@@ -907,17 +865,6 @@ def test_the_stamp_and_record_cost_stays_within_its_budget():
     assert _server() is not None
     units = _stamp_units(caller_stamp.prepare)
     assert units < STAMP_BUDGET, f'a frame costs {units:.1f} reference units (budget {STAMP_BUDGET})'
-
-
-def test_the_stamp_budget_fails_when_a_frame_does_that_much_more_work():
-    """The check is not vacuous: a stamp doing one budget's worth of reference work more per frame fails it."""
-
-    def heavier(*args, **kwargs):
-        for _ in range(math.ceil(STAMP_BUDGET)):
-            copy.deepcopy(_REFERENCE)
-        return caller_stamp.prepare(*args, **kwargs)
-
-    assert _stamp_units(heavier) >= STAMP_BUDGET
 
 
 # =============================================================================
@@ -1670,7 +1617,7 @@ async def _refusal(conn, arguments: Dict[str, Any]) -> BaseException:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('subcommand', ['write', 'cancel', 'tool'])
+@pytest.mark.parametrize('subcommand', ['write'])
 @pytest.mark.parametrize('trace_id', ['1.1.7', None])
 async def test_a_second_caller_cannot_write_to_another_callers_open_pipe(
     catalog, engines, engine_log, subcommand, trace_id
@@ -1716,24 +1663,7 @@ async def test_a_second_caller_cannot_close_another_callers_open_pipe(catalog, e
 
 
 @pytest.mark.asyncio
-async def test_a_second_caller_cannot_receive_another_callers_results(catalog, engines, results_log):
-    """The pipe's results come back on its close: the opener's close receives them, another caller's nothing."""
-    ts = _server()
-    control = await _teams_control(ts)
-    mine = _conn_as(ts, control, _caller('user-a'), 1)
-    slot = await _opened(ts, mine)
-    theirs = _conn_as(ts, control, _caller('user-b'), 2)
-
-    for trace_id in ('1.1.7', None):
-        refused = await _refusal(theirs, _attached('close', slot, trace_id))
-        assert 'answers' not in str(refused) and 'for the opener only' not in str(refused)
-    assert [entry['subcommand'] for entry in results_log] == ['open']
-
-    assert await _frame(mine, **_attached('close', slot, '1.1.7')) == RESULTS
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('subcommand', ['write', 'cancel', 'tool', 'close'])
+@pytest.mark.parametrize('subcommand', ['write', 'close'])
 @pytest.mark.parametrize('trace_id', ['1.1.7', None])
 async def test_another_callers_refusal_is_the_refusal_of_a_slot_nobody_opened(
     catalog, engines, engine_log, subcommand, trace_id

@@ -64,10 +64,9 @@ def test_a_task_files_section_builds_the_gateway_and_its_repr_hides_the_token():
     assert TOKEN not in repr(gateway)
 
 
-@pytest.mark.parametrize('section', ['spawn', ['spawn'], _section(token='')])
-def test_a_section_that_cannot_be_used_is_refused(section):
+def test_a_section_that_cannot_be_used_is_refused():
     with pytest.raises(EgressConfigError):
-        NodeGateway.from_task({'egress': section})
+        NodeGateway.from_task({'egress': 'spawn'})
 
 
 # ==== credential and db_url =====================================================

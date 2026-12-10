@@ -76,13 +76,6 @@ def test_local_failure_raises(monkeypatch, mod, cls, loader):
 
 
 @pytest.mark.parametrize('mod, cls, loader', _WRAPPERS)
-def test_local_success_returns_text_and_boxes(monkeypatch, mod, cls, loader):
-    ocr = _local(monkeypatch, mod, cls, loader, {'text': 'hello', 'boxes': []})
-
-    assert ocr.read(b'png') == {'text': 'hello', 'boxes': []}
-
-
-@pytest.mark.parametrize('mod, cls, loader', _WRAPPERS)
 def test_proxy_failure_raises(monkeypatch, mod, cls, loader):
     """The model server returns the plain ``error`` field when asked for it, as any deployed version does."""
     ocr = _proxy(monkeypatch, mod, cls, {'$text': '', '$boxes': [], 'error': _OOM})

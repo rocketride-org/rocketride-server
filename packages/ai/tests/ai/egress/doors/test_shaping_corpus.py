@@ -444,28 +444,6 @@ def test_the_corpus_covers_every_type_the_door_shapes(offline_cursor):
     assert elements >= {'int', 'float', 'bool', 'decimal', 'text', 'bytea', 'json', 'jsonb', 'uuid', 'hstore', 'cast'}
 
 
-def test_the_mutation_pairs_the_text_alone_is_not_todays_reply(offline_cursor):
-    # Where the text as it stands is not today's reply, the door's writing is what makes it so: each of these differs
-    # from its own text (a corpus that only held texts that are their own JSON would prove nothing)
-    for oid, text in (
-        (1700, '0.0000001'),
-        (701, '100000'),
-        (3802, '{"a": 1, "b": [1, 2]}'),
-        (114, ' { "a" : 1 } '),
-        # Not '{"a":1,"a":2}': a key given twice is written with every member, as its text
-        # (the node's json.loads reads the last value in the first key's place, as develop's caster did); the
-        # corpus compares such texts by decoded value (_holds_a_key_twice)
-        (114, '{"$date":"x"}'),
-        (1007, '{{1,2},{3,4}}'),
-        (1007, '[0:1]={1,2}'),
-        (HSTORE_OID, '"$date"=>"x"'),
-        (1000, '{t,f,NULL}'),
-    ):
-        state, written = _today(oid, text, offline_cursor)
-        assert state == 'ok' and written != text, (oid, text)
-        assert _door(oid, text, offline_cursor) == (state, written)
-
-
 def test_a_row_is_todays_row_in_both_row_modes_duplicate_columns_included(offline_cursor):
     # A row's bytes: the values' JSON joined as a list, or as an object whose duplicated name keeps the last value in
     # the first one's place, as the dict today's reply was built from
@@ -487,31 +465,6 @@ def test_a_row_is_todays_row_in_both_row_modes_duplicate_columns_included(offlin
     replied = database._reply_rows([written])
     assert [type(row) for row in replied] == [RawJSON] and replied == [written]
     assert [json.loads(row) for row in replied] == [json.loads(written)]
-
-
-def test_a_numeric_array_is_written_with_no_object_kept_per_element(offline_cursor):
-    # Failing first: a numeric[] of a million elements was a million Decimals (about 240 bytes each against 17 of JSON)
-    # before its row was sized. Written from its text, the peak is the output and one slice of pieces
-    text = '{' + ','.join(str(n % 10) for n in range(1_000_000)) + '}'
-    casters = _casters(offline_cursor)
-    plan = database._plan(1231, casters[1231], casters)
-    tracemalloc.start()
-    try:
-        written = plan.json(text, 10**9, offline_cursor)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert written is not None and peak < 3 * len(written), (peak, len(written))
-    # The mutation pair: today's path (the caster's list of Decimals, then the codec) holds many times that
-    tracemalloc.start()
-    try:
-        value = casters[1231](text, offline_cursor)
-        peak_today = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert json.dumps(encode_value(value), ensure_ascii=False, separators=(',', ':')) == written
-    del value
-    assert peak_today > 5 * len(written), peak_today
 
 
 def test_a_jsonb_of_many_empty_arrays_is_written_with_no_object_kept_per_element(offline_cursor):

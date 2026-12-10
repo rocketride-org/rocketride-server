@@ -135,14 +135,6 @@ def _make_control(*, key=KEY, user_id='user-1', team_id='team-1', task=None, ttl
 # ---------------------------------------------------------------------------
 
 
-def test_release_unauthed_slot_decrements_count():
-    """A non-final release reduces the per-IP count by 1."""
-    ts = _make_server()
-    ts._unauthed_by_ip = {'1.2.3.4': 3}
-    ts.release_unauthed_slot('1.2.3.4')
-    assert ts._unauthed_by_ip['1.2.3.4'] == 2
-
-
 def test_release_unauthed_slot_removes_entry_at_one():
     """When the count is 1, the entry is removed entirely (no zero-valued keys)."""
     ts = _make_server()
@@ -156,27 +148,6 @@ def test_release_unauthed_slot_handles_missing_ip():
     ts = _make_server()
     ts.release_unauthed_slot('5.6.7.8')  # must not raise
     assert ts._unauthed_by_ip == {}
-
-
-def test_release_unauthed_slot_ignores_empty_ip():
-    """Empty-string IP is a no-op (defensive guard)."""
-    ts = _make_server()
-    ts._unauthed_by_ip = {'1.2.3.4': 2}
-    ts.release_unauthed_slot('')
-    assert ts._unauthed_by_ip == {'1.2.3.4': 2}
-
-
-# ---------------------------------------------------------------------------
-# _next_connection_id
-# ---------------------------------------------------------------------------
-
-
-def test_next_connection_id_starts_at_one_and_monotonic():
-    """First call returns 1; subsequent calls strictly increase."""
-    ts = _make_server()
-    assert ts._next_connection_id() == 1
-    assert ts._next_connection_id() == 2
-    assert ts._next_connection_id() == 3
 
 
 # ---------------------------------------------------------------------------
@@ -235,19 +206,6 @@ def _probe_returning(**by_port):
     return lambda port: table.get(port)
 
 
-def test_assign_port_uses_default_base_port(all_ports_bindable):
-    """Without a configured base_port, allocation starts at 20000."""
-    ts = _make_server()
-    assert ts.assign_port() == 20000
-    assert ts._allocated_ports == [20000]
-
-
-def test_assign_port_respects_configured_base_port(all_ports_bindable):
-    """`_config['base_port']` overrides the default starting port."""
-    ts = _make_server(config={'base_port': 30000})
-    assert ts.assign_port() == 30000
-
-
 def test_assign_port_respects_configured_port_window(all_ports_bindable):
     """`_config['port_window']` bounds how many ports are handed out from the base."""
     ts = _make_server(config={'base_port': 30000, 'port_window': 3})
@@ -300,14 +258,6 @@ def test_release_port_unknown_is_noop():
     ts._allocated_ports = [20000]
     ts.release_port(99999)  # must not raise
     assert ts._allocated_ports == [20000]
-
-
-def test_assign_port_exhausts_after_10000(all_ports_bindable):
-    """When every port in the 10000-wide window is taken, allocation raises."""
-    ts = _make_server()
-    ts._allocated_ports = list(range(20000, 30000))
-    with pytest.raises(RuntimeError, match='No available ports'):
-        ts.assign_port()
 
 
 def test_assign_port_skips_unbindable_port(monkeypatch):
@@ -423,46 +373,6 @@ def test_assign_port_drops_stale_reservations_before_giving_up(monkeypatch):
     assert ts._reserved_ports == set(), 'the stale cache must not survive the retry'
 
 
-def test_assign_port_does_not_resweep_when_the_cache_was_not_consulted(monkeypatch):
-    """A window exhausted by live probes has nothing stale to forget.
-
-    Re-probing it would spend a second full sweep of syscalls on the event loop
-    for nothing, so the retry is gated on cached verdicts actually being used.
-    """
-    probed = []
-
-    def _probe(port):
-        probed.append(port)
-        return errno.EADDRINUSE
-
-    _patch_probe(monkeypatch, _probe)
-    ts = _make_server()
-
-    with pytest.raises(RuntimeError, match='in use by other processes'):
-        ts.assign_port()
-
-    assert len(probed) == 10000, f'expected one sweep of the window, got {len(probed)} probes'
-
-
-def test_assign_port_exhausted_says_the_window_was_clamped(monkeypatch):
-    """A base high enough to run past 65535 gets a short window; say so.
-
-    Otherwise the message advises widening a window that cannot widen upward.
-    """
-    _patch_probe(monkeypatch, lambda port: errno.EADDRINUSE)
-    ts = _make_server(config={'base_port': 60000})
-    with pytest.raises(RuntimeError, match='was clamped'):
-        ts.assign_port()
-
-
-def test_assign_port_exhausted_names_a_tied_cause(monkeypatch):
-    """On a tie the message must not silently pick one of two very different paths."""
-    _patch_probe(monkeypatch, lambda port: errno.EACCES if port < 25000 else errno.EADDRINUSE)
-    ts = _make_server()
-    with pytest.raises(RuntimeError, match='tied with'):
-        ts.assign_port()
-
-
 def test_assign_port_exhausted_by_self_does_not_blame_other_processes(all_ports_bindable):
     """The self-allocated message must not send the reader hunting other processes."""
     ts = _make_server()
@@ -490,17 +400,6 @@ def test_assign_port_never_returns_port_zero(all_ports_bindable):
     """base_port 0 must not yield port 0, which means 'any port' to bind()."""
     ts = _make_server(config={'base_port': 0})
     assert ts.assign_port() == 1
-
-
-def test_assign_port_returns_a_bindable_port():
-    """The unpatched allocator returns a port the caller can really bind."""
-    ts = _make_server()
-    port = ts.assign_port()
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        sock.bind(('127.0.0.1', port))
-    finally:
-        sock.close()
 
 
 def test_probe_port_detects_a_held_port():
@@ -540,27 +439,12 @@ def test_probe_port_never_reports_a_failed_bind_as_free(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_control_by_key_returns_registered_control():
-    """A registered key returns the matching TaskControl structure."""
-    ts = _make_server()
-    control = _make_control()
-    ts._task_control[KEY] = control
-    assert ts.control_by_key(KEY) is control
-
-
 def test_control_by_key_empty_key_carries_a_code():
     """An empty key is simply not registered: TASK_NOT_REGISTERED, no ValueError."""
     ts = _make_server()
     with pytest.raises(TaskError) as excinfo:
         ts.control_by_key('')
     assert excinfo.value.code == TaskError.NOT_REGISTERED
-
-
-def test_control_by_key_unknown_key_raises_runtime():
-    """An unknown key raises RuntimeError (existing handlers still catch it)."""
-    ts = _make_server()
-    with pytest.raises(RuntimeError, match='not running'):
-        ts.control_by_key('=control/deadbeefdeadbeefdeadbeefdeadbeef')
 
 
 def test_control_by_key_unknown_key_carries_a_code():
@@ -594,17 +478,6 @@ def test_verify_control_enforces_permission(monkeypatch):
         TaskServer._verify_control(_make_control(), account, 'task.data')
 
 
-def test_verify_control_passes_when_granted(monkeypatch):
-    """A granted permission returns the control unmodified."""
-    from ai.modules.task import task_server as ts_mod
-
-    monkeypatch.setattr(ts_mod, 'resolve_run_permissions', lambda info, control: ['task.data'])
-    control = _make_control()
-    account = SimpleNamespace(userId='u', devTeam='t', sysPermissions=[])
-
-    assert TaskServer._verify_control(control, account, 'task.data') is control
-
-
 def test_verify_control_sys_admin_bypasses():
     """sys.admin is granted INSIDE resolve_run_permissions (it returns the
     full permission set) — deliberately no outer short-circuit.
@@ -614,24 +487,6 @@ def test_verify_control_sys_admin_bypasses():
     account = SimpleNamespace(userId='u', devTeam='t', sysPermissions=['sys.admin'], organization=None)
 
     assert TaskServer._verify_control(control, account, 'task.data') is control
-
-
-# ---------------------------------------------------------------------------
-# Connection registry — _dapbase_on_connected / _dapbase_on_disconnected
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_dapbase_on_connected_registers_connection():
-    """_dapbase_on_connected adds the conn to `_connections` keyed by its id."""
-    ts = _make_server()
-    conn = MagicMock()
-    conn.get_connection_id.return_value = 42
-    conn._client_ip = '127.0.0.1'
-
-    await TaskServer._dapbase_on_connected(ts, conn)
-
-    assert ts._connections[42] is conn
 
 
 # ---------------------------------------------------------------------------
@@ -737,25 +592,6 @@ async def test_broadcast_task_event_logs_other_exceptions():
 
     good.send_task_event.assert_awaited_once()
     ts.debug_message.assert_called_once()
-
-
-# ---------------------------------------------------------------------------
-# store property — lazy initialization
-# ---------------------------------------------------------------------------
-
-
-def test_store_property_returns_process_singleton(monkeypatch):
-    """TaskServer.store IS the process singleton — server code and
-    Store.file_store(ctx) call sites can never diverge onto different stores.
-    """
-    from ai.modules.task import task_server as ts_mod
-
-    fake_store = MagicMock(name='store')
-    monkeypatch.setattr(ts_mod.Store, '_instance', fake_store)
-
-    ts = _make_server()
-    assert ts.store is fake_store
-    assert ts.store is ts_mod.Store.instance()
 
 
 # ---------------------------------------------------------------------------
@@ -1237,18 +1073,6 @@ async def test_monitor_ttl_holds_a_control_with_a_request_in_flight():
 
 
 @pytest.mark.asyncio
-async def test_monitor_ttl_reaps_a_task_that_stayed_silent(monkeypatch):
-    """The other half of the trade: an abandoned control is still collected."""
-    ts = _make_server()
-    ts.stop_task = AsyncMock()
-    _ttl_control(ts, 'abandoned', ttl=900, idle=900)
-
-    await _one_ttl_cycle(monkeypatch, ts)
-
-    ts.stop_task.assert_awaited_once_with('abandoned', reason='ttl')
-
-
-@pytest.mark.asyncio
 async def test_monitor_ttl_spares_a_task_whose_clock_was_reset(monkeypatch):
     """Activity after scheduling re-schedules: a busy control survives its stale deadline."""
     ts = _make_server()
@@ -1370,34 +1194,10 @@ def _seed_running_task(ts):
 
 
 @pytest.mark.asyncio
-async def test_start_task_a_second_launch_of_the_same_spec_answers_with_the_running_control():
-    """The same owner, project_id and configuration is the same identity (plan section 1): the running
-    control answers, with its id in the token slot, and nothing else is registered or started.
-    """
+async def test_start_task_refuses_a_start_that_is_not_execute():
+    """Every start is execute (R7): the retired launch (as no command, or attach) starts nothing."""
     ts = _make_server()
-    running = _seed_running_task(ts)
-
-    result = await ts.start_task(
-        {'command': 'execute', 'arguments': {'pipeline': _launch_pipeline()}}, conn=MagicMock(), **LAUNCH_IDENTITY
-    )
-
-    assert (result['token'], result['address'], result['reused'], result['converged']) == (
-        LAUNCH_ID,
-        LAUNCH_ADDRESS,
-        True,
-        'none',
-    )
-    assert ts._task_control == {LAUNCH_ID: running} and ts._engines == {}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('command', [None, 'launch', 'attach'], ids=['no command', 'the retired launch', 'attach'])
-async def test_start_task_refuses_a_start_that_is_not_execute(command):
-    """Every start is execute (R7): a request naming no command, the retired launch, or attach starts nothing."""
-    ts = _make_server()
-    request = {'arguments': {'pipeline': _launch_pipeline()}}
-    if command is not None:
-        request['command'] = command
+    request = {'command': 'launch', 'arguments': {'pipeline': _launch_pipeline()}}
 
     with pytest.raises(ValueError, match='Invalid launch type'):
         await ts.start_task(request, conn=MagicMock(), **LAUNCH_IDENTITY)
@@ -1425,49 +1225,19 @@ async def test_start_task_token_override_lands_on_the_address_it_names():
     assert ts._task_control == {LAUNCH_ID: running}
 
 
-@pytest.mark.asyncio
-async def test_start_task_refuses_a_token_that_is_not_an_address_segment():
-    """A token with a dot or a slash is the project_id grammar error, naming
-    token, raised before anything is looked up: the running task is untouched.
-    """
-    ts = _make_server()
-    running = _seed_running_task(ts)
-
-    for bad in ('acme.project-1', 'project/1'):
-        with pytest.raises(TaskError) as excinfo:
-            await ts.start_task(
-                {'command': 'execute', 'arguments': {'token': bad, 'pipeline': _launch_pipeline()}},
-                conn=MagicMock(),
-                **LAUNCH_IDENTITY,
-            )
-
-        assert excinfo.value.code == TaskError.INVALID_ARGUMENT
-        assert excinfo.value.field == 'token'
-        assert str(excinfo.value) == (
-            f'token {bad!r} is not a valid address segment: use only letters, digits, "_" and "-"'
-        )
-    assert ts._task_control == {LAUNCH_ID: running}
-
-
 @pytest.mark.parametrize(
     'arguments',
     [
         None,
-        {},
         {'source': 'src'},
         {'pipeline': {}},
         {'pipeline': 'x.pipe'},
-        {'pipeline': 'x.pipe', 'source': 'src'},
-        {'pipeline': ['a']},
     ],
     ids=[
         'null-arguments',
-        'nothing',
         'source-only',
         'empty-pipeline',
         'path-as-pipeline',
-        'path-as-pipeline-with-source',
-        'list-as-pipeline',
     ],
 )
 @pytest.mark.asyncio

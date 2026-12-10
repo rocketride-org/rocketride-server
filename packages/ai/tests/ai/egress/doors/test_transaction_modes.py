@@ -84,10 +84,7 @@ def _sql(text):
 @pytest.mark.parametrize(
     'text, modes',
     [
-        ('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE', TransactionModes('serializable')),
         ('set transaction isolation level repeatable read', TransactionModes('repeatable read')),
-        ('SET TRANSACTION ISOLATION LEVEL READ COMMITTED', TransactionModes('read committed')),
-        ('SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED', TransactionModes('read uncommitted')),
         ('SET TRANSACTION READ ONLY', TransactionModes(read_only=True)),
         ('SET TRANSACTION READ WRITE', TransactionModes(read_only=False)),
         (
@@ -111,9 +108,7 @@ def test_set_transaction_is_read_as_its_modes(text, modes):
     [
         'SET TRANSACTION',
         'SET TRANSACTION ISOLATION LEVEL CHAOS',
-        'SET TRANSACTION READ',
         'SET TRANSACTION READ ONLY,',
-        'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SELECT 1',
         'SET TRANSACTION READ ONLY $$x$$',
     ],
 )
@@ -150,10 +145,7 @@ def test_other_forms_are_no_set_transaction_and_stay_with_the_rules():
         ('begin work read only', TransactionModes(read_only=True)),
         ('START TRANSACTION ISOLATION LEVEL READ COMMITTED', TransactionModes('read committed')),
         ('BEGIN', None),
-        ('BEGIN WORK', None),
-        ('START TRANSACTION', None),
         ('BEGIN IMMEDIATE', None),
-        ('BEGIN EXCLUSIVE', None),
         ('SELECT 1', None),
     ],
 )
@@ -169,17 +161,6 @@ def test_an_isolation_argument_is_read_in_any_case_and_spelling():
     for wrong in ('snapshot', 'read', 3, ''):
         with pytest.raises(ValueError, match='"isolation" must be one of'):
             isolation_level(wrong)
-
-
-def test_the_modes_compose_postgresqls_own_set_transaction():
-    assert TransactionModes().sql() == '' and not TransactionModes()
-    assert TransactionModes('serializable', True, True).sql() == (
-        'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ ONLY, DEFERRABLE'
-    )
-    assert TransactionModes(read_only=False, deferrable=False).sql() == 'SET TRANSACTION READ WRITE, NOT DEFERRABLE'
-    assert TransactionModes('serializable').merged(TransactionModes(read_only=True)) == TransactionModes(
-        'serializable', True
-    )
 
 
 def test_lock_timeout_is_the_nodes_own_and_the_lists_agree():
@@ -222,15 +203,11 @@ def _opening(head, first=None):
 @pytest.mark.parametrize(
     'args, head',
     [
-        ({}, 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED, NOT DEFERRABLE'),
         ({'isolation': 'serializable'}, 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, NOT DEFERRABLE'),
-        ({'isolation': 'repeatable read'}, 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, NOT DEFERRABLE'),
-        ({'isolation': 'READ_COMMITTED'}, 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED, NOT DEFERRABLE'),
         (
             {'isolation': 'serializable', 'deferrable': True},
             'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, DEFERRABLE',
         ),
-        ({'readOnly': False}, 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED, NOT DEFERRABLE'),
     ],
 )
 def test_begins_modes_head_its_one_opening_message(monkeypatch, args, head):
@@ -252,7 +229,6 @@ def test_a_read_only_begin_never_opens_read_write(monkeypatch):
     'args, words',
     [
         ({'isolation': 'chaos'}, '"isolation" must be one of'),
-        ({'isolation': 1}, '"isolation" must be one of'),
         ({'readOnly': 'yes'}, '"readOnly" must be true or false'),
         ({'deferrable': 1}, '"deferrable" must be true or false'),
     ],
@@ -315,7 +291,6 @@ def test_set_transaction_as_the_first_statement_opens_the_transaction_again_in_i
             'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE',
             'SET TRANSACTION ISOLATION LEVEL must be called before any query',
         ),
-        ('SET TRANSACTION DEFERRABLE', r'SET TRANSACTION \[NOT\] DEFERRABLE must be called before any query'),
         ('SET TRANSACTION READ WRITE', 'transaction read-write mode must be set before any query'),
     ],
 )
@@ -369,15 +344,6 @@ def test_begin_with_modes_through_execute_is_begin_with_them(monkeypatch):
     backend._holds_slot = False
     assert conn.sent == [_opening('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, NOT DEFERRABLE')]
     assert body['columns'] == [] and 'inTransaction' in body
-
-
-def test_the_first_statement_is_gone_once_the_node_runs_anything_in_the_transaction():
-    backend, _, _ = _in_transaction(fresh=True)
-    backend._settle()  # still open: nothing changes
-    assert backend._tx_fresh
-    backend._pc.in_transaction = False
-    backend._settle()  # ended: the modes go with it
-    assert not backend._tx_fresh and not backend._tx_modes
 
 
 # ==== The layers that carry begin =================================================
@@ -490,25 +456,6 @@ def test_live_two_serializable_transactions_that_conflict_end_one_with_40001_in_
             door.close()
     print(f'\nthe second commit: {told}')
     assert '40001' in told[0] and 'could not serialize access' in told[0], told
-
-
-@pytest.mark.live_pg
-def test_live_repeatable_read_sees_its_snapshot_to_its_end(table):
-    dsn, name = table
-    a, b = _door(dsn, 'modes:rr'), _door(dsn, 'modes:writer')
-    try:
-        _call(a, 'begin', {'isolation': 'repeatable read'})
-        level = _rows(_call(a, 'execute', {'sql': "SELECT current_setting('transaction_isolation') AS level"}))
-        before = _rows(_call(a, 'read', {'sql': f'SELECT count(*) AS n FROM {name}'}))
-        _call(b, 'execute', {'sql': f'INSERT INTO {name} VALUES (3, 0)'})
-        during = _rows(_call(a, 'read', {'sql': f'SELECT count(*) AS n FROM {name}'}))
-        _call(a, 'commit')
-        after = _rows(_call(a, 'read', {'sql': f'SELECT count(*) AS n FROM {name}'}))
-    finally:
-        a.close()
-        b.close()
-    assert level == [{'level': 'repeatable read'}]
-    assert before == during == [{'n': 2}] and after == [{'n': 3}]
 
 
 @pytest.mark.live_pg

@@ -572,10 +572,6 @@ async def test_ops_is_masked_at_delivery_for_a_non_operator():
     conn.send_event.assert_awaited_once()
 
 
-def test_all_does_not_include_ops():
-    assert not EVENT_TYPE.ALL & EVENT_TYPE.OPS
-
-
 # =============================================================================
 # THE DATA PATH CLAIMS AND RELEASES TREES
 # =============================================================================

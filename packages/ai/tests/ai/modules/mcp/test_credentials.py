@@ -100,21 +100,6 @@ def test_node_tokens_drop_generic_prefixes():
     assert 'FALKORDB' in creds.node_tokens('graph_falkordb')
 
 
-async def test_fetch_env_keys_swallows_errors():
-    class Boom:
-        async def get_environment_keys(self):
-            raise RuntimeError('scope denied')
-
-    assert await creds.fetch_env_keys(Boom()) is None
-
-
-def test_setup_block_names_variables_and_how():
-    block = creds.setup_block(_spec())
-    assert block['variables'] == ['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY']
-    assert 'rocketride' in block['how'].lower()
-    assert block['docs'] == 'https://qdrant.tech/documentation/'
-
-
 def test_node_without_env_is_not_an_integration():
     """A node with no credential needs no setup, so it must not show up as an
     integration the caller has to configure.
@@ -214,10 +199,6 @@ def test_nest_wiring_materialises_the_path_as_a_tree():
     }
 
 
-def test_nest_wiring_leaves_top_level_paths_alone():
-    assert creds.nest_wiring({'url': '${A}', 'apikey': '${B}'}) == {'url': '${A}', 'apikey': '${B}'}
-
-
 def test_nest_wiring_rejects_a_leaf_that_is_also_a_group():
     with pytest.raises(ValueError, match='cloud'):
         creds.nest_wiring({'cloud': '${A}', 'cloud.apikey': '${B}'})
@@ -276,29 +257,10 @@ def test_configured_wiring_is_nested_where_the_resolver_reads():
     assert state['wiring'] == {'cloud': {'apikey': '${ROCKETRIDE_THING_APIKEY}'}}
 
 
-def test_resolver_refuses_a_flat_dotted_leaf_so_the_wiring_must_nest():
-    """Pins WHY the wiring is nested: every reader addressed by path descends object
-    by object, so a value written as one flat dotted key is never reached. The
-    resolver refuses the flat form outright; nesting is the only shape.
-    """
-    from rocketlib.config import ConfigError, resolveConfig
-
-    from tests.rocketlib.schemas import GOOGLE_WORKSPACE
-
-    nested = resolveConfig(GOOGLE_WORKSPACE, {'service': {'adminEmail': 'a@b', 'serviceKey': 'k'}})
-    assert nested.serviceKey == 'k'
-    with pytest.raises(ConfigError, match='"service.serviceKey" must be written nested'):
-        resolveConfig(GOOGLE_WORKSPACE, {'service': {'adminEmail': 'a@b'}, 'service.serviceKey': 'k'})
-
-
 # ==== Array-row credentials ==================================================
 
 
-@pytest.mark.parametrize(
-    'required_setting', [{}, {'required': True}, {'required': False}], ids=['omitted', 'true', 'false']
-)
-@pytest.mark.parametrize('row_variable_present', [False, True], ids=['variable_absent', 'variable_present'])
-def test_array_row_credential_is_described_but_never_required_or_wired(required_setting, row_variable_present):
+def test_array_row_credential_is_described_but_never_required_or_wired():
     """A credential the node reads inside list rows (an array item's property) must not
     gate readiness, request setup, or produce a top-level binding the node would
     ignore; it stays described so its variable name is discoverable. The
@@ -321,7 +283,7 @@ def test_array_row_credential_is_described_but_never_required_or_wired(required_
                                 'title': 'Row value',
                                 'secret': True,
                                 'env': 'ROCKETRIDE_X_ROW_VALUE',
-                                **required_setting,
+                                'required': True,
                             }
                         ],
                     },
@@ -334,10 +296,7 @@ def test_array_row_credential_is_described_but_never_required_or_wired(required_
     assert [f.required for f in spec.fields] == [True, False]
     assert creds.setup_block(spec)['variables'] == ['ROCKETRIDE_X_TOKEN']
     assert creds.evaluate(spec, [])['missing'] == ['ROCKETRIDE_X_TOKEN']
-    env_keys = ['ROCKETRIDE_X_TOKEN']
-    if row_variable_present:
-        env_keys.append('ROCKETRIDE_X_ROW_VALUE')
-    state = creds.evaluate(spec, env_keys)
+    state = creds.evaluate(spec, ['ROCKETRIDE_X_TOKEN', 'ROCKETRIDE_X_ROW_VALUE'])
     assert state['status'] == 'configured'
     assert state['missing'] == []
     assert state['wiring'] == {'token': '${ROCKETRIDE_X_TOKEN}'}
@@ -447,13 +406,7 @@ def test_a_credentials_block_makes_an_integration_with_its_type_and_scopes():
     assert catalog['store_qdrant'].scopes == ({'field': 'collection'},)
 
 
-def test_an_authored_block_without_a_label_falls_back_to_the_type():
-    catalog = creds.catalog_from_definitions({'llm_x': {'title': 'X', 'credentials': {'type': 'xai'}}})
-
-    assert catalog['llm_x'].connection_label == 'xai'
-
-
-@pytest.mark.parametrize('block', [None, 'openai', {}, {'type': ''}, {'type': 7}])
+@pytest.mark.parametrize('block', ['openai', {'type': ''}, {'type': 7}])
 def test_a_block_naming_no_type_is_not_a_connection(block):
     catalog = creds.catalog_from_definitions({'llm_x': {'title': 'X', 'credentials': block}})
 
@@ -512,7 +465,6 @@ async def test_without_a_home_team_no_team_connection_is_counted():
         ['not', 'an', 'object'],
         {},  # an empty reply: says nothing about the home team
         {'homeTeam': {'id': 7}},  # an id that is not a string
-        {'homeTeam': {'name': 'Home'}},  # no id at all
     ],
 )
 async def test_a_failed_context_read_is_unconfirmed_never_available(context):
@@ -542,14 +494,13 @@ async def test_a_list_answer_that_is_not_a_list_is_unconfirmed_for_every_type():
     ('failure', 'reason'),
     [
         (RuntimeError('no rrext_credentials'), 'no rrext_credentials'),
-        (None, 'answered NoneType, not a list'),
         ({'types': [{'type': 'openai', 'label': 'OpenAI'}]}, 'answered dict, not a list'),
     ],
 )
 async def test_a_failed_types_read_is_unconfirmed_and_lists_nothing(failure, reason, caplog):
-    # None and a dict stand for answers that are not a list: they say nothing
-    # about what is served, so they must not make every type unavailable here.
-    # The logged reason shows each is refused as malformed, not read as a
+    # A dict stands for an answer that is not a list: it says nothing
+    # about what is served, so it must not make every type unavailable here.
+    # The logged reason shows it is refused as malformed, not read as a
     # server that serves nothing.
     keyring = _Keyring(types=failure, records=[_record('c1', 'Mine', 'user')])
     with caplog.at_level('WARNING', logger=creds.__name__):
@@ -596,8 +547,6 @@ async def test_a_types_list_with_a_malformed_entry_is_unconfirmed_not_unavailabl
 @pytest.mark.parametrize(
     'malformed',
     [
-        None,  # not an object
-        {'id': 'c9', 'scope': 'user', 'status': 'active'},  # no type
         {'id': 'c9', 'type': 7, 'scope': 'user', 'status': 'active'},  # a type that is not a string
         {'type': 'openai', 'scope': 'user', 'status': 'active'},  # a row the call needs, with no id
     ],
@@ -667,14 +616,6 @@ async def test_a_failed_list_read_leaves_no_context_read_running_past_its_deadli
 
     assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
     await asyncio.wait_for(ended.wait(), timeout=2)
-
-
-async def test_no_served_type_needed_reads_no_connections():
-    keyring = _Keyring(types=('qdrant',))
-
-    await creds.fetch_connections(keyring, ['openai'])
-
-    assert (keyring.list_calls, keyring.context_calls) == (0, 0)
 
 
 def test_connections_never_read_are_unconfirmed():

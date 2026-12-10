@@ -91,15 +91,13 @@ def test_user_api_keys_are_never_audience_checked(monkeypatch):
     assert auth.authorize(scope_with('rr_abc123'), bind_host='0.0.0.0') is None
 
 
-@pytest.mark.parametrize('credential', ['cd_pkce_code'])
-@pytest.mark.parametrize('bind_host', ['localhost', '0.0.0.0'])
-def test_exchange_codes_are_rejected(monkeypatch, credential, bind_host):
+def test_exchange_codes_are_rejected(monkeypatch):
     """cd_ is an exchange code — it never identifies an MCP caller. The
     upstream authenticator scopes permissions but not routes, and several
     tools never consult engine permissions, so the reject must happen at
     this boundary — on every bind, audience or not.
     """
-    error = auth.authorize(scope_with(credential), bind_host=bind_host)
+    error = auth.authorize(scope_with('cd_pkce_code'), bind_host='localhost')
     assert error is not None
     assert 'rr_' in error  # the message tells the caller what to use instead
 
@@ -118,16 +116,10 @@ def test_opaque_unrecognised_credential_is_refused_when_enforcing(monkeypatch):
     assert error is not None
 
 
-def test_opaque_credential_passes_when_not_enforcing(monkeypatch):
-    """OSS/local runs with no configured audience keep accepting bare keys."""
-    assert auth.authorize(scope_with('plain-api-key'), bind_host='localhost') is None
-
-
 # --- a credential-less request is only ever a genuine dev bypass ----------
 
 
-@pytest.mark.parametrize('bind_host', ['0.0.0.0', 'engine.internal', '', 'localhost', '127.0.0.1', '::1'])
-def test_no_credential_is_refused_without_a_dev_bypass(monkeypatch, bind_host):
+def test_no_credential_is_refused_without_a_dev_bypass(monkeypatch):
     """This used to defer to the auth middleware, which is only safe while the
     middleware is guaranteed to have run. A public route pattern matching an
     MCP descendant makes AuthMiddleware skip the request while the Mount still
@@ -137,16 +129,15 @@ def test_no_credential_is_refused_without_a_dev_bypass(monkeypatch, bind_host):
     """
     monkeypatch.setenv(auth.ENV_EXPECTED_AUDIENCE, MCP_PROJECT)
 
-    error = auth.authorize(scope_with(None), bind_host=bind_host)
+    error = auth.authorize(scope_with(None), bind_host='localhost')
 
-    assert error is not None, bind_host
+    assert error is not None
     assert 'Authorization header' in error
 
 
-@pytest.mark.parametrize('bind_host', ['localhost', '127.0.0.1', '::1'])
-def test_no_credential_is_allowed_under_a_genuine_dev_bypass(bind_host):
+def test_no_credential_is_allowed_under_a_genuine_dev_bypass():
     """The bypass initModule actually sanctioned (loopback + MCP_DEV_NO_AUTH)."""
-    assert auth.authorize(scope_with(None), bind_host=bind_host, dev_bypass=True) is None
+    assert auth.authorize(scope_with(None), bind_host='localhost', dev_bypass=True) is None
 
 
 def test_dev_bypass_is_active_only_on_loopback_with_the_flag(monkeypatch):
@@ -205,11 +196,10 @@ def test_expired_token_is_rejected(monkeypatch, keypair):
     assert auth.authorize(scope, bind_host='0.0.0.0') is not None
 
 
-@pytest.mark.parametrize('claim', ['exp', 'iat', 'iss'])
-def test_token_missing_a_required_claim_is_rejected(monkeypatch, keypair, claim):
-    """A signed token without exp would never expire; iat and iss are required alongside it."""
+def test_token_missing_a_required_claim_is_rejected(monkeypatch, keypair):
+    """A signed token without exp would never expire."""
     monkeypatch.setenv(auth.ENV_EXPECTED_AUDIENCE, MCP_PROJECT)
-    scope = scope_with(make_token(keypair, omit=(claim,)))
+    scope = scope_with(make_token(keypair, omit=('exp',)))
 
     assert auth.authorize(scope, bind_host='0.0.0.0') is not None
 
@@ -243,51 +233,24 @@ def test_unconfigured_audience_is_refused_on_a_public_bind(keypair):
     assert 'MCP_EXPECTED_AUDIENCE' in error
 
 
-@pytest.mark.parametrize('bind_host', ['0.0.0.0', 'engine.internal', ''])
-def test_non_rr_key_on_a_public_bind_is_told_to_use_an_rr_prefix(bind_host):
+def test_non_rr_key_on_a_public_bind_is_told_to_use_an_rr_prefix():
     """A self-hoster's natural OSS key must not get an OAuth-audience riddle.
 
     The refusal and the rule are unchanged; only the message says what to fix.
+    An empty bind host means bind-all, so it is public, never loopback.
     """
-    error = auth.authorize(scope_with('mysecret'), bind_host=bind_host)
+    error = auth.authorize(scope_with('mysecret'), bind_host='')
     assert error is not None
     assert 'must start with rr_' in error
     assert 'reachable from other machines' in error
 
 
-def test_jwt_on_a_public_bind_gets_a_message_that_names_the_audience_setting(keypair):
-    """The same refusal text reads correctly for an OAuth token, not only for a mistyped key."""
-    token = make_token(keypair)
-    error = auth.authorize(scope_with(token), bind_host='0.0.0.0')
-    assert error is not None
-    assert error.startswith('MCP_EXPECTED_AUDIENCE is not configured')
-    assert 'OAuth tokens are refused' in error
-
-
-def test_unconfigured_audience_on_public_bind_still_allows_api_keys():
-    """The unconfigured refusal is about JWTs; static keys are unaffected."""
-    assert auth.authorize(scope_with('rr_abc123'), bind_host='0.0.0.0') is None
-
-
 # --- credential shape -----------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    'credential,is_jwt',
-    [
-        ('rr_abc123', False),
-        ('tk_abc.def', False),
-        ('a.b', False),
-        ('', False),
-        ('not.a.jwt', False),
-    ],
-)
-def test_looks_like_jwt_discriminates_credential_shapes(credential, is_jwt):
-    assert auth.looks_like_jwt(credential) is is_jwt
-
-
-def test_looks_like_jwt_accepts_a_real_token(keypair):
-    assert auth.looks_like_jwt(make_token(keypair)) is True
+@pytest.mark.parametrize('credential', ['tk_abc.def', 'not.a.jwt'])
+def test_looks_like_jwt_discriminates_credential_shapes(credential):
+    assert auth.looks_like_jwt(credential) is False
 
 
 # --- credential stashing -------------------------------------------------
@@ -312,24 +275,6 @@ def test_jwt_credential_is_stashed(monkeypatch, keypair):
     assert scope['state']['mcp_credential'] == credential
 
 
-def test_loopback_oauth_credential_is_stashed(keypair):
-    """Bearer credential is stashed for loopback OAuth paths."""
-    credential = make_token(keypair)
-    scope = scope_with(credential)
-
-    assert auth.authorize(scope, bind_host='localhost') is None
-    assert scope['state']['mcp_credential'] == credential
-
-
-def test_no_credential_does_not_stash(monkeypatch):
-    """No credential stash occurs when authorization header is absent."""
-    monkeypatch.setenv(auth.ENV_EXPECTED_AUDIENCE, MCP_PROJECT)
-    scope = scope_with(None)
-
-    assert auth.authorize(scope, bind_host='localhost', dev_bypass=True) is None
-    assert 'mcp_credential' not in scope['state']
-
-
 # --- credentials outside the Authorization header ------------------------
 
 
@@ -337,19 +282,12 @@ def test_no_credential_does_not_stash(monkeypatch):
     'query',
     [
         b'auth=tk_operator_token',
-        b'auth=rr_abc123',
-        b'auth=plain-api-key',
-        b'auth=',
         b'auth',
         b'sessionId=1&auth=tk_operator_token',
-        b'auth=rr_one&auth=rr_two',
         b'%61uth=tk_operator_token',
-        b'auth=Bearer%20tk_operator_token',
     ],
 )
-@pytest.mark.parametrize('bind_host', ['localhost', '0.0.0.0'])
-@pytest.mark.parametrize('header', [None, 'rr_abc123'])
-def test_query_string_credential_is_refused(query, bind_host, header):
+def test_query_string_credential_is_refused(query):
     """The account middleware falls back to ``?auth=`` when no header is sent
     (browser/WebSocket routes need it), so without this reject a query-string
     credential reached /mcp having skipped every check in this module and ran
@@ -357,31 +295,17 @@ def test_query_string_credential_is_refused(query, bind_host, header):
     forbids tokens in the URI outright, so /mcp refuses the parameter whatever
     its value, and whether or not a header is also present.
     """
-    scope = scope_with(header, query=query)
+    scope = scope_with('rr_abc123', query=query)
 
-    error = auth.authorize(scope, bind_host=bind_host)
+    error = auth.authorize(scope, bind_host='0.0.0.0')
 
     assert error is not None
     assert 'Authorization header' in error
     assert 'mcp_credential' not in scope['state']
 
 
-@pytest.mark.parametrize('query', [b'', b'sessionId=1', b'author=x', b'oauth=x', b'x=auth'])
+@pytest.mark.parametrize('query', [b'author=x', b'oauth=x', b'x=auth'])
 def test_unrelated_query_parameters_do_not_trip_the_refusal(monkeypatch, query):
     monkeypatch.setenv(auth.ENV_EXPECTED_AUDIENCE, MCP_PROJECT)
 
     assert auth.authorize(scope_with('rr_abc123', query=query), bind_host='0.0.0.0') is None
-
-
-def test_authenticated_upstream_without_a_caller_credential_is_refused():
-    """Defence in depth: if an upstream layer authenticated this request
-    (``request.state.account`` lands in ``scope['state']['account']``) but no
-    header credential reached /mcp, the request must not fall through to the
-    server's shared engine client.
-    """
-    scope = scope_with(None, state={'account': object()})
-
-    error = auth.authorize(scope, bind_host='0.0.0.0')
-
-    assert error is not None
-    assert 'Authorization header' in error

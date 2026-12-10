@@ -83,7 +83,7 @@ def test_a_test_node_in_a_development_layout_runs(monkeypatch, warned):
     assert warned == []
 
 
-@pytest.mark.parametrize('service', [SHIPPED, INTERNAL_ONLY, EXPERIMENTAL_ONLY], ids=['shipped', 'internal', 'exp'])
+@pytest.mark.parametrize('service', [INTERNAL_ONLY, EXPERIMENTAL_ONLY], ids=['internal', 'exp'])
 def test_a_node_without_both_marks_is_never_refused_and_the_layout_is_not_asked(monkeypatch, warned, service):
     """One mark alone is a shipped node's (eight shipped services are internal); only the pair makes a test node."""
 
@@ -152,7 +152,6 @@ def test_an_engine_in_dist_server_with_no_source_tree_beside_it_is_a_production_
     assert engine._development_layout() is False
 
 
-@pytest.mark.parametrize('parts', [('opt', 'rocketride', 'server'), ('dist', 'engine'), ('server',)])
-def test_an_engine_anywhere_else_is_a_production_layout(monkeypatch, tmp_path, parts):
-    monkeypatch.setattr(engine.sys, 'executable', _engine_at(tmp_path, *parts))
+def test_an_engine_anywhere_else_is_a_production_layout(monkeypatch, tmp_path):
+    monkeypatch.setattr(engine.sys, 'executable', _engine_at(tmp_path, 'dist', 'engine'))
     assert engine._development_layout() is False

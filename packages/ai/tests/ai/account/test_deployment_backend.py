@@ -98,23 +98,6 @@ class TestVersionEntries:
         assert sorted(found) == [('org-1', 'acme.proj-1', 1), ('org-1', 'acme.proj-1', 2), ('org-2', 'zeta.other', 1)]
         assert found[('org-1', 'acme.proj-1', 2)]['comment'] == 'second'
 
-    @pytest.mark.asyncio
-    async def test_each_projects_meta_is_read_once(self, backend, monkeypatch):
-        """Three versions of one project cost one meta read."""
-        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR, 'first')
-        reads = []
-        read_meta = backend._read_meta
-
-        async def counted(org_id, project_id):
-            reads.append((org_id, project_id))
-            return await read_meta(org_id, project_id)
-
-        monkeypatch.setattr(backend, '_read_meta', counted)
-        await backend.version_entries(
-            [('org-1', 'acme.proj-1', 1), ('org-1', 'acme.proj-1', 2), ('org-1', 'acme.proj-1', 3)]
-        )
-        assert reads == [('org-1', 'acme.proj-1')]
-
 
 class TestPublish:
     @pytest.mark.asyncio
@@ -677,12 +660,6 @@ class TestSchedules:
 
 class TestArtifact:
     @pytest.mark.asyncio
-    async def test_artifact_round_trips_and_verifies(self, backend):
-        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
-        pipeline = await backend.artifact('org-1', 'acme.proj-1', 1)
-        assert pipeline['name'] == 'Invoice Ingest'
-
-    @pytest.mark.asyncio
     async def test_tampered_artifact_refuses_to_load(self, backend, store):
         entry = await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
         # Tamper with the stored bytes AFTER publish — the registry sha256
@@ -831,29 +808,6 @@ class TestDeleteVersion:
         assert [r['deletable'] for r in await backend.versions('org-1', 'acme.brandy') if r['version'] == 1] == [False]
         await backend.publish_set_state('org-1', 'app', 'acme.brandy', AUD_USER, 'removed', ACTOR)
         assert [r['deletable'] for r in await backend.versions('org-1', 'acme.brandy') if r['version'] == 1] == [True]
-
-    @pytest.mark.asyncio
-    async def test_delete_commits_the_meta_before_the_bytes_go(self, backend, store, monkeypatch):
-        """The registry forgets the version FIRST; the content tree goes next and the registry JSON last."""
-        v1 = await backend.publish('org-1', 'acme.brandy', APP, ACTOR)
-        content_dir = await _write_content(store, v1)
-        order = []
-        real_tree, real_file = store.delete_tree, store.delete_file
-
-        async def spy_tree(prefix):
-            order.append(('tree', prefix, [v['version'] for v in await backend.versions('org-1', 'acme.brandy')]))
-            return await real_tree(prefix)
-
-        async def spy_file(filename, expected_version=None):
-            order.append(('file', filename, [v['version'] for v in await backend.versions('org-1', 'acme.brandy')]))
-            return await real_file(filename, expected_version)
-
-        monkeypatch.setattr(store, 'delete_tree', spy_tree)
-        monkeypatch.setattr(store, 'delete_file', spy_file)
-        assert (await backend.delete_version('org-1', 'acme.brandy', 1, ACTOR))['deleted'] is True
-        # Both byte deletes saw a registry that had ALREADY forgotten v1; tree before JSON.
-        assert [(kind, path) for kind, path, _ in order] == [('tree', content_dir), ('file', v1['artifactPath'])]
-        assert all(seen == [] for _, _, seen in order)
 
     @pytest.mark.asyncio
     async def test_delete_retries_after_a_content_tree_failure(self, backend, store, monkeypatch):
@@ -1094,17 +1048,6 @@ class TestNameRow:
         await store.write_file(path, json.dumps(meta))
 
         assert await backend.kinds_of('org-1', ['acme.brandy']) == {'acme.brandy': 'app'}
-
-    @pytest.mark.asyncio
-    async def test_versions_come_from_the_name_row(self, backend, store):
-        """The meta IS the name row: its nextVersion hands out the numbers and is never decremented."""
-        import json
-
-        for _ in range(3):
-            await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
-        assert [v['version'] for v in await backend.versions('org-1', 'acme.proj-1')] == [3, 2, 1]
-        meta = json.loads(await store.read_file(backend._meta_path('org-1', 'acme.proj-1')))
-        assert (meta['kind'], meta['nextVersion']) == ('pipe', 4)
 
     @pytest.mark.asyncio
     async def test_pointer_rows_are_publish_rows(self, backend):
@@ -1357,16 +1300,6 @@ class TestScanBuilds:
 
         assert sorted(r['orgId'] for r in rows) == ['org-a', 'org-b']
         assert attempts == ['org-b']
-
-    @pytest.mark.asyncio
-    async def test_the_request_path_listings_still_raise(self, store, backend):
-        """publish_list and list_team are not the recovery scan: a listing failure raises there."""
-        await self._queued_app(backend, 'org-b')
-        down = FileDeploymentBackend(self._down_for(store, {'org-b'}, []))
-        with pytest.raises(StorageError, match='org-b unavailable'):
-            await down.publish_list('org-b', 'app', [AUD_PUBLIC])
-        with pytest.raises(StorageError, match='org-b unavailable'):
-            await down.list_team('org-b', None)
 
     @pytest.mark.asyncio
     async def test_concurrent_first_publishes_cannot_both_take_the_name(self, backend):

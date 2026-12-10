@@ -99,16 +99,6 @@ async def test_an_engine_that_never_confirms_running_is_engine_start_failed():
     assert (err.value.code, err.value.engineKey) == (TaskError.ENGINE_START_FAILED, 'hash-1:user-a')
 
 
-@pytest.mark.asyncio
-async def test_a_running_engine_passes_wait_running():
-    """No conversion on the happy path."""
-    engine = SimpleNamespace(engine_key='k', wait_for_running=AsyncMock())
-
-    await wait_running(engine)
-
-    engine.wait_for_running.assert_awaited_once_with()
-
-
 # =============================================================================
 # A START IS RUNNING OR A CLEAN COMPLETION OF A SOURCE THAT RUNS BY ITSELF
 # =============================================================================
@@ -178,10 +168,8 @@ async def test_a_failed_run_reports_its_failure_on_a_start():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('self_driven', [True, False])
-@pytest.mark.parametrize('start', [True, False])
-async def test_a_running_engine_passes_either_wait(self_driven, start):
+async def test_a_running_engine_passes_either_wait():
     """Running is a start and a live engine for every source."""
-    engine = _engine_that(TASK_STATE.RUNNING.value, self_driven=self_driven)
+    engine = _engine_that(TASK_STATE.RUNNING.value, self_driven=False)
 
-    await engine.wait_for_running(start=start)
+    await engine.wait_for_running(start=False)

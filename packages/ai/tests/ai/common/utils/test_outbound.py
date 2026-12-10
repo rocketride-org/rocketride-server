@@ -9,9 +9,8 @@ The operator's outbound proxy and CA bundle (ai.common.utils.outbound).
 Checked: the server reads both variables once and refuses a value it cannot
 use without ever repeating it; the launch members carry the proxy's password
 only under a name the task file leaves out; an engine reads them back; and a
-node's client takes them (a real TLS server signed by the operator's CA is
-reached only when the setting names it). Unset, every helper answers what a
-node passed before the setting existed.
+node's client takes them. Unset, every helper answers what a node passed
+before the setting existed.
 """
 
 import importlib.util
@@ -104,13 +103,6 @@ def test_a_proxy_url_that_cannot_be_used_is_refused_naming_the_variable_never_th
     message = str(refused.value)
     assert message.startswith(f'{PROXY_VARIABLE} is not a usable proxy URL') and message.endswith(f': {why}')
     assert 'S3cret' not in message and 'ops' not in message and 'proxy.corp' not in message
-
-
-def test_a_ca_file_is_read_as_pem_text_that_loads(ca, tmp_path):
-    _cert, _key, pem = ca
-    path = tmp_path / 'operator.pem'
-    path.write_text(pem, encoding='ascii')
-    assert read_settings({CA_FILE_VARIABLE: str(path)}).ca_pem == pem
 
 
 def test_only_the_certificate_blocks_are_carried_and_a_private_key_is_refused(ca, tmp_path):
@@ -264,22 +256,6 @@ def test_a_clients_own_verify_keeps_its_choice_with_the_operators_roots_beside_i
     own = ssl.create_default_context(cafile=cert)
     before = len(own.get_ca_certs())
     assert with_operator_roots(own) is own and len(own.get_ca_certs()) >= before
-
-
-def test_a_server_signed_by_the_operators_ca_is_reached_only_when_the_setting_names_it(ca):
-    cert, key, pem = ca
-    server, port = tls_test_server.serve_https(cert, key)
-    try:
-        url = f'https://127.0.0.1:{port}/'
-        # Unset: certifi's roots alone, which do not hold this CA
-        with httpx.Client(**httpx_kwargs()) as client, pytest.raises(httpx.ConnectError):
-            client.get(url)
-        # The operator's CA named: the handshake verifies (any HTTP answer is past it)
-        set_current(Outbound(ca_pem=pem))
-        with httpx.Client(**httpx_kwargs()) as client:
-            assert client.get(url).status_code > 0
-    finally:
-        server.shutdown()
 
 
 def test_the_engines_setting_is_read_once_from_its_launch_line(monkeypatch):

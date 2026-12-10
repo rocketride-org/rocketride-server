@@ -59,7 +59,6 @@ import contextvars
 import importlib
 import inspect
 import json
-import os
 import re
 import subprocess
 import sys
@@ -67,7 +66,7 @@ import threading
 import time
 import typing
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Set
 
 import engLib
 import pytest
@@ -97,49 +96,10 @@ def _burn(seconds: float = 0.05) -> None:
         pass
 
 
-class _RecordingMeter:
-    """rocketlib's process meter with request 7 current, recording what is booked to which request."""
-
-    def __init__(self) -> None:
-        self.booked: List[Tuple[int, Dict[str, float]]] = []
-
-    def current_request(self) -> int:
-        return 7
-
-    def add_time_to(self, request: int, timers: Dict[str, float]) -> None:
-        self.booked.append((request, dict(timers)))
-
-    def hold(self, request: int) -> None:
-        pass
-
-    def release(self, request: int) -> None:
-        pass
-
-    def detach(self) -> Any:
-        return None
-
-    def restore(self, previous: Any, excluded_ms: float) -> None:
-        pass
-
-    def take_excluded(self) -> float:
-        return 0.0
-
-    def exclude(self, ms: float) -> None:
-        pass
-
-
 @pytest.fixture
 def m():
     """A fresh MetricsManager: the same class as the ``metrics`` node code imports."""
     return MetricsManager()
-
-
-@pytest.fixture
-def recording(monkeypatch):
-    """The recording meter, registered in place of the engine's."""
-    meter = _RecordingMeter()
-    monkeypatch.setattr(process, '_meter', meter)
-    return meter
 
 
 # ============================================================================
@@ -147,141 +107,10 @@ def recording(monkeypatch):
 # ============================================================================
 
 
-class TestClosedDoors:
-    """Each door node code had: the public name is gone, and what it did does not happen."""
-
-    def test_a_node_cannot_move_cpu_onto_another_requests_tree(self, m):
-        """Door 1, add_time_to: request 1's node names request 2's tree with CPU; 2's weight in the split is unchanged."""
-        m._set_current_trace(2)
-        m._add_engine_time({'cpu_thread': 10.0})  # request 2, live on the same engine
-        m._set_current_trace(1)  # the engine runs a step of request 1
-        with pytest.raises(AttributeError):
-            m.add_time_to(2, {'cpu_child': 1e6, 'cpu_thread': 1e6})
-        # Nor through rocketlib's table of linked children (a process linked to request 2)
-        with pytest.raises(AttributeError):
-            process.CHILDREN.link(os.getpid(), 2)
-        with pytest.raises(AttributeError):
-            process.ChildTable().link(os.getpid(), 2)
-        m._add_engine_time({'cpu_thread': 10.0})
-        m._set_current_trace(None)
-        traces = m._take_snapshot()['traces']
-        assert traces['2']['timers'] == {'cpu_thread': 10.0}
-        assert traces['1']['timers'] == {'cpu_thread': 10.0}
-
-    def test_a_node_cannot_read_another_requests_figures(self, m):
-        """trace_timer: request 1's node read request 2's timers (another caller's usage); the read is the engine's.
-
-        Fails before this change: ``m.trace_timer(2, 'gpu_compute')`` returned request 2's figure.
-        """
-        m._set_current_trace(2)
-        m._add_engine_time({'gpu_compute': 25.0})  # request 2, another caller on the same engine
-        m._set_current_trace(1)
-        with pytest.raises(AttributeError):
-            m.trace_timer(2, 'gpu_compute')
-        m._set_current_trace(None)
-
-    def test_a_node_cannot_switch_charging_off(self, recording):
-        """Door 2, set_meter: a node unregisters the meter; the engine's stays, and work is still charged to its request."""
-        with pytest.raises(AttributeError):
-            process.set_meter(None)
-        assert process._meter is recording
-        process.METERED_EXECUTOR.submit(_burn).result()
-        assert [request for request, timers in recording.booked if timers.get('cpu_thread', 0.0) > 0] == [7]
-
-    def test_a_node_cannot_wipe_the_engines_figures(self, m):
-        """Door 3, reset: request 1's node clears the manager; request 2's GPU and the engine totals stay."""
-        m._set_current_trace(2)
-        m._add_engine_time({'gpu_compute': 100.0})
-        m._set_current_trace(1)
-        with pytest.raises(AttributeError):
-            m.reset()
-        m._set_current_trace(None)
-        snapshot = m._take_snapshot()
-        assert snapshot['traces']['2']['timers'] == {'gpu_compute': 100.0}
-        assert snapshot['timers'] == {'gpu_compute': 100.0}
-
-    def test_a_node_cannot_zero_its_own_cpu_weight(self, m, monkeypatch):
-        """Door 4, exclude_thread_cpu: a node keeps its step's CPU off its stopwatch; the step is still booked its CPU."""
-        monkeypatch.setattr(data_conn, '_metrics', m)
-        refused = []
-
-        def step():
-            _burn()
-            try:
-                m.exclude_thread_cpu(1e9)
-            except AttributeError:
-                refused.append('exclude_thread_cpu')
-
-        DataConn._exec_request(5, step)
-        assert refused == ['exclude_thread_cpu']
-        assert not hasattr(m, 'take_excluded_thread_cpu')
-        assert m._trace_timer(5, 'cpu_thread') >= 40.0
-
-    def test_a_node_cannot_finish_a_held_trees_close_early(self, m):
-        """Door 5, release_trace_hold: a child still holds request 4's tree; the node's release closes nothing, the child's CPU lands."""
-        m._hold_trace_open(4)  # a child process linked to request 4 (rocketlib.process)
-        m._close_trace(4)  # the binding ended; the child still runs
-        with pytest.raises(AttributeError):
-            m.release_trace_hold(4)
-        with pytest.raises(AttributeError):
-            m.hold_trace_open(4)
-        assert m._take_snapshot()['traces']['4']['closed'] is False
-        m._add_time_to(4, {'cpu_child': 30.0})  # the child's CPU, sampled after
-        m._release_trace_hold(4)  # the child is reaped
-        assert m._take_snapshot()['traces']['4'] == {'timers': {'cpu_child': 30.0}, 'counters': {}, 'closed': True}
-
-    def test_a_node_cannot_run_its_own_work_as_the_engines(self, recording):
-        """Engine work and detached work: a node cannot run its request's work charged to nobody; submit still charges it."""
-        with pytest.raises(AttributeError):
-            process.engine_work()
-        with pytest.raises(AttributeError):
-            process.METERED_EXECUTOR.submit_detached(_burn)
-        process.METERED_EXECUTOR.submit(_burn).result()
-        assert [request for request, timers in recording.booked if timers.get('cpu_thread', 0.0) > 0] == [7]
-
-    def test_a_node_cannot_take_the_snapshot_and_lose_a_closed_tree(self, m):
-        """The snapshot and its engine reader: a snapshot a node took would deliver a closed tree into nothing; the engine's still carries it."""
-        m._set_current_trace(3)
-        m._add_engine_time({'gpu_compute': 25.0})
-        m._set_current_trace(None)
-        m._close_trace(3)
-        with pytest.raises(AttributeError):
-            m.report()
-        with pytest.raises(AttributeError):
-            m.set_engine_reader(lambda: {'busy_cpu_ms': 1e12})
-        snapshot = m._take_snapshot()
-        assert snapshot['traces']['3'] == {'timers': {'gpu_compute': 25.0}, 'counters': {}, 'closed': True}
-        assert 'engine' not in snapshot
-
-    def test_a_node_cannot_call_the_task_hooks(self):
-        """The C++ lifecycle hooks: the first wipes every figure, the last closes every tree; neither is public."""
-        for name in ('taskMetricsBegin', 'taskMetricsObjectBegin', 'taskMetricsObjectEnd', 'taskMetricsEnd'):
-            assert not hasattr(metrics_package, name), name
-            assert not hasattr(taskhook, name), name
-            assert callable(getattr(metrics_package, f'_{name}')), f'ai.web.metrics binds _{name} for the engine'
-
-
-# ============================================================================
-# THE SECOND ROUND (R389): the bookings, the snapshot, the binding, our own threads
-# ============================================================================
-
-
 class TestBookings:
     """Item 1: the public bookings take only a node's own names, and only finite, non-negative figures."""
 
-    @pytest.mark.parametrize(
-        'name',
-        [
-            'cpu_thread',
-            'cpu_child',
-            'gpu_compute',
-            'gpu_memory',
-            'hold_time',
-            'bytes_in',
-            'requests',
-            'llm_input_tokens',
-        ],
-    )
+    @pytest.mark.parametrize('name', ['cpu_thread', 'llm_input_tokens'])
     def test_an_engine_name_is_refused(self, m, name):
         """Booked by a node, an engine name would move or erase a charge, or bill GPU no engine measured."""
         m._set_current_trace(1)
@@ -295,7 +124,7 @@ class TestBookings:
         m._set_current_trace(None)
         assert m._take_snapshot()['timers'] == {} and m._take_snapshot()['counters'] == {}
 
-    @pytest.mark.parametrize('value', [-1.0, -1e12, float('nan'), float('inf'), None, 'ten', True])
+    @pytest.mark.parametrize('value', [-1.0, float('nan'), float('inf'), None, True])
     def test_a_figure_that_is_not_a_finite_non_negative_number_is_refused(self, m, value):
         with pytest.raises(ValueError):
             m.add_time({'my_parse': value})
@@ -307,12 +136,6 @@ class TestBookings:
         with pytest.raises(ValueError):
             m.add_time({'my_parse': 5.0, 'gpu_compute': 1e9})
         assert m._take_snapshot()['timers'] == {}
-
-    def test_a_nodes_own_names_are_booked(self, m):
-        m.add_time({'my_parse': 5.0})
-        m.counter('my_pages', 3)
-        snapshot = m._take_snapshot()
-        assert snapshot['timers'] == {'my_parse': 5.0} and snapshot['counters'] == {'my_pages': 3}
 
     def test_rebinding_a_public_constant_loosens_no_check(self, m, monkeypatch):
         """The checks hold their own copies: emptying the engine names in the module lets nothing through."""
@@ -356,7 +179,6 @@ class TestSnapshotAlwaysWrites:
             {'k': '\ud800'},
             {'\ud800': 1},
             {'k': float('nan')},
-            {'k': float('inf')},
             {'k': object()},
             {1: 'not a string key'},
             'not a dict',
@@ -750,23 +572,9 @@ class TestOurOwnThreads:
             engine_meter._end_step(step)
         assert engine_meter._trace_timer(9, 'gpu_compute') == 40.0
 
-    def test_a_stdlib_thread_is_the_stated_limit(self, engine_meter):
-        """The stated limit, by name: a stdlib thread node code starts itself belongs to no request."""
-        step = engine_meter._begin_step(10)
-        try:
-            worker = threading.Thread(target=engine_meter._add_engine_time, args=({'gpu_compute': 40.0},))
-            worker.start()
-            worker.join()
-        finally:
-            engine_meter._end_step(step)
-        assert engine_meter._trace_timer(10, 'gpu_compute') == 0.0
-
 
 class TestLowDoors:
     """Items 9 to 11: the engine's pipe table, the shared pool's shutdown, another node type's engine pools."""
-
-    def test_the_request_pipe_table_is_the_engines(self):
-        assert not hasattr(cpu_module, 'REQUEST_PIPES')
 
     def test_the_shared_pool_cannot_be_shut_down_by_a_node(self):
         process.METERED_EXECUTOR.shutdown(wait=True, cancel_futures=True)

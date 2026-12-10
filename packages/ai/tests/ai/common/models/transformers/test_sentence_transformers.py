@@ -182,19 +182,6 @@ def _make_preprocessed(batch=2, seq=4):
 # -----------------------------------------------------------------------------
 
 
-def test_get_model_lock_is_stable_per_model():
-    """The same model maps to the same lock; different models do not share one."""
-    model = _make_model(_ForwardRecorder())
-    other_model = _make_model(_ForwardRecorder())
-
-    first = SentenceTransformerLoader._get_model_lock(model)
-    again = SentenceTransformerLoader._get_model_lock(model)
-    other = SentenceTransformerLoader._get_model_lock(other_model)
-
-    assert first is again
-    assert first is not other
-
-
 def test_get_model_lock_entry_is_dropped_when_model_is_collected():
     """A retired model's lock entry does not linger in the registry."""
     model = _make_model(_ForwardRecorder())

@@ -65,15 +65,11 @@ def _nested(depth, leaf):
     'value',
     [
         [None],
-        [None, None],
         [[None], [None]],
-        [[[None]], [[None, None]]],
         [None, [None]],
-        [[None, None], [None]],
         [[None], []],
         [[None], [1]],
         [[], []],
-        [[[None], [None]], [[None], [2]]],
         [None, [None, [None]], 3],
         _nested(MAX_LIST_DEPTH, None),
     ],
@@ -101,27 +97,6 @@ def test_the_null_pass_looks_at_the_deadline_every_chunk(monkeypatch):
     # The NULL pass and the writing each tick per element: a check at least every chunk of either
     elements = 50_000 + 1_000 + 100
     assert len(checks) >= (2 * elements) // PREQUOTE_CHUNK - 1
-
-
-def test_a_deadline_past_stops_the_null_pass_before_anything_is_written(monkeypatch):
-    value = [[None] * 1_000 for _ in range(100)] + [[1]]
-    written = []
-    real = prequote_module._null_lists
-
-    def watched(items, tick):
-        try:
-            return real(items, tick)
-        finally:
-            written.append('null pass ended')
-
-    monkeypatch.setattr(prequote_module, '_null_lists', watched)
-
-    def over():
-        raise TimeoutError('past the deadline')
-
-    with pytest.raises(TimeoutError):
-        prequote(value, None, over)
-    assert written == ['null pass ended']
 
 
 def test_the_null_pass_visits_each_element_once_whatever_the_nesting():

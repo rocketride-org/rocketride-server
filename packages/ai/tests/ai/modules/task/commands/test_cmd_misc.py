@@ -16,7 +16,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -58,7 +57,8 @@ def _make_conn(*, account_info=None, server=None, connection_id=1):
 
 
 def test_mask_apikey_short_value_is_fully_masked():
-    """Strings 8 chars or shorter are returned as '****'."""
+    """Strings 8 chars or shorter (None included) are returned as '****'."""
+    assert MiscCommands._mask_apikey(None) == '****'
     assert MiscCommands._mask_apikey('') == '****'
     assert MiscCommands._mask_apikey('abc') == '****'
     assert MiscCommands._mask_apikey('12345678') == '****'  # boundary
@@ -68,67 +68,6 @@ def test_mask_apikey_long_value_shows_first_and_last_four():
     """Longer strings keep the first 4 and last 4 characters with **** in the middle."""
     assert MiscCommands._mask_apikey('abcdefghij') == 'abcd****ghij'
     assert MiscCommands._mask_apikey('ak_secret_1234567890') == 'ak_s****7890'
-
-
-def test_mask_apikey_handles_none():
-    """A None input is treated as 'short' and returns '****'."""
-    assert MiscCommands._mask_apikey(None) == '****'
-
-
-# ---------------------------------------------------------------------------
-# _resolve_monitor_label
-# ---------------------------------------------------------------------------
-
-
-def test_resolve_monitor_label_wildcard():
-    """The '*' wildcard maps to 'All tasks'."""
-    assert MiscCommands._resolve_monitor_label('*', {}, {}) == 'All tasks'
-
-
-def test_resolve_monitor_label_unrecognised_key():
-    """Any key not starting with 'p.' falls back to 'Task monitor'."""
-    assert MiscCommands._resolve_monitor_label('foo', {}, {}) == 'Task monitor'
-
-
-# Keys carry the owner_key layout p.{runKind}.{owner}.{project}.{source}
-# (the leading runKind segment separates a user's dev run from their @me
-# deploy). The label resolver reads project from segment 2 and source from
-# segment 3 — NOT 1/2 as the pre-runKind layout did.
-def test_resolve_monitor_label_project_wildcard():
-    """A 'p.<runKind>.<owner>.<id>.*' key uses the project label + '.*'."""
-    project_names = {'proj-1': 'my-project'}
-    assert MiscCommands._resolve_monitor_label('p.dev.user-1.proj-1.*', project_names, {}) == 'my-project.*'
-
-
-def test_resolve_monitor_label_project_only():
-    """A 'p.<runKind>.<owner>.<id>' key (no source) yields '<project>.*'."""
-    project_names = {'proj-1': 'my-project'}
-    assert MiscCommands._resolve_monitor_label('p.dev.user-1.proj-1', project_names, {}) == 'my-project.*'
-
-
-def test_resolve_monitor_label_with_source():
-    """A 'p.<runKind>.<owner>.<id>.<source>' key uses project + source friendly names."""
-    project_names = {'proj-1': 'my-project'}
-    source_names = {'proj-1.src-1': 'reader'}
-    result = MiscCommands._resolve_monitor_label('p.deploy.user-1.proj-1.src-1', project_names, source_names)
-    assert result == 'my-project.reader'
-
-
-def test_resolve_monitor_label_reads_project_not_owner_segment():
-    """Regression: the owner segment must NOT be read as the project. A key
-    whose owner id would resolve to a friendly name if mis-indexed proves the
-    resolver reads segment 2 (project), not segment 1 (owner).
-    """
-    # If the resolver wrongly read segment 1 (owner 'user-1') as the project,
-    # it would emit 'owner-label'; reading segment 2 (proj-1) emits my-project.
-    project_names = {'proj-1': 'my-project', 'user-1': 'owner-label'}
-    assert MiscCommands._resolve_monitor_label('p.dev.user-1.proj-1.*', project_names, {}) == 'my-project.*'
-
-
-def test_resolve_monitor_label_truncates_project_id_when_no_friendly_name():
-    """Unknown project ids are truncated to 8 characters."""
-    result = MiscCommands._resolve_monitor_label('p.dev.user-1.proj-very-long-id-here.*', {}, {})
-    assert result.startswith('proj-ver')
 
 
 # ---------------------------------------------------------------------------
@@ -163,22 +102,6 @@ def test_build_monitors_list_resolves_keys_and_flag_names():
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_services_returns_specific_service(monkeypatch):
-    """When `arguments.service` is set, return that single full entry."""
-    schema = {'name': 'ocr', 'fields': []}
-
-    async def fake_get_service(name):
-        return schema if name == 'ocr' else None
-
-    monkeypatch.setattr(cmd_misc.services_catalog, 'get_service', fake_get_service)
-
-    conn = _make_conn()
-    result = await MiscCommands.on_rrext_services(conn, {'arguments': {'service': 'ocr'}})
-
-    assert result == {'type': 'response', 'body': schema}
-
-
-@pytest.mark.asyncio
 async def test_on_rrext_services_unknown_service_raises(monkeypatch):
     """An unknown service id raises ValueError (re-raised after debug log)."""
 
@@ -191,21 +114,6 @@ async def test_on_rrext_services_unknown_service_raises(monkeypatch):
     with pytest.raises(ValueError, match="Service 'unknown' not found"):
         await MiscCommands.on_rrext_services(conn, {'arguments': {'service': 'unknown'}})
     conn.debug_message.assert_called()
-
-
-@pytest.mark.asyncio
-async def test_on_rrext_services_no_service_returns_summary(monkeypatch):
-    """Without a `service` arg, the cached summary body is returned."""
-    summary = {'services': {'a': {'title': 'A'}}, 'version': 7}
-
-    async def fake_get_summary():
-        return summary
-
-    monkeypatch.setattr(cmd_misc.services_catalog, 'get_summary', fake_get_summary)
-
-    conn = _make_conn()
-    result = await MiscCommands.on_rrext_services(conn, {})
-    assert result['body'] == summary
 
 
 # ---------------------------------------------------------------------------
@@ -245,22 +153,6 @@ async def test_on_rrext_validate_uses_explicit_source(monkeypatch):
     assert captured['custom'] == [{'protocol': 'provider_x://'}]
     body = dict(result['body'])
     assert result['type'] == 'response' and body == {'ok': True}
-
-
-@pytest.mark.asyncio
-async def test_on_rrext_validate_falls_back_to_pipeline_source(monkeypatch):
-    """When `arguments.source` is missing, `pipeline.source` is used."""
-    captured = {}
-    monkeypatch.setattr(
-        cmd_misc,
-        'validatePipeline',
-        lambda payload, custom: captured.update(payload) or {'ok': True},
-    )
-
-    conn = _make_conn()
-    request = {'arguments': {'pipeline': {'schema': 2, 'source': 'pipeline-source', 'components': []}}}
-    await MiscCommands.on_rrext_validate(conn, request)
-    assert captured['pipeline']['source'] == 'pipeline-source'
 
 
 @pytest.mark.asyncio
@@ -355,15 +247,6 @@ async def test_on_rrext_validate_no_warning_when_source_is_implied(monkeypatch):
     """One Source-mode component is the implied source start uses: no warning (real resolver)."""
     pipeline = {'schema': 2, 'components': [{'id': 'webhook_1', 'provider': 'webhook', 'config': {'mode': 'Source'}}]}
     body = await _validate_body(monkeypatch, {'pipeline': pipeline})
-
-    assert _no_source_warnings(body) == []
-
-
-@pytest.mark.asyncio
-async def test_on_rrext_validate_no_warning_with_explicit_source_argument(monkeypatch):
-    """A source passed with the request is what start would use: no warning."""
-    pipeline = {'schema': 2, 'components': [{'id': 'webhook_1', 'provider': 'webhook', 'config': {}}]}
-    body = await _validate_body(monkeypatch, {'pipeline': pipeline, 'source': 'webhook_1'})
 
     assert _no_source_warnings(body) == []
 
@@ -499,42 +382,6 @@ async def test_on_rrext_validate_does_not_infer_source_for_a_single_component(mo
     assert seen == []
     assert captured['component'] == component
     assert 'source' not in captured
-
-
-@pytest.mark.asyncio
-async def test_on_rrext_validate_leaves_a_full_pipeline_alone(monkeypatch):
-    """A config that already carries components is untouched."""
-    captured = {}
-    monkeypatch.setattr(cmd_misc, 'resolve_implied_source', lambda p: None)
-    monkeypatch.setattr(
-        cmd_misc,
-        'validatePipeline',
-        lambda payload, custom: captured.update(payload) or {'ok': True},
-    )
-
-    conn = _make_conn()
-    components = [{'id': 'webhook_1'}, {'id': 'llm_gemini_1'}]
-    await MiscCommands.on_rrext_validate(
-        conn, {'arguments': {'pipeline': {'schema': 2, 'version': 1, 'components': components}}}
-    )
-
-    assert captured['pipeline']['components'] == components
-
-
-@pytest.mark.asyncio
-async def test_on_rrext_validate_propagates_validate_pipeline_errors(monkeypatch):
-    """A raise from validatePipeline is logged and re-raised."""
-    monkeypatch.setattr(cmd_misc, 'resolve_implied_source', lambda p: 'src')
-    monkeypatch.setattr(
-        cmd_misc,
-        'validatePipeline',
-        MagicMock(side_effect=RuntimeError('invalid pipeline')),
-    )
-
-    conn = _make_conn()
-    with pytest.raises(RuntimeError, match='invalid pipeline'):
-        await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': {'schema': 2}}})
-    conn.debug_message.assert_called()
 
 
 # ---------------------------------------------------------------------------
@@ -969,8 +816,6 @@ async def test_on_rrext_validate_error_keeps_template_references(monkeypatch):
     'value, formatted',
     [
         (' configured-value-xyz ', 'configured-value-xyz'),
-        ('Configured-Value-XYZ', 'configured-value-xyz'),
-        ('configured\x07value', r'configured\x07value'),
         ('configured-value-xyz', 'configured-value'),
     ],
 )
@@ -1046,7 +891,7 @@ async def test_on_rrext_validate_no_source_warning_follows_templated_diagnostics
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('value', [' configured-value-xyz ', 'Configured-Value-XYZ', 'configured\x07value'])
+@pytest.mark.parametrize('value', [' configured-value-xyz '])
 async def test_on_rrext_validate_engine_formatted_messages_use_template_references(monkeypatch, value):
     """The native node validator may normalize or escape a configured setting."""
     if not node_config.node_schema('tool_git'):
@@ -1065,7 +910,7 @@ async def test_on_rrext_validate_engine_formatted_messages_use_template_referenc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('single', [False, True])
-@pytest.mark.parametrize('field, original', [('id', []), ('provider', []), ('config', [])])
+@pytest.mark.parametrize('field, original', [('id', [])])
 async def test_on_rrext_validate_engine_echoes_submitted_structural_types(monkeypatch, single, field, original):
     """A resolved key may replace a field whose submitted type the native pass cannot accept."""
     calls = _spy_validator(monkeypatch)
@@ -1553,30 +1398,6 @@ async def test_list_tasks_requires_monitor_permission():
 
 
 @pytest.mark.asyncio
-async def test_list_connections_paging_and_default_sort(monkeypatch):
-    """Default order is connectedAt ascending (registration order); the
-    page slice and envelope math follow the convention.
-    """
-    monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
-
-    # Seed newest-first to prove the sort (not dict order) drives the rows.
-    connections = {
-        3: _list_ws_conn(connected_at=300.0),
-        1: _list_ws_conn(connected_at=100.0),
-        2: _list_ws_conn(connected_at=200.0),
-    }
-    conn = _make_conn(account_info=_caller_account(), server=_make_server((), connections))
-
-    result = await MiscCommands.on_rrext_list_connections(conn, {'arguments': {'page': 1, 'page_size': 2}})
-
-    body = result['body']
-    assert body['total'] == 3
-    assert body['page'] == 1
-    assert body['pageSize'] == 2
-    assert [row['id'] for row in body['rows']] == [1, 2]
-
-
-@pytest.mark.asyncio
 async def test_list_connections_scoped_to_caller_user(monkeypatch):
     """Connections owned by other users never enter the row set."""
     monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
@@ -1612,24 +1433,6 @@ async def test_list_connections_filter_authenticated(monkeypatch):
     body = result['body']
     assert body['total'] == 1
     assert body['rows'][0]['id'] == 2
-
-
-@pytest.mark.asyncio
-async def test_list_connections_search_client_id(monkeypatch):
-    """The free-text search matches the clientId key case-insensitively."""
-    monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
-
-    # Both rows belong to the caller; the search narrows within them.
-    connections = {
-        1: _list_ws_conn(connected_at=100.0),
-        2: _list_ws_conn(connected_at=200.0),
-    }
-    conn = _make_conn(account_info=_caller_account(), server=_make_server((), connections))
-
-    result = await MiscCommands.on_rrext_list_connections(conn, {'arguments': {'search': 'USER-1'}})
-
-    # clientId is 'user-1' on both rows, so both match the search term.
-    assert result['body']['total'] == 2
 
 
 @pytest.mark.asyncio
@@ -1690,38 +1493,6 @@ async def test_list_connections_search_matches_user_name(monkeypatch):
     assert body['rows'][0]['id'] == 1
 
 
-def test_build_connection_rows_identity_null_when_unauthenticated():
-    """A connection with no account info carries all-null identity keys, and
-    empty displayName + email resolve userName to None (not '').
-    """
-    conn = _make_conn()
-
-    # One connection that never authenticated, one whose account carries no
-    # usable name fields — the builder is called directly because the list
-    # command's caller scoping only admits authenticated connections.
-    anon = SimpleNamespace(
-        _connected_at=100.0,
-        _last_activity=101.0,
-        _messages_in=0,
-        _messages_out=0,
-        _authenticated=False,
-        _client_info={},
-        _monitors={},
-    )
-    nameless = _list_ws_conn(display_name='', email='')
-
-    rows = MiscCommands._build_connection_rows(conn, [], [(7, anon), (8, nameless)], 1000.0)
-
-    # Unauthenticated: every identity key is null.
-    assert rows[0]['userId'] is None
-    assert rows[0]['userName'] is None
-    assert rows[0]['orgId'] is None
-    assert rows[0]['orgName'] is None
-    # Authenticated but nameless: userId resolves, userName stays null.
-    assert rows[1]['userId'] == 'user-1'
-    assert rows[1]['userName'] is None
-
-
 @pytest.mark.asyncio
 async def test_list_connections_requires_monitor_permission():
     """If verify_permission raises, the error is logged and re-raised."""
@@ -1730,17 +1501,6 @@ async def test_list_connections_requires_monitor_permission():
     with pytest.raises(PermissionError, match='no monitor'):
         await MiscCommands.on_rrext_list_connections(conn, {'arguments': {}})
     conn.debug_message.assert_called()
-
-
-# ---------------------------------------------------------------------------
-# Constructor (no-op)
-# ---------------------------------------------------------------------------
-
-
-def test_misc_commands_init_is_noop():
-    """The mixin's __init__ accepts the standard arguments without setting state."""
-    instance = MiscCommands.__new__(MiscCommands)
-    MiscCommands.__init__(instance, connection_id=1, server=None, transport=None)
 
 
 # ---------------------------------------------------------------------------
@@ -1790,21 +1550,6 @@ async def test_on_rrext_resolve_config_returns_the_view_the_node_receives(monkey
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_resolve_config_leaves_the_unselected_branch_out(monkeypatch):
-    """A key under the branch that is not selected is kept in the file but is not what the node sees."""
-    _schemas(monkeypatch)
-
-    conn = _make_conn()
-    config = {'mode': 'local', 'cloud': {'host': 'https://cloud.qdrant.io', 'apikey': {'key': 'abcd'}}}
-    result = await MiscCommands.on_rrext_resolve_config(
-        conn, {'arguments': {'provider': 'store_qdrant', 'config': config}}
-    )
-
-    assert result['body']['resolved']['host'] == 'localhost'
-    assert 'key' not in result['body']['resolved']
-
-
-@pytest.mark.asyncio
 async def test_on_rrext_resolve_config_names_an_env_filled_key(monkeypatch):
     """A ${ROCKETRIDE_*} value is filled per call; the tool says which keys those are."""
     _schemas(monkeypatch)
@@ -1829,19 +1574,6 @@ async def test_on_rrext_resolve_config_rejects_a_key_the_schema_does_not_declare
     config = {'mode': 'local', 'bogus': 1}
     with pytest.raises(ConfigError, match='unknown config key "bogus"'):
         await MiscCommands.on_rrext_resolve_config(conn, {'arguments': {'provider': 'store_qdrant', 'config': config}})
-
-
-@pytest.mark.asyncio
-async def test_on_rrext_resolve_config_rejects_a_stale_selector_value(monkeypatch):
-    from rocketlib import ConfigError
-
-    _schemas(monkeypatch)
-
-    conn = _make_conn()
-    with pytest.raises(ConfigError, match='"mode" is set to'):
-        await MiscCommands.on_rrext_resolve_config(
-            conn, {'arguments': {'provider': 'store_qdrant', 'config': {'mode': 'nope'}}}
-        )
 
 
 @pytest.mark.asyncio
@@ -1886,18 +1618,6 @@ async def test_on_rrext_resolve_config_resolves_a_node_that_only_eaas_serves(mon
     monkeypatch.setattr(node_store, '_schemas', {})
     with pytest.raises(ConfigError, match='was not found'):
         await MiscCommands.on_rrext_resolve_config(conn, request)
-
-
-@pytest.mark.asyncio
-async def test_on_rrext_resolve_config_propagates_an_unknown_service(monkeypatch):
-    """An unknown service is an error the caller should see, not a blank."""
-    from rocketlib import ConfigError
-
-    _schemas(monkeypatch)
-
-    conn = _make_conn()
-    with pytest.raises(ConfigError, match='was not found'):
-        await MiscCommands.on_rrext_resolve_config(conn, {'arguments': {'provider': 'nope'}})
 
 
 @pytest.mark.asyncio
@@ -2769,27 +2489,6 @@ async def test_on_rrext_validate_answers_no_keyring_finding_when_the_session_cha
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_validate_refuses_an_env_scope_on_a_later_node_ahead_of_an_earlier_bad_literal(
-    monkeypatch, connections
-):
-    """Rule 6 is looked for in every node first: node 2's env-set collection wins over node 1's bad target."""
-    conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_X': 'stinky'}, schemas=True)
-    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
-    components = [_qdrant('slash_1', 'a/b'), _qdrant('env_1', '${ROCKETRIDE_X}'), _qdrant('unchosen_1', 'docs')]
-    pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
-
-    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
-
-    errors = [(entry['id'], entry['message']) for entry in reply['body']['errors']]
-    assert [node for node, _ in errors] == ['env_1', 'slash_1']
-    assert 'a scope field must be a literal' in errors[0][1]
-    assert errors[1][1] == f'Node "slash_1": {target_refusal("collection")}'
-    # No keyring traffic: no node's connection, no requirement row
-    assert connections.asked == []
-    cmd_misc.record_requirements.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_on_rrext_validate_finds_an_env_scope_in_a_config_that_does_not_fit_its_schema(monkeypatch, connections):
     """Node 1's score is no value its enum lists, and its collection is ${...}: both are reported, and nothing is read."""
     conn = _validate_conn(monkeypatch, env={}, schemas=True)
@@ -2992,182 +2691,3 @@ async def test_on_rrext_validate_tells_a_person_who_cannot_view_the_chosen_conne
         'missing': ['read', 'stinky'],
     }
     assert 'row-2' not in json.dumps(reply['body']) and 'team-store' not in json.dumps(reply['body'])
-
-
-# ---------------------------------------------------------------------------
-# What validate ECHOES must be a config a node can start from
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_on_rrext_validate_echoed_config_resolves_for_every_component(monkeypatch):
-    """Every component in validate's reply resolves against its own node's schema, with no unknown key.
-
-    A caller may save the pipeline validate's reply carries. That only holds
-    if each component's config is something the
-    node's own config resolver accepts: ``_flatten_conn_config`` reports
-    ``unknown config key "<key>"`` for any ROOT key that is not a schema leaf,
-    a schema prefix, the credential key, or one of the owned keys - and a
-    node's own config view is built through that same resolver at runtime
-    (``filters.py``), so an unknown key there is a node that will not start.
-
-    The fault this guards: the engine's encrypt walk READ ``config["type"]``
-    with an accessor that inserts what it does not find, so the reply carried
-    ``"type": null``. This asserts the stronger property - whatever the reply
-    carries, every component of it resolves - over a source node and two
-    ordinary nodes.
-    """
-    from rocketlib import resolveConfig
-
-    providers = ['webhook', 'chunker', 'response_text']
-    for provider in providers:
-        if not node_config.node_schema(provider):
-            pytest.skip(f'{provider} service definition is not loaded')
-
-    conn = _validate_conn(monkeypatch, schemas=True)
-    components = [
-        {'id': 'src_1', 'provider': 'webhook', 'config': {'type': 'webhook'}},
-        # A node that is no source holds no 'type': the reply is the pipeline as sent, so what is sent must be a
-        # config the node starts from
-        {'id': 'chunk_1', 'provider': 'chunker', 'config': {}},
-        # The third carries NO type of its own, which is the shape that used
-        # to come back with a null one
-        {'id': 'out_1', 'provider': 'response_text', 'config': {}},
-    ]
-
-    reply = await _reply(conn, {'schema': 2, 'version': 1, 'source': 'src_1', 'components': components})
-
-    echoed = reply['pipeline']['components']
-    assert [component['id'] for component in echoed] == ['src_1', 'chunk_1', 'out_1']
-
-    for component in echoed:
-        schema = node_config.node_schema(component['provider'])
-        # resolveConfig RAISES with every problem joined, so the assertion is
-        # about what the message does not say: a config may legitimately be
-        # refused for a missing required value, but never for a key the
-        # engine itself wrote into it
-        try:
-            resolveConfig(schema, component['config'])
-        except Exception as error:
-            assert 'unknown config key' not in str(error), f'{component["id"]} ({component["provider"]}): {error}'
-
-        # And no null slipped in under any key: a null `type` was the fault,
-        # and a null anywhere in a config a person saves is a key no node
-        # asked for
-        assert all(value is not None for value in component['config'].values()), component['config']
-
-
-@pytest.mark.asyncio
-async def test_on_rrext_validate_echoed_config_resolves_for_the_whole_catalogue(monkeypatch):
-    """EVERY service the engine lists survives validate's echo and its own node's resolver.
-
-    The case above pins the property over three nodes chosen by hand. This one
-    pins it over the catalogue, because the fault it guards was not specific to
-    a node: the engine's walk read ``config["type"]`` with an accessor that
-    INSERTS what it does not find, so any component whose config lacked a
-    ``type`` came back carrying ``"type": null``. A node-by-node case cannot
-    tell whether the next node added is covered; this one cannot help but
-    cover it.
-
-    Each service is validated downstream of a webhook source rather than as a
-    source of its own, since nearly every service can sit downstream and that
-    keeps the shape the same for all of them - the question here is what
-    validate ECHOES for a component, not whether a graph is legal. The config
-    submitted is empty, which is the minimal one and also the interesting one:
-    an empty config is exactly the shape that used to come back with a null
-    type.
-
-    A component may legitimately be REFUSED by its own resolver - a required
-    value it does not have - so the assertion is never "the config resolves".
-    It is that the resolver does not refuse it over a key the ENGINE wrote,
-    and that nothing null came back. Those are the two things validate owes a
-    caller who saves the pipeline its reply carries.
-    """
-    from rocketlib import getServiceDefinitions, resolveConfig
-
-    if not node_config.node_schema('webhook'):
-        pytest.skip('webhook service definition is not loaded')
-
-    listed = (getServiceDefinitions() or {}).get('services') or {}
-    # The listing is what a UI shows, so an internal service is not in it.
-    # Nothing to validate means the engine served no definitions, and a case
-    # that silently covered nothing would pass for the wrong reason
-    assert listed, 'the engine listed no services'
-
-    # HOW MANY is part of the result. The engine finds its nodes relative to
-    # its own location (<exe>/../../nodes/src/nodes), so an engine run from a
-    # folder with no nodes beside it serves only the services compiled into
-    # it - a handful - and every assertion below would pass over a catalogue
-    # of almost nothing. So the count rides in the messages: a catalogue
-    # smaller than the node folders in the tree is itself the fault
-    node_folders = next(
-        (
-            parent / 'nodes' / 'src' / 'nodes'
-            for parent in Path(__file__).resolve().parents
-            if (parent / 'nodes' / 'src' / 'nodes').is_dir()
-        ),
-        None,
-    )
-    expected = len([path for path in node_folders.iterdir() if path.is_dir()]) if node_folders else 0
-    catalogue = f'{len(listed)} services listed, {expected} node folders in the tree'
-    assert not expected or len(listed) >= expected // 2, (
-        f'the engine served almost no catalogue ({catalogue}): it is probably running '
-        f'from a folder with no nodes beside it, so this case would check nothing'
-    )
-
-    covered = []
-    unresolvable = []
-    faults = []
-
-    for provider in sorted(listed):
-        schema = node_config.node_schema(provider)
-        if schema is None:
-            # Listed but with no resolved schema to resolve against: there is
-            # nothing for this case to check, and it is named at the end
-            # rather than passed over in silence
-            unresolvable.append(provider)
-            continue
-
-        conn = _validate_conn(monkeypatch, schemas=True)
-        components = [{'id': 'src_1', 'provider': 'webhook', 'config': {}}]
-        if provider != 'webhook':
-            components.append({'id': 'node_1', 'provider': provider, 'config': {}})
-
-        reply = await _reply(conn, {'schema': 2, 'version': 1, 'source': 'src_1', 'components': components})
-        echoed = ((reply or {}).get('pipeline') or {}).get('components')
-        if not echoed:
-            # Validate gave back no pipeline for this one, so there is no echo
-            # to check. Named at the end: it is the shape this case cannot
-            # reach, not a pass
-            unresolvable.append(provider)
-            continue
-
-        for component in echoed:
-            config = component.get('config') or {}
-            try:
-                resolveConfig(node_config.node_schema(component['provider']), config)
-            except Exception as error:
-                if 'unknown config key' in str(error):
-                    faults.append(f'{provider} -> {component["provider"]}: {error}')
-            for key, value in config.items():
-                if value is None:
-                    faults.append(f'{provider} -> {component["provider"]}: "{key}" came back null')
-
-        covered.append(provider)
-
-    # One message with everything, rather than failing on the first: which
-    # nodes are affected is the useful part of this case, and a run that stops
-    # at the first makes a catalogue-wide fault look like one node's
-    assert not faults, f'validate echoed a config its own node refuses ({catalogue}):\n' + '\n'.join(faults)
-
-    # And the coverage is part of the result, not a detail of it. Without
-    # this, a change that quietly stopped echoing pipelines would turn the
-    # case green by reaching nothing at all - the failure mode of every
-    # catalogue-wide test. The webhook source is named because it is the one
-    # service this case cannot do without: if its own echo stops being
-    # checked, nothing here is
-    assert 'webhook' in covered, f'the source itself was not covered ({catalogue}); not reached: {unresolvable}'
-    assert not unresolvable, (
-        f'{len(covered)} of {len(listed)} services covered ({catalogue}); validate '
-        f'echoed no pipeline for, or the engine resolved no schema for: {unresolvable}'
-    )

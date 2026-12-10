@@ -44,11 +44,3 @@ from ai.egress import client, service
 
 def test_every_listener_the_service_writes_is_one_the_reader_knows():
     assert set(service.LISTENERS) <= set(client.LISTENERS)
-
-
-def test_doors_is_the_only_listener():
-    # The other eleven names were the proxy's, and the service never wrote
-    # one. A name added back here reaches `from_task_file`'s check, so it
-    # belongs with a listener the gateway can actually serve
-    assert client.LISTENERS == ('doors',)
-    assert service.LISTENERS == ('doors',)

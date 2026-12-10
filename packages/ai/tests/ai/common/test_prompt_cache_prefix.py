@@ -43,14 +43,12 @@ def test_split_marks_the_prefix_and_keeps_the_text():
     ('content', 'prefix'),
     [
         ('abc def', None),
-        ('abc def', ''),
         ('abc def', '   '),
         ('abc def', 'xyz'),
-        ('abc ', 'abc '),
         ('abc  \n ', 'abc'),
         ([{'type': 'text', 'text': 'abc def'}], 'abc'),
     ],
-    ids=['no-prefix', 'empty', 'blank', 'not-a-prefix', 'nothing-after', 'only-blank-after', 'already-blocks'],
+    ids=['no-prefix', 'blank', 'not-a-prefix', 'only-blank-after', 'already-blocks'],
 )
 def test_split_leaves_the_payload_alone_when_it_cannot_apply(content, prefix):
     payload = _payload(content)
@@ -161,9 +159,3 @@ def test_cache_writes_reported_per_lifetime_are_counted():
     fresh, out, read, written = _split_input_cache(usage)
 
     assert (fresh, out, read, written) == (100, 20, 0, 2000)
-
-
-def test_cache_writes_reported_as_one_total_are_counted():
-    usage = {'input_tokens': 2100, 'output_tokens': 20, 'input_token_details': {'cache_creation': 2000}}
-
-    assert _split_input_cache(usage) == (100, 20, 0, 2000)

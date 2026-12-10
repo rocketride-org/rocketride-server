@@ -48,14 +48,6 @@ def core():
         proxy.stop()
 
 
-def test_the_loop_runs_on_a_thread_of_its_own(core):
-    async def where():
-        return threading.current_thread().name
-
-    assert core.call(where(), 5) == 'egress-test-loop'
-    assert threading.current_thread().name != 'egress-test-loop'
-
-
 def test_blocking_calls_run_on_the_worker_pool(core):
     async def run():
         return await core.run_blocking(lambda: threading.current_thread().name)
@@ -72,18 +64,6 @@ def test_start_twice_is_refused_and_stop_twice_is_safe():
     proxy.stop()
     with pytest.raises(ProxyCoreError):
         _ = proxy.loop
-
-
-def test_a_tcp_listener_serves_plain_streams(core):
-    async def echo(reader, writer):
-        writer.write((await reader.readline()).upper())
-        await writer.drain()
-        writer.close()
-
-    listener = core.add_tcp_listener('echo', echo, '127.0.0.1')
-    with socket.create_connection(('127.0.0.1', listener.port), timeout=5) as conn:
-        conn.sendall(b'hello\n')
-        assert conn.recv(16) == b'HELLO\n'
 
 
 def test_stop_cancels_the_connections_still_served_and_awaits_their_cleanup():

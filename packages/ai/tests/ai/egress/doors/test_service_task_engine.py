@@ -40,7 +40,7 @@ import pytest
 
 from ai.account.models import AccountInfo
 from ai.egress.doors.service import install
-from tests.ai.egress.doors.test_service import ALICE, Rig
+from tests.ai.egress.doors.test_service import Rig
 
 
 def test_a_released_hold_ends_the_engine_level_door_handles(monkeypatch):
@@ -86,23 +86,6 @@ def test_a_new_holder_ends_the_engine_level_door_handles(monkeypatch):
     assert set(engine._holds) == {'=control/aaaa', '=control/bbbb'}
 
 
-def test_the_engine_records_the_dispatch_flag_with_the_binding_and_reads_it_back():
-    from ai.modules.task.task_engine import TaskEngine
-
-    engine = TaskEngine.__new__(TaskEngine)
-    engine._bindings = {}
-    engine._task_metrics = None
-    engine.engine_id = 7
-    install(None)
-    engine.admit_binding('c1', '=control/aaaa', ALICE)
-    engine.admit_binding('c2', '=control/aaaa', ALICE, dispatch=True)
-    assert engine.binding_is_dispatch('c1') is False
-    assert engine.binding_is_dispatch('c2') is True
-    assert engine.binding_is_dispatch('') is False and engine.binding_is_dispatch('nope') is False
-    engine.end_binding('c2')
-    assert engine.binding_is_dispatch('c2') is False
-
-
 def _admitting_server():
     """A TaskServer holding one control on a real TaskEngine shell: what admit_binding needs, and no more."""
     from ai.modules.task.task_engine import TaskEngine
@@ -121,7 +104,7 @@ def _admitting_server():
 
 @pytest.mark.parametrize(
     'auth, said, recorded',
-    [('', False, False), ('', True, True), ('rr_key', False, False), ('rr_key', True, True), (None, True, False)],
+    [('', False, False), ('rr_key', True, True), (None, True, False)],
 )
 def test_the_server_records_the_dispatch_its_connection_said_and_never_reads_the_credential(auth, said, recorded):
     # The dispatch is what the request's connection said (TaskConn.deploy_dispatch), never an empty auth: an

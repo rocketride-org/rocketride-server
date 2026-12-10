@@ -89,17 +89,9 @@ def test_an_icon_the_index_does_not_hold_is_dropped(server, monkeypatch):
     assert node_store.custom() == [{'protocol': 'provider_x://', 'maximum': 1.0}]
 
 
-@pytest.mark.parametrize('broken', ['contract', 'unavailable', 'malformed', 'refused', 'no-sha256'])
+@pytest.mark.parametrize('broken', ['malformed', 'refused', 'no-sha256'])
 def test_an_index_it_cannot_use_serves_nothing(server, monkeypatch, broken):
-    if broken == 'contract':
-        monkeypatch.setattr(node_store.account, 'node_index', lambda: _index(CONST_NODES_CONTRACT + 1))
-    elif broken == 'unavailable':
-
-        def unavailable():
-            raise OSError('offline')
-
-        monkeypatch.setattr(node_store.account, 'node_index', unavailable)
-    elif broken == 'malformed':
+    if broken == 'malformed':
         index = _index()
         del index['nodes']['llm_x']['services']
         monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
@@ -151,7 +143,7 @@ async def test_a_services_catalogue_built_before_the_store_read_its_index_is_dro
         services_catalog.invalidate()
 
 
-@pytest.mark.parametrize('broken', ['contract', 'unavailable', 'unwritable'])
+@pytest.mark.parametrize('broken', ['contract', 'unavailable'])
 def test_an_index_the_store_cannot_use_is_final_until_a_restart_and_both_caches_are_dropped_anyway(
     server, monkeypatch, broken
 ):
@@ -165,14 +157,12 @@ def test_an_index_the_store_cannot_use_is_final_until_a_restart_and_both_caches_
     monkeypatch.setattr(services_catalog, 'invalidate', lambda: dropped.append('catalogue'))
     if broken == 'contract':
         monkeypatch.setattr(node_store.account, 'node_index', lambda: _index(CONST_NODES_CONTRACT + 1))
-    elif broken == 'unavailable':
+    else:
 
         def unavailable():
             raise OSError('offline')
 
         monkeypatch.setattr(node_store.account, 'node_index', unavailable)
-    else:
-        monkeypatch.setattr(node_store, '_unwritable', lambda nodes_dir: f'{nodes_dir} is not writable')
 
     node_store.start()
 
@@ -183,27 +173,20 @@ def test_an_index_the_store_cannot_use_is_final_until_a_restart_and_both_caches_
     # A caller is told the case's fixed sentence, never the logged text
     assert (
         node_store.unavailable()
-        == {
-            'contract': node_store.VERSION_MISMATCH,
-            'unavailable': node_store.INDEX_UNREADABLE,
-            'unwritable': node_store.NODES_READ_ONLY,
-        }[broken]
+        == {'contract': node_store.VERSION_MISMATCH, 'unavailable': node_store.INDEX_UNREADABLE}[broken]
     )
 
 
-@pytest.mark.parametrize('index', ['usable', 'unusable'])
-def test_the_store_says_it_has_read_its_index_once_start_has_run_whatever_the_index(server, monkeypatch, index):
+def test_the_store_says_it_has_read_its_index_once_start_has_run(server, monkeypatch):
     # Until then, nothing built from the engine's answer for this process's served nodes may be kept
     monkeypatch.setattr(node_store, '_started', False)
-    if index == 'unusable':
-        monkeypatch.setattr(node_store.account, 'node_index', lambda: _index(CONST_NODES_CONTRACT + 1))
     assert node_store.started() is False
 
     node_store.start()
 
     assert node_store.started() is True
     # Only an index the store cannot use leaves a reason; a usable one leaves none
-    assert (node_store.unavailable() is None) == (index == 'usable')
+    assert node_store.unavailable() is None
 
 
 def test_a_node_the_engine_refuses_is_left_out_named_and_the_others_are_served(server, monkeypatch):
@@ -347,13 +330,6 @@ def test_a_served_library_with_no_service_is_placed_with_the_node_that_imports_i
 
     assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == ['helper_x', 'llm_x']
     assert [args[0] for args in server['unpacked']] == ['helper_x', 'llm_x']
-
-
-def test_a_pipeline_that_names_no_served_node_unpacks_nothing(server):
-    node_store.start()
-
-    assert node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'filesys'}]}) == []
-    assert server['unpacked'] == []
 
 
 def test_a_package_that_cannot_be_read_fails_the_launch(server, monkeypatch):

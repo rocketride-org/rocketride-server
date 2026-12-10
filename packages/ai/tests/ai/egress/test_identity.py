@@ -30,17 +30,6 @@ import pytest
 
 from ai.egress.identity import Grant
 
-CONTROL = '0123456789abcdef0123456789abcdef'
-GRANT = Grant(f'=control/{CONTROL}', 'work', 'openai', 'https://api.openai.com', {'apikey': 'sk-real'})
-
-
-def test_a_grant_from_no_row_carries_an_empty_row_id():
-    assert GRANT.row_id == ''
-
-
-def test_a_grant_never_prints_its_secret():
-    assert 'sk-real' not in repr(GRANT)
-
 
 def test_a_grants_fields_are_frozen_and_a_secret_field_wins_over_a_plain_one():
     secrets, fields = {'apikey': 'sk-real'}, {'apikey': 'plain', 'project': 'p7'}

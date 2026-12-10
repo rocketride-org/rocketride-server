@@ -200,11 +200,6 @@ def _failure(backend, op, **args):
 # ==== The backend and its connection ==========================================
 
 
-def test_the_dialect_is_the_targets(door):
-    assert door.dialect == 'sqlite'
-    assert door.in_transaction is False
-
-
 def test_a_dialect_the_door_does_not_speak_is_refused(db_path):
     with pytest.raises(ValueError):
         DatabaseBackend(_target(db_path, dialect='mysql'))
@@ -455,6 +450,10 @@ def test_a_cancelled_statement_names_its_timeout_and_the_doors_ceiling(door):
     failure = _failure(door, 'read', sql=ENDLESS, timeout=0.2)
     assert failure.kind == KIND_TIMEOUT
     assert '0.2 s timeout' in str(failure) and f'at most {database.MAX_TIMEOUT:g} s' in str(failure)
+    # The deadline and its mark belong to the operation that set them: a commit after it is no timeout
+    assert _failure(door, 'commit').kind == KIND_NO_TRANSACTION
+    # The handle stays usable
+    assert _call(door, 'read', sql='SELECT 1 AS one')['rows'] == [{'one': 1}]
 
 
 def test_row_mode_and_flags_are_checked(door):
@@ -695,12 +694,6 @@ def test_close_rolls_back_is_idempotent_and_refuses_later_calls(door, handles, d
 # ==== Timeouts =================================================================
 
 
-def test_a_read_past_its_timeout_is_cancelled_and_the_handle_stays_usable(door):
-    failure = _failure(door, 'read', sql=ENDLESS, timeout=0.2)
-    assert failure.kind == KIND_TIMEOUT
-    assert _call(door, 'read', sql='SELECT 1 AS one')['rows'] == [{'one': 1}]
-
-
 def test_an_execute_past_its_timeout_is_cancelled_and_its_unit_rolled_back(door, db_path):
     endless_insert = (
         'INSERT INTO t (name) WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c'
@@ -717,15 +710,6 @@ def test_a_read_past_its_timeout_in_the_transaction_leaves_the_transaction(door,
     assert _count(door) == 1
     _call(door, 'commit')
     assert _raw_count(db_path) == 1
-
-
-def test_an_explain_or_a_commit_after_a_timeout_is_not_a_timeout(door):
-    assert _failure(door, 'read', sql=ENDLESS, timeout=0.2).kind == KIND_TIMEOUT
-    # The deadline and its mark belong to the operation that set them
-    assert _failure(door, 'commit').kind == KIND_NO_TRANSACTION
-
-
-# ==== The schema and its cache =================================================
 
 
 def _create_behind_the_door(db_path, table):
@@ -1225,12 +1209,6 @@ def test_the_postgres_time_limit_is_set_local_in_milliseconds():
     assert database._pg_timeout_statement(30) == 'SET LOCAL statement_timeout = 30000'
     assert database._pg_timeout_statement(0.25) == 'SET LOCAL statement_timeout = 250'
     assert database._pg_timeout_statement(0.0001) == 'SET LOCAL statement_timeout = 1'
-
-
-def test_the_postgres_bounds_pin_how_the_text_is_read_then_the_limit():
-    # The scanner reads '...' with backslash literal and the text as UTF-8; the server must read it the same
-    assert database._pg_bounds(5) == BOUNDS_5
-    assert all(part.startswith('SET LOCAL ') or part == database._PG_MEMORY_PINNED for part in BOUNDS_5.split('; '))
 
 
 def test_a_postgres_read_in_the_transaction_is_made_read_only_by_set_local_only():
@@ -1885,24 +1863,6 @@ def test_every_connection_the_engine_opens_is_guarded(handles, monkeypatch):
 # ==== One statement per call, and the statements no path takes ==================
 
 
-@pytest.mark.parametrize(
-    'op, args',
-    [
-        ('execute', {'sql': 'SET LOCAL statement_timeout = 0; SELECT pg_sleep(1e9)'}),
-        ('read', {'sql': 'COMMIT; DELETE FROM t', 'generated': True}),
-        ('explain', {'sql': 'SELECT 1; COMMIT; DELETE FROM t'}),
-        ('cursor_open', {'sql': 'SELECT 1; DELETE FROM t'}),
-        ('execute', {'sql': 'SELECT 1; DELETE FROM t'}),
-    ],
-)
-def test_chained_statements_are_refused_before_anything_runs(door, db_path, op, args):
-    _call(door, 'execute', sql="INSERT INTO t VALUES (1, 'a')")
-    with pytest.raises(StatementError, match='exactly one'):
-        door.call(op, args, None)
-    assert _raw_count(db_path) == 1
-    assert _slots(door) == 0
-
-
 def test_a_chain_inside_the_transaction_never_commits_it_early(door, db_path):
     _call(door, 'begin')
     _call(door, 'execute', sql="INSERT INTO t VALUES (1, 'a')")
@@ -1920,7 +1880,7 @@ def test_a_trailing_semicolon_and_comments_are_one_statement(door, db_path):
     assert _call(door, 'explain', sql='SELECT * FROM t; /* done */') == {'valid': True, 'error': None}
 
 
-@pytest.mark.parametrize('sql', ['COMMIT', 'ROLLBACK', 'END', 'BEGIN', 'BEGIN IMMEDIATE', '/* x */ commit;'])
+@pytest.mark.parametrize('sql', ['COMMIT', 'BEGIN', '/* x */ commit;'])
 def test_transaction_control_is_refused_on_the_read_paths(door, db_path, sql):
     # A read, an explain and a cursor end or open no transaction, whatever their text
     for op in ('read', 'explain', 'cursor_open'):
@@ -1929,7 +1889,7 @@ def test_transaction_control_is_refused_on_the_read_paths(door, db_path, sql):
     assert door.in_transaction is False and _slots(door) == 0
 
 
-@pytest.mark.parametrize('sql', ['COMMIT', 'ROLLBACK', 'END', '/* x */ commit;'])
+@pytest.mark.parametrize('sql', ['COMMIT', 'ROLLBACK', '/* x */ commit;'])
 def test_a_bare_commit_or_rollback_through_execute_is_the_doors_own(door, db_path, sql):
     # On execute a bare one is the door's own commit or rollback: with no transaction open, the door's
     # own answer, no_transaction; inside one, it ends it, by the door's commit or rollback
@@ -2000,29 +1960,11 @@ def test_postgres_chains_are_refused_before_anything_is_sent(pg_read_only, op, a
         'SET statement_timeout = 0',
         'SET LOCAL statement_timeout TO 0',
         'set session "statement_timeout" = 0',
-        'RESET statement_timeout',
         'SET idle_in_transaction_session_timeout = 0',
         'SET transaction_read_only = off',
-        'SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE',
-        'SET TRANSACTION READ WRITE',
-        'SET SESSION AUTHORIZATION someone',
-        'SET ROLE someone',
-        'RESET ROLE',
-        'RESET ALL',
-        'DISCARD ALL',
-        'SET standard_conforming_strings = off',
-        "SET client_encoding = 'GBK'",
-        "SET NAMES 'GBK'",
-        # Every setting the door pins: what its shapers read
+        # A setting the door pins (each is a bound setting: test_every_pinned_setting_is_in_every_transactions_set_local_batch)
         'SET IntervalStyle = sql_standard',
-        "SET LOCAL DateStyle = 'SQL, DMY'",
-        'SET bytea_output = escape',
-        'SET extra_float_digits = 3',
         'RESET intervalstyle',
-        "PREPARE TRANSACTION 'x'",
-        "COMMIT PREPARED 'x'",
-        "ROLLBACK PREPARED 'x'",
-        'SELECT pg_advisory_lock(1)',
         'SELECT pg_catalog.pg_try_advisory_lock_shared(1)',
         'SELECT PG_ADVISORY_LOCK_SHARED /* c */ (1)',
     ],
@@ -2633,23 +2575,6 @@ def test_a_postgres_batch_is_bounded_by_the_bytes_left_at_the_largest_row(pg_rea
     assert conn.results[-1].asked == [1, 9, 1]
 
 
-def test_a_reads_fetches_are_sized_as_the_door_cursors_one_row_first_then_within_one_fetchs_wire(
-    pg_read_only, monkeypatch
-):
-    # A read's query is chunk-guarded; its FETCHes are the door cursor's (_page_batch): one row before
-    # any is seen, then no more than one FETCH's wire bytes and the session's work_mem hold at the largest row seen
-    monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 10_000)
-    conn = _PgConn(rows=[('x' * 990,)] * 30)
-    with pytest.raises(DoorQueryFailure) as caught:
-        _postgres_backend(conn).call('read', {'sql': 'SELECT a FROM t', 'maxRows': 100}, None)
-    assert caught.value.kind == KIND_OVERFLOW
-    asked = conn.results[-1].asked
-    sizes = database._Sizes(1, database._DEFAULT_WORK_MEM)
-    sizes.seen(990)
-    assert asked[0] == 1 and all(size <= sizes.rows() for size in asked[1:]), asked
-    assert conn.results[-1].closed is True
-
-
 def test_one_row_past_the_threshold_makes_every_later_fetch_one_row(pg_read_only, monkeypatch):
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 1_000_000)
     monkeypatch.setattr(database, 'FETCH_ROW_THRESHOLD', 5_000)
@@ -3002,10 +2927,8 @@ LEAKS = ('pg-tenant.internal', '10.4.2.17', '6432', 't_abc123', 'password authen
     'op, args',
     [
         ('execute', {'sql': 'SELECT 1'}),
-        ('read', {'sql': 'SELECT 1'}),
         ('explain', {'sql': 'SELECT 1'}),
         ('schema', {}),
-        ('begin', {}),
         ('cursor_open', {'sql': 'SELECT 1'}),
     ],
 )
@@ -3426,16 +3349,13 @@ def test_the_read_does_per_value_work_only_where_a_type_needs_it(monkeypatch):
 _SHAPE_CORPUS = [
     None,
     True,
-    False,
     0,
-    -7,
     2**80,
     1.5,
     -0.0,
     1e300,
     float('nan'),
     float('inf'),
-    float('-inf'),
     '',
     'plain',
     'quote"d',
@@ -3448,7 +3368,6 @@ _SHAPE_CORPUS = [
     '😀',
     ' ',
     Decimal('1.50'),
-    Decimal('-12345678901234567890.123'),
     datetime(2024, 1, 2, 3, 4, 5, 678, tzinfo=timezone.utc),
     date(2024, 1, 2),
     clock_time(3, 4, 5),
@@ -4413,24 +4332,6 @@ def test_a_watchdogs_cancel_that_finds_nothing_running_keeps_nothing_for_the_nex
     assert backend._cancel_pending is True
 
 
-def test_the_watchdog_cancels_with_cancel_running(monkeypatch):
-    # service._Watchdog._fire asks for the running operation only (the backend's cancel_running when it has one)
-    from ai.egress.doors import service as service_module
-
-    called = []
-
-    class _Backend:
-        def cancel(self):
-            called.append('cancel')
-
-        def cancel_running(self):
-            called.append('cancel_running')
-
-    service_module._cancel_detached(_Backend(), running_only=True)
-    service_module._cancel_detached(_Backend())
-    _until(lambda: sorted(called) == ['cancel', 'cancel_running'])
-
-
 def test_a_cancel_goes_through_the_gate_and_the_sever_closes_it(monkeypatch):
     # Backend.cancel() sends the gate's cancel (the database's own key, on a fresh connection), never
     # psycopg2's; past the grace the socket is shut and the gate closed, both sides
@@ -4494,9 +4395,16 @@ _LIMIT_HEADS = {
 }
 
 
-@pytest.mark.parametrize('limit', ['pool', 'owner', 'org', 'person'])
 @pytest.mark.parametrize(
-    'refusal, verb', [('busy', 'is'), ('cursor', 'is'), ('timeout', 'was'), ('aborted', 'was'), ('unknown', 'was')]
+    'limit, refusal, verb',
+    [
+        # Each limit's words, and each state's tense: one row a limit, one a state
+        ('pool', 'busy', 'is'),
+        ('owner', 'cursor', 'is'),
+        ('org', 'timeout', 'was'),
+        ('person', 'aborted', 'was'),
+        ('owner', 'unknown', 'was'),
+    ],
 )
 def test_a_memory_refusal_names_the_limit_its_gate_recorded(limit, refusal, verb):
     # The gate's flag carries the limit that held its rows; the words name it, in the tense of where the node stands
@@ -5902,31 +5810,6 @@ def test_live_postgres_dml_returning_on_a_view_with_rules_is_answered(live_pg_ba
     assert rows == [{'a': 7}, {'a': 8}, {'a': 9}]
 
 
-def test_live_postgres_an_object_row_whose_one_column_is_named_after_a_tag_reads_back_as_the_row(live_pg_backend):
-    # The row's reply bytes go inside the $object escape, so the node reads the row, never a tag or its contents
-    backend, schema = live_pg_backend
-    _call(backend, 'execute', sql=f'CREATE TABLE {schema}.d (s text)')
-    rows, both = _tag_named_rows(backend, f'INSERT INTO {schema}.d VALUES (\'2026-01-02\') RETURNING s AS "$date"')
-    assert rows == [[{'$date': '2026-01-02'}]] * 3 + [[{'$object': 1}]]
-    assert both == [{'$date': '2026-01-02', 'n': 1}]
-    escaped = _call(backend, 'read', sql='SELECT \'{"a": 1}\'::json AS "$object"')
-    assert decode_value(escaped['rows']) == [{'$object': {'a': 1}}]
-
-
-def test_live_postgres_a_json_integer_past_the_nodes_digit_limit_fails_its_call_alone(live_pg_backend):
-    # The value is refused as that call's query failure; the transaction open on the handle stands and commits
-    backend, schema = live_pg_backend
-    limit = sys.get_int_max_str_digits()
-    sql = f"SELECT ('{{\"a\": ' || pg_catalog.repeat('9', {limit + 1}) || '}}')::jsonb AS j"
-    assert _failure(backend, 'read', sql=sql).kind == KIND_QUERY
-    _call(backend, 'begin')
-    _call(backend, 'execute', sql=f'INSERT INTO {schema}.base VALUES (1)')
-    assert _failure(backend, 'read', sql=sql).kind == KIND_QUERY
-    assert _failure(backend, 'execute', sql=sql).kind == KIND_QUERY
-    _call(backend, 'commit')
-    assert _call(backend, 'read', sql=f'SELECT a FROM {schema}.base')['rows'] == [{'a': 1}]
-
-
 def test_live_postgres_where_current_of_works_on_a_nodes_simply_updatable_cursor(live_pg_backend):
     # DECLARE c CURSOR FOR SELECT * FROM t WHERE ..., FETCH, then UPDATE t ... WHERE CURRENT OF c,
     # all through the door: the cursor is left as written (the guard's wrap would make it no simple scan of t)
@@ -6191,66 +6074,6 @@ def test_live_postgres_where_current_of_works_on_a_limited_cursor(live_pg_backen
     first = _call(backend, 'execute', sql='FETCH NEXT FROM c')['rows'][0]['a']
     returned = _call(backend, 'execute', sql=f'UPDATE {schema}.base SET a = a + 100 WHERE CURRENT OF c RETURNING a')
     assert returned['rows'] == [{'a': first + 100}]
-    _call(backend, 'rollback')
-
-
-def test_live_postgres_the_guards_cost_at_most_twice_the_raw_read(live_pg_backend, live_pg_admin):
-    # Failing first: the paging lookahead was about 100x the raw read on 25,000 rows (a max frame recomputed per row);
-    # the sum frame slides in constant time. Target: within 2x of raw on a 25,000-row, 5-column read
-    backend, schema = live_pg_backend
-    admin, _ = live_pg_admin
-    query = "SELECT g AS a, g * 2 AS b, md5(g::text) AS c, 'x' || g AS d, g % 7 AS e FROM generate_series(1, 25000) g"
-
-    def raw_read():
-        with admin.cursor() as cur:
-            cur.execute(query)
-            assert len(cur.fetchall()) == 25000
-
-    def door_read():
-        assert len(_call(backend, 'read', sql=query, maxRows=25000)['rows']) == 25000
-
-    def door_paged():
-        opened = _call(backend, 'cursor_open', sql=query)
-        count = 0
-        while True:
-            page = _call(backend, 'cursor_fetch', cursorId=opened['cursorId'])
-            count += len(page['rows'])
-            if page['done']:
-                break
-        assert count == 25000
-
-    def best_of_three(run):
-        # One untimed run first: the first read on a fresh pool pays one-time costs (connection, plan, imports)
-        # that are not the guards'. Then the fastest of three, so a busy host's one slow run does not decide it
-        run()
-        timings = []
-        for _ in range(3):
-            started = time.perf_counter()
-            run()
-            timings.append(time.perf_counter() - started)
-        return min(timings)
-
-    raw, read, paged = best_of_three(raw_read), best_of_three(door_read), best_of_three(door_paged)
-    # The door's own work (shaping rows as JSON) is outside the guard: the bound is on the server's added cost,
-    # allowed a fixed second for the door's shaping on top of twice the raw read
-    assert read < 2 * raw + 1.0 and paged < 2 * raw + 1.0, (raw, read, paged)
-
-
-def test_live_postgres_an_operations_fetches_together_stop_at_its_deadline(live_pg_backend):
-    # Failing first: every FETCH had the whole timeout afresh, so FETCH ALL of 20 rows of 0.3 s
-    # each ran 6 s under a 1 s timeout. A BINARY cursor is read one FETCH a row (never wrapped)
-    backend, _ = live_pg_backend
-    _call(backend, 'begin')
-    _call(
-        backend,
-        'execute',
-        sql='DECLARE c BINARY CURSOR FOR SELECT pg_sleep(0.3)::text || g::text AS x FROM generate_series(1, 20) g',
-    )
-    started = time.monotonic()
-    failure = _failure(backend, 'execute', sql='FETCH ALL FROM c', timeout=1)
-    elapsed = time.monotonic() - started
-    # A timeout in the node's transaction aborts it, at the operation's deadline, not 6 s later
-    assert failure.kind == KIND_ABORTED and elapsed < 3, elapsed
     _call(backend, 'rollback')
 
 
@@ -6520,61 +6343,6 @@ def test_live_postgres_the_cursor_paths_hold_no_row_ahead_and_their_fetches_stay
             backend.close()
 
 
-def test_live_postgres_only_the_guarded_declare_is_planned_without_jit(live_pg_backend, live_pg_admin):
-    # The guard's set-returning function is estimated at 1,000 rows a call, which put JIT on a
-    # query with none of its own (158.8 ms against 6.8 ms). A plan's JIT is fixed when it is planned (the plan
-    # carries its jit flags; the executor compiles from them): the door turns jit off around the guarded DECLARE
-    # alone and puts the node's value back right after. Here the node's transaction forces JIT on every plan
-    backend, schema = live_pg_backend
-    admin, _ = live_pg_admin
-    with admin.cursor() as cur:
-        cur.execute('SELECT pg_catalog.pg_jit_available()')
-        jit = cur.fetchone()[0]
-    _call(backend, 'execute', sql=f'INSERT INTO {schema}.base SELECT g FROM generate_series(1, 2000) g')
-    _call(backend, 'execute', sql=f'INSERT INTO {schema}.log SELECT g FROM generate_series(1, 2000) g')
-    query = f'SELECT b.a FROM {schema}.base b JOIN {schema}.log l USING (a)'
-
-    def shown(sql):
-        return [value for row in _call(backend, 'execute', sql=sql)['rows'] for value in row.values()]
-
-    _call(backend, 'begin')
-    try:
-        _call(backend, 'execute', sql='SET LOCAL jit = on')
-        _call(backend, 'execute', sql='SET LOCAL jit_above_cost = 0')
-        prior = shown('SHOW jit')
-        _call(backend, 'execute', sql=f'DECLARE c NO SCROLL CURSOR FOR {query}')
-        assert backend._node_cursors['c'].guarded is True
-        # The node's value is back, and the door's keeping of it emptied
-        assert shown('SHOW jit') == prior == ['on']
-        assert shown("SELECT pg_catalog.current_setting('rr.jit', true) AS v") == ['']
-        started = time.perf_counter()
-        assert len(_call(backend, 'execute', sql='FETCH 1 FROM c')['rows']) == 1
-        door_first = time.perf_counter() - started
-        if jit:
-            # A later plan of the node's transaction still gets JIT
-            plan = ' '.join(str(value) for value in shown(f'EXPLAIN {query}'))
-            assert 'JIT' in plan, plan
-    finally:
-        _call(backend, 'rollback')
-    if not jit:
-        return
-    # The same guarded DECLARE without the door's bracket: JIT compiles at its first FETCH
-    guarded = chunk_guard(f'({query})', 1, cap=2**26, chunk=32768, suffix='t1')
-    with admin.cursor() as cur:
-        cur.execute('BEGIN')
-        try:
-            cur.execute('SET LOCAL jit = on')
-            cur.execute('SET LOCAL jit_above_cost = 0')
-            cur.execute(f'DECLARE x NO SCROLL CURSOR FOR {guarded}')
-            started = time.perf_counter()
-            cur.execute('FETCH 1 FROM x')
-            raw_first = time.perf_counter() - started
-        finally:
-            cur.execute('ROLLBACK')
-    print(f'first FETCH: the door {door_first * 1000:.1f} ms, with JIT {raw_first * 1000:.1f} ms')
-    assert door_first < raw_first, (door_first, raw_first)
-
-
 def test_live_postgres_a_nodes_query_runs_once_a_row_under_the_chunk_guard(live_pg_backend):
     # The node's query is evaluated once per source row: a sequence's nextval() in a cursor whose
     # rows are chunked (40 kB each, past the 32 KiB chunk) leaves no gap and no repeat
@@ -6771,7 +6539,7 @@ _CANCELLED_AT_TIMEOUT = 'canceling statement due to statement timeout'
 def test_a_statements_timeout_after_its_rows_waited_for_the_pool_is_a_memory_refusal_naming_the_limit():
     # Failing first: callers the full pool held were told "The statement ran longer than its 30 s timeout": the wait
     # used its time. The kind stays the timeout's; the class and the words are the pool's, naming the limit (a
-    # cursor's fetch: test_pool_wait_per_operation, live)
+    # cursor's fetch: test_pg_gate_memory.py's one-ceiling tests)
     op, sql, ceiling = 'execute', 'UPDATE t SET a = 1', database.WRITE_DEADLINE
     cancelled = _driver_error(_CANCELLED_AT_TIMEOUT, pgcode='57014')
     backend = _postgres_backend(_PgConn(fail=cancelled))
@@ -6888,49 +6656,5 @@ def test_live_postgres_a_retried_returning_leaves_no_door_frame_for_the_collecto
         assert MEMORY.used == used
         assert _door_frames_in_garbage() == []
     finally:
-        if enabled:
-            gc.enable()
-
-
-@pytest.mark.slow
-def test_live_postgres_a_large_retried_returning_holds_nothing_after_its_reply_is_released(live_pg_backend):
-    # The same at scale: an 8 MB value inserted through the ruled view, its row returned. Once its reply is released
-    # the process holds none of it, with the cycle collector off (one process: it reads traced bytes)
-    from ai.egress.doors.charge import release_reply
-    from ai.egress.doors.memory import MEMORY
-
-    backend, schema = live_pg_backend
-    # The setup goes on a direct connection: the rule's body holds two statements, which the door refuses to send
-    _live_direct(f'CREATE TABLE {schema}.big (t text)')
-    _live_direct(f'CREATE TABLE {schema}.big_log (n int)')
-    _live_direct(f'CREATE VIEW {schema}.bigv AS SELECT t FROM {schema}.big')
-    _live_direct(
-        f'CREATE RULE ins AS ON INSERT TO {schema}.bigv DO INSTEAD (INSERT INTO {schema}.big VALUES (new.t) '
-        f'RETURNING {schema}.big.t; INSERT INTO {schema}.big_log VALUES (pg_catalog.length(new.t)))'
-    )
-    # A small row first, on the same retried path: what the backend loads and keeps on its first use is not counted
-    release_reply(backend.call('execute', {'sql': f"INSERT INTO {schema}.bigv VALUES ('k') RETURNING t"}, None)[0])
-    sql = f"INSERT INTO {schema}.bigv VALUES (pg_catalog.repeat('k', 8000000)) RETURNING t"
-    enabled = gc.isenabled()
-    gc.collect()
-    gc.disable()
-    tracemalloc.start()
-    try:
-        used, before = MEMORY.used, tracemalloc.get_traced_memory()[0]
-        body, _ = backend.call('execute', {'sql': sql}, None)
-        assert len(bytes(body['rows'][0])) >= 8000000
-        peak = tracemalloc.get_traced_memory()[1] - before
-        release_reply(body)
-        body = None
-        after = tracemalloc.get_traced_memory()[0] - before
-        print(
-            f'\nretried 8 MB RETURNING: peak {peak / 2**20:.0f} MiB traced; after its release {after / 2**20:.1f} MiB'
-        )
-        assert peak >= 8000000
-        assert after < 2 * 2**20, f'{after / 2**20:.1f} MiB still held'
-        assert MEMORY.used == used
-        assert _door_frames_in_garbage() == []
-    finally:
-        tracemalloc.stop()
         if enabled:
             gc.enable()

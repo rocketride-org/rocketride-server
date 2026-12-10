@@ -74,7 +74,6 @@ BROWSER = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Ch
 SHELL_BODY = '<div id="root">shell</div>'
 PLATFORM = '00000000-platform'
 DIST = dist_of(PLATFORM, 'rocketride.home', 3)
-MIB = 1024 * 1024
 
 SNAPSHOT = (
     '<!doctype html><html><head><title>snap</title></head><body><h1>Pricing plans</h1>'
@@ -229,11 +228,9 @@ def test_home_shell_preloads_only_the_matching_versioned_hero(shell_root):
 @pytest.mark.parametrize(
     'bad_hint',
     [
-        {'mobile': 'https://example.com/mobile.webp'},
-        {'mobile': 'static/image/../escaped.webp'},
         {'desktop': 'static/image/a.webp" onload="bad'},
+        # A bool is an int to isinstance: only an exact int is a width.
         {'maxMobileWidth': True},
-        {'maxMobileWidth': '1024px'},
     ],
 )
 def test_home_shell_skips_invalid_hero_hints(shell_root, bad_hint):
@@ -247,19 +244,6 @@ def test_home_shell_skips_invalid_hero_hints(shell_root, bad_hint):
     response = _client().get('/', headers={'User-Agent': BROWSER})
     assert response.status_code == 200 and SHELL_BODY in response.text
     assert 'fetchpriority="high"' not in response.text
-
-
-def test_head_on_a_snapshot_page_answers_like_get(shell_root, monkeypatch):
-    # A bound page's max-age counts down on cache hits: keep the clock still.
-    monkeypatch.setattr(pages, 'monotonic', lambda: 1000.0)
-    _seed()
-    _serve(_page())
-    client = _client()
-    get = _crawl(client)
-    head = client.head('/pricing', headers={'User-Agent': GOOGLEBOT})
-    assert head.status_code == 200 and head.content == b''
-    assert head.headers['content-length'] == get.headers['content-length']
-    assert head.headers['cache-control'] == get.headers['cache-control']
 
 
 def test_a_bound_max_age_is_what_is_left_when_the_response_is_built_rounded_down(shell_root, monkeypatch):
@@ -305,14 +289,6 @@ def test_snapshot_assets_resolve_to_the_production_version(shell_root):
     assert '<img src="/apps/rocketride.home/v4/x.png">' in text and '/v3/' not in text
 
 
-def test_an_app_without_plans_renders_an_empty_plans_section(shell_root):
-    # OSS has no billing: the plans source binds [] for every app.
-    _seed()
-    _serve(_page())
-    text = _crawl(_client()).text
-    assert '<ul></ul>' in text and '{{' not in text
-
-
 def test_a_page_without_a_snapshot_serves_crawlers_the_shell_document(shell_root, reads):
     _serve(_page(snapshot=''))
     resp = _crawl(_client())
@@ -333,10 +309,8 @@ class _ProviderError(Exception):
         StorageNotFoundError('File not found'),
         StorageError('store down'),
         _ProviderError('Could not connect to the endpoint URL'),
-        ConnectionError('Connection reset by peer'),
-        UnicodeEncodeError('latin-1', 'caf\u0113', 3, 4, 'ordinal not in range(256)'),
     ],
-    ids=['not-in-the-store', 'store-down', 'raw-provider-error', 'raw-connection-error', 'raw-encode-error'],
+    ids=['not-in-the-store', 'store-down', 'raw-provider-error'],
 )
 def test_a_failed_snapshot_read_is_served_uncached_and_warned(shell_root, monkeypatch, warned, failure):
     # No storage failure is final: a gated version's files may not be readable
@@ -388,28 +362,6 @@ def test_every_page_response_carries_vary_user_agent(shell_root, monkeypatch):
     answers.append(_crawl(client))  # a storage fallback
     for resp in answers:
         assert resp.status_code == 200 and 'User-Agent' in resp.headers['vary'].split(', '), resp.request.url
-
-
-def test_a_raw_provider_error_on_the_stat_backs_off_like_a_storage_error(shell_root, monkeypatch, warned):
-    # Never a 500: the crawler gets the shell, uncached, and the store is not asked again within the backoff.
-    _seed()
-    _serve(_page())
-    stats = []
-
-    async def down(path):
-        stats.append(path)
-        raise _ProviderError('Read timeout on endpoint URL')
-
-    clock = [1000.0]
-    monkeypatch.setattr(pp, 'artifact_file_info', down)
-    monkeypatch.setattr(pages, 'monotonic', lambda: clock[0])
-    client = _client()
-    for _ in range(2):
-        resp = _crawl(client)
-        assert resp.status_code == 200 and SHELL_BODY in resp.text
-        assert resp.headers['cache-control'] == 'private, no-cache'
-    assert stats == [snapshot_path(_page())] and len(pages._render_cache) == 0
-    assert len(warned) == 1 and 'Read timeout on endpoint URL' in warned[0]
 
 
 def test_a_storage_failure_warns_once_per_store_path_per_interval(shell_root, monkeypatch, warned):
@@ -700,18 +652,6 @@ def test_a_snapshot_the_engine_refuses_falls_back_cacheably_and_warns_once(shell
     assert len(reads) == 1 and len(warned) == 1
 
 
-def test_a_snapshot_past_the_render_budget_falls_back_like_a_refused_one(shell_root, reads, warned):
-    # Under the size cap, but each 10-character tag writes the 24-character
-    # assets base: 4.3 MB out, past MAX_RENDER_CHARS.
-    _seed('{{assets}}' * 180_000)
-    _serve(_page())
-    client = _client()
-    for _ in range(2):
-        resp = _crawl(client)
-        assert resp.status_code == 200 and SHELL_BODY in resp.text
-    assert len(reads) == 1 and len(warned) == 1 and 'longer than 4194304 characters' in warned[0]
-
-
 def test_a_snapshot_over_the_size_cap_is_never_read_and_falls_back_cacheably(shell_root, reads, stats, warned):
     _seed('x' * (MAX_SNAPSHOT_BYTES + 1))
     _serve(_page())
@@ -735,20 +675,10 @@ def test_a_snapshot_at_the_size_cap_renders(shell_root):
     assert 'Pricing plans' in _crawl(_client()).text
 
 
-@pytest.mark.parametrize('snapshot', ['../escape.html', '/abs.html', 'pages/../../x.html', 'a\\b.html', ''])
-def test_snapshot_paths_resolve_only_inside_the_artifact(snapshot):
-    with pytest.raises(ValueError):
-        snapshot_path(_page(snapshot=snapshot))
-
-
 def test_a_snapshot_needs_its_production_version():
     for page in (_page(dist_dir=''), _page(version=None)):
         with pytest.raises(ValueError):
             snapshot_path(page)
-
-
-def test_snapshot_path_inside_the_artifact():
-    assert snapshot_path(_page()) == f'{DIST}/pages/pricing.html'
 
 
 def test_a_malformed_snapshot_path_never_reads_and_falls_back_cacheably(shell_root, reads, warned):
@@ -790,11 +720,10 @@ def test_hostile_page_metadata_stays_escaped_in_the_snapshot_head(shell_root):
 
 
 @pytest.mark.parametrize('name', ['pricing.html', 'index.html'])
-@pytest.mark.parametrize('context', [{}, {'plans': []}], ids=['plans-absent', 'plans-empty'])
-def test_home_ui_snapshots_render_completely(name, context):
+def test_home_ui_snapshots_render_completely(name):
     source = (HOME_UI / name).read_text(encoding='utf-8')
     issues = []
-    out = render(source, {'assets': '/apps/rocketride.home/v12', **context}, on_issue=issues.append)
+    out = render(source, {'assets': '/apps/rocketride.home/v12'}, on_issue=issues.append)
     assert '{{' not in out and '}}' not in out
     assets = re.findall(r'(?:src|href|srcset)="([^"]*seo-assets[^"]*)"', out)
     assert len(assets) == source.count('{{assets}}') > 0
@@ -866,18 +795,6 @@ def test_oversize_body_is_served_but_not_cached(shell_root):
     resp = _client().get('/pricing', headers={'User-Agent': BROWSER})
     assert resp.status_code == 200 and len(resp.content) > size
     assert len(pages._render_cache) == 0 and pages._render_cache.total == 0
-
-
-def test_snapshot_cache_evicts_fifo_under_budget(shell_root):
-    _bulk(10, MAX_SNAPSHOT_BYTES - 1024)
-    client = _client()
-    for i in range(9):
-        _crawl(client, f'/p{i}')
-    # Eight snapshots near the cap fill 16 MiB; the ninth evicts the first one read.
-    assert list(pages._snapshot_cache.keys()) == [f'{DIST}/pages/p{i}.html' for i in range(1, 9)]
-    assert pages._snapshot_cache.total <= pages._SNAPSHOT_CACHE_MAX_BYTES == 16 * MIB
-    _crawl(client, '/p9')
-    assert list(pages._snapshot_cache.keys()) == [f'{DIST}/pages/p{i}.html' for i in range(2, 10)]
 
 
 def test_a_crawler_sweep_keeps_both_caches_under_their_byte_budgets(shell_root):

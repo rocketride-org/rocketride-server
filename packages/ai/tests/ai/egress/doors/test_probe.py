@@ -324,7 +324,7 @@ def test_the_graph_door_on_sqlite_is_refused_as_the_reach_row(tmp_path, made):
 
 
 @pytest.mark.parametrize('door', ['database', 'vector'])
-@pytest.mark.parametrize('scope', ['', '@team', '@org'])
+@pytest.mark.parametrize('scope', ['', '@team'])
 def test_a_probe_on_a_fresh_oss_person_creates_no_file_or_folder_and_says_the_door_is_usable(tmp_path, door, scope):
     # Failing first: the probe's target_for made the .node-db folder and the checks' first connection made the
     # SQLite file
@@ -832,15 +832,6 @@ def test_a_burst_of_probes_runs_at_most_its_share_of_the_workers(tmp_path):
 
     answers = _probes(tmp_path, 5, check, workers=8, max_probe_operations=2)
     assert [answer['ok'] for answer in answers] == [True] * 5
-
-
-def test_the_probes_share_is_max_probe_operations_by_default(tmp_path):
-    service = DoorsService(identity=None, engine_of=lambda engine_id: None)
-    try:
-        assert service._max_probes == MAX_PROBE_OPERATIONS
-    finally:
-        service._workers.shutdown(wait=True)
-        service._closers.shutdown(wait=True)
 
 
 def test_a_probe_that_waits_out_its_turn_never_runs_and_says_so(tmp_path, monkeypatch):

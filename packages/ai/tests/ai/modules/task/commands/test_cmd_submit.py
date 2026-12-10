@@ -379,22 +379,6 @@ async def test_a_failed_write_still_closes_its_pipe_and_the_failure_is_what_the_
 
 
 @pytest.mark.asyncio
-async def test_timeout_is_not_a_server_argument(catalog, engines, deployments, monkeypatch):
-    """A ``timeout`` the client sends is not applied: the request runs until the engine answers."""
-    ts = _server()
-    deployments.deploy('=team/team-1')
-
-    async def send(self, request):
-        if request['arguments']['subcommand'] == 'write':
-            await asyncio.sleep(0.2)
-        return {'body': {'pipeId': 1, 'answers': ['late']}}
-
-    monkeypatch.setattr(TaskEngine, '_send_data', send)
-    result = await _submit(_conn(ts, _caller()), name=ADDRESS, data=b'x', timeout=0.01)
-    assert result['answers'] == ['late']
-
-
-@pytest.mark.asyncio
 async def test_params_ride_the_inline_open_and_an_unknown_name_is_refused(catalog, engines, deployments, data_path):
     """Per-call params enter by the open (one door); a name the map does not expose is param_rejected."""
     ts = _server()

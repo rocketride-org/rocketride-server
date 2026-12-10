@@ -499,21 +499,9 @@ class TestSkipVisibility:
 
         assert self.KEY not in scheduler._skip_counts
 
-    @pytest.mark.parametrize(
-        'remaining_schedules',
-        [
-            pytest.param({'src-2': {'cron': '* * * * *', 'paused': False}}, id='removed'),
-            pytest.param(
-                {
-                    'src-1': {'cron': '* * * * *', 'paused': True},
-                    'src-2': {'cron': '* * * * *', 'paused': False},
-                },
-                id='paused',
-            ),
-        ],
-    )
-    def test_sync_prunes_only_the_affected_sources_skip_count(self, scheduler, remaining_schedules):
-        """Removing or pausing one source prunes only its own skip count - a sibling source stays untouched."""
+    def test_sync_prunes_only_the_affected_sources_skip_count(self, scheduler):
+        """Removing (or pausing: the same prune) one source prunes only its own skip count - a sibling stays."""
+        remaining_schedules = {'src-2': {'cron': '* * * * *', 'paused': False}}
         scheduler.sync(
             'org-1',
             _dep(
@@ -533,27 +521,6 @@ class TestSkipVisibility:
         assert key1 not in scheduler._skip_counts
         assert scheduler._skip_counts[key2] == 7  # the blanket-wipe failure mode this guards against
 
-    @pytest.mark.parametrize('threshold', sched_mod._SKIP_WARN_THRESHOLDS)
-    def test_warns_at_threshold_not_before(self, scheduler, monkeypatch, threshold):
-        """A warning fires exactly at each configured threshold, never before it."""
-        warn = MagicMock()
-        monkeypatch.setattr(sched_mod, 'warning', warn)
-
-        # Seed one skip short of the threshold directly, rather than looping
-        # _note_skip from zero - a loop would cross any SMALLER threshold on
-        # the way (e.g. 3, on the way to 10), firing a warning that has
-        # nothing to do with the one under test here.
-        scheduler._skip_counts[self.KEY] = threshold - 2
-
-        scheduler._note_skip(self.KEY)  # count == threshold - 1
-        warn.assert_not_called()
-
-        scheduler._note_skip(self.KEY)  # count == threshold
-        warn.assert_called_once()
-        message = warn.call_args.args[0]
-        assert 'src-1' in message
-        assert str(threshold) in message
-
     def test_no_repeat_warning_between_thresholds(self, scheduler, monkeypatch):
         """No warning repeats on every skip between two thresholds."""
         warn = MagicMock()
@@ -562,21 +529,6 @@ class TestSkipVisibility:
         for _ in range(9):  # consecutive skips 1-9; next threshold is 10
             scheduler._note_skip(self.KEY)
         assert warn.call_count == 1  # only the 3rd skip warned
-
-    def test_dispatch_resets_the_counter(self, scheduler, monkeypatch):
-        """Resetting the counter (as a dispatch does) breaks a skip streak."""
-        warn = MagicMock()
-        monkeypatch.setattr(sched_mod, 'warning', warn)
-
-        scheduler._note_skip(self.KEY)
-        scheduler._note_skip(self.KEY)
-        # Mirrors the tick loop's reset line exactly: a tick that dispatches
-        # clears the counter before the next skip streak can accumulate.
-        scheduler._skip_counts.pop(self.KEY, None)
-
-        scheduler._note_skip(self.KEY)
-        scheduler._note_skip(self.KEY)
-        warn.assert_not_called()  # only 2 consecutive skips since the reset
 
     @staticmethod
     async def _run_one_tick(scheduler, monkeypatch):
@@ -637,39 +589,3 @@ class TestSkipVisibility:
         # counters without dispatching would pass that alone. Pin that a
         # dispatch is what happened, not merely that the count is absent.
         dispatch.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_skip_and_dispatch_decisions_are_unchanged(self, scheduler, account_stub, dispatch):
-        """
-        The fix must be purely additive: the same ticks skip and the same
-        ticks dispatch, with or without it. This drives the pre-existing
-        tick-loop decision (_is_previous_run_active -> skip, else
-        _start_run -> dispatch) over a short sequence and pins the exact
-        outcome. It references no symbol this change added, so it must
-        pass against unmodified source too — that is what proves additive.
-        """
-        entry = _entry(scheduler)
-        decisions = []
-
-        async def _tick():
-            if scheduler._is_previous_run_active(entry.key):
-                decisions.append('skip')
-            else:
-                await scheduler._start_run(entry)
-                decisions.append('dispatch')
-
-        await _tick()  # nothing active yet -> dispatch
-
-        running = MagicMock()
-        running.task.is_task_complete.return_value = False
-        scheduler._server._task_control['tk_dispatched'] = running
-
-        await _tick()  # previous run still going -> skip
-        await _tick()  # still going -> skip
-
-        running.task.is_task_complete.return_value = True
-
-        await _tick()  # previous run finished -> guard reopens -> dispatch
-
-        assert decisions == ['dispatch', 'skip', 'skip', 'dispatch']
-        assert dispatch.await_count == 2

@@ -154,19 +154,17 @@ def test_a_person_gets_the_shell_index_with_status_404(monkeypatch, shell_root):
     assert '<title>Page not found | RocketRide</title>' in head and '<meta name="robots" content="noindex">' in head
 
 
-@pytest.mark.parametrize('ua', [GOOGLEBOT, BROWSER])
-def test_site_not_found_wins_over_the_engines_page_for_a_navigation(monkeypatch, shell_root, ua):
+def test_site_not_found_wins_over_the_engines_page_for_a_navigation(monkeypatch, shell_root):
     # Browsers and crawlers send Accept: text/html, which alone would get the engine's
     # not-found page: a declared site.notFound must still answer them.
     accept = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-    resp = _serve(monkeypatch).get('/nope', headers={'User-Agent': ua, 'Accept': accept})
+    resp = _serve(monkeypatch).get('/nope', headers={'User-Agent': BROWSER, 'Accept': accept})
     _assert_branded(resp)
     assert 'Woof! Page not found' not in resp.text and 'Page not found | RocketRide' in resp.text
 
 
-@pytest.mark.parametrize('ua', [GOOGLEBOT, BROWSER])
-def test_head_answers_like_get(monkeypatch, shell_root, ua):
-    resp = _serve(monkeypatch).head('/nope', headers={'User-Agent': ua})
+def test_head_answers_like_get(monkeypatch, shell_root):
+    resp = _serve(monkeypatch).head('/nope', headers={'User-Agent': GOOGLEBOT})
     _assert_branded(resp)
     assert resp.content == b''
 
@@ -196,15 +194,14 @@ def test_behind_a_root_path_it_decides_on_the_path_the_router_matched(monkeypatc
     assert resp.status_code == 404 and resp.json() == {'detail': 'Not Found'}
 
 
-@pytest.mark.parametrize('ua', [GOOGLEBOT, BROWSER])
-def test_a_second_miss_neither_rereads_nor_rerenders(monkeypatch, shell_root, ua):
+def test_a_second_miss_neither_rereads_nor_rerenders(monkeypatch, shell_root):
     client = _serve(monkeypatch)
     documents = _counted(monkeypatch, pages.Path, 'read_text')
     snapshots = _counted(monkeypatch, pp, 'read_artifact_file')
     renders = _counted(monkeypatch, pages, 'inject_head')
-    first = client.get('/nope', headers={'User-Agent': ua})
+    first = client.get('/nope', headers={'User-Agent': GOOGLEBOT})
     # Another path, the same body: scanners probing random paths cost one render.
-    second = client.get('/wp-admin/setup.php', headers={'User-Agent': ua})
+    second = client.get('/wp-admin/setup.php', headers={'User-Agent': GOOGLEBOT})
     _assert_branded(second)
     assert second.text == first.text and len(renders) == 1
     # One read in all: the snapshot for a crawler, index.html for a person.

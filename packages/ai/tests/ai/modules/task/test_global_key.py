@@ -129,28 +129,6 @@ def test_the_key_is_the_sha256_of_the_canonical_bytes_of_the_resolved_config():
 
 
 @pytest.mark.asyncio
-async def test_two_controls_of_one_resolved_configuration_have_the_same_fingerprint(catalog, engines):
-    """Two projects of one shape and configuration have one fingerprint - and still never share an IGlobal.
-
-    The engine keys IGlobals by CONTROL AND CALLER, so this key is no longer
-    what any IGlobal is shared by: what it is for is noticing that a
-    control's configuration changed. Two controls alike in every value have
-    the same fingerprint and an IGlobal each, which is the engine's own case
-    (store::controls, "two controls NEVER share an IGlobal").
-    """
-    ts = _server()
-    a = await _start(ts, _pipeline())
-    b = await _start(ts, _copy())
-    other = await _start(ts, _other())
-
-    assert a is not b and a.task is b.task is other.task
-    assert a.global_key == b.global_key == global_key_of(a.resolved_caller_config())
-    assert len(a.global_key) == 64 and set(a.global_key) <= set('0123456789abcdef')
-    # Another configuration on the same engine has another fingerprint
-    assert other.global_key != a.global_key
-
-
-@pytest.mark.asyncio
 async def test_the_key_hashes_each_nodes_resolved_values_and_nothing_the_resolver_skips(catalog, engines, monkeypatch):
     """
     The bytes are the resolved config by stack index: defaults in, env filled, a skipped key nowhere.

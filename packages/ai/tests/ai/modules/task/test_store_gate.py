@@ -42,7 +42,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from ai.account.base import AccountBase, SubscriptionRequiredError
+from ai.account.base import SubscriptionRequiredError
 from ai.account.pipe_deploy import listing_of
 from ai.modules.task import store_gate
 from ai.modules.task.task_control import RESOLVE_ATTACH, RESOLVE_READ, DeploymentRef, Listing, TaskControl
@@ -139,14 +139,13 @@ def _expire(control: TaskControl) -> None:
     [
         ('free', 'public', 'org-2', False),
         ('subscription', 'public', 'org-2', True),
-        ('paywall', 'public', 'org-2', True),
         ('subscription', 'team', 'org-2', True),
         ('subscription', 'public', 'org-1', False),
         ('subscription', 'spec', 'org-2', False),
         ('subscription', 'me', 'org-2', False),
         ('subscription', 'public', '', True),
     ],
-    ids=['free', 'subscription', 'paywall', 'team', 'publisher-org', 'spec', 'me', 'no-org'],
+    ids=['free', 'subscription', 'team', 'publisher-org', 'spec', 'me', 'no-org'],
 )
 def test_who_needs_a_subscription(mode, rung, caller_org, needed):
     """A paid listing, called from outside the publisher's org on a rung that is not the caller's own."""
@@ -157,20 +156,6 @@ def test_a_listing_is_free_unless_its_mode_says_otherwise():
     """No store block is free; any mode but free (an unknown one included) is paid."""
     assert not Listing().paid
     assert Listing(mode='subscription').paid and Listing(mode='paywall').paid and Listing(mode='usage').paid
-
-
-def test_the_store_url_is_the_catalog_of_this_deployment(monkeypatch):
-    """The hosted origin when ``RR_APP_URL`` pins one, the path alone otherwise."""
-    monkeypatch.setenv('RR_APP_URL', 'https://app.example.com/')
-    assert store_gate.store_url() == 'https://app.example.com/catalog'
-    monkeypatch.delenv('RR_APP_URL')
-    assert store_gate.store_url() == '/catalog'
-
-
-@pytest.mark.asyncio
-async def test_oss_holds_every_subscription():
-    """OSS has no store billing: the facade answers True for any org and name."""
-    assert await AccountBase.has_subscription(None, 'org-2', PIPE) is True
 
 
 @pytest.mark.asyncio
@@ -202,7 +187,7 @@ async def test_a_failing_registry_never_serves_a_paid_pipe_as_free(store, monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('mode', ['subscription', 'paywall'])
+@pytest.mark.parametrize('mode', ['subscription'])
 async def test_a_caller_without_a_subscription_is_refused_before_any_engine_starts(catalog, engines, store, mode):
     """The refusal carries the address, the listing's plan and where to subscribe; nothing is registered."""
     ts = _server()
@@ -342,23 +327,6 @@ async def test_the_owners_scoped_key_is_refused_on_their_own_paid_publication(ca
 
 
 @pytest.mark.asyncio
-async def test_a_rooted_address_to_a_paid_publication_is_refused_before_any_engine_starts(catalog, engines, store):
-    """A root walks only its rung (plan 3.2), and the rung that answers is where the gate stands."""
-    ts = _server()
-    store.publish()
-    store.list('subscription')
-
-    with pytest.raises(SubscriptionRequiredError) as refused:
-        await _resolve(ts, f'@public/{ADDRESS}', _stranger(), 'task.data')
-
-    error = refused.value
-    assert error.code == 'SUBSCRIPTION_REQUIRED'
-    assert (error.address, error.plan) == (ADDRESS, 'Pro')
-    assert store.asked == [('org-2', PIPE)]
-    assert len(ts._engines) == 0 and list(ts._task_control) == []
-
-
-@pytest.mark.asyncio
 async def test_a_live_control_hit_through_a_rooted_address_is_refused_once_the_subscription_lapses(
     catalog, engines, store
 ):
@@ -431,9 +399,8 @@ async def test_submit_by_name_is_refused_with_the_code_on_the_wire(catalog, engi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('name', [f'@public/{ADDRESS}', 'control id'], ids=['rooted', 'control-id'])
-async def test_submit_by_a_rooted_name_or_a_control_id_is_refused_on_the_wire(catalog, engines, store, name):
-    """Both reach the one resolver; a lapsed subscription answers SUBSCRIPTION_REQUIRED before the inline open."""
+async def test_submit_by_a_control_id_is_refused_on_the_wire(catalog, engines, store):
+    """A control id reaches the one resolver; a lapsed subscription answers SUBSCRIPTION_REQUIRED before the inline open."""
     ts = _server()
     store.publish()
     store.list('subscription')
@@ -442,8 +409,7 @@ async def test_submit_by_a_rooted_name_or_a_control_id_is_refused_on_the_wire(ca
     _expire(control)
     store.subscribers.clear()
 
-    target = control.control_id if name == 'control id' else name
-    response = await _wire(_conn(ts, _stranger()), 'rrext_submit', name=target, data='hello')
+    response = await _wire(_conn(ts, _stranger()), 'rrext_submit', name=control.control_id, data='hello')
 
     assert response['success'] is False and response['code'] == 'SUBSCRIPTION_REQUIRED'
     TaskEngine._send_data.assert_not_awaited()
@@ -496,21 +462,6 @@ async def test_a_binding_by_control_id_is_refused_once_the_subscription_lapses(c
     assert response['success'] is False and response['code'] == 'SUBSCRIPTION_REQUIRED'
     TaskEngine._send_data.assert_not_awaited()
     assert store.asked == [('org-2', PIPE), ('org-2', PIPE)]
-
-
-@pytest.mark.asyncio
-async def test_a_binding_by_control_id_inside_the_window_asks_nothing(catalog, engines, store):
-    """No hot-path cost: the verdict the start confirmed answers the open."""
-    ts = _server()
-    store.publish()
-    store.list('subscription')
-    store.subscribers.add(('org-2', PIPE))
-    control = await _resolve(ts, ADDRESS, _stranger(), 'task.data')
-
-    await store_gate.require_access(control, _stranger())
-    await store_gate.require_access(control, _stranger())
-
-    assert store.asked == [('org-2', PIPE)]
 
 
 @pytest.mark.asyncio

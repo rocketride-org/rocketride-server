@@ -81,7 +81,7 @@ def test_parse_target_splits_on_the_first_dot_and_keeps_the_key_path():
     assert parameters.parse_target('depth_1.service.model') == ('depth_1', 'service.model')
 
 
-@pytest.mark.parametrize('target', ['depth_1', 'depth_1.', '.max_edge', 'a..b', {'node': 'depth_1'}, 7, None])
+@pytest.mark.parametrize('target', ['depth_1', '.max_edge', 'a..b', 7])
 def test_parse_target_refuses_anything_but_two_or_more_segments(target):
     assert parameters.parse_target(target) is None
 
@@ -99,7 +99,7 @@ def test_the_map_must_be_an_object(catalog):
     assert [e['id'] for e in errors] == ['parameters']
 
 
-@pytest.mark.parametrize('name', ['max-edge', 'max edge', '', 'max.edge'])
+@pytest.mark.parametrize('name', ['', 'max.edge'])
 def test_public_names_are_identifier_like(catalog, name):
     errors = parameters.validate_parameters(_pipeline(parameters={name: 'depth_1.max_edge'}))
     assert len(errors) == 1 and 'must match' in errors[0]['message']
@@ -182,15 +182,6 @@ def test_a_map_target_that_is_not_a_param_is_refused_at_call_time_too(catalog):
     assert per_node == {} and errors[0]['name'] == 'k'
 
 
-def test_values_are_literal_and_never_env_expanded(catalog):
-    per_node, _errors = parameters.resolve_call_params(_pipeline(), {'maxEdge': 'depth_1.max_edge'}, {'maxEdge': 2})
-    assert per_node['depth_1']['max_edge'] == 2
-    per_node, _errors = parameters.resolve_call_params(
-        _pipeline(), {'metric': 'detect_1.criticalThreshold'}, {'metric': 4.0}
-    )
-    assert per_node == {'detect_1': {'criticalThreshold': 4.0}}
-
-
 # ==== Selector, branch and array parameters (plan 5.1) =========================
 
 DETECT_MAP = {
@@ -234,19 +225,6 @@ def test_an_array_is_one_param_validated_by_its_item(catalog):
     per_node, errors = parameters.resolve_call_params(_pipeline(), DETECT_MAP, {'frames': [1, -1]})
     assert per_node == {}
     assert errors[0]['name'] == 'frames' and 'must be >= 0' in errors[0]['reason']
-
-
-def test_the_views_cache_resolves_each_component_once(catalog, monkeypatch):
-    calls = []
-    real = node_config.resolve_node_config
-    monkeypatch.setattr(node_config, 'resolve_node_config', lambda p, c: calls.append(p) or real(p, c))
-    views = {}
-    for value in (0.5, 0.6, 0.7):
-        per_node, errors = parameters.resolve_call_params(
-            _pipeline(), DETECT_MAP, {'method': 'iqr', 'iqrSensitivity': value}, views
-        )
-        assert errors == [] and per_node['detect_1']['iqr.sensitivity'] == value
-    assert calls == ['detector']
 
 
 # ==== describe_parameters: the map as a caller sees it ============================

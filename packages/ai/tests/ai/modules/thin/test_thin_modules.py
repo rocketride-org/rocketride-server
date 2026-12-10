@@ -322,12 +322,6 @@ async def test_services_get_answers_a_node_that_only_eaas_serves(monkeypatch):
 import ai.modules.clients.clients as clients_mod
 
 
-def test_find_latest_file_returns_none_when_no_match(tmp_path):
-    """An empty directory yields None."""
-    result = clients_mod._find_latest_file(tmp_path, '*.whl')
-    assert result is None
-
-
 def test_find_latest_file_picks_newest_by_mtime(tmp_path):
     """Among multiple matches, the one with the newest mtime wins."""
     older = tmp_path / 'older.whl'
@@ -343,22 +337,6 @@ def test_find_latest_file_picks_newest_by_mtime(tmp_path):
 
     picked = clients_mod._find_latest_file(tmp_path, '*.whl')
     assert picked == newer
-
-
-def test_find_latest_file_glob_filters_extension(tmp_path):
-    """Only files matching the glob pattern are considered."""
-    (tmp_path / 'a.whl').write_text('w')
-    (tmp_path / 'a.tgz').write_text('t')
-    picked = clients_mod._find_latest_file(tmp_path, '*.tgz')
-    assert picked.name == 'a.tgz'
-
-
-def test_get_static_clients_root_returns_path():
-    """_get_static_clients_root points at static/clients beside the binary."""
-    root = clients_mod._get_static_clients_root()
-    assert isinstance(root, Path)
-    assert root.name == 'clients'
-    assert root.parent.name == 'static'
 
 
 # ---------------------------------------------------------------------------
@@ -412,48 +390,6 @@ async def test_client_python_file_latest_returns_404_when_none(monkeypatch, tmp_
 
 
 @pytest.mark.asyncio
-async def test_client_docs_returns_404_when_missing(monkeypatch, tmp_path):
-    """No staged docs bundle -> 404 JSONResponse."""
-    monkeypatch.setattr(clients_mod, '_get_static_clients_root', lambda: tmp_path)
-    result = await clients_mod.client_docs(MagicMock())
-    assert result.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_client_docs_serves_stable_named_bundle(monkeypatch, tmp_path):
-    """The staged docs.zip is served via FileResponse under its stable name."""
-    staged = tmp_path / 'docs'
-    staged.mkdir(parents=True)
-    bundle = staged / 'docs.zip'
-    bundle.write_bytes(b'zip-bytes')
-    monkeypatch.setattr(clients_mod, '_get_static_clients_root', lambda: tmp_path)
-
-    result = await clients_mod.client_docs(MagicMock())
-    assert Path(getattr(result, 'path', '')) == bundle
-
-
-@pytest.mark.asyncio
-async def test_client_typescript_init_returns_404_when_missing(monkeypatch, tmp_path):
-    """No staged bootstrap shim -> 404 JSONResponse."""
-    monkeypatch.setattr(clients_mod, '_get_static_clients_root', lambda: tmp_path)
-    result = await clients_mod.client_typescript_init(MagicMock())
-    assert result.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_client_typescript_init_serves_stable_named_shim(monkeypatch, tmp_path):
-    """The staged shim is served via FileResponse under its stable name."""
-    staged = tmp_path / 'init'
-    staged.mkdir(parents=True)
-    shim = staged / 'typescript-init.tgz'
-    shim.write_bytes(b'tgz-bytes')
-    monkeypatch.setattr(clients_mod, '_get_static_clients_root', lambda: tmp_path)
-
-    result = await clients_mod.client_typescript_init(MagicMock())
-    assert Path(getattr(result, 'path', '')) == shim
-
-
-@pytest.mark.asyncio
 async def test_client_python_file_refuses_traversal(monkeypatch, tmp_path):
     """Separators and parent segments in the filename 404 before the join —
     a backslash in a URL path segment traverses on Windows.
@@ -471,42 +407,24 @@ async def test_client_python_file_refuses_traversal(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_client_typescript_returns_404_when_no_package(monkeypatch, tmp_path):
-    """No tgz files -> 404 JSONResponse."""
+@pytest.mark.parametrize(
+    'endpoint, staged',
+    [
+        ('client_docs', 'docs/docs.zip'),
+        ('client_typescript_init', 'init/typescript-init.tgz'),
+        ('client_typescript', 'typescript/rocketride-1.3.0.tgz'),
+        ('client_vscode', 'vscode/rocketride-1.2.3.vsix'),
+    ],
+)
+async def test_a_client_download_is_404_until_staged_then_served_from_its_folder(
+    monkeypatch, tmp_path, endpoint, staged
+):
+    """Nothing staged -> a 404 JSONResponse; the staged file -> a FileResponse of that file."""
     monkeypatch.setattr(clients_mod, '_get_static_clients_root', lambda: tmp_path)
-    result = await clients_mod.client_typescript(MagicMock())
-    assert result.status_code == 404
+    handler = getattr(clients_mod, endpoint)
+    assert (await handler(MagicMock())).status_code == 404
 
-
-@pytest.mark.asyncio
-async def test_client_typescript_serves_latest_package(monkeypatch, tmp_path):
-    """An existing tgz is served by FileResponse."""
-    staged = tmp_path / 'typescript'
-    staged.mkdir(parents=True)
-    pkg = staged / 'rocketride-1.3.0.tgz'
-    pkg.write_text('payload')
-    monkeypatch.setattr(clients_mod, '_get_static_clients_root', lambda: tmp_path)
-
-    result = await clients_mod.client_typescript(MagicMock())
-    assert Path(getattr(result, 'path', '')) == pkg
-
-
-@pytest.mark.asyncio
-async def test_client_vscode_returns_404_when_no_extension(monkeypatch, tmp_path):
-    """No vsix files -> 404."""
-    monkeypatch.setattr(clients_mod, '_get_static_clients_root', lambda: tmp_path)
-    result = await clients_mod.client_vscode(MagicMock())
-    assert result.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_client_vscode_serves_latest_extension(monkeypatch, tmp_path):
-    """An existing vsix is served by FileResponse."""
-    staged = tmp_path / 'vscode'
-    staged.mkdir(parents=True)
-    ext = staged / 'rocketride-1.2.3.vsix'
-    ext.write_text('payload')
-    monkeypatch.setattr(clients_mod, '_get_static_clients_root', lambda: tmp_path)
-
-    result = await clients_mod.client_vscode(MagicMock())
-    assert Path(getattr(result, 'path', '')) == ext
+    path = tmp_path / staged
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'payload')
+    assert Path(getattr(await handler(MagicMock()), 'path', '')) == path

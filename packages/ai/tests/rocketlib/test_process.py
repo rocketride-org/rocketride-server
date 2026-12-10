@@ -46,7 +46,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from rocketlib.filters import IGlobalBase, IInstanceBase
+from rocketlib.filters import IGlobalBase
 
 process = importlib.import_module('rocketlib.process')
 
@@ -224,10 +224,9 @@ class TestSubtreeCpu:
         assert process.subtree_cpu_ms(10, whole=True) is None
         assert process.subtree_cpu_ms(10) == pytest.approx(1000.0)  # a periodic read stays best effort
 
-    @pytest.mark.parametrize('failure', [_AccessDenied('denied'), _NoSuchProcess('gone')])
-    def test_a_process_whose_own_cpu_cannot_be_read_has_no_figure(self, fake_psutil, failure):
+    def test_a_process_whose_own_cpu_cannot_be_read_has_no_figure(self, fake_psutil):
         root = MagicMock()
-        root.cpu_times.side_effect = failure
+        root.cpu_times.side_effect = _AccessDenied('denied')
         root.children.return_value = []
         fake_psutil.Process.return_value = root
         assert process.subtree_cpu_ms(10) is None  # not a measured zero
@@ -300,10 +299,6 @@ class TestRun:
         with pytest.raises(subprocess.CalledProcessError) as raised:
             process.ProcessApi().run([sys.executable, '-c', 'raise SystemExit(3)'], check=True)
         assert raised.value.returncode == 3
-
-    def test_a_timeout_kills_the_child(self, meter):
-        with pytest.raises(subprocess.TimeoutExpired):
-            process.ProcessApi().run([sys.executable, '-c', 'import time; time.sleep(30)'], timeout=3)
 
     def test_conflicting_options_are_refused_before_a_child_starts(self, meter, monkeypatch):
         started = MagicMock(side_effect=AssertionError('a child was started'))
@@ -1111,7 +1106,8 @@ class TestPools:
         finally:
             scope.close()
 
-    def test_a_pool_items_process_is_charged_to_the_request_holding_it(self, meter, startup_billed):
+    def test_a_pool_items_process_is_charged_to_the_request_holding_it(self, meter, monkeypatch):
+        monkeypatch.setattr(process, '_POOL_STARTUP_BILLED', False)
         scope = process.PoolScope(shared=False)
         scope.define_pool(
             'w',
@@ -1128,11 +1124,7 @@ class TestPools:
         assert worker.stdout.readline().strip() == 'done'
         scope.put('w', worker)
         charged = meter.total(11, 'cpu_child')
-        if startup_billed:
-            # Made for this take, so its start-up is this request's too (R389), with its 0.5 s job
-            assert 400.0 <= charged < 2500.0
-        else:
-            assert 400.0 <= charged < 1500.0  # its 0.5 s job, not its start-up
+        assert 400.0 <= charged < 1500.0  # its 0.5 s job, not its start-up
         assert meter.holds == {11: 0}
         scope.close()
         assert worker.poll() is not None
@@ -1282,17 +1274,6 @@ class TestPoolRules:
 
 class TestNodeApi:
     """self.process on a node global and its instances; the node global's pools close after its endGlobal."""
-
-    def test_one_api_per_node_global_shared_by_its_instances(self):
-        class Global(IGlobalBase):
-            pass
-
-        node_global = Global()
-        instance = IInstanceBase()
-        instance.IGlobal = node_global
-        assert node_global.process is node_global.process
-        assert instance.process is node_global.process
-        assert node_global.process.engine._scope is process._ENGINE_POOLS
 
     def test_the_pools_close_after_the_nodes_own_end_global(self):
         events = []

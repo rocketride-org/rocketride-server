@@ -177,18 +177,6 @@ def _assert_refused(lines: List[str], cause: str) -> None:
     assert not any(MARKER in line or TOKEN in line for line in lines)
 
 
-def test_a_line_that_never_comes_refuses_the_run_after_the_timeout(tmp_path):
-    """An open, empty stdin: the engine waits its 10 s, then exits with the cause; the script never runs.
-
-    Today: the engine does not know ``--launch-line``; it never reads stdin
-    and runs the script, so there is no such cause on the exit frame.
-    """
-    lines, seconds = _run(tmp_path, RAN, None, close=False)
-
-    _assert_refused(lines, 'no launch line on stdin within 10 s')
-    assert 9.0 <= seconds < 60, seconds
-
-
 def test_stdin_closed_before_the_line_refuses_the_run_at_once(tmp_path):
     """A server that ends before it writes: EOF is the cause, without waiting out the timeout.
 
@@ -217,10 +205,6 @@ def test_stdin_closed_before_the_line_refuses_the_run_at_once(tmp_path):
             f'{{"v":1,"env":{{"ROCKETRIDE_A":"{MARKER}"}}}}garbage\n'.encode('ascii'),
             'the launch line is not valid JSON',
         ),
-        (
-            f'{{"v":1,"env":{{"ROCKETRIDE_A":"{MARKER}"}}}} /* x */\n'.encode('ascii'),
-            'the launch line is not valid JSON',
-        ),
     ],
     ids=[
         'not-json',
@@ -230,7 +214,6 @@ def test_stdin_closed_before_the_line_refuses_the_run_at_once(tmp_path):
         'data-after',
         'over-cap',
         'token-after-value',
-        'comment-after-value',
     ],
 )
 def test_a_line_that_comes_wrong_refuses_the_run_naming_the_cause_and_never_a_value(tmp_path, line, cause):

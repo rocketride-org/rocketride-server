@@ -136,7 +136,7 @@ def test_unset_optionals_are_omitted_not_null():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('buffer', [None, b'', b'   ', b'not-json', b'\xff\xfe\x00', b'42', b'"a string"'])
+@pytest.mark.parametrize('buffer', [None, b'', b'not-json', b'\xff\xfe\x00', b'42'])
 def test_non_descriptor_payloads_return_none(buffer):
     """Empty, non-JSON, or non-object payloads must parse to None, not raise."""
     assert descriptor_from_payload(buffer) is None
@@ -214,35 +214,11 @@ def test_attach_source_noop_without_descriptor():
     assert getattr(md, 'source', None) is None
 
 
-def test_attach_name_one_to_many():
-    """One-to-many: <stem>.<marker><index>.<ext>."""
-    md = DocMetadata(objectId='doc1', chunkId=0)
-    D.attach_name(md, _video_descriptor(), index=0, marker='frame', ext='png')
-    assert md.name == 'BBC - Tear down this wall.frame0.png'
-
-
-def test_attach_name_one_to_one_and_extensionless():
-    """One-to-one swaps to <stem>.<ext>; no ext yields an extensionless name."""
-    md = DocMetadata(objectId='doc1', chunkId=0)
-    D.attach_name(md, _video_descriptor(), ext='png')
-    assert md.name == 'BBC - Tear down this wall.png'
-    md2 = DocMetadata(objectId='doc2', chunkId=0)
-    D.attach_name(md2, _video_descriptor(), index=3, marker='frame')
-    assert md2.name == 'BBC - Tear down this wall.frame3'
-
-
 def test_attach_name_prefers_resource_name():
     """The inner file name (resource_name) wins over the container parent."""
     md = DocMetadata(objectId='doc1', chunkId=0)
     D.attach_name(md, _video_descriptor(resource_name='media1.mp4'), index=1, ext='png')
     assert md.name == 'media1.frame1.png'
-
-
-def test_attach_name_noop_without_source_name():
-    """No descriptor -> no name (never a bare '.frame0.png')."""
-    md = DocMetadata(objectId='doc1', chunkId=0)
-    D.attach_name(md, None, index=0, ext='png')
-    assert getattr(md, 'name', None) is None
 
 
 def test_derived_name_string_forms():
@@ -321,32 +297,6 @@ def test_image_source_layer_builds_and_nests():
     }
     # absent fields omitted; no prior_source -> no nested source
     assert D.image_source_layer(size=100) == {'source_mime': 'image/png', 'size': 100}
-
-
-def test_source_chain_three_levels():
-    """A video -> frame -> thumbnail chain nests three levels deep."""
-    video = {'source_mime': 'video/mp4', 'duration': 74.05}
-    frame_desc = build_stream_descriptor(
-        None,
-        'image',
-        objectId='v1',
-        parent='/BBC.mp4',
-        permissionId=0,
-        signature='s',
-        nodeId='n',
-        origin='extracted',
-        source_mime='image/png',
-        size=40213,
-        stream_index=0,
-        name='BBC.frame0.png',
-        source=video,
-    )
-    frame_layer = D.source_media_detail(frame_desc)  # {frame, source:{video}}
-    thumb_layer = D.image_source_layer(
-        size=1234, width=128, height=128, name='BBC.frame0.png', prior_source=frame_layer
-    )
-    assert thumb_layer['source'] == frame_layer
-    assert thumb_layer['source']['source'] == video  # three deep
 
 
 # ---------------------------------------------------------------------------

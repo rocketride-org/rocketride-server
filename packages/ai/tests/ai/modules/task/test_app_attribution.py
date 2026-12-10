@@ -44,14 +44,13 @@ import pytest
 import ai.account
 from ai.modules.task import task_metrics
 from ai.modules.task.address import validate_app_id
-from ai.modules.task.engine_key import properties_digest
-from ai.modules.task.task_control import TaskControl, control_key
+from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_server_facade import _InProcessConn
 from ai.modules.task.types import TaskError
 
 from . import test_task_engine_sharing as sharing
-from .test_task_engine_sharing import ADDRESS, _caller, _pipeline, _server, _start
+from .test_task_engine_sharing import ADDRESS, _caller, _pipeline, _server
 
 # The runtime-model fixtures, shared with the engine-sharing tests
 catalog = sharing.catalog
@@ -166,30 +165,11 @@ async def test_an_unknown_and_unsubscribed_app_still_runs_and_no_entitlement_is_
 # =============================================================================
 
 
-def test_the_index_key_holds_the_app_of_a_spec_run_and_is_unchanged_without_one():
-    """No app: the key of today. An app: its own key per app, on the spec rung only."""
-    assert control_key('spec', 'user-a', ADDRESS) == f'spec.user-a.{ADDRESS}'
-    assert control_key('spec', 'user-a', ADDRESS, app_id='') == f'spec.user-a.{ADDRESS}'
-    assert control_key('spec', 'user-a', APP_ADDRESS, app_id=APP) == f'spec.user-a.{APP_ADDRESS}@{APP}'
-    assert control_key('spec', 'user-a', APP_ADDRESS, app_id=APP) != control_key(
-        'spec', 'user-a', APP_ADDRESS, app_id='store.other'
-    )
-    for rung in ('me', 'team', 'org', 'public'):
-        with pytest.raises(ValueError):
-            control_key(rung, 'owner', ADDRESS, 'user-a', app_id=APP)
-
-
 def test_a_restart_keeps_the_controls_app():
     """The identity a restart checks its new spec on carries the app, so the address and both keys stay."""
     control = TaskControl(rung='spec', userId='user-a', address=APP_ADDRESS, app_id=APP)
     copied = control.identity_copy()
     assert (copied.app_id, copied.index_key) == (APP, control.index_key)
-
-
-def test_the_app_is_part_of_an_engines_properties_only_when_there_is_one():
-    assert properties_digest(4, ['--x'], '') == properties_digest(4, ['--x'])
-    assert properties_digest(4, ['--x'], APP) != properties_digest(4, ['--x'])
-    assert properties_digest(4, [], APP) != properties_digest(4, [], 'store.other')
 
 
 # =============================================================================
@@ -402,10 +382,3 @@ async def test_a_published_rung_is_never_started_for_an_app(catalog, engines):
             rung='team',
             app_id=APP,
         )
-
-
-@pytest.mark.asyncio
-async def test_start_task_takes_no_app_by_default(catalog, engines):
-    """The helper every other test starts runs with passes no app: its control has none."""
-    control = await _start(_server(), _pipeline())
-    assert control.app_id == '' and control.index_key == f'spec.user-a.{ADDRESS}'

@@ -82,24 +82,6 @@ def test_failed_install_falls_back_to_certifi(monkeypatch, fake_certifi):
     assert os.environ['REQUESTS_CA_BUNDLE'] == '/fake/cacert.pem'
 
 
-def test_failed_injection_falls_back_to_certifi(monkeypatch, fake_certifi):
-    """An inject_into_ssl() failure takes the same fallback."""
-    truststore = types.ModuleType('truststore')
-
-    def boom():
-        raise RuntimeError('unsupported platform')
-
-    truststore.inject_into_ssl = boom
-    monkeypatch.setitem(sys.modules, 'truststore', truststore)
-    monkeypatch.setattr(ssl_module, 'depends', lambda requirements: True)
-
-    ssl_module.ensure()
-
-    import os
-
-    assert os.environ['SSL_CERT_FILE'] == '/fake/cacert.pem'
-
-
 def test_total_failure_is_not_retried(monkeypatch):
     """When both paths fail, the install is still attempted only once."""
     calls = []

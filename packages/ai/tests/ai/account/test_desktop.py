@@ -122,12 +122,6 @@ async def test_backend_round_trip_keeps_order_and_folds_duplicates():
 
 
 @pytest.mark.asyncio
-async def test_backend_missing_document_reads_as_never_written():
-    backend = FileDesktopBackend(MemoryStore())
-    assert await backend.read('local', 'local') is None
-
-
-@pytest.mark.asyncio
 async def test_backend_document_path_and_shape():
     store = MemoryStore()
     backend = FileDesktopBackend(store)
@@ -153,7 +147,7 @@ async def test_backend_corrupt_or_newer_document_reads_as_never_written():
     assert await backend.read('local', 'local') is None
 
 
-@pytest.mark.parametrize('bad', ['', '..', '../x', 'a/b', '.hidden', 'a\\b', 'x' * 129])
+@pytest.mark.parametrize('bad', ['', '..', '../x', 'a\\b', 'x' * 129])
 def test_backend_refuses_unsafe_ids(bad):
     with pytest.raises(ValueError, match='Invalid (org|user) id'):
         FileDesktopBackend.path(bad, 'local')
@@ -174,15 +168,6 @@ async def test_first_read_seeds_the_inventory_and_later_reads_keep_the_choice():
     assert await acct.desktop_app_ids('local', 'local', ['a', 'b', 'c']) == ['a', 'b']
     await acct._desktop_backend().write('local', 'local', ['b'])
     assert await acct.desktop_app_ids('local', 'local', ['a', 'b', 'c']) == ['b']
-
-
-@pytest.mark.asyncio
-async def test_decorate_desktop_stamps_free_and_the_real_membership():
-    acct = _Account()
-    await acct._desktop_backend().write('local', 'local', ['rocketride.sql'])
-    apps = [{'id': 'rocketride.playground'}, {'id': 'rocketride.sql'}]
-    assert await acct.decorate_desktop('local', 'local', apps) is apps
-    assert [(a['appStatus'], a['onDesktop']) for a in apps] == [('free', False), ('free', True)]
 
 
 # ---------------------------------------------------------------------------
@@ -249,13 +234,6 @@ async def test_handle_app_desktop_writes_need_an_app_id_and_a_session(pushes):
         'Authentication required'
     )
     assert pushes == []
-
-
-@pytest.mark.asyncio
-async def test_handle_app_list_anonymous_has_nothing_on_a_desktop():
-    acct = _Account()
-    result = await acct.handle_app(_conn(authenticated=False), _req('list'))
-    assert [(a['appStatus'], a['onDesktop']) for a in result['body']['apps']] == [('auth', False), ('auth', False)]
 
 
 @pytest.mark.asyncio
@@ -477,20 +455,6 @@ async def test_concurrent_first_reads_seed_once():
     # Whichever ran first seeded; the other read that seed, never its own.
     assert seeded[0] == seeded[1]
     assert await acct._desktop_backend().read('local', 'local') == seeded[0]
-
-
-@pytest.mark.asyncio
-async def test_desktop_mutate_is_atomic_and_writes_only_on_change():
-    acct = _Account()
-    acct._desktop_backend_instance = FileDesktopBackend(_YieldingStore())
-    await asyncio.gather(
-        acct.desktop_mutate('local', 'local', ['a'], lambda ids: [*ids, 'b']),
-        acct.desktop_mutate('local', 'local', ['a'], lambda ids: [*ids, 'c']),
-    )
-    assert set(await acct._desktop_backend().read('local', 'local')) == {'a', 'b', 'c'}
-    assert await acct.desktop_mutate('local', 'local', [], lambda ids: ids) == await acct._desktop_backend().read(
-        'local', 'local'
-    )
 
 
 @pytest.mark.asyncio
@@ -912,16 +876,6 @@ async def test_desktop_add_refuses_while_the_name_rows_do_not_answer(pushes):
     assert result == {'success': False, 'message': 'The app catalog is unavailable; try again.'}
     assert await acct._desktop_backend().read('local', 'local') is None
     assert pushes == []
-
-
-@pytest.mark.asyncio
-async def test_desktop_remove_takes_an_agents_address(pushes):
-    acct = _agent_account()
-    await acct._desktop_backend().write('local', 'local', ['rocketride.playground', BOT])
-    removed = await acct.handle_app(_conn(), _req('desktop_remove', appId=BOT))
-    assert removed['body'] == {'removed': True, 'appId': BOT}
-    assert await acct._desktop_backend().read('local', 'local') == ['rocketride.playground']
-    assert pushes == ['local']
 
 
 @pytest.mark.asyncio

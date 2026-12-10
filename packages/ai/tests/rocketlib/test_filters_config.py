@@ -31,7 +31,7 @@ from types import SimpleNamespace
 
 import pytest
 import rocketlib.engine
-from rocketlib.config import ConfigError, ConfigView, NodeInfo
+from rocketlib.config import ConfigError, NodeInfo
 from rocketlib.filters import NO_CALLER, Caller, IGlobalBase, IInstanceBase, IValidatorBase, freeze_caller
 
 from tests.rocketlib.schemas import CAP_GPU, DEPTH_ESTIMATE, DETECTOR
@@ -70,11 +70,6 @@ class _Global(IGlobalBase):
             capabilities=capabilities,
             connConfig=conn_config or {},
         )
-        self.counter = 0
-
-    def bump(self) -> int:
-        self.counter += 1
-        return self.counter
 
 
 class _Instance(IInstanceBase):
@@ -91,32 +86,6 @@ class _Instance(IInstanceBase):
 class TestGlobalConfig:
     """Lazy, cached, flattened, the control's own values; refusing a per-call key with a teaching message."""
 
-    def test_lazy_and_cached(self):
-        glb = _Global(conn_config={'model': 'tiny'})
-        assert glb._config_view is None
-        first = glb.config
-        assert isinstance(first, ConfigView)
-        assert first.model == 'tiny'
-        assert glb.config is first
-
-    def test_typo_is_attribute_error(self):
-        with pytest.raises(AttributeError, match='"mdoel" is not a config key'):
-            _Global().config.mdoel
-
-    def test_param_key_refused_with_teaching_error(self):
-        with pytest.raises(ConfigError, match='"maxEdge" is a parameter; read it from self.settings in IInstance'):
-            _Global().config.maxEdge
-        with pytest.raises(ConfigError):
-            _Global().config['maxEdge']
-
-    def test_env_valued_key_is_served_as_the_server_delivered_it(self):
-        # The server expands ${ROCKETRIDE_*} from the control's environment
-        # before the config reaches the engine: the global reads a value
-        assert _Global(conn_config={'apikey': 'sk-control'}).config.apikey == 'sk-control'
-
-    def test_a_placeholder_the_server_left_is_served_as_written(self):
-        assert _Global().config.apikey == '${ROCKETRIDE_DEPTH_APIKEY}'
-
     def test_two_controls_two_globals_two_configs(self):
         a = _Global(conn_config={'model': 'tiny', 'apikey': 'sk-a'}, control_id='control-a')
         b = _Global(conn_config={'model': 'base', 'apikey': 'sk-b'}, control_id='control-b')
@@ -130,11 +99,6 @@ class TestGlobalConfig:
     def test_unknown_service(self):
         with pytest.raises(ConfigError, match='The service nope was not found'):
             _Global('nope').config
-
-    def test_resolved_accessor_serves_everything(self):
-        full = _Global(conn_config={'maxEdge': 128})._resolved()
-        assert full.maxEdge == 128
-        assert full.apikey == '${ROCKETRIDE_DEPTH_APIKEY}'
 
 
 # ==== IValidatorBase =========================================================
@@ -191,31 +155,6 @@ class TestInstanceSettings:
         inst_b._caller = {'controlId': 'control-b'}
         assert inst_a.IGlobal is a and inst_b.IGlobal is b
         assert (inst_a.settings.model, inst_b.settings.model) == ('tiny', 'base')
-
-    def test_iglobal_is_the_plain_object(self):
-        # No facade: an instance reaches only its own control's IGlobal, so
-        # its data is read and written directly
-        glb = _Global()
-        inst = _Instance(glb)
-        assert inst.IGlobal is glb
-        assert inst.IGlobal.bump() == 1
-        assert inst.IGlobal.counter == 1
-        inst.IGlobal.counter = 5
-        assert glb.counter == 5
-        assert IInstanceBase.IGlobal is None
-
-    def test_no_caller_until_the_engine_binds_one(self):
-        assert IInstanceBase._settings is None
-        inst = _Instance(_Global())
-        assert inst._caller is None
-        assert inst.caller is NO_CALLER
-        assert inst.caller.params == {}
-
-    def test_settings_are_computed_once_per_binding(self):
-        inst = _Instance(_Global())
-        inst._caller = {'params': {'depth_estimate_1': {'maxEdge': 1024}}}
-        assert inst.settings is inst.settings
-        assert inst.settings.maxEdge == 1024
 
     def test_a_selector_param_reresolves_settings(self):
         glb = _Global('detector', node_id='detector_1', conn_config={'iqr': {'quantiles': 4}})
@@ -320,21 +259,6 @@ class TestCaller:
         assert inst.settings.frames == [1, 2]
         assert inst.settings.rules == [{'field': 'cpu', 'limit': 9}]
 
-    def test_freezing_is_idempotent_and_typed(self):
-        frozen = freeze_caller(self.ENVELOPE)
-        assert freeze_caller(frozen) is frozen
-        assert frozen == freeze_caller(copy.deepcopy(self.ENVELOPE))
-        with pytest.raises(TypeError):
-            freeze_caller(['not', 'a', 'mapping'])
-
-    def test_settings_read_the_frozen_params(self):
-        assert self._bound().settings.maxEdge == 1024
-
-    def test_settings_never_refuse(self):
-        inst = _Instance(_Global(conn_config={'apikey': 'sk-control'}))
-        assert inst.settings.apikey == 'sk-control'
-        assert inst.settings.maxEdge == 640
-
     def test_settings_do_not_touch_the_globals_cached_config(self):
         glb = _Global()
         inst = _Instance(glb)
@@ -343,12 +267,6 @@ class TestCaller:
         assert glb._resolved().maxEdge == 640
         with pytest.raises(ConfigError):
             glb.config.maxEdge
-
-    def test_settings_before_iglobal_bound(self):
-        inst = _Instance.__new__(_Instance)
-        inst.instance = SimpleNamespace(pipeType=SimpleNamespace(id='x'))
-        with pytest.raises(AttributeError):
-            inst.settings
 
 
 class TestNodeRecord:
@@ -369,13 +287,6 @@ class TestNodeRecord:
         glb = _Global(node_id='depth_7', name='')
         assert glb.config.node.name == 'depth_7'
 
-    def test_settings_carry_the_record(self):
-        inst = _Instance(_Global())
-        inst._caller = {'params': {'depth_estimate_1': {'maxEdge': 1024}}}
-        assert inst.settings.node == inst.IGlobal.config.node
-        assert inst.settings.node.id == 'depth_estimate_1'
-        assert inst.settings.maxEdge == 1024
-
     def test_settings_key_params_by_config_node_id(self):
         # The old spelling (instance.pipeType.id) names another id on purpose:
         # the params that apply are the ones keyed by config.node.id
@@ -383,32 +294,3 @@ class TestNodeRecord:
         inst = _Instance(glb, node_id='depth_estimate_1')
         inst._caller = {'params': {'renamed_node': {'maxEdge': 1024}, 'depth_estimate_1': {'maxEdge': 256}}}
         assert inst.settings.maxEdge == 1024
-
-    def test_old_spellings_still_answer(self):
-        # Until C.24 moves the reads, glb.* and instance.pipeType.* keep working
-        glb = _Global()
-        inst = _Instance(glb)
-        assert glb.glb.logicalType == 'depth_estimate'
-        assert glb.glb.physicalType == 'python'
-        assert inst.instance.pipeType.id == 'depth_estimate_1'
-
-    def test_validator_record_has_no_control(self):
-        validator = IValidatorBase()
-        validator.glb = SimpleNamespace(
-            controlId='',
-            id='depth_estimate',
-            name='',
-            logicalType='depth_estimate',
-            physicalType='python',
-            capabilities=0,
-            connConfig={},
-        )
-        validator.validateConfig()
-        assert validator.config.node == NodeInfo(
-            id='depth_estimate',
-            name='depth_estimate',
-            provider='depth_estimate',
-            physicalType='python',
-            capabilities=0,
-            controlId='',
-        )

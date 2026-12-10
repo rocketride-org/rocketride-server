@@ -104,25 +104,6 @@ async def test_on_rrext_public_probe_includes_stripe_key_when_configured(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_public_probe_omits_stripe_key_when_unset(monkeypatch):
-    """
-    Servers without billing (OSS, unset env) omit the field entirely rather
-    than sending an empty string.
-    """
-    monkeypatch.setattr(cmd_public, 'getVersion', lambda: '9.9.9')
-    monkeypatch.delenv('RR_STRIPE_PUBLISHABLE_KEY', raising=False)
-
-    account = SimpleNamespace(capabilities=[], get_public_apps=AsyncMock(return_value=[]))
-    server = MagicMock()
-    server._server = SimpleNamespace(account=account)
-
-    conn = _make_conn(server=server)
-    result = await PublicCommands.on_rrext_public_probe(conn, {'command': 'rrext_public_probe'})
-
-    assert 'stripePublishableKey' not in result['body']
-
-
-@pytest.mark.asyncio
 async def test_on_rrext_public_probe_omits_posthog_when_host_unset(monkeypatch):
     """
     A key without RR_POSTHOG_HOST serves no telemetry config at all: the host
@@ -167,44 +148,6 @@ async def test_on_rrext_public_probe_includes_posthog_config_when_configured(mon
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_public_probe_posthog_host_passes_through_when_configured(monkeypatch):
-    """A configured RR_POSTHOG_HOST is served verbatim; there is no fallback address."""
-    monkeypatch.setattr(cmd_public, 'getVersion', lambda: '9.9.9')
-    monkeypatch.setenv('RR_POSTHOG_PUBLISHABLE_KEY', 'phc_test_probe')
-    monkeypatch.setenv('RR_POSTHOG_HOST', 'https://e.staging.example.test')
-
-    account = SimpleNamespace(capabilities=[], get_public_apps=AsyncMock(return_value=[]))
-    server = MagicMock()
-    server._server = SimpleNamespace(account=account)
-
-    conn = _make_conn(server=server)
-    result = await PublicCommands.on_rrext_public_probe(conn, {'command': 'rrext_public_probe'})
-
-    assert result['body']['posthogHost'] == 'https://e.staging.example.test'
-
-
-@pytest.mark.asyncio
-async def test_on_rrext_public_probe_omits_posthog_when_unset(monkeypatch):
-    """
-    Servers without telemetry (OSS, unset env) omit both fields entirely —
-    telemetry is structurally off, and the host is meaningless without a key.
-    """
-    monkeypatch.setattr(cmd_public, 'getVersion', lambda: '9.9.9')
-    monkeypatch.delenv('RR_POSTHOG_PUBLISHABLE_KEY', raising=False)
-    monkeypatch.setenv('RR_POSTHOG_HOST', 'https://e.rocketride.ai')
-
-    account = SimpleNamespace(capabilities=[], get_public_apps=AsyncMock(return_value=[]))
-    server = MagicMock()
-    server._server = SimpleNamespace(account=account)
-
-    conn = _make_conn(server=server)
-    result = await PublicCommands.on_rrext_public_probe(conn, {'command': 'rrext_public_probe'})
-
-    assert 'posthogPublishableKey' not in result['body']
-    assert 'posthogHost' not in result['body']
-
-
-@pytest.mark.asyncio
 async def test_on_rrext_public_probe_refuses_non_project_posthog_key(monkeypatch):
     """
     A misconfigured personal/server key (phx_*, or any non-phc_ value) must
@@ -226,11 +169,14 @@ async def test_on_rrext_public_probe_refuses_non_project_posthog_key(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_public_probe_endpoints_default_to_origin(monkeypatch):
+async def test_on_rrext_public_probe_endpoints_default_to_origin_and_carry_configured_origins(monkeypatch):
     """
     The endpoints block is ALWAYS present with BOTH keys — clients never
     branch on absence. With neither RR_*_ORIGIN variable set, both values
-    are the literal 'origin' ("the address you probed me at").
+    are the literal 'origin' ("the address you probed me at"); configured
+    RR_BACKEND_ORIGIN / RR_FRONTEND_ORIGIN pass through as absolute URLs —
+    the CDN-split shape where the API lives somewhere other than the address
+    the UI is served from.
     """
     monkeypatch.setattr(cmd_public, 'getVersion', lambda: '9.9.9')
     monkeypatch.delenv('RR_BACKEND_ORIGIN', raising=False)
@@ -245,40 +191,15 @@ async def test_on_rrext_public_probe_endpoints_default_to_origin(monkeypatch):
 
     assert result['body']['endpoints'] == {'api': 'origin', 'ui': 'origin'}
 
-
-@pytest.mark.asyncio
-async def test_on_rrext_public_probe_endpoints_carry_configured_origins(monkeypatch):
-    """
-    Configured RR_BACKEND_ORIGIN / RR_FRONTEND_ORIGIN pass through as
-    absolute URLs — the CDN-split shape where the API lives somewhere other
-    than the address the UI is served from.
-    """
-    monkeypatch.setattr(cmd_public, 'getVersion', lambda: '9.9.9')
     monkeypatch.setenv('RR_BACKEND_ORIGIN', 'https://api.example.test')
     monkeypatch.setenv('RR_FRONTEND_ORIGIN', 'https://app.example.test')
 
-    account = SimpleNamespace(capabilities=[], get_public_apps=AsyncMock(return_value=[]))
-    server = MagicMock()
-    server._server = SimpleNamespace(account=account)
-
-    conn = _make_conn(server=server)
     result = await PublicCommands.on_rrext_public_probe(conn, {'command': 'rrext_public_probe'})
 
     assert result['body']['endpoints'] == {
         'api': 'https://api.example.test',
         'ui': 'https://app.example.test',
     }
-
-
-# ---------------------------------------------------------------------------
-# Constructor (no-op)
-# ---------------------------------------------------------------------------
-
-
-def test_public_commands_init_is_noop():
-    """The mixin's __init__ accepts the standard arguments without setting state."""
-    instance = PublicCommands.__new__(PublicCommands)
-    PublicCommands.__init__(instance, connection_id=1, server=None, transport=None)
 
 
 # ---------------------------------------------------------------------------

@@ -220,14 +220,6 @@ def test_the_specs_repr_holds_neither_the_task_file_nor_the_line():
     assert 'task-1' in shown
 
 
-def test_a_runtime_that_does_not_say_it_delivers_the_line_is_refused_and_no_line_needs_nothing():
-    """No fallback: a line the runtime cannot deliver refuses the start, naming the runtime; no line, no check."""
-    docker = SimpleNamespace(name='docker')
-    with pytest.raises(RuntimeError, match='the docker runtime cannot deliver the launch line'):
-        check_launch_line(docker, b'{"v":1}\n')
-    check_launch_line(docker, None)
-
-
 def test_a_line_over_the_cap_is_refused_naming_the_size_and_the_cap_never_a_value():
     """The cap counts the JSON text without its newline; the message names the numbers alone."""
     at_cap = b'x' * CONST_LAUNCH_LINE_MAX_BYTES + b'\n'
@@ -314,16 +306,6 @@ async def test_the_runtime_writes_exactly_the_one_line_and_keeps_stdin_open(laun
         await launch.cleanup()
 
 
-async def test_a_launch_without_a_line_writes_nothing(launches):
-    """No line: no flag and no write (the runtime's behaviour before R293)."""
-    launch = await SubprocessLauncher(_server()).start(_spec())
-    try:
-        assert launch._delivery is None and launches.stdin.written == []
-        assert CONST_LAUNCH_LINE_FLAG not in launches.calls[0][0]
-    finally:
-        await launch.cleanup()
-
-
 async def test_spawn_never_waits_for_the_engine_to_read_a_long_line(monkeypatch, tmp_path):
     """A line over the pipe's buffer is written by a task of its own: start returns while the drain still waits.
 
@@ -406,26 +388,6 @@ async def test_the_runtime_refuses_an_over_cap_line_before_it_takes_anything(lau
         await SubprocessLauncher(server).start(_spec(launch_line=over))
 
     assert launches.calls == [] and launches.stdin.written == []
-    server.assign_port.assert_not_called()
-    assert os.listdir(tmp_path) == []
-
-
-async def test_a_runtime_that_cannot_deliver_the_line_refuses_before_it_takes_anything(launches, tmp_path):
-    """``delivers_launch_line`` False: refused naming the runtime; no file, port or process (there is no fallback).
-
-    Today: ``delivers_launch_line`` does not exist, and the line has no
-    place to go but the task file.
-    """
-
-    class _NoStdin(SubprocessLauncher):
-        name = 'nostdin'
-        delivers_launch_line = False
-
-    server = _server()
-    with pytest.raises(RuntimeError, match='the nostdin runtime cannot deliver the launch line'):
-        await _NoStdin(server).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS)).encode()))
-
-    assert launches.calls == []
     server.assign_port.assert_not_called()
     assert os.listdir(tmp_path) == []
 

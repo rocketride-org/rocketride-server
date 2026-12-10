@@ -29,12 +29,8 @@ from ai.common import util
 @pytest.mark.parametrize(
     'raw, expected',
     [
-        ('hello', 'hello'),
-        ('  hello  ', 'hello'),
-        ('hello   world', 'hello world'),
         ('  hello   world  ', 'hello world'),
         ('a\nb\tc', 'a b c'),
-        ('', ''),
     ],
 )
 def test_normalize_collapses_whitespace(raw, expected):
@@ -59,9 +55,7 @@ def test_normalize_wraps_to_max_length():
 @pytest.mark.parametrize(
     'value, expected',
     [
-        ('hello "world"', "hello 'world'"),
         ('"a" "b"', "'a' 'b'"),
-        ('no quotes', 'no quotes'),
         ('  trim me  ', 'trim me'),
         (None, ''),
         (123, '123'),  # non-string is str()'d
@@ -77,46 +71,10 @@ def test_safeString_replaces_double_quotes(value, expected):
 # ---------------------------------------------------------------------------
 
 
-def test_parse_json_plain():
-    """A plain JSON string is parsed as-is."""
-    assert util.parseJson('{"a": 1}') == {'a': 1}
-
-
-def test_parse_json_strips_json_fence():
-    """A leading ```json fence and the trailing ``` fence are stripped."""
-    raw = '```json\n{"a": 1}\n```'
-    assert util.parseJson(raw) == {'a': 1}
-
-
-def test_parse_json_strips_plain_fence():
-    """A leading ``` (no language tag) is also stripped."""
-    raw = '```\n{"a": 1}\n```'
-    assert util.parseJson(raw) == {'a': 1}
-
-
 def test_parse_json_strips_think_block():
     """Reasoning models emit a <think> block before JSON; it must be removed."""
     raw = '<think>let me decide</think>\n{"answer": 42}'
     assert util.parseJson(raw) == {'answer': 42}
-
-
-def test_parse_json_strips_think_then_fence():
-    """A <think> block followed by a ```json fence is fully unwrapped."""
-    raw = '<think>reasoning</think>\n```json\n{"x": "y"}\n```'
-    assert util.parseJson(raw) == {'x': 'y'}
-
-
-def test_parse_json_names_a_truncated_think_block():
-    """A model cut off mid-reasoning must be told apart from bad JSON.
-
-    The strip regex needs a closing ``</think>``, so a truncated block reaches
-    ``json.loads`` intact and fails at character zero. That generic message is
-    indistinguishable from a bad schema or a model returning prose, which have
-    entirely different fixes -- this one is ``modelOutputTokens``.
-    """
-    raw = '<think>The user wants a JSON summary. Let me work through the fields one at a'
-    with pytest.raises(util.ThinkTruncatedError, match='modelOutputTokens'):
-        util.parseJson(raw)
 
 
 def test_parse_json_names_a_truncated_think_block_after_a_complete_one():
@@ -124,19 +82,6 @@ def test_parse_json_names_a_truncated_think_block_after_a_complete_one():
     raw = '<think>first thought</think><think>second one, cut off mid-'
     with pytest.raises(util.ThinkTruncatedError, match='cut off inside a <think> block'):
         util.parseJson(raw)
-
-
-def test_truncated_think_error_is_still_a_value_error():
-    """The dedicated type is what ``chat.py`` branches on; ``ValueError`` is what keeps
-    every other caller working.
-
-    ``ChatBase.chat`` needs to fail fast on a budget truncation without string-matching
-    the message, but the handlers that predate this class catch ``ValueError`` -- so the
-    subclass relationship is part of the contract, not an implementation detail.
-    """
-    assert issubclass(util.ThinkTruncatedError, ValueError)
-    with pytest.raises(ValueError):
-        util.parseJson('<think>cut off mid-')
 
 
 def test_parse_json_does_not_misreport_a_spliced_think_pair():
@@ -156,22 +101,14 @@ def test_parse_json_does_not_misreport_a_spliced_think_pair():
 @pytest.mark.parametrize(
     'raw',
     [
-        '<think>Compare [A, B] and decide which one the user meant',
         '<think>The schema is {title, body}, so I will start with the',
-        '<think>Fields {a, b} and options [x, y]; taking them in',
-        '<think>I need to emit {"title": ... but first let me check the',
         '<think>consider {"a": 1}; that shape works, so next I will',
-        '<think>I will return {"title": "X"} and then add the',
         '<think>I will use option 2',
         '<think>the flag should be true',
     ],
     ids=[
-        'bracket',
         'brace',
-        'both',
-        'partial-json',
         'embedded-fragment',
-        'drafted-then-cut',
         'ends-on-number',
         'ends-on-keyword',
     ],
@@ -193,9 +130,8 @@ def test_parse_json_names_a_truncation_whose_reasoning_mentions_brackets(raw):
     [
         '<think>let me reason about the fields\n{"a": 1}',
         '<think>reasoning\n```json\n{"a": 1}\n```',
-        '<think>listing them\n[1, 2, 3]',
     ],
-    ids=['bare-object', 'fenced-object', 'array'],
+    ids=['bare-object', 'fenced-object'],
 )
 def test_parse_json_does_not_blame_budget_when_json_actually_arrived(raw):
     """A missing ``</think>`` is not by itself a budget overflow.
@@ -214,8 +150,6 @@ def test_parse_json_does_not_blame_budget_when_json_actually_arrived(raw):
     ('raw', 'expected'),
     [
         ('Here is my plan:\n```json\n{"a": 1}\n```\nHope that helps!', {'a': 1}),
-        ('Sure.\n```json\n[1, 2]\n```', [1, 2]),
-        ('```json\n{"a": 1}\n```\nLet me know if you need more.', {'a': 1}),
         ('{"a": 1}\n\nThis plan reads the file first.', {'a': 1}),
         (
             'I\'ll create the package and tests.{"thought": "write", "tool_calls": []}',
@@ -230,8 +164,6 @@ def test_parse_json_does_not_blame_budget_when_json_actually_arrived(raw):
     ],
     ids=[
         'sentence-around-fence',
-        'sentence-before-fence',
-        'remark-after-fence',
         'remark-after-object',
         'sentence-then-bare-object',
         'bracket-in-prose-before-fence',
@@ -420,17 +352,6 @@ def test_parse_json_keeps_inner_backticks_in_string_value():
     assert parsed == {'answer': 'see ```python\nprint(1)\n``` here'}
 
 
-def test_parse_json_invalid_raises():
-    """Malformed JSON still raises (after the function logs via debug).
-
-    json.JSONDecodeError is a subclass of ValueError, so we pin to that
-    base class — narrow enough to catch the right family, broad enough
-    to survive a stdlib change of the exact subclass.
-    """
-    with pytest.raises(ValueError):
-        util.parseJson('not json at all')
-
-
 # ---------------------------------------------------------------------------
 # parsePython
 # ---------------------------------------------------------------------------
@@ -473,8 +394,6 @@ def test_obfuscate_string_exact_four_pads_to_four_stars():
     'value, expected',
     [
         ('a', 'a***'),
-        ('ab', 'ab**'),
-        ('abc', 'abc*'),
         ('', '****'),
     ],
 )

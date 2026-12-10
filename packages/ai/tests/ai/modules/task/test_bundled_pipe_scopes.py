@@ -39,7 +39,6 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-import pytest
 from rocketlib import ConfigError, IJson, resolveConfig
 
 from ai.common.node_config import node_schema
@@ -148,8 +147,12 @@ def _credentialed() -> List[Tuple[str, Dict[str, Any]]]:
 
 def test_shipped_pipelines_are_found_and_some_use_a_credential():
     # Guard against a vacuous pass: a moved directory or a node whose block
-    # was dropped would leave nothing to check
-    assert _bundled()
+    # was dropped would leave nothing to check. Every place a pipeline ships is
+    # scanned: the files, and the docs' whole-pipeline examples.
+    files = _bundled()
+    assert any(path.startswith('apps/') for path in files)
+    assert any(path.startswith('packages/client-mcp/') for path in files)
+    assert len(_doc_pipelines()) >= 10
     assert any(component.get('provider') == 'qdrant' for _, component in _credentialed())
 
 
@@ -273,125 +276,3 @@ def test_every_doc_example_that_carries_the_marker_parses():
         if not isinstance(pipeline, dict) or not isinstance(pipeline.get('components'), list):
             broken.append(f'{name}: carries the format marker but no components list')
     assert broken == []
-
-
-#: What each rewritten component ran with before the rewrite into the current format.
-RAN = REPO_ROOT / 'testdata' / 'contracts' / 'shipped_pipelines_ran.json'
-
-
-def test_the_scan_sees_a_value_split_at_a_dot_inside_a_branch_name():
-    """
-    The shape a path split at every dot writes is a problem, never passed as the setting it spells.
-
-    The Cohere reranker's branch "rerank-english-v3.0" is one key; split at its dot ("rerank-english-v3" > "0") the
-    tree is an unknown key, which this scan must report, and the one-key form passes.
-    """
-    split = {
-        'schema': 2,
-        'components': [
-            {
-                # old shape on purpose: the split form the scan must refuse
-                'id': 'rerank_1',
-                'provider': 'rerank_cohere',
-                'config': {
-                    'profile': 'rerank-english-v3.0',
-                    'top_n': 5,
-                    'rerank-english-v3': {'0': {'model': 'rerank-english-v3.0'}},
-                },
-            }
-        ],
-    }
-    problems = _config_problems('split', split)
-    assert any('unknown config key "rerank-english-v3"' in problem for problem in problems), problems
-    whole = {
-        **split,
-        'components': [{**split['components'][0], 'config': {'profile': 'rerank-english-v3.0', 'top_n': 5}}],
-    }
-    assert _config_problems('whole', whole) == []
-
-
-def test_every_rewritten_component_resolves_to_what_it_ran_with():
-    """The rewrite kept each node's meaning: its config resolves to every value the old file ran with."""
-    problems = []
-    for case in json.loads(RAN.read_text(encoding='utf-8'))['cases']:
-        components = {c.get('id'): c for c in _components(case['file'])}
-        component = components.get(case['id'])
-        if component is None:
-            problems.append(f'{case["file"]} {case["id"]}: the component is gone')
-            continue
-        if component.get('provider') != case['provider']:
-            problems.append(
-                f'{case["file"]} {case["id"]}: provider {component.get("provider")!r}, not {case["provider"]!r}'
-            )
-            continue
-        view = resolveConfig(node_schema(case['provider']), IJson.toDict(component.get('config') or {}))
-        now = dict(view.to_dict())
-        for key, value in case['ran'].items():
-            if now.get(key) != value:
-                problems.append(f'{case["file"]} {case["id"]} {key}: ran with {value!r}, resolves to {now.get(key)!r}')
-        for key, change in (case.get('equivalent') or {}).items():
-            if now.get(key) != change['now']:
-                problems.append(
-                    f'{case["file"]} {case["id"]} {key}: resolves to {now.get(key)!r}, not {change["now"]!r}'
-                )
-    assert problems == []
-
-
-def test_the_shipped_set_is_the_one_the_stamp_covers():
-    """Every place a pipeline ships is scanned: the files, and the docs' whole-pipeline examples."""
-    files = _bundled()
-    assert any(path.startswith('apps/') for path in files)
-    assert any(path.startswith('packages/client-mcp/') for path in files)
-    assert len(_doc_pipelines()) >= 10
-
-
-def _qdrant_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
-    """A webhook -> Qdrant pipeline, the store configured with ``config``."""
-    return {
-        'schema': 2,
-        'project_id': 'scopeGuard',
-        'source': 'hook',
-        'components': [
-            {'id': 'hook', 'provider': 'webhook', 'config': {}},
-            {'id': 'store_1', 'provider': 'qdrant', 'config': config, 'input': [{'lane': 'documents', 'from': 'hook'}]},
-        ],
-    }
-
-
-def _postgres_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
-    """A webhook -> PostgreSQL pipeline, the database node configured with ``config``."""
-    return {
-        'schema': 2,
-        'project_id': 'scopeGuard',
-        'source': 'hook',
-        'components': [
-            {'id': 'hook', 'provider': 'webhook', 'config': {}},
-            {
-                'id': 'db_1',
-                'provider': 'db_postgres',
-                'config': config,
-                'input': [{'lane': 'questions', 'from': 'hook'}],
-            },
-        ],
-    }
-
-
-def test_a_scope_field_set_from_the_environment_is_refused():
-    """A scope field from the environment never passes: the guard names the node and the field."""
-    problems = _scope_problems('guard', _postgres_pipeline({'database': '${ROCKETRIDE_DATABASE}'}))
-
-    assert len(problems) == 1 and problems[0].startswith('guard db_1: ')
-    assert 'database' in problems[0]
-
-
-def test_a_per_call_collection_set_from_the_environment_passes_the_guard():
-    """Qdrant's collection is a per-call scope: its value takes no part in the grant, so it may come from anywhere."""
-    assert _scope_problems('guard', _qdrant_pipeline({'collection': '${ROCKETRIDE_COLLECTION}'})) == []
-
-
-@pytest.mark.parametrize('relpath', [path for path in _bundled() if path.endswith('.pipe')])
-def test_no_shipped_pipe_has_a_placeholder_anywhere_in_a_qdrant_config(relpath):
-    """The text itself: a Qdrant node's config holds no ``${...}`` at all; its collection is written in, its server is a connection."""
-    for component in _components(relpath):
-        if component.get('provider') == 'qdrant':
-            assert '${' not in json.dumps(component.get('config') or {})

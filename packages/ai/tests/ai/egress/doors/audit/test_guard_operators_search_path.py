@@ -34,19 +34,16 @@ operators and casts in its own schema ahead of ``pg_catalog``.
 
 What is checked: the guard stops the SERVER sending past the cap (the
 docstrings of ``cumulative_guard`` and ``chunk_guard``) under such a path, so
-the door process never receives more than its bounds; and the wire gate bounds
-the process whatever the guard does. The memory test measures what reached the
-process (the peak working set on Windows, peak RSS elsewhere) against the
-stated bound.
+the door process never receives more than its bounds; and a node-owned cast to
+text never shrinks a column's measured size. The wire gate's own bound is
+test_pg_gate.py's.
 
 Live: ``RR_TEST_PG_DSN`` (the tenant role's DSN: a non-superuser in its own
-database). Skipped without it. Run each memory test in a fresh process
-(``-k``) so the peak is this test's own.
+database). Skipped without it.
 """
 
 from __future__ import annotations
 
-import json
 import os
 from uuid import uuid4
 
@@ -129,56 +126,6 @@ def test_the_chunk_guard_never_sends_a_whole_row_past_its_chunk_under_a_node_sea
         rows = cur.fetchall()
     widest = max(len(str(value)) for row in rows for value in row if value is not None)
     assert widest <= 2 * 32768, f'a {widest}-character value went on the wire whole past a 32,768-byte chunk'
-
-
-def _peak() -> int:
-    """This process's peak memory: the peak working set on Windows, the peak RSS elsewhere."""
-    psutil = pytest.importorskip('psutil')
-    info = psutil.Process().memory_info()
-    peak = getattr(info, 'peak_wset', None)
-    if peak is not None:
-        return peak
-    import resource
-
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
-
-
-def test_door_process_memory_stays_bounded_when_node_operators_shadow_the_chunk_guards(tenant):
-    """
-    End to end: with node-owned operators on its search_path, the node reads one 600 MiB value through the cursor path.
-
-    The bound under test is the gate's: whatever the guard did, the process
-    never holds the value (64 MiB reply cap; the gate substitutes NULL past
-    its armed budget). The process's peak must not grow by the value's size.
-    """
-    from ai.egress.doors.database import DatabaseBackend
-    from ai.egress.doors.targets import Target
-
-    conn, schema, dsn = tenant
-    backend = DatabaseBackend(
-        Target(key=f'audit:{schema}', kind='org', owner_id='org-a', org_id='org-a', dialect='postgresql', url=dsn)
-    )
-    before = _peak()
-    outcome = None
-    try:
-        backend.call('begin', {}, None)
-        backend.call('execute', {'sql': f'SET search_path = {schema}, pg_catalog'}, None)
-        try:
-            opened, _ = backend.call(
-                'cursor_open', {'sql': "SELECT pg_catalog.repeat('z', 600 * 1024 * 1024) AS v"}, None
-            )
-            fetched, _ = backend.call('cursor_fetch', {'cursorId': opened.get('cursorId'), 'maxRows': 1}, None)
-            outcome = json.dumps(fetched, default=str)[:300]
-        except Exception as exc:  # the door's refusal is the expected answer; its words are reported
-            outcome = f'{type(exc).__name__}: {str(exc)[:300]}'
-    finally:
-        try:
-            backend.call('rollback', {}, None)
-        finally:
-            backend.close()
-    grew = _peak() - before
-    print(f'\noutcome: {outcome}\npeak grew by {grew / 2**20:.1f} MiB')
-    assert grew < 256 * 1024 * 1024, f'the process peak grew {grew / 2**20:.0f} MiB for one 600 MiB value'
 
 
 def test_a_node_owned_cast_to_text_never_shrinks_a_columns_measured_size(tenant):

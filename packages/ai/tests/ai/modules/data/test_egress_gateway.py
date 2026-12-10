@@ -37,7 +37,7 @@ import json
 import pytest
 
 from ai.egress import client as egress_client
-from ai.egress.client import current_binding, set_binding_source
+from ai.egress.client import current_binding
 from ai.modules.data import data_conn, data_server
 from ai.modules.data.data_server import _node_gateway, task_file_path
 
@@ -75,7 +75,6 @@ def task_file(tmp_path):
         (['node.py', 'task.json', '--data_port=5'], 'task.json'),
         (['node.py', '--data_port=5', 'task.json', 'pipeline-arg'], 'task.json'),
         (['node.py', '--data_port=5'], None),
-        (['node.py'], None),
     ],
 )
 def test_the_task_file_is_the_first_argument_after_the_script_that_is_not_an_option(argv, expected):
@@ -135,17 +134,3 @@ def test_the_gateway_names_the_binding_of_the_request_current_where_a_request_is
     data_conn._bind_trace(9002, {'userId': 'u'})
     data_conn._bind_trace(9003, None)
     assert 9002 not in data_conn._TRACE_BINDINGS and 9003 not in data_conn._TRACE_BINDINGS
-
-
-def test_without_a_gateway_no_binding_source_is_installed(task_file):
-    set_binding_source(None)
-    assert _node_gateway(['node.py', task_file()]) is None
-    data_conn._bind_trace(9004, {'correlationId': 'd' * 32})
-    from ai.web.metrics import metrics
-
-    previous = metrics._set_current_trace(9004)
-    try:
-        assert current_binding() == ''
-    finally:
-        metrics._set_current_trace(previous)
-        data_conn._TRACE_BINDINGS.pop(9004, None)

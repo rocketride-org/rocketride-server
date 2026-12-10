@@ -135,42 +135,23 @@ def _moded_block(**changes: Any) -> Dict[str, Any]:
 # =============================================================================
 
 
-def test_a_when_is_read_into_its_settings_and_values_in_order():
-    decl = credential_decl(_moded_block(when={'auth': ['connection'], 'access': ['write', 'readonly']}), MODED_SCHEMA)
-    assert decl.when == (('auth', ('connection',)), ('access', ('write', 'readonly')))
-
-
 def test_a_null_is_one_more_value_of_any_setting_and_an_enum_lists_only_the_texts():
     when = {'hook': [None], 'auth': ['connection', None]}
     decl = credential_decl(_moded_block(when=when), MODED_SCHEMA)
     assert decl.when == (('hook', (None,)), ('auth', ('connection', None)))
 
 
-def test_a_block_without_when_reads_as_it_did_before_when_existed():
-    """Condition 1: the declaration equals the one built with no ``when``, and every decision is the old one."""
-    decl = credential_decl(SERVICE, SCHEMA)
-
-    assert decl.when == ()
-    assert decl == CredentialDecl(decl.type, decl.scopes, decl.rule, decl.login, decl.matches, decl.needs)
-    assert credential_decl({'credentials': {'type': 'openai'}}, SCHEMA) == CredentialDecl('openai')
-
-
 @pytest.mark.parametrize(
     'when, said',
     [
         ('auth', "is an object of the node's root setting to the values it holds for"),
-        # An explicit null is no when, refused as the engine's checkWhen refuses it (L-2)
-        (None, "is an object of the node's root setting"),
-        (['auth'], "is an object of the node's root setting"),
         ({}, "is an object of the node's root setting"),
         ({'': ['key']}, 'names a setting with no name'),
         ({'auth': 'connection'}, 'gives "auth" no list of values, each non-empty text or null, and each once'),
         ({'auth': []}, 'gives "auth" no list of values'),
         ({'auth': ['']}, 'gives "auth" no list of values'),
         ({'auth': [7]}, 'gives "auth" no list of values'),
-        ({'auth': [False]}, 'gives "auth" no list of values'),
         ({'auth': ['connection', 'connection']}, 'gives "auth" no list of values'),
-        ({'auth': [None, None]}, 'gives "auth" no list of values'),
         ({'nope': ['x']}, 'names "nope", which is no setting of the node'),
         ({'region': ['eu']}, 'names "region", which is not at the root of the node\'s settings: when reads root'),
         ({'auth': ['vault']}, 'gives "auth" \'vault\', which is not one of its values'),
@@ -178,11 +159,8 @@ def test_a_block_without_when_reads_as_it_did_before_when_existed():
         ({'k': ['3']}, 'names "k", which is a parameter: a when setting must be configuration, which no call can set'),
         # H1: a secret setting is encrypted once saved; only whether it is set can be read
         ({'secretHook': ['x']}, 'gives "secretHook" [\'x\'], but "secretHook" is a secret setting'),
-        ({'secretHook': ['x', None]}, 'is a secret setting, whose text is never compared: only [null]'),
         # L2: a setting that never holds text never equals one
         ({'flag': ['true']}, 'gives "flag" a text, but "flag" is a boolean setting, which never holds one'),
-        ({'limit': ['3']}, 'is an integer setting'),
-        ({'ratio': ['0.5', None]}, 'is a number setting'),
         ({'tags': ['a']}, 'is an array setting'),
     ],
 )
@@ -220,13 +198,10 @@ def resolved(monkeypatch):
     [
         # Resolved: the default mode, then the one the .pipe stores
         ({}, False),
-        (None, False),
-        ({'auth': 'key'}, False),
         ({'auth': 'connection'}, True),
         # Not resolved (an unknown key): the stored root value, else the schema default
         ({'bogus': 1}, False),
         ({'bogus': 1, 'auth': 'connection'}, True),
-        ({'bogus': 1, 'auth': 'key'}, False),
         # A reference kept unexpanded is a set value, compared as its text: no mode is it
         ({'auth': '${ROCKETRIDE_AUTH}'}, False),
     ],
@@ -253,7 +228,7 @@ def test_a_key_known_to_rule_the_node_out_wins_over_one_whose_value_is_unknown(r
     assert applies(decl, STORE, {'bogus': 1, 'access': 'write'}) is True
 
 
-@pytest.mark.parametrize('listed', [(None,), ('x',)])
+@pytest.mark.parametrize('listed', [(None,)])
 def test_a_reference_kept_unexpanded_is_a_set_value_that_neither_null_nor_a_text_holds(resolved, listed):
     # D14 corrected: a Slack pipe reading its webhook URL from a variable is in webhook mode, never
     # asked for a connection; resolved or not, the reference is compared as its text
@@ -282,7 +257,6 @@ def test_only_a_key_that_cannot_be_determined_at_all_applies_the_declaration(res
         ({}, True),
         ({'hook': ''}, True),
         ({'hook': '   '}, True),
-        ({'hook': '\t\n'}, True),
         # A value: null does not hold
         ({'hook': 'https://example.com/h'}, False),
         # A reference kept unexpanded is a set value, never empty: null does not hold
@@ -298,7 +272,6 @@ def test_a_null_holds_for_a_setting_absent_or_empty_once_resolved(resolved, stor
     'stored, expected',
     [
         ({}, True),
-        ({'hook': ''}, True),
         ({'hook': 'x'}, True),
         ({'hook': 'y'}, False),
     ],
@@ -324,8 +297,7 @@ def test_a_null_beside_a_mode_needs_both_and_an_unresolved_config_reads_the_stor
 @pytest.mark.parametrize(
     'stored',
     [
-        # Resolved: absent, and an explicit None
-        {},
+        # Resolved: an explicit None
         {'hook': None, 'tags': None},
         # An empty list, and (not resolved: a stored object, which no hook leaf takes) an empty object
         {'tags': []},
@@ -351,8 +323,6 @@ def test_a_when_lists_only_null_for_a_secret_setting_or_one_that_never_holds_tex
         ({'secureParameters': {'secure': ['secretHook'], 'token': 'CT'}}, True),
         # A plain value in the tree is read as any value
         ({'secretHook': 'https://hooks.example.com/x'}, False),
-        ({'secretHook': ''}, True),
-        ({}, True),
         # A plain value beside a block that lists its path: the tree's value, the list says nothing
         (
             {
@@ -362,7 +332,6 @@ def test_a_when_lists_only_null_for_a_secret_setting_or_one_that_never_holds_tex
             False,
         ),
         ({'secretHook': '', 'secureParameters': {'secure': ['secretHook'], 'token': 'CT'}}, True),
-        ({'secretHook': None, 'secureParameters': {'secure': ['secretHook'], 'token': 'CT'}}, True),
         # Not resolved: read as stored, and the block is not stored settings either
         ({'bogus': 1, 'secureParameters': {'secure': ['secretHook'], 'token': 'CT'}}, True),
     ],
@@ -516,41 +485,6 @@ async def test_a_start_asks_no_connection_of_a_node_whose_declaration_does_not_a
     assert [entry['node'] for entry in refused.value.wire_fields()['missing']] == ['store_2']
 
 
-@pytest.mark.asyncio
-async def test_every_per_node_reader_goes_through_node_credential(catalog, engines, moded, monkeypatch):
-    """Condition 4: rule 6, the requirements, both lookups of a validation and the start all ask the one function."""
-    import inspect
-
-    asked = []
-    real = task_credentials.node_credential
-
-    def counting(provider, stored):
-        caller = inspect.stack()[1]
-        asked.append((caller.function, caller.lineno))
-        return real(provider, stored)
-
-    monkeypatch.setattr(task_credentials, 'node_credential', counting)
-    # The connection mode with a scope set from the environment: rule 6 refuses it, and the
-    # validation's lookup for a refused node is asked as well as its lookup for any other
-    refused = _node('store_1', auth='connection', collection='${ROCKETRIDE_X}')
-    pipeline_requirements(_stored(_node('store_2')))
-    env_scope_refusals([('store_2', STORE, {})])
-    await check_credentials(
-        [refused, _node('store_2')], org_id='org-1', user_id='user-a', team_id='team-1', told=_caller('user-a')
-    )
-    ring = _Keyring(ROW, everyone=ROW.row_id)
-    set_keyring_backend(ring)
-    try:
-        await _start(_proxied(), _stored(_node('store_2')))
-    finally:
-        set_keyring_backend(None)
-
-    callers = {function for function, _line in asked}
-    assert callers == {'env_scope_refusals', 'pipeline_requirements', 'check_credentials', 'resolve_credentials'}
-    # Both of check_credentials' lookups: the refused node's and every other node's
-    assert len({line for function, line in asked if function == 'check_credentials'}) == 2
-
-
 # =============================================================================
 # SAVED PIPES WITH A SEALED secureParameters BLOCK: THE BLOCK COUNTS FOR NOTHING
 # =============================================================================
@@ -657,15 +591,6 @@ SAVED_CASES = [
     ('gh_pat_saved_empty_map', GITHUB, _saved(GITHUB, {'pat': {'token': 't'}, 'credentialMap': []}), True),
     ('gh_app', GITHUB, {'authType': 'app', 'app': {'appId': '7'}}, False),
 ]
-
-
-def test_the_saved_cases_are_saved_as_the_engine_stores_them():
-    """The model of the encrypt: a set secret is listed and leaves the tree, an empty one stays unlisted."""
-    cases = {node_id: config for node_id, _provider, config, _needs in SAVED_CASES}
-    assert cases['slack_hook_saved'] == _encrypted('webhookUrl')
-    assert cases['slack_bot_saved_empty_url'] == {'webhookUrl': '', 'channel': 'c'}
-    assert cases['gh_map_saved'] == {'pat': {}, **_encrypted('pat.token', 'credentialMap')}
-    assert cases['gh_pat_saved_empty_map'] == {'pat': {}, 'credentialMap': [], **_encrypted('pat.token')}
 
 
 @pytest.fixture

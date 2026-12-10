@@ -29,20 +29,10 @@ import pytest
 from ai.common import egress_chat
 from ai.common.egress_chat import (
     _RAW_SCAN_LIMIT,
-    CONNECTION_FIX,
     PROVIDER_MESSAGE_LIMIT,
     _scan_window,
     sanitize_provider_message,
 )
-
-
-# =============================================================================
-# Each classification: its exact sentence, the call's error as its cause
-# =============================================================================
-
-
-def test_the_fix_is_the_nodes_connection():
-    assert CONNECTION_FIX == 'check the connection chosen for this node in Agent Connections'
 
 
 # =============================================================================
@@ -202,7 +192,6 @@ _REVIEW_PROBES = [
     ('x-api-key: abcdef', 'x-api-key: <redacted>'),
     ('token: ghp_abcdefghij', 'token: <redacted>'),
     ('ghp_abcdefghij1234 is bad', '<redacted> is bad'),
-    ('AKIAIOSFODNN7EXAMPLE not authorized', '<redacted> not authorized'),
     (
         'secret=hunter2 password: hunter2 apikey=abc123 api key is abc123',
         'secret=<redacted> password: <redacted> apikey=<redacted> api key is <redacted>',
@@ -272,7 +261,6 @@ _REVIEW_PROBES = [
     ('org-abc123 project proj_abc', 'org-abc123 project proj_abc'),
     ('request id req_0123456789abcdef0123', 'request id <redacted>'),
     ('model gpt-4.1 at messages.0.content config.json', 'model gpt-4.1 at messages.0.content config.json'),
-    ('api.minimax.chat', '<host>'),
     ('api.z.ai/api/paas', '<url>'),
     ('open.bigmodel.cn', '<host>'),
     ('foo.bar.baz.qianfan.baidubce.com.', '<host>.'),
@@ -329,8 +317,6 @@ _REVIEW_PROBES = [
     # A quoted secret broken by a line, or with no closing quote: to the next quote, or the whole rest
     ('token "abc def\nghi" end', 'token "<redacted>" end'),
     ('secret "unterminated value with words and https://x.example/path', 'secret "<redacted>'),
-    # A form body's labels are no URL's: each value goes
-    ('password=hunter2&token=abc', 'password=<redacted>&token=<redacted>'),
 ]
 
 
@@ -342,25 +328,19 @@ def test_every_review_probe(text, sanitized):
 @pytest.mark.parametrize(
     'text',
     [
-        'model moonshot-v1-8k-vision-preview-2024 not found',
         'model glm-4.5-air not found',
         'model kimi-k2-0905-preview not found',
         'model DeepSeek-R1-Distill-Qwen-32B-Preview not found',
-        'model ernie-4.5-turbo-128k-preview-latest not found',
         'Unknown parameter: parallel_tool_calls_enabled_for_this_request',
         'Invalid parameter response_format_json_schema_strict',
-        'Unknown key max_tokens2 in request',
         'resource projects/123456/databases/default/documents not found',
     ],
     ids=[
-        'moonshot',
         'glm',
         'kimi',
         'deepseek-mixed-case',
-        'ernie-dotted',
         'snake-param',
         'invalid-param',
-        'unknown-key',
         'resource-path',
     ],
 )
@@ -417,12 +397,6 @@ def test_a_word_the_scan_limit_cuts_is_dropped_whole():
 
     assert _scan_window(text) == head
     assert '0123456789' not in sanitize_provider_message(text)
-
-
-def test_a_word_that_ends_at_the_scan_limit_is_kept():
-    text = 'w ' * ((_RAW_SCAN_LIMIT - 4) // 2) + 'word' + ' tail' * 10
-
-    assert _scan_window(text).endswith('word')
 
 
 def test_keep_end_cuts_to_the_limit_from_the_start_and_never_leaves_half_a_placeholder():

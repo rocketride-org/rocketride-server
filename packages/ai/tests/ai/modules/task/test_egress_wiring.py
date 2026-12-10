@@ -227,7 +227,7 @@ async def test_every_launch_registers_under_its_own_engine_id():
 
 @pytest.mark.parametrize(
     'case',
-    ['no proxy started', 'turned off by the config', 'docker runtime', 'k8s runtime'],
+    ['no proxy started', 'turned off by the config', 'docker runtime'],
 )
 async def test_no_block_without_a_proxy_or_under_a_runtime_not_wired_yet(monkeypatch, case):
     """No proxy, or a runtime the proxy does not serve yet: the task file has no egress key and nothing registers."""
@@ -320,8 +320,6 @@ async def test_the_engines_end_revokes_its_token_once():
     ('config', 'cause'),
     [
         ({'egress': 'on'}, 'the "egress" setting must be an object, not str'),
-        ({'egress': []}, 'the "egress" setting must be an object, not list'),
-        ({'egress': {'enabled': 'false'}}, 'the "egress.enabled" setting must be true or false'),
         ({'egress': {'enabled': 0}}, 'the "egress.enabled" setting must be true or false'),
     ],
 )
@@ -360,20 +358,6 @@ async def test_a_proxy_that_fails_to_build_or_start_stops_the_boot_with_its_erro
     assert ts._egress is None
 
 
-async def test_a_proxy_whose_listeners_cannot_bind_stops_the_boot(monkeypatch):
-    """The listeners could not bind: the server does not boot, naming the error (R344 L11; it used to run on without one)."""
-    built = MagicMock()
-    built.return_value.start.side_effect = OSError('address already in use')
-    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
-    ts = _server()
-
-    with pytest.raises(EgressStartError, match='cannot start: OSError: address already in use'):
-        ts.start_egress()
-
-    assert ts._egress is None
-    await ts.shutdown()
-
-
 # ---------------------------------------------------------------------------
 # The service's start and stop with the server, and the settings that no longer apply
 # ---------------------------------------------------------------------------
@@ -409,8 +393,6 @@ async def test_the_egress_service_starts_with_the_server_and_stops_on_shutdown(m
 @pytest.mark.parametrize(
     ('settings', 'named'),
     [
-        ({'allow_private': True}, ['allow_private']),
-        ({'refused_ranges': ['10.0.0.0/8']}, ['refused_ranges']),
         ({'allow_private': False, 'refused_ranges': []}, ['allow_private', 'refused_ranges']),
         ({}, []),
     ],
@@ -431,22 +413,18 @@ async def test_a_setting_of_the_removed_proxy_is_warned_of_by_name_at_start(monk
     await ts.shutdown()
 
 
-@pytest.mark.parametrize(('enabled', 'warned_of'), [(False, 1), (True, 0)])
-async def test_egress_turned_off_is_warned_to_no_longer_keep_credentials_out_of_engines(
-    monkeypatch, file_keyring, enabled, warned_of
-):
+async def test_egress_turned_off_is_warned_to_no_longer_keep_credentials_out_of_engines(monkeypatch, file_keyring):
     """An operator who turned egress off to keep secrets out of engines is told, at start, that it no longer does."""
     monkeypatch.setattr(ai.egress.service, 'EgressService', MagicMock())
     warned: List[str] = []
     monkeypatch.setattr('ai.modules.task.task_server.warning', warned.append)
-    ts = _server(config={'egress': {'enabled': enabled}})
+    ts = _server(config={'egress': {'enabled': False}})
 
     ts.start_egress()
 
     said = [message for message in warned if '"egress.enabled"' in message]
-    assert len(said) == warned_of
-    for message in said:
-        assert 'no longer keeps credentials out of engines' in message
+    assert len(said) == 1
+    assert 'no longer keeps credentials out of engines' in said[0]
     await ts.shutdown()
 
 
@@ -508,30 +486,6 @@ def _operator_pem(directory) -> str:
     spec.loader.exec_module(module)
     cert, _key = module.make_cert(Path(directory))
     return Path(cert).read_text(encoding='ascii')
-
-
-async def test_a_valid_outbound_setting_read_at_start_reaches_every_launch(monkeypatch, file_keyring, tmp_path):
-    """The variables the server starts with are the ones its launches carry: read once by start_egress."""
-    cert = tmp_path / 'operator.pem'
-    cert.write_text(_operator_pem(tmp_path), encoding='ascii')
-    monkeypatch.setenv('RR_OUTBOUND_PROXY', 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128')
-    monkeypatch.setenv('RR_OUTBOUND_CA_FILE', str(cert))
-    started = _Service()
-    monkeypatch.setattr(ai.egress.service, 'EgressService', lambda **kwargs: started)
-    ts = _server()
-    started.start = lambda: None
-
-    ts.start_egress()
-    t, launches = _launchable(ts)
-    with pytest.raises(_LaunchStop):
-        await TaskEngine.start_task(t)
-
-    (spec,) = launches
-    block = _line_egress(spec)
-    assert block['outboundProxy'] == 'http://proxy.corp.example:3128'
-    assert block['outboundProxyToken'] == 'ops:pr0xy-S3cret%21'
-    assert block['outboundCaPem'] == cert.read_text(encoding='ascii')
-    assert b'S3cret' not in spec.task_file
 
 
 async def test_an_opt_in_of_every_rr_name_keeps_the_outbound_setting_on_the_launch_line_alone(

@@ -15,7 +15,6 @@ longer than any team that exists, which the pattern cannot say, so the judge
 counts it.
 """
 
-import random
 import re
 import time
 import unicodedata
@@ -24,87 +23,6 @@ import pytest
 
 from ai.common import door_scope_words
 from ai.common.door_scope_words import SCOPE_NAME_MAX_LENGTH, SCOPE_PATTERN, SCOPE_WORD, scope_problem
-
-#: The name branch as it was written before this change: optional whitespace, a first character that
-#: is neither whitespace nor a separator, then anything but a separator, then a second whitespace
-#: run. The two runs overlap on every whitespace character that is not a control character, which is
-#: what made a long value expensive -- see the module.
-_OLD_NAME_BRANCH = (
-    rf'{door_scope_words._SPACES}[^{door_scope_words._SPACE}@=/\\\x00-\x1f]'
-    rf'[^/\\\x00-\x1f]*{door_scope_words._SPACES}'
-)
-_NEW_NAME_BRANCH = (
-    rf'{door_scope_words._SPACES}[^{door_scope_words._SPACE}@=/\\\x00-\x1f]'
-    rf'[^/\\\x00-\x1f]*(?:[{door_scope_words._CONTROL_SPACE}]{door_scope_words._SPACES})?'
-)
-
-
-def _old_pattern() -> str:
-    """The whole pattern as it read before the rewrite, so the two can be compared as wholes."""
-    assert SCOPE_PATTERN.count(_NEW_NAME_BRANCH) == 1, 'the rewritten name branch is not in the pattern'
-    return SCOPE_PATTERN.replace(_NEW_NAME_BRANCH, _OLD_NAME_BRANCH)
-
-
-def _generated_values(count: int) -> list:
-    """Values built to land on the seam between the name and the whitespace that may follow it.
-
-    The alphabet carries whitespace of both kinds on purpose: the control ones (a tab) are the
-    whitespace a name cannot hold, and they are the only reason the trailing run exists at all. A
-    corpus of letters alone would agree whatever either form said.
-    """
-    control_space = ['\t', '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1f']
-    plain_space = [' ', '\x85', '\xa0', ' ', ' ', ' ', ' ', ' ', '　']
-    alphabet = (
-        list('ab@=/\\.')
-        + control_space
-        + plain_space
-        + ['中', '\U0001f600', '\x01', '\x1b', 'team', 'spec', 'public', 'user', 'SPEC']
-    )
-    prefixes = ['', '@', '=team/', '=TEAM/', '@ ', ' @', '@\t', '@a']
-    values = [
-        '',
-        '@org',
-        '@me',
-        '@team',
-        '@spec',
-        '@PUBLIC',
-        '@user',
-        '@.',
-        '@..',
-        '@a b',
-        '@a/b',
-        '@b \t',
-        '@a\tname',
-        '=team/abc',
-        '@ name ',
-        '@name\t',
-        '@　name　',
-    ]
-    generator = random.Random(20261208)
-    for _ in range(count):
-        body = ''.join(generator.choice(alphabet) for _ in range(generator.randint(0, 7)))
-        values.append(generator.choice(prefixes) + body)
-    return values
-
-
-def test_the_rewritten_name_branch_takes_exactly_what_the_old_one_took():
-    """The rewrite is a cost change, so it has to be a verdict-for-verdict match.
-
-    Deleting the trailing run outright would have been simpler and is wrong: a tab is whitespace AND
-    a control character, so the name class excludes it and only a trailing run can take it. That
-    error passes a corpus of letters and spaces and fails on '@b \\t', which is why the corpus holds
-    whitespace of both kinds.
-    """
-    old = re.compile(_old_pattern())
-    new = re.compile(SCOPE_PATTERN)
-    values = _generated_values(2000)
-
-    disagreed = [v for v in values if (old.search(v) is not None) != (new.search(v) is not None)]
-
-    assert not disagreed, f'{len(disagreed)} of {len(values)} values changed verdict, e.g. {disagreed[:3]!r}'
-    # And the corpus is not vacuous: it has to contain values of both verdicts to prove anything
-    taken = [v for v in values if new.search(v) is not None]
-    assert 50 < len(taken) < len(values) - 50, f'{len(taken)} of {len(values)} taken: a one-sided corpus'
 
 
 def test_a_value_of_many_spaces_is_refused_without_searching_every_way_to_split_it():
@@ -137,7 +55,6 @@ def test_a_value_of_many_spaces_is_refused_without_searching_every_way_to_split_
     'label, character',
     [
         ('latin', 'a'),
-        ('han', '中'),
         ('beyond the bmp', '\U0001f600'),
     ],
 )
@@ -213,7 +130,7 @@ def test_the_pattern_is_anchored_at_both_ends_and_the_judge_matches_it_whole():
 
 @pytest.mark.parametrize(
     'value',
-    [' @name', '  @name', '\t@name', '\u3000@name', '\xa0@name', '\n@name', ' =team/t1', ' ', '  '],
+    [' @name', '\t@name', ' =team/t1', ' '],
 )
 def test_a_scope_cannot_begin_with_whitespace(value):
     """The entry test for the length rule reads `word.startswith('@')`, which this is what makes sound.

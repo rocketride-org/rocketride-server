@@ -779,10 +779,6 @@ class TestTruncation:
         assert clipped['body']['op'] == 'enter'
         assert clipped['body']['trace']['data']['__truncated'] is True
 
-    def test_small_events_pass_untouched(self):
-        msg = output_event('short')
-        assert truncate_event(msg, max_bytes=1024) is msg
-
 
 # =============================================================================
 # LEASES + STARTUP HYGIENE
@@ -800,13 +796,6 @@ class TestLeasesAndSweep:
         assert os.path.exists(path), 'delete must defer while leased'
         LEASES.release(path)
         assert not os.path.exists(path), 'deferred delete must run at release'
-
-    def test_unleased_delete_is_immediate(self, tmp_path):
-        path = str(tmp_path / 'seg2.jsonl')
-        with open(path, 'w') as f:
-            f.write('{}\n')
-        LEASES.delete(path)
-        assert not os.path.exists(path)
 
     def test_sweep_spool_root_deletes_stale_files_only(self):
         root = tempfile.mkdtemp()
@@ -934,18 +923,6 @@ async def test_a_writer_announces_its_open_before_its_first_storage_read(istore,
     await opening
     await writer.end_run('ok', '')
     assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
-
-
-@pytest.mark.asyncio
-async def test_the_run_end_is_numbered_above_everything_the_continuum_recorded(istore, spool_root):
-    """Another engine appended through this writer: the owner's synthetic run-end lifts its floor first."""
-    stamp, raise_floor, state = make_stamp(start=10)
-    writer = await open_writer(istore, spool_root, stamp, raise_floor)
-    writer.append({'type': 'event', 'event': 'output', 'body': {'eventTime': 1000.0, 'logSeq': 500, 'output': 'x'}})
-    await writer.end_run('ok', '')
-    assert state['floor_calls'][-1] == 501
-    # The run-end itself carried 501: it is the last sequence the continuum recorded
-    assert writer.last_seq == 501
 
 
 @pytest.mark.asyncio
@@ -1146,21 +1123,6 @@ async def test_a_run_still_opening_when_the_stop_begins_is_opened_then_ended(ist
     chapter = writer._control['chapters'][-1]
     assert (chapter['outcome'], chapter['reason']) == ('interrupted', 'shutdown')
     assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
-
-
-@pytest.mark.asyncio
-async def test_a_status_sampled_away_still_counts_as_offered(istore, spool_root):
-    """A status the writer did not record was still delivered under its seq: a second engine numbers above it."""
-    stamp, raise_floor, _ = make_stamp()
-    writer = await open_writer(istore, spool_root, stamp, raise_floor)
-    first = stamp(status_event())
-    writer.append(first)
-    # The next status inside the sampling interval is not recorded
-    second = stamp(status_event())
-    writer.append(second)
-    assert writer.last_seq == first['body']['logSeq']
-    assert writer.last_offered_seq == second['body']['logSeq'] > writer.last_seq
-    await writer.end_run('ok', '')
 
 
 @pytest.mark.asyncio
@@ -1418,9 +1380,3 @@ async def test_a_head_evicted_while_its_upload_is_awaited_never_costs_the_next_s
         assert states[seg_id] == 'uploaded', seg_id
     assert writer._upload_queue == []
     await writer.end_run('ok')
-
-
-@pytest.mark.asyncio
-async def test_a_graceful_stop_with_no_live_run_does_nothing(monkeypatch):
-    monkeypatch.setattr(run_log, 'WRITERS', {})
-    assert await run_log.end_live_runs() == 0

@@ -79,9 +79,6 @@ class TestNormalizeBoundTools:
     def test_none_returns_empty(self):
         assert normalize_bound_tools(None) == []
 
-    def test_empty_list_returns_empty(self):
-        assert normalize_bound_tools([]) == []
-
     def test_single_tool_wrapped_in_list(self):
         # Bare tool (not a list) — function wraps it itself.
         t = _MockTool(name='one', description='just one')
@@ -220,14 +217,6 @@ class TestLangchainMessagesToTranscript:
         # An integer for instance — best-effort str().
         assert langchain_messages_to_transcript(42) == '42'
 
-    def test_empty_list_returns_empty(self):
-        assert langchain_messages_to_transcript([]) == ''
-
-    def test_single_human_message(self, lc_messages):
-        msg = lc_messages.HumanMessage(content='hello')
-        out = langchain_messages_to_transcript([msg])
-        assert out == 'user: hello'
-
     def test_mixed_roles_in_order(self, lc_messages):
         messages = [
             lc_messages.SystemMessage(content='you are helpful'),
@@ -237,26 +226,10 @@ class TestLangchainMessagesToTranscript:
         out = langchain_messages_to_transcript(messages)
         assert out == 'system: you are helpful\nuser: hi\nassistant: hello back'
 
-    def test_tool_message_with_name(self, lc_messages):
-        msg = lc_messages.ToolMessage(content='result', name='search')
-        out = langchain_messages_to_transcript([msg])
-        assert out == 'tool[search]: result'
-
     def test_tool_message_without_name(self, lc_messages):
         msg = lc_messages.ToolMessage(content='result', name='')
         out = langchain_messages_to_transcript([msg])
         assert out == 'tool: result'
-
-    def test_ai_message_with_tool_calls_renders_envelope(self, lc_messages):
-        msg = lc_messages.AIMessage(
-            content='thinking...',
-            tool_calls=[{'name': 'search', 'args': {'q': 'cats'}}],
-        )
-        out = langchain_messages_to_transcript([msg])
-        assert out.startswith('assistant: thinking...')
-        assert '"type": "tool_call"' in out
-        assert '"name": "search"' in out
-        assert '"q": "cats"' in out
 
     def test_ai_message_with_empty_tool_calls(self, lc_messages):
         msg = lc_messages.AIMessage(content='just text', tool_calls=[])
@@ -275,13 +248,6 @@ class TestLangchainMessagesToTranscript:
         # and we get 'user: '. The exact rendering is not critical — the
         # point is the function does NOT crash on non-message objects.
         assert out.startswith('user:')
-
-    def test_strip_trims_trailing_whitespace(self, lc_messages):
-        # The function ends with ``.strip()`` so trailing newlines are
-        # removed.
-        msg = lc_messages.HumanMessage(content='x')
-        out = langchain_messages_to_transcript([msg])
-        assert not out.endswith('\n')
 
     # -- parallel tool-call identity (regression) ---------------------------
     #

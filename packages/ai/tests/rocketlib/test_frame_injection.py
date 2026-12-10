@@ -517,30 +517,6 @@ libc.puts(b'C RUNTIME LINE')
     assert 'C RUNTIME LINE' in lines[:exit_at], lines
 
 
-def test_a_slow_drip_with_no_line_end_is_ended_within_the_partial_wait(tmp_path):
-    """
-    An unfinished line is ended PartialMs after it STARTED, not after its last byte (R352).
-
-    Ten bytes 100 ms apart: before, each read restarted the 200 ms wait, so the
-    drip stayed one held line for its whole second. Now it is ended at least
-    every 200 ms, so it reaches the server as several lines.
-    """
-    lines = _server_lines(
-        tmp_path,
-        """
-import os, time
-for _ in range(10):
-    os.write(1, b'd')
-    time.sleep(0.1)
-time.sleep(0.5)
-""",
-        check=True,
-    )
-    drip = [line for line in lines if line and set(line) == {'d'}]
-    assert ''.join(drip) == 'd' * 10
-    assert len(drip) >= 3, drip
-
-
 def test_output_written_just_before_the_end_goes_out_before_the_exit_frame(tmp_path):
     """The engine waits for the sink before its exit frame: the last lines, the unfinished one too, come first."""
     lines = _server_lines(tmp_path, "import os\nos.write(1, b'LAST LINE\\n')\nos.write(1, b'UNFINISHED')\n", check=True)

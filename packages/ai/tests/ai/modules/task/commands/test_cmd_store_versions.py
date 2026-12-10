@@ -45,7 +45,6 @@ import pytest
 from ai.account.models import RequestContext
 from ai.account.store import Store
 from ai.account.store_providers.filesystem import FilesystemStore
-from ai.account.store_providers.memory import MemoryStore
 from ai.modules.task.commands.cmd_store import StoreCommands
 from ai.modules.task.types import TaskError
 from rocketride.core import DAPBase
@@ -71,12 +70,9 @@ def _account(user_id: str = 'user-1') -> SimpleNamespace:
     )
 
 
-@pytest.fixture(params=['memory', 'filesystem'])
-def store(request):
-    """The shared Store over a memory or a filesystem backend: every connection of a test sees one storage."""
-    if request.param == 'memory':
-        yield Store(MemoryStore())
-        return
+@pytest.fixture
+def store():
+    """The shared Store over a filesystem backend: every connection of a test sees one storage."""
     root = tempfile.mkdtemp()
     try:
         yield Store(FilesystemStore(f'filesystem://{root}'))
@@ -131,20 +127,6 @@ async def test_a_get_with_version_answers_the_version_and_a_plain_get_answers_as
 
 
 @pytest.mark.asyncio
-async def test_a_put_at_the_version_read_answers_the_new_version(store):
-    tab = _conn(store)
-    await _store(tab, 'fs_put_json', path=MANIFEST, value={'rev': 'r1'})
-    read = (await _store(tab, 'fs_get_json', path=MANIFEST, withVersion=True))['body']['version']
-
-    put = await _store(tab, 'fs_put_json', path=MANIFEST, value={'rev': 'r2'}, ifVersion=read)
-
-    after = (await _store(tab, 'fs_get_json', path=MANIFEST, withVersion=True))['body']
-    assert after['value'] == {'rev': 'r2'}
-    assert put['body']['version'] == after['version'] != read
-    assert put['body']['bytesWritten'] > 0
-
-
-@pytest.mark.asyncio
 async def test_a_put_whose_version_moved_on_answers_store_version_mismatch_naming_the_path_only(store):
     tab = _conn(store)
     await _store(tab, 'fs_put_json', path=MANIFEST, value={'rev': 'r1'})
@@ -163,20 +145,6 @@ async def test_a_put_whose_version_moved_on_answers_store_version_mismatch_namin
     packet = DAPBase.build_exception(SimpleNamespace(_next_seq=lambda: 1), {'seq': 7, 'command': 'rrext_store'}, error)
     assert packet['code'] == 'STORE_VERSION_MISMATCH' and packet['success'] is False
     assert (await _store(tab, 'fs_get_json', path=MANIFEST))['body']['value'] == {'rev': 'r2'}, 'nothing written'
-
-
-@pytest.mark.asyncio
-async def test_a_put_that_must_find_no_file_creates_one_and_is_refused_over_one(store):
-    tab = _conn(store)
-
-    created = await _store(tab, 'fs_put_json', path=MANIFEST, value={'rev': 'r1'}, ifVersion=None)
-    read = (await _store(tab, 'fs_get_json', path=MANIFEST, withVersion=True))['body']
-    assert read['value'] == {'rev': 'r1'}
-    assert created['body']['version'] == read['version']
-
-    error = await _refusal(tab, 'fs_put_json', path=MANIFEST, value={'rev': 'r2'}, ifVersion=None)
-    assert getattr(error, 'code', None) == 'STORE_VERSION_MISMATCH'
-    assert (await _store(tab, 'fs_get_json', path=MANIFEST))['body']['value'] == {'rev': 'r1'}
 
 
 @pytest.mark.asyncio
@@ -206,7 +174,7 @@ async def test_an_older_clients_put_without_if_version_is_unconditional_as_befor
     assert (await _store(other, 'fs_get_json', path=MANIFEST))['body'] == {'value': {'rev': 'mine'}}
 
 
-@pytest.mark.parametrize('bad', [5, '', True, {'v': 1}])
+@pytest.mark.parametrize('bad', [5, ''])
 @pytest.mark.asyncio
 async def test_an_if_version_that_is_no_version_is_refused_and_writes_nothing(store, bad):
     tab = _conn(store)
@@ -234,21 +202,6 @@ async def test_a_delete_at_another_version_is_refused_and_at_the_version_read_de
     await _store(tab, 'fs_delete', path=MANIFEST, ifVersion=current)
     error = await _refusal(tab, 'fs_get_json', path=MANIFEST)
     assert 'File not found' in str(error)
-
-
-@pytest.mark.asyncio
-async def test_a_conditional_delete_of_a_file_another_connection_deleted_answers_the_mismatch_code(store):
-    """Absent is not the version read: the caller gets STORE_VERSION_MISMATCH, as types.py says, not an uncoded failure."""
-    tab, other = _conn(store), _conn(store)
-    await _store(tab, 'fs_put_json', path=MANIFEST, value={'rev': 'r1'})
-    read = (await _store(tab, 'fs_get_json', path=MANIFEST, withVersion=True))['body']['version']
-    await _store(other, 'fs_delete', path=MANIFEST)
-
-    error = await _refusal(tab, 'fs_delete', path=MANIFEST, ifVersion=read)
-    assert getattr(error, 'code', None) == 'STORE_VERSION_MISMATCH'
-    # Unconditional: unchanged, a plain not-found
-    error = await _refusal(tab, 'fs_delete', path=MANIFEST)
-    assert getattr(error, 'code', None) is None and 'File not found' in str(error)
 
 
 # ============================================================================

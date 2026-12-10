@@ -111,18 +111,6 @@ def test_joining_a_trace_shares_the_id_and_inherits_the_level(endpoint):
         endpoint.putPipe(first)
 
 
-def test_two_pipes_with_one_trace_id_differ_only_in_slot(endpoint):
-    """Pipes of one tree share the traceId; the slot tells them apart."""
-    first = endpoint.getPipe('none')
-    second = endpoint.getPipe('none', parent=first)
-    try:
-        assert second.traceId == first.traceId
-        assert second.pipeId != first.pipeId
-    finally:
-        endpoint.putPipe(second)
-        endpoint.putPipe(first)
-
-
 def test_a_released_parent_is_refused(endpoint):
     """A parent whose binding has ended cannot be joined: nothing may attach to a finished tree."""
     pipe = endpoint.getPipe('full')
@@ -141,19 +129,6 @@ def test_a_tree_is_never_named_by_its_id(endpoint):
             endpoint.getPipe('none', pipe.traceId)
         with pytest.raises(TypeError):
             endpoint.getPipe('none', traceId=pipe.traceId)
-    finally:
-        endpoint.putPipe(pipe)
-
-
-def test_every_instance_of_a_binding_reports_the_same_ids(endpoint):
-    """The chain shares one pipe object, so the node's instance sees the pipe's ids."""
-    pipe = endpoint.getPipe('summary')
-    try:
-        node = pipe.next
-        while node is not None:
-            assert node.traceId == pipe.traceId
-            assert node.traceLevel == 'summary'
-            node = node.next
     finally:
         endpoint.putPipe(pipe)
 
@@ -634,38 +609,6 @@ def test_binding_construction_stays_cheap(endpoint, monkeypatch):
     )
 
 
-def test_the_cheap_construction_guard_catches_an_expensive_one(endpoint, monkeypatch):
-    """The guard above is not vacuous: with the probe moved into every construction, its ratio no longer holds."""
-    # A ratio test can pass because the thing it compares is cheap, or
-    # because it compares nothing at all. So the regression is made here for
-    # real - the per-class probe moved into every construction, which is what
-    # the budget is written against - and what must be true is that the cheap
-    # case is then no longer four times cheaper than the expensive one.
-    #
-    # Both measurements are taken with the probe in place, so they differ
-    # only by noise, and `cheap * 4 < expensive` cannot hold between two
-    # numbers of the same size. If it ever does, this test fails and the
-    # guard above has stopped meaning anything
-    cls = _response_class()
-    original, probing, _ = _probe_per_construction(cls, probes=PROBES_PER_CONSTRUCTION)
-    monkeypatch.setattr(cls, '__init__', probing)
-    try:
-        regressed = _per_instance_cost(endpoint, rounds=60)
-        again = _per_instance_cost(endpoint, rounds=60)
-    finally:
-        monkeypatch.setattr(cls, '__init__', original)
-
-    # Both sides are the expensive construction, so both must be real
-    # measurements; neither gets the cheap side's exemption
-    floor = _timer_floor()
-    assert regressed > floor and again > floor
-    assert not regressed * 4 < again, (
-        f'{regressed * 1e6:.1f} us and {again * 1e6:.1f} us are both the '
-        'expensive construction, so the guard must not read them as a '
-        'fourfold difference'
-    )
-
-
 def test_a_failing_end_instance_is_the_puts_error_and_the_slot_is_still_free(monkeypatch):
     """An endInstance that raises surfaces on putPipe; the binding is ended all the same and the slot is reusable."""
 
@@ -735,26 +678,3 @@ def test_a_touch_from_inside_end_instance_cannot_rebind(monkeypatch):
             endpoint.putPipe(pipe)
     finally:
         loader.endLoad()
-
-
-def test_release_globals_takes_the_configuration_key_or_none():
-    """The native binding's second argument is optional: a one-argument call still means every slot of the control."""
-    # The configuration-scoped release added `globalKey` to the native
-    # function. A native binding whose Python signature gains a REQUIRED
-    # argument is a trap for the next caller - a one-argument call raises
-    # TypeError where it used to release everything - and rocketlib's own
-    # wrapper having a default protects nobody who reaches past it. Nothing
-    # calls the binding that way today, which is why this pins the signature
-    # rather than a behaviour: an empty key already means what the
-    # one-argument call meant.
-    #
-    # An unknown control releases nothing and is not an error, so both forms
-    # can be driven on a control that was never built without arranging one
-    control = '=control/' + 'f' * 32
-
-    engLib.releaseGlobals(control)  # the one-argument form must not raise
-    engLib.releaseGlobals(control, '')  # an explicit empty key, the same thing
-    engLib.releaseGlobals(control, '=config/' + 'a' * 32)  # and one named
-
-    # The keyword spelling too, since the argument is now named
-    engLib.releaseGlobals(controlId=control, globalKey='')

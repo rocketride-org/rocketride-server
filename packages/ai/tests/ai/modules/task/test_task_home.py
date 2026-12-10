@@ -215,22 +215,12 @@ async def test_a_self_hosted_launch_keeps_the_operators_home(monkeypatch, operat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'opt_in',
-    [
-        'HOME',
-        'HOME,USERPROFILE,HOMEDRIVE,HOMEPATH,APPDATA,LOCALAPPDATA',
-        'home userprofile',
-        'XDG_*',
-        'XDG_RUNTIME_DIR,XDG_CONFIG_HOME',
-    ],
+    'opt_in', ['HOME,USERPROFILE,HOMEDRIVE,HOMEPATH,APPDATA,LOCALAPPDATA', 'home userprofile', 'XDG_*']
 )
-@pytest.mark.parametrize(('saas', 'shared_host'), _HOSTED_OR_SHARED_HOST)
-async def test_an_opt_in_naming_the_home_does_not_bring_the_operators_back(
-    monkeypatch, operator_home, opt_in, saas, shared_host
-):
+async def test_an_opt_in_naming_the_home_does_not_bring_the_operators_back(monkeypatch, operator_home, opt_in):
     """RR_SUBPROCESS_ENV naming a home name, by name or by prefix, still gets the launch's own home there."""
     monkeypatch.setenv('RR_SUBPROCESS_ENV', opt_in)
-    t = _engine(monkeypatch, saas=saas, shared_host=shared_host)
+    t = _engine(monkeypatch, saas=True, shared_host=True)
 
     env = await TaskEngine._build_subprocess_env(t)
 
@@ -239,7 +229,7 @@ async def test_an_opt_in_naming_the_home_does_not_bring_the_operators_back(
     assert _operator_values_in(env) == []
 
 
-@pytest.mark.parametrize('opt_in', ['', 'HOME,XDG_RUNTIME_DIR', 'XDG_*'])
+@pytest.mark.parametrize('opt_in', ['', 'XDG_*'])
 def test_the_filter_passes_no_home_name_on_a_hosted_engine_in_any_spelling(opt_in):
     """The filter itself holds them back on a hosted or shared-host engine, matched case-insensitively; a
     self-hosted one passes them as before.
@@ -395,78 +385,56 @@ def test_a_set_value_passes_as_given_but_a_tilde_its_tool_expands_names_the_oper
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('value', ['models/hf', '', '~/hf'])
-async def test_a_relative_empty_or_tilde_value_reaches_the_task_as_decided(monkeypatch, operator_home, value):
-    """Through the build: relative passes as given, empty gets the default, ~ is the operator's home, never the launch's."""
-    monkeypatch.setenv('HF_HOME', value)
+async def test_a_relative_empty_or_tilde_value_reaches_the_task_as_decided(monkeypatch, operator_home):
+    """Through the build, ~ is the operator's home, never the launch's (relative and empty values: the
+    model_cache_env tests above).
+    """
+    monkeypatch.setenv('HF_HOME', '~/hf')
     t = _engine(monkeypatch, saas=True, shared_host=True)
 
     env = await TaskEngine._build_subprocess_env(t)
 
-    expected = {
-        'models/hf': 'models/hf',
-        '': task_home.model_cache_defaults()['HF_HOME'],
-        '~/hf': os.path.join(operator_home['USERPROFILE' if os.name == 'nt' else 'HOME'], 'hf'),
-    }[value]
-    assert env['HF_HOME'] == expected
+    assert env['HF_HOME'] == os.path.join(operator_home['USERPROFILE' if os.name == 'nt' else 'HOME'], 'hf')
     assert env['HOME'] == t._task_home
-
-
-#: One case per library: its model-cache variable
-_LIBRARIES = [
-    pytest.param('EASYOCR_MODULE_PATH', id='easyocr'),
-    pytest.param('DOCTR_CACHE_DIR', id='doctr'),
-    pytest.param('NLTK_DATA', id='nltk'),
-    pytest.param('HF_HOME', id='huggingface'),
-    pytest.param('TORCH_HOME', id='torch'),
-    pytest.param('UV_CACHE_DIR', id='uv'),
-    pytest.param('PIP_CACHE_DIR', id='pip'),
-]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('xdg', [True, False])
-@pytest.mark.parametrize('name', _LIBRARIES)
-@pytest.mark.parametrize(('saas', 'shared_host'), _HOSTED_OR_SHARED_HOST)
-async def test_an_unset_model_cache_names_the_operators_default_folder(
-    monkeypatch, operator_home, name, xdg, saas, shared_host
-):
-    """The operator sets none: the task sees its library's default (pinned per platform in
+async def test_an_unset_model_cache_names_the_operators_default_folder(monkeypatch, operator_home, xdg):
+    """The operator sets none: the task sees each library's default (pinned per platform in
     test_each_default_is_the_folder_its_library_uses) under the OPERATOR's home, the folder it read and filled
     before, while HOME in the same environment is the launch's fresh one.
     """
     if not xdg:
         monkeypatch.delenv('XDG_CACHE_HOME')
-    t = _engine(monkeypatch, saas=saas, shared_host=shared_host)
+    t = _engine(monkeypatch, saas=True, shared_host=True)
 
     env = await TaskEngine._build_subprocess_env(t)
 
     operator = operator_home['USERPROFILE' if os.name == 'nt' else 'HOME']
-    assert env[name] == task_home.model_cache_defaults()[name]
-    assert os.path.commonpath([operator, env[name]]) == operator
-    assert os.path.commonpath([t._task_home, env[name]]) != t._task_home
     assert env['HOME'] == env['USERPROFILE'] == t._task_home
-    # nltk skips a search folder that does not exist, so the launch makes its default; the others make their own
-    assert os.path.isdir(env[name]) is (name == 'NLTK_DATA')
+    for name in CONST_MODEL_CACHE_NAMES:
+        assert env[name] == task_home.model_cache_defaults()[name], name
+        assert os.path.commonpath([operator, env[name]]) == operator, name
+        assert os.path.commonpath([t._task_home, env[name]]) != t._task_home, name
+        # nltk skips a search folder that does not exist, so the launch makes its default; the others make their own
+        assert os.path.isdir(env[name]) is (name == 'NLTK_DATA'), name
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('name', _LIBRARIES)
-@pytest.mark.parametrize(('saas', 'shared_host'), _HOSTED_OR_SHARED_HOST)
-async def test_a_model_cache_the_operator_sets_passes_as_given(
-    monkeypatch, operator_home, tmp_path, name, saas, shared_host
-):
-    """The operator sets one: the task sees that value unchanged (no opt-in needed), nothing is made for it, and
-    HOME in the same environment is still the launch's fresh one.
+async def test_a_model_cache_the_operator_sets_passes_as_given(monkeypatch, operator_home, tmp_path):
+    """The operator sets each one: the task sees that value unchanged (no opt-in needed), nothing is made for it,
+    and HOME in the same environment is still the launch's fresh one.
     """
-    shared = os.path.join(str(tmp_path), 'shared-models', name.lower())
-    monkeypatch.setenv(name, shared)
-    t = _engine(monkeypatch, saas=saas, shared_host=shared_host)
+    shared = {name: os.path.join(str(tmp_path), 'shared-models', name.lower()) for name in CONST_MODEL_CACHE_NAMES}
+    for name, folder in shared.items():
+        monkeypatch.setenv(name, folder)
+    t = _engine(monkeypatch, saas=True, shared_host=True)
 
     env = await TaskEngine._build_subprocess_env(t)
 
-    assert env[name] == shared
-    assert not os.path.exists(shared)
+    assert {name: env[name] for name in shared} == shared
+    assert not [folder for folder in shared.values() if os.path.exists(folder)]
     assert env['HOME'] == env['USERPROFILE'] == t._task_home
 
 
@@ -475,7 +443,6 @@ async def test_a_model_cache_the_operator_sets_passes_as_given(
     'opt_in',
     [
         'HOME,EASYOCR_MODULE_PATH,DOCTR_CACHE_DIR,NLTK_DATA,HF_HOME,TORCH_HOME,UV_CACHE_DIR,PIP_CACHE_DIR',
-        'EASYOCR_*,DOCTR_*,NLTK_*,TORCH_*,HOME',
         'USERPROFILE,XDG_CACHE_HOME,HF_HOME',
     ],
 )
@@ -502,10 +469,7 @@ async def test_an_opt_in_cannot_bring_the_operators_home_back_through_the_model_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('saas', 'shared_host'), _HOSTED_OR_SHARED_HOST)
-async def test_an_opted_in_module_path_is_the_folder_easyocr_reads(
-    monkeypatch, operator_home, tmp_path, saas, shared_host
-):
+async def test_an_opted_in_module_path_is_the_folder_easyocr_reads(monkeypatch, operator_home, tmp_path):
     """EasyOCR reads EASYOCR_MODULE_PATH before MODULE_PATH: an opted-in MODULE_PATH with EASYOCR_MODULE_PATH unset
     gives EASYOCR_MODULE_PATH its value, so the default never hides the folder the operator chose.
     """
@@ -513,7 +477,7 @@ async def test_an_opted_in_module_path_is_the_folder_easyocr_reads(
     monkeypatch.setenv('MODULE_PATH', chosen)
     monkeypatch.delenv('EASYOCR_MODULE_PATH', raising=False)
     monkeypatch.setenv('RR_SUBPROCESS_ENV', 'MODULE_PATH')
-    t = _engine(monkeypatch, saas=saas, shared_host=shared_host)
+    t = _engine(monkeypatch, saas=True, shared_host=True)
 
     env = await TaskEngine._build_subprocess_env(t)
 
@@ -611,11 +575,12 @@ async def test_a_second_build_replaces_the_home_it_still_holds(monkeypatch, oper
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('end', ['exit', 'crash', 'teardown raised'])
+@pytest.mark.parametrize('end', ['crash', 'teardown raised'])
 async def test_the_launch_home_is_removed_however_the_run_ends(monkeypatch, operator_home, homes_root, end):
     """
     The end every run comes through (``_terminated``) removes the folder: a clean exit and a crash both close
-    the engine's output (the stdio reader's ``on_disconnected``), and a teardown step that raised still removes it.
+    the engine's output (the stdio reader's ``on_disconnected``: a crash here, a clean exit takes the same path),
+    and a teardown step that raised still removes it.
     """
     t = _engine(monkeypatch, saas=True, shared_host=True)
     env = await TaskEngine._build_subprocess_env(t)

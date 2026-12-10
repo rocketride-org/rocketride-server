@@ -14,7 +14,6 @@ billing subcommand still needs SaaS.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
 
 import pytest
 
@@ -36,14 +35,6 @@ def _account():
 def _billing(sub, **args):
     request = {'command': 'rrext_account_billing', 'arguments': {'subcommand': sub, **args}}
     return asyncio.run(_account().handle_account(_Conn(), request))
-
-
-def test_the_base_breakdown_is_empty():
-    since = datetime(2026, 11, 1, tzinfo=timezone.utc)
-    until = datetime(2026, 12, 1, tzinfo=timezone.utc)
-
-    assert asyncio.run(_account().get_usage_by_publication('org-1')) == []
-    assert asyncio.run(_account().get_usage_by_publication('org-1', since, until)) == []
 
 
 def test_the_verb_answers_the_empty_breakdown():

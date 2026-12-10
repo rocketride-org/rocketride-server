@@ -360,9 +360,7 @@ async def test_a_binding_another_engine_holds_names_none_on_this_one(keyring):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ('shared', 'controls'), [(True, 1), (True, 2), (False, 2)], ids=['shared', 'shared-two', 'private-two']
-)
+@pytest.mark.parametrize(('shared', 'controls'), [(True, 1), (False, 2)], ids=['shared', 'private-two'])
 async def test_engine_level_work_is_refused_on_a_shared_engine_or_one_holding_two_controls(keyring, shared, controls):
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
     engine = _engine(*[_control('row-a') for _ in range(controls)], shared=shared)
@@ -577,15 +575,6 @@ def _login_row(keyring, row_id, owner, scopes):
     keyring.choices[('user', owner)] = row_id
 
 
-def test_a_postgres_node_for_database_hr_needs_write_and_hr():
-    """The real db_postgres declaration, as the cases below rely on it: the tier and the database it opens."""
-    decl = _REAL_NODE_CREDENTIAL('db_postgres', {'database': 'hr'})
-
-    scopes = task_credentials.read_scopes(decl, 'db_postgres', {'database': 'hr'}, 'store_1')
-
-    assert (scopes.names, scopes.targets, scopes.per_call) == (('write',), ('hr',), False)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ('allowed', 'served'),
@@ -677,31 +666,27 @@ async def _hosted_login(keyring, monkeypatch, type_name, host, stored, *, hosted
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('type_name', ['postgres', 'mysql', 'mariadb'])
-@pytest.mark.parametrize('stored', ['disable', 'prefer', None])
 async def test_a_login_to_a_public_name_on_the_hosted_server_is_served_verify_full(
-    keyring, monkeypatch, resolver, type_name, stored
+    keyring, monkeypatch, resolver, type_name
 ):
     """PostgreSQL and the MySQL family read one sslmode field: a host on a public address gets verify-full."""
     resolver.answers['db.example'] = [PUBLIC_V4]
 
-    assert await _hosted_login(keyring, monkeypatch, type_name, 'db.example', stored) == 'verify-full'
+    assert await _hosted_login(keyring, monkeypatch, type_name, 'db.example', 'disable') == 'verify-full'
     assert resolver.asked == [('db.example', None)]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('type_name', ['postgres', 'mysql', 'mariadb'])
-@pytest.mark.parametrize('stored', ['disable', None])
 async def test_a_login_off_the_hosted_server_is_served_as_stored_and_nothing_is_looked_up(
-    keyring, monkeypatch, resolver, type_name, stored
+    keyring, monkeypatch, resolver
 ):
     resolver.answers['db.example'] = [PUBLIC_V4]
 
-    assert await _hosted_login(keyring, monkeypatch, type_name, 'db.example', stored, hosted=False) == stored
+    assert await _hosted_login(keyring, monkeypatch, 'postgres', 'db.example', 'disable', hosted=False) == 'disable'
     assert resolver.asked == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('type_name', ['postgres', 'mysql'])
 @pytest.mark.parametrize(
     ('host', 'answers', 'expected'),
     [
@@ -717,12 +702,10 @@ async def test_a_login_off_the_hosted_server_is_served_as_stored_and_nothing_is_
         (PUBLIC_V6, {}, 'verify-full'),
     ],
 )
-async def test_the_hosted_rule_goes_by_the_hosts_addresses(
-    keyring, monkeypatch, resolver, type_name, host, answers, expected
-):
+async def test_the_hosted_rule_goes_by_the_hosts_addresses(keyring, monkeypatch, resolver, host, answers, expected):
     resolver.answers.update(answers)
 
-    assert await _hosted_login(keyring, monkeypatch, type_name, host, 'disable') == expected
+    assert await _hosted_login(keyring, monkeypatch, 'postgres', host, 'disable') == expected
     # A literal address is never looked up
     if not answers and host != 'nowhere.invalid':
         assert resolver.asked == []

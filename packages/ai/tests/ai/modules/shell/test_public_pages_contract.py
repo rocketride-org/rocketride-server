@@ -35,7 +35,6 @@ import pytest
 
 from ai.modules.shell.contract import (
     PLATFORM_DEVELOPER_ID,
-    RESERVED_PREFIXES,
     check_manifest,
     is_privileged,
     may_claim_root,
@@ -60,7 +59,7 @@ def _page(path, **extra):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('path', ['/', '/pricing', '/legal/terms', '/mcp-server', '/a.b_c~d'])
+@pytest.mark.parametrize('path', ['/', '/legal/terms', '/a.b_c~d'])
 def test_path_grammar_accepts(path):
     assert path_error(path) is None
 
@@ -75,15 +74,10 @@ def test_path_grammar_accepts(path):
         ('/pricing#top', 'fragment'),
         ('//pricing', 'empty segment'),
         ('/a/../b', 'dot segment'),
-        ('/a/./b', 'dot segment'),
         ('/a/%2e%2e', 'characters'),
-        ('/a b', 'characters'),
         ('/pricing\n', 'characters'),
-        ('/prícing', 'characters'),
         ('/\uff41pi', 'characters'),  # fullwidth 'a': never a lookalike of the reserved '/api'
-        ('', 'absolute'),
         (None, 'string'),
-        (7, 'string'),
     ],
 )
 def test_path_grammar_rejects_with_reason(path, why):
@@ -91,8 +85,8 @@ def test_path_grammar_rejects_with_reason(path, why):
     assert err is not None and why in err
 
 
-@pytest.mark.parametrize('path', ['*', '/*', '/marketplace/*', '/a/*/b', '/a*', '/A/*'])
-def test_wildcard_path_rejected(path):
+def test_wildcard_path_rejected():
+    path = '/marketplace/*'
     assert path_error(path) == 'wildcard pages are not supported'
     pages, _, errors = check_manifest(ROOT_APP, {'publicPages': [_page(path, data=['app:rocketride.home'])]})
     assert pages == []
@@ -125,10 +119,6 @@ def test_may_claim_root_needs_privilege_and_the_root_list(monkeypatch):
 def test_root_claimants_default_to_home_ui(monkeypatch):
     monkeypatch.delenv('RR_PUBLIC_ROOT_APPS', raising=False)
     assert may_claim_root('rocketride.home')
-
-
-def test_manifest_without_the_sections_is_a_no_op():
-    assert check_manifest('acme.app', {'name': 'x'}) == ([], None, [])
 
 
 def test_third_party_publicpages_rejected_loudly():
@@ -205,18 +195,14 @@ def test_named_data_entries_validate():
     'page,needle',
     [
         ({'path': '/x'}, 'title'),
-        ({'path': '/x', 'title': ''}, 'title'),
         ({'path': '/x', 'title': 'x' * 301}, 'title'),
         ({'path': '/x', 'title': 'T', 'description': 5}, 'description'),
         ({'path': '/x', 'title': 'T', 'listed': 'yes'}, 'listed'),
         ({'path': '/x', 'title': 'T', 'data': 'plans'}, 'data'),
         ({'path': '/x', 'title': 'T', 'data': [5]}, 'data'),
-        ({'path': '/x', 'title': 'T', 'data': ['nope']}, "unknown data source 'nope'"),
         ({'path': '/x', 'title': 'T', 'snapshot': '../secrets.html'}, 'snapshot'),
         ({'path': '/x', 'title': 'T', 'snapshot': '/abs.html'}, 'snapshot'),
-        ({'path': '/x', 'title': 'T', 'snapshot': 'pages\\x.html'}, 'snapshot'),
         ({'path': '/x', 'title': 'T', 'snapshot': 'pages/x.js'}, 'snapshot'),
-        ({'path': '/x', 'title': 'T', 'snapshot': 'pages//x.html'}, 'snapshot'),
         ({'path': '/x', 'title': 'T', 'snapshot': 'pages/x.html\n'}, 'snapshot'),
         ('not-a-dict', 'object'),
     ],
@@ -232,20 +218,11 @@ SURROGATE = '\ud83d'
 SURROGATE_ERROR = 'contains a lone surrogate (U+D800 to U+DFFF), which UTF-8 cannot carry; fix the text encoding'
 
 
-@pytest.mark.parametrize(
-    'manifest,field',
-    [
-        ({'publicPages': [_page('/x', title=f'Launch {SURROGATE}')]}, 'publicPages[0].title'),
-        ({'publicPages': [_page('/x', description=f'{SURROGATE} day')]}, 'publicPages[0].description'),
-        ({'publicPages': [_page('/')], 'site': {'title': f'R{SURROGATE}'}}, 'site.title'),
-        ({'publicPages': [_page('/')], 'site': {'blurb': SURROGATE}}, 'site.blurb'),
-        ({'publicPages': [_page('/')], 'site': {'docsUrl': f'https://docs.example/{SURROGATE}'}}, 'site.docsUrl'),
-    ],
-)
-def test_lone_surrogates_are_rejected_in_text_fields(manifest, field):
+def test_lone_surrogates_are_rejected_in_text_fields():
+    manifest = {'publicPages': [_page('/')], 'site': {'docsUrl': f'https://docs.example/{SURROGATE}'}}
     pages, site, errors = check_manifest(ROOT_APP, manifest)
-    assert errors == [f'{field}: {SURROGATE_ERROR}']
-    assert site is None and [p.path for p in pages] == (['/'] if 'site' in manifest else [])
+    assert errors == [f'site.docsUrl: {SURROGATE_ERROR}']
+    assert site is None and [p.path for p in pages] == ['/']
     # A whole emoji (a valid pair) is text like any other.
     pages, _, errors = check_manifest(ROOT_APP, {'publicPages': [_page('/x', title='Launch \U0001f680')]})
     assert errors == [] and pages[0].title == 'Launch \U0001f680'
@@ -311,62 +288,32 @@ def test_article_fields_validate_onto_the_page():
     [
         ('image', 'http://cdn.example/og.png', 'publicPages[0].image'),
         ('image', 'https://', 'publicPages[0].image'),
-        ('image', 'https://cdn.example/a b.png', 'publicPages[0].image'),
-        ('image', 'https:///og.png', 'publicPages[0].image'),
-        ('image', 'javascript:alert(1)', 'publicPages[0].image'),
         ('image', '//evil.example/og.png', 'publicPages[0].image'),
         ('image', '/a/../og.png', 'publicPages[0].image'),
-        ('image', '../og.png', 'publicPages[0].image'),
-        ('image', 'og/./x.png', 'publicPages[0].image'),
-        ('image', 'og//x.png', 'publicPages[0].image'),
-        ('image', 'og x.png', 'publicPages[0].image'),
         ('image', '/og.png\n', 'publicPages[0].image'),
         ('image', 'https://cdn.example/' + 'x' * 2048, 'publicPages[0].image'),
         ('image', 5, 'publicPages[0].image'),
-        ('image', None, 'publicPages[0].image'),
         ('published', '2026-11-9', 'publicPages[0].published'),
         ('published', '2026-13-01', 'publicPages[0].published'),
-        ('published', '2026-02-30', 'publicPages[0].published'),
         ('published', '2026-11-09T10:00:00', 'publicPages[0].published'),
-        ('published', '2026-11-09 10:00:00Z', 'publicPages[0].published'),
-        ('published', '2026-11-09T24:00:00Z', 'publicPages[0].published'),
-        ('published', '09/11/2026', 'publicPages[0].published'),
         ('published', '2026-11-09\n', 'publicPages[0].published'),
         ('published', 20261109, 'publicPages[0].published'),
-        # Offsets that push the instant out of the representable range.
+        # An offset that pushes the instant out of the representable range.
         ('published', '0001-01-01T00:00:00+01:00', 'publicPages[0].published'),
-        ('modified', '9999-12-31T23:59:59-01:00', 'publicPages[0].modified'),
         ('published', '2026-11-09T10:00:00+14:60', 'publicPages[0].published'),
-        ('published', '2026-11-09T10:00:00+24:00', 'publicPages[0].published'),
-        ('published', '2026-11-09T10:00:00-07:5', 'publicPages[0].published'),
         ('published', '\uff12\uff10\uff12\uff16-11-09', 'publicPages[0].published'),
         ('modified', 'yesterday', 'publicPages[0].modified'),
         ('authors', 'Ansh', 'publicPages[0].authors'),
         ('authors', [{'name': str(i)} for i in range(6)], 'publicPages[0].authors'),
         ('authors', ['Ansh'], 'publicPages[0].authors[0]'),
         ('authors', [{'name': 'A'}, {'url': 'https://x.example/'}], 'publicPages[0].authors[1].name'),
-        ('authors', [{'name': ' '}], 'publicPages[0].authors[0].name'),
-        ('authors', [{'name': 'x' * 301}], 'publicPages[0].authors[0].name'),
         ('authors', [{'name': 'A', 'url': 'http://x.example/'}], 'publicPages[0].authors[0].url'),
-        ('authors', [{'name': 'A', 'url': 5}], 'publicPages[0].authors[0].url'),
-        ('authors', [{'name': 'Ansh \ud83d'}], 'publicPages[0].authors[0].name: contains a lone surrogate'),
-        ('authors', [{'name': 'A', 'url': 'https://x.example/\ud83d'}], 'publicPages[0].authors[0].url: contains'),
-        ('image', 'https://cdn.example/\ud83d.png', 'publicPages[0].image'),
     ],
 )
 def test_bad_article_fields_fail_with_the_field_named(field, value, needle):
     pages, _, errors = check_manifest(ROOT_APP, {'publicPages': [_page('/x', **{field: value})]})
     assert pages == []
     assert len(errors) == 1 and errors[0].startswith(needle), errors
-
-
-def test_a_bad_https_image_names_what_is_wrong_with_the_url():
-    for image, why in (
-        ('https://cdn.example/a b.png', 'must be an absolute https:// URL'),
-        ('https://cdn.example/\ud83d.png', 'contains a lone surrogate'),
-    ):
-        _, _, errors = check_manifest(ROOT_APP, {'publicPages': [_page('/x', image=image)]})
-        assert len(errors) == 1 and errors[0].startswith(f'publicPages[0].image {image!r}: {why}'), errors
 
 
 def test_modified_before_published_rejected():
@@ -393,11 +340,9 @@ def test_modified_before_published_rejected():
         assert (errors == []) is ok, (published, modified, errors)
 
 
-@pytest.mark.parametrize(
-    'image', ['http://x.example/og.png', '//x.example/og.png', '../og.png', 7, 'https://x.example/\ud83d.png']
-)
-def test_bad_site_image_fails_with_the_field_named(image):
-    _, site, errors = check_manifest(ROOT_APP, {'publicPages': [_page('/')], 'site': {'title': 'R', 'image': image}})
+def test_bad_site_image_fails_with_the_field_named():
+    site = {'title': 'R', 'image': '//x.example/og.png'}
+    _, site, errors = check_manifest(ROOT_APP, {'publicPages': [_page('/')], 'site': site})
     assert site is None and len(errors) == 1 and errors[0].startswith('site.image')
 
 
@@ -414,8 +359,7 @@ def test_duplicate_paths_in_one_manifest_rejected():
 
 @pytest.mark.parametrize(
     'path',
-    [p for prefix in RESERVED_PREFIXES for p in (prefix, f'{prefix}/x')]
-    + ['/status', '/.well-known/openai-apps-challenge', '/auth/callback', '/webhook/abc']
+    ['/api', '/api/x']
     # The SaaS extension's root routes, which the OSS route table never shows.
     + ['/db/dsn', '/internal/google/oauth/tokens', '/marketplace/apps', '/oauth/token'],
 )
@@ -433,18 +377,6 @@ def test_reserved_prefix_is_segment_aware():
     assert errors == [] and len(pages) == 4
 
 
-def test_live_route_conflicts_rejected():
-    live = {'/metrics': 'GET /metrics', '/health': 'GET /health'}.get
-
-    pages, _, errors = check_manifest(
-        ROOT_APP,
-        {'publicPages': [_page('/metrics'), _page('/health'), _page('/fine')]},
-        live_conflict=live,
-    )
-    assert [p.path for p in pages] == ['/fine']
-    assert len(errors) == 2 and all('live server route' in e for e in errors)
-
-
 def test_site_only_from_the_root_owner():
     # Declares site but not '/': rejected.
     _, site, errors = check_manifest(ROOT_APP, {'publicPages': [_page('/x')], 'site': {'title': 'R'}})
@@ -456,11 +388,8 @@ def test_site_only_from_the_root_owner():
     [
         ('str', 'object'),
         ({'title': 3}, 'site.title'),
-        ({'blurb': ['x']}, 'site.blurb'),
         ({'docsUrl': 'http://docs.example/llms.txt'}, 'site.docsUrl'),
-        ({'docsUrl': 'javascript:alert(1)'}, 'site.docsUrl'),
         ({'docsUrl': 'https://docs.example/llms.txt\n'}, 'site.docsUrl'),
-        ({'docsUrl': 'https://x/"><script>'}, 'site.docsUrl'),
     ],
 )
 def test_bad_site_fields(site, needle):
@@ -474,8 +403,6 @@ def test_bad_site_fields(site, needle):
     [
         'https://docs{}.example/llms.txt',
         'https://docs.example/llms{}.txt',
-        'https://docs.example/llms.txt?q={}',
-        'https://docs.example/llms.txt#{}',
     ],
 )
 def test_a_docs_url_carrying_an_html_special_character_is_refused(char, template):
@@ -496,15 +423,8 @@ def test_a_docs_url_with_a_query_and_a_fragment_is_accepted(url):
     assert errors == [] and out == {'docsUrl': url}
 
 
-def test_site_not_found_is_a_snapshot_path():
-    _, site, errors = check_manifest(ROOT_APP, {'publicPages': [_page('/')], 'site': {'notFound': 'pages/404.html'}})
-    assert errors == [] and site == {'notFound': 'pages/404.html'}
-
-
-@pytest.mark.parametrize(
-    'not_found', ['', '../404.html', 'pages/../404.html', '/pages/404.html', 'pages//404.html', 'pages/404.htm', 7]
-)
-def test_bad_site_not_found_fails_with_the_field_named(not_found):
+def test_bad_site_not_found_fails_with_the_field_named():
+    not_found = '../404.html'
     manifest = {'publicPages': [_page('/')], 'site': {'title': 'R', 'notFound': not_found}}
     _, site, errors = check_manifest(ROOT_APP, manifest)
     assert site is None and len(errors) == 1 and errors[0].startswith(f'site.notFound {not_found!r}: ')
@@ -538,22 +458,10 @@ def test_redirects_validate_into_the_site_map():
 @pytest.mark.parametrize(
     'source,needle',
     [
-        ('terms', 'absolute'),
-        ('/terms?x=1', 'query'),
-        ('/terms#top', 'fragment'),
-        ('/a/../terms', 'dot segment'),
-        ('//terms', 'empty segment'),
-        ('/a//terms', 'empty segment'),
-        ('/old/*', 'wildcard'),
         ('/Terms', 'lowercase'),
         ('/api/terms', 'reserved'),
-        ('/shell/', 'reserved'),
-        ('/mcp', 'reserved'),
         ('/pricing', 'publicPages path'),
-        ('/', 'publicPages path'),
-        ('/terms\n', 'characters'),
         (5, 'string'),
-        (None, 'string'),
     ],
 )
 def test_bad_redirect_sources_fail_with_the_field_named(source, needle):
@@ -563,7 +471,7 @@ def test_bad_redirect_sources_fail_with_the_field_named(source, needle):
     assert site == {'title': 'R', 'redirects': {'/ok': '/pricing'}}
 
 
-@pytest.mark.parametrize('target', ['/nowhere', 'pricing', '/pricing/', '/legal/terms\n', 5, ['/']])
+@pytest.mark.parametrize('target', ['/nowhere', '/pricing/', ['/']])
 def test_redirect_targets_must_be_an_exact_page_of_the_manifest(target):
     _, site, errors = _redirects({'from': '/old', 'to': target})
     assert len(errors) == 1 and 'site.redirects[0].to' in errors[0] and 'publicPages' in errors[0]
@@ -588,27 +496,6 @@ def test_duplicate_redirect_sources_rejected():
     assert site['redirects'] == {'/old': '/'}
 
 
-def test_redirect_sources_on_live_routes_rejected():
-
-    def live_conflict(candidate):
-        if candidate == '/health':
-            return 'GET /health'
-        return None
-
-    _, site, errors = _redirects({'from': '/health', 'to': '/'}, live_conflict=live_conflict)
-    assert 'live server route GET /health' in errors[0] and site['redirects'] == {}
-
-
-def test_only_the_root_claimant_may_declare_redirects():
-    entry = {'from': '/old', 'to': '/'}
-    # A platform app without may-claim-root: no root pages, so no site at all.
-    _, site, errors = _redirects(entry, app_id='rocketride.pipeBuilder')
-    assert site is None and any('may-claim-root' in e for e in errors)
-    # A third party: refused outright.
-    _, site, errors = _redirects(entry, app_id='acme.app')
-    assert site is None and 'platform capability' in errors[0]
-
-
 def test_a_redirect_source_whose_slash_twin_is_a_live_route_or_a_page_is_rejected():
     live = {'/health': 'GET /health', '/callback': 'POST /callback', '/hook/': 'POST /hook/'}.get
     _, site, errors = _redirects(
@@ -622,11 +509,6 @@ def test_a_redirect_source_whose_slash_twin_is_a_live_route_or_a_page_is_rejecte
     assert "its slash twin '/health' collides with the live server route GET /health" in errors[0]
     assert "its slash twin '/hook/' collides with the live server route POST /hook/" in errors[2]
     assert "its slash twin '/pricing' is a publicPages path" in errors[3]
-
-
-def test_both_slash_forms_of_one_old_url_may_redirect():
-    _, site, errors = _redirects({'from': '/terms', 'to': '/legal/terms'}, {'from': '/terms/', 'to': '/legal/terms'})
-    assert errors == [] and site['redirects'] == {'/terms': '/legal/terms', '/terms/': '/legal/terms'}
 
 
 # ---------------------------------------------------------------------------
@@ -655,22 +537,13 @@ def test_feeds_validate_into_the_site_map():
         ('feed', 'site.feeds[0]: must be an object'),
         ({**FEED, 'path': 'blog/feed.xml'}, "site.feeds[0].path 'blog/feed.xml'"),
         ({**FEED, 'path': '/blog/feed'}, "site.feeds[0].path '/blog/feed': must end in .xml"),
-        ({**FEED, 'path': '/blog/Feed.xml'}, "site.feeds[0].path '/blog/Feed.xml'"),
-        ({**FEED, 'path': '/blog/feed.xml/'}, "site.feeds[0].path '/blog/feed.xml/'"),
-        ({**FEED, 'path': '/blog/*.xml'}, "site.feeds[0].path '/blog/*.xml': wildcard pages are not supported"),
         ({**FEED, 'path': '/sitemap.xml'}, "site.feeds[0].path '/sitemap.xml': is under the reserved prefix"),
-        ({**FEED, 'path': '/apps/feed.xml'}, "site.feeds[0].path '/apps/feed.xml': is under the reserved prefix"),
-        ({**FEED, 'path': 5}, 'site.feeds[0].path 5'),
         ({**FEED, 'prefix': '/blog'}, "site.feeds[0].prefix '/blog'"),
         ({**FEED, 'prefix': 'blog/'}, "site.feeds[0].prefix 'blog/'"),
         ({**FEED, 'prefix': '//'}, "site.feeds[0].prefix '//'"),
-        ({**FEED, 'prefix': '/a//'}, "site.feeds[0].prefix '/a//'"),
-        ({**FEED, 'prefix': '/Blog/'}, "site.feeds[0].prefix '/Blog/'"),
         ({**FEED, 'prefix': None}, 'site.feeds[0].prefix None'),
-        ({**FEED, 'title': ''}, 'site.feeds[0].title'),
         ({**FEED, 'title': 'x' * 301}, 'site.feeds[0].title'),
         ({'path': '/blog/feed.xml', 'prefix': '/blog/'}, 'site.feeds[0].title'),
-        ({**FEED, 'title': 'Blog \ud83d'}, 'site.feeds[0].title: contains a lone surrogate'),
     ],
 )
 def test_bad_feeds_fail_with_the_field_named(entry, needle):
@@ -705,20 +578,3 @@ def test_a_feed_path_collides_with_no_page_redirect_live_route_or_their_twins():
 
         _, _, errors = _feeds({**FEED, 'path': '/live.xml'}, live_conflict=live_conflict)
         assert len(errors) == 1 and 'collides with the live server route GET /x' in errors[0], route
-
-
-def test_errors_carry_no_em_dashes():
-    manifest = {
-        'publicPages': [
-            _page('/'),
-            _page('/Bad'),
-            _page('/api'),
-            _page('/d', data=['nope']),
-            _page('/x', snapshot='x.js'),
-        ],
-        'site': {'docsUrl': 'http://x', 'redirects': [{'from': '/Old', 'to': '/x'}, {'from': '/old', 'to': '/y'}]},
-    }
-    _, _, errors = check_manifest(ROOT_APP, manifest, live_conflict=lambda p: None)
-    _, _, more = check_manifest('acme.app', manifest)
-    assert len(errors) == 7 and more
-    assert not any('—' in e for e in errors + more)

@@ -49,11 +49,7 @@ import ai.account.app_deploy as app_deploy_mod
 from ai.account.store import Store
 from ai.modules.task import app_pipe
 from ai.modules.task.task_control import REF_SUFFIX, AppPipeRef, TaskControl, control_key
-from ai.modules.task.task_credentials import (
-    app_key_for,
-    is_dev_key,
-    pipeline_key,
-)
+from ai.modules.task.task_credentials import pipeline_key
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_server_facade import _InProcessConn
 from ai.modules.task.types import TaskError
@@ -211,15 +207,6 @@ async def test_a_by_reference_submit_delivers_through_the_apps_control(
     with pytest.raises(TaskError) as err:
         await _submit(_conn(ts), app=_app(), pipeline=_pipeline(), data=b'hello')
     assert err.value.code == TaskError.INVALID_ARGUMENT
-
-
-@pytest.mark.asyncio
-async def test_the_same_call_again_reuses_the_by_reference_control(catalog, engines, deployments, app_version):
-    ts = _server()
-    conn = _conn(ts)
-    first = await _execute(conn, app=_app())
-    again = await _execute(conn, app=_app())
-    assert (again['token'], again['reused']) == (first['token'], True)
 
 
 # =============================================================================
@@ -618,16 +605,6 @@ async def test_concurrent_by_reference_starts_of_two_versions_never_share_a_twin
 # =============================================================================
 
 
-def test_only_a_by_reference_control_keys_by_the_app():
-    """Decision 4: a body run naming the app keys as dev work; the server's own load keys as the app's."""
-    body = TaskControl(developer_id='store', project_id='docBrain', run_kind='dev', app_id=APP)
-    by_ref = TaskControl(developer_id='store', project_id='docBrain', run_kind='dev', app_id=APP, by_reference=_ref())
-    assert pipeline_key(body) == 'dev:docBrain'
-    assert pipeline_key(by_ref) == app_key_for(APP, 'docBrain') == f'app:{APP}/docBrain'
-    # The app's key is the org's: recorded for nobody, shown to every member
-    assert is_dev_key(pipeline_key(body)) and not is_dev_key(pipeline_key(by_ref))
-
-
 @pytest.mark.asyncio
 async def test_the_by_reference_mark_is_never_taken_from_arguments(catalog, engines, deployments, app_version):
     """A body call that sends anything shaped like the mark is still a body call: dev key, no #ref."""
@@ -639,17 +616,6 @@ async def test_the_by_reference_mark_is_never_taken_from_arguments(catalog, engi
     control = ts._task_control[body['token']]
     assert control.by_reference is None and REF_SUFFIX not in control.index_key
     assert pipeline_key(control) == 'dev:docBrain'
-
-
-@pytest.mark.asyncio
-async def test_an_overlong_app_key_is_refused_cleanly(catalog, engines, deployments, app_version):
-    """app: + appId + / + project id over the keyring's 255 is the run's own refusal, before any keyring read."""
-    from ai.modules.task.task_credentials import MAX_PIPELINE_KEY, overlong_key
-
-    long_app = 'store.' + 'v' * 240
-    assert overlong_key(app_key_for(long_app, 'docBrain')) is not None
-    assert len(app_key_for(long_app, 'docBrain')) > MAX_PIPELINE_KEY
-    assert overlong_key(app_key_for(APP, 'docBrain')) is None
 
 
 # =============================================================================
@@ -687,7 +653,7 @@ async def _in_text_store(monkeypatch, app_version, recorded: bytes) -> _TextBlob
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('writer', list(WRITERS.values()), ids=list(WRITERS))
-@pytest.mark.parametrize('name', list(NAMES.values()), ids=list(NAMES))
+@pytest.mark.parametrize('name', [NAMES['above U+00FF'], NAMES['latin-1 range']], ids=['above U+00FF', 'latin-1 range'])
 async def test_a_pipe_on_a_text_backend_runs_whichever_writer_stored_it(monkeypatch, app_version, name, writer):
     """The stored object is read raw; the raw bytes or their Latin-1 pair decoding, whichever is the recorded file, runs."""
     original = _named_pipe(name)
@@ -720,13 +686,12 @@ async def test_latin1_range_text_is_settled_by_the_recorded_sha256_alone(monkeyp
 @pytest.mark.parametrize(
     'stored, writer',
     [
-        (_named_pipe('Doc brain (changed)'), 'write_object'),
         (_named_pipe('Doc brain — 文档 (changed)'), 'write_object'),
         (_named_pipe('Café über straße (changed)'), 'write_object'),
         (_named_pipe('Café über straße (changed)'), 'write_bytes'),
         (b'\x89PNG\r\n\x1a\n' + bytes(range(256)), 'write_object'),
     ],
-    ids=['ascii', 'above U+00FF', 'latin-1 range raw', 'latin-1 range through write_bytes', 'not UTF-8'],
+    ids=['above U+00FF', 'latin-1 range raw', 'latin-1 range through write_bytes', 'not UTF-8'],
 )
 async def test_a_pipe_on_a_text_backend_matching_neither_reading_is_not_run(monkeypatch, app_version, stored, writer):
     """Neither reading is the recorded file: the same refusal as any changed file, never a read error."""

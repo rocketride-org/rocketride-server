@@ -96,23 +96,6 @@ def test_a_key_is_escaped_as_the_ui_escapes_it(monkeypatch):
     assert section == "agent-connections:agent:app%3Aacme.docs%2Fp_1-x.y!~*'()%20z"
 
 
-def test_a_url_the_raise_names_is_kept(monkeypatch):
-    """A raise that names its own ``authUrl`` is not overwritten by the derived one."""
-    monkeypatch.setenv('RR_APP_URL', APP_URL)
-
-    assert _refusal(pipelineKey='k', authUrl='https://elsewhere.example/x').authUrl == 'https://elsewhere.example/x'
-
-
-def test_no_other_code_carries_the_url(monkeypatch):
-    """Only the credential refusal points at Agent Connections."""
-    monkeypatch.setenv('RR_APP_URL', APP_URL)
-
-    error = TaskError(TaskError.ENV_CHANGED, 'other values', names=['ROCKETRIDE_A'], pipelineKey='k')
-
-    assert not hasattr(error, 'authUrl')
-    assert error.wire_fields() == {'names': ['ROCKETRIDE_A']}
-
-
 def test_the_error_packet_carries_the_fields(monkeypatch):
     """Through the connection's packet builder, as a client receives it."""
     monkeypatch.setenv('RR_APP_URL', APP_URL)

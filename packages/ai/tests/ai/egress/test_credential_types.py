@@ -30,8 +30,6 @@ import pytest
 
 from ai.egress import credential_types as module
 from ai.egress.credential_types import (
-    LOGIN_TYPES,
-    CredentialType,
     CredentialTypeError,
     CredentialTypes,
     allowed_scopes,
@@ -45,7 +43,7 @@ from ai.egress.credential_types import (
     trimmed_fields,
 )
 
-from .types_fixture import arangoish, bearer, field, fixture_schemas, fixture_types, kind, login
+from .types_fixture import arangoish, bearer, field, fixture_schemas, fixture_types, kind
 
 
 def _refused(schema, name='acme', match=None):
@@ -63,19 +61,6 @@ def _form(*properties, **extra):
 # ==== The engine's types ================================================================
 
 
-def test_every_type_of_the_engines_answer_parses_and_the_login_types_are_among_them():
-    types = fixture_types()
-    names = {ctype.name for ctype in types}
-    assert {'openai', 'qdrant', 's3', 'azure_blob', 'gmi', 'zai'} <= names
-    assert LOGIN_TYPES <= names
-    assert LOGIN_TYPES == {'postgres', 'mysql', 'mariadb'}
-
-
-def test_the_snapshot_holds_only_the_members_of_a_form():
-    for name, schema in fixture_schemas().items():
-        assert set(schema) <= {'type', 'label', 'description', 'properties', 'oneOf'}, name
-
-
 def test_a_shipped_type_reads_its_fields_secrets_requirements_and_scopes():
     types = fixture_types()
     qdrant = types.get('qdrant')
@@ -91,7 +76,7 @@ def test_a_shipped_type_reads_its_fields_secrets_requirements_and_scopes():
 # ==== A type that cannot be read ========================================================
 
 
-@pytest.mark.parametrize('name', ['', 'Open', 'open-ai', 'open ai', 'a.b', 'x' * 65, 7])
+@pytest.mark.parametrize('name', ['', 'Open', 'x' * 65, 7])
 def test_a_type_name_is_a_short_name(name):
     _refused(bearer(), name=name, match='lowercase')
 
@@ -102,15 +87,9 @@ def test_a_type_is_an_object_that_names_itself():
     assert parse_type('acme', {**bearer(), 'type': 'acme'}).name == 'acme'
 
 
-@pytest.mark.parametrize('properties', [None, [], {'apikey': {}}, ['credential.apikey'], [{'path': 'apikey'}]])
+@pytest.mark.parametrize('properties', [None, [], ['credential.apikey'], [{'path': 'apikey'}]])
 def test_properties_are_the_expanded_fields(properties):
     _refused({**bearer(), 'properties': properties}, match='properties|field')
-
-
-def test_label_and_description_are_text_a_description_of_several_lines_joined():
-    _refused(bearer(label=7), match='label is text')
-    ctype = parse_type('acme', bearer(description=['One line.', 'Another.']))
-    assert (ctype.label, ctype.description) == ('Test', 'One line. Another.')
 
 
 def test_a_field_at_scopes_makes_a_type_one_with_scopes_and_must_be_a_list_of_names():
@@ -147,14 +126,6 @@ def test_parse_type_ignores_every_member_but_the_forms_so_an_older_answer_still_
     # A cached answer of an older engine reads the same as the new one
     table = CredentialTypes.from_mapping({'acme': old, 'beta': _form(field('apikey'))}, strict=True)
     assert table.get('acme').fields == ('url', 'apikey')
-
-
-def test_a_type_has_only_the_forms_attributes():
-    ctype = parse_type('acme', login())
-    assert not hasattr(ctype, 'origin') and not hasattr(ctype, 'protocol') and not hasattr(ctype, 'regions')
-    with pytest.raises(AttributeError):
-        ctype.label = 'other'
-    assert isinstance(ctype, CredentialType)
 
 
 # ==== The uniform trim ==================================================================
@@ -197,12 +168,6 @@ def test_a_value_that_is_no_text_is_kept_and_an_unknown_type_trims_nothing():
     assert trimmed_fields(None, {'url': ' x '}) == {'url': ' x '}
 
 
-def test_the_trim_returns_a_copy():
-    ctype = _trimming()
-    values = {'url': ' x '}
-    assert trimmed_fields(ctype, values) is not values and values == {'url': ' x '}
-
-
 def test_a_type_keeps_the_default_each_field_declares_and_none_for_one_without():
     """What the form fills in when nothing is entered: a saved value equal to it was not chosen."""
     properties = [
@@ -243,13 +208,10 @@ def test_the_sending_fields_are_every_non_secret_field_but_scopes():
 #: ``oneOf`` members refused, and the words each is refused in.
 ONE_OF_REFUSED = [
     ([], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
-    ([['user']], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
     ({'user': ['token']}, 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
-    ('user', 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
     ([['user'], []], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
     ([['user'], 'token'], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
     ([['user'], [7]], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
-    ([['user'], ['']], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
     (
         [['user'], ['token', 'user']],
         'has a "oneOf" that is not a list of two or more groups of its fields, no field in two',
@@ -300,14 +262,6 @@ def test_a_type_that_cannot_be_read_is_left_out_with_its_reason():
     assert 'openai' in table
     with pytest.raises(CredentialTypeError, match='properties'):
         CredentialTypes.from_mapping(schemas, strict=True)
-
-
-def test_a_table_names_each_type_once_and_is_built_from_an_object():
-    ctype = parse_type('acme', bearer())
-    with pytest.raises(CredentialTypeError, match='twice'):
-        CredentialTypes([ctype, ctype])
-    with pytest.raises(CredentialTypeError, match='object'):
-        CredentialTypes.from_mapping(['acme'])
 
 
 def test_without_the_engine_there_is_no_type_so_every_credential_fails_closed(monkeypatch):

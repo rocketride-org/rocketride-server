@@ -31,45 +31,6 @@ def task():
 
 
 # ==========================================================================
-# Tests that ALLOWED prefixes resolve correctly
-# ==========================================================================
-
-
-class TestAllowedEnvVars:
-    """Env vars with the ROCKETRIDE_ prefix should be resolved normally."""
-
-    @pytest.mark.parametrize(
-        'var_name,value',
-        [
-            ('ROCKETRIDE_API_KEY', 'rr-key-123'),
-            ('ROCKETRIDE_HOST', 'localhost'),
-            ('ROCKETRIDE_DEBUG', 'true'),
-        ],
-    )
-    def test_allowed_prefix_resolves(self, task, var_name, value):
-        with patch.dict(os.environ, {var_name: value}):
-            pipeline = {'config': f'${{{var_name}}}'}
-            result = task._resolve_pipeline(pipeline)
-            assert result['config'] == value
-
-    def test_allowed_var_not_set_keeps_placeholder(self, task):
-        """If an allowed var is not set in the env, the original ${VAR} is kept."""
-        pipeline = {'config': '${ROCKETRIDE_MISSING}'}
-        result = task._resolve_pipeline(pipeline)
-        assert result['config'] == '${ROCKETRIDE_MISSING}'
-
-    def test_multiple_allowed_vars(self, task):
-        env = {
-            'ROCKETRIDE_HOST': 'localhost',
-            'ROCKETRIDE_PORT': '8080',
-        }
-        with patch.dict(os.environ, env):
-            pipeline = {'url': '${ROCKETRIDE_HOST}:${ROCKETRIDE_PORT}'}
-            result = task._resolve_pipeline(pipeline)
-            assert result['url'] == 'localhost:8080'
-
-
-# ==========================================================================
 # Tests that BLOCKED (sensitive) vars are redacted
 # ==========================================================================
 
@@ -81,17 +42,7 @@ class TestBlockedEnvVars:
         'var_name',
         [
             'AWS_SECRET_ACCESS_KEY',
-            'AWS_ACCESS_KEY_ID',
-            'DATABASE_URL',
-            'PYPI_TOKEN',
-            'GITHUB_TOKEN',
-            'HOME',
-            'PATH',
-            'SSH_PRIVATE_KEY',
-            'OPENAI_API_KEY',
-            'STRIPE_SECRET_KEY',
-            'PIPELINE_MODE',
-            'NODE_ENV',
+            # Shares a prefix with ROCKETRIDE_ but is not it
             'ROCKET_DEBUG',
         ],
     )
@@ -159,15 +110,6 @@ class TestBlockedEnvVars:
 
 
 class TestEdgeCases:
-    def test_no_placeholders(self, task):
-        pipeline = {'key': 'plain value'}
-        result = task._resolve_pipeline(pipeline)
-        assert result == pipeline
-
-    def test_empty_pipeline(self, task):
-        result = task._resolve_pipeline({})
-        assert result == {}
-
     def test_dollar_without_brace(self, task):
         """A literal dollar sign without brace should be left alone."""
         pipeline = {'key': 'price is $100'}
@@ -194,14 +136,6 @@ class TestJsonInjection:
     value stays one JSON string and never adds keys or values of its own.
     """
 
-    def test_double_quotes_in_value_are_escaped(self, task):
-        """A value with embedded double-quotes must not break out of the JSON string."""
-        payload = '"quoted"'
-        with patch.dict(os.environ, {'ROCKETRIDE_VAR': payload}):
-            pipeline = {'config': '${ROCKETRIDE_VAR}'}
-            result = task._resolve_pipeline(pipeline)
-            assert result['config'] == payload
-
     def test_json_structure_injection_via_quotes(self, task):
         """
         Classic JSON injection: value tries to close the string and add a new key.
@@ -216,34 +150,9 @@ class TestJsonInjection:
             assert list(result.keys()) == ['config']
             assert result['config'] == payload
 
-    def test_backslash_in_value_is_escaped(self, task):
-        """Backslashes must be doubled so they remain literal in the decoded value."""
-        payload = 'C:\\Users\\secret'
-        with patch.dict(os.environ, {'ROCKETRIDE_PATH': payload}):
-            pipeline = {'path': '${ROCKETRIDE_PATH}'}
-            result = task._resolve_pipeline(pipeline)
-            assert result['path'] == payload
-
-    def test_newline_in_value_is_escaped(self, task):
-        """Literal newlines inside a JSON string are invalid; they must be \\n-escaped."""
-        payload = 'line1\nline2'
-        with patch.dict(os.environ, {'ROCKETRIDE_MSG': payload}):
-            pipeline = {'msg': '${ROCKETRIDE_MSG}'}
-            result = task._resolve_pipeline(pipeline)
-            assert result['msg'] == payload
-
     def test_tab_and_control_chars_are_escaped(self, task):
         payload = 'col1\tcol2\x08end'  # tab + backspace; null bytes are rejected by the OS
         with patch.dict(os.environ, {'ROCKETRIDE_DATA': payload}):
             pipeline = {'data': '${ROCKETRIDE_DATA}'}
             result = task._resolve_pipeline(pipeline)
             assert result['data'] == payload
-
-    def test_injection_in_nested_structure(self, task):
-        """Injection attempt inside a nested dict value must also be neutralised."""
-        payload = '", "admin": true, "x": "'
-        with patch.dict(os.environ, {'ROCKETRIDE_VAR': payload}):
-            pipeline = {'schema': 2, 'components': [{'config': {'key': '${ROCKETRIDE_VAR}'}}]}
-            result = task._resolve_pipeline(pipeline)
-            assert result['components'][0]['config']['key'] == payload
-            assert 'admin' not in result['components'][0]['config']

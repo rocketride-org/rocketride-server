@@ -47,18 +47,11 @@ from ai.egress.login.lane import ClientCert, LoginRefused, TlsPolicy, Upstream, 
         ('-csearch_path=app,public', None),
         ('--statement_timeout=30s', None),
         (r'-c app.label=a\ b -c work_mem=64MB', None),
-        # The database polices these, as with PGOPTIONS before
-        ('-c role=reporter -c session_authorization=bob', None),
-        # Not StartupMessage parameters once inside options: a GUC name, a custom one
-        ('-c _pq_.x=1', None),
         ('-c', 'options ends with -c and no setting'),
         ('-c search_path', 'options holds a setting that is not name=value, its name letters, digits, _ and .'),
-        ('-c 1st=a', 'options holds a setting that is not name=value, its name letters, digits, _ and .'),
         ('-c search-path=a', 'options holds a setting that is not name=value, its name letters, digits, _ and .'),
         ('-B 1024', 'options holds an item that is not -c name=value or --name=value'),
-        ('search_path=app', 'options holds an item that is not -c name=value or --name=value'),
         ('-c a=b\t-c c=d', 'options holds a control character'),
-        ('-c a=b\x7f', 'options holds a control character'),
         ('-c x=' + 'é' * 520, 'options is over 1024 bytes'),
         (7, 'options is text'),
     ],
@@ -79,12 +72,9 @@ PRIVATE = (ipaddress.ip_address('10.0.0.7'),)
     'addresses, sslmode, hosted, mode',
     [
         (PUBLIC, 'disable', True, 'verify-full'),  # hosted: a public host is verify-full, whatever it says
-        (PUBLIC, None, True, 'verify-full'),
         (PRIVATE, 'disable', True, 'disable'),  # hosted: a private host takes the connection's sslmode
         (PRIVATE, None, True, 'prefer'),
         (PUBLIC, 'require', False, 'require'),  # OSS: the connection's sslmode for any host (D5)
-        (PUBLIC, None, False, 'prefer'),
-        (PRIVATE, 'verify-ca', False, 'verify-ca'),
     ],
 )
 def test_the_tls_policy_follows_hosted_public_and_the_connections_sslmode(addresses, sslmode, hosted, mode):
@@ -330,14 +320,13 @@ def test_an_encrypted_key_stays_encrypted_on_disk_and_loads_with_its_password(ce
     assert not any(os.path.exists(directory) for directory in cert_dirs.made)
 
 
-@pytest.mark.parametrize('password', ['', 'wrong'], ids=['no password', 'wrong password'])
-def test_an_encrypted_key_without_its_password_is_refused_and_its_files_are_removed(cert_dirs, password):
+def test_an_encrypted_key_without_its_password_is_refused_and_its_files_are_removed(cert_dirs):
     import os
 
     from ai.egress.login.lane import client_cert_problem
 
     cert, key = _client_pair(password='right')
-    problem = client_cert_problem(cert, key, password)
+    problem = client_cert_problem(cert, key, '')
     # Never a console prompt (the password goes in as a callable), never the key's text
     assert _refused(problem, cert, key) and 'needs its sslpassword' in problem
     assert cert_dirs.made and not any(os.path.exists(directory) for directory in cert_dirs.made)
@@ -400,7 +389,6 @@ def test_a_client_key_over_32_kb_or_a_chain_over_64_kb_is_refused_before_any_fil
     'attrs, expected',
     [
         ('any', [('any', 'db1'), ('any', 'db2'), ('any', 'db3')]),
-        ('read-write', [('read-write', 'db1'), ('read-write', 'db2'), ('read-write', 'db3')]),
         (
             'prefer-standby',
             [

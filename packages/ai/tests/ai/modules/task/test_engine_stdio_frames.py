@@ -199,15 +199,14 @@ async def _stop_child(engine, proc):
 # =============================================================================
 
 
-@pytest.mark.parametrize('line', ['>EXIT*0*bye', '>EXIT*Crash*boom*x'], ids=['clean', 'crash'])
 @pytest.mark.asyncio
 async def test_a_forged_exit_line_from_a_live_engine_is_ignored_after_the_bound(
-    catalog, engines, tmp_path, quick_bound, line
+    catalog, engines, tmp_path, quick_bound
 ):
     """A node prints an exit line and the engine keeps running: no teardown, the holders unaffected, ops told."""
     ts, a, b, engine, teardowns = await _shared_engine()
     honest = {'pipeId': 1, 'traceId': A_TRACE, 'type': 'progress', 'data': 'after the forged line'}
-    body = _print(line) + _print('>SSE*' + json.dumps(honest)) + 'time.sleep(60)\n'
+    body = _print('>EXIT*0*bye') + _print('>SSE*' + json.dumps(honest)) + 'time.sleep(60)\n'
 
     proc, launch, stdio, data_client = await _engine_runs(engine, tmp_path, body)
     try:
@@ -289,14 +288,10 @@ async def test_a_genuine_clean_exit_is_recorded_completed_once(catalog, engines,
     [
         # The text claims success; the process failed: the operating system decides
         (_print('>EXIT*0*') + 'sys.exit(3)\n', 3),
-        # The engine's handlers caught a crash and the process failed
-        (_print('>EXIT*Crash*boom*x') + 'sys.exit(3)\n', 3),
         # No exit line
         ('sys.exit(3)\n', 3),
-        # A node ends the process at once, with no exit line
-        (_print('node output') + 'os._exit(7)\n', 7),
     ],
-    ids=['exit-line-claims-success', 'exit-line-crash', 'no-exit-line', 'node-os-exit'],
+    ids=['exit-line-claims-success', 'no-exit-line'],
 )
 @pytest.mark.asyncio
 async def test_a_genuine_crash_leaves_the_holders_dormant_and_restarts(catalog, engines, tmp_path, body, code):

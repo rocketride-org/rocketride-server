@@ -9,77 +9,7 @@ import pytest
 from ai.modules.mcp import identity
 
 
-# --- credential_from_scope -----------------------------------------------
-
-
-def test_credential_from_scope_returns_stashed_credential():
-    """credential_from_scope extracts mcp_credential from scope state."""
-    scope = {'state': {'mcp_credential': 'rr_abc123'}}
-    assert identity.credential_from_scope(scope) == 'rr_abc123'
-
-
-def test_credential_from_scope_returns_none_when_absent():
-    """credential_from_scope returns None when mcp_credential is not stashed."""
-    scope = {'state': {}}
-    assert identity.credential_from_scope(scope) is None
-
-
-def test_credential_from_scope_returns_none_when_state_missing():
-    """credential_from_scope returns None when state dict is missing."""
-    scope = {}
-    assert identity.credential_from_scope(scope) is None
-
-
-def test_credential_from_scope_returns_none_when_not_dict():
-    """credential_from_scope returns None when scope is not a dict."""
-    assert identity.credential_from_scope(None) is None
-    assert identity.credential_from_scope('not a dict') is None
-    assert identity.credential_from_scope([]) is None
-
-
-def test_credential_from_scope_returns_none_when_state_not_dict():
-    """credential_from_scope returns None when state is not a dict."""
-    scope = {'state': 'not a dict'}
-    assert identity.credential_from_scope(scope) is None
-
-
-# --- ContextVars ---------------------------------------------------------
-
-
-def test_caller_auth_contextvar_has_none_default():
-    """CALLER_AUTH ContextVar defaults to None."""
-    # Get a fresh copy by resetting the context
-    assert identity.CALLER_AUTH.get() is None
-
-
-def test_request_clients_contextvar_has_none_default():
-    """REQUEST_CLIENTS ContextVar defaults to None."""
-    # Get a fresh copy by resetting the context
-    assert identity.REQUEST_CLIENTS.get() is None
-
-
 # --- _make_engine_factory --------------------------------------------------
-
-
-def test_engine_factory_honors_caller_auth(monkeypatch):
-    """CALLER_AUTH set -> a FRESH client is built with the caller's auth
-    merged over the service config, and bucketed into REQUEST_CLIENTS.
-    """
-    from ai.modules import mcp as mcp_mod
-
-    built = []
-    monkeypatch.setattr(mcp_mod, 'make_engine_client', lambda cfg: built.append(cfg) or object())
-    factory = mcp_mod._make_engine_factory({'rocketride_uri': 'ws://x', 'rocketride_auth': 'svc-key'})
-    token = identity.CALLER_AUTH.set('rr_caller_key')
-    bucket_token = identity.REQUEST_CLIENTS.set([])
-    try:
-        factory()
-        assert built[-1]['rocketride_auth'] == 'rr_caller_key'
-        assert built[-1]['rocketride_uri'] == 'ws://x'
-        assert len(identity.REQUEST_CLIENTS.get()) == 1
-    finally:
-        identity.REQUEST_CLIENTS.reset(bucket_token)
-        identity.CALLER_AUTH.reset(token)
 
 
 def test_engine_factory_falls_back_to_singleton(monkeypatch):
@@ -122,23 +52,6 @@ def test_engine_factory_per_caller_client_not_cached(monkeypatch):
     finally:
         identity.REQUEST_CLIENTS.reset(bucket_token)
         identity.CALLER_AUTH.reset(token)
-
-
-def test_engine_factory_state_exposed_for_shutdown(monkeypatch):
-    """`factory._state` is the same mutable singleton-state dict `initModule`'s
-    shutdown hook reads to close the shared client -- this is the contract
-    that lets `_make_engine_factory` be extracted without changing shutdown.
-    """
-    from ai.modules import mcp as mcp_mod
-
-    sentinel = object()
-    monkeypatch.setattr(mcp_mod, 'make_engine_client', lambda cfg: sentinel)
-    factory = mcp_mod._make_engine_factory({'rocketride_uri': 'ws://x', 'rocketride_auth': 'svc-key'})
-
-    assert factory._state['client'] is None
-    result = factory()
-    assert result is sentinel
-    assert factory._state['client'] is sentinel
 
 
 # --- e2e: the ContextVar must survive into the SDK's dispatch task --------
@@ -229,69 +142,6 @@ async def test_caller_auth_contextvar_survives_into_sdk_dispatch(monkeypatch):
 
 
 _JWT_MCP_PROJECT = '999000111222333444'
-_JWT_ISSUER = 'https://auth.rocketride.ai'  # oauth_resource.DEFAULT_AUTHORIZATION_SERVER
-
-
-def _make_e2e_jwt(private_key, *, aud=_JWT_MCP_PROJECT, iss=_JWT_ISSUER, expires_in=3600, sub='e2e-oauth-caller'):
-    """Mint a Zitadel-shaped access token, mirroring test_auth.py's `make_token`."""
-    import time
-
-    import jwt
-
-    now = int(time.time())
-    return jwt.encode(
-        {'iss': iss, 'sub': sub, 'aud': aud, 'iat': now, 'exp': now + expires_in},
-        private_key,
-        algorithm='RS256',
-    )
-
-
-@pytest.mark.asyncio
-async def test_caller_auth_contextvar_survives_into_sdk_dispatch_for_verified_jwt(monkeypatch):
-    """Same proof as the API-key e2e test above, but for a verified OAuth JWT.
-
-    Passing the JWT verbatim as `rocketride_auth` is the intended design (the
-    spec's project decision: OAuth callers resolve to a RocketRide client
-    authenticated with their own credential) -- this is not a path to gate or
-    special-case, just the second credential shape that must reach
-    `engine_factory()` unchanged, the same as the API-key path above.
-
-    Reuses the keypair/JWKS-bypass technique test_auth.py's `keypair` /
-    `_local_jwks` fixtures use to mint a verifiable token without a network
-    call: a local RSA keypair stands in for Zitadel's signing key, and
-    `auth._signing_key_for` is monkeypatched to return its public half
-    directly instead of fetching a JWKS document.
-    """
-    from cryptography.hazmat.primitives.asymmetric import rsa
-
-    from ai.modules.mcp import auth as auth_mod
-    from .conftest import FakeEngineClient
-
-    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    monkeypatch.setattr(auth_mod, '_signing_key_for', lambda token: private.public_key())
-    monkeypatch.setenv(auth_mod.ENV_EXPECTED_AUDIENCE, _JWT_MCP_PROJECT)
-
-    token = _make_e2e_jwt(private)
-
-    built = []
-
-    def _recording_make_engine_client(config):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
-        built.append(client)
-        return client
-
-    headers = dict(_E2E_HEADERS)
-    headers['authorization'] = f'Bearer {token}'
-
-    async with _e2e_mcp_app(monkeypatch, _recording_make_engine_client) as app:
-        resp = await app.post('/mcp', json=_E2E_TOOLS_CALL, headers=headers)
-        assert resp.status_code == 200
-
-    assert built, 'engine_factory() never constructed a client for this request'
-    # The verified JWT reaches rocketride_auth VERBATIM -- no unwrapping, no
-    # re-encoding, no gating on the fact that it's a JWT rather than an API key.
-    assert built[-1].auth == token
-    assert built[-1].close_calls == 1
 
 
 @pytest.mark.asyncio

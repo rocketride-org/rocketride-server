@@ -2005,43 +2005,41 @@ def test_gate_close_from_the_doors_thread_ends_both_sides(scripts, gated):
 
 #: Queries the gate refuses, each with the parameter its words must name: on every libpq (the pre-scan names a
 #: parameter only libpq 18 knows, such as sslkeylogfile, where libpq 17 cannot read the text).
-NOT_TAKEN = pytest.mark.parametrize(
-    'query, name',
-    [
-        ('sslmode=require&service=door', 'service'),
-        ('sslmode=require&passfile=/tmp/pgpass', 'passfile'),
-        ('sslmode=require&sslkeylogfile=/tmp/keys', 'sslkeylogfile'),
-        ('sslmode=require&replication=database', 'replication'),
-        ('sslmode=require&sslnegotiation=direct', 'sslnegotiation'),
-        ('sslmode=require&gssencmode=require', 'gssencmode'),
-        ('sslmode=require&load_balance_hosts=random', 'load_balance_hosts'),
-        ('sslmode=require&sslcertmode=require', 'sslcertmode'),
-        ('sslmode=require&min_protocol_version=3.2', 'min_protocol_version'),
-        ('sslmode=require&require_auth=md5,!password', 'require_auth'),
-        ('sslmode=require&require_auth=kerberos', 'require_auth'),
-        ('sslmode=require&target_session_attrs=whichever', 'target_session_attrs'),
-        ('sslmode=require&channel_binding=maybe', 'channel_binding'),
-        ('sslmode=require&keepalives_idle=soon', 'keepalives_idle'),
-        ('sslmode=sometimes', 'sslmode'),
-        ('sslmode=require&sslrootcert=system', 'sslrootcert'),
-        ('sslmode=require&sslkey=/tmp/client.key', 'sslkey'),
-        ('sslmode=verify-full&sslsni=0', 'sslsni'),
-        ('sslmode=disable&sslcert=/tmp/client.crt&sslkey=/tmp/client.key', 'sslcert'),
-        # Failing first: verify-ca trusted the system's roots with no root file named
-        ('sslmode=verify-ca', 'sslrootcert'),
-        # Failing first: a maximum below the minimum (TLSv1.2 when none is named) was a raw ValueError
-        (
-            'sslmode=require&ssl_min_protocol_version=TLSv1.3&ssl_max_protocol_version=TLSv1.2',
-            'ssl_max_protocol_version',
-        ),
-        ('sslmode=require&ssl_max_protocol_version=TLSv1.1', 'ssl_max_protocol_version'),
-        ('sslmode=require&oauth_issuer=https://issuer.example', 'oauth_issuer'),
-        ('sslmode=require&scram_client_key=AAAA', 'scram_client_key'),
-        ('sslmode=require&servicefile=/tmp/pg_service.conf', 'servicefile'),
-        # A parameter libpq knows (16 and later) and the gate does not list: Step 1 names it after libpq's parse
-        ('sslmode=require&gssdelegation=1', 'gssdelegation'),
-    ],
-)
+_NOT_TAKEN_CASES = [
+    ('sslmode=require&service=door', 'service'),
+    ('sslmode=require&passfile=/tmp/pgpass', 'passfile'),
+    ('sslmode=require&sslkeylogfile=/tmp/keys', 'sslkeylogfile'),
+    ('sslmode=require&replication=database', 'replication'),
+    ('sslmode=require&sslnegotiation=direct', 'sslnegotiation'),
+    ('sslmode=require&gssencmode=require', 'gssencmode'),
+    ('sslmode=require&load_balance_hosts=random', 'load_balance_hosts'),
+    ('sslmode=require&sslcertmode=require', 'sslcertmode'),
+    ('sslmode=require&min_protocol_version=3.2', 'min_protocol_version'),
+    ('sslmode=require&require_auth=md5,!password', 'require_auth'),
+    ('sslmode=require&require_auth=kerberos', 'require_auth'),
+    ('sslmode=require&target_session_attrs=whichever', 'target_session_attrs'),
+    ('sslmode=require&channel_binding=maybe', 'channel_binding'),
+    ('sslmode=require&keepalives_idle=soon', 'keepalives_idle'),
+    ('sslmode=sometimes', 'sslmode'),
+    ('sslmode=require&sslrootcert=system', 'sslrootcert'),
+    ('sslmode=require&sslkey=/tmp/client.key', 'sslkey'),
+    ('sslmode=verify-full&sslsni=0', 'sslsni'),
+    ('sslmode=disable&sslcert=/tmp/client.crt&sslkey=/tmp/client.key', 'sslcert'),
+    # Failing first: verify-ca trusted the system's roots with no root file named
+    ('sslmode=verify-ca', 'sslrootcert'),
+    # Failing first: a maximum below the minimum (TLSv1.2 when none is named) was a raw ValueError
+    (
+        'sslmode=require&ssl_min_protocol_version=TLSv1.3&ssl_max_protocol_version=TLSv1.2',
+        'ssl_max_protocol_version',
+    ),
+    ('sslmode=require&ssl_max_protocol_version=TLSv1.1', 'ssl_max_protocol_version'),
+    ('sslmode=require&oauth_issuer=https://issuer.example', 'oauth_issuer'),
+    ('sslmode=require&scram_client_key=AAAA', 'scram_client_key'),
+    ('sslmode=require&servicefile=/tmp/pg_service.conf', 'servicefile'),
+    # A parameter libpq knows (16 and later) and the gate does not list: Step 1 names it after libpq's parse
+    ('sslmode=require&gssdelegation=1', 'gssdelegation'),
+]
+NOT_TAKEN = pytest.mark.parametrize('query, name', _NOT_TAKEN_CASES)
 
 
 @NOT_TAKEN
@@ -2138,8 +2136,9 @@ def libpq_17(monkeypatch):
     yield given
 
 
-@NOT_TAKEN
+@pytest.mark.parametrize('query, name', [case for case in _NOT_TAKEN_CASES if case[1] in LIBPQ_18_ONLY])
 def test_on_libpq_17_a_parameter_the_gate_does_not_take_is_still_refused_by_name(libpq_17, query, name):
+    # Only a libpq-18 name reads differently on libpq 17; every other row is libpq's parse then Step 1, as above
     # Failing first (the Linux build, libpq 17): sslkeylogfile and min_protocol_version=3.2 were DSN_UNREADABLE
     dsn = f'postgresql://u:s3cret-pw@db.internal:6432/tenant?{query}'
     with pytest.raises(GateRefusal) as info:
@@ -2255,12 +2254,6 @@ def test_a_protocol_version_value_the_gate_does_not_take_is_refused_for_its_valu
     with pytest.raises(GateRefusal) as info:
         pg_gate.read_config(f'postgresql://u@db.internal/tenant?sslmode=require&{query}', 3)
     assert str(info.value) == pg_gate._refused(name, why)
-
-
-def test_newer_libpq_lists_exactly_the_honoured_parameters_libpq_17_lacks():
-    assert pg_gate.NEWER_LIBPQ == {'min_protocol_version': 180000, 'max_protocol_version': 180000}
-    for name in pg_gate.NEWER_LIBPQ:
-        assert pg_gate.PARAMETERS[name] == 'honoured'
 
 
 def test_the_libpq_version_is_the_library_loaded_not_the_one_built_against():

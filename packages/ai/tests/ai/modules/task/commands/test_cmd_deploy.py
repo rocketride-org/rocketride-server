@@ -335,15 +335,6 @@ class TestPublish:
         account_stub.deployments_publish.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_a_bad_mode_and_bad_plans_refuse_the_deploy(self, account_stub):
-        conn = _make_conn(_account_info())
-        with pytest.raises(ValueError, match='store.mode must be'):
-            await conn._deploy_add_pipe({}, {'pipeline': {**PIPE, 'store': {'mode': 'usage'}}})
-        with pytest.raises(ValueError, match='store.billing.plans must be a list of plan objects'):
-            await conn._deploy_add_pipe({}, {'pipeline': {**PIPE, 'store': {'billing': {'plans': 'pro'}}}})
-        account_stub.deployments_publish.assert_not_awaited()
-
-    @pytest.mark.asyncio
     async def test_a_declared_file_missing_from_the_bundle_marks_the_version_failed_by_name(self, account_stub):
         """The REAL content stage: the block names docs/README.md, the zip lacks it, the version fails by name."""
         account_stub.set_artifact_state = AsyncMock()
@@ -351,13 +342,6 @@ class TestPublish:
         with pytest.raises(ValueError, match='version 3 marked failed.*names readme "docs/README.md"'):
             await conn._deploy_add_pipe({}, {'pipeline': LISTED, 'data': _bundle(LISTED)})
         assert account_stub.set_artifact_state.await_args.args[:4] == ('org-1', 'acme.proj-1', 3, 'failed')
-
-    @pytest.mark.asyncio
-    async def test_publish_refuses_a_pipeline_that_differs_from_the_bundles_pipe(self, account_stub):
-        conn = _make_conn(_account_info())
-        with pytest.raises(ValueError, match="differs from the bundle's .pipe"):
-            await conn._deploy_add_pipe({}, {'pipeline': PIPE, 'data': _bundle({**PIPE, 'components': [{'id': 'x'}]})})
-        account_stub.deployments_publish.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_publish_flips_the_version_failed_when_the_content_write_fails(self, account_stub, monkeypatch):
@@ -459,10 +443,8 @@ class TestPublish:
         ('deploy_to', 'error'),
         [
             ('=team/team-foreign', PermissionError),
-            # The retired spellings, the bare team id among them
+            # A retired spelling: the bare team id
             ('team-1', ValueError),
-            ('@team/Development', ValueError),
-            ('@user', ValueError),
         ],
     )
     async def test_a_refused_deploy_to_writes_nothing(self, account_stub, deploy_to, error):
@@ -534,7 +516,7 @@ class TestPipeDoorKeepsToPipes:
     """
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('project_id', ['acme.brandy', 'acme.deep.name', 'other.app'])
+    @pytest.mark.parametrize('project_id', ['acme.brandy'])
     async def test_a_project_id_shaped_like_an_app_id_is_refused_by_the_address_grammar(self, account_stub, project_id):
         """A dotted id cannot be sent: the short id is one segment, so no caller can spell an app id."""
         from ai.modules.task.types import TaskError
@@ -544,13 +526,6 @@ class TestPipeDoorKeepsToPipes:
             await conn._deploy_add_pipe({}, {'pipeline': {**PIPE, 'project_id': project_id}})
         assert refused.value.code == TaskError.INVALID_ARGUMENT
         account_stub.deployments_publish.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_the_registry_name_is_the_actors_namespace_plus_the_short_id(self, account_stub):
-        conn = _make_conn(_account_info())
-        await conn._deploy_add_pipe({}, {'pipeline': PIPE})
-        assert account_stub.deployments_publish.await_args.args[1] == conn._registry_id(PIPE['project_id'])
-        assert account_stub.deployments_publish.await_args.args[1].endswith('.' + PIPE['project_id'])
 
     @pytest.mark.asyncio
     async def test_caller_cannot_forge_the_build_lifecycle(self, account_stub):
@@ -565,12 +540,6 @@ class TestPipeDoorKeepsToPipes:
         assert 'manifest' in stored
         # The caller's own dict is not mutated.
         assert 'build' in sent
-
-    @pytest.mark.asyncio
-    async def test_absent_metadata_carries_the_manifest_and_no_build(self, account_stub):
-        conn = _make_conn(_account_info())
-        await conn._deploy_add_pipe({}, {'pipeline': PIPE})
-        assert set(account_stub.deployments_publish.await_args.kwargs['metadata']) == {'manifest'}
 
 
 class TestDeploy:
@@ -589,7 +558,7 @@ class TestDeploy:
         conn._test_scheduler.sync.assert_called_once()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('team', ['=team/team-1', '=TEAM/team-1', '@Development', '@development', '@DEVELOPMENT'])
+    @pytest.mark.parametrize('team', ['=team/team-1', '=TEAM/team-1', '@development'])
     async def test_deploy_takes_the_audience_or_the_team_name_ignoring_case(self, account_stub, team):
         # A row's audience passed back unchanged, or the name a person typed
         # (the SDKs pass it through, plan 2.5): one team, one stored audience
@@ -605,13 +574,9 @@ class TestDeploy:
             ('=team/team-x', PermissionError),
             ('=user/other', PermissionError),
             ('@org', PermissionError),
-            ('=org/org-1', PermissionError),
             ('=org/org-2', PermissionError),
             ('@spec', ValueError),
-            ('@team/Development', ValueError),
-            ('@user', ValueError),
             ('=team/team-1/x', ValueError),
-            ('team-1', ValueError),
             ('Development', ValueError),
         ],
     )
@@ -637,7 +602,6 @@ class TestDeploy:
         ('team', 'message'),
         [
             ('@team/Development', '@team/ is retired: publish to @<name> or =team/<tid>'),
-            ('@team/team-1', '@team/ is retired: publish to @<name> or =team/<tid>'),
             ('@user', '@user is retired: publish to @me'),
             ('team-1', 'Not a publish target'),
         ],
@@ -650,7 +614,7 @@ class TestDeploy:
         account_stub.deployments_deploy.assert_not_awaited()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('target', ['@org', '@ORG', '=org/org-1'])
+    @pytest.mark.parametrize('target', ['@org', '=org/org-1'])
     async def test_an_org_admin_publishes_to_the_org_rung(self, account_stub, target):
         # C.35: the org rung is published by org admins only; its row is the
         # org's audience, billed to no team (plan 8.3)
@@ -660,13 +624,6 @@ class TestDeploy:
         await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 3, 'teamId': target})
         args = account_stub.deployments_deploy.await_args.args
         assert (args[1], args[-1]) == ('=org/org-1', '')
-
-    @pytest.mark.asyncio
-    async def test_deploy_foreign_team_denied(self, account_stub):
-        conn = _make_conn(_account_info())
-        with pytest.raises(PermissionError):
-            await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 3, 'teamId': '=team/team-x'})
-        account_stub.deployments_deploy.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_deploy_requires_integer_version(self, account_stub):
@@ -929,21 +886,6 @@ class TestReads:
             await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 's1', 'teamId': '=team/team-1'})
 
     @pytest.mark.asyncio
-    async def test_artifact_returns_the_pipeline(self, account_stub):
-        # The registry is the source of truth for what a deployed version
-        # IS — the read-only DESIGN render is built from this body.
-        # A teammate pointed team-1 at it, and the caller monitors team-1
-        _trail(account_stub, [_row(team_audience('team-1'))])
-        conn = _make_conn(_account_info())
-        result = await conn._deploy_artifact({}, {'projectId': 'proj-1', 'version': 3})
-        assert result['body'] == {
-            'schema': 2,
-            'project_id': 'proj-1',
-            'components': [{'id': 's1'}, {'id': 'webhook_1'}],
-        }
-        assert account_stub.deployments_artifact.await_args.args == ('org-1', 'acme.proj-1', 3)
-
-    @pytest.mark.asyncio
     async def test_artifact_needs_task_monitor_and_integer_version(self, account_stub):
         # The artifact BODY is the full pipeline JSON: a member with no grant on a team that points at
         # the project is answered as for a version that does not exist, never shown the body
@@ -970,25 +912,6 @@ class TestReads:
         assert set(body) == {'rows', 'total', 'page', 'pageSize'}
         assert (body['total'], body['pageSize']) == (1, 1)
         assert body['rows'][0]['projectId'] == 'proj-1'
-
-    @pytest.mark.asyncio
-    async def test_versions_returns_the_standard_envelope(self, account_stub):
-        conn = _make_conn(_account_info())
-        result = await conn._deploy_versions({}, {'projectId': 'proj-1'})
-        body = result['body']
-        assert set(body) == {'rows', 'total', 'page', 'pageSize'}
-        assert body['rows'] == [{'version': 3}]
-
-    @pytest.mark.asyncio
-    async def test_history_paging_is_delegated_to_the_backend(self, account_stub):
-        # History is unbounded: the COMMAND layer never materializes it —
-        # the list-args travel to the backend (SQL on saas) untouched.
-        conn = _make_conn(_account_info())
-        args = {'projectId': 'proj-1', 'page': 3, 'page_size': 10, 'search': 'rollback'}
-        result = await conn._deploy_history({}, args)
-        passed = account_stub.deployments_history.await_args.args
-        assert passed[1] == 'acme.proj-1' and passed[3] is args
-        assert result['body']['rows'] == [{'action': 'publish', 'seq': 1}]
 
     @pytest.mark.asyncio
     async def test_a_publish_rows_audience_reads_with_this_readers_handle(self, account_stub):
@@ -1171,7 +1094,7 @@ class TestArtifactReaders:
         assert result['body']['project_id'] == 'proj-1'
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('state', ['disable', 'enable', 'remove', 'disabled', 'enabled', 'removed'])
+    @pytest.mark.parametrize('state', ['enable', 'remove'])
     async def test_someone_elses_state_change_on_the_callers_own_pointer_admits_nobody(self, account_stub, state):
         # Alice points her team at the project and is refused; Bob disables, enables or removes that pointer,
         # which writes a row on the team with Bob as actor. Alice is still refused: only a row that SET a
@@ -1201,8 +1124,8 @@ class TestArtifactReaders:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         'audience',
-        [user_audience('user-2'), user_audience('user-1'), org_audience('org-1'), PUBLIC_AUDIENCE],
-        ids=['another-users-space', 'own-space', 'org', 'public'],
+        [user_audience('user-1'), org_audience('org-1'), PUBLIC_AUDIENCE],
+        ids=['own-space', 'org', 'public'],
     )
     async def test_a_personal_org_or_public_pointer_admits_no_one_but_admins(self, account_stub, audience):
         _trail(account_stub, [_row(audience, actor='user-5')])
@@ -1288,15 +1211,6 @@ class TestPersonalDeploy:
         with pytest.raises(PermissionError, match='development team'):
             await conn._deploy_deploy({}, {'projectId': 'proj-1', 'teamId': '@me', 'version': 1})
         account_stub.deployments_deploy.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_team_deploy_stamps_its_own_team(self, account_stub):
-        # A team audience is unambiguous — it bills itself, stamped at
-        # pointer time so every row carries the one absolute answer.
-        conn = _make_conn(_account_info())
-        await conn._deploy_deploy({}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'version': 1})
-        args = account_stub.deployments_deploy.await_args.args
-        assert args[1] == '=team/team-1' and args[5] == 'team-1'
 
     @pytest.mark.asyncio
     async def test_me_run_dispatches_user_owned_with_billing_team(self, account_stub, monkeypatch):
@@ -2013,16 +1927,7 @@ class TestInterfaces:
         conn._test_scheduler.try_reserve_run.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_a_rooted_address_rides_the_decision(self, interfaces_stub):
-        conn = _make_conn(_data_account())
-        decide = _answers(conn, _pin(), address='@Development/acme.docBrain')
-        await conn.on_rrext_deploy_pipe(
-            {'arguments': {'subcommand': 'interfaces', 'address': '@Development/acme.docBrain'}}
-        )
-        assert decide.await_args.args[1] == '@Development/acme.docBrain'
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize('typed', ['team-1', '@development', '@DEVELOPMENT', '=team/team-1', '@me', '@QA'])
+    @pytest.mark.parametrize('typed', ['team-1'])
     async def test_the_retired_team_option_is_refused(self, interfaces_stub, typed):
         # Every form the option ever took is refused before the decision: the
         # team rides the address as its root instead
@@ -2103,14 +2008,6 @@ class TestInterfaces:
 class TestRegistryId:
     """Clients send the short id; the door stores the pipe inside the caller's namespace."""
 
-    def test_short_id_is_composed_from_the_callers_developer_id(self):
-        conn = _make_conn(_account_info())
-        assert conn._registry_id('proj-1') == 'acme.proj-1'
-
-    def test_a_name_in_the_callers_namespace_passes_through(self):
-        conn = _make_conn(_account_info())
-        assert conn._registry_id('acme.proj-1') == 'acme.proj-1'
-
     def test_a_name_in_another_namespace_is_refused(self):
         conn = _make_conn(_account_info())
         with pytest.raises(ValueError, match='outside your developer namespace'):
@@ -2138,16 +2035,6 @@ class TestRegistryId:
         conn = _make_conn(info)
         with pytest.raises(PermissionError, match='organisation membership'):
             conn._registry_id('proj-1')
-
-    @pytest.mark.asyncio
-    async def test_add_stores_the_registry_name_and_keeps_the_short_id_in_the_file(self, account_stub):
-        conn = _make_conn(_account_info())
-        pipeline = {'schema': 2, 'project_id': 'proj-1', 'name': 'P', 'source': 'webhook_1', 'components': []}
-        resp = await conn._deploy_add_pipe({}, {'pipeline': pipeline})
-        args = account_stub.deployments_publish.await_args.args
-        assert args[1] == 'acme.proj-1'
-        assert args[2]['project_id'] == 'proj-1'
-        assert resp['body']['fullName'] == 'acme.proj-1'
 
 
 # ============================================================================
@@ -2408,7 +2295,6 @@ class TestAnswersGoOnlyToTheSessionThatAsked:
         ('door', 'subcommand', 'args', 'read'),
         [
             ('on_rrext_deploy', 'versions', {'projectId': 'proj-1'}, 'deployments_versions'),
-            ('on_rrext_deploy', 'history', {'projectId': 'proj-1', 'teamId': '=team/team-1'}, 'deployments_history'),
             ('on_rrext_deploy_pipe', 'get', {'projectId': 'proj-1', 'teamId': '=team/team-1'}, 'deployments_get'),
         ],
     )

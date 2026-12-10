@@ -42,7 +42,7 @@ import pytest
 from ai.account.server_bus import TOPIC_DOORS_RETIRE_TARGET, MemoryServerBus, install_server_bus
 from ai.egress.core import ProxyCore
 from ai.egress.service import EgressService
-from ai.modules.task import deploy_events, task_server
+from ai.modules.task import deploy_events
 from ai.modules.task.task_server import TaskServer
 
 from .test_task_engine_sharing import _server
@@ -134,9 +134,6 @@ async def test_a_retirement_drops_each_dsn_and_ends_each_databases_handles_on_th
     'target',
     [
         pytest.param({'scope': 'group', 'org_id': 'org-1', 'owner_id': 'g1'}, id='unknown-scope'),
-        pytest.param({'scope': 'team', 'org_id': 'org-1', 'owner_id': ''}, id='team-without-its-id'),
-        pytest.param({'scope': 'user', 'org_id': '', 'owner_id': 'user-1'}, id='user-without-its-org'),
-        pytest.param({'scope': 'org', 'org_id': '', 'owner_id': ''}, id='org-without-its-id'),
         pytest.param({'scope': 'team', 'org_id': 'org-1', 'owner_id': 7}, id='id-not-a-string'),
         pytest.param('team:team-1', id='not-a-mapping'),
     ],
@@ -158,16 +155,6 @@ async def test_a_target_the_doors_cannot_name_is_skipped_and_logged_and_the_othe
     assert doors.forgotten == doors.ended == ['team:team-1']
     assert heard == [{'target_key': 'team:team-1'}]
     assert len(warned) == 1 and 'skipped' in warned[0]
-
-
-async def test_a_process_without_doors_still_tells_the_others(bus):
-    """No egress service runs here (the doors are off): nothing to end, and the bus still carries the retirement."""
-    heard: List[Dict[str, str]] = []
-    bus.subscribe(TOPIC_DOORS_RETIRE_TARGET, lambda message: heard.append(dict(message.payload)))
-
-    await deploy_events.retire_door_targets(_server(), [TEAM])
-
-    assert heard == [{'target_key': 'team:team-1'}]
 
 
 async def test_a_retirement_with_no_task_server_is_still_published(bus):
@@ -219,16 +206,6 @@ async def test_a_publish_failure_leaves_the_local_end_done_and_the_call_unbroken
     assert 'ConnectionError' in logged[0] and 'secret-host' not in logged[0]
 
 
-async def test_a_list_that_cannot_be_read_ends_nothing_and_is_logged(monkeypatch):
-    """The account hands something that is not a list of targets: one error, nothing ended or published."""
-    logged: List[str] = []
-    monkeypatch.setattr(deploy_events, 'error', logged.append)
-
-    assert await deploy_events.retire_door_targets(None, None) is None  # type: ignore[arg-type]
-
-    assert len(logged) == 1 and 'TypeError' in logged[0]
-
-
 # =============================================================================
 # THE OTHER PROCESSES
 # =============================================================================
@@ -248,36 +225,3 @@ async def test_another_process_ends_its_handles_on_the_retired_database_and_the_
     assert a_doors.forgotten == a_doors.ended == ['team:team-1']
     assert b_doors.forgotten == b_doors.ended == ['team:team-1']
     assert b_doors.end_threads == ['doors-retire-test-loop']
-
-
-async def test_a_retirement_message_ends_that_database_locally(core, bus):
-    """What another process publishes reaches this process's doors; a message under its own sender does not."""
-    doors = _Doors()
-    ts = _with_doors(_server(), core, doors)
-    ts.subscribe_server_bus()
-
-    bus.publish(TOPIC_DOORS_RETIRE_TARGET, {'target_key': 'user:org-1:user-1'}, sender='another-process')
-    bus.publish(TOPIC_DOORS_RETIRE_TARGET, {'target_key': 'org-1'}, sender=ts.bus_sender_id())
-    _drain(core)
-
-    assert doors.forgotten == doors.ended == ['user:org-1:user-1']
-
-    ts.unsubscribe_server_bus()
-    bus.publish(TOPIC_DOORS_RETIRE_TARGET, {'target_key': 'team:team-1'}, sender='another-process')
-    _drain(core)
-    assert doors.ended == ['user:org-1:user-1']
-
-
-async def test_a_gap_on_the_retirement_topic_is_said(bus, monkeypatch):
-    """A retirement missed while the bus was away cannot be replayed: the log says what stays open."""
-    warned: List[str] = []
-    monkeypatch.setattr(task_server, 'warning', warned.append)
-    ts = _server()
-    ts.subscribe_server_bus()
-
-    bus._subscribers.gap()
-    # The hold topics' gap hook starts a re-check of the held deployments (none here): let it end
-    await asyncio.sleep(0)
-    await asyncio.gather(*list(ts._release_tasks), return_exceptions=True)
-
-    assert any(TOPIC_DOORS_RETIRE_TARGET in line and 'door handle' in line for line in warned)

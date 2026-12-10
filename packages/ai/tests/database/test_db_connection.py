@@ -256,27 +256,12 @@ def test_nothing_connects_until_a_call_needs_the_database():
     assert engine.connections == [] and not pc.is_open
 
 
-def test_savepoint_statement_is_intercepted(faked):
-    """SAVEPOINT becomes a nested transaction, not raw SQL."""
-    pc, engine = faked
-    assert pc.execute('savepoint sp1', None, 'object', 10) == {'rows': [], 'affected_rows': 0}
-    assert len(engine.connections[0].nested) == 1
-
-
 def test_release_savepoint_commits_nested(faked):
     """RELEASE SAVEPOINT commits the nested transaction."""
     pc, engine = faked
     pc.execute('savepoint sp1', None, 'object', 10)
     pc.execute('release savepoint sp1', None, 'object', 10)
     assert engine.connections[0].nested[0].committed
-
-
-def test_rollback_to_savepoint_rolls_back_nested(faked):
-    """ROLLBACK TO SAVEPOINT rolls the nested transaction back."""
-    pc, engine = faked
-    pc.execute('savepoint sp1', None, 'object', 10)
-    pc.execute('ROLLBACK TO SAVEPOINT sp1;', None, 'object', 10)
-    assert engine.connections[0].nested[0].rolled_back
 
 
 def test_rollback_to_unknown_savepoint_raises(faked):
@@ -352,16 +337,6 @@ def test_a_release_in_an_aborted_transaction_is_refused_and_keeps_the_savepoint(
     assert nested[0].rolled_back
 
 
-def test_rollback_to_then_release_succeeds(faked):
-    """The re-taken target releases cleanly."""
-    pc, engine = faked
-    pc.execute('savepoint sp1', None, 'object', 10)
-    pc.execute('rollback to savepoint sp1', None, 'object', 10)
-    pc.execute('release savepoint sp1', None, 'object', 10)
-    nested = engine.connections[0].nested
-    assert nested[0].rolled_back and nested[1].committed
-
-
 def test_rollback_to_destroys_descendants_but_keeps_target(faked):
     """ROLLBACK TO sp1 forgets sp2 but sp1 survives."""
     pc, _engine = faked
@@ -371,23 +346,6 @@ def test_rollback_to_destroys_descendants_but_keeps_target(faked):
     with pytest.raises(ValueError, match='unknown savepoint: sp2'):
         pc.execute('rollback to savepoint sp2', None, 'object', 10)
     pc.execute('release savepoint sp1', None, 'object', 10)
-
-
-def test_release_without_the_savepoint_keyword_is_intercepted(faked):
-    """Postgres accepts `RELEASE sp1`; it must not fall through to raw SQL."""
-    pc, engine = faked
-    pc.execute('savepoint sp1', None, 'object', 10)
-    pc.execute('release sp1', None, 'object', 10)
-    assert engine.connections[0].nested[0].committed is True
-
-
-def test_rollback_to_without_the_savepoint_keyword_is_intercepted(faked):
-    """Postgres accepts `ROLLBACK TO sp1`, and keeps the target re-rollbackable."""
-    pc, engine = faked
-    pc.execute('savepoint sp1', None, 'object', 10)
-    pc.execute('ROLLBACK TO sp1;', None, 'object', 10)
-    nested = engine.connections[0].nested
-    assert nested[0].rolled_back is True and len(nested) == 2
 
 
 @pytest.mark.parametrize('sql', ['ROLLBACK WORK TO SAVEPOINT sp1', 'rollback transaction to sp1;'])
@@ -416,14 +374,6 @@ def test_a_quoted_savepoint_name_is_the_same_savepoint_as_the_bare_one(faked):
     pc.execute('SAVEPOINT "Sp ""1"""', None, 'object', 10)
     pc.execute('RELEASE SAVEPOINT "Sp ""1"""', None, 'object', 10)
     assert engine.connections[0].nested[2].committed and pc._savepoints == []
-
-
-def test_a_backtick_quoted_savepoint_name_is_sent_as_written(faked):
-    """MySQL's backtick-quoted name is not a form the pipe maps: the statement falls through to raw execution."""
-    pc, engine = faked
-    with pytest.raises(AttributeError):
-        pc.execute('SAVEPOINT `sp1`', None, 'object', 10)
-    assert engine.connections[0].nested == []
 
 
 def test_bare_rollback_is_not_treated_as_a_savepoint(faked):

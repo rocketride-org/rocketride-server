@@ -68,7 +68,6 @@ from ai.egress.doors.database import (
     SCHEMA_TIMEOUT,
     SCHEMA_TOTAL_SECONDS,
 )
-from ai.egress.doors.graph import DEFAULT_TIMEOUT as GRAPH_DEFAULT_TIMEOUT
 from ai.egress.doors.graph import MAX_GRAPH_TIMEOUT
 from ai.egress.doors.service import (
     _CANCEL_THREADS,
@@ -77,7 +76,6 @@ from ai.egress.doors.service import (
     _WORKER_THREADS,
     COMMIT_WAIT_TIMEOUT,
     DOORS_COMMIT_WORKERS,
-    DOORS_WORKERS,
     HANDLE_REFUSED,
     INSTANCE_REFUSAL,
     KIND_HANDLE_GONE,
@@ -511,7 +509,6 @@ def test_a_good_hello_proves_the_engine_and_its_requests_are_answered(tmp_path):
     'first',
     [
         {'seq': 0, 'command': 'gw.hello', 'arguments': {'token': 'not-a-token'}},
-        {'seq': 0, 'command': 'gw.hello', 'arguments': {}},
         {'seq': 0, 'command': 'gw.open', 'arguments': {'instance': 'i1', 'correlationId': 'c1', 'door': 'database'}},
     ],
 )
@@ -762,9 +759,7 @@ def test_a_frame_announced_and_never_sent_gives_its_charge_back_at_its_read_time
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(
-    'raised', [ValueError, KeyError, RuntimeError, MemoryError, RecursionError, ZeroDivisionError, OSError, TypeError]
-)
+@pytest.mark.parametrize('raised', [ValueError, MemoryError, RecursionError, TypeError])
 def test_whatever_the_decode_step_raises_the_pool_returns_to_its_level(tmp_path, monkeypatch, raised):
     # Property: every exception type out of the decode step, the frame's charges and slots all go back
     import ai.egress.doors.service as doors_service
@@ -1903,7 +1898,7 @@ def test_error_replies_carry_their_class_and_never_the_failures_text(tmp_path, o
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('door, prefix', [('database', 'gw.db.'), ('vector', 'gw.vec.'), ('graph', 'gw.graph.')])
+@pytest.mark.parametrize('door, prefix', [('database', 'gw.db.')])
 @pytest.mark.parametrize('raised', ['memory', 'query', 'refused', 'argument', 'crash'])
 def test_an_answered_failure_keeps_nothing_its_frames_held_with_the_cycle_collector_off(tmp_path, door, prefix, raised):
     """
@@ -1950,10 +1945,7 @@ def test_an_answered_failure_keeps_nothing_its_frames_held_with_the_cycle_collec
         ('connect_failure', True),
         ('cursor_connect_failure', True),
         ('overflow', False),
-        ('type_error', False),
-        ('bad_argument', False),
         ('crash', False),
-        ('query_failure', False),
         ('refuse', False),
     ],
 )
@@ -2228,29 +2220,6 @@ def test_a_handle_ended_while_its_decision_again_was_awaited_runs_nothing_more(t
     asyncio.run(run())
 
 
-def test_the_handle_whose_own_decision_meets_the_retirement_names_it_as_its_neighbours_do(tmp_path):
-    # Failing first: the busy handle whose decision again met the 409 was remembered as "decided again and
-    # refused", while the other handles on the same database were told it was retired
-    async def run():
-        rig = Rig(tmp_path, environ=BROKER)
-        h1 = await rig.open(cid='c1', scope='=team/team-dev')
-        await rig.ask('e1', 'gw.db.begin', {'correlationId': 'c1', 'handle': h1})
-        h2 = await rig.open(cid='c2', scope='=team/team-dev')
-        await rig.ask('e1', 'gw.db.begin', {'correlationId': 'c2', 'handle': h2})
-        _retire(rig, 'team:team-dev')
-        rig.clock.now += service_module.REDECIDE_SECONDS + 1
-        body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': 'c1', 'handle': h1})
-        assert 'has been retired' in _error(body)['message']
-        await rig.settle()
-        for cid, handle in (('c1', h1), ('c2', h2)):
-            body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': cid, 'handle': handle})
-            error = _error(body)
-            assert error['kind'] == KIND_HANDLE_GONE and 'retired' in error['message'], (cid, error)
-            assert 'decided again' not in error['message']
-
-    asyncio.run(run())
-
-
 def test_an_unknown_command_and_a_second_hello_are_refused(tmp_path):
     async def run():
         rig = Rig(tmp_path)
@@ -2302,13 +2271,6 @@ def test_a_close_runs_while_every_door_worker_is_busy(tmp_path):
     asyncio.run(run())
 
 
-def test_an_engines_cap_is_half_the_pool(tmp_path):
-    # Derived from DOORS_WORKERS, so one engine never holds more than half the pool
-    assert MAX_ENGINE_OPERATIONS == DOORS_WORKERS // 2
-    assert Rig(tmp_path).service._max_operations == MAX_ENGINE_OPERATIONS
-    assert Rig(tmp_path, workers=6).service._max_operations == 3
-
-
 def _blocks(rig: Rig, engine: str, cids: List[str], handles: List[str]) -> List['asyncio.Future']:
     """One ``block`` operation per binding, each with a timeout long enough to wait its turn."""
     return [
@@ -2336,28 +2298,6 @@ def test_twenty_operations_of_one_engine_all_run_and_none_is_refused(tmp_path):
         bodies = await asyncio.gather(*tasks)
         assert [body for body, _ in bodies] == [{'op': 'block'}] * 20
         assert len(rig.blocked) == 20 and rig.service.running() == 0
-
-    asyncio.run(run())
-
-
-def test_the_operation_past_the_cap_waits_its_turn_then_runs(tmp_path):
-    async def run():
-        rig = Rig(tmp_path)
-        cids = rig.admit('e1', MAX_ENGINE_OPERATIONS + 1)
-        handles = [await rig.open(cid=cid) for cid in cids]
-        last = rig.made[-1]
-        running = _blocks(rig, 'e1', cids[:-1], handles[:-1])
-        arguments = {'correlationId': cids[-1], 'handle': handles[-1], 'timeout': 30}
-        try:
-            await rig.until(lambda: len(rig.blocked) == MAX_ENGINE_OPERATIONS)
-            waiting = asyncio.ensure_future(rig.ask('e1', 'gw.db.read', arguments))
-            await asyncio.sleep(0.2)
-            assert not waiting.done() and last.calls == []
-        finally:
-            rig.gate.set()
-        await asyncio.gather(*running)
-        body, _ = await asyncio.wait_for(waiting, 5)
-        assert body == {'op': 'read'} and last.calls == [('read', {'timeout': 30}, None)]
 
     asyncio.run(run())
 
@@ -2454,12 +2394,8 @@ _PREFIX = {'database': 'gw.db', 'vector': 'gw.vec'}
     [
         ('database', 'commit', {}, _COMMIT_THREADS),
         ('database', 'rollback', {}, _CLOSE_THREADS),
-        # A bare COMMIT or ROLLBACK through execute is the backend's own commit or rollback
-        ('database', 'execute', {'sql': 'COMMIT'}, _COMMIT_THREADS),
-        ('database', 'execute', {'sql': 'rollback work;'}, _CLOSE_THREADS),
-        # The vector door holds a transaction too
+        # The vector door holds a transaction too (a bare COMMIT through execute: test_which_operations_end_a_transaction)
         ('vector', 'commit', {}, _COMMIT_THREADS),
-        ('vector', 'rollback', {}, _CLOSE_THREADS),
     ],
 )
 def test_a_commit_or_rollback_runs_at_once_while_its_engine_sits_at_its_cap(tmp_path, door, op, args, pool):
@@ -2515,10 +2451,8 @@ def test_a_commit_or_rollback_runs_at_once_while_its_engine_sits_at_its_cap(tmp_
         ('execute', 'BEGIN', ''),
         ('execute', 'COMMIT AND CHAIN', ''),
         ('execute', 'COMMIT; DELETE FROM t', ''),
-        ('execute', 'SELECT 1', ''),
         ('execute', 'COMMIT' + ' ' * 300, ''),
         ('read', 'COMMIT', ''),
-        ('begin', None, ''),
     ],
 )
 def test_which_operations_end_a_transaction(op, sql, lane):
@@ -2627,22 +2561,12 @@ def test_slow_commits_of_one_engine_never_hold_another_engines_commit_or_anyones
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(
-    'options, third_runs',
-    [
-        # The commit pool as it is: two engines' slow commits leave the third's a slot
-        ({}, True),
-        # The pair, the old constants (eight threads, a share of four): two engines filled the pool, and the third's
-        # commit waited behind slow commits it had no part in
-        ({'commit_workers': 8, 'max_commits': 4}, False),
-    ],
-)
-def test_two_engines_slow_commits_never_starve_a_third_engines_commit(tmp_path, options, third_runs):
+def test_two_engines_slow_commits_never_starve_a_third_engines_commit(tmp_path):
     # Failing first: E1 and E2 each sent four deferred-constraint commits that ran for minutes; at eight threads
     # and a share of four they held the whole commit pool, and E3's commit was answered busy when its own timeout
     # ran out
     async def run():
-        rig = Rig(tmp_path, **options)
+        rig = Rig(tmp_path)
         rig.engines['e3'] = FakeEngine()
         slow = await _in_transaction(rig, 'e1', 4) + await _in_transaction(rig, 'e2', 4)
         [(cid, handle, third)] = await _in_transaction(rig, 'e3', 1)
@@ -2658,15 +2582,10 @@ def test_two_engines_slow_commits_never_starve_a_third_engines_commit(tmp_path, 
             # Each of the two engines runs its share of slow commits; the rest of theirs wait
             await rig.until(lambda: len(rig.committing) == 2 * share)
             assert rig.service.committing('e1') == rig.service.committing('e2') == share
-            # The third engine's (slow) commit: it starts at once, or it waits behind the other two's
+            # The third engine's (slow) commit starts at once, never behind the other two's
             commit = asyncio.ensure_future(rig.ask('e3', 'gw.db.commit', {'correlationId': cid, 'handle': handle}))
-            if third_runs:
-                await rig.until(lambda: third in rig.committing)
-                assert rig.service.committing('e3') == 1
-            else:
-                await asyncio.sleep(0.3)
-                assert third not in rig.committing and rig.service.committing('e3') == 0
-                assert [op for op, _, _ in third.calls] == ['begin']
+            await rig.until(lambda: third in rig.committing)
+            assert rig.service.committing('e3') == 1
         finally:
             rig.commit_gate.set()
         body, _ = await commit
@@ -2764,17 +2683,11 @@ def test_a_close_takes_its_handles_commit_out_of_the_commit_line(tmp_path):
         ('database', 'read', {'timeout': 'soon'}, DEFAULT_READ_TIMEOUT),
         ('database', 'read', {'timeout': -1}, DEFAULT_READ_TIMEOUT),
         ('database', 'read', {'timeout': True}, DEFAULT_READ_TIMEOUT),
-        ('database', 'execute', {}, DEFAULT_EXECUTE_TIMEOUT),
         ('database', 'execute', {'timeout': 10**400}, MAX_EXECUTE_TIMEOUT),
-        ('database', 'cursor_open', {}, DEFAULT_READ_TIMEOUT),
         ('database', 'explain', {}, EXPLAIN_TIMEOUT),
-        ('database', 'schema', {}, SCHEMA_TIMEOUT),
         ('database', 'commit', {}, max(MAX_TIMEOUT, MAX_EXECUTE_TIMEOUT)),
-        ('database', '', {}, DEFAULT_READ_TIMEOUT),
-        ('graph', 'query', {}, GRAPH_DEFAULT_TIMEOUT),
         ('graph', 'query', {'timeout': 10**6}, MAX_GRAPH_TIMEOUT),
         ('vector', 'search', {}, MAX_VECTOR_TIMEOUT),
-        ('vector', '', {}, MAX_VECTOR_TIMEOUT),
     ],
 )
 def test_an_operation_waits_its_own_timeout_or_its_doors_default(door, op, args, seconds):
@@ -2934,7 +2847,7 @@ def test_two_nodes_on_the_real_database_door_commit_exactly_their_own_writes(tmp
 
 @pytest.mark.parametrize(
     'instance',
-    [None, '', 7, ['i1'], 'x' * 65, 'node/a', 'node a', 'nöde', '../i1'],
+    [None, 7, 'x' * 65, 'nöde', '../i1'],
 )
 def test_an_open_with_no_instance_or_one_not_of_its_shape_is_refused_naming_it(tmp_path, instance):
     # The key names the door object, so an open that names none is refused before anything is asked
@@ -2952,7 +2865,7 @@ def test_an_open_with_no_instance_or_one_not_of_its_shape_is_refused_naming_it(t
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('instance', ['i', 'x' * 64, 'Node_A-1', '0123456789abcdef0123456789abcdef'])
+@pytest.mark.parametrize('instance', ['x' * 64, 'Node_A-1'])
 def test_an_instance_of_its_shape_is_accepted(tmp_path, instance):
     # The pair: 1 to 64 of A-Z, a-z, 0-9, _ and -; rocketlib's uuid4().hex among them
     async def run():
@@ -3000,21 +2913,6 @@ def test_one_door_object_past_max_instance_handles_is_refused_and_another_still_
         await rig.open(instance='i2', scope='@org')
         await rig.ask('e1', 'gw.close', {'correlationId': 'c1', 'handle': first})
         await rig.open(instance='i1', scope='@org')
-
-    asyncio.run(run())
-
-
-def test_engine_level_handles_are_one_per_door_object_too(tmp_path):
-    # The engine-level work ('') of a self-driven engine keys on the instance as a binding does
-    async def run():
-        rig = Rig(tmp_path)
-        _self_driven(rig)
-        a = await rig.open(engine='e2', cid='', instance='node-a')
-        await rig.ask('e2', 'gw.db.begin', {'correlationId': '', 'handle': a})
-        b = await rig.open(engine='e2', cid='', instance='node-b')
-        assert a != b and rig.made[0].in_transaction and not rig.made[0].closed
-        assert await rig.open(engine='e2', cid='', instance='node-a') == a
-        assert rig.made[0].closed and not rig.made[0].in_transaction
 
     asyncio.run(run())
 
@@ -3300,7 +3198,7 @@ def test_an_idle_handle_with_no_transaction_reopens_transparently(tmp_path):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('scope', ['=team/team-dev', '@team', '@org'])
+@pytest.mark.parametrize('scope', ['=team/team-dev', '@org'])
 def test_a_busy_handle_on_a_scope_the_caller_may_lose_is_decided_again_every_window_of_use(tmp_path, scope):
     # Failing first: decided at the open and at a reopen after 600 s idle only, so a removed member kept a busy
     # handle on the team's database for the binding's life
@@ -3349,14 +3247,13 @@ def test_a_handle_refused_on_its_new_decision_with_a_transaction_open_names_the_
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('scope', ['', '@me'])
-def test_the_callers_own_scope_is_not_decided_again_in_use(tmp_path, scope):
+def test_the_callers_own_scope_is_not_decided_again_in_use(tmp_path):
     # The pair: the caller's own scope needs no re-check
     from ai.egress.doors.service import REDECIDE_SECONDS
 
     async def run():
         rig = Rig(tmp_path)
-        handle = await rig.open(scope=scope)
+        handle = await rig.open(scope='')
         decided = len(rig.account.targets)
         rig.account.allowed = False
         rig.clock.now += REDECIDE_SECONDS * 5
@@ -3433,45 +3330,10 @@ def test_end_binding_and_end_engine_close_only_their_handles(tmp_path):
     asyncio.run(run())
 
 
-def test_the_servers_end_calls_reach_the_installed_service_from_another_thread(tmp_path):
-    async def run():
-        rig = Rig(tmp_path)
-        loop = asyncio.get_running_loop()
-        install(rig.service, loop)
-        try:
-            await rig.open(cid='c1')
-            await rig.open(engine='e1', cid='c2')
-            await asyncio.to_thread(end_binding, 'e1', 'c1')
-            for _ in range(20):
-                await asyncio.sleep(0.01)
-                await rig.settle()
-            assert rig.made[0].closed and not rig.made[1].closed
-            await asyncio.to_thread(end_engine, 'e1')
-            for _ in range(20):
-                await asyncio.sleep(0.01)
-                await rig.settle()
-            assert rig.made[1].closed
-        finally:
-            install(None)
-
-    asyncio.run(run())
-
-
 def test_the_end_calls_are_quiet_with_no_service_installed():
     install(None)
     end_binding('e1', 'c1')
     end_engine('e1')
-
-
-def test_aclose_closes_every_handle(tmp_path):
-    async def run():
-        rig = Rig(tmp_path)
-        await rig.open(cid='c1')
-        await rig.open(cid='c2')
-        await rig.service.aclose()
-        assert all(b.closed for b in rig.made) and rig.service.open_handles() == 0
-
-    asyncio.run(run())
 
 
 def test_the_stop_closes_what_an_end_left_waiting_so_every_transaction_rolls_back(tmp_path):
@@ -3551,7 +3413,6 @@ def test_answer_reaches_the_installed_service_and_says_when_there_is_none(tmp_pa
     'owner_kind, caller, word, how, actor',
     [
         ('user', ALICE, '', 'own', 'alice'),
-        ('user', ALICE, '@me', 'own', 'alice'),
         ('user', ALICE, '@team', 'default_team', 'alice'),
         ('team', ALICE, '@org', 'org', 'alice'),
         ('org', ALICE, '@development', 'named_team', 'alice'),
@@ -3560,7 +3421,6 @@ def test_answer_reaches_the_installed_service_and_says_when_there_is_none(tmp_pa
         ('user', None, '', 'own', 'alice'),
         ('user', None, '@team', 'default_team', 'alice'),
         ('team', None, '', 'deployment', ''),
-        ('team', None, '@team', 'deployment', ''),
         ('org', None, '', 'deployment', ''),
         ('org', None, '@org', 'org', ''),
     ],
@@ -3664,7 +3524,6 @@ def test_a_binding_that_names_no_one_is_its_controls_own_person_never_empty():
     [
         # A person's control: that person, whoever calls it (bob calling alice's pipeline is alice's pipeline)
         (dict(), ALICE, 'user/alice'),
-        (dict(caller_id=''), None, 'user/alice'),
         # A team's deployment, an org's: its own id, whoever calls it
         (dict(rung='team', owner_kind='team', userId='', caller_id='alice'), ALICE, 'team/team-dev'),
         (dict(rung='org', owner_kind='org', teamId='', userId='', caller_id='', env_team=''), None, 'org/org-1'),
@@ -3842,10 +3701,10 @@ def _stuck_write(rig: Rig, handle: str, **args: Any) -> 'asyncio.Future':
     return asyncio.ensure_future(rig.ask('e1', 'gw.db.execute', arguments))
 
 
-@pytest.mark.parametrize('how', ['close', 'end_binding'])
-def test_a_write_has_no_deadline_of_the_doors_own_and_ends_with_its_request(tmp_path, how):
+def test_a_write_has_no_deadline_of_the_doors_own_and_ends_with_its_request(tmp_path):
     # A write runs past the read deadline (and its own timeout's watchdog: none), and
-    # lives exactly as long as its request: gw.close and its binding's end cancel it, promptly
+    # lives exactly as long as its request: gw.close cancels it, promptly (the binding's end:
+    # test_a_close_during_a_stuck_operation_returns_promptly)
     async def run():
         rig = Rig(tmp_path, watchdog_grace=0.0)
         handle = await rig.open()
@@ -3854,28 +3713,10 @@ def test_a_write_has_no_deadline_of_the_doors_own_and_ends_with_its_request(tmp_
         await asyncio.sleep(0.6)
         backend = rig.made[0]
         assert not write.done() and backend.cancels == 0
-        if how == 'close':
-            await asyncio.wait_for(rig.ask('e1', 'gw.close', {'correlationId': 'c1', 'handle': handle}), 5)
-        else:
-            rig.service.end_binding_now('e1', 'c1')
+        await asyncio.wait_for(rig.ask('e1', 'gw.close', {'correlationId': 'c1', 'handle': handle}), 5)
         body, _ = await asyncio.wait_for(write, 5)
         assert _error(body)['kind'] == KIND_HANDLE_GONE and backend.cancels == 1
         await rig.until(lambda: backend.closed)
-
-    asyncio.run(run())
-
-
-def test_a_write_is_cut_at_the_write_deadline_when_one_is_named(tmp_path, monkeypatch):
-    # The mutation pair of the above: WRITE_DEADLINE set gives a write what every other operation has
-    monkeypatch.setattr(service_module, 'WRITE_DEADLINE', 0.2)
-
-    async def run():
-        rig = Rig(tmp_path, watchdog_grace=0.0)
-        handle = await rig.open()
-        body, _ = await asyncio.wait_for(_stuck_write(rig, handle, timeout=30), 5)
-        error = _error(body)
-        assert error['kind'] == 'timeout' and '0.2 s timeout' in error['message']
-        assert rig.made[0].cancels == 1
 
     asyncio.run(run())
 

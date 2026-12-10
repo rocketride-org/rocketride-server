@@ -91,28 +91,18 @@ async def test_summary_drops_schema_and_paths(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_summary_carries_a_sources_kind(monkeypatch, tmp_path):
-    """How work reaches a source rides the summary; a service that declares none carries none."""
+async def test_summary_carries_a_sources_kind_and_a_nodes_door_probe(monkeypatch, tmp_path):
+    """How work reaches a source and a node's on-demand door Test (R7 B17) ride the summary; none declared, none carried."""
     raw = _fake_definitions(tmp_path)
     raw['services']['ocr']['sourceKind'] = 'request'
-    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', lambda custom: raw)
-
-    summary = await services_catalog.get_summary()
-
-    assert summary['services']['ocr']['sourceKind'] == 'request'
-    assert 'sourceKind' not in summary['services']['ocr_twin']
-
-
-@pytest.mark.asyncio
-async def test_summary_carries_a_nodes_door_probe(monkeypatch, tmp_path):
-    """A node's on-demand door Test (R7 B17) rides the summary, so the canvas offers it; none declared, none carried."""
-    raw = _fake_definitions(tmp_path)
     raw['services']['ocr']['probe'] = {'door': 'graph', 'scope': 'scope', 'graph': 'graph'}
     monkeypatch.setattr(services_catalog, 'getServiceDefinitions', lambda custom: raw)
 
     summary = await services_catalog.get_summary()
 
+    assert summary['services']['ocr']['sourceKind'] == 'request'
     assert summary['services']['ocr']['probe'] == {'door': 'graph', 'scope': 'scope', 'graph': 'graph'}
+    assert 'sourceKind' not in summary['services']['ocr_twin']
     assert 'probe' not in summary['services']['ocr_twin']
 
 
@@ -139,14 +129,6 @@ async def test_missing_icon_file_is_tolerated(monkeypatch, tmp_path):
     summary = await services_catalog.get_summary()
 
     assert 'icon' not in summary['services']['noicon']
-
-
-@pytest.mark.asyncio
-async def test_unknown_service_returns_none(monkeypatch, tmp_path):
-    raw = _fake_definitions(tmp_path)
-    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', lambda custom: raw)
-
-    assert await services_catalog.get_service('nope') is None
 
 
 @pytest.mark.asyncio
