@@ -4380,7 +4380,8 @@ async def test_a_failure_record_the_history_never_answers_is_given_up_and_the_te
     monkeypatch.setattr(engine, 'warning', warned.append)
     t = _ending_task(1)
     t.shared = True
-    t.project_id = 'proj-1'
+    # A shared engine has no project of its own (its project id is ''): the warning names the engine
+    t.project_id = ''
     t._stop_reason = None
     t._server.broadcast_server_event = AsyncMock()
     t._server.control_by_key = {'starter-key': SimpleNamespace(name='starter')}.__getitem__
@@ -4392,7 +4393,7 @@ async def test_a_failure_record_the_history_never_answers_is_given_up_and_the_te
     await asyncio.wait_for(TaskEngine._terminated(t), 5)
 
     assert len(warned) == 1
-    assert 'proj-1' in warned[0] and 'was not recorded' in warned[0]
+    assert t.engine_key in warned[0] and 'was not recorded' in warned[0]
 
 
 @pytest.mark.asyncio
