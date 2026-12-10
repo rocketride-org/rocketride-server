@@ -78,7 +78,8 @@ describe('merging an expansion', () => {
 		assert.deepEqual([...first.model.nodes.keys()].slice(0, 31), [...base.nodes.keys()], 'drawn ids keep their place');
 		const again = expandNode(first.model, 'c', star(250));
 		assert.deepEqual(again.addedNodes, batch(130));
-		assert.equal(isExpanded(again.model, 'c'), true);
+		const collapsed = collapseNode(again.model, 'c');
+		assert.deepEqual([isExpanded(again.model, 'c'), collapsed.removed.length, collapsed.model.nodes.size], [true, 200, 31], 'collapse removes both batches');
 	});
 
 	it('replaces drawn nodes and relationships with the fresher copy under the same id and place', () => {
