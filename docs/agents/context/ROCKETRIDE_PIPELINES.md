@@ -891,13 +891,15 @@ Three distinct mechanisms — choose deliberately:
 | Provider | Kind | Wiring |
 | --- | --- | --- |
 | `memory_internal` | Run-scoped agent scratchpad | `control: [{ "classType": "memory", "from": "<agent_rocketride id>" }]`; config `{}`. Required (exactly 1) by `agent_rocketride` only |
-| `memory_persistent` | Cross-session session store (experimental) | **Data lanes, not control**: pass-through on `questions → questions` and `answers → answers`. Sits in the data path around the LLM; sessions keyed by `session_id` metadata. `backend`: `memory` (in-process, default), `redis` (production) |
+| `memory_persistent` | Experimental; does not carry chat history yet | **Data lanes, not control**: pass-through on `questions → questions` and `answers → answers`. It keys sessions by a `session_id` in question metadata, but `Question` has no metadata field, so it stores nothing today. `backend`: `memory` (in-process, default), `redis`. Do not use it for conversation memory |
 | `tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "tool_mem0" }` plus `api_key` (no `credentials` block, so a `${ROCKETRIDE_MEM0_APIKEY}` reference) and `user_id`. Exposes `<nodeId>.remember` / `<nodeId>.recall`. Complements — does not replace — the agent's required `memory` node |
 
-`memory_persistent` placement: wire `questions` from `chat_1` into `memory_persistent_1`, its
-`questions` output into the LLM, and the LLM's `answers` through a `memory_persistent` input
-before the response node — it enriches questions with stored session context and records
-answers back.
+Conversation memory: `memory_internal` lasts for one question and the engine keeps nothing
+between messages. To continue a conversation, send the earlier messages with each question
+(`Question.addHistory(...)`); the chat page sends the current question and up to five
+earlier messages. Across separate chats there is no built-in store yet: keep the history in
+the application. Do not wire one `memory_persistent` node on both sides of an LLM or agent:
+the engine refuses the pipeline with "Cycle detected in the pipeline connections".
 
 > **Pitfall 10 — treating every "memory" as the same port.** `memory_internal` is
 > control-wired and only `agent_rocketride` accepts it; `memory_persistent` is lane-wired (it

@@ -50,17 +50,48 @@ Save this as `chat.pipe`:
 Three nodes, one connection each. The `webhook` source receives the request, the
 `llm_openai` node answers it, and the `response_answers` target returns the result.
 
+To answer with Claude, use this `llm_1` instead and choose an Anthropic
+connection for it in place of the OpenAI one. Save and validate the edited
+`chat.pipe` before you choose: until then, Agent Connections keeps the OpenAI
+requirement it recorded for `llm_1` and refuses an Anthropic connection.
+
+```json
+{
+  "id": "llm_1",
+  "provider": "llm_anthropic",
+  "config": {
+    "profile": "claude-sonnet-4-6"
+  },
+  "input": [
+    { "lane": "questions", "from": "source_1" }
+  ]
+}
+```
+
 ## Start the pipeline
 
-The OpenAI key is a connection, not part of the pipeline: add an OpenAI
-connection in Settings > Agent Connections and choose it for the `llm_openai`
-node.
+The OpenAI key is a connection, not part of the pipeline. Validate the pipeline
+first. Validating records which connection each node needs, so the pipeline then
+appears in Settings > Agent Connections:
 
 ```bash
 # The key the CLI sends. Replace rr_local with the key your engine requires (its
 # RR_APIKEY). A local engine started without a key accepts any non-empty value.
 export ROCKETRIDE_APIKEY=rr_local
 
+rocketride validate ./chat.pipe
+```
+
+The first `validate` reports the file as `invalid` and exits with status 1. It
+names `llm_1` with `no OpenAI connection yet: create one` when you have no
+OpenAI connection, or `no connection chosen` when you have one but have not
+chosen it for this node. That is expected: it still records what the pipeline needs.
+
+Add an OpenAI connection in Settings > Agent Connections if you have none and
+choose it for `llm_1` (for the Claude variant, choose an Anthropic connection
+for `llm_1` instead), validate again (it now reports `valid`), then start it:
+
+```bash
 rocketride start --pipeline ./chat.pipe
 ```
 
@@ -121,6 +152,18 @@ fields left out:
   }
 }
 ```
+
+### What a webhook call does
+
+A webhook call is one HTTP request and one answer: the reply to the `POST`
+carries the pipeline's result. A webhook call is not retried or deduplicated by RocketRide:
+if your caller retries, the pipeline processes the body again. An error inside the
+pipeline is reported in the body of that reply, not delivered later: the object
+gets an `error` key and still has `"status": "OK"`, so check for `error`, not
+`status`. A failed model call is different: the LLM node returns it as the
+answer, a string that starts with `**LLM error**`, and the object has no
+`error` key, so also check the answer text. Each
+result list under `body` has one entry per result the response node collected.
 
 ## Use the Chat UI variant
 

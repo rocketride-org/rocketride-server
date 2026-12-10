@@ -3781,12 +3781,15 @@ def test_uuid_arrays_and_hstores_are_written_from_their_text_as_the_codec_writes
         database._uuid_json('A' * 36)
 
 
-@pytest.mark.parametrize('mib', [8, 32, 60])
-def test_uuid_arrays_of_megabytes_are_answered_where_the_reply_fits(mib, monkeypatch):
+@pytest.mark.parametrize('kib', [128, 512, 960])
+def test_uuid_arrays_are_answered_where_the_reply_fits(kib, monkeypatch):
     # A uuid[] is written from its text with nothing kept per uuid (failing first, psycopg2's caster
     # built an object a uuid, and a later list of strings held a copy of each). Its
-    # reply is the text and two quotes a uuid: 8, 32 and 60 MiB of text are answered within the 64 MiB cap
-    size = mib * 1048576
+    # reply is the text and two quotes a uuid: 128, 512 and 960 KiB of text are answered within a 1 MiB cap. The
+    # bounds are ratios, so this cap shows what the 64 MiB one would (minutes to trace under coverage); from 128 KiB
+    # the one slice of pieces held besides the output (_PIECES) is well inside them
+    monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 1024 * 1024)
+    size = kib * 1024
     count = size // 37
     uuids = '{' + ','.join(_uuid_text(n) for n in range(count)) + '}'
     tracemalloc.start()
@@ -3795,7 +3798,7 @@ def test_uuid_arrays_of_megabytes_are_answered_where_the_reply_fits(mib, monkeyp
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert written is not None and peak < 3 * len(written), (mib, peak / len(uuids))
+    assert written is not None and peak < 3 * len(written), (kib, peak / len(uuids))
     assert len(written) == len(uuids) + 2 * count <= database.MAX_RESULT_BYTES
     assert written.startswith(f'["{_uuid_text(0)}",') and written.endswith(f',"{_uuid_text(count - 1)}"]')
     # The mutation pair: a reply one byte past its room is refused as it is written, holding no more than it wrote

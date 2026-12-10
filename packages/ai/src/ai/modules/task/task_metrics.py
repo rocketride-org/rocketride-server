@@ -26,7 +26,7 @@ import uuid
 import psutil
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple, Union
 from rocketlib import debug, error, warning
 from ai.llm_usage import llm_model_name_within
 from ai.constants import (
@@ -851,19 +851,26 @@ async def _drive_carried() -> None:
             return
 
 
+# A sampler's reading: (cpu_percent, memory_bytes), and the window's end when it is an average over a past window
+SamplerReading = Union[Tuple[float, int], Tuple[float, int, Optional[float]]]
+
+
 class MetricsSampler(Protocol):
     """CPU and memory of a task that is not a local process (a container)."""
 
     # The shortest interval the sampler can serve; a docker stats call takes about a second
     min_interval: float
 
-    async def sample(self) -> Optional[Tuple[float, int]]:
+    async def sample(self) -> Optional[SamplerReading]:
         """
         One reading.
 
         Returns:
             ``(cpu_percent, memory_bytes)`` — CPU percent summed over cores, the
-            way psutil reports it — or None when nothing could be read.
+            way psutil reports it — or None when nothing could be read. A reading
+            averaged over a past window (a pod's) adds as a third item when that
+            window ended, ``time.time()`` seconds or None when unknown: a window
+            that ended before readiness is not billed.
         """
         ...
 
@@ -1182,6 +1189,9 @@ class TaskMetrics:
         # suppressed until set_service_up(True) is called. Resource metrics
         # (peaks, averages) are still tracked so the dashboard shows live usage.
         self._billing_gated: bool = True
+        # When the gate last opened (time.time()), None while it is closed: an
+        # interval that the gate opened in is billed only from that moment
+        self._billing_opened_at: Optional[float] = None
 
         # Subprocess-reported metrics (absolute snapshots from >MET* protocol)
         self._subprocess_counters: dict[str, float] = {}
@@ -1247,13 +1257,47 @@ class TaskMetrics:
 
         When the pipeline signals serviceUp, billing accumulation begins: the
         server's CPU samples count from here, so what the engine used before,
-        starting up, is never charged. Resource metrics (peaks, averages) are
-        tracked regardless of this flag. A report after the pipeline went down
-        still charges what the engine used while it was up.
+        starting up, is never charged. The sample it lands in counts only the
+        time after it: its duration and, under a runtime's sampler, its CPU,
+        a percent over that time (psutil's CPU is the tree's measured total
+        since the last sample, taken whole). Resource metrics (peaks,
+        averages) are tracked regardless of this flag. A report after the
+        pipeline went down still charges what the engine used while it was up.
         """
         if value and self._billing_gated:
             debug('[TaskMetrics] Pipeline ready — billing accumulation started')
+            self._billing_opened_at = time.time()
+        elif not value:
+            self._billing_opened_at = None
         self._billing_gated = not value
+
+    def _ready_seconds(self, start: float, end: float) -> float:
+        """
+        The seconds of ``[start, end]`` after the billing gate opened.
+
+        Args:
+            start: The start of the stretch, as ``time.time()``.
+            end: Its end.
+
+        Returns:
+            The seconds, never below zero; zero while the gate is closed.
+        """
+        if self._billing_opened_at is None:
+            return 0.0
+        return max(0.0, end - max(start, self._billing_opened_at))
+
+    def _ended_before_ready(self, reading: SamplerReading) -> bool:
+        """
+        Whether a reading is an average over a window that ended before the billing gate opened.
+
+        Args:
+            reading: The sampler's reading.
+
+        Returns:
+            True only when the reading names its window's end and the gate opened after it.
+        """
+        window_end = reading[2] if len(reading) > 2 else None
+        return window_end is not None and self._billing_opened_at is not None and window_end < self._billing_opened_at
 
     def _sample_cpu_memory(self) -> None:
         """
@@ -1335,16 +1379,16 @@ class TaskMetrics:
             # Process died or no access
             pass
 
-    def _apply_sampler_reading(self, reading: Optional[Tuple[float, int]]) -> None:
+    def _apply_sampler_reading(self, reading: Optional[SamplerReading]) -> None:
         """
         Record one reading from the runtime's sampler, as _sample_cpu_memory does for psutil.
 
         Args:
-            reading: ``(cpu_percent, memory_bytes)``, or None to keep the last values.
+            reading: ``(cpu_percent, memory_bytes)`` and maybe its window's end, or None to keep the last values.
         """
         if reading is None:
             return
-        cpu_percent, memory_bytes = reading
+        cpu_percent, memory_bytes = reading[:2]
         self._status.metrics.cpu_percent = cpu_percent / self._cpu_count if self._cpu_count > 0 else cpu_percent
         self._status.metrics.cpu_memory_mb = memory_bytes / (1024 * 1024)
         self._cpu_percent_raw = cpu_percent
@@ -1440,6 +1484,18 @@ class TaskMetrics:
                 self._logged_sampling_error = True
             self._status.metrics.gpu_memory_mb = 0.0
 
+    def _track_peaks(self) -> None:
+        """Keep the current CPU, memory and GPU figures in the peaks: user-facing, whatever the billing gate."""
+        self._status.metrics.peak_cpu_percent = max(
+            self._status.metrics.peak_cpu_percent, self._status.metrics.cpu_percent
+        )
+        self._status.metrics.peak_cpu_memory_mb = max(
+            self._status.metrics.peak_cpu_memory_mb, self._status.metrics.cpu_memory_mb
+        )
+        self._status.metrics.peak_gpu_memory_mb = max(
+            self._status.metrics.peak_gpu_memory_mb, self._status.metrics.gpu_memory_mb
+        )
+
     def _accumulate_sample(self, interval: float) -> None:
         """
         Accumulate current sample into totals.
@@ -1460,7 +1516,7 @@ class TaskMetrics:
         engine: an open pipe with nothing in flight is idle.
 
         Args:
-            interval: Time elapsed since last sample (seconds)
+            interval: The seconds to bill: the time since the last sample, from readiness on
         """
         # Step 1: the sample's CPU and whether it was busy, taken whether or
         # not billing has started, so startup CPU never reaches a later sample
@@ -1471,15 +1527,7 @@ class TaskMetrics:
         self._in_flight_seen = any(record.in_flight > 0 for record in self._in_flight.values())
 
         # Track peaks (user-facing — always, regardless of billing gate)
-        self._status.metrics.peak_cpu_percent = max(
-            self._status.metrics.peak_cpu_percent, self._status.metrics.cpu_percent
-        )
-        self._status.metrics.peak_cpu_memory_mb = max(
-            self._status.metrics.peak_cpu_memory_mb, self._status.metrics.cpu_memory_mb
-        )
-        self._status.metrics.peak_gpu_memory_mb = max(
-            self._status.metrics.peak_gpu_memory_mb, self._status.metrics.gpu_memory_mb
-        )
+        self._track_peaks()
 
         # Billing accumulators and token updates — only after serviceUp
         if self._billing_gated:
@@ -2435,7 +2483,7 @@ class TaskMetrics:
         """
         await self._write_report(self._prepare_report())
 
-    def _prepare_report(self) -> ReportWrites:
+    def _prepare_report(self, *, bill_cpu: bool = True) -> ReportWrites:
         """
         Work out one billing report under the metrics lock: settle, split and post, and say what to write.
 
@@ -2443,6 +2491,12 @@ class TaskMetrics:
         engine CPU split and posted to the usage sink (in memory), the task
         tokens, the health lines, and the owner's cumulative debit lines.
         Nothing here waits on the ledger.
+
+        Args:
+            bill_cpu: False while a sampler reading is missing: the gap's CPU is
+                not in the window yet, so the window (and the controls that
+                released the engine) waits for the first report after the next
+                reading, which splits the gap over the controls it ran for.
 
         Returns:
             The report's writes, for ``_write_report``.
@@ -2457,10 +2511,11 @@ class TaskMetrics:
             # A tree the server ended whose wait for the engine's last copy is
             # over is final first: its GPU is posted, its figures its control's
             self._settle_trees()
-            self._bill_cpu()
-            # Everything a control that released the engine used is posted
-            # now: its entry goes (never after a split that failed part way)
-            self._prune_controls()
+            if bill_cpu:
+                self._bill_cpu()
+                # Everything a control that released the engine used is posted
+                # now: its entry goes (never after a split that failed part way)
+                self._prune_controls()
         except Exception as e:
             error(f'[TaskMetrics] Error splitting the engine CPU: {e}')
 
@@ -2649,7 +2704,11 @@ class TaskMetrics:
                 return
 
         # Wait one interval before first real sample
-        await asyncio.sleep(self.sample_interval)
+        try:
+            await asyncio.wait_for(self._stop_monitoring.wait(), timeout=self.sample_interval)
+            return  # Stop signal received
+        except asyncio.TimeoutError:
+            pass  # Take the first sample
 
         while not self._stop_monitoring.is_set():
             current_time = time.time()
@@ -2659,7 +2718,6 @@ class TaskMetrics:
                 reading = await self._sampler.sample() if self._sampler is not None else None
                 # The interval ends when the reading arrives, so the read itself is counted
                 current_time = time.time()
-                interval = current_time - last_sample_time
 
                 async with self._metrics_lock:
                     # Sample current metrics
@@ -2670,10 +2728,20 @@ class TaskMetrics:
                     self._sample_gpu()
 
                     # Accumulate into totals; a sampler with no reading left the last
-                    # values in place, which are not billed again
-                    if self._sampler is None or reading is not None:
-                        self._accumulate_sample(interval)
-                    self._last_sample_time = current_time
+                    # values in place, which are not billed again: the next reading bills
+                    # the gap. So does a pod's reading averaged over a window that ended
+                    # before readiness; its values are shown and kept in the peaks.
+                    # Readiness may have come during the wait or the read: only the time
+                    # after it is billed
+                    billed = self._sampler is None or (reading is not None and not self._ended_before_ready(reading))
+                    if billed:
+                        self._accumulate_sample(self._ready_seconds(last_sample_time, current_time))
+                    elif reading is not None:
+                        # Shown and kept in the peaks only: whether a request was in
+                        # flight stays for the reading that bills this time
+                        self._track_peaks()
+                    # The engine's final sample covers what the next reading would have
+                    self._last_sample_time = current_time if billed else last_sample_time
 
                     # A report is due (the interval since the last one) and the
                     # last one's writes are through: worked out now, written beside
@@ -2683,14 +2751,15 @@ class TaskMetrics:
                         # Updated whatever the report does, to avoid continuous retry
                         self._last_report_time = current_time
                         try:
-                            writes = self._prepare_report()
+                            writes = self._prepare_report(bill_cpu=billed)
                         except Exception as e:
                             # Log error but don't crash monitoring loop
                             debug(f'[TaskMetrics] Error preparing billing report: {e}')
                         else:
                             self._report_task = asyncio.create_task(self._send_report(writes))
 
-                last_sample_time = current_time
+                if billed:
+                    last_sample_time = current_time
 
                 # Notify that metrics were updated
                 if self._on_update_callback:
@@ -3440,7 +3509,8 @@ class TaskMetrics:
 
         Taken only when the loop took a sample (that is its starting point),
         and once. A runtime's sampler is read as the loop reads it, and no
-        reading bills nothing; a process that has already exited cannot be
+        reading, or a pod's averaged over a window that ended before
+        readiness, bills nothing; a process that has already exited cannot be
         read by psutil and measures nothing: an under-charge, never more.
         """
         last, self._last_sample_time = self._last_sample_time, None
@@ -3448,11 +3518,16 @@ class TaskMetrics:
             return
         try:
             reading = await self._sampler.sample() if self._sampler is not None else None
-            interval = max(0.0, time.time() - last)
+            # As in the loop: readiness in this interval bills only the time after it
+            interval = self._ready_seconds(last, time.time())
             if self._sampler is not None:
                 if reading is None:
                     return
                 self._apply_sampler_reading(reading)
+                if self._ended_before_ready(reading):
+                    # As in the loop: shown and kept in the peaks, not billed
+                    self._track_peaks()
+                    return
             else:
                 self._sample_cpu_memory()
             self._accumulate_sample(interval)
