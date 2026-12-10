@@ -4729,7 +4729,7 @@ class TaskEngine(DAPBase):
                     try:
                         await asyncio.to_thread(run_log_seal.KEYS.for_sealing, org_id)
                     except Exception as e:  # noqa: BLE001 - no key: the copies below are masked, not sealed
-                        self.debug_message(f'The run-log key of org {org_id} could not be read: {type(e).__name__}')
+                        self.debug_message(f'The run-log key of org {org_id} could not be read: {e.__class__.__name__}')
 
         # Step 4: the continuum stamps, numbered above everything the receiving
         # continua recorded (another engine may append to a shared one while
