@@ -119,3 +119,61 @@ describe("submit()'s inline request carries the same rule", () => {
 		expect((await submitArguments(new Uint8Array([0, 1, 2]))).mimetype).toBeUndefined();
 	});
 });
+
+
+describe("submit() classifies the payload it captured, not a later one", () => {
+	// `submit()` captures the payload on one line and, given a `filepath`, awaits the pipeline file
+	// before the request is built. A caller that reuses its options object can replace
+	// `options.data` while that read is in flight; reading it again afterwards would send the
+	// captured payload labelled from the replacement.
+	//
+	// The file loader is stubbed rather than given a real path: the real one reaches `fs/promises`
+	// through a dynamic `import()`, which jest refuses without --experimental-vm-modules. The stub's
+	// `readFile` yields, which is what makes the window the case needs.
+
+	type Loaded = { readFile: (file: string, encoding: string) => Promise<string> };
+
+	function clientWithStubbedFileLoad(sent: Packet[], onRead?: () => void): RocketRideClient {
+		const client = new RocketRideClient({ uri: 'ws://127.0.0.1:9', auth: 'test' });
+		(client as unknown as { request: (request: Packet) => Promise<Packet> }).request = async (request: Packet) => {
+			sent.push(request);
+			return { success: true, body: { token: '=control/abcd', address: 'acme.docBrain.src' } };
+		};
+		(client as unknown as { _loadNodeFsPromises: () => Promise<Loaded> })._loadNodeFsPromises = async () => ({
+			readFile: async () => {
+				// The window: the caller's swap happens while this is pending
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				if (onRead) onRead();
+				return JSON.stringify({ pipeline: { schema: 2, project_id: 'p-1', components: [] } });
+			},
+		});
+		return client;
+	}
+
+	it('sends captured bytes with no type even when a string replaces them during the file load', async () => {
+		const sent: Packet[] = [];
+		const options: { filepath: string; data: string | Uint8Array } = { filepath: 'echo.pipe', data: new Uint8Array([65]) };
+		const client = clientWithStubbedFileLoad(sent, () => {
+			// Swapped in while the pipeline file is being read
+			options.data = 'now a string';
+		});
+
+		await client.submit(options);
+
+		const sentArguments = sent[0].arguments as Packet;
+		// The payload sent is the one captured at the call: bytes, so no type is named and the
+		// server applies `application/octet-stream`. Labelling those bytes `text/plain` is the defect.
+		expect(sentArguments.mimetype).toBeUndefined();
+	});
+
+	it('still sends a captured string as text when nothing replaces it', async () => {
+		// The control: an ordinary file-based call is unchanged by the capture, and it passes on the
+		// code before the change too.
+		const sent: Packet[] = [];
+		const client = clientWithStubbedFileLoad(sent);
+
+		await client.submit({ filepath: 'echo.pipe', data: 'Analyse this text for sentiment' });
+
+		expect((sent[0].arguments as Packet).mimetype).toBe('text/plain');
+	});
+});
