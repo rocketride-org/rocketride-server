@@ -793,10 +793,13 @@ async def test_a_run_log_key_that_cannot_be_read_masks_the_event_and_loses_nothi
     finally:
         credential_scrub.release_control(control.key)
 
-    sent = _everything_sent(task_events, server_events, *logs)
+    # Delivered masked, and stored masked: each checked on its own, so losing either fails
+    delivered = _everything_sent(task_events, server_events)
+    stored = '\n'.join(repr(call) for log in logs for call in log.append.call_args_list)
     for form in _forms(HANDED_OUT):
-        assert form not in sent, form
-    assert '***' in sent
+        assert form not in delivered and form not in stored, form
+    assert 'using key ***' in delivered
+    assert 'using key ***' in stored
 
 
 @pytest.mark.asyncio
