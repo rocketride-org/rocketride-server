@@ -45,8 +45,8 @@ inherit the engine's full environment, only an allowlist:
   `HUGGINGFACE_HUB_TOKEN`, `HF_API_TOKEN`), which pass only when you opt them
   in with `RR_SUBPROCESS_ENV`
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
-  `RR_PROC_PRIVATE`, `RR_DUMPABLE`, `RR_STREAM_DESCRIPTOR` and `RR_MOCK`
-  (test servers only), and
+  `RR_PROC_PRIVATE`, `RR_TRUSTED_MODEL_CODE`, `RR_DUMPABLE`,
+  `RR_STREAM_DESCRIPTOR` and `RR_MOCK` (test servers only), and
   the engine's crash-reporting overrides on Linux,
   `ROCKETRIDE_CRASHPAD_HANDLER` and `ROCKETRIDE_CRASHDB_DIR`, which each
   task's engine reads under those names. A bare
@@ -270,6 +270,20 @@ Limits of `RR_PROC_PRIVATE`:
 For strict separation between pipelines, run them under different OS users or
 in separate containers: `--runtime=docker` starts every task in a container of
 its own (see [Tasks in containers](/operate/self-hosting/task-containers)).
+
+### A model's own repository code
+
+The embedding (sentence-transformers) and named-entity (transformers) nodes
+load Hugging Face models without running any code from the model's own
+repository: `trust_remote_code` is off. None of their shipped models needs
+it. A model that does (its `config.json` names classes of its own in
+`auto_map`), chosen in a node's custom Model setting, is refused when it
+loads, naming the model and the setting. On a self-hosted engine you can
+allow such a model by naming its exact id in `RR_TRUSTED_MODEL_CODE`, a
+comma-separated list (no wildcard, no prefix): the task's loaders and the
+model server read it from their own environment. A hosted engine, or one
+whose tasks share its host, refuses to start with `RR_TRUSTED_MODEL_CODE`
+set, and so does each task: there, no model's repository code runs.
 
 ## Network exposure
 
