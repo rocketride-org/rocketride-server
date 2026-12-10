@@ -59,8 +59,12 @@ node or relationship itself to get its id as a string. The graph door hands the
 node a vertex, edge or path as plain values, so the node reads them back by shape:
 a map the query builds with exactly a vertex's keys (`id`, `label`, `properties`)
 or an edge's (`id`, `label`, `start_id`, `end_id`, `properties`) and an integer
-`id` comes back as a node or relationship too. Likewise a list the query builds
-of node, relationship, node, ... (three or more, alternating) comes back as a path,
+`id` comes back as a node or relationship too. Each id is listed once, as first
+read: such a map that shares its id with a real node or relationship takes that
+entity's place in `nodes` or `relationships` when it is read first (earlier in the
+row or in an earlier row), and otherwise becomes a reference to it, its own values
+dropped. Likewise a list the query builds of node, relationship, node, ... (three
+or more, alternating) comes back as a path,
 and a zero-length path (`MATCH p = (n) RETURN p`) comes back as a list holding its
 one node, not as a path.
 
