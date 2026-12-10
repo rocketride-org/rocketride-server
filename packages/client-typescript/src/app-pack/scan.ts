@@ -287,10 +287,37 @@ const SERVER_ASSET_CHARS = /^[A-Za-z0-9_\-./ ]+$/;
  * So `trim()` removed a byte-order mark the server keeps: verify looked up a name the server never
  * reads, found the file and passed an asset that is skipped at publish. And it left a U+001C the
  * server strips, so the character rule below refused a declaration the server carries without
- * complaint. A regex over `\s` is no fix -- `\s` carries U+FEFF too -- so the set is spelled out.
+ * complaint. A regex over `\s` is no fix -- `\s` carries U+FEFF too -- so the set is spelled out,
+ * as code points, and read by `serverStrip` below rather than by a pattern.
  */
-const SERVER_STRIP_CHARS =
-	/^[\t\n\v\f\r\x1C-\x1F \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+|[\t\n\v\f\r\x1C-\x1F \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$/g;
+const SERVER_STRIP_SET = new Set<number>([
+	0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003,
+	0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
+]);
+
+/**
+ * That set removed from BOTH ENDS, each end read ONCE -- `str.strip()`'s own job.
+ *
+ * It was a regex, `/^[set]+|[set]+$/g`, and the trailing alternative is quadratic: with no anchor
+ * at the start, the engine tries it at every position, and each interior whitespace character is
+ * the start of another run that is scanned to the end before it fails. Measured by the review at
+ * 2 s for 32,768 interior spaces, against 0.14 ms for a trailing-only run -- and this is called on
+ * every manifest string a workspace scan reads, not only on a verify. The set is unchanged, so
+ * U+FEFF is still KEPT (python does not strip it) and U+001C-U+001F are still stripped.
+ *
+ * Every member is a single UTF-16 code unit in the BMP and none is a surrogate, so reading code
+ * units rather than code points cannot split a character of the set or match half of another.
+ *
+ * @param text - The declaration as the manifest spells it.
+ * @returns It without the leading and trailing run of that set.
+ */
+function serverStrip(text: string): string {
+	let start = 0;
+	let end = text.length;
+	while (start < end && SERVER_STRIP_SET.has(text.charCodeAt(start))) start += 1;
+	while (end > start && SERVER_STRIP_SET.has(text.charCodeAt(end - 1))) end -= 1;
+	return text.slice(start, end);
+}
 
 export function appAssetFile(appFolder: string, declared: string): { path?: string; why?: string } {
 	// What the SERVER will carry, asked BEFORE anything is resolved. The pack carries the
@@ -299,7 +326,7 @@ export function appAssetFile(appFolder: string, declared: string): { path?: stri
 	// publishes without the icon its manifest promises -- the one failure a verify is for.
 	// Resolving first hid two of these: `path.resolve` collapses `missing/../icon.png` into a file
 	// that does exist, and an absolute path pointing INSIDE the folder resolves to itself.
-	const spelled = declared.replace(/\\/g, '/').replace(SERVER_STRIP_CHARS, '');
+	const spelled = serverStrip(declared.replace(/\\/g, '/'));
 	const segments = spelled.split('/').filter((part) => part !== '' && part !== '.');
 	if (spelled.startsWith('/') || spelled.includes(':')) {
 		return { why: 'is an absolute path, and the server carries only a path inside the app folder' };

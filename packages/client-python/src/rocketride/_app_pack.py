@@ -1010,6 +1010,12 @@ def read_include_entries(
             raise ValueError(
                 f'appManifest.include entry "{item}" must be a plain workspace-relative path (no absolute paths, drive letters, "." or "..").'
             )
+        # An interior ``//`` is not a segment: the filesystem reads "apps//clock" as "apps/clock",
+        # and so does the deploy, but the pack used the entry's own TEXT as the zip name, so the
+        # zip carried "apps//clock/..." and verify -- comparing the clean path -- reported the
+        # asset missing from an app that deploys correctly. Dropped HERE, after the checks above,
+        # so a leading slash is still refused as the absolute path it is rather than filtered away.
+        entry = '/'.join(part for part in parts if part)
         abs_path = os.path.join(workspace_root, entry)
         if not os.path.exists(abs_path):
             if on_progress:
