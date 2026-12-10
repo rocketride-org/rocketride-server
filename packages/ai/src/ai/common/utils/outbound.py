@@ -951,9 +951,16 @@ class _OperatorProxyHandler(urllib.request.ProxyHandler):
     """
 
     def proxy_open(self, req: Any, proxy: str, type: str) -> Any:  # noqa: A002 (urllib's own name)
-        """Send through the proxy, as urllib does, with no NO_PROXY check."""
+        """Send through the proxy, as urllib does, with no NO_PROXY check, and only once per request."""
         import base64
 
+        # An http:// request through an https:// proxy comes back here as https (urllib reopens it with the proxy's
+        # type): applied again, the proxy would become the request's tunnel host and the connection would send
+        # CONNECT to the proxy itself. Already sent through the proxy, it goes on as it is: the absolute-form request
+        # on the proxy's TLS session (:class:`_ProxyTunnelConnection` with no tunnel)
+        if getattr(req, '_operator_proxied', False):
+            return None
+        req._operator_proxied = True
         orig_type = req.type
         proxy_type, user, password, hostport = urllib.request._parse_proxy(proxy)
         if proxy_type is None:

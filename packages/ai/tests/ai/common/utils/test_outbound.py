@@ -507,6 +507,24 @@ def test_an_https_proxy_carries_the_tunnel_and_its_login_inside_tls(tunnel):
         assert clear not in wire
 
 
+def test_an_http_target_goes_to_an_https_proxy_once_in_absolute_form_inside_tls(tunnel):
+    # Failing first: urllib reopened the request as https and the proxy was applied a second time, so the proxy
+    # became the tunnel's host and the connection sent CONNECT to the proxy itself
+    _through(tunnel, ca_pem=tunnel.proxy_pem + tunnel.target_pem)
+    target = 'http://plain.example.test:8080/path?q=1'
+    with urllib_opener().open(target, timeout=10) as response:
+        assert response.read() == b'proxied'
+    [head] = tunnel.proxy.heads
+    assert head.startswith(f'GET {target} ')
+    assert 'host: plain.example.test:8080' in head.lower()
+    assert f'Proxy-Authorization: Basic {_PROXY_LOGIN_B64}'.lower() in head.lower()
+    # Still TLS only on the wire: the login and the request travel inside the proxy's session
+    wire = bytes(tunnel.proxy.wire)
+    assert wire and wire[0] == 0x16
+    for clear in (_PROXY_LOGIN.encode(), _PROXY_LOGIN_B64.encode(), b'GET', b'plain.example.test'):
+        assert clear not in wire
+
+
 def test_an_https_proxy_trusted_only_through_the_operators_ca_is_used_and_an_untrusted_one_is_refused(tunnel):
     # Trusted only through the operator's CA file: used (the test above). Not in it: refused before any CONNECT,
     # naming the setting, never the proxy's login
