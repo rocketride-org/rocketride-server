@@ -2157,9 +2157,13 @@ def _file_digest(path: str) -> str:
 _INCLUDE_DIRECTIVE = re.compile(r'^\s*(?:-r|--requirement|-c|--constraint)(?:\s+|=)(?:"([^"]+)"|\'([^\']+)\'|(\S+))')
 
 # ``${VAR}`` in a requirements file, which pip and uv expand from the
-# environment - an include's path included. Their form exactly: ``$VAR`` and
-# ``%VAR%`` are not expanded by either, so neither is expanded here.
-_ENV_REFERENCE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}')
+# environment - an include's path included. THEIR RULE EXACTLY, which is
+# narrower than a programming language's idea of a name: upper case, digits
+# and underscores, nothing else. ``$VAR`` and ``%VAR%`` are not expanded by
+# either, and neither is ``${lower}``, so none of the three is expanded here -
+# expanding a name the INSTALLER leaves alone is worse than expanding nothing,
+# because the lock check would then read one file and uv another.
+_ENV_REFERENCE = re.compile(r'\$\{([A-Z0-9_]+)\}')
 
 
 def _expand_env(target: str) -> str:
