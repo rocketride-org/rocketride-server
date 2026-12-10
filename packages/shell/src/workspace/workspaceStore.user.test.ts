@@ -56,6 +56,7 @@ const FILES: Record<string, Record<string, unknown>> = {
 		[HOME_FILE]: { prefs: { owner: 'B' }, appState: { documents: 'B' } },
 		[TOOL_FILE]: { prefs: { owner: 'B' }, appState: { doc: 'B' } },
 	},
+	C: {},
 };
 
 /** A store over a stub client whose user the test swaps; reads of a path in `hold` park until released. */
@@ -111,25 +112,36 @@ test('after B signs in, B reads only B\'s prefs, settings and attached partition
 	assert.deepEqual(store.settingsFor(SHELL_PARTITION), { 'b.key': 'B' });
 	assert.deepEqual(store.getSnapshot().appState, { documents: 'B' });
 	assert.equal(store.prefsFor(TOOL).owner, 'B', 'the attached partition is read again as B');
+
+	// A first-time user, with no files, starts empty.
+	becomeUser('C');
+	await settle();
+	assert.deepEqual(store.prefsFor(SHELL_PARTITION), {});
+	assert.deepEqual(store.settingsFor(SHELL_PARTITION), {});
+	assert.equal(store.prefsFor(TOOL).owner, undefined);
 });
 
 test('A\'s reads answering after B has loaded never land', async () => {
-	const { store, state, becomeUser, release } = makeStore();
-	state.hold = new Set([GLOBAL, TOOL_FILE]);
-	becomeUser('A');
-	const attach = store.ensurePartition(TOOL);
-	await settle();
+	// A's load parks on global.json, or on the startup app's file after it.
+	for (const parkedAt of [GLOBAL, HOME_FILE]) {
+		const { store, state, becomeUser, release } = makeStore();
+		state.hold = new Set([parkedAt, TOOL_FILE]);
+		becomeUser('A');
+		const attach = store.ensurePartition(TOOL);
+		await settle();
 
-	state.hold.clear();
-	becomeUser('B');
-	await settle();
-	await release('A');
-	await attach;
-	await settle();
+		state.hold.clear();
+		becomeUser('B');
+		await settle();
+		await release('A');
+		await attach;
+		await settle();
 
-	assert.equal(store.prefsFor(SHELL_PARTITION).owner, 'B');
-	assert.deepEqual(store.settingsFor(SHELL_PARTITION), { 'b.key': 'B' });
-	assert.equal(store.prefsFor(TOOL).owner, 'B');
+		assert.equal(store.prefsFor(SHELL_PARTITION).owner, 'B');
+		assert.deepEqual(store.settingsFor(SHELL_PARTITION), { 'b.key': 'B' });
+		assert.deepEqual(store.appStateFor(HOME), { documents: 'B' });
+		assert.equal(store.prefsFor(TOOL).owner, 'B');
+	}
 });
 
 test('A\'s teardown flush (Documents.destroy) never lands in B\'s workspace', async (t) => {
@@ -154,13 +166,17 @@ test('A\'s teardown flush (Documents.destroy) never lands in B\'s workspace', as
 
 test('direct writes to the shell or startup partition during B\'s load never carry A\'s values', async (t) => {
 	t.mock.timers.enable({ apis: ['setTimeout'] });
-	const { store, state, becomeUser, release, leaked } = makeStore();
+	const { store, state, writes, becomeUser, release } = makeStore();
 	becomeUser('A');
 	await settle();
+	// A's debounced saves are still pending when B signs in.
+	store.setPref(SHELL_PARTITION, 'pending', 'A-pending');
+	store.updatePrefs({ activeView: 'A-pending' });
 
 	// The chrome and view still showing A's state write straight to the store.
 	state.hold.add(GLOBAL);
 	becomeUser('B');
+	t.mock.timers.tick(1000);
 	store.setPref(SHELL_PARTITION, 'sidebarMode', 'A-stale');
 	store.updateSetting(SHELL_PARTITION, 'a.stale', 'A-stale');
 	store.setPref(HOME, 'x', 'A-stale');
@@ -173,7 +189,8 @@ test('direct writes to the shell or startup partition during B\'s load never car
 	assert.deepEqual(store.settingsFor(SHELL_PARTITION), { 'b.key': 'B' });
 	assert.deepEqual(store.prefsFor(HOME), { owner: 'B' });
 	assert.deepEqual(store.appStateFor(HOME), { documents: 'B' });
-	assert.deepEqual(leaked('A-stale', 'A-live'), []);
+	const writtenAsB = writes.filter((w) => w.user === 'B');
+	assert.deepEqual(writtenAsB, [], 'no pending save or direct write of A reaches B');
 });
 
 test('a writer handed to A\'s view never writes B\'s file', async (t) => {
@@ -204,6 +221,7 @@ test('B\'s own edits during B\'s read land after it, over B\'s saved values', as
 	// A's attach is still reading when B signs in, and answers first.
 	state.hold = new Set([TOOL_FILE]);
 	void store.ensurePartition(TOOL);
+	store.setPref(TOOL, 'stale', 'A-stale');
 	state.hold.add(GLOBAL);
 	becomeUser('B');
 	const bView = store.getSnapshot().writers;
