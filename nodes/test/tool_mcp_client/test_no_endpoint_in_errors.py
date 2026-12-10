@@ -278,6 +278,20 @@ def test_a_server_that_stops_for_a_missing_variable_is_told_where_the_variable_g
     assert 'Missing required environment variable: ROCKETRIDE_URI' in quoted
 
 
+def test_the_error_the_node_shows_keeps_the_end_of_stderr_beside_the_hint():
+    """The node shows an error at most 300 characters long: the hint is in it and stderr's end, where the cause is."""
+    from ai.common.egress_chat import sanitize_provider_message
+
+    stdio = _module('mcp_stdio_client')
+    stderr = 'loading plugin\n' * 40 + 'ValueError: Missing required environment variable: ROCKETRIDE_URI\n'
+    message = _exited_with(stderr)
+    shown = sanitize_provider_message(message)
+
+    assert len(message) <= stdio.STDERR_LIMIT
+    assert "this node's Environment variables" in shown
+    assert shown.rstrip().endswith('Missing required environment variable: ROCKETRIDE_URI')
+
+
 # ---------------------------------------------------------------------------
 # A library's error text, which can name the endpoint, reaches the log sanitized
 # ---------------------------------------------------------------------------
