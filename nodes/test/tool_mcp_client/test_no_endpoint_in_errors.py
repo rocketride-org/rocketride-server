@@ -444,10 +444,19 @@ def _stopped_at_start(tmp_path, script):
     import sys
     import time
 
+    import threading
+
+    def thread(fn, *args, name=None, daemon=True, **kwargs):
+        started = threading.Thread(target=fn, args=args, kwargs=kwargs, name=name, daemon=daemon)
+        started.start()
+        return started
+
     stdio = _module('mcp_stdio_client')
     pid_file = tmp_path / 'pid'
+    # The node's process API as it is: popen, and thread, which this client no longer uses (a client from before,
+    # which read stderr on a thread, is measured by these cases rather than refused for a missing method)
     client = stdio.McpStdioClient(
-        process=SimpleNamespace(popen=subprocess.Popen),
+        process=SimpleNamespace(popen=subprocess.Popen, thread=thread),
         command=sys.executable,
         args=['-c', script, str(pid_file)],
         timeout_s=30,
