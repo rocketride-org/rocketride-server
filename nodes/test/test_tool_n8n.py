@@ -1232,7 +1232,7 @@ def test_binary_from_a_workflow_describes_its_stream_on_begin(mime, lane):
 
     sent = json.loads(bytes(begin[3]).decode('utf-8'))
     assert sent['type'] == {'image': 'ImageStream', 'audio': 'AudioStream', 'video': 'VideoStream'}[lane]
-    assert sent['metadata'] == {
+    assert sent == {
         'origin': 'generated',
         'size': 4,
         'source_mime': mime,

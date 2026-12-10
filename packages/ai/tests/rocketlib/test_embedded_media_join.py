@@ -39,12 +39,10 @@ as the source reaches nothing - the engine raises nothing, no Tika work runs, an
 the receiver sees no lane at all - and the object must carry its ``size``, because
 parse skips an object whose size is 0.
 
-What it holds, and what used to be true instead: the metadata on a media ``BEGIN``
-is the PRODUCER's. It says which stream of the object this is, what the stream is,
-what it was extracted from and what it was called inside the container; it says
-nothing about the object's identity, because a receiver reads that off its own
-object rather than trusting a copy in a stream's metadata. Before the change the
-engine built this payload itself and put five identity keys in it.
+What it holds: the description on a media ``BEGIN`` is the producer's, one flat JSON
+object. It says which stream of the object this is, what the stream is, what it was
+extracted from and what it was called inside the container, and it says nothing about the
+object's identity - a receiver reads that off its own object rather than trusting a copy.
 """
 
 from __future__ import annotations
@@ -75,9 +73,9 @@ _DOCX = _DOCUMENTS / 'Sample document with 2 videos.docx'
 _PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 _DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
-#: The keys that are facts about the OBJECT, which the engine used to copy into
-#: every stream's metadata. A receiver reads these off its own object
-_IDENTITY_KEYS = ('objectId', 'parent', 'permissionId', 'signature', 'nodeId')
+#: Facts about the OBJECT, which a receiver reads off its current object. No producer
+#: sends them in a stream's description.
+_IDENTITY_KEYS = ('objectId', 'chunkId', 'parent', 'permissionId', 'signature', 'nodeId')
 
 # ---------------------------------------------------------------------------
 # The child: webhook -> parse -> response, with the receiver's writers recording
@@ -140,7 +138,7 @@ def recorder(lane):
             chunks.setdefault(lane, []).append(data)
         else:
             body = b''.join(chunks.get(lane, []))
-            described = (current.get(lane) or {{}}).get('metadata') or {{}}
+            described = current.get(lane) or {{}}
             print(
                 f'END {{lane}} {{described.get("stream_index")}} {{len(body)}} '
                 f'{{hashlib.md5(body).hexdigest()}}',
@@ -250,16 +248,16 @@ def _run(tmp_path: Path, fixture: Path) -> Tuple[List[dict], List[tuple], int]:
 
 def _lane(begins: List[dict], lane: str) -> List[Dict]:
     """
-    The metadata of each ``BEGIN`` on one lane, in the order the receiver got them.
+    The description of each ``BEGIN`` on one lane, in the order the receiver got them.
 
     Args:
         begins (List[dict]): Every recorded ``BEGIN``.
         lane (str): The media lane.
 
     Returns:
-        List[Dict]: Each stream's ``metadata`` mapping.
+        List[Dict]: Each stream's description, or ``{}`` where a stream came with none.
     """
-    return [(item['payload'] or {}).get('metadata') or {} for item in begins if item['lane'] == lane]
+    return [item['payload'] or {} for item in begins if item['lane'] == lane]
 
 
 # ---------------------------------------------------------------------------
@@ -271,12 +269,10 @@ def test_a_presentations_two_embedded_videos_reach_a_receiver_described_by_the_p
     """
     One document in, two video streams out, each described by the node that sent it.
 
-    Everything asserted here is the producer's own knowledge: which stream of the
-    object this is, what the stream is, that it was extracted, what it was called
-    inside the container, and what the container was. None of it is the object's
-    identity, and that is the point - the engine used to copy five identity keys
-    into every stream's metadata, so on an engine that still does, this case fails
-    on ``_IDENTITY_KEYS``.
+    Everything asserted here is the producer's own knowledge: which stream of the object
+    this is, what the stream is, that it was extracted, what it was called inside the
+    container, and what the container was. None of it is the object's identity, which a
+    receiver reads off its current object.
     """
     begins, ends, texts = _run(tmp_path, _PPTX)
 
@@ -382,9 +378,7 @@ def test_a_second_container_describes_a_stream_it_holds_indirectly_the_same_way(
     # delivered nothing: it simply has no END to iterate, and this case passed while the
     # image lane and the text were complete. So the two sets of identities are compared
     # first, counted, so a duplicate on one side cannot be lost against the other
-    described = sorted(
-        (item['lane'], ((item['payload'] or {}).get('metadata') or {}).get('stream_index')) for item in begins
-    )
+    described = sorted((item['lane'], (item['payload'] or {}).get('stream_index')) for item in begins)
     delivered = sorted((lane, index) for lane, index, _count, _digest in ends)
     assert described == delivered, f'described {described} but delivered {delivered}'
 

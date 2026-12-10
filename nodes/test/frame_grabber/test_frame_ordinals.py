@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import pytest
 from rocketlib import AVI_ACTION
 from rocketlib import engine as rocketlib_engine
-from ai.common.avi.descriptor import build_stream_descriptor, descriptor_to_payload
+from ai.common.avi.descriptor import description_to_payload
 
 NODES_SRC = Path(__file__).parent.parent.parent / 'src' / 'nodes'
 # Move to the front rather than "insert only if absent": another test dir already on
@@ -97,14 +97,7 @@ class _Endpoint:
 
 def _descriptor():
     """A video descriptor whose stem is the same for every stream of this object."""
-    return build_stream_descriptor(
-        None,
-        'video',
-        objectId='v1',
-        parent='/inbox/clip.mp4',
-        permissionId=0,
-        signature='s',
-        nodeId='n',
+    return description_to_payload(
         source_mime='video/mp4',
         size=1024,
         stream_index=0,
@@ -128,7 +121,7 @@ def _begin_names(inst):
     for action, _mime, buffer in inst.instance.images:
         if action == AVI_ACTION.BEGIN and buffer:
             # the name sits in the descriptor's metadata, which the producer now sends whole
-            names.append(json.loads(bytes(buffer).decode('utf-8'))['metadata'].get('name'))
+            names.append(json.loads(bytes(buffer).decode('utf-8')).get('name'))
     return names
 
 
@@ -263,19 +256,12 @@ def _unended_video(inst, data: bytes, size: int) -> None:
         size: The byte count its BEGIN declares.
     """
     # The BEGIN carries the engine's stream descriptor with the declared size; then the bytes, and no END
-    descriptor = build_stream_descriptor(
-        None,
-        'video',
-        objectId='v1',
-        parent='/inbox/clip.mp4',
-        permissionId=0,
-        signature='s',
-        nodeId='n',
+    descriptor = description_to_payload(
         source_mime='video/mp4',
         size=size,
         stream_index=0,
     )
-    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', descriptor_to_payload(descriptor))
+    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', descriptor)
     inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', data)
 
 

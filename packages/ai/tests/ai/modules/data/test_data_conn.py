@@ -342,7 +342,7 @@ def _begin_payload(call):
     action, mime, payload = call.args
     sent = json.loads(bytes(payload).decode('utf-8'))
     assert sent['type'] == _LANE_TYPE[mime], f'{mime} carries no descriptor of its lane'
-    return action, mime, sent['metadata']
+    return action, mime, sent
 
 
 def test_begin_audio_calls_writeAudio_with_begin_action():

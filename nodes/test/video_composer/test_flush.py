@@ -86,7 +86,7 @@ def _frame(inst, data: bytes) -> None:
 def _unended(inst, data: bytes, size: int) -> None:
     """An image stream declaring ``size`` bytes that carries ``data`` and whose producer sends no END."""
     # The BEGIN carries the stream descriptor with its declared size, as the engine delivers it
-    descriptor = json.dumps({'type': 'ImageStream', 'metadata': {'objectId': 'o1', 'size': size}}).encode('utf-8')
+    descriptor = json.dumps({'size': size}).encode('utf-8')
     inst.writeImage(AVI_ACTION.BEGIN, 'image/png', descriptor)
     inst.writeImage(AVI_ACTION.WRITE, 'image/png', data)
 
@@ -268,8 +268,7 @@ def test_the_composed_video_describes_itself_on_begin(monkeypatch):
     assert payload, 'the BEGIN carries no descriptor'
 
     sent = json.loads(payload.decode('utf-8'))
-    assert sent['type'] == 'VideoStream'
-    assert sent['metadata'] == {
+    assert sent == {
         'origin': 'generated',
         'size': 2,
         'source_mime': 'video/mp4',

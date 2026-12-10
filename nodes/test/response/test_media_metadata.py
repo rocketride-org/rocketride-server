@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 from rocketlib import AVI_ACTION
-from ai.common.avi.descriptor import build_stream_descriptor, descriptor_to_payload
+from ai.common.avi.descriptor import description_to_payload
 
 NODES_SRC = Path(__file__).parent.parent.parent / 'src' / 'nodes'
 # Move to the front rather than "insert only if absent": another test dir already on
@@ -49,16 +49,9 @@ class _Glob:
 
 
 def _descriptor_payload(kind, source_mime):
-    """A stream descriptor for `kind` (video/audio/image) with a nested prior source."""
+    """One description, as a producer of `kind` would send it, nesting a prior source."""
     prior = {'source_mime': 'video/mp4', 'duration': 12.5}
-    doc = build_stream_descriptor(
-        None,
-        kind,
-        objectId='o1',
-        parent='/inbox/clip',
-        permissionId=0,
-        signature='s',
-        nodeId='n',
+    return description_to_payload(
         origin='extracted',
         source_mime=source_mime,
         size=999,
@@ -66,7 +59,6 @@ def _descriptor_payload(kind, source_mime):
         name='clip.out',
         source=prior,
     )
-    return descriptor_to_payload(doc)
 
 
 def _drive(inst, method_name, mime, kind, source_mime):
@@ -105,15 +97,17 @@ def test_all_three_media_lanes_emit_same_shape_with_metadata():
         assert entry['mime_type'] == mime
         assert base64.b64decode(entry[lane]) == b'\x00\x01\x02\x03'  # the accumulated stream
 
-        # metadata is the sanitized provenance projection: media detail + nested source.
+        # metadata is WHAT THE PRODUCER SENT, as it sent it: this node does not curate it.
         md = entry['metadata']
         assert md['source_mime'] == mime
         assert md['name'] == 'clip.out'
         assert md['source'] == {'source_mime': 'video/mp4', 'duration': 12.5}
+        assert md['origin'] == 'extracted', 'a key the producer chose to send did not reach the caller'
 
-        # The identity/security backlink is stripped — never leaked to the client response.
-        for leaked in ('objectId', 'parent', 'permissionId', 'signature', 'nodeId', 'origin'):
-            assert leaked not in md, f'{lane}: {leaked} leaked into response metadata'
+        # The object's identity is the one thing that does not pass: a receiver reads that
+        # from its current object, and a copy of it has no business in a stream's description.
+        for identity in ('objectId', 'chunkId', 'parent', 'permissionId', 'signature', 'nodeId'):
+            assert identity not in md, f'{lane}: {identity} reached the response'
 
 
 def test_media_lane_without_descriptor_omits_metadata():
@@ -138,23 +132,14 @@ def test_media_lane_without_descriptor_omits_metadata():
 
 
 def _sized_payload(size, name, kind='image'):
-    """A descriptor declaring `size` bytes, so completeness is decidable."""
-    doc = build_stream_descriptor(
-        None,
-        kind,
-        objectId='o1',
-        parent='/inbox/scan',
-        permissionId=0,
-        signature='s',
-        nodeId='n',
+    """A description declaring `size` bytes, so completeness is decidable."""
+    return description_to_payload(
         origin='extracted',
         source_mime='image/jpeg',
         size=size,
         stream_index=0,
         name=name,
-        source=None,
     )
-    return descriptor_to_payload(doc)
 
 
 def test_second_begin_keeps_the_first_stream():

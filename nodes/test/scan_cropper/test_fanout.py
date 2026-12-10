@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 from rocketlib import APERR, AVI_ACTION, Ec
-from ai.common.avi.descriptor import build_stream_descriptor, descriptor_to_payload
+from ai.common.avi.descriptor import description_to_payload
 
 NODES_SRC = Path(__file__).parent.parent.parent / 'src' / 'nodes'
 # Move to the front rather than "insert only if absent": another test dir already on
@@ -101,22 +101,15 @@ class _FakeSplit:
         return self._result
 
 
-def _descriptor_payload(parent='/inbox/1.jpg'):
-    """An ImageStream descriptor for a scan, serialized for the BEGIN slot."""
-    scan = build_stream_descriptor(
-        None,
-        'image',
-        objectId='o1',
-        parent=parent,
-        permissionId=0,
-        signature='s',
-        nodeId='n',
+def _descriptor_payload():
+    """One description for a scan, as its producer would send it."""
+    scan = description_to_payload(
         origin='ingested',
         source_mime='image/jpeg',
         size=12345,
         stream_index=0,
     )
-    return descriptor_to_payload(scan)
+    return scan
 
 
 def _send_stream(inst, payload, body=b'scan-bytes'):
@@ -183,12 +176,12 @@ class TestFanOut:
         crops = [_crop(0), _crop(1), _crop(2)]
         inst = _make((crops, regions))
 
-        _send_stream(inst, _descriptor_payload('/inbox/1.jpg'))
+        _send_stream(inst, _descriptor_payload())
 
         names = []
         for begin, _write, _end in _triplets(inst.instance):
             # each crop's BEGIN carries the whole descriptor this node built
-            payload = json.loads(begin[2].decode('utf-8'))['metadata']
+            payload = json.loads(begin[2].decode('utf-8'))
             names.append(payload['name'])
             assert payload['width'] == 400
             assert payload['height'] == 520
@@ -205,7 +198,7 @@ class TestFanOut:
         regions = [_region(300, 400), _region(900, 400)]
         inst = _make(([_crop(0), _crop(1)], regions))
 
-        _send_stream(inst, _descriptor_payload('/inbox/1.jpg'))
+        _send_stream(inst, _descriptor_payload())
 
         report = json.loads(inst.instance.texts[0])
         assert [r['name'] for r in report['regions']] == ['1.crop0.jpg', '1.crop1.jpg']
@@ -220,10 +213,10 @@ class TestFanOut:
         """
         inst = _make(([_crop(0), _crop(1)], [_region(300, 400), _region(900, 400)]))
 
-        _send_stream(inst, _descriptor_payload('/inbox/1.jpg'))
-        _send_stream(inst, _descriptor_payload('/inbox/1.jpg'))
+        _send_stream(inst, _descriptor_payload())
+        _send_stream(inst, _descriptor_payload())
 
-        names = [json.loads(b[2].decode('utf-8'))['metadata']['name'] for b, _w, _e in _triplets(inst.instance)]
+        names = [json.loads(b[2].decode('utf-8'))['name'] for b, _w, _e in _triplets(inst.instance)]
         assert names == ['1.crop0.jpg', '1.crop1.jpg', '1.crop2.jpg', '1.crop3.jpg']
         assert len(set(names)) == len(names)
 
@@ -231,12 +224,12 @@ class TestFanOut:
         """open() resets the counter, so each object's crops start at zero."""
         inst = _make(([_crop(0)], [_region(300, 400)]))
 
-        _send_stream(inst, _descriptor_payload('/inbox/1.jpg'))
+        _send_stream(inst, _descriptor_payload())
         inst.open(None)
         inst.instance.currentObject.path = '/inbox/2.jpg'  # the next object, which names its crops
-        _send_stream(inst, _descriptor_payload('/inbox/2.jpg'))
+        _send_stream(inst, _descriptor_payload())
 
-        names = [json.loads(b[2].decode('utf-8'))['metadata']['name'] for b, _w, _e in _triplets(inst.instance)]
+        names = [json.loads(b[2].decode('utf-8'))['name'] for b, _w, _e in _triplets(inst.instance)]
         assert names == ['1.crop0.jpg', '2.crop0.jpg']
 
 

@@ -5420,10 +5420,6 @@ class TestConcurrentMessages:
 # ---------------------------------------------------------------------------
 
 
-#: The type marker each lane's descriptor carries (ai.common.avi.descriptor.STREAM_TYPES).
-_STREAM_TYPE = {'writeImage': 'ImageStream', 'writeAudio': 'AudioStream', 'writeVideo': 'VideoStream'}
-
-
 @pytest.mark.parametrize(
     'mime_type,writer',
     [('image/png', 'writeImage'), ('audio/ogg', 'writeAudio'), ('video/mp4', 'writeVideo')],
@@ -5460,8 +5456,7 @@ def test_an_attachment_describes_its_stream_on_begin(mime_type, writer):
     # The payload is the whole descriptor - {type, metadata} - which this node builds;
     # the lane's own type marker is what makes a receiver read it as one
     sent = json.loads(bytes(payload).decode('utf-8'))
-    assert sent['type'] == _STREAM_TYPE[writer]
-    assert sent['metadata'] == {
+    assert sent == {
         'origin': 'ingested',
         'size': len(data),
         # the stream's own mime, which the engine used to fill in from the BEGIN mime
