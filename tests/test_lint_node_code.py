@@ -5332,3 +5332,82 @@ def test_a_deep_expression_in_an_instance_method_is_read_without_running_out_of_
     node = write_node(tmp_path, {'IInstance.py': source})
     assert [f.rule for f in LINT.lint_node(node) if f.rule == 'unreadable'] == []
     assert _instance_shared(node) == ['IInstance.py:4']
+
+
+def test_a_store_in_a_nested_function_reads_that_functions_own_local(tmp_path):
+    # Failing first: a store in a nested function was resolved with the method's bindings, so the nested function's
+    # own `BINDINGS = []` did not count and its append to its own list was reported as one to the shared registry
+    node = write_node(
+        tmp_path,
+        {
+            'registry.py': """
+                BINDINGS = []
+            """,
+            'IInstance.py': """
+                from .registry import BINDINGS
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        def keep():
+                            BINDINGS = []
+                            BINDINGS.append(self)
+                            return BINDINGS
+
+                        return keep()
+            """,
+        },
+    )
+    assert _instance_shared(node) == []
+
+
+def test_a_nested_functions_global_store_is_refused_under_an_outer_local(tmp_path):
+    # Failing first: the method's own BINDINGS = [] made the name local for every store in the method, hiding a
+    # nested function's `global BINDINGS` append to the shared registry
+    node = write_node(
+        tmp_path,
+        {
+            'registry.py': """
+                BINDINGS = []
+            """,
+            'IInstance.py': """
+                from .registry import BINDINGS
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        BINDINGS = []
+
+                        def publish():
+                            global BINDINGS
+                            BINDINGS.append(self)
+
+                        publish()
+                        return BINDINGS
+            """,
+        },
+    )
+    assert _instance_shared(node) == ['IInstance.py:11']
+
+
+def test_a_nested_functions_global_assignment_of_the_instance_is_refused(tmp_path):
+    # Failing first: the module-global target check read the method's own global declarations only, so a nested
+    # function's `global CURRENT` then `CURRENT = self` passed
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                CURRENT = None
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        def publish():
+                            global CURRENT
+                            CURRENT = self
+
+                        publish()
+            """,
+        },
+    )
+    assert _instance_shared(node) == ['IInstance.py:9']
