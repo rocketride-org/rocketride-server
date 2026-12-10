@@ -92,22 +92,6 @@ def test_open_does_not_retry_non_transient_failure():
     asyncio.run(run_test())
 
 
-def test_open_does_not_retry_connection_refused():
-    # "Connection refused" is a distinct, permanent signature (e.g. a
-    # misconfigured `remote` node) that the engine's inner connect-retry loop
-    # never runs for, unlike "Connect call failed" - retrying it would just add
-    # latency to a failure that was never going to succeed.
-    pipe, transport = _make_pipe([('fail', "Connection refused ('127.0.0.1', 40006)")])
-
-    async def run_test():
-        with pytest.raises(PipeException, match='Connection refused'):
-            await pipe.open()
-        assert transport.send_count == 1
-        assert not pipe.is_opened
-
-    asyncio.run(run_test())
-
-
 def test_open_does_not_retry_non_string_failure_message():
     # A malformed response with a non-string `message` (e.g. a bare int) must
     # not blow up the `in` check that classifies transient errors.

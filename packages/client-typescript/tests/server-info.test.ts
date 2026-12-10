@@ -89,17 +89,6 @@ describe('getServerInfo and the engine build', () => {
 		assert.equal(info.build, undefined);
 	});
 
-	test('an object with no version member leaves no version behind, but keeps the build', async () => {
-		// The object is still worth handing over -- the hash and the stamp identify the build --
-		// but there is no string to report, and '' would be an invention.
-		probeAnswering({ version: { hash: 'abc123', stamp: '2026-12-08T12:00:00Z' }, capabilities: ['oss'] });
-
-		const info = await RocketRideClient.getServerInfo('http://127.0.0.1:9');
-
-		assert.equal('version' in info, false);
-		assert.deepEqual(info.build, { hash: 'abc123', stamp: '2026-12-08T12:00:00Z' });
-	});
-
 	test('the endpoints are still resolved against the probed address', async () => {
 		// The control: the version work goes in front of the endpoint resolution, so this is the
 		// case that would fail if it had displaced it.

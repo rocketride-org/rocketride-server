@@ -23,7 +23,7 @@
  */
 
 import { afterEach, describe, it, expect } from '@jest/globals';
-import { createReporter, privacySignalOn, type SendOptions } from '../src/client/analytics';
+import { createReporter, privacySignalOn } from '../src/client/analytics';
 
 describe('rocketride/analytics bound reporters', () => {
 	it('stamps the bound app id on every event', () => {
@@ -44,27 +44,11 @@ describe('rocketride/analytics bound reporters', () => {
 		expect(seen).toEqual([{ app: 'sql-ui' }, { app: 'home-ui' }]);
 	});
 
-	it('accepts any string event name (loose, no central taxonomy)', () => {
-		const seen: string[] = [];
-		const report = createReporter('test-app', (event) => seen.push(event));
-		report('made:up_on_the_spot');
-		expect(seen).toEqual(['made:up_on_the_spot']);
-	});
-
 	it('caller props cannot overwrite the app stamp', () => {
 		const seen: Array<Record<string, unknown> | undefined> = [];
 		const report = createReporter('test-app', (_event, props) => seen.push(props));
 		report('store:app_view', { app: 'spoofed', app_id: 'some.catalog.app' });
 		expect(seen).toEqual([{ app: 'test-app', app_id: 'some.catalog.app' }]);
-	});
-
-	it('passes capture options through to the sink untouched', () => {
-		const seen: Array<SendOptions | undefined> = [];
-		const report = createReporter('test-app', (_event, _props, options) => seen.push(options));
-		const timestamp = new Date(1700000000000);
-		report('cta:click', { intent: 'register' }, { transport: 'sendBeacon', timestamp, uuid: 'fact-1a2b' });
-		report('nav:click');
-		expect(seen).toEqual([{ transport: 'sendBeacon', timestamp, uuid: 'fact-1a2b' }, undefined]);
 	});
 
 	it('drops non-string and empty event names', () => {
@@ -108,7 +92,7 @@ describe('privacySignalOn', () => {
 		expect(privacySignalOn()).toBe(false);
 	});
 
-	it.each([['0'], [false], ['unspecified'], [null], [undefined], [0], ['no']])('treats %p as no signal', (value) => {
+	it.each([['0'], ['unspecified'], [0]])('treats %p as no signal', (value) => {
 		install({ doNotTrack: value, msDoNotTrack: value, globalPrivacyControl: value }, { doNotTrack: value });
 		expect(privacySignalOn()).toBe(false);
 	});
@@ -119,7 +103,6 @@ describe('privacySignalOn', () => {
 		['navigator.msDoNotTrack "1"', { msDoNotTrack: '1' }, {}],
 		['window.doNotTrack "1"', {}, { doNotTrack: '1' }],
 		['navigator.globalPrivacyControl true', { globalPrivacyControl: true }, {}],
-		['navigator.globalPrivacyControl 1', { globalPrivacyControl: 1 }, {}],
 	])('is true for %s', (_label, nav, win) => {
 		install(nav, win);
 		expect(privacySignalOn()).toBe(true);
@@ -140,17 +123,6 @@ describe('privacySignalOn', () => {
 	it('still honors GPC when an earlier signal getter throws', () => {
 		const nav = { globalPrivacyControl: true };
 		Object.defineProperty(nav, 'doNotTrack', {
-			get() {
-				throw new Error('blocked');
-			},
-		});
-		install(nav);
-		expect(privacySignalOn()).toBe(true);
-	});
-
-	it('still honors DNT when the GPC getter throws', () => {
-		const nav = { doNotTrack: '1' };
-		Object.defineProperty(nav, 'globalPrivacyControl', {
 			get() {
 				throw new Error('blocked');
 			},

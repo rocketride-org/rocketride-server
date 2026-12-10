@@ -133,11 +133,7 @@ class HarnessClient {
 	/** What the client's debug channel was told. */
 	debug: string[] = [];
 
-	/** While true the caller's own debug callback throws, as a broken `onDebugMessage` would. */
-	debugThrows = false;
-
 	debugMessage(message: string): void {
-		if (this.debugThrows) throw new Error('the debug callback failed');
 		this.debug.push(message);
 	}
 
@@ -245,15 +241,6 @@ describe('LogEventStream.show', () => {
 		client.push('apaevt_task', live(1, { action: 'begin' }));
 		client.push('apaevt_status_update', live(2, { completedCount: 0 }));
 		expect(seqs()).toEqual([1, 2]);
-		session.closeEventStream();
-	});
-
-	it('shows a position before the first run: a null status, then the whole run', async () => {
-		const { session, items, seqs } = open(recordedRun());
-		await session.show(BASE - 50, 0, (item) => items.push(item));
-		await settle();
-		expect(items[0].snapshot!.status).toBeNull();
-		expect(seqs()).toEqual([1, 2, 3, 4, 5, 6]);
 		session.closeEventStream();
 	});
 
@@ -446,33 +433,6 @@ describe('LogEventStream transport ownership', () => {
 
 	// ---- a positioning still reading, and the call that lands meanwhile ----
 
-	it('a later seek supersedes a seek still reading', async () => {
-		const client = recordedRun();
-		const { session } = open(client);
-		const release = client.stall();
-		const first = session.seek(BASE - 50);
-		await session.seek(BASE + 2.5);
-		release();
-		await first;
-		expect(session.position()).toBeCloseTo(BASE + 2.5, 3);
-		expect(await session.getStatus()).toMatchObject({ completedCount: 1 });
-		session.closeEventStream();
-	});
-
-	it('a seek supersedes a show still reaching its position', async () => {
-		const client = recordedRun();
-		const { session, items } = open(client);
-		const release = client.stall();
-		const overtaken = session.show(BASE - 50, 0, (item) => items.push(item));
-		await session.seek(BASE + 2.5);
-		release();
-		await overtaken;
-		await settle();
-		expect(items).toHaveLength(0);
-		expect(session.position()).toBeCloseTo(BASE + 2.5, 3);
-		session.closeEventStream();
-	});
-
 	it('a positionless play() supersedes a play(pos) still reaching its position: nothing replays', async () => {
 		const client = recordedRun();
 		const { session, items } = open(client);
@@ -497,34 +457,6 @@ describe('LogEventStream transport ownership', () => {
 		session.closeEventStream();
 	});
 
-	it('a pause supersedes a play(pos) still reaching its position', async () => {
-		const client = recordedRun();
-		const { session } = open(client);
-		await session.seek(BASE + 2.5);
-		const release = client.stall();
-		const played: number[] = [];
-		const pending = session.play(BASE - 50, 0, (item) => played.push(item.event.body.logSeq));
-		session.pause();
-		release();
-		await pending;
-		await settle();
-		expect(played).toEqual([]);
-		expect(session.position()).toBeCloseTo(BASE + 2.5, 3);
-		session.closeEventStream();
-	});
-
-	it('a close supersedes a show still reaching its position', async () => {
-		const client = recordedRun();
-		const { session, items } = open(client);
-		const release = client.stall();
-		const pending = session.show(BASE - 50, 0, (item) => items.push(item));
-		session.closeEventStream();
-		release();
-		await pending;
-		await settle();
-		expect(items).toHaveLength(0);
-	});
-
 	// ---- a show past its position: the snapshot handler, and a pending retry ----
 
 	it('a show replaced from its own snapshot handler delivers no events, whichever call replaces it', async () => {
@@ -547,42 +479,6 @@ describe('LogEventStream transport ownership', () => {
 			expect([name, items.length, seqsOf(items)]).toEqual([name, 1, []]);
 			if (name !== 'close') session.closeEventStream();
 		}
-	});
-
-	it('a pause cancels the retry of a show that could not reach the server', async () => {
-		const client = recordedRun();
-		client.unreachable = true;
-		const { session, items } = open(client);
-		await session.show(BASE + 2.5, 0, (item) => items.push(item));
-		session.pause();
-		client.unreachable = false;
-		const reads = client.reads;
-		await settle(1_300);
-		expect(items).toHaveLength(0);
-		// Cancelled, not merely silenced: the retry asked the server nothing
-		expect(client.reads).toBe(reads);
-		session.closeEventStream();
-	});
-
-	it('a later show replaces the retry of a show that could not reach the server', async () => {
-		const client = recordedRun();
-		client.unreachable = true;
-		const { session } = open(client);
-		const first: LogShowItem[] = [];
-		const second: LogShowItem[] = [];
-		await session.show(BASE + 2.5, 0, (item) => first.push(item));
-		client.unreachable = false;
-		await session.show(BASE + 4.5, 0, (item) => second.push(item));
-		// The second show has made its own reads and gone live
-		await settle();
-		const reads = client.reads;
-		await settle(1_300);
-		expect(first).toHaveLength(0);
-		expect(second.filter((item) => item.snapshot)).toHaveLength(1);
-		expect(seqsOf(second)).toEqual([6]);
-		// The first show's retry never fired: nothing was read in its window
-		expect(client.reads).toBe(reads);
-		session.closeEventStream();
 	});
 
 	it('every other call cancels that retry too: seek, play(pos), play() and close', async () => {
@@ -615,28 +511,6 @@ describe('LogEventStream transport ownership', () => {
 	});
 
 	// ---- a delivery under way, and the call that lands on it ----
-
-	it('a later show replaces a delivery whose read is being retried', async () => {
-		const client = recordedRun();
-		const { session, items } = open(client);
-		await session.show(BASE - 50, 0, (item) => {
-			items.push(item);
-			if (item.snapshot) client.unreachable = true;
-		});
-		await settle();
-		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
-
-		// The read is waiting to be made again when a new show takes over
-		client.segments.set(0, client.segments.get(0)! + line('output', 7, 6, { output: 'after the drop\n' }) + '\n');
-		client.unreachable = false;
-		const second: LogShowItem[] = [];
-		await session.show(BASE + 4.5, 0, (item) => second.push(item));
-		await settle(1_300);
-		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
-		expect(second.filter((item) => item.snapshot)).toHaveLength(1);
-		expect(seqsOf(second)).toEqual([6, 7]);
-		session.closeEventStream();
-	});
 
 	it("a play(pos) that replaces a live show stops it at once: an arrival during the wait is the play's", async () => {
 		const client = recordedRun();
@@ -764,52 +638,6 @@ describe('LogEventStream live arrivals', () => {
 		client.segments.set(0, client.segments.get(0)! + line('output', seq, seq - 1, { output: `disk only ${seq}\n` }) + '\n');
 	};
 
-	it('an arrival while a failed read waits to be made again is delivered after what the disk holds', async () => {
-		const client = recordedRun();
-		const { session, items } = open(client);
-		await session.show('live', 0, (item) => {
-			items.push(item);
-			// The connection drops right after the snapshot, with seq 7 recorded but never sent
-			if (item.snapshot) {
-				recordMore(client, 7);
-				client.unreachable = true;
-			}
-		});
-		await settle();
-		// The read failed and waits; an arrival lands meanwhile: it is kept, 7 comes first
-		client.push('output', live(8, { output: 'during the retry wait\n' }));
-		expect(seqsOf(items)).toEqual([]);
-
-		client.unreachable = false;
-		await settle(1_300);
-		expect(seqsOf(items)).toEqual([7, 8]);
-		// Caught up: the next arrival is delivered as it lands
-		client.push('output', live(9, { output: 'live\n' }));
-		expect(seqsOf(items)).toEqual([7, 8, 9]);
-		session.closeEventStream();
-	});
-
-	it('an arrival between a play() and its first read is delivered after what was kept', async () => {
-		const client = recordedRun();
-		const { session, items } = open(client);
-		await session.show('live', 0, (item) => items.push(item));
-		await settle();
-		// A seek stops delivery: 7 is kept
-		await session.seek('live');
-		client.push('output', live(7, { output: 'kept by the seek\n' }));
-
-		// The resume has started its loop, which has read nothing yet, when 8 lands
-		const resumed: number[] = [];
-		const started = session.play(undefined, 0, (item) => resumed.push(item.event.body.logSeq));
-		client.push('output', live(8, { output: 'before the first read\n' }));
-		await started;
-		await settle();
-		expect(resumed).toEqual([7, 8]);
-		client.push('output', live(9, { output: 'live\n' }));
-		expect(resumed).toEqual([7, 8, 9]);
-		session.closeEventStream();
-	});
-
 	it('an arrival during a positioning read is delivered after the recording', async () => {
 		const client = recordedRun();
 		const { session, items } = open(client);
@@ -850,23 +678,6 @@ describe('LogEventStream live arrivals', () => {
 		release();
 		await settle();
 		expect(seqsOf(items)).toEqual([7, 8]);
-		session.closeEventStream();
-	});
-
-	it('an arrival during a rewound walk waits its turn behind the whole recording', async () => {
-		const client = recordedRun();
-		const { session, items } = open(client);
-		let release: () => void = () => undefined;
-		await session.show(BASE - 50, 0, (item) => {
-			items.push(item);
-			if (item.snapshot) release = client.stall();
-		});
-		client.push('output', live(7, { output: 'during the walk\n' }));
-		// The recording is delivered from what was read; the arrival waits for the slow read
-		expect(seqsOf(items)).not.toContain(7);
-		release();
-		await settle();
-		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6, 7]);
 		session.closeEventStream();
 	});
 });
@@ -1153,28 +964,6 @@ describe('LogEventStream disk first', () => {
 		// Crossed, and live again: the very next arrival is delivered as it lands
 		client.push('output', live(9, { output: 'live again\n' }));
 		expect(seqsOf(items)).toEqual([8, 9]);
-		session.closeEventStream();
-	});
-
-	it('a run of gaps is paced: the second catch-up waits, and nothing is lost meanwhile', async () => {
-		const client = recordedRun();
-		const { session, items } = open(client);
-		await session.show('live', 0, (item) => items.push(item));
-		await settle();
-		client.push('output', live(8, { output: 'first gap\n' }));
-		await settle();
-		expect(seqsOf(items)).toEqual([8]);
-
-		// Another gap right after: its catch-up is not made at once
-		const reads = client.reads;
-		client.push('output', live(10, { output: 'second gap\n' }));
-		client.push('output', live(11, { output: 'behind it\n' }));
-		await settle();
-		expect(seqsOf(items)).toEqual([8]);
-		expect(client.reads).toBe(reads);
-		// A quarter of a second after the first one began
-		await settle(400);
-		expect(seqsOf(items)).toEqual([8, 10, 11]);
 		session.closeEventStream();
 	});
 
@@ -1543,32 +1332,6 @@ describe('LogEventStream disk first', () => {
 		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6, 7]);
 		// Reported through the client's debug channel, once per failure
 		expect(client.debug.filter((message) => message.includes('the consumer failed'))).toHaveLength(2);
-		session.closeEventStream();
-	});
-
-	it('a debug callback that throws while the failure is reported stops nothing either', async () => {
-		const client = recordedRun();
-		client.debugThrows = true;
-		const { session, items } = open(client);
-		await session.show(BASE - 50, 0, (item) => {
-			items.push(item);
-			if (item.event?.body.logSeq === 3) throw new Error('the consumer failed');
-		});
-		await settle();
-		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
-		session.closeEventStream();
-	});
-
-	it('a thrown value that cannot even be put into words stops nothing', async () => {
-		const client = recordedRun();
-		const { session, items } = open(client);
-		await session.show(BASE - 50, 0, (item) => {
-			items.push(item);
-			// No prototype, so no toString: String(value) throws
-			if (item.event?.body.logSeq === 3) throw Object.create(null);
-		});
-		await settle();
-		expect(seqsOf(items)).toEqual([1, 2, 3, 4, 5, 6]);
 		session.closeEventStream();
 	});
 

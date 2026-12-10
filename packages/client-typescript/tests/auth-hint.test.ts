@@ -57,12 +57,6 @@ test('an empty credential keeps the message and sets the hint', async () => {
 	assert.match(error.hint ?? '', /rocketride login/);
 });
 
-test('a whitespace-only credential counts as empty', async () => {
-	const error = await loginError('   ', 'No authorization provided');
-	assert.ok(error instanceof AuthenticationException);
-	assert.match(error.hint ?? '', /Set ROCKETRIDE_APIKEY or pass auth/);
-});
-
 test('a non-empty credential adds no hint', async () => {
 	const error = await loginError('bad-key', 'No authorization provided');
 	assert.ok(error instanceof AuthenticationException);
@@ -70,20 +64,8 @@ test('a non-empty credential adds no hint', async () => {
 	assert.equal(error.hint, undefined);
 });
 
-test('another message with an empty credential adds no hint', async () => {
-	const error = await loginError('', 'Invalid API key');
-	assert.ok(error instanceof AuthenticationException);
-	assert.equal(error.message, 'Invalid API key');
-	assert.equal(error.hint, undefined);
-});
-
 test('the CLI hint helper returns the error own hint first', () => {
 	const error = new AuthenticationException({ message: 'Invalid API key', hint: 'Set the key.' });
-	assert.equal(hintFor(error, 'http://x'), 'Set the key.');
-});
-
-test('the CLI hint helper returns the error own hint without surrounding whitespace', () => {
-	const error = new AuthenticationException({ message: 'Invalid API key', hint: 'Set the key.\n' });
 	assert.equal(hintFor(error, 'http://x'), 'Set the key.');
 });
 

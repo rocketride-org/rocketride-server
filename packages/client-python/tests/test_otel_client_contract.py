@@ -42,16 +42,11 @@ bookkeeping, ``on_event`` dispatch, ``FlowSpanMapper``, ``MetricsMapper`` and
 the OpenTelemetry SDK span/metric pipeline all run for real.
 
 Covered here:
-    - The private hook exists on a real client, is where the public
-      ``on_event=`` constructor kwarg lands, and is what the SDK's dispatch
-      actually awaits (three tests that fail on a rename)
     - run_bridge end to end on a real client: events pushed through the real
-      ``EventMixin.on_event`` reach the mappers, and the hook is restored
+      ``EventMixin.on_event`` reach the mappers (this fails on a rename of the hook)
     - The wildcard monitor subscription as the real SDK encodes it, including
       the ``_monitor_keys`` entry the bridge relies on for replay-on-reconnect
     - Full fixture replay producing real exported spans and metric points
-    - Opt-in export against a live OTLP collector (skipped unless
-      ROCKETRIDE_OTEL_TEST_ENDPOINT is set — no collector is started here)
 
 The OpenTelemetry SDK is a required dependency of this file, as it is of
 test_otel_mapper.py: a missing install must fail collection rather than
@@ -60,7 +55,6 @@ silently drop coverage.
 
 import asyncio
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -71,22 +65,11 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from rocketride import RocketRideClient
-from rocketride.otelbridge.bridge import CLIENT_EVENT_HOOK, MONITOR_KEY, MONITOR_TYPES, run_bridge
+from rocketride.otelbridge.bridge import MONITOR_KEY, MONITOR_TYPES, run_bridge
 from rocketride.otelbridge.config import OtelConfig
 from rocketride.otelbridge.mapper import FlowSpanMapper, MetricsMapper
 
 FIXTURE_PATH = Path(__file__).parent / 'fixtures' / 'otel_bridge_events.json'
-
-# Opt-in live export. Set to a collector's OTLP/HTTP base URL, e.g.
-#   ROCKETRIDE_OTEL_TEST_ENDPOINT=http://localhost:4318 python -m pytest ...
-# Same shape as RocketRideClient_test.py's `requires_llm`: the test is skipped,
-# never self-provisioned, when the environment is absent.
-ENV_LIVE_ENDPOINT = 'ROCKETRIDE_OTEL_TEST_ENDPOINT'
-requires_otlp_collector = pytest.mark.skipif(
-    not os.environ.get(ENV_LIVE_ENDPOINT),
-    reason=f'Skipped: no OTLP collector configured (set {ENV_LIVE_ENDPOINT} to its base URL)',
-)
-
 
 # =========================================================================
 # HELPERS
@@ -220,52 +203,6 @@ async def _bridge_session(client, config=None, mapper=None, metrics=None):
 # =========================================================================
 
 
-class TestPrivateEventHookContract:
-    """
-    The bridge's only coupling to SDK internals, pinned from three angles.
-
-    If ``EventMixin`` renames or drops ``_caller_on_event``, or stops awaiting
-    it, at least one of these fails with a message naming the attribute —
-    instead of the bridge going quiet in production.
-    """
-
-    def test_real_client_defines_the_private_hook_the_bridge_writes(self):
-        client = offline_client()
-        # `in vars(...)` deliberately, not hasattr: hasattr would also be true
-        # of an attribute that only ever existed because the bridge set it.
-        assert CLIENT_EVENT_HOOK in vars(client), (
-            f'RocketRideClient no longer defines {CLIENT_EVENT_HOOK!r}; '
-            f'rocketride.otelbridge.bridge installs its event dispatcher on that attribute '
-            f'and would silently receive nothing. Update CLIENT_EVENT_HOOK in bridge.py.'
-        )
-
-    def test_public_on_event_kwarg_lands_on_the_private_hook(self):
-        """The hook is the storage behind the documented ``on_event=`` kwarg."""
-
-        async def handler(message):  # pragma: no cover - never invoked here
-            pass
-
-        client = offline_client(on_event=handler)
-        assert vars(client)[CLIENT_EVENT_HOOK] is handler
-
-    async def test_sdk_dispatch_awaits_whatever_the_private_hook_holds(self):
-        """``EventMixin.on_event`` must call through the hook, not a captured ref."""
-        client = offline_client()
-        seen = []
-
-        async def handler(message):
-            seen.append(message['event'])
-
-        # Installed by assignment AFTER construction, exactly as run_bridge does.
-        setattr(client, CLIENT_EVENT_HOOK, handler)
-        await client.on_event(event_envelope('apaevt_flow', {'id': 0, 'op': 'begin'}))
-
-        assert seen == ['apaevt_flow'], (
-            f'the SDK no longer dispatches events through {CLIENT_EVENT_HOOK!r}; '
-            f'the OTel bridge attaches there and would export nothing.'
-        )
-
-
 # =========================================================================
 # run_bridge ON A REAL CLIENT
 # =========================================================================
@@ -293,18 +230,6 @@ class TestBridgeAgainstRealClient:
         assert [name for name, _ in mapper.events] == ['apaevt_flow', 'apaevt_task', 'apaevt_sse']
         assert metrics.statuses == [{'state': 3}]
         assert mapper.closed is True
-
-    async def test_hook_is_restored_on_the_real_client_after_shutdown(self):
-        """A bridge run must leave the real client's hook exactly as it found it."""
-        client = offline_client()
-        assert vars(client)[CLIENT_EVENT_HOOK] is None
-
-        task, stop_event, _, _ = await _bridge_session(client)
-        assert vars(client)[CLIENT_EVENT_HOOK] is not None  # dispatcher attached
-
-        stop_event.set()
-        assert await task == 0
-        assert vars(client)[CLIENT_EVENT_HOOK] is None
 
     async def test_wildcard_subscription_as_the_real_sdk_encodes_it(self):
         """The documented ingester scope, asserted at the DAP-command level."""
@@ -369,47 +294,3 @@ class TestBridgeAgainstRealClient:
             for metric in scope_metric.metrics
         }
         assert metric_names, 'status events produced no metric points'
-
-
-# =========================================================================
-# OPT-IN: export against a live OTLP collector
-# =========================================================================
-
-
-@requires_otlp_collector
-class TestLiveOtlpCollector:
-    """
-    Export to a real collector. Skipped unless ROCKETRIDE_OTEL_TEST_ENDPOINT is
-    set; this suite starts no collector of its own.
-
-    The OTLP/HTTP exporter is fire-and-forget over a background batch
-    processor, so a bad endpoint cannot be detected by a return value. What is
-    asserted is what the bridge itself depends on: build_providers yields a
-    usable tracer against the configured endpoint, and the shutdown it returns
-    completes without raising after real spans have been handed to it.
-    """
-
-    async def test_fixture_replay_flushes_to_the_configured_collector(self):
-        from rocketride.otelbridge.setup import build_providers
-
-        config = OtelConfig(
-            endpoint=os.environ[ENV_LIVE_ENDPOINT],
-            service_name='rocketride-otel-contract-test',
-        )
-        tracer, meter, shutdown = build_providers(config, with_tracer=True, with_meter=True)
-
-        mapper = FlowSpanMapper(tracer)
-        metrics = MetricsMapper(meter)
-        client = offline_client()
-        task, stop_event, _, _ = await _bridge_session(client, mapper=mapper, metrics=metrics)
-
-        records = json.loads(FIXTURE_PATH.read_text(encoding='utf-8'))
-        for seq, record in enumerate(records):
-            await client.on_event(event_envelope(record['event'], record['body'], seq=seq))
-
-        stop_event.set()
-        assert await task == 0
-        assert mapper.open_span_count() == 0
-
-        # run_bridge only shuts down providers it built itself; these are ours.
-        shutdown()

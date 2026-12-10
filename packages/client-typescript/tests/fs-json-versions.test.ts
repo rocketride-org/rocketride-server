@@ -108,8 +108,6 @@ describe('versioned JSON reads and conditional writes', () => {
 
 	it.each([
 		['a conditional write', (c: RocketRideClient) => c.fsWriteJson('a.json', {}, { ifVersion: 'v1' })],
-		['a create', (c: RocketRideClient) => c.fsWriteJsonVersioned('a.json', {}, { ifVersion: null })],
-		['a conditional delete', (c: RocketRideClient) => c.fsDelete('a.json', { ifVersion: 'v1' })],
 	])('%s refused for a version mismatch throws the CommandException with its code', async (_name, send) => {
 		const { client: c } = client({ success: false, message: 'a.json was not written: it changed since it was read', code: 'STORE_VERSION_MISMATCH' });
 

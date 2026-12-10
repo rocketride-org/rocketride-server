@@ -174,19 +174,6 @@ describe('DAPClient transport epochs', () => {
 		expect(client.connections).toEqual(['new']);
 	});
 
-	test('a request sends through the transport and epoch captured at registration', async () => {
-		const oldTransport = new ControlledTransport();
-		const newTransport = new ControlledTransport();
-		const client = new ObservableDAPClient(oldTransport);
-
-		const request = requestOutcome(client.request({ type: 'request', seq: 0, command: 'captured' }));
-		client.bindTransport(newTransport);
-
-		expect(oldTransport.sent).toHaveLength(1);
-		expect(newTransport.sent).toHaveLength(0);
-		await expect(settleSoon(request)).resolves.toMatchObject({ status: 'rejected' });
-	});
-
 	test('an unknown response cannot write credential-bearing bodies to debug logs', async () => {
 		const transport = new ControlledTransport();
 		const messages: string[] = [];

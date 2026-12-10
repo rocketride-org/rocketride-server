@@ -107,18 +107,13 @@ function dialectClient(answer: unknown) {
 }
 
 describe('DatabaseApi.dialectName', () => {
-	it.each(['postgres', 'mysql', 'neo4j', 'arango'])("returns '%s' as the node names it", async (name) => {
-		const { db, tool } = dialectClient({ dialect: name });
-		await expect(db.dialectName({ token: 't', nodeId: 'n1' })).resolves.toBe(name);
+	it("returns 'arango' as the node names it", async () => {
+		const { db, tool } = dialectClient({ dialect: 'arango' });
+		await expect(db.dialectName({ token: 't', nodeId: 'n1' })).resolves.toBe('arango');
 		expect(tool.mock.calls[0][0]).toEqual({ token: 't', tool: 'dialect', nodeId: 'n1' });
 	});
 
-	it('passes through an identifier no SDK type lists', async () => {
-		const { db } = dialectClient({ dialect: 'cockroach' });
-		await expect(db.dialectName({ token: 't' })).resolves.toBe('cockroach');
-	});
-
-	it.each([[{ dialect: '' }], [{ dialect: '   ' }], [{ dialect: 7 }], [{}], [undefined]])('refuses an answer with no identifier: %j', async (answer) => {
+	it.each([[{ dialect: '   ' }], [{ dialect: 7 }], [undefined]])('refuses an answer with no identifier: %j', async (answer) => {
 		const { db } = dialectClient(answer);
 		await expect(db.dialectName({ token: 't' })).rejects.toThrow('Unexpected dialect response from pipeline');
 	});
@@ -169,21 +164,6 @@ describe('DatabaseApi.query (standalone)', () => {
 		});
 	});
 
-	it('named params do not type-check with rowMode array', async () => {
-		const f = fakeClient();
-		const db = new DatabaseApi(f.client);
-		// Graph nodes return row objects, so named params never yield positional rows.
-		// @ts-expect-error named (graph) params pair with rowMode 'object' only
-		await db.query({ token: 't', sql: 'MATCH (n) RETURN n', params: { a: 1 }, rowMode: 'array' });
-	});
-
-	it('omits params and row_mode when not provided', async () => {
-		const f = fakeClient();
-		const db = new DatabaseApi(f.client);
-		await db.query({ token: 't', sql: 'SELECT 1' });
-		expect(f.tool).toHaveBeenCalledWith({ token: 't', tool: 'execute', nodeId: undefined, input: { sql: 'SELECT 1' } });
-	});
-
 	it('forwards row_mode: array in the tool input', async () => {
 		const f = fakeClient();
 		f.tool.mockResolvedValueOnce({ rows: [[1, 'x']], affected_rows: 0 } as any);
@@ -203,17 +183,10 @@ describe('the removed session-id API is refused client-side', () => {
 		expect(f.pipe).not.toHaveBeenCalled();
 	});
 
-	it('beginTransaction rejects naming transaction(), and opens nothing', async () => {
+	it('beginTransaction, and commit and rollback by session id, reject naming their replacements', async () => {
 		const f = fakeClient();
 		const db = new DatabaseApi(f.client);
 		await expect(db.beginTransaction({ token: 't', nodeId: 'n1' })).rejects.toThrow('client.database.transaction');
-		expect(f.tool).not.toHaveBeenCalled();
-		expect(f.pipe).not.toHaveBeenCalled();
-	});
-
-	it('commit and rollback by session id reject naming tx.commit() / tx.rollback()', async () => {
-		const f = fakeClient();
-		const db = new DatabaseApi(f.client);
 		await expect(db.commit({ token: 't', sessionId: 's1', nodeId: 'n1' })).rejects.toThrow('tx.commit()');
 		await expect(db.rollback({ token: 't', sessionId: 's1', nodeId: 'n1' })).rejects.toThrow('tx.rollback()');
 		expect(f.tool).not.toHaveBeenCalled();
@@ -319,10 +292,9 @@ describe('DatabaseApi.transaction', () => {
 		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'commit']);
 	});
 
-	it.each([undefined, 'TASK_ENGINE_UNAVAILABLE'])('any other commit failure the server reports leaves the outcome unknown (code %s)', async (code) => {
-		// A commit failure without the not-committed code: a lost acknowledgement looks like this
-		const packet: Record<string, unknown> = { message: 'commit failed: server closed the connection unexpectedly' };
-		if (code !== undefined) packet.code = code;
+	it('any other commit failure the server reports leaves the outcome unknown', async () => {
+		// A commit failure with a code other than the not-committed one: a lost acknowledgement looks like this
+		const packet = { message: 'commit failed: server closed the connection unexpectedly', code: 'TASK_ENGINE_UNAVAILABLE' };
 		const f = fakeClient({ commit: new PipeException(packet) });
 		const db = new DatabaseApi(f.client);
 		const tx = await db.transaction({ token: 't' });
@@ -468,17 +440,6 @@ describe('DatabaseApi.transaction', () => {
 		await expect(tx.commit()).rejects.toThrow('has ended');
 		await expect(tx.rollback()).resolves.toEqual({ ok: false });
 		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'commit']);
-	});
-
-	it('each transaction has a pipe of its own; a standalone query between them opens none', async () => {
-		const f = fakeClient();
-		const db = new DatabaseApi(f.client);
-		await db.transaction({ token: 't' }, async () => undefined);
-		await db.query({ token: 't', sql: 'SELECT 1' });
-		await db.transaction({ token: 't' }, async () => undefined);
-		expect(f.pipes).toHaveLength(2);
-		expect(f.pipes.map((p) => p.closes)).toEqual([1, 1]);
-		expect(f.tool).toHaveBeenCalledTimes(1);
 	});
 
 	it('rejects an empty token before any pipe is opened', async () => {

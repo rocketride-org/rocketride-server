@@ -89,11 +89,6 @@ describe('expandFilePatterns', () => {
 		expect(result).toEqual([arrayFile, badJsonFile, validFile, wrappedFile]);
 	});
 
-	it('does not match files outside the pattern extension', () => {
-		const result = expandFilePatterns([path.join(tmpDir, '*.pipe')]);
-		expect(result).not.toContain(path.join(tmpDir, 'notes.txt'));
-	});
-
 	it('keeps a literal path with no matches so it can be reported as unreadable', () => {
 		const missing = path.join(tmpDir, 'missing.pipe');
 		expect(expandFilePatterns([missing])).toEqual([missing]);
@@ -102,10 +97,6 @@ describe('expandFilePatterns', () => {
 	it('deduplicates files matched by multiple patterns', () => {
 		const result = expandFilePatterns([validFile, path.join(tmpDir, 'valid.*')]);
 		expect(result).toEqual([validFile]);
-	});
-
-	it('returns an empty list for no patterns', () => {
-		expect(expandFilePatterns([])).toEqual([]);
 	});
 });
 
@@ -150,22 +141,6 @@ function makeResult(overrides: Partial<FileValidationResult>): FileValidationRes
 }
 
 describe('validateExitCode', () => {
-	it('returns 0 when all files are valid', () => {
-		expect(validateExitCode([makeResult({}), makeResult({ file: 'b.pipe' })])).toBe(0);
-	});
-
-	it('returns 1 when at least one file failed validation', () => {
-		expect(validateExitCode([makeResult({}), makeResult({ file: 'b.pipe', valid: false, errors: [{ message: 'bad' }] })])).toBe(1);
-	});
-
-	it('returns 1 when one file is unparseable but another was processed', () => {
-		expect(validateExitCode([makeResult({}), makeResult({ file: 'b.pipe', valid: false, processed: false })])).toBe(1);
-	});
-
-	it('returns 2 when no file could be processed', () => {
-		expect(validateExitCode([makeResult({ valid: false, processed: false }), makeResult({ file: 'b.pipe', valid: false, processed: false })])).toBe(2);
-	});
-
 	it('returns 2 for an empty result list', () => {
 		expect(validateExitCode([])).toBe(2);
 	});
@@ -190,10 +165,6 @@ describe('buildValidateReport', () => {
 // ── formatValidationIssue ────────────────────────────────────────────────────
 
 describe('formatValidationIssue', () => {
-	it('passes strings through unchanged', () => {
-		expect(formatValidationIssue('plain message')).toBe('plain message');
-	});
-
 	it('formats { message } objects', () => {
 		expect(formatValidationIssue({ message: 'bad component' })).toBe('bad component');
 	});

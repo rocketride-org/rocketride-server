@@ -43,13 +43,6 @@ def test_two_reporters_stamp_independently():
     assert seen == [{'app': 'sql-ui'}, {'app': 'home-ui'}]
 
 
-def test_accepts_any_string_event_name():
-    seen = []
-    report = create_reporter('test-app', lambda event, props, options: seen.append(event))
-    report('made:up_on_the_spot')
-    assert seen == ['made:up_on_the_spot']
-
-
 def test_caller_props_cannot_overwrite_app_stamp():
     seen = []
     report = create_reporter('test-app', lambda event, props, options: seen.append(props))

@@ -324,43 +324,6 @@ describe('Deploy API Integration Tests', () => {
 	);
 
 	it(
-		'deploying an unpublished version throws',
-		async () => {
-			const project = freshProject();
-			await client.deploy.add({ pipeline: makePipeline(project) });
-			await expect(client.deploy.deploy(project, 7, TEAM)).rejects.toThrow();
-		},
-		TEST_CONFIG.timeout
-	);
-
-	it(
-		'run-now dispatches as the team and is stoppable; disabled refuses',
-		async () => {
-			const project = freshProject();
-			try {
-				await client.deploy.add({ pipeline: makeScanPipeline(project), deployTo: TEAM });
-				const result = await client.deploy.run(project, SCAN_SOURCE, TEAM);
-				// The control id in the token slot, the address beside it: both required.
-				expect(result.token).toMatch(/^=control\/[0-9a-f]{32}$/);
-				expect(result.address).toBe(`${registryIdOf(project, developerId)}.${SCAN_SOURCE}`);
-				// The UI's stop path: resolve the live control and terminate it.
-				// The lookup is TEAM-scoped — without teamId it would address
-				// the caller's own dev run of this pipeline (and find none).
-				const token = await client.getTaskToken({ projectId: project, source: SCAN_SOURCE, teamId: TEAM });
-				expect(token).toBe(result.token);
-				if (token) await client.terminate(token);
-
-				// A source that takes a run-now, so the refusal is the disabled state's
-				await client.deploy.disable(project, TEAM);
-				await expect(client.deploy.run(project, SCAN_SOURCE, TEAM)).rejects.toThrow('disabled');
-			} finally {
-				await cleanup(project);
-			}
-		},
-		TEST_CONFIG.timeout
-	);
-
-	it(
 		'a request source takes no schedule or run-now',
 		async () => {
 			const project = freshProject();

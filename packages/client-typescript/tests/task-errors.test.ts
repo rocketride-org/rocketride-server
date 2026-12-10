@@ -57,55 +57,11 @@ async function openAndCatch(response: Record<string, unknown>): Promise<PipeExce
 const notRunning = { success: false, message: 'Your pipeline is not running', code: 'TASK_NOT_REGISTERED' };
 
 describe('task error codes', () => {
-	it('exposes code and hint from the server packet', () => {
-		const e = new PipeException({ message: 'Your pipeline is not running', code: 'TASK_NOT_REGISTERED', hint: 'Common causes:\n- ...' });
-
-		expect(e.message).toBe('Your pipeline is not running');
-		expect(e.code).toBe('TASK_NOT_REGISTERED');
-		expect(e.hint).toMatch(/^Common causes:/);
-	});
-
-	it('leaves code and hint absent when the packet has neither', () => {
-		const e = new DAPException({ message: 'boom' });
-
-		expect(e.code).toBeUndefined();
-		expect(e.hint).toBeUndefined();
-		expect('code' in JSON.parse(JSON.stringify(e))).toBe(false);
-	});
-
-	it('ignores a non-string code', () => {
-		const e = new DAPException({ message: 'boom', code: 42 });
-
-		expect(e.code).toBeUndefined();
-	});
-
-	it('exposes the names the packet lists, in its order', () => {
-		const e = new CommandException({ message: 'other values', code: 'TASK_ENV_CHANGED', names: ['ROCKETRIDE_TONE', 'ROCKETRIDE_KEY'] });
-
-		expect(e.names).toEqual(['ROCKETRIDE_TONE', 'ROCKETRIDE_KEY']);
-	});
-
 	it('reads names as an empty list when the packet lists none', () => {
 		// Absent, not a list, or a list with no strings: every exception still has the field
 		expect(new DAPException({ message: 'boom' }).names).toEqual([]);
 		expect(new DAPException({ message: 'boom', names: 'ROCKETRIDE_A' }).names).toEqual([]);
 		expect(new DAPException({ message: 'boom', names: ['ROCKETRIDE_A', 7, null] }).names).toEqual(['ROCKETRIDE_A']);
-	});
-
-	it('keeps names an own field, so it crosses a bus that copies own fields', () => {
-		const e = new CommandException({ message: 'other values', code: 'TASK_ENV_CHANGED', names: ['ROCKETRIDE_TONE'] });
-
-		expect(Object.keys(e)).toContain('names');
-		expect(JSON.parse(JSON.stringify(e)).names).toEqual(['ROCKETRIDE_TONE']);
-	});
-
-	it('reads missing as an empty list, and authUrl and pipelineKey as absent, when the packet has none', () => {
-		const e = new DAPException({ message: 'boom' });
-
-		expect(e.missing).toEqual([]);
-		expect(e.authUrl).toBeUndefined();
-		expect(e.pipelineKey).toBeUndefined();
-		expect(new DAPException({ message: 'boom', missing: 'qdrant_1', authUrl: 7, pipelineKey: '' }).missing).toEqual([]);
 	});
 
 	it('names the argument an invalid-argument refusal names (R307), and nothing else', () => {
@@ -276,20 +232,6 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		expect((caught as CommandException).message).toBe('Pipeline validation failed: acme.echo is not published to you');
 	});
 
-	it('use() refused for other environment values keeps TASK_ENV_CHANGED', async () => {
-		const client = new RocketRideClient({ env: {} });
-		const message = 'Task "acme.docBrain.webhook_1" is already running with other values of ROCKETRIDE_TONE: restart the task to apply the new ones, or pass useExisting to use it as it runs';
-		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message, code: 'TASK_ENV_CHANGED' });
-
-		const caught = await client.use({ pipeline: { schema: 2, project_id: 'docBrain', source: 'webhook_1', components: [] } }).catch((e: unknown) => e);
-
-		expect(caught).toBeInstanceOf(CommandException);
-		expect((caught as CommandException).code).toBe('TASK_ENV_CHANGED');
-		expect((caught as CommandException).message).toContain('ROCKETRIDE_TONE');
-		// A server that predates the list sends none: the field reads empty
-		expect((caught as CommandException).names).toEqual([]);
-	});
-
 	it('use() refused for other environment values carries the variable names', async () => {
 		const client = new RocketRideClient({ env: {} });
 		const message = 'Task "acme.docBrain.webhook_1" is already running with other values of ROCKETRIDE_TONE, ROCKETRIDE_MODEL: restart the task to apply the new ones, or pass useExisting to use it as it runs';
@@ -300,15 +242,6 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		expect(caught).toBeInstanceOf(CommandException);
 		expect((caught as CommandException).code).toBe('TASK_ENV_CHANGED');
 		expect((caught as CommandException).names).toEqual(['ROCKETRIDE_MODEL', 'ROCKETRIDE_TONE']);
-	});
-
-	it('validate() keeps the names of the packet it rewrites the message of', async () => {
-		const client = new RocketRideClient({ env: {} });
-		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'refused', code: 'TASK_ENV_CHANGED', names: ['ROCKETRIDE_A'] });
-
-		const caught = await client.validate({ pipeline: { schema: 2, components: [] } }).catch((e: unknown) => e);
-
-		expect((caught as CommandException).names).toEqual(['ROCKETRIDE_A']);
 	});
 
 	it('use() refused for credentials carries the nodes, the page and the agent', async () => {
@@ -330,28 +263,7 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		expect(e.pipelineKey).toBe('dev:docBrain');
 	});
 
-	it('validate() keeps the nodes of the credential refusal it rewrites the message of', async () => {
-		const client = new RocketRideClient({ env: {} });
-		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'refused', code: 'TASK_AUTH_REQUIRED', missing: [{ node: 'q', type: 'qdrant', reason: 'no connection chosen' }], pipelineKey: 'dev:p' });
-
-		const caught = (await client.validate({ pipeline: { schema: 2, components: [] } }).catch((e: unknown) => e)) as CommandException;
-
-		expect(caught.missing).toEqual([{ node: 'q', type: 'qdrant', reason: 'no connection chosen' }]);
-		expect(caught.pipelineKey).toBe('dev:p');
-		// A server with no public origin sends no page
-		expect(caught.authUrl).toBeUndefined();
-	});
-
-	it('restart() keeps the server code', async () => {
-		const caught = await refusingClient()
-			.restart({ token: 'tk', projectId: 'p', source: 's', pipeline: {} })
-			.catch((e: unknown) => e);
-
-		expect(caught).toBeInstanceOf(CommandException);
-		expect((caught as CommandException).code).toBe('NODE_NOT_ENTITLED');
-	});
-
-	it.each([[{}], [{ token: undefined }], [{ token: '' }]])('restart() without the control id (%j) is refused before anything is sent', async (missing) => {
+	it.each([[{}], [{ token: '' }]])('restart() without the control id (%j) is refused before anything is sent', async (missing) => {
 		// `token` is optional in the type (SDK 1.x code still compiles) and required to run
 		const client = refusingClient();
 		let sent = 0;

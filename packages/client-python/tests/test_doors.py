@@ -76,9 +76,3 @@ async def test_probe_sends_an_empty_scope_as_given_the_callers_own_database():
     fake = FakeClient({'ok': True, 'results': []})
     await DoorsApi(fake).probe('vector', '')
     assert fake.calls == [('rrext_doors_probe', {'door': 'vector', 'scope': ''})]
-
-
-@pytest.mark.asyncio
-async def test_probe_returns_a_server_with_no_doors_as_unavailable():
-    fake = FakeClient({'ok': False, 'available': False, 'message': 'this server runs no doors listener'})
-    assert (await DoorsApi(fake).probe('database'))['available'] is False

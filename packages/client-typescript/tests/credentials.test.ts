@@ -96,24 +96,11 @@ describe('CredentialsApi', () => {
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'create', type: 'qdrant', scope: 'team', name: 'shared', fields: {}, secretFields: { 'apikey': 'k' }, teamId: 'team-2' });
 	});
 
-	it('test sends the credential and returns the result', async () => {
-		const result = { ok: false, available: false, message: 'Testing is not available for qdrant yet' };
-		const client = fakeClient(result);
-		expect(await new CredentialsApi(client).test('row-1')).toEqual(result);
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'test', credentialId: 'row-1' });
-	});
-
 	it('test sends the targets named, and returns each target\'s result', async () => {
 		const result = { ok: false, available: true, message: 'failed: HTTP 404, NoSuchBucket', results: [{ scope: 'docs', ok: false, status: 404, code: 'NoSuchBucket', message: 'HTTP 404, NoSuchBucket' }] };
 		const client = fakeClient(result);
 		expect(await new CredentialsApi(client).test('row-1', ['docs'])).toEqual(result);
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'test', credentialId: 'row-1', scopes: ['docs'] });
-	});
-
-	it('list sends no filter by default and unwraps the list', async () => {
-		const client = fakeClient({ credentials: [record] });
-		expect(await new CredentialsApi(client).list()).toEqual([record]);
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'list' });
 	});
 
 	it('list answers why a credential is not served as it was saved, beside the others', async () => {

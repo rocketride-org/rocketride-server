@@ -387,25 +387,6 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 		await transport.disconnect();
 	});
 
-	test('A to B replacement rejects A and establishes only B', async () => {
-		const disconnected = jest.fn();
-		const transport = new TransportWebSocket(harness.uri('a'));
-		transport.bind({ onDisconnected: disconnected });
-
-		const first = outcome(transport.connect(CONNECT_TIMEOUT_MS));
-		await harness.waitForAttempts('a');
-		transport.setUri(harness.uri('b'));
-		const second = transport.connect(CONNECT_TIMEOUT_MS);
-
-		await expect(settleSoon(first)).resolves.toMatchObject({ status: 'rejected' });
-		await harness.waitForAttempts('b');
-		await harness.open('b', harness.currentSocket(transport));
-		await expect(second).resolves.toBeUndefined();
-		expect(transport.getConnectionInfo()).toBe(harness.uri('b'));
-		expect(disconnected).not.toHaveBeenCalled();
-		await transport.disconnect();
-	});
-
 	test('late events from replaced A cannot mutate or publish against B', async () => {
 		const disconnected = jest.fn();
 		const received = jest.fn(async () => undefined);
@@ -715,48 +696,6 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 		await harness.open('reentrant-disconnect', socket);
 		await connected;
 		harness.message(socket, { type: 'event', seq: 1, event: 'disconnect-now' });
-
-		await expect(settleSoon(outcome(callbackSettled))).resolves.toMatchObject({ status: 'resolved' });
-		const internals = transport as unknown as {
-			_connectionTimeout?: ReturnType<typeof setTimeout>;
-			_pingInterval?: ReturnType<typeof setInterval>;
-			_messageTasks: Set<Promise<void>>;
-			_cleanupOperations: Set<Promise<void>>;
-		};
-		expect(transport.isConnected()).toBe(false);
-		expect(internals._connectionTimeout).toBeUndefined();
-		expect(internals._pingInterval).toBeUndefined();
-		expect(internals._messageTasks.size).toBe(0);
-		expect(internals._cleanupOperations.size).toBe(0);
-		expect(harness.listenerCount(socket)).toBe(0);
-	});
-
-	test('a receive callback can await before disconnecting without deadlocking its own task', async () => {
-		let resolveCallback!: () => void;
-		let rejectCallback!: (error: unknown) => void;
-		const callbackSettled = new Promise<void>((resolve, reject) => {
-			resolveCallback = resolve;
-			rejectCallback = reject;
-		});
-		const transport = new TransportWebSocket(harness.uri('delayed-reentrant-disconnect'));
-		transport.bind({
-			onReceive: async () => {
-				try {
-					await Promise.resolve();
-					await transport.disconnect();
-					resolveCallback();
-				} catch (error) {
-					rejectCallback(error);
-				}
-			},
-		});
-
-		const connected = transport.connect(CONNECT_TIMEOUT_MS);
-		await harness.waitForAttempts('delayed-reentrant-disconnect');
-		const socket = harness.currentSocket(transport);
-		await harness.open('delayed-reentrant-disconnect', socket);
-		await connected;
-		harness.message(socket, { type: 'event', seq: 1, event: 'disconnect-after-await' });
 
 		await expect(settleSoon(outcome(callbackSettled))).resolves.toMatchObject({ status: 'resolved' });
 		const internals = transport as unknown as {

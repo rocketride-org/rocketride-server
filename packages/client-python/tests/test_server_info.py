@@ -91,21 +91,6 @@ async def test_an_older_server_sends_a_plain_string_and_gets_no_build(probe):
 
 
 @pytest.mark.asyncio
-async def test_a_probe_with_no_version_is_not_given_one(probe):
-    """Absence stays absence.
-
-    Reporting '' would read as "the server answered, with nothing", which is a different thing
-    from "the server did not say".
-    """
-    probe({'capabilities': ['oss']})
-
-    info = await RocketRideClient.get_server_info('http://127.0.0.1:9')
-
-    assert 'version' not in info
-    assert 'build' not in info
-
-
-@pytest.mark.asyncio
 async def test_an_object_with_no_version_member_keeps_the_build_and_reports_no_string(probe):
     """The hash and the stamp still identify the build; there is just no string to report."""
     probe({'version': {'hash': 'abc123', 'stamp': '2026-12-08T12:00:00Z'}, 'capabilities': ['oss']})

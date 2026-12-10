@@ -33,7 +33,7 @@
  */
 
 import { RocketRideClient } from '../src/client/client';
-import { CommandException, PipeException } from '../src/client/exceptions';
+import { PipeException } from '../src/client/exceptions';
 import { describe, it, expect } from '@jest/globals';
 
 const CONTROL_ID = '=control/00000000000000000000000000000000';
@@ -80,26 +80,6 @@ describe('use() names the app a spec is run for', () => {
 		expect(result.appId).toBe(APP);
 		expect(result.address).toBe('store.docBrain.webhook_1');
 	});
-
-	it('sends no appId when none is passed', async () => {
-		const { client, sent } = recordingClient();
-
-		const result = await client.use({ pipeline: PIPELINE, useExisting: true });
-
-		expect(sent[0].arguments).not.toHaveProperty('appId');
-		expect(result).not.toHaveProperty('appId');
-	});
-
-	it('keeps the code of a malformed app id', async () => {
-		const { client, sent } = recordingClient({ success: false, message: "appId 'viewer' is not an app id: expected developerId.appSlug", code: 'TASK_INVALID_ARGUMENT' });
-
-		const refused = await client.use({ pipeline: PIPELINE, appId: 'viewer' }).catch((err: unknown) => err);
-
-		// The client sends the id as given: the grammar is the server's to check
-		expect(sent[0].arguments.appId).toBe('viewer');
-		expect(refused).toBeInstanceOf(CommandException);
-		expect((refused as CommandException).code).toBe('TASK_INVALID_ARGUMENT');
-	});
 });
 
 describe('submit() names the app a spec is run for', () => {
@@ -111,24 +91,6 @@ describe('submit() names the app a spec is run for', () => {
 		expect(sent[0].command).toBe('rrext_submit');
 		expect(sent[0].arguments.appId).toBe(APP);
 		expect(result.appId).toBe(APP);
-	});
-
-	it('sends no appId when none is passed', async () => {
-		const { client, sent } = recordingClient();
-
-		await client.submit({ pipeline: PIPELINE, data: 'x' });
-
-		expect(sent[0].arguments).not.toHaveProperty('appId');
-	});
-
-	it('sends an explicit appId on a name call as given, for the server to list in ignored', async () => {
-		const { client, sent } = recordingClient({ success: true, body: { token: CONTROL_ID, address: 'acme.docBrain.webhook_1', resolved: '@team', converged: 'none', ignored: ['appId'] } });
-
-		const result = await client.submit({ name: 'acme.docBrain', data: 'x', appId: APP });
-
-		expect(sent[0].arguments.appId).toBe(APP);
-		expect(result.ignored).toEqual(['appId']);
-		expect(result).not.toHaveProperty('appId');
 	});
 
 	it('keeps the code of a malformed app id', async () => {

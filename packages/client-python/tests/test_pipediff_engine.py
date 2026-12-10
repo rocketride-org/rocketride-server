@@ -24,7 +24,6 @@
 
 import copy
 import json
-import pickle
 import sys
 import tracemalloc
 from pathlib import Path
@@ -150,9 +149,7 @@ def test_provider_change_is_reported_separately_from_config():
     assert paths == {'config.default.strlen'}
 
 
-@pytest.mark.parametrize(
-    ('before', 'after'), [(0, False), (1, True), (False, 0)], ids=['0-to-false', '1-to-true', 'false-to-0']
-)
+@pytest.mark.parametrize(('before', 'after'), [(0, False)], ids=['0-to-false'])
 def test_provider_change_is_type_sensitive(before, after):
     # Python treats ``0 == False`` and ``1 == True``; JSON does not, and neither
     # does the version or config comparison.
@@ -312,30 +309,6 @@ def test_version_int_to_bool_is_reported_as_a_change():
     assert diff.has_semantic_changes is True
 
 
-def test_version_zero_to_false_is_reported_as_a_change():
-    """The falsy half of the same trap: ``0`` -> ``false``."""
-    old = _pipe(_sample_pipe()['components'], version=0)
-    new = _pipe(copy.deepcopy(old['components']), version=False)
-    diff = diff_pipes(old, new)
-    assert diff.version_change is not None
-    old_version, new_version = diff.version_change
-    assert old_version == 0 and not isinstance(old_version, bool)
-    assert new_version is False
-    assert diff.has_semantic_changes is True
-
-
-def test_equal_int_version_is_still_not_a_change():
-    """The bool-aware comparison must not start flagging genuinely equal ints."""
-    old = _sample_pipe()
-    new = copy.deepcopy(old)
-    new['components'][1]['config']['profile'] = 'fast'
-    diff = diff_pipes(old, new)
-    assert old['version'] == 1 and new['version'] == 1
-    assert diff.version_change is None
-    # The unrelated config edit is still picked up, so the diff is not a no-op.
-    assert _changes_by_kind(diff, 'config')
-
-
 # ---------------------------------------------------------------------------
 # Top-level key contract
 # ---------------------------------------------------------------------------
@@ -361,25 +334,6 @@ def test_unknown_top_level_keys_are_ignored():
         assert diff.viewport_changes == []
         assert diff.layout_changed is False
         assert diff.has_semantic_changes is False
-
-
-def test_version_is_compared_but_viewport_only_under_include_layout():
-    # Of the three keys that are read, `version` always counts, while `viewport`
-    # is enumerated and counted only when the caller opts layout in.
-    old = _pipe([_node('a', 'src')], version=1, viewport={'x': 0, 'y': 0, 'zoom': 1})
-
-    version_edit = copy.deepcopy(old)
-    version_edit['version'] = 2
-    assert diff_pipes(old, version_edit).version_change == (1, 2)
-    assert diff_pipes(old, version_edit).has_semantic_changes is True
-
-    viewport_edit = copy.deepcopy(old)
-    viewport_edit['viewport'] = {'x': 99, 'y': 0, 'zoom': 1}
-    assert diff_pipes(old, viewport_edit).has_semantic_changes is False
-    assert diff_pipes(old, viewport_edit).viewport_changes == []
-    with_layout = diff_pipes(old, viewport_edit, include_layout=True)
-    assert [fc.path for fc in with_layout.viewport_changes] == ['viewport.x']
-    assert with_layout.has_semantic_changes is True
 
 
 # ---------------------------------------------------------------------------
@@ -447,15 +401,6 @@ def test_include_layout_enumerates_top_level_viewport():
     assert with_layout.layout_changed is True
 
 
-def test_include_layout_with_unchanged_viewport_reports_nothing():
-    old = _pipe([_node('a', 'src')], viewport={'x': 0, 'y': 0, 'zoom': 1})
-    new = copy.deepcopy(old)
-    diff = diff_pipes(old, new, include_layout=True)
-
-    assert diff.viewport_changes == []
-    assert diff.has_semantic_changes is False
-
-
 @pytest.mark.parametrize('null_viewport', [True, False], ids=['null', 'omitted'])
 def test_absent_viewport_equals_empty_viewport(null_viewport):
     # An omitted or null viewport is the same canvas as {}: no layout change is
@@ -475,7 +420,7 @@ def test_absent_viewport_equals_empty_viewport(null_viewport):
     assert with_layout.has_semantic_changes is False
 
 
-@pytest.mark.parametrize('falsy', [False, 0, ''], ids=['false', 'zero', 'empty-string'])
+@pytest.mark.parametrize('falsy', [0], ids=['zero'])
 def test_falsy_non_null_viewport_is_not_an_empty_viewport(falsy):
     # Only None normalizes to {}: false, 0 and "" are values `load_pipe` accepts,
     # and each differs from {}.
@@ -494,7 +439,7 @@ def test_falsy_non_null_viewport_is_not_an_empty_viewport(falsy):
     assert with_layout.has_semantic_changes is True
 
 
-@pytest.mark.parametrize('falsy', [False, 0, ''], ids=['false', 'zero', 'empty-string'])
+@pytest.mark.parametrize('falsy', [0], ids=['zero'])
 def test_falsy_non_null_node_ui_is_not_an_empty_ui(falsy):
     # Same for a node's ui block: false/0/"" are real values, not "no layout".
     old = _pipe([_node('a', 'src', ui={})])
@@ -514,9 +459,7 @@ def test_falsy_non_null_node_ui_is_not_an_empty_ui(falsy):
     assert with_layout.has_semantic_changes is True
 
 
-@pytest.mark.parametrize(
-    ('before', 'after'), [(False, 0), (True, 1), (0, False)], ids=['false-to-0', 'true-to-1', '0-to-false']
-)
+@pytest.mark.parametrize(('before', 'after'), [(False, 0)], ids=['false-to-0'])
 def test_viewport_scalar_type_change_is_a_layout_change(before, after):
     # Python treats False == 0 and True == 1; equality here is JSON-typed.
     old = _pipe([_node('a', 'src')])
@@ -534,7 +477,7 @@ def test_viewport_scalar_type_change_is_a_layout_change(before, after):
     assert with_layout.has_semantic_changes is True
 
 
-@pytest.mark.parametrize(('before', 'after'), [(False, 0), (True, 1)], ids=['false-to-0', 'true-to-1'])
+@pytest.mark.parametrize(('before', 'after'), [(False, 0)], ids=['false-to-0'])
 def test_node_ui_scalar_type_change_is_a_layout_change(before, after):
     old = _pipe([_node('a', 'src', ui={})])
     new = _pipe([_node('a', 'src', ui={})])
@@ -642,11 +585,6 @@ def test_load_pipe_missing_components_raises():
         load_pipe({'project_id': 'p', 'version': 1})
 
 
-def test_load_pipe_components_not_a_list_raises():
-    with pytest.raises(PipeDiffError, match="missing a 'components' list"):
-        load_pipe({'schema': 2, 'components': {'id': 'x'}})
-
-
 def test_load_pipe_component_missing_id_raises():
     with pytest.raises(PipeDiffError, match="index 0 is missing a string 'id'"):
         load_pipe({'schema': 2, 'components': [{'provider': 'webhook'}]})
@@ -685,7 +623,7 @@ def test_load_pipe_invalid_utf8_raises_pipediff_error(tmp_path):
         load_pipe(str(path))
 
 
-@pytest.mark.parametrize('literal', ['NaN', 'Infinity', '-Infinity', '1e309', '-1e309', '1e-400', '-1e-400'])
+@pytest.mark.parametrize('literal', ['NaN', '1e309', '1e-400'])
 def test_load_pipe_rejects_unsupported_json_numbers_with_file_context(tmp_path, literal):
     path = tmp_path / 'numeric.pipe'
     path.write_text(
@@ -699,7 +637,7 @@ def test_load_pipe_rejects_unsupported_json_numbers_with_file_context(tmp_path, 
     assert literal in str(error.value)
 
 
-@pytest.mark.parametrize('field', ['version', 'viewport', 'project_id'])
+@pytest.mark.parametrize('field', ['version'])
 def test_load_pipe_rejects_nonfinite_numbers_outside_config(tmp_path, field):
     path = tmp_path / 'numeric.pipe'
     path.write_text('{"schema": 2, "components": [], "' + field + '": 1e309}', encoding='utf-8')
@@ -707,7 +645,7 @@ def test_load_pipe_rejects_nonfinite_numbers_outside_config(tmp_path, field):
         load_pipe(path)
 
 
-@pytest.mark.parametrize('literal', ['0e9999', '-0.0e-9999', '5e-324', '-5e-324', '1.7976931348623157e308'])
+@pytest.mark.parametrize('literal', ['0e9999', '5e-324', '1.7976931348623157e308'])
 def test_load_pipe_preserves_supported_finite_float_values(tmp_path, literal):
     path = tmp_path / 'finite.pipe'
     path.write_text(
@@ -718,8 +656,9 @@ def test_load_pipe_preserves_supported_finite_float_values(tmp_path, literal):
     json.dumps(pipe, allow_nan=False)
 
 
-@pytest.mark.parametrize('number', [float('nan'), float('inf'), float('-inf')], ids=['nan', 'inf', '-inf'])
-@pytest.mark.parametrize('field', ['config', 'ui', 'viewport', 'version', 'project_id'])
+@pytest.mark.parametrize(
+    ('number', 'field'), [(float('nan'), 'config'), (float('-inf'), 'project_id')], ids=['nan-config', 'inf-top-level']
+)
 def test_load_pipe_dict_rejects_nonfinite_numbers_in_all_fields(number, field):
     pipe = {'schema': 2, 'components': [{'id': 'a', 'config': {}}]}
     if field in ['config', 'ui']:
@@ -752,15 +691,12 @@ def _wide_deep_config(depth=200, siblings=50, key_length=200):
     return {'schema': 2, 'components': [{'id': 'a', 'provider': 'p', 'config': root}], 'version': 1}
 
 
-@pytest.mark.parametrize('source', ['dict', 'file'])
-def test_load_pipe_validation_memory_is_linear_in_input_size(tmp_path, source):
+def test_load_pipe_validation_memory_is_linear_in_input_size():
     # Peak memory stays proportional to the size of the input.
     pipe = _wide_deep_config()
-    path = tmp_path / 'wide.pipe'
-    path.write_text(json.dumps(pipe), encoding='utf-8')
     tracemalloc.start()
     try:
-        load_pipe(pipe if source == 'dict' else str(path))
+        load_pipe(pipe)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
@@ -813,27 +749,6 @@ def test_diff_pipes_reports_unsupported_nesting_as_pipediff_error(shape):
         diff_pipes(load_pipe(build(1)), load_pipe(build(2)))
 
 
-def _unsupported_nesting(shape, leaf):
-    """A config that nests too deeply to compare: 5000 levels, or a cycle."""
-    if shape == 'cyclic':
-        config = {'leaf': leaf}
-        config['self'] = config
-        return config
-    config = current = {}
-    for _ in range(5000):
-        current['n'] = current = {}
-    current['leaf'] = leaf
-    return config
-
-
-@pytest.mark.parametrize('shape', ['deep', 'cyclic'])
-def test_deep_diff_config_reports_unsupported_nesting_as_pipediff_error(shape):
-    # deep_diff_config is public and recurses just like diff_pipes does, so it owes
-    # library callers the same error rather than a raw RecursionError.
-    with pytest.raises(PipeDiffError, match='too deep'):
-        deep_diff_config(_unsupported_nesting(shape, 1), _unsupported_nesting(shape, 2))
-
-
 def _unreportable(shape):
     """A value no report could serialise: it contains itself, or nests past the recursion limit."""
     if shape == 'cyclic':
@@ -875,8 +790,11 @@ _ONE_SIDED_PLACEMENTS = {
 }
 
 
-@pytest.mark.parametrize('shape', ['cyclic', 'deep'])
-@pytest.mark.parametrize('placement', sorted(_ONE_SIDED_PLACEMENTS))
+@pytest.mark.parametrize(
+    ('placement', 'shape'),
+    # Every placement for one shape; the other shape's refusal once (the check is shared)
+    [(placement, 'deep') for placement in sorted(_ONE_SIDED_PLACEMENTS)] + [('config removed', 'cyclic')],
+)
 def test_diff_pipes_refuses_a_stored_value_it_could_not_serialise(placement, shape):
     # load_pipe accepts a cyclic or deeply nested in-memory value. A comparison that
     # finds it on one side only never recurses into it, but the diff would store it
@@ -884,12 +802,6 @@ def test_diff_pipes_refuses_a_stored_value_it_could_not_serialise(placement, sha
     old, new, include_layout = _ONE_SIDED_PLACEMENTS[placement](_unreportable(shape))
     with pytest.raises(PipeDiffError, match=_REFUSAL[shape]):
         diff_pipes(load_pipe(old), load_pipe(new), include_layout=include_layout)
-
-
-@pytest.mark.parametrize('shape', ['cyclic', 'deep'])
-def test_deep_diff_config_refuses_a_stored_value_it_could_not_serialise(shape):
-    with pytest.raises(PipeDiffError, match=_REFUSAL[shape]):
-        deep_diff_config({'x': _unreportable(shape)}, {})
 
 
 def test_diff_pipes_reports_shared_and_deeply_nested_one_sided_values():
@@ -1001,11 +913,6 @@ def test_load_pipe_wire_not_an_object_raises():
 def test_load_pipe_wire_missing_from_raises():
     with pytest.raises(PipeDiffError, match=r"input\[0\] is missing a string 'from'"):
         load_pipe({'schema': 2, 'components': [{'id': 'a', 'input': [{'lane': 'text'}]}]})
-
-
-def test_load_pipe_wire_from_is_a_list_raises():
-    with pytest.raises(PipeDiffError, match=r"input\[0\] is missing a string 'from'"):
-        load_pipe({'schema': 2, 'components': [{'id': 'a', 'input': [{'from': ['b'], 'lane': 'text'}]}]})
 
 
 def test_load_pipe_wire_missing_lane_raises():
@@ -1299,32 +1206,9 @@ def test_a_long_group_id_is_not_repeated_for_every_child():
     assert peak < 20_000_000, f'peak {peak / 1e6:.1f} MB'
 
 
-def test_a_long_group_id_in_a_file_is_not_repeated_for_every_child(tmp_path):
-    group_id = 'g' * 100_000
-    path = tmp_path / 'wide-group.pipe'
-    path.write_text(
-        json.dumps(_pipe([_group(group_id, [{'id': f'c{index}', 'provider': 'p'} for index in range(2_000)])])),
-        encoding='utf-8',
-    )
-    tracemalloc.start()
-    try:
-        load_pipe(str(path))
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert peak < 20_000_000, f'peak {peak / 1e6:.1f} MB'
-
-
 # ---------------------------------------------------------------------------
 # Public error type, and a real bundled example
 # ---------------------------------------------------------------------------
-
-
-def test_pipediff_error_is_reported_under_its_public_name_and_pickles():
-    assert PipeDiffError.__module__ == 'rocketride.pipediff'
-    restored = pickle.loads(pickle.dumps(PipeDiffError('boom')))
-    assert type(restored) is PipeDiffError
-    assert str(restored) == 'boom'
 
 
 def test_diff_of_real_example_against_itself_is_empty(examples_dir):

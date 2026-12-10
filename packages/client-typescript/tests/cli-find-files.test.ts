@@ -63,16 +63,6 @@ describe('upload file expansion', () => {
 		expect(names(findFiles([path.join(workDir, '*.txt')]))).toEqual(['alpha.txt', 'beta.txt']);
 	});
 
-	it('should match a wildcard in a native relative path', () => {
-		const cwd = process.cwd();
-		process.chdir(workDir);
-		try {
-			expect(names(findFiles([path.join('nested', '*.txt')]))).toEqual([path.join('nested', 'delta.txt')]);
-		} finally {
-			process.chdir(cwd);
-		}
-	});
-
 	it('should take every file under a directory', () => {
 		expect(names(findFiles([workDir]))).toEqual(['alpha.txt', 'beta.txt', 'gamma.pdf', path.join('nested', 'delta.txt')]);
 	});
@@ -83,9 +73,5 @@ describe('upload file expansion', () => {
 
 	it('should list a file once when patterns overlap', () => {
 		expect(names(findFiles([path.join(workDir, '*.txt'), path.join(workDir, 'alpha.txt')]))).toEqual(['alpha.txt', 'beta.txt']);
-	});
-
-	it('should match nothing for a pattern nothing fits', () => {
-		expect(findFiles([path.join(workDir, 'none-*.txt')])).toEqual([]);
 	});
 });

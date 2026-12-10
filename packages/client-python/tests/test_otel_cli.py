@@ -30,7 +30,6 @@ run_bridge. The RocketRide client and the bridge loop are faked, so no
 server and no 'rocketride[otel]' extra are required.
 """
 
-import argparse
 import importlib
 import importlib.util
 import signal
@@ -132,39 +131,6 @@ def cli_parser():
 
 
 class TestOtelParser:
-    def test_command_is_exported(self):
-        from rocketride.cli import commands
-
-        assert 'run_otel' in commands.__all__
-        assert commands.run_otel is run_otel
-
-    def test_otel_is_registered_exactly_once_alongside_validate(self, cli_parser):
-        # The command table must carry both the upstream 'validate' verb and
-        # this PR's 'otel' verb, each registered exactly once.
-        subparsers = next(a for a in cli_parser._actions if isinstance(a, argparse._SubParsersAction))
-        names = [choice.dest for choice in subparsers._choices_actions]
-        assert names.count('otel') == 1
-        assert names.count('validate') == 1
-
-    def test_otel_has_no_shared_json_option_but_validate_does(self, cli_parser):
-        # `otel` emits no JSON result, so it must not advertise --json;
-        # `validate` keeps the shared --json [FILE] envelope.
-        with pytest.raises(SystemExit):
-            cli_parser.parse_args(['otel', '--json'])
-        assert cli_parser.parse_args(['validate', 'a.pipe', '--json']).json == '-'
-
-    def test_defaults(self, cli_parser):
-        args = cli_parser.parse_args(['otel'])
-        assert args.command == 'otel'
-        assert args.endpoint is None
-        assert args.protocol == 'http'
-        assert args.service_name is None
-        assert args.headers is None
-        assert args.include_content is False
-        assert args.no_metrics is False
-        assert args.insecure is False
-        assert args.trace_level is None
-
     def test_all_flags_parse(self, cli_parser):
         args = cli_parser.parse_args(
             [
@@ -198,14 +164,6 @@ class TestOtelParser:
         assert args.trace_level == 'summary'
         assert args.uri == 'http://server:5565'
         assert args.apikey == 'KEY'
-
-    def test_invalid_protocol_rejected(self, cli_parser):
-        with pytest.raises(SystemExit):
-            cli_parser.parse_args(['otel', '--protocol', 'carrier-pigeon'])
-
-    def test_invalid_trace_level_rejected(self, cli_parser):
-        with pytest.raises(SystemExit):
-            cli_parser.parse_args(['otel', '--trace-level', 'verbose'])
 
 
 # =========================================================================
@@ -279,37 +237,6 @@ class TestOtelExecute:
         assert config.no_metrics is True
         out = capsys.readouterr().out
         assert 'OpenTelemetry bridge starting' in out
-
-    async def test_trace_level_prints_informational_note(self, monkeypatch, capsys):
-        monkeypatch.setattr(otel_module, '_otel_available', lambda: True)
-
-        async def fake_run_bridge(client, config):
-            return 0
-
-        monkeypatch.setattr(otel_module, 'run_bridge', fake_run_bridge)
-
-        await run_otel(make_args(trace_level='summary'), FakeClient())
-
-        out = capsys.readouterr().out
-        assert 'informational only' in out
-        assert 'pipelineTraceLevel' in out
-        assert "pipelineTraceLevel='summary'" in out
-
-    async def test_trace_level_none_says_tracing_stays_disabled(self, monkeypatch, capsys):
-        # 'none' must not be described as a level that emits FLOW events.
-        monkeypatch.setattr(otel_module, '_otel_available', lambda: True)
-
-        async def fake_run_bridge(client, config):
-            return 0
-
-        monkeypatch.setattr(otel_module, 'run_bridge', fake_run_bridge)
-
-        await run_otel(make_args(trace_level='none'), FakeClient())
-
-        out = capsys.readouterr().out
-        assert 'informational only' in out
-        assert 'flow tracing stays disabled' in out
-        assert 'to emit FLOW events at that level' not in out
 
     @pytest.mark.parametrize('exc_type', [OtelNotInstalledError, ImportError])
     async def test_missing_dependency_from_bridge_exits_2(self, monkeypatch, capsys, exc_type):

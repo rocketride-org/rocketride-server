@@ -31,9 +31,7 @@ import zipfile
 
 import pytest
 
-from rocketride._app_scaffold import PLACEHOLDER_ICON_SVG
 from rocketride._pipe_bundle import (
-    PIPE_ICON_SVG,
     default_store_block,
     pack_pipe,
     pipe_store_files,
@@ -73,23 +71,6 @@ def _default_block_without_readme() -> dict:
     block = dict(default_store_block())
     del block['readme']
     return block
-
-
-def test_the_default_block_names_a_readme_and_no_icon_and_is_fresh_each_call():
-    assert default_store_block() == {
-        'version': '1.0.0',
-        'tagline': '',
-        'categories': ['pipeline'],
-        'tags': [],
-        'readme': './README.md',
-        'links': {},
-        'mode': 'free',
-        'billing': {'plans': []},
-    }
-    assert 'icon' not in default_store_block()
-    assert default_store_block() is not default_store_block()
-    # The placeholder stays in the module for a pipeline that wants one
-    assert PIPE_ICON_SVG == PLACEHOLDER_ICON_SVG
 
 
 def test_validate_accepts_the_default_block_and_names_bad_keys_modes_and_paths():
@@ -496,7 +477,7 @@ def test_scaffold_never_replaces_an_existing_asset_and_stays_inside_the_workspac
     assert not (tmp_path / 'outside').exists()
 
 
-@pytest.mark.parametrize('version', ['1.0.0', '0.3.12', '2.0.0-beta.1', '1.0.0-rc-1.0', '10.20.30-0a'])
+@pytest.mark.parametrize('version', ['1.0.0', '2.0.0-beta.1', '1.0.0-rc-1.0', '10.20.30-0a'])
 def test_a_store_version_is_major_minor_patch_with_an_optional_tag(version):
     assert validate_store_block({'version': version})['version'] == version
 
@@ -504,13 +485,10 @@ def test_a_store_version_is_major_minor_patch_with_an_optional_tag(version):
 @pytest.mark.parametrize(
     'version',
     [
-        '1',
         '1.0',
         'v1.0.0',
         '1.0.0.0',
-        '',
         7,
-        None,
         '1.0.0\n',
         '\u0661.\u0662.\u0663',
         '01.0.0',

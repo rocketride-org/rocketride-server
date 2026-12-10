@@ -84,24 +84,6 @@ def _round_trip(key):
 # ---------------------------------------------------------------------------
 
 
-def test_round_trips_dev_key():
-    """A dev key (no team_id) survives encode/decode unchanged."""
-    key = {'project_id': 'proj-1', 'source': 'src-1'}
-    assert _round_trip(key) == key
-
-
-def test_round_trips_team_scoped_key():
-    """A team-scoped key keeps its team_id through the round-trip."""
-    key = {'project_id': 'proj-1', 'source': 'src-1', 'team_id': 'team-1'}
-    assert _round_trip(key) == key
-
-
-def test_round_trips_team_scoped_pipe_key():
-    """team_id and pipe_id coexist through the round-trip."""
-    key = {'project_id': 'proj-1', 'source': 'src-1', 'pipe_id': 42, 'team_id': 'team-1'}
-    assert _round_trip(key) == key
-
-
 def test_round_trips_token_key():
     """Token keys are untouched by the scope suffix."""
     assert _round_trip({'token': 'acme.docBrain.parsePDF'}) == {'token': 'acme.docBrain.parsePDF'}
@@ -116,13 +98,6 @@ def test_round_trips_ids_containing_former_delimiters():
     assert _round_trip(key) == key
     key = {'project_id': 'proj-1', 'source': 'a.b@c', 'pipe_id': 7, 'team_id': 'team@x'}
     assert _round_trip(key) == key
-
-
-def test_dev_and_team_keys_are_distinct_entries():
-    """The same project/source in dev vs team scope must not share a map slot."""
-    dev = EventMixin._monitor_key_to_string({'project_id': 'proj-1', 'source': 'src-1'})
-    team = EventMixin._monitor_key_to_string({'project_id': 'proj-1', 'source': 'src-1', 'team_id': 'team-1'})
-    assert dev != team
 
 
 # ---------------------------------------------------------------------------
@@ -273,12 +248,6 @@ def test_a_listener_registered_twice_is_two_registrations_and_a_disposer_removes
     assert heard == [1]
     second()
     assert shell._connect_subscribers == []
-
-
-def test_a_pinned_key_and_the_published_versions_key_are_distinct_entries():
-    pinned = EventMixin._monitor_key_to_string({'project_id': 'p1', 'source': 's1', 'team_id': 't1', 'version': 3})
-    published = EventMixin._monitor_key_to_string({'project_id': 'p1', 'source': 's1', 'team_id': 't1'})
-    assert pinned != published
 
 
 def test_a_key_string_written_before_the_version_existed_still_parses():

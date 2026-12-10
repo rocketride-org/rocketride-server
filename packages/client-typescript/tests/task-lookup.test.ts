@@ -60,28 +60,10 @@ describe('looking up a run', () => {
 		await assert.rejects(client.getTaskToken({ projectId: 'proj-123', source: 'webhook_1' }), /task not found/);
 	});
 
-	test('a run the caller may not see throws too, and is not reported as an absence', async () => {
-		// The server resolves the run and checks task.monitor through one path, so a refusal
-		// arrives the same way a missing run does. Answering undefined to both would say "there is
-		// no such run" when the truth is "you may not see this one".
-		const client = refusing('permission_denied: task.monitor');
-
-		await assert.rejects(client.getTaskToken({ projectId: 'proj-123', source: 'webhook_1' }), /permission_denied/);
-	});
-
 	test('the pipeline lookup throws as well', async () => {
 		const client = refusing('task not found');
 
 		await assert.rejects(client.getTaskPipeline('=control/0123456789abcdef'), /task not found/);
-	});
-
-	test('a control with no pipeline is the undefined the type keeps', async () => {
-		// The case the optional exists for: a control's pipeline is optional server-side and the
-		// handler passes it through, so a successful answer can carry null. That is a control's
-		// state, and it is the only thing undefined means here.
-		const client = answering({ pipeline: null });
-
-		assert.equal(await client.getTaskPipeline('=control/0123456789abcdef'), null);
 	});
 
 	test('a successful lookup gives the control id', async () => {

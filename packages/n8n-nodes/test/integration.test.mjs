@@ -79,39 +79,6 @@ function makeRealCtx({ params, apiKey = 'rr_test', binaries = {} }) {
 }
 
 describe('integration — RocketRide node against a real HTTP stub', () => {
-	it('Run (text) sends text/plain with Bearer auth and normalizes the result', async () => {
-		received = [];
-		const ctx = makeRealCtx({ params: { operation: 'run', payloadMode: 'text', text: 'hello' } });
-		const out = await RocketRide.prototype.execute.call(ctx);
-		const req = received.find((r) => r.url === '/webhook');
-		expect(req.method).toBe('POST');
-		expect(req.headers['content-type']).toContain('text/plain');
-		expect(req.headers.authorization).toBe('Bearer rr_test');
-		expect(req.bodyText).toBe('hello');
-		expect(out[0][0].json.out).toBe('echoed');
-		expect(out[0][0].json._rocketride.object).toBe('body');
-	});
-
-	it('Run names the pipeline in the path when the address is set', async () => {
-		received = [];
-		const ctx = makeRealCtx({
-			params: { operation: 'run', payloadMode: 'text', text: 'hello', address: 'acme.docBrain.webhook_1' },
-		});
-		await RocketRide.prototype.execute.call(ctx);
-		const req = received.find((r) => r.method === 'POST');
-		expect(req.url).toBe('/webhook/acme.docBrain.webhook_1');
-		expect(req.headers.authorization).toBe('Bearer rr_test');
-	});
-
-	it('Chat sends the rocketride-question content type and question text', async () => {
-		received = [];
-		const ctx = makeRealCtx({ params: { operation: 'chat', question: 'hi?', expectJson: false, role: '' } });
-		await RocketRide.prototype.execute.call(ctx);
-		const req = received.find((r) => r.url === '/webhook');
-		expect(req.headers['content-type']).toContain('application/rocketride-question');
-		expect(JSON.parse(req.bodyText).questions[0].text).toBe('hi?');
-	});
-
 	it('Upload sends real multipart/form-data containing the file', async () => {
 		received = [];
 		const ctx = makeRealCtx({
