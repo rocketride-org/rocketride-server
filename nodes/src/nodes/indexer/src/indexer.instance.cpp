@@ -185,11 +185,12 @@ Error IFilterInstance::renderObject(ServicePipe &target, Entry &object) noexcept
         IOBuffer *pIOBuffer;
         if (auto ccode = getIOBuffer(&pIOBuffer)) return ccode;
 
-        // Get it as utf16 character buffer
-        Utf16Chr *pDataBuffer = (Utf16Chr *)pIOBuffer->data;
+        // Get it as a UTF-8 buffer: the word database holds UTF-8, so the
+        // words go out as they are stored
+        auto *pDataBuffer = reinterpret_cast<Utf8Chr *>(pIOBuffer->data);
 
         // Get the length of characters in the buffer
-        const auto maxLength = endpoint->config.segmentSize / sizeof(Utf16Chr);
+        const auto maxLength = endpoint->config.segmentSize / sizeof(Utf8Chr);
 
         // And the number of chrs currently in the buffer
         uint64_t dataSize = 0;
@@ -216,9 +217,6 @@ Error IFilterInstance::renderObject(ServicePipe &target, Entry &object) noexcept
         // Document hash is registered but has no indexed words (e.g. images)
         if (!db.hasDocId(docId)) return {};
 
-        // The word buffer convertted to utf16
-        Utf16 utf16;
-
         // Start walking the document list
         for (auto wordId : db.lookupDocWordIdList(docId)) {
             // If thread or process was cancelled let's finish immediately
@@ -233,37 +231,25 @@ Error IFilterInstance::renderObject(ServicePipe &target, Entry &object) noexcept
             auto word = db.lookupWord(wordId);
 
             // And write it if this would overflow
-            if (dataSize + (word.length() * 2) > maxLength) {
-                // Get a view of it
-                auto data = Utf16{pDataBuffer, dataSize};
-
-                // Write the text
-                if (auto ccode = pDown->sendText(target, data)) return ccode;
+            if (dataSize + word.length() > maxLength) {
+                // Write a view of the buffer
+                if (auto ccode = pDown->sendText(target, TextView{pDataBuffer, dataSize})) return ccode;
 
                 // Clear it again
                 dataSize = 0;
             }
 
-            // Ensure we clear the destination, always
-            utf16.clear();
-
-            // And convert
-            utf8::unchecked::utf8to16(word.begin(), word.end(), std::back_inserter(utf16));
-
             // Directly copy it
-            memcpy(&pDataBuffer[dataSize], utf16.ptr(), utf16.length() * sizeof(Utf16Chr));
+            memcpy(&pDataBuffer[dataSize], word.data(), word.length());
 
             // Adjust the size
-            dataSize += utf16.length();
+            dataSize += word.length();
         }
 
         // Flush any remaining
         if (dataSize) {
-            // Get a view of it
-            auto data = Utf16{pDataBuffer, dataSize};
-
-            // Write the text
-            if (auto ccode = pDown->sendText(target, data)) return ccode;
+            // Write a view of the buffer
+            if (auto ccode = pDown->sendText(target, TextView{pDataBuffer, dataSize})) return ccode;
         }
 
         // We rendered it
