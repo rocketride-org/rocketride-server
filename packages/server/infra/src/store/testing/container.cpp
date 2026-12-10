@@ -74,10 +74,11 @@ Error IFilterTest::connect(OPEN_MODE openMode /* = OPEN_MODE::TARGET */) noexcep
     bool isTargetMode = openMode == OPEN_MODE::TARGET;
     if (!isTargetMode) task["config"]["service"]["mode"] = "source";
 
-    if (!isTargetMode) task["config"]["service"]["filters"].append("null");
     for (auto &filter : m_filters) {
         task["config"]["service"]["filters"].append(filter);
     }
+
+    if (!isTargetMode) task["config"]["service"]["filters"].append("null");
 
     // Get an endpoint
     if (isTargetMode) {
