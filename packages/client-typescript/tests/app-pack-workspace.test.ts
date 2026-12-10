@@ -993,6 +993,38 @@ describe('a declared asset is one of the files the pack will carry', () => {
 		expect(check.note).toContain('exists but the pack leaves it out');
 	});
 
+	it.each(['icon', 'readme'] as const)('still passes a %s an include entry brings into the pack', (key) => {
+		// A named pack root wins over a rule that would exclude it, so the pack carries
+		// apps/clock/assets/icon.png even though the app folder's own walk drops it. Asking the app
+		// root alone called such an asset omitted and failed a verify that should pass.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'assets/icon.png', include: ['apps/clock/assets'] });
+		fs.mkdirSync(path.join(folder, 'assets'), { recursive: true });
+		fs.writeFileSync(path.join(folder, 'assets', 'icon.png'), 'x');
+		fs.writeFileSync(path.join(folder, '.gitignore'), 'assets/\n');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(true);
+		expect(check.note).toBe(`${key} "assets/icon.png" exists`);
+	});
+
+	it.each(['icon', 'readme'] as const)('says nothing about selection for a %s when the include entries cannot be read', (key) => {
+		// The guard on the line above: reading the include entries can throw (a typo, an entry
+		// outside the workspace), and the asset check must not turn that into "the pack leaves your
+		// icon out", which names the wrong file and the wrong problem. The include check carries it.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'icon.png', include: ['apps/clock/nope'] });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const report = verifyAppSource(ws, 'apps/clock');
+		const asset = report.checks.find((c) => c.id === key)!;
+		const include = report.checks.find((c) => c.id === 'include')!;
+
+		expect(asset.ok).toBe(true);
+		expect(asset.note).not.toContain('leaves it out');
+		expect(include.ok).toBe(false);
+		expect(include.note).toContain('does not exist in the workspace');
+	});
+
 	it.each(['icon', 'readme'] as const)('still passes a %s the pack does carry', (key) => {
 		// The control for the two above: the same app, the same declaration, no ignore rule. The
 		// note is the unchanged one, so the selection test cannot pass by refusing everything.

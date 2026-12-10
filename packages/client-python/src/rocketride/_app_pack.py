@@ -1061,11 +1061,16 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
 
     ws_abs, app_abs, app_root_rel = _resolve_app_root(workspace_root, app_root)
 
-    # The files the pack would carry FROM THE APP FOLDER, taken once, and only when an asset is
-    # actually declared. The app folder's own root answers it alone: ``include`` entries only ADD
-    # roots, and an asset outside the app folder is refused before this is asked. Taken separately
-    # from the pack dry run below rather than sharing its call, so a broken include entry -- which
-    # makes the whole selection throw -- cannot take the asset checks down with it.
+    # The files the pack would carry, taken once, and only when an asset is actually declared. The
+    # roots are the PACK'S OWN: the app folder and the manifest's ``include`` entries. The app
+    # folder alone is not enough, because a named root WINS over a rule that would exclude it
+    # (``collect_packed_files``, "the named root wins over rules that would exclude it"), so an
+    # asset inside an ignored folder that an include entry names IS packed -- and asking the app
+    # root alone called it left out and failed an app that deploys correctly. Taken separately from
+    # the pack dry run below rather than sharing its call, so a broken include entry -- which makes
+    # the whole selection throw -- leaves these checks SILENT about selection (``pack_carries``
+    # answers None) instead of taking them down with it. That costs one extra read of the app's
+    # package.json, which is the price of the asset checks surviving a selection that cannot run.
     packed: Optional[set] = None
     packed_failed = False
 
@@ -1076,7 +1081,8 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
         nonlocal packed, packed_failed
         if packed is None and not packed_failed:
             try:
-                packed = {zip_path for zip_path, _ in collect_packed_files(ws_abs, [app_root_rel])}
+                roots = [app_root_rel, *read_include_entries(app_abs, ws_abs)]
+                packed = {zip_path for zip_path, _ in collect_packed_files(ws_abs, roots)}
             except (OSError, ValueError):
                 packed_failed = True
         if packed_failed or packed is None:
