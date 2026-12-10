@@ -208,11 +208,19 @@ def _endpoint(url: Any) -> Optional[_Endpoint]:
         return None
     scheme, (host, port) = remote[0], host_port
 
-    # Step 2: the host as DNS compares it
-    try:
-        host = host.rstrip('.').encode('idna').decode('ascii').lower()
-    except UnicodeError:
-        return None
+    # Step 2: the host as the HTTP clients and libgit2 send it: an ASCII name lower-cased as written; any other name
+    # IDNA 2008 with the UTS 46 mapping (requests calls idna.encode(host, uts46=True)), so faß.de is xn--fa-hia.de.
+    # Python's own 'idna' codec is IDNA 2003, which maps 'ß' to 'ss': a token configured for faß.de would have been
+    # given to fass.de, another host. A name that does not encode has no endpoint, so nothing is given to it
+    import idna  # deferred: installed with requests in every engine, as the node's other imports are
+
+    host = host.rstrip('.')
+    if not host.isascii():
+        try:
+            host = idna.encode(host, uts46=True).decode('ascii')
+        except (idna.IDNAError, UnicodeError):
+            return None
+    host = host.lower()
     return (scheme, host, port) if host else None
 
 
