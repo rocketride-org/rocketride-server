@@ -163,3 +163,28 @@ test("A's writes never reach B; B's own edits during B's read land after it, ove
 	assert.ok(!JSON.stringify(asB).includes('A-'), "nothing of A's is written as B");
 	assert.deepEqual(asB.find((w) => w.path === TOOL_FILE)?.body, { prefs: { owner: 'B', theme: 'B' }, appState: { doc: 'B', k: 'B' }, settings: { s: 'B' } });
 });
+
+test("a realm's write waiting on a read is dropped when another user signs in before it answers", async () => {
+	const { store, state, becomeUser, release } = makeStore();
+	await becomeUser('A');
+	// A's attach of the tool is reading; prefsHost queues A's realm writes behind it.
+	state.hold = new Set([TOOL_FILE]);
+	const aWrites = [store.writeWhenLoaded(TOOL, () => store.setPref(TOOL, 'r', 'A-realm')), store.writeWhenLoaded(TOOL, () => store.updateSetting(TOOL, 's', 'A-realm'))];
+	await settle();
+	await becomeUser('B');
+	await release('A');
+	await release('B');
+	await Promise.all(aWrites);
+	assert.deepEqual([store.prefsFor(TOOL), store.settingsFor(TOOL)], [{ owner: 'B' }, {}]);
+
+	// C's realm writes the shell partition while C's global.json is reading; A signs in and loads first.
+	state.hold = new Set([GLOBAL]);
+	await becomeUser('C');
+	const cWrites = [store.writeWhenLoaded(SHELL, () => store.setPref(SHELL, 'r', 'C-realm')), store.writeWhenLoaded(SHELL, () => store.updateSetting(SHELL, 's', 'C-realm'))];
+	await settle();
+	state.hold.clear();
+	await becomeUser('A');
+	await release('C');
+	await Promise.all(cWrites);
+	assert.deepEqual([store.prefsFor(SHELL), store.settingsFor(SHELL)], [{ owner: 'A' }, { 'A.key': 'A' }]);
+});
