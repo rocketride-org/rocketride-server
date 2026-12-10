@@ -81,6 +81,52 @@ def _called_name(call: ast.Call) -> str:
     return ''
 
 
+def _bare_constructors(tree: ast.Module) -> set:
+    """
+    The names that build a bare stand-in in this module, aliases included.
+
+    ``from types import SimpleNamespace as NS`` makes ``NS()`` a bare constructor, and
+    matching on the callee's name alone would let it past as something built elsewhere.
+
+    Args:
+        tree (ast.Module): The parsed test file.
+
+    Returns:
+        set: Every local name that constructs a bare namespace or module object.
+    """
+    names = set(_BARE)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or '') == 'types':
+            for alias in node.names:
+                if alias.name in _BARE:
+                    names.add(alias.asname or alias.name)
+    return names
+
+
+def _builds_the_module(tree: ast.Module) -> bool:
+    """
+    Whether this module builds a bare object NAMED after the stood-in module.
+
+    ``types.ModuleType('ai.common.avi.descriptor')`` is a hand-built stand-in however it
+    is installed afterwards - by a literal key, or by ``sys.modules[desc.__name__]``, where
+    the key is an attribute and no value reaches :func:`_verdict` at all. Not gated on an
+    installation being FOUND, because that spelling is the one that hides it: constructing a
+    module object named after this module has exactly one purpose in a test file.
+
+    Args:
+        tree (ast.Module): The parsed test file.
+
+    Returns:
+        bool: True when such a construction is present.
+    """
+    constructors = _bare_constructors(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _called_name(node) in constructors and node.args:
+            if _is_module_name(node.args[0]):
+                return True
+    return False
+
+
 def _is_module_name(node: ast.AST) -> bool:
     """Whether a node is the string literal naming the module being stood in for."""
     return isinstance(node, ast.Constant) and node.value == _MODULE
@@ -147,18 +193,23 @@ def _verdict(tree: ast.Module, value: ast.AST, depth: int = 0) -> str:
         called = _called_name(value)
         if called == _FACTORY:
             return 'factory'
-        if called in _BARE:
+        if called in _bare_constructors(tree):
             return 'hand'
         return 'elsewhere'
     if isinstance(value, ast.Name) and depth < 3:
-        # Built into a local and installed afterwards: resolve it. Any assignment that
-        # builds it bare condemns the file - a stand-in half built by the factory and half
-        # by hand is still hand-built on the path that matters
+        # Built into a local and installed afterwards: resolve it through the assignments
+        # to that name. THE FACTORY WINS over a bare one, which is a deliberate choice
+        # between two errors: this walk sees every assignment in the file, not only the one
+        # visible at the installation, so an unrelated function assigning the same NAME to
+        # a bare object would otherwise reject a file whose stand-in is built correctly.
+        # Rejecting a correct file is the worse error - a rule that cries wolf gets worked
+        # around - and the cost is that a file assigning the same name both ways reads as
+        # the factory. Nothing in the tree does either.
         verdicts = {_verdict(tree, assigned, depth + 1) for assigned in _assignments(tree, value.id)}
-        if 'hand' in verdicts:
-            return 'hand'
         if 'factory' in verdicts:
             return 'factory'
+        if 'hand' in verdicts:
+            return 'hand'
     return 'elsewhere'
 
 
@@ -182,7 +233,8 @@ def _hand_built() -> List[str]:
             tree = ast.parse(text, filename=str(path))
         except SyntaxError:  # pragma: no cover - a broken test file fails elsewhere
             continue
-        if any(_verdict(tree, value) == 'hand' for value in _installed_values(tree)):
+        installs = _installed_values(tree)
+        if _builds_the_module(tree) or any(_verdict(tree, value) == 'hand' for value in installs):
             found.append(str(path.relative_to(_REPO_ROOT)).replace('\\', '/'))
     return sorted(found)
 
@@ -221,6 +273,28 @@ _SAMPLES = (
     ('desc = ' + _FACTORY + "(a=1)\nsys.modules['" + _MODULE + "'] = desc", 'factory'),
     ("sys.modules['" + _MODULE + "'] = _env_stubs.descriptor", 'elsewhere'),
     ("stubs = {'" + _MODULE + "': _DESC}", 'elsewhere'),
+    # An alias for the constructor: matching the callee's name alone let this past
+    ("from types import SimpleNamespace as NS\nsys.modules['" + _MODULE + "'] = NS()", 'hand'),
+    # The factory through an alias of its own is still the factory
+    ('desc = ' + _FACTORY + "()\nsys.modules['" + _MODULE + "'] = desc", 'factory'),
+)
+
+#: Whole-file samples, for the two rules a single installed value cannot answer: a bare
+#: object NAMED after the module and installed through its own ``__name__``, and a correct
+#: file that an unrelated same-named assignment elsewhere must not condemn.
+_FILE_SAMPLES = (
+    (
+        "import types\ndesc = types.ModuleType('" + _MODULE + "')\nsys.modules[desc.__name__] = desc",
+        True,
+    ),
+    (
+        'desc = '
+        + _FACTORY
+        + "()\nsys.modules['"
+        + _MODULE
+        + "'] = desc\ndef other():\n    desc = types.SimpleNamespace()\n",
+        False,
+    ),
 )
 
 
@@ -238,6 +312,12 @@ def test_this_rule_can_see_what_it_claims_to_see():
         assert values, f'no installation seen in: {source!r}'
         verdicts = {_verdict(tree, value) for value in values}
         assert verdicts == {expected}, f'{source!r} read as {verdicts}, not {expected!r}'
+
+    for source, hand_built in _FILE_SAMPLES:
+        tree = ast.parse(source)
+        installs = _installed_values(tree)
+        verdict = _builds_the_module(tree) or any(_verdict(tree, value) == 'hand' for value in installs)
+        assert verdict is hand_built, f'{source!r} read as hand_built={verdict}, not {hand_built}'
 
 
 def test_the_factory_is_where_this_rule_expects_it():

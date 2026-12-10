@@ -121,6 +121,12 @@ def _forward_enriched_image(instance, descriptor, mime_type, data, **written):
     instance.delivered.setdefault('image', []).append((mime_type, written.get('stream_index')))
 
 
+#: What the stand-in's index_after_forwarded answers. Deliberately not 0, 1 or any
+#: lane count: a node that passed stream_index=0 itself, or asked next_stream_index
+#: instead, cannot produce it.
+_FORWARDED_INDEX = 37
+
+
 def _inbound_descriptor(data):
     """The descriptor a node reads off the inbound BEGIN, shaped as the real parser returns it.
 
@@ -203,7 +209,11 @@ def _stubs(package):
         # when it does every case in this file dies at import on a name, which says
         # nothing about the node under test (36 cases did, on index_after_forwarded)
         'ai.common.avi.descriptor': avi_descriptor_stub(
-            descriptor_from_payload=_inbound_descriptor, forward_enriched_image=_forward_enriched_image
+            descriptor_from_payload=_inbound_descriptor,
+            forward_enriched_image=_forward_enriched_image,
+            # A number no other path produces, so the success case below can tell the
+            # helper's answer from a 0 the node invented or got from a different helper
+            index_after_forwarded=lambda owner, lane, description: _FORWARDED_INDEX,
         ),
         'ai.common.models.vision.pose': types.SimpleNamespace(COCO_17_EDGES=[]),
         'ai.common.models.vision.detection': types.SimpleNamespace(
@@ -375,13 +385,20 @@ def test_successful_frame_writes_each_output_once(handler, node):
     # engine used to number both; now the producer must, and a node that passes nothing
     # leaves a receiver with two streams claiming to be the same one.
     #
-    # The VALUE is the stand-in's, not the product's arithmetic. The real
-    # `index_after_forwarded` cannot be imported in this file's environment - which is why
-    # the module is stood in for at all - and a case that re-implemented the arithmetic in
-    # order to assert it would be asserting itself. The after-the-forwarded-stream rule is
-    # pinned where the real function runs, in
-    # packages/ai/tests/ai/common/avi/test_descriptor.py. What this case holds is that each
-    # of the six nodes asks for a number and hands it to the lane.
+    # WHAT THIS HOLDS IS THE WIRING: the stand-in's index_after_forwarded answers a number
+    # no other path can produce, so the lane carrying it proves the node asked that helper
+    # and passed on its answer. A node that numbered the stream itself, or asked
+    # next_stream_index instead, puts 0 there and fails here - which the previous version
+    # of this assertion could not tell apart.
+    #
+    # The ARITHMETIC is not asserted here and is not meant to be: the real helper cannot be
+    # imported in this file's environment, which is why the module is stood in for at all,
+    # and a case that re-implemented it in order to assert it would be asserting itself.
+    # The after-the-forwarded-stream rule is pinned where the real function runs, in
+    # packages/ai/tests/ai/common/avi/test_descriptor.py.
     mime, stream_index = instance.instance.delivered['image'][0]
     assert mime.startswith('image/'), mime
-    assert stream_index is not None, f'{node} emitted its stream with no number at all'
+    assert stream_index == _FORWARDED_INDEX, (
+        f'{node} put {stream_index} on the lane, not what index_after_forwarded answered: it '
+        'numbered the stream itself, or asked a different helper'
+    )
