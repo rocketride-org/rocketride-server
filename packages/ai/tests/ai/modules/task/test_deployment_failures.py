@@ -299,6 +299,34 @@ async def test_five_crashes_in_ten_minutes_write_one_row_and_the_next_counts_the
 
 
 @pytest.mark.asyncio
+async def test_a_write_that_fails_keeps_the_held_back_count_for_the_next_row(backend):
+    # Failing first: the count was popped before the append, so a write that raised lost it, and the next row said
+    # nothing of the four failures held back before it
+    await _published(backend)
+    account = _Account(backend, {})
+    key = ('org-1', NAME, 1, failures.KIND_STOPPED_UNEXPECTEDLY)
+    failures._held_back[key] = 4
+    real_append = account.deployments_history_append
+    calls = []
+
+    async def fails_once(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise OSError('store down')
+        await real_append(*args, **kwargs)
+
+    account.deployments_history_append = fails_once
+
+    assert await failures.record(account, 'org-1', NAME, 1, failures.KIND_STOPPED_UNEXPECTEDLY, 'crashed') is False
+    assert failures._held_back[key] == 4
+    assert await failures.record(account, 'org-1', NAME, 1, failures.KIND_STOPPED_UNEXPECTEDLY, 'crashed') is True
+
+    rows = await _rows(backend)
+    assert rows[-1]['data'] == {'kind': 'stopped_unexpectedly', 'sentence': 'crashed', 'repeated': 4}
+    assert key not in failures._held_back
+
+
+@pytest.mark.asyncio
 async def test_a_row_another_process_wrote_holds_this_one_back(backend):
     """The window is read from the store: a row this process never wrote still holds the next one back."""
     await _published(backend)

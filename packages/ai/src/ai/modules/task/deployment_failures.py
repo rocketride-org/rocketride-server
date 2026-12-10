@@ -192,12 +192,19 @@ async def record(
                 _held_back[key] = _held_back.get(key, 0) + 1
                 return False
 
-        # Step 2: the row, with the count of those held back since the last one
+        # Step 2: the row, with the count of those held back since the last one. The count is taken off only once the
+        # row is written: a write that fails keeps it for the next row, and rows held back while this one was being
+        # written stay counted
         data = {'kind': kind, 'sentence': sentence, **{k: v for k, v in fields.items() if v not in (None, '')}}
-        repeated = _held_back.pop(key, 0)
+        repeated = _held_back.get(key, 0)
         if repeated:
             data['repeated'] = repeated
         await account.deployments_history_append(org_id, project_id, FAILURE_ACTION, SYSTEM_ACTOR, version, data)
+        left = _held_back.get(key, 0) - repeated
+        if left > 0:
+            _held_back[key] = left
+        else:
+            _held_back.pop(key, None)
         return True
     except Exception as e:
         error(f'deployment_failures: {project_id} v{version} {kind}: not recorded: {e}')
