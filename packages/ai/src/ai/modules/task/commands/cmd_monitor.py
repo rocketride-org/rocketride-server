@@ -672,8 +672,6 @@ class MonitorCommands(DAPConn):
             Convert an array of event type name strings into a combined integer bitmask.
 
             Each string is matched case-insensitively against the EVENT_TYPE enum.
-            Unrecognised strings are silently ignored (with a console warning) so that
-            clients sending unknown type names do not cause a hard failure.
 
             Args:
                 event_strings (List[str]): List of EVENT_TYPE member names, e.g.
@@ -681,16 +679,16 @@ class MonitorCommands(DAPConn):
 
             Returns:
                 int: OR-combination of the matching EVENT_TYPE values.
-                    Returns 0 if the list is empty or all names are unrecognised.
+                    Returns 0 if the list is empty.
             """
             bitmask = 0
             for event_str in event_strings:
-                try:
-                    # Convert string to enum and OR it into the bitmask
-                    event_type = EVENT_TYPE[event_str.upper()]
-                    bitmask |= event_type.value
-                except KeyError:
-                    print(f"Warning: Unknown event type '{event_str}' ignored")
+                name = event_str.upper() if isinstance(event_str, str) else None
+                if name not in EVENT_TYPE.__members__:
+                    raise ValueError(
+                        f'Unknown event type {event_str!r}. Valid event types: {", ".join(EVENT_TYPE.__members__)}'
+                    )
+                bitmask |= EVENT_TYPE[name].value
             return bitmask
 
         # Verify permission
