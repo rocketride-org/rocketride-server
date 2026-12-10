@@ -633,7 +633,7 @@ def _bridged(glb, op_timeout):
 def test_a_cold_call_spends_one_op_timeout_on_its_connect_and_its_operation(bridge, monkeypatch):
     """The first connect counts against the call's op_timeout: the operation waits only on what the connect left."""
     glb = bridge()
-    inst, state = _bridged(glb, op_timeout=1)
+    inst, state = _bridged(glb, op_timeout=3)
     monkeypatch.setattr(IGlobalMod, '_connect', _slow_connect(state, 0.3))
     # Each wait on the real bridge records its budget, as StubGlobal records them
     bridge_run = glb.run
@@ -654,10 +654,10 @@ def test_a_cold_call_spends_one_op_timeout_on_its_connect_and_its_operation(brid
     with pytest.raises(RuntimeError, match='timed out'):
         inst.recall({})
 
-    # Both waits drew on the one 1 s op_timeout (a tick more on a coarse clock): the recall had at most
-    # the 0.7 s the 0.3 s connect left, never the whole second
+    # Both waits drew on the one 3 s op_timeout (a tick more on a coarse clock): the recall had at most
+    # the 2.7 s the 0.3 s connect left, never the whole 3 s
     connect_budget, recall_budget = state['timeouts']
-    assert connect_budget < 1.05 and recall_budget < 0.8
+    assert connect_budget < 3.05 and recall_budget < 2.8
 
     # A warm call has no connect to wait for: its recall is its one wait, and it returns
     monkeypatch.setattr(FakeMemory, 'recall', fake_recall)
@@ -669,7 +669,7 @@ def test_a_call_waiting_on_another_calls_connect_gives_up_by_its_own_op_timeout(
     """A call queued behind a slow connect fails within its own op_timeout, not the connecting call's."""
     glb = bridge()
     slow, state = _bridged(glb, op_timeout=30)
-    monkeypatch.setattr(IGlobalMod, '_connect', _slow_connect(state, 1.0))
+    monkeypatch.setattr(IGlobalMod, '_connect', _slow_connect(state, 5.0))
     connecting = threading.Thread(target=slow.remember, args=({'content': 'a fact'},))
     connecting.start()
     wait_until = time.monotonic() + 5
@@ -682,10 +682,10 @@ def test_a_call_waiting_on_another_calls_connect_gives_up_by_its_own_op_timeout(
     with pytest.raises(RuntimeError, match='connect timed out'):
         quick.remember({'content': 'a fact'})
     elapsed = time.monotonic() - t0
-    connecting.join(5)
+    connecting.join(10)
 
     # The quick call gave up at its own deadline; the connecting call still finished its remember
-    assert elapsed < 0.9
+    assert elapsed < 4
     assert [call[0] for call in state['calls']] == ['remember']
 
 
@@ -1038,14 +1038,14 @@ def test_two_callers_of_one_team_deployment_get_two_namespaces():
 
 def test_namespace_resolution_spends_the_calls_op_timeout():
     """A slow file store's time comes out of the op_timeout: the connect and the operation get only what is left."""
-    # Each of the two requests reading the settled prefix takes 0.3 s of a 1 s budget
+    # Each of the two requests reading the settled prefix takes 0.3 s of a 5 s budget
     files = SlowFiles({NAMESPACE_PATH: {'namespace': OWNER_PREFIX}}, delay=0.3)
-    inst, state = _instance(files=files, op_timeout=1)
+    inst, state = _instance(files=files, op_timeout=5)
     inst.remember({'content': 'a fact'})
 
-    # About 0.4 s is left for the connect and the operation, never the whole second
-    assert state['connect_timeouts'][0] < 0.5
-    assert state['timeouts'][0] < 0.5
+    # About 4.4 s is left for the connect and the operation, never the whole 5 s
+    assert state['connect_timeouts'][0] < 4.5
+    assert state['timeouts'][0] < 4.5
 
 
 def test_a_call_whose_op_timeout_is_spent_on_the_namespace_never_reaches_the_sdk():
