@@ -813,3 +813,29 @@ def test_bytes_are_counted_once_through_two_live_wrappers(warnings):
     _stream(node, 4, data=b'BBBB')
 
     assert node.actions().count(AVI_ACTION.END) == 1
+
+
+def test_the_stream_numbering_starts_again_at_every_open_even_for_the_same_object(warnings):
+    """``stream_index`` counts per OBJECT, and the open is the boundary - not the object's id.
+
+    A held pipe can finish an object, close it, and reopen THE SAME objectId on this same
+    Python instance. Keying the reset on the id changing would see no change and keep
+    counting, so the next object's first stream would arrive as 1. The engine reset its own
+    counters on every open; ``_avi_reset_lanes`` does the same for the producer's count.
+    """
+    from ai.common.avi.descriptor import next_stream_index
+
+    node = _Node()
+
+    # Two streams of the first object
+    assert [next_stream_index(node, 'image') for _ in range(2)] == [0, 1]
+
+    # The object closes and the SAME id is opened again - which is the case the id cannot
+    # see, and the one that mattered: the count has to start over anyway
+    node.close()
+    node.open(_Obj(objectId='obj-1'))
+    assert next_stream_index(node, 'image') == 0, 'the numbering carried across an open'
+
+    # And the lanes still count apart after the reset
+    assert next_stream_index(node, 'audio') == 0
+    assert next_stream_index(node, 'image') == 1
