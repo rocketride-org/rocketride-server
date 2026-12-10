@@ -68,8 +68,7 @@
 			"type": "string",
 			"title": "Client secret",
 			"description": "Application client secret. Required unless the credentials come from a connection.",
-			"secret": true,
-			"env": "ROCKETRIDE_SHAREPOINT_CLIENT_SECRET"
+			"secret": true
 		},
 		//
 		//	THE CONNECTION'S OWN THREE FIELDS, which are NOT the node's
@@ -84,8 +83,7 @@
 		//	record is unchanged.
 		//
 		//	No "env" on the secret: a connection's field takes its value from
-		//	the connection, never from the engine's environment. The node's
-		//	own setting above keeps its variable.
+		//	the connection, never from the engine's environment.
 		//
 		"sharepoint.tenant": {
 			"type": "string",
