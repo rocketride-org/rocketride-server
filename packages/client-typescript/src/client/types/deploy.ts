@@ -45,16 +45,6 @@ export interface DeployActor {
 	email?: string;
 }
 
-/**
- * The actor of a failure row: the engine itself, which has no user, so
- * `userId` is null there. A type of its own, so `DeployActor` keeps its shape.
- */
-export interface DeployFailureActor {
-	userId?: string | null;
-	display?: string;
-	email?: string;
-}
-
 /** One immutable registry version of a project's pipeline. */
 export interface DeployArtifact {
 	version?: number;
@@ -228,8 +218,8 @@ export interface DeployFailure {
 	teamId?: string;
 	/** The version that failed. */
 	version?: number;
-	/** The engine itself: a failure row has no human actor (its `userId` is null). */
-	actor?: DeployFailureActor;
+	/** The engine itself: a failure row has no human actor. */
+	actor?: DeployActor;
 	data?: DeployFailureData;
 }
 
