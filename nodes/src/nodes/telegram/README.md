@@ -62,7 +62,7 @@ reads each one with a default. This is what this node sends.
 
 On `image`, `audio` or `video`, for each file it ingests:
 
-- `source_mime` — the emitted stream's own mime type; the file, as Telegram typed it
+- `source_mime` — the emitted stream's own mime type; the file's type as Telegram sends it, else this node's default for that kind of file (`audio/ogg` for a voice message, `image/jpeg` for a photo, and so on)
 - `size` — the stream's byte length; always known: the file is downloaded before it is sent
 - `origin` — how the stream came about; always `ingested`
 - `stream_index` — which stream of this object, on this lane, counting from 0; always 0: each file is its own object, so it is that object's only stream

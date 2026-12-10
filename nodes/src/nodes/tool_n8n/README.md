@@ -137,7 +137,7 @@ On whichever of `image`, `audio` or `video` the returned mime names:
 - `source_mime` — the emitted stream's own mime type; the mime the workflow returned
 - `size` — the stream's byte length; always known: the bytes are complete before they are sent
 - `origin` — how the stream came about; always `generated`
-- `stream_index` — which stream of this object, on this lane, counting from 0; the lane's count: one run can return several files
+- `stream_index` — which stream of this object, on this lane, counting from 0; the lane's count. One run emits at most one binary stream, so a number above 0 means this object was flushed more than once
 
 ## Upstream docs
 

@@ -55,7 +55,7 @@ On `image`, `audio` or `video`, for each media stream it extracts from a documen
 - `source_mime` — the emitted stream's own mime type; the embedded stream, as Tika detected it
 - `container_mime` — the mime type of the document it was extracted from
 - `resource_name` — the name the stream had inside its container; the container's relationship id instead when it names no file, so this may be an id rather than a filename, and absent when it is neither
-- `origin` — how the stream came about; `extracted`, except on the path where a parser calls in with no media detail at all (the Aspose PDF parser): that `BEGIN` carries the stream's mime and its number and nothing else
+- `origin` — how the stream came about; `extracted` for media taken out of a document, and `ingested` when the dropped file IS the media (a standalone image, audio or video), which also sends no `container_mime` because there is no container. Absent altogether on the path where a parser calls in with no media detail (the Aspose PDF parser): that `BEGIN` carries the stream's mime and its number and nothing else
 - `stream_index` — which stream of this object, on this lane, counting from 0; counted per lane across the whole document, embedded documents included
 - `width` — pixel width; as Tika reports it, absent when it does not
 - `height` — pixel height; as Tika reports it

@@ -50,14 +50,15 @@ On the `image` lane, for the annotated image, as JPEG:
 - `source_mime` — the emitted stream's own mime type; the mime this node encodes to
 - `size` — the stream's byte length; always known: the image is encoded before it is sent
 - `origin` — how the stream came about; always `extracted`
-- `stream_index` — one more than the number the inbound stream carried, because this node forwards that stream on and emits its own beside it. It is NOT a count of this lane's streams: with inbound streams 0 and 1 the lane carries 0 and 1 forwarded and 1 and 2 emitted, so the number 1 appears twice and a consumer cannot use it alone to tell two streams apart. When the inbound stream named no number — nothing requires it to — this node falls back to its own count of what it has emitted on this lane, starting at 0
+- `stream_index` — one more than the number the inbound stream carried, because this node forwards that stream on and emits its own beside it. It is NOT a count of this lane's streams: with inbound streams 0 and 1 the lane carries 0 and 1 forwarded and 1 and 2 emitted, so the number 1 appears twice and a consumer cannot use it alone to tell two streams apart. When the inbound stream named no number — nothing requires it to — this node falls back to a count of its own, which counts only the streams it had to number this way: an inbound 0 followed by an unnumbered stream gives 1 and then 0
 - `width` — pixel width; best-effort, read from the bytes
 - `height` — pixel height; best-effort, read from the bytes
 - `name` — a name for this output; the input's name, kept; else derived from the object
 
 A description this node received is nested under `source`, exactly as its producer sent
 it: nothing is filtered out of it. The chain goes as deep as the pipeline is long, and
-a key in there is that producer's statement about its own stream, not this node's.
+a key in there is that producer's statement about its own stream, not this node's. A
+stream that arrived with no description, or with an empty one, gets no `source` key at all.
 
 ## Upstream docs
 

@@ -289,7 +289,7 @@ reads each one with a default. This is what this node sends.
 
 On `image`, `audio` or `video`, for each attachment it ingests:
 
-- `source_mime` — the emitted stream's own mime type; the attachment, as Discord typed it
+- `source_mime` — the emitted stream's own mime type; the attachment's type, normalised, and guessed from its filename when Discord sends none
 - `size` — the stream's byte length; always known: the attachment is downloaded before it is sent
 - `origin` — how the stream came about; always `ingested`
 - `stream_index` — which stream of this object, on this lane, counting from 0; always 0: each attachment is its own object, so it is that object's only stream

@@ -161,11 +161,12 @@ On the `image` lane, for each frame it extracts:
 - `stream_index` — which stream of this object, on this lane, counting from 0; the lane's own count, so it keeps counting if this node ever sends anything else
 - `width` — pixel width; best-effort: absent when the frame cannot be read
 - `height` — pixel height; best-effort: absent when the frame cannot be read
-- `name` — a name for this output; `<stem>.frame<N>.png`, from the video's own name or from the object; absent when nothing names either
+- `name` — a name for this output; `<stem>.frame<N>.png`, where the stem is the video's `resource_name` or else this object's own path — never the inbound `name`, which is an upstream hop's output name. Absent when neither names the source
 
 A description this node received is nested under `source`, exactly as its producer sent
 it: nothing is filtered out of it. The chain goes as deep as the pipeline is long, and
-a key in there is that producer's statement about its own stream, not this node's.
+a key in there is that producer's statement about its own stream, not this node's. A
+stream that arrived with no description, or with an empty one, gets no `source` key at all.
 
 ## Upstream docs
 

@@ -74,11 +74,12 @@ On the `image` lane, for each thumbnail:
 - `stream_index` — which stream of this object, on this lane, counting from 0; the lane's count
 - `width` — pixel width
 - `height` — pixel height
-- `name` — a name for this output; the input's name, kept
+- `name` — a name for this output; the input's name where it had one, else a `.png` name derived from this object's path. Absent when neither names it
 
 A description this node received is nested under `source`, exactly as its producer sent
 it: nothing is filtered out of it. The chain goes as deep as the pipeline is long, and
-a key in there is that producer's statement about its own stream, not this node's.
+a key in there is that producer's statement about its own stream, not this node's. A
+stream that arrived with no description, or with an empty one, gets no `source` key at all.
 
 ## Upstream docs
 

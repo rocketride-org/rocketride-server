@@ -323,13 +323,13 @@ reads each one with a default. This is what this node sends.
 
 On `audio`, `video` or `image`, for whatever the provider returns:
 
-- `source_mime` — the emitted stream's own mime type; as the provider typed it
+- `source_mime` — the emitted stream's own mime type; this node's own, not the provider's declared type: fixed for audio and video, and for an image taken from the result URL's extension, defaulting to PNG
 - `size` — the stream's byte length; always known: the result is complete before it is sent
 - `origin` — how the stream came about; always `generated`
 - `stream_index` — which stream of this object, on this lane, counting from 0; the lane's count
-- `duration` — playing time in seconds; as the provider reports it; absent when it does not
-- `width` — pixel width; as the provider reports it
-- `height` — pixel height; as the provider reports it
+- `duration` — playing time in seconds; MEASURED from the downloaded bytes, not taken from the provider, and absent when it cannot be read or does not apply
+- `width` — pixel width; measured the same way, and absent the same way
+- `height` — pixel height; the same
 - `format` — container or codec short name; for audio, `mp3`
 - `name` — a name for this output; the job id with the kind's extension, on the `audio` and `video` lanes. The image path sends none, so its name is derived from the object
 
