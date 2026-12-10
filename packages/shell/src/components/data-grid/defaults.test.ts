@@ -73,7 +73,7 @@ test('with no minimum declared, only a width crushed to 40 px is raised, capped 
 
 test('group children are floored, and the stored blob is not mutated', () => {
 	const saved = [{ title: 'G', columns: [{ field: 'a', width: 40 }] }];
-	const out = floorSavedWidths(saved, [{ title: 'A', field: 'a', minWidth: 100 }]);
+	const out = floorSavedWidths(saved, [{ title: 'G', columns: [{ title: 'A', field: 'a', minWidth: 100 }] }]);
 	assert.deepEqual(out, [{ title: 'G', columns: [{ field: 'a', width: 100 }] }]);
 	assert.equal(saved[0].columns[0].width, 40);
 });
@@ -83,6 +83,14 @@ test('the floor reads options.columns over the columns prop, and columnDefaults.
 	const prop = [{ title: 'A', field: 'a', minWidth: 100 }];
 	assert.deepEqual(readSavedWidths(saved, prop, { columns: [{ title: 'A', field: 'a', minWidth: 20 }] }), [{ field: 'a', width: 60 }]);
 	assert.deepEqual(readSavedWidths(saved, prop, undefined), [{ field: 'a', width: 100 }]);
-	assert.deepEqual(readSavedWidths([{ field: 'a', width: 40 }], [{ title: 'A', field: 'a' }], { columnDefaults: { minWidth: 90 } }), [{ field: 'a', width: 90 }]);
+	const cols = [
+		{ title: 'A', field: 'a', minWidth: 50 },
+		{ title: 'B', field: 'b' },
+	];
+	const crushed = ['a', 'b'].map((field) => ({ field, width: 40 }));
+	assert.deepEqual(readSavedWidths(crushed, cols, { columnDefaults: { minWidth: 90 } }), [
+		{ field: 'a', width: 50 },
+		{ field: 'b', width: 90 },
+	]);
 	assert.equal(readSavedWidths(false, prop), false);
 });
