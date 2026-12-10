@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from rocketlib import debug
 from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.cuda_utils import model_gpu_gb
-from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..base import BaseLoader, get_model_server_address, ModelClient, refusing_remote_code, remote_code_allowed
 from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.transformers')
@@ -122,8 +122,9 @@ class TransformersLoader(BaseLoader):
         from transformers import AutoModel
         from ai.common.torch import torch
 
-        # Enable trust_remote_code by default (can be overridden via kwargs)
-        kwargs.setdefault('trust_remote_code', True)
+        # A model's own repository code runs only for an id the operator names (RR_TRUSTED_MODEL_CODE); a
+        # caller's own flag is not read
+        kwargs['trust_remote_code'] = remote_code_allowed(model_name)
 
         logger.info(f'Loading Transformers model {model_name}...')
 
@@ -137,7 +138,8 @@ class TransformersLoader(BaseLoader):
 
         if allocate_gpu:
             # === SERVER MODE: CPU-first loading ===
-            model = ModelClass.from_pretrained(model_name, **kwargs)
+            with refusing_remote_code(model_name):
+                model = ModelClass.from_pretrained(model_name, **kwargs)
             model.eval()
 
             # Load tokenizer/processor
@@ -160,7 +162,8 @@ class TransformersLoader(BaseLoader):
                 device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
             # Load directly to device
-            model = ModelClass.from_pretrained(model_name, **kwargs)
+            with refusing_remote_code(model_name):
+                model = ModelClass.from_pretrained(model_name, **kwargs)
             model = model.to(device)
             model.eval()
 
@@ -194,8 +197,9 @@ class TransformersLoader(BaseLoader):
         from transformers import pipeline as hf_pipeline
         from ai.common.torch import torch
 
-        # Enable trust_remote_code by default (can be overridden via kwargs)
-        kwargs.setdefault('trust_remote_code', True)
+        # A model's own repository code runs only for an id the operator names (RR_TRUSTED_MODEL_CODE); a
+        # caller's own flag is not read
+        kwargs['trust_remote_code'] = remote_code_allowed(model_name)
 
         if allocate_gpu:
             # === SERVER MODE: Estimate, allocate, load ===
@@ -206,7 +210,8 @@ class TransformersLoader(BaseLoader):
             logger.info(f'Allocated GPU {gpu_index} ({device}) for pipeline {task}/{model_name}')
 
             # Load pipeline directly to GPU
-            pipe = hf_pipeline(task=task, model=model_name, device=gpu_index, **kwargs)
+            with refusing_remote_code(model_name):
+                pipe = hf_pipeline(task=task, model=model_name, device=gpu_index, **kwargs)
         else:
             # === LOCAL MODE ===
             if device is None:
@@ -219,7 +224,8 @@ class TransformersLoader(BaseLoader):
                 elif device == 'cuda':
                     device = 0
 
-            pipe = hf_pipeline(task=task, model=model_name, device=device, **kwargs)
+            with refusing_remote_code(model_name):
+                pipe = hf_pipeline(task=task, model=model_name, device=device, **kwargs)
             gpu_index = device if device >= 0 else -1
             memory_gb = TransformersLoader._estimate_memory(model_name, task=task)
 
