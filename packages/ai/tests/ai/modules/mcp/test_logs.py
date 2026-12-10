@@ -1,5 +1,6 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
 import asyncio
+import json
 
 import pytest
 
@@ -223,10 +224,30 @@ async def test_log_trace_returns_summary_and_events(fake_engine):
 
 
 @pytest.mark.asyncio
-async def test_log_trace_requires_begin_seq(fake_engine):
-    result = await logs._log_trace(fake_engine, None, {'projectId': 'p1', 'source': 's1'})
+@pytest.mark.parametrize(
+    ('scope', 'invalid', 'message'),
+    [
+        ({}, {}, 'beginSeq is required'),
+        ({'teamId': 't1'}, {}, 'beginSeq is required'),
+        ({}, {'beginSeq': 'wrong'}, 'beginSeq must be an integer'),
+    ],
+)
+async def test_log_trace_bad_begin_seq_gives_a_retry_example(fake_engine, scope, invalid, message):
+    address = {'projectId': 'p1', 'source': 's1', **scope}
+    result = await logs._log_trace(fake_engine, None, {**address, **invalid})
+    assert result['message'] == message
     assert result['ok'] is False
     assert result['error_type'] == 'BadRequest'
+    assert 'log_traces' in result['hint']
+    assert not fake_engine.log_calls
+
+    example = json.loads(result['hint'].splitlines()[-1])
+    assert example['name'] == 'log_trace'
+    assert isinstance(example['arguments']['beginSeq'], int)
+    retry = await _registry().handler(example['name'])(fake_engine, None, example['arguments'])
+    assert retry['ok'] is True
+    assert retry['context'] == address
+    assert retry['beginSeq'] == example['arguments']['beginSeq']
 
 
 @pytest.mark.asyncio

@@ -295,7 +295,8 @@ async def test_send_files_calls_seam_with_files_then_token_order(fake_engine):
 def test_register_all_includes_run_dropper_pipe():
     registry = ToolRegistry()
     register_all(registry)
-    assert 'run_dropper_pipe' in set(registry.names())
+    tool = next(tool for tool in registry.tools() if tool.name == 'run_dropper_pipe')
+    assert 'file parts only' in tool.description
 
 
 @pytest.mark.asyncio
