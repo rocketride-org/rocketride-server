@@ -508,6 +508,45 @@ def test_a_secret_field_dropped_through_a_base_is_seen(tmp_path):
     assert rules(root, secrets={'thing': ['apikey']}) == ['secret']
 
 
+def _with_ca(name='caCertificate', **field):
+    """A right form with one more field, ``thing.<name>``, defined as ``field``."""
+    service = form(properties=['thing.key', f'thing.{name}'])
+    service['propertyDefinitions'][f'thing.{name}'] = field
+    return service
+
+
+@pytest.mark.parametrize('name', ['caCertificate', 'sslrootcert', 'serverCa'])
+def test_a_ca_field_marked_ca_on_plain_text_is_right(tmp_path, name):
+    """The marker the server finds a CA field by, on a text field, whatever the field is called."""
+    service = _with_ca(name, type='string', title='CA', format='textarea', role='ca')
+    root = write_tree(tmp_path, {'a_node/services.json': service})
+
+    assert rules(root) == []
+
+
+@pytest.mark.parametrize('name', ['caCertificate', 'sslrootcert'])
+def test_a_ca_field_without_the_marker_is_refused(tmp_path, name):
+    """The server's 64 KB and PEM check finds a CA field by the marker: one left unmarked would go unchecked."""
+    root = write_tree(tmp_path, {'a_node/services.json': _with_ca(name, type='string', title='CA', format='textarea')})
+
+    assert rules(root) == ['ca-role']
+
+
+@pytest.mark.parametrize(
+    'field',
+    [
+        {'type': 'string', 'title': 'CA', 'role': 'ca', 'secret': True},
+        {'type': 'array', 'title': 'CA', 'role': 'ca'},
+        {'type': 'string', 'title': 'CA', 'role': 'client'},
+    ],
+    ids=['secret', 'not text', 'another role'],
+)
+def test_the_marker_is_ca_and_sits_only_on_plain_text(tmp_path, field):
+    root = write_tree(tmp_path, {'a_node/services.json': _with_ca('caCertificate', **field)})
+
+    assert rules(root) == ['ca-role']
+
+
 def test_a_secret_flag_the_central_file_would_lend_does_not_count(tmp_path):
     """
     A flag lent by the central file's definition of the same name is not the form's own.

@@ -184,7 +184,7 @@ export function useTemplateInstantiator() {
 				// Non-configurable definitions never need configuration.
 				const service = servicesJson?.[provider];
 				const config = constantMarkers(service);
-				const formDataValid = hasConfigurableSchema(service) ? validateConfig(service, config).length === 0 : true;
+				const formDataValid = hasConfigurableSchema(service) ? validateConfig(service, config, provider).length === 0 : true;
 
 				if (!formDataValid) unconfiguredCount++;
 

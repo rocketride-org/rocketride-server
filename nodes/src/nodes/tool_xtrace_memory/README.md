@@ -54,11 +54,6 @@ of the xTrace type: add one in Settings → Agent Connections with your xTrace A
 deployment and is used in place of the region. The node fetches its key when the
 pipeline starts; `ROCKETRIDE_XTRACE_APIKEY` is not read. A pipeline started with no connection chosen for
 the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
-A pipe saved before connections existed still opens: the `api_key` it stored is dropped
-when it is converted, and the `org_id` and `base_url` it stored are named in warnings so
-the connection chosen holds that org id and reaches that endpoint: the Production region
-for production, the Staging region for staging, and that endpoint as its custom endpoint
-for any other.
 
 ### Errors
 

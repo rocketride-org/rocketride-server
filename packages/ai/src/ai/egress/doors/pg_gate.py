@@ -922,12 +922,12 @@ def _whole(params: Dict[str, str], name: str, low: int, high: int) -> Optional[i
     return value
 
 
-#: The operator's CA bundles, read once (``trust.operator_roots``): trusted beside the system's roots.
+#: The operator's CA certificates (RR_OUTBOUND_CA_FILE), read once (``trust.operator_roots``): trusted beside the system's roots.
 _ROOTS: Optional[OperatorRoots] = None
 
 
 def _operator_roots() -> OperatorRoots:
-    """The operator's CA bundles, read once; none when they do not load (the service checked them at its start)."""
+    """The operator's CA certificates, read once; none when they do not load (the service checked them at its start)."""
     global _ROOTS
     if _ROOTS is None:
         try:

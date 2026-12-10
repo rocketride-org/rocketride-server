@@ -1070,7 +1070,7 @@ async def test_a_request_waiting_for_its_engine_when_a_restart_moves_the_spec_is
     await sharing._idle_out(ts, clock)
     assert control.dormant
 
-    async def slow_acquire(key, build, hold):
+    async def slow_acquire(key, build, hold, address=''):
         """The start gate, with a restart landing while the request waits in it."""
         # The restart lands while this request is in the start gate
         await _restart(ts, control, _rewired())
@@ -1710,9 +1710,11 @@ async def test_a_restart_while_an_idle_expiry_stops_the_engine_is_refused_and_th
         await _restart(ts, control, _pipeline())
     assert err.value.code == TaskError.STOPPED and not control.moved
 
-    # Released, the pass ends at once, the control removed and its engine the only one stopped or waited on
+    # Released, the pass and its stop, which runs as a task of its own (_ttl_stop), end at once: the control
+    # removed and its engine the only one stopped or waited on
     held.gate.set()
     await asyncio.wait_for(cycle, 5)
+    await asyncio.wait_for(asyncio.gather(*ts._ttl_stops), 5)
     assert held.stopped == [(engine, 'ttl')] and held.waited == [engine]
     assert control.key not in ts._task_control
 
@@ -3065,6 +3067,54 @@ async def test_another_persons_restart_names_the_request_fields_it_ignored(catal
     logged = [str(call.args[0]) for call in ts.debug_message.call_args_list if 'kept its own' in str(call.args[0])]
     assert len(logged) == 1 and 'pipelineTraceLevel' in logged[0]
     assert not any(value in logged[0] for value in ('loud', '--beta', 'full'))
+    # And the env names it did not apply, by name
+    assert result['droppedEnv'] == [TONE]
+
+
+def _dropped_lines(ts) -> list:
+    """The server's log lines naming a restart's dropped env names."""
+    return [
+        str(call.args[0]) for call in ts.debug_message.call_args_list if 'without the env values' in str(call.args[0])
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_restart_of_a_team_deployments_run_names_the_env_names_it_dropped(catalog, engines):
+    """A team deployment's run takes no caller values: its own person's restart drops every name sent, and says so."""
+    ts = _server()
+    control = await _team_run(ts, _pipeline())
+    before = dict(control.env)
+
+    result = await _restart_as(ts, control, _pipeline(), _person('user-a'), env={TONE: 'loud', 'PLAIN_NAME': 'quiet'})
+
+    assert result['droppedEnv'] == ['PLAIN_NAME', TONE] and 'ignored' not in result
+    assert control.env == before and TONE not in control.env
+    # The log names them, and quotes no value
+    [line] = _dropped_lines(ts)
+    assert TONE in line and 'PLAIN_NAME' in line and 'loud' not in line and 'quiet' not in line
+
+
+@pytest.mark.asyncio
+async def test_a_spec_restart_names_only_the_names_outside_the_namespace(catalog, engines):
+    """A spec run's own restart applies its ROCKETRIDE_* values; a name outside the namespace is dropped, named."""
+    ts = _server()
+    control = await _start_toned(ts)
+
+    result = await _restart(ts, control, _toned(), env={TONE: 'warm', 'PLAIN_NAME': 'quiet'})
+
+    assert control.env == {TONE: 'warm'}
+    assert result['droppedEnv'] == ['PLAIN_NAME']
+    assert 'quiet' not in str(result) and 'quiet' not in ' '.join(_dropped_lines(ts))
+
+
+@pytest.mark.asyncio
+async def test_a_spec_restart_that_applies_every_name_names_none(catalog, engines):
+    ts = _server()
+    control = await _start_toned(ts)
+
+    result = await _restart(ts, control, _toned(), env={TONE: 'warm'})
+
+    assert control.env == {TONE: 'warm'} and 'droppedEnv' not in result and _dropped_lines(ts) == []
 
 
 @pytest.mark.asyncio

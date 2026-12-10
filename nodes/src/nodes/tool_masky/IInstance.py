@@ -129,9 +129,7 @@ class IInstance(IInstanceBase):
     def invoke(self, param: Any) -> Any:  # noqa: ANN401
         driver = self._driver()
         if driver is None:
-            raise RuntimeError(
-                'tool_masky: driver not initialized. Set the API key on the node or in ROCKETRIDE_MASKY_KEY'
-            )
+            raise RuntimeError("tool_masky: driver not initialized. Set the node's API Key")
         return driver.handle_invoke(param)
 
     # ------------------------------------------------------------------
@@ -165,9 +163,7 @@ class IInstance(IInstanceBase):
         driver = self._driver()
         settings = self._call_settings()
         if driver is None:
-            raise RuntimeError(
-                'tool_masky: driver not initialized. Set the API key on the node or in ROCKETRIDE_MASKY_KEY'
-            )
+            raise RuntimeError("tool_masky: driver not initialized. Set the node's API Key")
         action = settings.get('action', 'talking_head')
 
         if action == 'talking_head':
