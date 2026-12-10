@@ -1193,6 +1193,13 @@ class DeployCommands(_DeployBase):
                 if isinstance(number, int) and await self._may_read_artifact(org_id, project_id, number):
                     readable.append(number)
 
+        # A version filter the caller sent narrows the readable versions; it never widens them, and the readable
+        # list never replaces it
+        asked = (args.get('filters') or {}).get('version')
+        if asked is not None:
+            wanted = set(asked) if isinstance(asked, (list, tuple, set)) else {asked}
+            readable = [number for number in readable if number in wanted]
+
         # Step 2: those versions' failure rows, paged in the backend. A caller who may read none gets an empty page
         filters = {**(args.get('filters') or {}), 'action': FAILURE_ACTION, 'version': readable}
         if readable:
