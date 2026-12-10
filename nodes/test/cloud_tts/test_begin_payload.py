@@ -67,7 +67,15 @@ def test_the_clip_describes_itself_on_begin():
     # the engine used to wrap a node's bare fields in one of its own
     said = json.loads(bytes(payload).decode('utf-8'))
     assert said['type'] == 'AudioStream', 'the BEGIN carries no audio descriptor'
-    assert said['metadata'] == {'origin': 'generated', 'size': 6, 'format': 'mpeg', 'stream_index': 0}
+    # `source_mime` is the stream's own mime, which the engine used to fill in from the
+    # BEGIN mime; the producer states it now, and it matches the mime above
+    assert said['metadata'] == {
+        'origin': 'generated',
+        'size': 6,
+        'source_mime': 'audio/mpeg',
+        'format': 'mpeg',
+        'stream_index': 0,
+    }
 
     # The bytes still go out on their own write, and the clip ends
     assert capture.audio[1][0] == 1 and capture.audio[1][2] == b'abcdef'

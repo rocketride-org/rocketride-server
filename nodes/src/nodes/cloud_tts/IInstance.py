@@ -61,6 +61,7 @@ class IInstance(IInstanceBase):
                 audio_begin_payload(
                     None,
                     size=len(raw),
+                    source_mime=mime,
                     format=(mime.rsplit('/', 1)[-1] or None),
                     origin='generated',
                     stream_index=next_stream_index(self, 'audio'),

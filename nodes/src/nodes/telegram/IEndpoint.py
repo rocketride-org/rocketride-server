@@ -631,7 +631,9 @@ class IEndpoint(IEndpointBase):
                 pipe.writeImage(
                     AVI_ACTION.BEGIN,
                     mime_type,
-                    image_begin_payload(None, size=len(file_data), origin='ingested', stream_index=0),
+                    image_begin_payload(
+                        None, size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
                 )
                 pipe.writeImage(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeImage(AVI_ACTION.END, mime_type)
@@ -639,7 +641,9 @@ class IEndpoint(IEndpointBase):
                 pipe.writeAudio(
                     AVI_ACTION.BEGIN,
                     mime_type,
-                    audio_begin_payload(None, size=len(file_data), origin='ingested', stream_index=0),
+                    audio_begin_payload(
+                        None, size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
                 )
                 pipe.writeAudio(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeAudio(AVI_ACTION.END, mime_type)
@@ -647,7 +651,9 @@ class IEndpoint(IEndpointBase):
                 pipe.writeVideo(
                     AVI_ACTION.BEGIN,
                     mime_type,
-                    video_begin_payload(None, size=len(file_data), origin='ingested', stream_index=0),
+                    video_begin_payload(
+                        None, size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
                 )
                 pipe.writeVideo(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeVideo(AVI_ACTION.END, mime_type)

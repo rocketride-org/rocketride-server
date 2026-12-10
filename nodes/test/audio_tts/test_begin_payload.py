@@ -83,7 +83,7 @@ def _begin(capture):
 
 
 def test_the_clip_describes_itself_on_begin(tmp_path):
-    """Size, format and the stream's number; no identity, which is the object's."""
+    """Size, mime, format and the stream's number; no identity, which is the object's."""
     capture = _Capture()
     node = _instance(tmp_path, capture)
 
@@ -91,7 +91,15 @@ def test_the_clip_describes_itself_on_begin(tmp_path):
 
     mime, payload = _begin(capture)
     assert mime == 'audio/wav'
-    assert payload == {'origin': 'generated', 'size': 10, 'format': 'wav', 'stream_index': 0}
+    # `source_mime` is the stream's own mime, which the engine used to fill in from the
+    # BEGIN mime; the producer states it now, and it matches the mime above
+    assert payload == {
+        'origin': 'generated',
+        'size': 10,
+        'source_mime': 'audio/wav',
+        'format': 'wav',
+        'stream_index': 0,
+    }
 
     # The bytes still go out on their own write, and the clip ends
     assert capture.audio[1][0] == 1 and capture.audio[1][2] == b'0123456789'

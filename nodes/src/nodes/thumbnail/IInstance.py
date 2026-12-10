@@ -32,6 +32,7 @@ from ai.common.avi.descriptor import (
     forward_enriched_image,
     current_object_path,
     inherited_or_derived_name,
+    next_stream_index,
 )
 from .IGlobal import IGlobal
 
@@ -148,6 +149,7 @@ class IInstance(IInstanceBase):
                     image_bytes,
                     width=thumbnail.width,
                     height=thumbnail.height,
+                    stream_index=next_stream_index(self, 'image'),
                 )
 
             # Clear the image data to free memory

@@ -1123,19 +1123,19 @@ class DataConn(DAPConn):
             pipe.writeAudio(
                 AVI_ACTION.BEGIN,
                 mime_type,
-                audio_begin_payload(None, size=size, origin='ingested', stream_index=0),
+                audio_begin_payload(None, size=size, source_mime=mime_type, origin='ingested', stream_index=0),
             )
         elif lane == 'video':
             pipe.writeVideo(
                 AVI_ACTION.BEGIN,
                 mime_type,
-                video_begin_payload(None, size=size, origin='ingested', stream_index=0),
+                video_begin_payload(None, size=size, source_mime=mime_type, origin='ingested', stream_index=0),
             )
         elif lane == 'image':
             pipe.writeImage(
                 AVI_ACTION.BEGIN,
                 mime_type,
-                image_begin_payload(None, size=size, origin='ingested', stream_index=0),
+                image_begin_payload(None, size=size, source_mime=mime_type, origin='ingested', stream_index=0),
             )
         elif lane == 'raw':
             # Initialize data stream with structured tags

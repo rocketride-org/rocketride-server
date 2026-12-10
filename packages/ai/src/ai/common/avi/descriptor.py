@@ -405,11 +405,28 @@ def current_object_path(owner: Any) -> Optional[str]:
 def next_stream_index(owner: Any, lane: str) -> int:
     """The producer's own number for the stream it is about to begin, from 0 per object.
 
-    WHOSE COUNT THIS IS. The engine used to number the streams of an object itself, per
-    lane, and could say nothing about them beyond the order they arrived in. The number
-    belongs to the producer: it knows that this is the third clip it has made for this
-    object, or the eighth frame, or the one and only stream it will send. A producer that
-    emits exactly one stream per object sends 0 and needs none of this.
+    THE RULE, which every producer of a media stream follows and which is stated here
+    once: ``stream_index`` counts PER OBJECT and PER LANE, from 0, IN THE ORDER THE
+    PRODUCER BEGINS THE STREAMS. A document's embedded media is counted as one sequence
+    however deeply it was nested - a picture found inside an embedded package is the
+    object's next picture, not another first one. That is what the engine's three
+    per-object counters did, and a receiver reading "which stream of this object is this"
+    is owed the same answer from the producer now that the producer says it.
+
+    Two cases hold the rule, one per producer language:
+    ``test_descriptor.py`` for this helper, and ``TestMediaDescriptorPayload`` for the
+    parse node's Java extractor, including the nested-document case.
+
+    WHOSE COUNT THIS IS. The engine could say nothing about these streams beyond the order
+    they arrived in. The number belongs to the producer: it knows that this is the third
+    clip it has made for this object, or the eighth frame, or the one and only stream it
+    will send. A producer that emits exactly one stream per object still asks - the answer
+    is 0, which is what the engine gave it - rather than writing a 0 of its own, because a
+    node that later emits anything else on that lane would then number two streams alike.
+
+    IT IS NOT A DOMAIN ORDINAL. A frame number or a crop number counts something else:
+    scan_cropper emits its crops AND the untouched scan on the one image lane, so its crop
+    ordinal and its stream numbers part company at the first scan it forwards.
 
     The count is kept on the caller, under one private attribute, and starts again when
     the object changes - the number answers "which stream of THIS object", so it cannot
@@ -492,6 +509,7 @@ def image_begin_payload(
     descriptor: Optional[Doc],
     *,
     size: Optional[int],
+    source_mime: Optional[str] = None,
     width: Optional[int] = None,
     height: Optional[int] = None,
     name: Optional[str] = None,
@@ -519,6 +537,14 @@ def image_begin_payload(
         height: The emitted image height in pixels (omitted when None).
         name: The output's derived name (omitted when None).
         origin: How the image entered this hop; defaults to ``'extracted'``.
+        source_mime: The emitted stream's OWN mime, the one the producer passes to
+            ``writeImage`` beside this payload. The engine used to fill this in from the
+            ``BEGIN`` mime when the producer sent none, so a producer that knows its mime
+            - which is every caller, since it must pass one to the writer - states it
+            here instead. Omitted when None.
+        stream_index: Which stream of this object, on this lane, from 0. A producer that
+            emits more than one stream per object must pass it (``next_stream_index``
+            counts for it); the engine's per-object counters used to.
 
     Returns:
         bytes: UTF-8 JSON enrichment for the image ``BEGIN``.
@@ -529,6 +555,7 @@ def image_begin_payload(
         size=size,
         origin=origin,
         name=name,
+        source_mime=source_mime,
         width=width,
         height=height,
         stream_index=stream_index,
@@ -544,6 +571,7 @@ def forward_enriched_image(
     width: Optional[int] = None,
     height: Optional[int] = None,
     origin: str = 'extracted',
+    stream_index: Optional[int] = None,
 ) -> None:
     """Emit a one-to-one transformed image with nested source provenance.
 
@@ -560,12 +588,24 @@ def forward_enriched_image(
         width: Output width in pixels; best-effort decoded from ``image_bytes`` when None.
         height: Output height in pixels; best-effort decoded from ``image_bytes`` when None.
         origin: How the image entered this hop; defaults to ``'extracted'``.
+        stream_index: Which stream of this object, on this lane, from 0. Passed by a node
+            that emits more than one image per object (``next_stream_index`` counts for
+            it); omitted by a one-to-one transform, which emits exactly one.
     """
     if width is None or height is None:
         width, height = image_dims(image_bytes)
     name = inherited_or_derived_name(descriptor, ext=_ext_for_mime(mime), fallback_path=current_object_path(instance))
+    # `source_mime` is filled in here rather than asked of the caller: this helper is
+    # handed the output mime already, and the engine used to fill it in from exactly that
     payload = image_begin_payload(
-        descriptor, size=len(image_bytes), width=width, height=height, name=name, origin=origin
+        descriptor,
+        size=len(image_bytes),
+        source_mime=mime,
+        width=width,
+        height=height,
+        name=name,
+        origin=origin,
+        stream_index=stream_index,
     )
     instance.writeImage(AVI_ACTION.BEGIN, mime, payload)
     instance.writeImage(AVI_ACTION.WRITE, mime, image_bytes)
@@ -595,6 +635,7 @@ def audio_begin_payload(
     descriptor: Optional[Doc],
     *,
     size: Optional[int] = None,
+    source_mime: Optional[str] = None,
     duration: Optional[float] = None,
     sample_rate: Optional[int] = None,
     channels: Optional[int] = None,
@@ -608,6 +649,8 @@ def audio_begin_payload(
     Args:
         descriptor: The input stream descriptor to project as ``source``, or None.
         size: The emitted clip's byte length; omit when the bytes are still streaming.
+        source_mime: The emitted stream's own mime, the one passed to ``writeAudio``
+            beside this payload; the engine used to fill it in. Omitted when None.
         duration: Playing time in seconds (omitted when None).
         sample_rate: Samples per second (omitted when None).
         channels: Channel count (omitted when None).
@@ -624,6 +667,7 @@ def audio_begin_payload(
         size=size,
         origin=origin,
         name=name,
+        source_mime=source_mime,
         duration=duration,
         sample_rate=sample_rate,
         channels=channels,
@@ -636,6 +680,7 @@ def video_begin_payload(
     descriptor: Optional[Doc],
     *,
     size: Optional[int] = None,
+    source_mime: Optional[str] = None,
     duration: Optional[float] = None,
     fps: Optional[float] = None,
     width: Optional[int] = None,
@@ -649,6 +694,8 @@ def video_begin_payload(
     Args:
         descriptor: The input stream descriptor to project as ``source``, or None.
         size: The emitted video's byte length; omit when the bytes are still streaming.
+        source_mime: The emitted stream's own mime, the one passed to ``writeVideo``
+            beside this payload; the engine used to fill it in. Omitted when None.
         duration: Playing time in seconds (omitted when None).
         fps: Frames per second (omitted when None).
         width: Frame width in pixels (omitted when None).
@@ -665,6 +712,7 @@ def video_begin_payload(
         size=size,
         origin=origin,
         name=name,
+        source_mime=source_mime,
         duration=duration,
         fps=fps,
         width=width,
@@ -685,6 +733,7 @@ def forward_enriched_audio(
     format: Optional[str] = None,
     name: Optional[str] = None,
     origin: str = 'generated',
+    stream_index: Optional[int] = None,
 ) -> None:
     """Emit a whole audio clip as one enriched stream.
 
@@ -706,10 +755,16 @@ def forward_enriched_audio(
         format: Container/codec short name.
         name: The output's name.
         origin: How the audio entered this hop; defaults to ``'generated'``.
+        stream_index: Which stream of this object, on this lane, from 0; omitted by a
+            producer that emits exactly one clip per object.
     """
+    # `source_mime` is filled in here, not asked of the caller: this helper already has
+    # the output mime, and the engine used to fill the key in from exactly that
     payload = audio_begin_payload(
         descriptor,
         size=len(audio_bytes),
+        source_mime=mime,
+        stream_index=stream_index,
         duration=duration,
         sample_rate=sample_rate,
         channels=channels,
@@ -734,6 +789,7 @@ def forward_enriched_video(
     height: Optional[int] = None,
     name: Optional[str] = None,
     origin: str = 'generated',
+    stream_index: Optional[int] = None,
 ) -> None:
     """Emit a whole video as one enriched stream.
 
@@ -751,10 +807,16 @@ def forward_enriched_video(
         height: Frame height in pixels.
         name: The output's name.
         origin: How the video entered this hop; defaults to ``'generated'``.
+        stream_index: Which stream of this object, on this lane, from 0; omitted by a
+            producer that emits exactly one video per object.
     """
+    # `source_mime` is filled in here, not asked of the caller: this helper already has
+    # the output mime, and the engine used to fill the key in from exactly that
     payload = video_begin_payload(
         descriptor,
         size=len(video_bytes),
+        source_mime=mime,
+        stream_index=stream_index,
         duration=duration,
         fps=fps,
         width=width,

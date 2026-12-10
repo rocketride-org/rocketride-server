@@ -34,6 +34,7 @@ from ai.common.avi.descriptor import (
     descriptor_from_payload,
     forward_enriched_image,
     image_begin_payload,
+    next_stream_index,
 )
 
 from .IGlobal import IGlobal
@@ -183,6 +184,11 @@ class IInstance(IInstanceBase):
         payload = image_begin_payload(
             self._source_descriptor,
             size=len(crop['data']),
+            source_mime=_OUTPUT_MIME,
+            # The LANE's count, not the crop's: this node also forwards the untouched
+            # scan on this same lane (_emit_original), so a crop ordinal would number
+            # two different streams the same
+            stream_index=next_stream_index(self, 'image'),
             width=crop['width'],
             height=crop['height'],
             name=name,
@@ -207,7 +213,13 @@ class IInstance(IInstanceBase):
         """
         if not wants_image or not source:
             return
-        forward_enriched_image(self.instance, self._source_descriptor, mimeType, source)
+        forward_enriched_image(
+            self.instance,
+            self._source_descriptor,
+            mimeType,
+            source,
+            stream_index=next_stream_index(self, 'image'),
+        )
 
     def _emit_report(self, decoded: bool, regions: list, wants_text: bool) -> None:
         """
