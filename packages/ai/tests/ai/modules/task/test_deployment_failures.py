@@ -230,9 +230,18 @@ def test_a_long_text_is_cut_at_a_line():
 
     clipped = failures.clip_text(text)
 
-    assert len(clipped) <= failures.TEXT_LIMIT + len(failures.TEXT_CUT)
+    assert len(clipped) <= failures.TEXT_LIMIT
     assert clipped.endswith('line of the trace' + failures.TEXT_CUT)
     assert failures.clip_text('short') == 'short'
+
+
+def test_a_cut_text_with_its_marker_stays_within_the_limit():
+    # Failing first: a text with no line break inside the limit was cut at TEXT_LIMIT and the marker added after it,
+    # so the row kept TEXT_LIMIT + len(TEXT_CUT) characters; the marker now counts inside the limit
+    clipped = failures.clip_text('x' * (failures.TEXT_LIMIT + 1000))
+
+    assert len(clipped) == failures.TEXT_LIMIT
+    assert clipped.endswith(failures.TEXT_CUT)
 
 
 # ============================================================================

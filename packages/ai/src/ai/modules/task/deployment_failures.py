@@ -95,12 +95,12 @@ def clip_text(text: Any) -> str:
         text: The text (anything; None is empty).
 
     Returns:
-        The text, cut with ``TEXT_CUT`` when it was longer.
+        The text, cut with ``TEXT_CUT`` when it was longer; the marker is counted inside the limit.
     """
     text = '' if text is None else str(text)
     if len(text) <= TEXT_LIMIT:
         return text
-    head = text[:TEXT_LIMIT]
+    head = text[: TEXT_LIMIT - len(TEXT_CUT)]
     line_end = head.rfind('\n')
     if line_end > 0:
         head = head[:line_end]
