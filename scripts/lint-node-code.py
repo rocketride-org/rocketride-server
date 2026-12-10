@@ -3990,6 +3990,7 @@ class FileLint:
         todo: List[Tuple[ast.AST, Optional[ast.AST]]] = [(method, None)]
         # Each scope is processed once: a definition listed by more than one walk is not read again
         queued: Set[int] = {id(method)}
+        in_comprehension: Dict[int, Set[str]] = {}
         while todo:
             scope, enclosing = todo.pop()
             nodes, names_declared, names_local = (mine, declared, local) if scope is method else bindings(scope)
@@ -3999,13 +4000,19 @@ class FileLint:
                 if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and id(sub) not in queued:
                     queued.add(id(sub))
                     todo.append((sub, scope))
+            # The names a comprehension's for clauses bind, for every node that comprehension runs in its own scope:
+            # there a name of that spelling is the comprehension's, never the module's
+            for node_id, names in comprehension_bound(scope).items():
+                in_comprehension.setdefault(node_id, set()).update(names)
 
         def declared_at(node: ast.AST) -> Set[str]:
             """The names the function whose own scope holds ``node`` declares global."""
             return scopes[id(owner.get(id(node), method))][0]
 
         def module_name_at(name: str, node: ast.AST) -> bool:
-            """Whether ``name`` read at ``node`` is the module's: no function from node's own out to the method binds it."""
+            """Whether ``name`` read at ``node`` is the module's: no comprehension or function around it binds it."""
+            if name in in_comprehension.get(id(node), ()):
+                return False
             scope: Optional[ast.AST] = owner.get(id(node), method)
             while scope is not None:
                 names_declared, names_local, scope_enclosing = scopes[id(scope)]
