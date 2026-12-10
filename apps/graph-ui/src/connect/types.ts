@@ -53,6 +53,18 @@ export interface ReadQueryResult {
 	truncated_by?: string | null;
 }
 
+/**
+ * What `get_query` answers: Cypher the node's LLM wrote and checked with
+ * EXPLAIN (`valid: true`), the Cypher it refused (`error`), or prose
+ * (`answer`). The node never runs the query.
+ */
+export interface GetQueryResult {
+	valid?: boolean;
+	query?: string;
+	error?: string;
+	answer?: string;
+}
+
 /** What a connect probe learned about a node. */
 export type GraphProbe =
 	| { kind: 'cypher'; dialect: CypherDialect }
@@ -70,4 +82,6 @@ export interface GraphSession {
 	dialect(): Promise<string | null>;
 	/** The node's `get_schema` answer, as sent. */
 	getSchema(): Promise<unknown>;
+	/** Ask the node's LLM to write Cypher for a question; nothing runs. */
+	getQuery(question: string): Promise<GetQueryResult>;
 }

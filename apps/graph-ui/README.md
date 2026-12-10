@@ -181,8 +181,39 @@ cleared style there always frees space; stored data no drawer shows, such as
 a connection left behind by a new address, never blocks a save. When more is
 stored than a drawer shows, the refusal says how many to delete or clear.
 
+## Query history and Ask
+
+**History** next to Styles opens a drawer listing the queries run on the
+connection, newest first, with when each ran and how it ended (rows and the
+node's row limit, the node's error, or an answer dropped by Stop waiting, a
+newer run or a connection change). **Open in editor**
+puts one back in the query box (asking first over text that has not been
+run); nothing runs until you press Run. **Recording** turns keeping runs on
+or off for the connection, and **Clear…** forgets them all.
+
+History is kept per connection in your workspace prefs on the server, under
+`graph.history`, and the recording switch under `graph.historyRecording`
+(written only when you flip it). Cypher is stored as typed, including literal
+values, never its results. A connection keeps the 100 newest runs, each
+with at most 8,192 characters of Cypher and 1,024 of error, and the whole key
+stays within 256 KB; past that the oldest runs are dropped and longer text is
+cut, rather than a run refused. A cut entry says so and cannot be opened,
+because it is not the query that ran. A run repeated straight after itself
+is kept once.
+
+**Ask** above the query box sends a question to the node's `get_query`
+tool. The node's LLM writes Cypher from the question and the node's schema
+(labels, property names and types, relationship types, and the graph
+description if set; no rows), and the node checks it with EXPLAIN without
+running it. Cypher the node accepts goes into the query box under a
+"Draft from Ask, not run." banner, which clears on the next edit, run or
+load; only Run sends it, as `read_query`, like anything typed. When the
+query box holds text that has not been run, the replace prompt shows the
+Cypher first, so it is seen even if you keep your text. Cypher the
+node refused, a prose answer, or a failed call (no LLM connected) is shown as
+the node's text and never loaded.
+
 ## Not here yet
 
 Expanding, collapsing and dismissing nodes, finding a path, inspecting a
-relationship on its own, query history, tabs, export and a write console are
-later work.
+relationship on its own, tabs, export and a write console are later work.

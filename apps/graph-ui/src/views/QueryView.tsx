@@ -37,6 +37,12 @@
 // the probe finds Cypher; when it cannot be read, completion offers clauses
 // only. Saved and Styles open the per-connection drawers kept in workspace
 // prefs; opening a saved query over text that has not been run asks first.
+// Every finished run is recorded through the runner's `record` hook
+// (recordedRunHooks) into History (userData/history.ts), which opens a past
+// run the same way. Ask sends a question to `get_query` and loads the Cypher
+// it returns the same way (askForDraft), under a banner, without running it:
+// only Run sends it, as read_query. When it would replace unrun text, the
+// prompt shows the Cypher, so it is seen even if the user keeps their text.
 // =============================================================================
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -44,23 +50,26 @@ import type { CSSProperties } from 'react';
 import { Banner, Button, ConfirmDialog, EmptyState, TabControl } from 'shell';
 import type { ViewMenu } from 'shell';
 import { RowInspector, announce, useStatementRunner } from 'shared/explorer';
+import { AskBar } from '../components/AskBar';
 import { CypherEditor } from '../components/CypherEditor';
 import type { CypherMark } from '../components/CypherEditor';
 import { GraphView } from '../components/GraphView';
+import { HistoryPanel } from '../components/HistoryPanel';
 import { ResultTable } from '../components/ResultTable';
 import { SavedQueriesPanel } from '../components/SavedQueriesPanel';
 import { StylesPanel } from '../components/StylesPanel';
 import { probeGraphEndpoint } from '../connect';
 import type { GraphEndpoint, GraphProbe } from '../connect';
 import type { ICompletionModel } from '../cypher/completion';
+import { ASK_DRAFT_HEADLINE, askDraftText } from '../graph/ask';
 import { failureMark, locateFailure } from '../graph/errorPosition';
 import { resolveResult, truncationText } from '../graph/results';
 import { inspectRow } from '../graph/rowInspect';
-import { graphRunHooks } from '../graph/runConfig';
 import { parseSchema } from '../graph/schemaView';
 import type { SchemaView } from '../graph/schemaView';
 import { useGraphEnv } from '../graphEnv';
 import { GraphIcon } from '../icons';
+import { emitRun, recordedRunHooks } from '../userData/history';
 
 const styles = {
 	root: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, padding: 16, gap: 12 } as CSSProperties,
@@ -120,8 +129,11 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	// The editor text now, so a failure is marked only in the text it was found in.
 	const queryRef = useRef(DEFAULT_QUERY);
 	const [mark, setMark] = useState<CypherMark | null>(null);
-	const [drawer, setDrawer] = useState<'saved' | 'styles' | null>(null);
-	const [pendingLoad, setPendingLoad] = useState<string | null>(null);
+	const [drawer, setDrawer] = useState<'saved' | 'styles' | 'history' | null>(null);
+	// A load waiting on the replace prompt, with the question when it came from Ask.
+	const [pendingLoad, setPendingLoad] = useState<{ cypher: string; asked: string | null } | null>(null);
+	// The question whose Cypher the editor holds, unedited and not yet run.
+	const [draft, setDraft] = useState<string | null>(null);
 	const [tab, setTab] = useState<'table' | 'graph'>('table');
 	// The grid row open in the inspector.
 	const [inspected, setInspected] = useState<number | null>(null);
@@ -151,7 +163,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	const completion = useMemo<ICompletionModel | null>(() => (dialect ? { schema, dialect } : null), [schema, dialect]);
 
 	const runner = useStatementRunner({
-		...graphRunHooks(session),
+		...recordedRunHooks(session, endpoint.key, emitRun),
 		canRun: () => session !== null && dialect !== null,
 		// read_query cannot write, so a newer run may replace the one in flight.
 		supersede: true,
@@ -181,6 +193,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 		queryRef.current = text;
 		setQuery(text);
 		setMark(null);
+		setDraft(null);
 	};
 
 	const run = (): void => {
@@ -189,28 +202,30 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 		if (!sent.trim() || (runner.running && sent === sentRef.current)) return;
 		sentRef.current = sent;
 		committed.current = sent;
+		setDraft(null);
 		void runner.runTargets([{ text: sent }]);
 	};
 
-	/** Open a grid row in the inspector, closing the Saved or Styles drawer. */
+	/** Open a grid row in the inspector, closing any drawer. */
 	const openRow = (index: number): void => {
 		setDrawer(null);
 		setInspected(index);
 	};
 
-	/** Put a query into the editor. */
-	const load = (next: string): void => {
+	/** Put a query into the editor; `asked` is the question when it came from Ask. */
+	const load = (next: string, asked: string | null = null): void => {
 		committed.current = next;
 		queryRef.current = next;
 		setQuery(next);
 		setMark(null);
-		announce('Loaded the query into the editor');
+		setDraft(asked);
+		announce(asked === null ? 'Loaded the query into the editor' : 'The Cypher from Ask is in the editor. Nothing has run.');
 	};
 
-	/** Open a saved query, asking first when it would replace unrun text. */
-	const openSaved = (next: string): void => {
-		if (replacesUnrunText(queryRef.current, committed.current)) setPendingLoad(next);
-		else load(next);
+	/** Open a saved query, a past run or an Ask draft, asking first when it would replace unrun text. Nothing runs. */
+	const openSaved = (next: string, asked: string | null = null): void => {
+		if (replacesUnrunText(queryRef.current, committed.current)) setPendingLoad({ cypher: next, asked });
+		else load(next, asked);
 	};
 
 	if (!session) return <div style={styles.center}><EmptyState icon={<GraphIcon />} title="Not connected" description="Connect to a RocketRide server to query this node." /></div>;
@@ -231,6 +246,8 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	return (
 		<div style={styles.root}>
 			<div style={styles.header}>{endpoint.nodeName} · {endpoint.pipelineName} · {probe.dialect}</div>
+			<AskBar session={session} onDraft={openSaved} />
+			{draft !== null && <Banner variant="info">{ASK_DRAFT_HEADLINE} {askDraftText(draft)}</Banner>}
 			<CypherEditor value={query} onChange={edit} onRun={run} mark={mark} completion={completion} />
 			<div style={styles.actions}>
 				<Button variant="primary" onClick={run} disabled={!query.trim() || (runner.running && query === sentRef.current)} title={runner.running ? 'Send the editor\'s query in place of the running one, whose answer will not be shown' : undefined}>
@@ -246,6 +263,9 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 				</Button>
 				<Button variant="ghost" pressed={drawer === 'styles'} ariaExpanded={drawer === 'styles'} title="Choose a colour, size and caption per label" onClick={() => setDrawer(drawer === 'styles' ? null : 'styles')}>
 					Styles
+				</Button>
+				<Button variant="ghost" pressed={drawer === 'history'} ariaExpanded={drawer === 'history'} title="Open a query run earlier on this connection" onClick={() => setDrawer(drawer === 'history' ? null : 'history')}>
+					History
 				</Button>
 				{resolved && <span style={styles.count}>{resolved.rows.length} rows · {resolved.entities.nodes.size} nodes · {resolved.entities.relationships.size} relationships</span>}
 			</div>
@@ -271,14 +291,21 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			{resolved && tab === 'table' && <div style={styles.results}><ResultTable result={resolved} onRowOpen={openRow} /></div>}
 			<RowInspector open={row !== null} title={row?.title ?? ''} fields={row?.fields ?? []} json={row?.json ?? ''} note={row?.note ?? ''} onClose={() => setInspected(null)} />
 			<SavedQueriesPanel endpoint={endpoint} open={drawer === 'saved'} onClose={() => setDrawer(null)} editorCypher={query} onOpen={openSaved} />
+			<HistoryPanel endpoint={endpoint} open={drawer === 'history'} onClose={() => setDrawer(null)} onOpen={openSaved} />
 			<StylesPanel session={session} open={drawer === 'styles'} onClose={() => setDrawer(null)} />
 			{pendingLoad !== null && (
 				<ConfirmDialog
 					title="Replace editor text?"
-					message="The editor holds text that has not been run. Loading this query replaces it."
+					message={pendingLoad.asked === null ? 'The editor holds text that has not been run. Loading this query replaces it.' : (
+						// Ask's Cypher is shown here too, so cancelling does not drop it unseen.
+						<>
+							The editor holds text that has not been run. Loading the Cypher Ask wrote replaces it. Nothing runs either way.
+							<pre style={{ ...styles.verbatim, maxHeight: 240, overflow: 'auto' }}>{pendingLoad.cypher}</pre>
+						</>
+					)}
 					confirmLabel="Replace"
 					onConfirm={() => {
-						load(pendingLoad);
+						load(pendingLoad.cypher, pendingLoad.asked);
 						setPendingLoad(null);
 					}}
 					onCancel={() => setPendingLoad(null)}
