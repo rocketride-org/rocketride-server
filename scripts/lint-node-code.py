@@ -97,19 +97,41 @@ directory and never imports it. One check per rule of the contract:
                    relative import that climbs out of the node's package).
                    Code two nodes share lives in ``nodes.core`` or
                    ``ai.common``.
+  instance-shared  an instance class storing ``self``, its pipe
+                   (``self.instance``), a bound method of its own or a closure
+                   over ``self`` on something another binding reaches:
+                   ``self.IGlobal`` (every binding of a caller),
+                   ``self.IEndpoint`` (every caller), the class, or a module
+                   global or imported name. Assignment, ``setattr`` and a
+                   container's storing methods are read; passing ``self`` to
+                   a call is not a store.
   unsupported-construct  a ``match`` statement or a ``try`` with ``except*``
                    anywhere in node code, and a function, lambda or class
                    defined in a node's ``close`` or a method it calls through
                    ``self.<m>()``: the rules above do not follow them, so each
                    is refused instead of modelled.
-  outbound-client  a ``trust_env=`` or ``verify=`` keyword, or a call to
-                   ``certifi.where``, ``ssl.create_default_context`` or
-                   ``ssl.SSLContext``, in node code: a client's environment,
-                   trust roots and verification come from
+  outbound-client  a client's environment, trust roots or verification
+                   written in node code: a ``trust_env`` or ``verify``
+                   keyword, dict key or subscript; ``ssl=False``, and a
+                   ``verify_certs``, ``cert_reqs`` or ``verify_ssl`` that
+                   turns checking off; a ``.verify_mode`` or
+                   ``.check_hostname`` set on a context; a call to
+                   ``certifi.where``, ``ssl.create_default_context``,
+                   ``ssl.SSLContext`` or ``ssl._create_unverified_context``
+                   (read through the file's imports); urllib's ``urlopen``,
+                   ``build_opener``, ``install_opener``, ``OpenerDirector``,
+                   ``ProxyHandler`` or ``HTTPSHandler`` (a node sends on
+                   ``urllib_opener``); and a star import from ssl, certifi or
+                   urllib.request. They come from
                    ``ai.common.utils.outbound``, so the operator's outbound
-                   proxy and CA bundle apply. WARNS only (printed as
-                   ``warning:``, not counted in the exit) until every node
-                   takes them from there.
+                   proxy and CA bundle apply. It reads what is written and
+                   cannot see an omission: a client given none of these,
+                   whose library then ignores the operator's setting, passes.
+                   One omission it checks, per file: an aiohttp session whose
+                   requests never spread ``aiohttp_kwargs``. A site that is
+                   not a client's own trust or environment is a named
+                   exception in ``OUTBOUND_EXCEPTIONS``, as narrow as its
+                   reason.
 
 The checks are best-effort static analysis: they refuse the patterns, they do
 not prove their absence. The runtime half is the two-replica test (plan 4.3).
@@ -165,6 +187,22 @@ MUTATORS = {
     'clear',
     '__setitem__',
     '__delitem__',
+}
+
+#: Methods that put a value into a container (MUTATORS less the ones that take one out), and a queue's put: what
+#: instance-shared reads as a store
+STORERS = {
+    'append',
+    'appendleft',
+    'extend',
+    'extendleft',
+    'insert',
+    'add',
+    'update',
+    'setdefault',
+    '__setitem__',
+    'put',
+    'put_nowait',
 }
 
 #: Decorators that memoise a function on its arguments for the life of the process.
@@ -395,12 +433,58 @@ FLUSH_RELEASE_OK = '# flush-release-ok:'
 UNSUPPORTED_STATEMENTS = {'Match': 'match statements; use if/elif', 'TryStar': 'except*; use except'}
 
 #: Calls that pick a client's trust roots, and client keywords or attributes that pick its environment or
-#: verification: node code takes them from ai.common.utils.outbound, so the operator's proxy and CA apply.
-OUTBOUND_ROOT_CALLS = {'certifi.where', 'ssl.create_default_context', 'ssl.SSLContext'}
+#: verification: node code takes them from ai.common.utils.outbound, so the operator's proxy and CA apply. A call
+#: is read through the file's imports (``from ssl import create_default_context``, ``import ssl as s``).
+OUTBOUND_ROOT_CALLS = {
+    'certifi.where',
+    'ssl.create_default_context',
+    'ssl.SSLContext',
+    'ssl._create_unverified_context',
+}
+#: A client's environment or verification, as a keyword, a dict key or a subscript (httpx and requests' ``verify``
+#: and ``trust_env``), refused whatever its value outside the helpers
 OUTBOUND_KEYWORDS = {'trust_env', 'verify'}
+#: Other libraries' keywords for the same switch, refused only when they turn checking off: aiohttp's ``ssl`` (a
+#: literal False; given a context it is a context like any other, and one built by hand is refused where it is
+#: built), and Elasticsearch and OpenSearch's ``verify_certs``, urllib3's ``cert_reqs`` and aiohttp's older
+#: ``verify_ssl`` (refused unless the value is a literal that keeps checking on, outbound_turns_off)
+OUTBOUND_OFF_KEYWORDS = {'ssl', 'verify_certs', 'cert_reqs', 'verify_ssl'}
+#: The values of an OUTBOUND_OFF_KEYWORDS keyword that keep checking on: a literal, or ssl's own constant
+OUTBOUND_ON_VALUES = {True, 'CERT_REQUIRED', 'required', 'REQUIRED'}
+#: urllib's ways to send, and the two handlers that pick where and over what TLS it sends: node code sends on the
+#: opener ai.common.utils.outbound.urllib_opener builds, which carries the operator's proxy and CA (read through the
+#: file's imports, as the root calls are). A handler of the node's own (a redirect handler) is given to the helper.
+OUTBOUND_URLLIB_CALLS = {
+    'urllib.request.urlopen',
+    'urllib.request.build_opener',
+    'urllib.request.install_opener',
+    'urllib.request.OpenerDirector',
+    'urllib.request.ProxyHandler',
+    'urllib.request.HTTPSHandler',
+}
+#: Modules whose star import is refused: it hides a root call (OUTBOUND_ROOT_CALLS) or one of urllib's
+#: (OUTBOUND_URLLIB_CALLS) behind a bare name
+OUTBOUND_STAR_MODULES = {'ssl', 'certifi', 'urllib.request'}
+#: A TLS context's own switches: ``context.verify_mode = ssl.CERT_NONE`` and ``context.check_hostname = False``
+#: turn checking off on a context the helpers built
+OUTBOUND_ATTRIBUTES = OUTBOUND_KEYWORDS | {'verify_mode', 'check_hostname'}
 OUTBOUND_ADVICE = (
-    "take a client's settings from ai.common.utils.outbound (httpx_kwargs, requests_kwargs, ssl_context), "
-    "so the operator's outbound proxy and CA bundle apply"
+    "take a client's settings from ai.common.utils.outbound (httpx_kwargs; no_cookie_session or requests_kwargs; "
+    "aiohttp_kwargs; ssl_context; roots_pem; with_operator_roots; urllib_opener), so the operator's outbound proxy "
+    "and CA bundle apply. A site that is not a client's own trust or environment is a named exception in OUTBOUND_EXCEPTIONS "
+    '(scripts/lint-node-code.py), with its reason, as narrow as that reason: see "Named exceptions" in '
+    'docs/development/nodes/index.md'
+)
+#: What the file-local aiohttp check says: an aiohttp session takes its proxy and verification per request
+OUTBOUND_AIOHTTP_ADVICE = (
+    'aiohttp takes its proxy and TLS context per request: spread **aiohttp_kwargs() (ai.common.utils.outbound) into '
+    "each request, or keep its answer and spread that, so the operator's outbound proxy and CA bundle apply"
+)
+#: What a urllib call in node code is told: an opener built or used by hand takes neither the operator's proxy nor
+#: its CA bundle
+OUTBOUND_URLLIB_ADVICE = (
+    "send on ai.common.utils.outbound.urllib_opener(*handlers), giving it any handler of the node's own, so the "
+    "operator's outbound proxy and CA bundle apply and nothing is read from the environment"
 )
 
 #: The module whose httpx_kwargs a client may be given (**httpx_kwargs(...)) in place of trust_env=False.
@@ -422,28 +506,41 @@ class OutboundException(NamedTuple):
     node: str
     #: The file's name within it, or None for any of its files.
     file: Optional[str]
-    #: The calls it covers: a dotted name (``certifi.where``) matches exactly, a bare one (``db``) is also any
-    #: ``<something>.db``.
+    #: What the site is on, by dotted name: the call a keyword is given to (``http.request``), the object an
+    #: attribute is set on (``context`` in ``context.verify_mode =``), or the dict a key is written in (``kwargs``).
+    #: A dotted name matches exactly; a bare one (``db``) is also any ``<something>.db``.
     calls: Tuple[str, ...]
-    #: The keyword it covers, or None for the call itself (a call OUTBOUND_ROOT_CALLS names).
+    #: The keyword, attribute or key it covers, or None for the call itself (a call OUTBOUND_ROOT_CALLS names).
     keyword: Optional[str]
     #: The function the site must sit in, or None for anywhere in the file.
     function: Optional[str]
     #: Why the site is not what the rule is about, said where a reader of the rule looks.
     reason: str
+    #: The one name the site's value must be, or None for any value: a parameter of the function the site sits in,
+    #: which that function never binds again, so a literal, a constant or another variable is still refused.
+    value: Optional[str] = None
 
 
 #: The outbound-client rule's named exceptions. Each is as narrow as its reason: one node, the calls the reason is
-#: about, and where it says so, one file and one function. The same code anywhere else still warns.
+#: about, and where it says so, one file and one function. The same code anywhere else is still a finding.
 OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
     OutboundException(
         node='graph_arango',
-        file=None,
-        calls=('db', 'open_database'),
+        file='IValidator.py',
+        calls=('client.db',),
         keyword='verify',
-        function=None,
+        function='open_database',
         reason="python-arango's db(..., verify=) pings the server and authenticates now; it is not certificate "
-        'checking (the node passes it through its own open_database)',
+        'checking, whatever its value',
+    ),
+    OutboundException(
+        node='graph_arango',
+        file='IGlobal.py',
+        calls=('open_database',),
+        keyword='verify',
+        function='beginGlobal',
+        reason="the node's own open_database, which hands verify= to python-arango's db() (its ping, not "
+        'certificate checking)',
     ),
     OutboundException(
         node='tool_google_workspace',
@@ -457,26 +554,57 @@ OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
     OutboundException(
         node='tool_n8n',
         file='n8n_client.py',
-        calls=('request',),
+        calls=('http.request',),
         keyword='verify',
         function='call',
         reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+        value='verify_tls',
     ),
     OutboundException(
         node='tool_n8n',
         file='n8n_client.py',
-        calls=('get',),
+        calls=('http.get',),
         keyword='verify',
         function='preflight',
         reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+        value='verify_tls',
+    ),
+    OutboundException(
+        node='tool_n8n',
+        file='n8n_client.py',
+        calls=('kwargs',),
+        keyword='verify',
+        function='trigger_webhook',
+        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off, in the "
+        'request arguments trigger_webhook builds as a dict',
+        value='verify_tls',
     ),
     OutboundException(
         node='tool_guild',
         file='guild_client.py',
-        calls=('request',),
+        calls=('http.request',),
         keyword='verify',
         function='call',
         reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+        value='verify_tls',
+    ),
+    OutboundException(
+        node='db_mysql',
+        file='IGlobal.py',
+        calls=('context',),
+        keyword='verify_mode',
+        function='_tls_context',
+        reason="the connection's own TLS mode (sslmode), libpq's meanings: require checks no certificate (the "
+        'value is computed from the mode, so it is not pinned)',
+    ),
+    OutboundException(
+        node='db_mysql',
+        file='IGlobal.py',
+        calls=('context',),
+        keyword='check_hostname',
+        function='_tls_context',
+        reason="the connection's own TLS mode (sslmode), libpq's meanings: only verify-full checks the host name "
+        '(the value is computed from the mode, so it is not pinned)',
     ),
     OutboundException(
         node='store_weaviate',
@@ -489,8 +617,9 @@ OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
     ),
 )
 
-#: Rules whose findings are printed and not yet counted: a run with only these exits 0.
-WARN_RULES = frozenset({'outbound-client'})
+#: Rules whose findings are printed and not yet counted: a run with only these exits 0. A new rule starts here
+#: while the nodes it finds are converted, and leaves once none is left outside its named exceptions.
+WARN_RULES: frozenset = frozenset()
 
 
 # =============================================================================
@@ -653,6 +782,106 @@ def dotted_name(node: ast.AST) -> Optional[str]:
     if isinstance(node, ast.Attribute):
         base = dotted_name(node.value)
         return f'{base}.{node.attr}' if base else None
+    return None
+
+
+def file_imports(tree: ast.AST) -> Dict[str, str]:
+    """
+    Each name an import anywhere in the file binds, mapped to the dotted name it stands for.
+
+    ``import ssl as s`` maps ``s`` to ``ssl``; ``from ssl import create_default_context as cdc`` maps ``cdc`` to
+    ``ssl.create_default_context``. A plain ``import ssl`` maps nothing: the name already is the module's. Read
+    file-wide, not scope by scope: it names what a call can be, for a rule that refuses the call.
+
+    Args:
+        tree: The file's tree.
+
+    Returns:
+        The names and what each stands for.
+    """
+    names: Dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    names[alias.asname] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            for alias in node.names:
+                if alias.name != '*':
+                    names[alias.asname or alias.name] = f'{node.module}.{alias.name}'
+    return names
+
+
+def resolve_imported(name: Optional[str], imports: Dict[str, str]) -> Optional[str]:
+    """``name`` with its first part read through the file's imports (file_imports): ``s.SSLContext`` -> ``ssl.SSLContext``."""
+    if not name:
+        return name
+    head, dot, rest = name.partition('.')
+    full = imports.get(head)
+    return f'{full}{dot}{rest}' if full else name
+
+
+def is_false(node: Optional[ast.AST]) -> bool:
+    """Whether an expression is the literal False."""
+    return isinstance(node, ast.Constant) and node.value is False
+
+
+def outbound_turns_off(keyword: str, value: Optional[ast.AST], imports: Optional[Dict[str, str]] = None) -> bool:
+    """
+    Whether an OUTBOUND_OFF_KEYWORDS keyword's value turns checking off, as far as the rule can tell.
+
+    ``ssl`` only when it is a literal False (a context there is a context like any other). The others unless the
+    value is a literal that keeps checking on (OUTBOUND_ON_VALUES) or ssl's ``CERT_REQUIRED``, under any name the
+    file imports it by (``from ssl import CERT_REQUIRED as REQUIRED``).
+
+    Args:
+        keyword: The keyword, dict key or subscript.
+        value: Its value.
+        imports: The file's imports (file_imports), to read an imported name through.
+
+    Returns:
+        True when the site is refused.
+    """
+    if keyword == 'ssl':
+        return is_false(value)
+    # A bool or a text only: 1 == True, and an integer is no spelling of these settings
+    if isinstance(value, ast.Constant) and isinstance(value.value, (bool, str)) and value.value in OUTBOUND_ON_VALUES:
+        return False
+    name = resolve_imported(dotted_name(value), imports or {}) if value is not None else None
+    return not (name and name.endswith('CERT_REQUIRED'))
+
+
+#: The methods of an aiohttp session that make a request
+AIOHTTP_REQUESTS = frozenset({'get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'request', 'ws_connect'})
+
+
+def session_variable(call: ast.Call, parents: Dict[ast.AST, ast.AST]) -> Optional[str]:
+    """The dotted name an aiohttp session is bound to: an assignment's one target, or an ``async with ... as``."""
+    parent = parents.get(call)
+    if isinstance(parent, ast.Assign) and len(parent.targets) == 1:
+        return dotted_name(parent.targets[0])
+    if isinstance(parent, ast.AnnAssign):
+        return dotted_name(parent.target)
+    if isinstance(parent, ast.withitem) and parent.optional_vars is not None:
+        return dotted_name(parent.optional_vars)
+    return None
+
+
+def subscript_key(target: ast.AST) -> Optional[str]:
+    """The constant text key a subscript target writes (``kwargs['verify'] = ...``); None for any other target."""
+    if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant):
+        key = target.slice.value
+        return key if isinstance(key, str) else None
+    return None
+
+
+def dict_owner(node: ast.Dict, parents: Dict[ast.AST, ast.AST]) -> Optional[str]:
+    """The dotted name a dict literal is assigned to (``kwargs`` in ``kwargs = {...}``); None when it is not."""
+    parent = parents.get(node)
+    if isinstance(parent, ast.Assign) and parent.value is node and len(parent.targets) == 1:
+        return dotted_name(parent.targets[0])
+    if isinstance(parent, ast.AnnAssign) and parent.value is node:
+        return dotted_name(parent.target)
     return None
 
 
@@ -2231,12 +2460,13 @@ class FileLint:
         self.close_unguarded()
         self.model_load()
         self.other_node_import()
+        self.instance_shared()
         self.unsupported_construct()
         self.outbound_client()
         return sorted(self.findings, key=lambda f: (f.line, f.rule))
 
     # -------------------------------------------------------------------------
-    # outbound-client (warns until every node takes ai.common.utils.outbound)
+    # outbound-client (a client's settings come from ai.common.utils.outbound)
     # -------------------------------------------------------------------------
 
     def scope_of(self, node: ast.AST, parents: Dict[ast.AST, ast.AST]) -> ast.AST:
@@ -2371,16 +2601,23 @@ class FileLint:
         return bool(found) and all(kind == 'value' and self.helper_trust(value, parents) for kind, value in found)
 
     def outbound_excepted(
-        self, call: ast.Call, name: Optional[str], keyword: Optional[str], parents: Dict[ast.AST, ast.AST]
+        self,
+        site: ast.AST,
+        name: Optional[str],
+        keyword: Optional[str],
+        parents: Dict[ast.AST, ast.AST],
+        value: Optional[ast.AST] = None,
     ) -> bool:
         """
-        Whether a site is one of OUTBOUND_EXCEPTIONS: its node, file, call, keyword and enclosing function all match.
+        Whether a site is one of OUTBOUND_EXCEPTIONS: its node, file, receiver, keyword, enclosing function and,
+        where the exception names one, its value all match.
 
         Args:
-            call: The call at the site.
-            name: The call's dotted name.
-            keyword: The keyword at the site, or None for the call itself.
+            site: The call, the attribute target or the dict key at the site.
+            name: The dotted name of what the site is on: the call, the object or the dict.
+            keyword: The keyword, attribute or key at the site, or None for the call itself.
             parents: Each node's parent in this file's tree.
+            value: What the site gives the keyword, attribute or key; None for a call itself.
 
         Returns:
             True when a named exception covers the site.
@@ -2388,10 +2625,10 @@ class FileLint:
         if not name:
             return False
         node, _, file = self.rel.partition('/')
-        # The function the call runs in, not the one it is written under: a default or a decorator runs in the
+        # The function the site runs in, not the one it is written under: a default or a decorator runs in the
         # scope around its def (scope_of), so a default of _ca_certs is module code and one of a function
         # nested in _ca_certs is _ca_certs's own
-        scope = self.scope_of(call, parents)
+        scope = self.scope_of(site, parents)
         function = scope.name if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
         for exception in OUTBOUND_EXCEPTIONS:
             if exception.node != node or exception.keyword != keyword:
@@ -2400,45 +2637,178 @@ class FileLint:
                 continue
             if exception.function is not None and exception.function != function:
                 continue
+            if exception.value is not None and not self.is_own_parameter(value, exception.value, scope):
+                continue
             if any(
                 name == covered or ('.' not in covered and name.endswith('.' + covered)) for covered in exception.calls
             ):
                 return True
         return False
 
+    @staticmethod
+    def is_own_parameter(value: Optional[ast.AST], parameter: str, scope: Optional[ast.AST]) -> bool:
+        """
+        Whether ``value`` is the name ``parameter``, a parameter of ``scope`` that its body never binds again.
+
+        A Name alone is no proof it is the setting (``VERIFY = False`` at module level is a Name too), so the name
+        must be the function's own parameter, as the caller gives it.
+
+        Args:
+            value: The site's value.
+            parameter: The parameter's name the exception pins.
+            scope: The function the site sits in.
+
+        Returns:
+            True when the value is that parameter, unchanged.
+        """
+        if not isinstance(value, ast.Name) or value.id != parameter:
+            return False
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return False
+        arguments = scope.args
+        params = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+        if parameter not in {param.arg for param in params}:
+            return False
+        # Its default is read too: a literal False there turns checking off for every caller that passes nothing
+        positional = [*arguments.posonlyargs, *arguments.args]
+        defaults = dict(
+            zip([param.arg for param in positional[len(positional) - len(arguments.defaults) :]], arguments.defaults)
+        )
+        defaults.update((param.arg, default) for param, default in zip(arguments.kwonlyargs, arguments.kw_defaults))
+        if is_false(defaults.get(parameter)):
+            return False
+        # Bound again anywhere in the function (an assignment, a for or with target, a walrus, an import, a
+        # del, a nested def's or class's name, or a global or nonlocal that makes it some other scope's)
+        for sub in ast.walk(scope):
+            if sub is scope:
+                continue
+            if isinstance(sub, ast.Name) and sub.id == parameter and isinstance(sub.ctx, (ast.Store, ast.Del)):
+                return False
+            if isinstance(sub, (ast.Global, ast.Nonlocal)) and parameter in sub.names:
+                return False
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and sub.name == parameter:
+                return False
+            if isinstance(sub, (ast.Import, ast.ImportFrom)) and any(
+                (alias.asname or alias.name.split('.')[0]) == parameter for alias in sub.names
+            ):
+                return False
+        return True
+
     def outbound_client(self) -> None:
         """A client's environment, trust roots or verification written in node code, not taken from outbound.
 
         The outbound helpers' own keywords (``httpx_kwargs(verify=True)``) and a client's ``verify=`` given
         one of them (``verify=ssl_context(extra_pem=ca)``), directly or through a name its own scope binds
-        only from one, ARE taken from there, so neither warns. A literal False still warns, given to a
+        only from one, ARE taken from there, so neither is a finding. A literal False still is, given to a
         helper or passed through one (``with_operator_roots(False)``): that turns certificate checking off.
+
+        What it reads is what is WRITTEN: a keyword (OUTBOUND_KEYWORDS, and OUTBOUND_OFF_KEYWORDS when they
+        turn checking off), an attribute set on any object (OUTBOUND_ATTRIBUTES), a dict literal's key or a
+        subscript written with one of the keywords, and a call that picks roots (OUTBOUND_ROOT_CALLS, read through
+        the file's imports). It cannot see an omission: a client built with none of these, whose library then
+        ignores the operator's setting, passes. So a clean run says no node writes its own trust or environment,
+        not that every client takes the operator's proxy and CA. One omission it does check, file by file: an
+        aiohttp session whose file never spreads aiohttp_kwargs (aiohttp takes its proxy and TLS context per
+        request, and its session reads nothing from the environment). A session bound to a variable passes when
+        every request this file makes on it spreads the kwargs (or it was built with them); one that is not, or
+        whose requests are made in another file, passes when the file spreads them anywhere. That check is
+        file-local: a session built in one file and used in another is not followed.
+
+        Also not seen, since none of it is written as a client setting: a root call reached through a relative
+        import of another file of the node (``from .tls import create_default_context``), an assignment alias
+        (``make = ssl.create_default_context``), ``getattr(ssl, ...)``, a subclass of ``ssl.SSLContext``, one name
+        imported as two different modules in two scopes of a file (the file's last import of it is read), a
+        positional False given to a client, and ``.verify_flags``. A star import from ssl, certifi or urllib.request
+        is refused outright (OUTBOUND_STAR_MODULES), since it would hide every root call.
+
+        urllib is read by the call: an opener built or used by hand (OUTBOUND_URLLIB_CALLS) is refused whatever its
+        handlers, since only the helper's carries the operator's proxy and CA. Not seen: a node's own subclass of
+        ProxyHandler or HTTPSHandler, built by its own name and handed to the helper, and an opener reached through
+        ``urllib.request._opener`` or another file's relative import.
         """
         parents = {child: node for node in ast.walk(self.tree) for child in ast.iter_child_nodes(node)}
         self._bindings: Dict[Tuple[int, str], List[Tuple[str, Optional[ast.AST]]]] = {}
+        imports = file_imports(self.tree)
+        aiohttp_sessions: List[Tuple[ast.Call, str, Optional[str], bool]] = []
+        aiohttp_spread = False
+        requests: Dict[str, List[bool]] = {}
         for node in ast.walk(self.tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in OUTBOUND_STAR_MODULES:
+                if any(alias.name == '*' for alias in node.names):
+                    self.add('outbound-client', node, f'from {node.module} import * in node code: {OUTBOUND_ADVICE}')
+                continue
             if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                if isinstance(node, ast.AnnAssign) and node.value is None:
+                    # An annotation alone (self.verify_mode: int) writes nothing
+                    continue
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                value = node.value
                 for target in targets:
-                    if isinstance(target, ast.Attribute) and target.attr in OUTBOUND_KEYWORDS:
-                        self.add('outbound-client', target, f'.{target.attr} = in node code: {OUTBOUND_ADVICE}')
+                    if isinstance(target, ast.Attribute) and target.attr in OUTBOUND_ATTRIBUTES:
+                        receiver = dotted_name(target.value)
+                        if not self.outbound_excepted(target, receiver, target.attr, parents, value):
+                            self.add('outbound-client', target, f'.{target.attr} = in node code: {OUTBOUND_ADVICE}')
+                    key = subscript_key(target)
+                    if key in OUTBOUND_KEYWORDS or (
+                        key in OUTBOUND_OFF_KEYWORDS and outbound_turns_off(key, value, imports)
+                    ):
+                        if not self.outbound_excepted(target, dotted_name(target.value), key, parents, value):
+                            self.add('outbound-client', target, f"['{key}'] = in node code: {OUTBOUND_ADVICE}")
+                continue
+            if isinstance(node, ast.Dict):
+                owner = dict_owner(node, parents)
+                for key_node, value in zip(node.keys, node.values):
+                    if key_node is None:
+                        aiohttp_spread = aiohttp_spread or self.is_aiohttp_kwargs(value, imports)
+                        continue
+                    key = key_node.value if isinstance(key_node, ast.Constant) else None
+                    if key in OUTBOUND_KEYWORDS or (
+                        key in OUTBOUND_OFF_KEYWORDS and outbound_turns_off(key, value, imports)
+                    ):
+                        if not self.outbound_excepted(key_node, owner, key, parents, value):
+                            self.add('outbound-client', key_node, f"'{key}': in node code: {OUTBOUND_ADVICE}")
                 continue
             if not isinstance(node, ast.Call):
                 continue
             name = dotted_name(node.func)
-            if name in OUTBOUND_ROOT_CALLS:
+            full = resolve_imported(name, imports)
+            spreads = any(
+                keyword.arg is None and self.is_aiohttp_kwargs(keyword.value, imports) for keyword in node.keywords
+            )
+            if full == 'aiohttp.ClientSession':
+                aiohttp_sessions.append(
+                    (node, name or 'aiohttp.ClientSession', session_variable(node, parents), spreads)
+                )
+            if spreads and full != 'aiohttp.ClientSession':
+                aiohttp_spread = True
+            if isinstance(node.func, ast.Attribute) and node.func.attr in AIOHTTP_REQUESTS:
+                receiver = dotted_name(node.func.value)
+                if receiver:
+                    requests.setdefault(receiver, []).append(spreads)
+            if full in OUTBOUND_ROOT_CALLS:
                 if not self.outbound_excepted(node, name, None, parents):
                     self.add('outbound-client', node, f'{name}() in node code: {OUTBOUND_ADVICE}')
                 continue
+            if full in OUTBOUND_URLLIB_CALLS:
+                # urllib's own opener, or a handler that picks its proxy or TLS: the helper's opener carries both
+                if not self.outbound_excepted(node, name, None, parents):
+                    self.add('outbound-client', node, f'{name}() in node code: {OUTBOUND_URLLIB_ADVICE}')
+                continue
             helper = None
             for keyword in node.keywords:
+                if keyword.arg in OUTBOUND_OFF_KEYWORDS:
+                    if outbound_turns_off(keyword.arg, keyword.value, imports) and not self.outbound_excepted(
+                        node, name, keyword.arg, parents, keyword.value
+                    ):
+                        self.add('outbound-client', keyword.value, f'{keyword.arg}= in node code: {OUTBOUND_ADVICE}')
+                    continue
                 if keyword.arg not in OUTBOUND_KEYWORDS:
                     continue
                 if helper is None:
                     helper = self.is_outbound_helper(node, parents)
-                if helper and not (isinstance(keyword.value, ast.Constant) and keyword.value.value is False):
+                if helper and not is_false(keyword.value):
                     # The helper's own keyword: the settings it answers, not a client's own. A literal
-                    # False turns certificate checking off, so that one still warns
+                    # False turns certificate checking off, so that one is still a finding
                     continue
                 if keyword.arg == 'verify' and self.helper_trust(keyword.value, parents):
                     # The trust a helper built: the operator's roots are in it
@@ -2447,10 +2817,87 @@ class FileLint:
                     if self.bound_only_from_helpers(keyword.value, parents):
                         # The same, through a name its own scope binds only from a helper's call
                         continue
-                if self.outbound_excepted(node, name, keyword.arg, parents):
+                if self.outbound_excepted(node, name, keyword.arg, parents, keyword.value):
                     # A named exception (OUTBOUND_EXCEPTIONS): not a client's own trust or environment
                     continue
                 self.add('outbound-client', keyword.value, f'{keyword.arg}= in node code: {OUTBOUND_ADVICE}')
+
+        # An aiohttp session whose requests take neither the operator's proxy nor its CA, and nothing written says
+        # so. A session handed the kwargs when it is built is refused: aiohttp's ClientSession takes no ssl
+        # keyword, so it raises once the operator names a CA. One bound to a variable whose requests this file
+        # makes passes when every one of them spreads the kwargs. Any other (unbound, or its requests made in
+        # another file) passes when this file spreads them on a request anywhere (file-local: see the docstring)
+        for session, written, variable, built_with in aiohttp_sessions:
+            if built_with:
+                self.add(
+                    'outbound-client',
+                    session,
+                    f'{written}(**aiohttp_kwargs()) in node code: a ClientSession takes no ssl keyword, so it '
+                    'raises once the operator names a CA; spread aiohttp_kwargs on each request instead',
+                )
+                continue
+            made = requests.get(variable, []) if variable else []
+            if all(made) if made else aiohttp_spread:
+                continue
+            self.add('outbound-client', session, f'{written}() in node code: {OUTBOUND_AIOHTTP_ADVICE}')
+
+    def is_aiohttp_kwargs(self, value: ast.AST, imports: Dict[str, str]) -> bool:
+        """
+        Whether a spread (``**value``) is aiohttp_kwargs's answer: the call itself, or a name or attribute this
+        file binds from that call (``self._outbound = aiohttp_kwargs(...)``, then ``**self._outbound``) and binds
+        from nothing else: a name the file also binds to any other value (rebound, augmented, unpacked into, a
+        loop or ``with`` target) is not the helper's answer, whichever binding a request sees.
+
+        Args:
+            value: The spread's value.
+            imports: The file's imports (file_imports).
+
+        Returns:
+            True when the spread carries aiohttp_kwargs's answer.
+        """
+        if isinstance(value, ast.Call):
+            return resolve_imported(dotted_name(value.func), imports) == f'{OUTBOUND_MODULE}.aiohttp_kwargs'
+        name = dotted_name(value)
+        if not name:
+            return False
+        bound = getattr(self, '_aiohttp_bound', None)
+        if bound is None:
+            helper: Set[str] = set()
+            other: Set[str] = set()
+
+            def names(target: ast.AST) -> List[str]:
+                # A target's dotted names; an unpacking binds each of its elements
+                if isinstance(target, (ast.Tuple, ast.List)):
+                    return [name for elt in target.elts for name in names(elt)]
+                if isinstance(target, ast.Starred):
+                    return names(target.value)
+                spelled = dotted_name(target)
+                return [spelled] if spelled else []
+
+            def is_helper_call(value: Optional[ast.AST]) -> bool:
+                return isinstance(value, ast.Call) and (
+                    resolve_imported(dotted_name(value.func), imports) == f'{OUTBOUND_MODULE}.aiohttp_kwargs'
+                )
+
+            for node in ast.walk(self.tree):
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        # Only a plain name or attribute takes the helper's answer whole; an unpacking does not
+                        whole = not isinstance(target, (ast.Tuple, ast.List)) and is_helper_call(node.value)
+                        (helper if whole else other).update(names(target))
+                elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                    (helper if is_helper_call(node.value) else other).update(names(node.target))
+                elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor)):
+                    other.update(names(node.target))
+                elif isinstance(node, ast.NamedExpr):
+                    (helper if is_helper_call(node.value) else other).update(names(node.target))
+                elif isinstance(node, (ast.With, ast.AsyncWith)):
+                    for item in node.items:
+                        if item.optional_vars is not None:
+                            other.update(names(item.optional_vars))
+            bound = helper - other
+            self._aiohttp_bound = bound
+        return name in bound
 
     # -------------------------------------------------------------------------
     # module-cache
@@ -3415,6 +3862,174 @@ class FileLint:
                     "a relative import out of the node's package reaches another node's code: code two nodes "
                     'share lives in nodes.core or ai.common',
                 )
+
+    # -------------------------------------------------------------------------
+    # instance-shared
+    # -------------------------------------------------------------------------
+
+    def instance_shared(self) -> None:
+        """
+        An instance class keeping itself, its pipe or a closure over either where another binding can reach it.
+
+        One IGlobal serves every binding of a caller and one IEndpoint every caller, and a module global or a class
+        attribute every binding in the process: an instance kept there is one another binding's code can read. So a
+        method of an instance class may not store ``self``, ``self.instance`` (its pipe), a bound method of its own
+        or a lambda or nested function that uses ``self``, by assignment, augmented assignment, ``setattr`` or a
+        container's mutating method, into ``self.IGlobal``, ``self.IEndpoint``, ``type(self)`` / ``self.__class__``
+        / the class by name, or a name the file binds at module level or imports (a registry in another file of the
+        node, reached by its imported name). Passing ``self`` as a call's argument is not a store and passes.
+
+        Not seen: a store made by a function the instance calls (``register(self)``, a helper of the node's own
+        that keeps its argument), a holder reached through a local alias (``g = self.IGlobal; g.me = self``) or
+        returned by a call, and a closure that reaches ``self`` through another name.
+        """
+        # Step 1: the names the file binds at module level or imports: each is shared by every binding
+        module: Set[str] = set(file_imports(self.tree))
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Import):
+                module.update(alias.asname or alias.name.split('.')[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                module.update(alias.asname or alias.name for alias in node.names if alias.name != '*')
+        for stmt in self.tree.body:
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                for target in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
+                    module.update(assigned_names(target))
+
+        for cls in ast.walk(self.tree):
+            if not (isinstance(cls, ast.ClassDef) and is_instance_class(cls)):
+                continue
+            methods = {m.name for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            for method in cls.body:
+                if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    self._instance_shared_in(cls, method, methods, module)
+
+    def _instance_shared_in(self, cls: ast.ClassDef, method: ast.AST, methods: Set[str], module: Set[str]) -> None:
+        """instance_shared for one method of an instance class."""
+
+        def uses_self(node: ast.AST) -> bool:
+            return any(isinstance(sub, ast.Name) and sub.id == 'self' for sub in ast.walk(node))
+
+        # Step 1: what the method binds itself (a local of a module name's spelling is not the module's), what it
+        # declares global, and its nested functions that use self. Only the method's own scope counts: a name a
+        # nested function (or lambda, or class) binds is that scope's local, never the method's, so a nested
+        # `BINDINGS = []` does not hide the method's own BINDINGS.append(self) on the shared registry
+        def own_scope(node: ast.AST):
+            for child in ast.iter_child_nodes(node):
+                yield child
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    # Its header runs here: decorators, default values (a walrus in one binds here)
+                    header = [*getattr(child, 'decorator_list', []), *child.args.defaults]
+                    header += [d for d in child.args.kw_defaults if d is not None]
+                    for part in header:
+                        yield part
+                        yield from own_scope(part)
+                elif isinstance(child, ast.ClassDef):
+                    for part in [*child.decorator_list, *child.bases, *(k.value for k in child.keywords)]:
+                        yield part
+                        yield from own_scope(part)
+                else:
+                    yield from own_scope(child)
+
+        mine = list(own_scope(method))
+        declared = {name for sub in mine if isinstance(sub, ast.Global) for name in sub.names}
+        local = {a.arg for a in ast.walk(method.args) if isinstance(a, ast.arg)}
+        closures: Set[str] = set()
+        for sub in mine:
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id not in declared:
+                local.add(sub.id)
+            elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                local.add(sub.name)
+                if not isinstance(sub, ast.ClassDef) and uses_self(sub):
+                    closures.add(sub.name)
+
+        def holds_self(value: Optional[ast.AST]) -> Optional[str]:
+            """What of the instance a stored value carries, or None."""
+            if isinstance(value, ast.Name):
+                if value.id == 'self':
+                    return 'itself'
+                return 'a closure over self' if value.id in closures else None
+            if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name) and value.value.id == 'self':
+                if value.attr == 'instance':
+                    return 'its pipe (self.instance)'
+                return f'a bound method (self.{value.attr})' if value.attr in methods else None
+            if isinstance(value, ast.Lambda):
+                return 'a closure over self' if uses_self(value) else None
+            if isinstance(value, ast.Starred):
+                return holds_self(value.value)
+            if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
+                return next((found for found in map(holds_self, value.elts) if found), None)
+            if isinstance(value, ast.Dict):
+                return next((found for found in map(holds_self, value.values) if found), None)
+            if isinstance(value, ast.Call) and call_name(value) == 'partial':
+                carried = [*value.args, *(k.value for k in value.keywords)]
+                return next((found for found in map(holds_self, carried) if found), None)
+            return None
+
+        def shared(holder: ast.AST) -> Optional[str]:
+            """The shared object an expression is, or reaches into, or None."""
+            chain: List[str] = []
+            root = holder
+            while isinstance(root, (ast.Attribute, ast.Subscript)):
+                if isinstance(root, ast.Attribute):
+                    chain.append(root.attr)
+                root = root.value
+            chain.reverse()
+            if isinstance(root, ast.Name):
+                if root.id == 'self':
+                    return f'self.{chain[0]}' if chain and chain[0] in ('IGlobal', 'IEndpoint', '__class__') else None
+                if root.id == cls.name:
+                    return f'the class {cls.name}'
+                if root.id in module and (root.id not in local or root.id in declared):
+                    return f'the module name {root.id}'
+            if isinstance(root, ast.Call) and call_name(root) == 'type' and root.args and uses_self(root.args[0]):
+                return 'type(self)'
+            return None
+
+        def report(node: ast.AST, carried: str, where: str) -> None:
+            self.add(
+                'instance-shared',
+                node,
+                f'an instance keeps {carried} on {where}: another binding can reach it there; what belongs to '
+                'one binding stays on the instance',
+            )
+
+        # Step 2: every store of an instance value into a shared holder
+        for sub in ast.walk(method):
+            if isinstance(sub, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                # Each target with the value it receives: an unpacking of a literal of the same length pairs them
+                # (self.IGlobal.current, count = self, 0), so only the target that receives an instance value is it
+                pairs = []
+                for whole in sub.targets if isinstance(sub, ast.Assign) else [sub.target]:
+                    unpacked = (
+                        isinstance(whole, (ast.Tuple, ast.List))
+                        and isinstance(sub.value, (ast.Tuple, ast.List))
+                        and len(whole.elts) == len(sub.value.elts)
+                        and not any(isinstance(part, ast.Starred) for part in (*whole.elts, *sub.value.elts))
+                    )
+                    pairs.extend(zip(whole.elts, sub.value.elts) if unpacked else [(whole, sub.value)])
+                for target, value in pairs:
+                    carried = holds_self(value)
+                    if not carried:
+                        continue
+                    if isinstance(target, ast.Name):
+                        where = f'the module global {target.id}' if target.id in declared else None
+                    elif isinstance(target, (ast.Attribute, ast.Subscript)):
+                        where = shared(target.value)
+                    else:
+                        where = None
+                    if where:
+                        report(sub, carried, where)
+            elif isinstance(sub, ast.Call):
+                if isinstance(sub.func, ast.Name) and sub.func.id == 'setattr' and len(sub.args) >= 3:
+                    holder, values = sub.args[0], [sub.args[2]]
+                elif isinstance(sub.func, ast.Attribute) and sub.func.attr in STORERS:
+                    holder, values = sub.func.value, [*sub.args, *(k.value for k in sub.keywords)]
+                else:
+                    continue
+                where = shared(holder)
+                carried = next((found for found in map(holds_self, values) if found), None)
+                if where and carried:
+                    report(sub, carried, where)
 
     # -------------------------------------------------------------------------
     # unsupported-construct

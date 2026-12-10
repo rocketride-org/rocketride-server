@@ -22,8 +22,7 @@ more than one provider. The pipeline names no key:
   "id": "llm_1",
   "provider": "llm_openai",
   "config": {
-    "profile": "openai-4o",
-    "openai-4o": {}
+    "model": "gpt-4o"
   }
 }
 ```
@@ -80,6 +79,9 @@ No `AWS_*` variable reaches a task by default: the engine's AWS identity
 (boto3's environment chain: keys, profile, web-identity role, container
 credentials) is the engine's, not a pipeline's. On a self-hosted engine you
 can opt names in with `RR_SUBPROCESS_ENV` (`AWS_REGION`, or `AWS_*`).
+These rules, and the stricter ones below, are what the engine passes: under
+`--runtime=k8s` the cluster can add variables of its own to a task's pod (see
+[Tasks in containers](/operate/self-hosting/task-containers#what-the-cluster-needs)).
 
 A hosted engine, and any task that shares the engine's host, is stricter,
 whatever `RR_SUBPROCESS_ENV` says:
@@ -94,15 +96,18 @@ whatever `RR_SUBPROCESS_ENV` says:
   token it finds by itself to its downloads
 - the engine's home does not pass: none of its `HOME`, `USERPROFILE`,
   `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA` or `XDG_*` values, by
-  default or by any `RR_SUBPROCESS_ENV` entry. Each engine launch gets a fresh,
-  empty home folder of its own in the system temp folder instead, with `HOME`,
-  `USERPROFILE`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and
-  `XDG_STATE_HOME` (and on Windows `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and
-  `HOMEPATH`) pointing into it. When the launch ends the engine tries to
-  remove the folder; a removal that fails is logged, naming the folder, and
-  the folder stays until a later server start removes it (once it is a day
-  unchanged and its server is gone). Until then, what the task wrote there
-  stays on disk. The model and package caches keep the engine's locations, so a task
+  default or by any `RR_SUBPROCESS_ENV` entry. Each engine launch under
+  `--runtime=spawn` gets a fresh, empty home folder of its own in the system
+  temp folder instead, with `HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`,
+  `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` (and on Windows
+  `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`) pointing into it. When
+  the launch ends the engine tries to remove the folder; a removal that fails
+  is logged, naming the folder, and the folder stays until a later server
+  start removes it (once it is a day unchanged and its server is gone). Until
+  then, what the task wrote there stays on disk. A task in a container or a
+  pod keeps the image's own home, new with each one, and gets none of the
+  cache paths below (see [Tasks in containers](/operate/self-hosting/task-containers)).
+  The model and package caches keep the engine's locations, so a task
   finds the models and wheels earlier launches downloaded: `HF_HOME`,
   `TORCH_HOME`, `NLTK_DATA`, `EASYOCR_MODULE_PATH`, `DOCTR_CACHE_DIR`,
   `UV_CACHE_DIR` and `PIP_CACHE_DIR` pass as you set them, and each one you
@@ -239,7 +244,8 @@ Limits of `RR_PROC_PRIVATE`:
   If the engine itself cannot, it logs a warning and keeps serving.
 
 For strict separation between pipelines, run them under different OS users or
-in separate containers.
+in separate containers: `--runtime=docker` starts every task in a container of
+its own (see [Tasks in containers](/operate/self-hosting/task-containers)).
 
 ## Network exposure
 
@@ -249,15 +255,25 @@ The engine binds to `localhost` by default:
 - **Source-node HTTP endpoints** (Webhook, Chat, Dropper) — the port is set
   per node in the pipeline config; 5567 is the conventional choice used in
   examples and integrations, not a fixed engine bind.
-- **Task data ports** — each running pipeline listens on `localhost`, on a port
-  from a pool that starts at `--base_port` (20000 by default), for the engine
+- **Task data ports** — under `--runtime=spawn` each running pipeline
+  listens on `localhost`, on a port from a pool that starts at
+  `--base_port` (20000 by default), for the engine
   only. It accepts a connection only with that pipeline run's own token, which
   the engine keeps and replaces on every start; the pipeline's process is given
   only a hash of it. The engine connects as soon as the process reports its
   listener, and over that connection the process may ask the engine only for
   the commands the engine registered for it — today one, `spend.check`, which
   asks whether the run's own organization may open a pipe. Its `/status`
-  endpoint accepts only that token.
+  endpoint accepts only that token. Under `--runtime=docker` a task listens on
+  port 5570 inside its own container (see
+  [Tasks in containers](/operate/self-hosting/task-containers)); where the
+  engine cannot dial the container's own address, that port is also published
+  on a pool port of the host's `127.0.0.1`. Other containers on the same Docker
+  network can reach port 5570 too, so there the per-run token is what keeps
+  them out. Under `--runtime=k8s` it listens on port 5570 of its own pod, which
+  the engine dials at the pod's address or through a forwarded pool port of its
+  own `127.0.0.1`; any pod the cluster's network lets through can reach that
+  port, and the token keeps those out as well.
 
 Only the source-node HTTP port needs to be accessible to external callers when
 you're using a webhook-based source. Port 5565 is a management interface;

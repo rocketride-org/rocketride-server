@@ -34,7 +34,7 @@ def _descriptor(size, kind='ImageStream'):
 def _enrichment(size):
     """A producer's raw enrichment: carries a size, but no `type`.
 
-    What a consumer receives with ROCKETRIDE_STREAM_DESCRIPTOR=0, when the engine
+    What a consumer receives with RR_STREAM_DESCRIPTOR=0, when the engine
     forwards the producer's payload unwrapped.
     """
     return json.dumps({'origin': 'extracted', 'size': size}).encode('utf-8')
@@ -169,7 +169,7 @@ def test_undeclared_stream_gets_no_end_and_is_reported(warnings):
 
 
 def test_enrichment_without_a_type_marker_is_not_read_as_a_descriptor(warnings):
-    """The ROCKETRIDE_STREAM_DESCRIPTOR=0 shape: a real size, but no `type`.
+    """The RR_STREAM_DESCRIPTOR=0 shape: a real size, but no `type`.
 
     Reading it would make the kill switch change behaviour rather than disable the
     feature, so the parser requires the marker the C++ builder adds.

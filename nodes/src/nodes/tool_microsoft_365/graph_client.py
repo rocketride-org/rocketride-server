@@ -118,16 +118,19 @@ class _AuthStrippingRedirectHandler(urllib.request.HTTPRedirectHandler):
         return new_req
 
 
-# An empty ProxyHandler, which is NOT urllib's default: left to itself urllib builds one from
-# HTTP_PROXY, HTTPS_PROXY and NO_PROXY in the engine's environment, so a variable on the host would
-# decide where a request carrying the bearer token goes. Where it goes is the node's and its
-# connection's, as it is for every client a converted node builds (trust_env=False).
-_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _AuthStrippingRedirectHandler)
-
-
 def _urlopen(req, timeout=30):
-    """Seam for tests; all HTTP goes through here (redirects strip auth cross-host)."""
-    return _opener.open(req, timeout=timeout)
+    """
+    Seam for tests; all HTTP goes through here (redirects strip auth cross-host).
+
+    Through the outbound helper's opener, built per call: never urllib's default, which reads HTTP_PROXY,
+    HTTPS_PROXY and NO_PROXY from the engine's environment, so a variable on the host would decide where a request
+    carrying the bearer token goes. It sends through the operator's proxy and trusts the operator's CA when the
+    install names them, and nothing else; an opener built at import would hold no setting, since the engine reads it
+    after its nodes load. Where a request may go at all is still request()'s host check (_GRAPH_HOSTS).
+    """
+    from ai.common.utils.outbound import urllib_opener
+
+    return urllib_opener(_AuthStrippingRedirectHandler).open(req, timeout=timeout)
 
 
 @dataclass(frozen=True)

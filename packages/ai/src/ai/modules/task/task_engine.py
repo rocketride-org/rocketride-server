@@ -42,6 +42,7 @@ Classes:
 Constants:
     CONST_DEFAULT_MAX_THREADS: Default thread pool size (64)
     CONST_CANCEL_WAIT_TIMEOUT_SECONDS: Graceful termination timeout (5s)
+    CONST_STOP_WAIT_TIMEOUT: How long a stop waits for the end after its signals (30s)
     CONST_STATUS_UPDATE_FREQ: Status update frequency (100ms)
     CONST_MAX_READY_TIME: Maximum time to wait for task readiness (30s)
 
@@ -84,6 +85,7 @@ from rocketlib import debug, warning, args as startup_args
 from ai.constants import (
     CONST_DEFAULT_MAX_THREADS,
     CONST_CANCEL_WAIT_TIMEOUT_SECONDS,
+    CONST_STOP_WAIT_TIMEOUT,
     CONST_STATUS_UPDATE_FREQ,
     CONST_MAX_READY_TIME,
     CONST_READY_POLL_INTERVAL,
@@ -98,8 +100,10 @@ from ai.constants import (
     CONST_CHANNEL_MAX_INFLIGHT,
     CONST_CHANNEL_REDIAL_DELAY,
     CONST_FRAME_REFUSAL_REPORT_SECONDS,
+    CONST_RELEASE_MARK_PREFIX,
 )
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
+from ai.common import node_release
 from ai.common.dap import DAPBase, DAPClient, TransportWebSocket
 from ai.common.node_config import resolve_node_config
 from ai.common.secret_names import CONST_SUBPROCESS_ENV_NOT_SECRETS, CONST_SUBPROCESS_ENV_SECRET_WORDS  # noqa: F401
@@ -839,6 +843,22 @@ CONST_DOTENV_DISABLED_ENV = 'PYTHON_DOTENV_DISABLED'
 # only a file the host left in HF_HOME.
 CONST_HF_IMPLICIT_TOKEN_ENV = 'HF_HUB_DISABLE_IMPLICIT_TOKEN'
 
+# Whether a full release of a control that let go of an engine asks the engine
+# for a release mark, so that control's values stop masking the engine's text
+# as soon as its teardown is over (release_globals, _settle_release_mark).
+# OFF: no release asks for one, no mark is written, and a control that let go
+# keeps masking the engine's text until the engine's output ends (_end_output).
+# The cost is only that: that control's values stay masked in that engine's
+# later output. Why off: the engine's putPipe() can keep a pipe back
+# (quarantined) after it returns, while a call is still in flight or an
+# instance's end is deferred, and run that endInstance, and the slot's
+# endGlobal, later. Python is told nothing of it, so a mark could be written
+# before that teardown prints. The mark waits for the engine to report it:
+# putPipe() saying a pipe was kept back, and the pipe's true give-back being
+# reported. Turning this on then is this line and that wiring; the mark logic
+# and its cases run with it on in the tests until then.
+CONST_RELEASE_MARKS = False
+
 
 def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
     """
@@ -857,9 +877,9 @@ def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
 # Nodes a hosted (SaaS) engine refuses to launch. The canvas already hides
 # `nosaas` services, but a pipeline can reach the engine without the canvas,
 # so the engine enforces the same rule itself. Any service built on the MCP
-# client node is refused in stdio mode while the task shares the engine's
-# host: that transport launches a command there. Its HTTP transports are
-# fine. Matching is on the node module, not the provider name: several
+# client node is refused in stdio mode while the task gets --shared-host
+# (TaskEngine._shares_host): that transport launches a command. Its HTTP transports
+# are fine. Matching is on the node module, not the provider name: several
 # services share the node (tool_butterbase is one) and provider lookup is
 # case-insensitive.
 CONST_SAAS_BLOCKED_CAPABILITY = 'nosaas'
@@ -1302,8 +1322,7 @@ def saas_pipeline_violation(
     stdio. Anything that cannot be resolved is refused, a node with no service
     definition included: whether it is nosaas cannot be read, so the gate fails
     closed rather than leaning on an earlier check. ``shared_host`` says the
-    task will share the engine's host (the task's ``--shared-host``); only then is
-    stdio MCP refused.
+    task gets ``--shared-host``; only then is stdio MCP refused.
     """
     for component in pipeline.get('components', []) or []:
         provider = str(component.get('provider') or '')
@@ -1815,6 +1834,10 @@ class TaskEngine(DAPBase):
     # removed it (_terminated); on the class too, so an end that finds none set removes nothing
     _task_home: Optional[str] = None
 
+    # The stop the teardown read (R219), as a 1-tuple, while it reports the exit line the transport
+    # kept (_teardown): that line goes by it, not by a stop asked for since; None outside
+    _settling_stop: Optional[Tuple[Optional[str]]] = None
+
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
 
@@ -1823,7 +1846,12 @@ class TaskEngine(DAPBase):
             self._parent_task = parent_task
             # True while start_task connects this reader (see on_disconnected)
             self.connecting = False
+            exit_source = kwargs.pop('exit_source', None)
             super().__init__(**kwargs)
+            # An exit line is judged by the task's own code: under k8s the process is
+            # kubectl attach, which returns 0 whatever the pod did
+            if exit_source is not None:
+                self._transport.set_exit_source(exit_source)
 
         async def connect(self, timeout: Optional[float] = None) -> None:
             """Start reading the child's stdio, marked as connecting until this returns or raises."""
@@ -1832,6 +1860,10 @@ class TaskEngine(DAPBase):
                 await super().connect(timeout)
             finally:
                 self.connecting = False
+
+        async def settle_exit(self) -> None:
+            """Report the exit line the transport kept until its code was known (TransportStdio.settle_exit)."""
+            await self._transport.settle_exit()
 
         async def on_event(self, event: Dict[str, Any]) -> None:
             """
@@ -2102,15 +2134,23 @@ class TaskEngine(DAPBase):
 
         # Controls that let go of this engine while it may still print their
         # credentials (their IGlobals' teardown, the exit message): their values
-        # keep masking this engine's text until its output ends (_end_output).
-        # The answer to their IGlobals' release does not end it: the answer
-        # comes on the data channel and the teardown on stdout, so a teardown
-        # line can still be unread when the answer lands. The cost: a shared
-        # engine keeps masking for every control it has served until its output
-        # ends, a few KB per control, and each line is scanned against all their
-        # forms. The pin token names this engine OBJECT in the masking registry
-        # (credential_scrub.pin)
+        # keep masking this engine's text until the engine has marked, on both
+        # of its streams, the end of the teardown of their full release
+        # (_release_marks), or until its output ends (_end_output). The answer
+        # to the release does not end it: the answer comes on the data channel
+        # and the teardown on stdout and stderr, so a teardown line can still
+        # be unread when the answer lands; the mark comes on the streams
+        # themselves, after it. The pin token names this engine OBJECT in the
+        # masking registry (credential_scrub.pin)
         self._lingering: Set[str] = set()
+        # The full releases sent for lingering controls, by their token: the control, the streams that have
+        # shown the release's mark so far, and the control's departure the release covers (_departures)
+        self._release_mark_tokens: Dict[str, Tuple[str, Set[str], int]] = {}
+        # Each lingering control's departures from this engine, counted, and the latest of them a settled mark
+        # covers: a control stops lingering only once a mark covers its latest departure, so a mark of an earlier
+        # departure (sent before the control took the engine again) never ends the masking of a later one
+        self._departures: Dict[str, int] = {}
+        self._covered_departures: Dict[str, int] = {}
         self._output_over = False
         self._pin_token = secrets.token_hex(16)
 
@@ -2221,6 +2261,8 @@ class TaskEngine(DAPBase):
         # Bumped by every stop_task, so a restart can tell whether a stop arrived
         # while it loaded, even on a task whose last run was already stopped
         self._stop_count = 0
+        # A stop gave up: its signals not taken, or the launch still starting (left_running)
+        self._gave_up = False
         # WHY the stop was requested ('user' | 'ttl'); None until requested.
         # A ttl-window expiry is SUCCESS (the run stayed up exactly as
         # configured), so the run-log outcome derives from this.
@@ -2419,7 +2461,7 @@ class TaskEngine(DAPBase):
         answers ``_is_saas_engine()`` today, so this is ONLY a hosted server's
         task; a self-hosted server's never takes this path. The filter passes none of
         HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA, LOCALAPPDATA or any
-        XDG_* name, and this makes a fresh, empty home folder for the launch
+        XDG_* name, and for a spawn launch this makes a fresh, empty home folder
         (``task_home.make_task_home``) and points HOME, USERPROFILE and the XDG
         config, data, cache and state folders at it, and on Windows APPDATA,
         LOCALAPPDATA, HOMEDRIVE and HOMEPATH (``task_home.task_home_env``). The
@@ -2427,6 +2469,10 @@ class TaskEngine(DAPBase):
         serves (several controls of one shape may hold it) shares it for as
         long as that process runs, and the launch's end removes it
         (``_terminated``). A self-hosted engine's task keeps the operator's home.
+        A container or pod launch (``launcher.isolated``) gets no folder and no
+        model-cache default below: it keeps its image's own home, new with each
+        one, and its runtime drops every home and model-cache name
+        (``launcher.docker.is_host_only``).
 
         The model caches stay where they are today (``task_home.model_cache_env``):
         EASYOCR_MODULE_PATH, DOCTR_CACHE_DIR, NLTK_DATA, HF_HOME, TORCH_HOME,
@@ -2458,8 +2504,9 @@ class TaskEngine(DAPBase):
         # folder of its own, which its end removes (_terminated). One still
         # recorded from an earlier launch goes first, so no engine holds two.
         # Made in this thread (a few mkdir calls), so no cancel can land
-        # between the folder's making and its recording here
-        if hosted_or_shared_host:
+        # between the folder's making and its recording here. A container or a
+        # pod keeps its image's own home: a folder here would never reach it
+        if hosted_or_shared_host and not self._launcher.isolated:
             await self._remove_task_home()
             self._task_home = make_task_home(self.id)
             subprocess_env.update(task_home_env(self._task_home))
@@ -2491,10 +2538,12 @@ class TaskEngine(DAPBase):
 
     def _shares_host(self) -> bool:
         """
-        Whether the task shares the engine's host, so it gets --shared-host.
+        Whether the task gets --shared-host.
 
-        A hosted engine's task does: spawn is the only runtime. The pre-launch
-        check and the task's command line both ask here, so they agree.
+        A hosted engine's task does, whatever the runtime, a container or a pod
+        included; #3524 tracks dropping it for the runtimes that isolate the
+        task. The pre-launch check and the task's command line both ask here,
+        so they agree.
 
         Returns:
             True for a task of a hosted engine.
@@ -3222,6 +3271,15 @@ class TaskEngine(DAPBase):
         arguments: Dict[str, Any] = {'subcommand': 'release', 'controlId': control_id}
         if global_key:
             arguments['globalKey'] = global_key
+        elif CONST_RELEASE_MARKS and control_id in self._lingering_controls():
+            # A full release of a control that let go of this engine: the engine marks the end of the teardown it
+            # causes in its output, and the control's values stop masking there (_take_release_mark). A token is
+            # kept even when the send fails, as the frame may have gone: a mark that never comes leaves the values
+            # masking until the output ends, and an engine that knows no token writes none. The release ends every
+            # slot of the control so far, so its mark covers every departure of it up to now
+            token = secrets.token_hex(16)
+            self._release_marks()[token] = (control_id, set(), self._departure_counts().get(control_id, 0))
+            arguments['releaseMark'] = token
         frame = {'command': 'rrext_process', 'arguments': arguments}
         try:
             await self._send_data(frame)
@@ -3472,6 +3530,93 @@ class TaskEngine(DAPBase):
         """
         return credential_scrub.mask(text, self.masking_keys())
 
+    def _release_marks(self) -> Dict[str, Tuple[str, Set[str], int]]:
+        """
+        The full releases sent for lingering controls, by token.
+
+        Returns:
+            ``{token: (control, streams that showed its mark, the control's departure it covers)}``.
+        """
+        return self.__dict__.setdefault('_release_mark_tokens', {})
+
+    def _departure_counts(self) -> Dict[str, int]:
+        """Each lingering control's departures from this engine, counted (``_departures``)."""
+        return self.__dict__.setdefault('_departures', {})
+
+    def _covered_departure_counts(self) -> Dict[str, int]:
+        """Each lingering control's latest departure a settled mark covers (``_covered_departures``)."""
+        return self.__dict__.setdefault('_covered_departures', {})
+
+    def _take_release_mark(self, event_type: str, body: Any) -> Optional[str]:
+        """
+        Take a release's mark out of an output line of the engine, and note the stream that showed it.
+
+        The engine writes ``CONST_RELEASE_MARK_PREFIX`` and the release's token
+        as a plain line on stdout and on stderr, once every slot the release
+        reached has printed all it will (``data_conn._ControlPipes``). A line
+        of a node left unfinished when it was written ends with it: the
+        node's text stays in the event and is masked as any other, the mark
+        goes. A line that only looks like a mark (no token this engine sent,
+        a token cut across two lines) is output like any other.
+
+        Args:
+            event_type: The event's type.
+            body: The event's body; an ``output`` loses its mark here.
+
+        Returns:
+            The token when the line carried a mark, else None.
+        """
+        marks = self.__dict__.get('_release_mark_tokens')
+        if not marks or event_type != 'output' or not isinstance(body, dict):
+            return None
+        text = body.get('output')
+        if not isinstance(text, str):
+            return None
+        line = text[:-1] if text.endswith('\n') else text
+        at = line.rfind(CONST_RELEASE_MARK_PREFIX)
+        if at < 0:
+            return None
+        token = line[at + len(CONST_RELEASE_MARK_PREFIX) :]
+        mark = marks.get(token)
+        if mark is None:
+            return None
+        mark[1].add('stderr' if body.get('category') == 'stderr' else 'stdout')
+        rest = line[:at]
+        body['output'] = f'{rest}\n' if rest else ''
+        return token
+
+    def _settle_release_mark(self, token: str) -> None:
+        """
+        A stream showed a release's mark: once both have, no other release of the control waits, and the mark covers
+        the control's latest departure, it stops masking.
+
+        Called after the line that carried the mark was masked, so its own text is masked with the values still
+        held. A control that took this engine again meanwhile is not lingering, and nothing changes for it. One
+        that took it again and let go of it again lingers for that later departure: a mark sent before it (which
+        covers an earlier departure only) settles, but the control keeps masking until a release sent after it is
+        marked too, or the output ends. The engine handles release frames in order, and a mark waits for the
+        control's last pipe, so a mark covers every departure up to the one it was sent for.
+
+        Args:
+            token: The release's token.
+        """
+        marks = self._release_marks()
+        mark = marks.get(token)
+        if mark is None or mark[1] != {'stdout', 'stderr'}:
+            return
+        del marks[token]
+        control_key, _, departure = mark
+        covered = self._covered_departure_counts()
+        covered[control_key] = max(covered.get(control_key, 0), departure)
+        if any(other[0] == control_key for other in marks.values()):
+            return
+        if covered[control_key] < self._departure_counts().get(control_key, 0):
+            return
+        # Nothing of the control is left to mark: its counts start again at its next departure
+        covered.pop(control_key, None)
+        self._departure_counts().pop(control_key, None)
+        self._unlinger(control_key)
+
     def _unlinger(self, control_key: str) -> None:
         """Stop masking this engine's text with the control's values: nothing more of the control's prints here."""
         lingering = self._lingering_controls()
@@ -3482,6 +3627,9 @@ class TaskEngine(DAPBase):
     def _end_output(self) -> None:
         """The engine prints nothing more: every control that let go of it stops masking here."""
         self._output_over = True
+        self._release_marks().clear()
+        self._departure_counts().clear()
+        self._covered_departure_counts().clear()
         for control_key in list(self._lingering_controls()):
             self._unlinger(control_key)
 
@@ -3609,10 +3757,26 @@ class TaskEngine(DAPBase):
         A process that reported no crash but ended by a crash signal, an OOM
         kill or, on Windows, a crash exception code crashed before its handlers
         could say so, unless the server killed it.
+
+        A task in a container or a pod that left with code 0 was cut off from
+        the engine: a task reports every end it reaches by itself, and leaves
+        with 0 and no word once its input closes (``--autoterm``). Its 0
+        records 1, because the dashboard's task_error goes by a non-zero code.
+        A task its runtime lost (``Launch.lost``) did not end by itself either,
+        whoever killed what was left of it.
         """
         if not self._exit_event_seen and stop_reason is None:
             self._status.exitCode = exit_code if exit_code is not None else 1
             self._status.exitMessage = 'Stopped'
+            if exit_code == 0 and self._launcher.isolated:
+                self._crash = (
+                    'the task ended without reporting its end, as it does when its connection to the engine drops'
+                )
+                self._status.exitCode = 1
+                return
+            if self._launch and self._launch.lost:
+                self._crash = self._launch.lost
+                return
             if exit_code is None or self._process_killed:
                 return
             if exit_code < 0:
@@ -3714,6 +3878,19 @@ class TaskEngine(DAPBase):
 
         self.debug_message(f'Subprocess for task exited with code {exit_code}')
 
+        # An exit line kept until its code was known (a pod's comes with the
+        # cluster's watch, which can be late) is reported now, with that code,
+        # before the code is judged as a run's that sent none. Not for a task
+        # its runtime lost: the line did not tell how that one ended
+        if self._debug_stdio and not (self._launch and self._launch.lost):
+            self._settling_stop = (stop_reason,)
+            try:
+                await self._debug_stdio.settle_exit()
+            except Exception as e:
+                self.debug_message(f'Error reporting the kept exit line: {e}')
+            finally:
+                self._settling_stop = None
+
         reported = self._crash
         self._apply_process_exit_code(exit_code, stop_reason)
 
@@ -3726,7 +3903,6 @@ class TaskEngine(DAPBase):
                 EVENT_TYPE.OUTPUT, self.build_event('output', body={'category': 'console', 'output': output})
             )
 
-        self._status.completed = True
         self._status.endTime = time.time()
 
         # NOTE: the final zeroed status and the run-log close happen at the
@@ -3847,6 +4023,9 @@ class TaskEngine(DAPBase):
         # the awaits below run cannot give the run's end another reading than
         # its final status
         start_failed = self._start_failed
+        # completed goes with the final state, so a status sent during the
+        # cleanup above reads Stopping, not completed
+        self._status.completed = True
         if stop_reason is not None:
             self._status.status = 'Stopped'
             self._status.state = TASK_STATE.CANCELLED.value
@@ -5032,10 +5211,17 @@ class TaskEngine(DAPBase):
         # data is never masked. A trace is capped first (cap_trace_payload, the same cap the flow below applies,
         # which then passes it through): the scan never walks more than the 1 MB a reader can be shown, and a value
         # the cut splits is masked at the preview's end (credential_scrub.mask_event)
+        # A release's mark comes out of its line first; the rest of the line is masked with the control's
+        # values still held, and only then may they go. A line that was the mark alone goes no further
+        mark = self._take_release_mark(event_type, body)
         if event_type in credential_scrub.TEXT_MEMBERS:
             if event_type == 'apaevt_trace' and isinstance(body, dict) and body.get('trace'):
                 body['trace'] = cap_trace_payload(body['trace'])
             credential_scrub.mask_event(event_type, body, self._event_masking_keys(body))
+        if mark is not None:
+            self._settle_release_mark(mark)
+            if not body.get('output'):
+                return
 
         # A trace id from the engine is its bare counter, an integer, which
         # _forward_task_event prefixes with this engine's id, so it can name a
@@ -5108,8 +5294,10 @@ class TaskEngine(DAPBase):
             exit_code = body.get('exitCode', 1)
             exit_message = body.get('message', 'Task exited unexpectedly')
 
-            # Save it; a requested stop (whatever its reason) keeps its existing exit code, as without >EXIT
-            if self._stop_reason is None:
+            # Save it; a requested stop (whatever its reason) keeps its existing exit code, as without >EXIT.
+            # A line the teardown reports goes by the stop that teardown read (R219)
+            stop_reason = self._settling_stop[0] if self._settling_stop else self._stop_reason
+            if stop_reason is None:
                 self._status.exitCode = exit_code
                 self._status.exitMessage = exit_message
             self._exit_event_seen = True
@@ -5264,6 +5452,18 @@ class TaskEngine(DAPBase):
     def accepting_holds(self) -> bool:
         """True while a control may take a hold: built, starting or running; never once a stop began."""
         return self.state in (EngineState.NEW, EngineState.STARTING, EngineState.RUNNING)
+
+    @property
+    def left_running(self) -> bool:
+        """True from a stop's give-up until the launch has an exit code or the engine has ended.
+
+        A give-up while the launch was still starting counts: the launch the start brings, which the
+        start's guard kills, is the one left running.
+        """
+        if self.state is not EngineState.STOPPING or not self._gave_up:
+            return False
+        launch = self._launch
+        return launch is None or launch.returncode is None
 
     async def wait_for_running(self, *, start: bool = False) -> None:
         """
@@ -5535,6 +5735,9 @@ class TaskEngine(DAPBase):
             live = getattr(self, 'state', None) in (EngineState.STARTING, EngineState.RUNNING, EngineState.STOPPING)
             if live and not getattr(self, '_output_over', False):
                 self._lingering_controls().add(control_key)
+                # A departure of its own: only a mark sent after it ends its masking (_settle_release_mark)
+                departures = self._departure_counts()
+                departures[control_key] = departures.get(control_key, 0) + 1
             else:
                 credential_scrub.unpin(control_key, self.pin_ref())
         return len(self._holds)
@@ -5829,12 +6032,13 @@ class TaskEngine(DAPBase):
             self._terminated_called = False
             self._teardown_done = asyncio.Event()
             self._exit_event_seen = False
-            # A crash, and a kill by the server, belong to the run they
-            # happened in: a relaunch that exits cleanly must read Completed,
-            # and one that crashes must be classified on its own exit
+            # A crash, a kill by the server and a stop that gave up belong to
+            # the run they happened in: a relaunch that exits cleanly must read
+            # Completed, and one that crashes must be classified on its own exit
             self._crash = None
             self._process_killed = False
             self._start_failed = False
+            self._gave_up = False
             self._stop_reason = None
             self.dormant_reason = None
 
@@ -5922,7 +6126,7 @@ class TaskEngine(DAPBase):
             # The nodes it names that the server does not carry go on disk first: the run's start-up scan
             # loads them. Every control that attaches later runs this engine's spec, so its nodes are these
             try:
-                await asyncio.to_thread(node_store.place, resolved)
+                nodes = await asyncio.to_thread(node_store.place, resolved, self._launcher.isolated)
             except Exception as e:
                 raise RuntimeError(f"Refusing to run: could not get the pipeline's nodes ({e})") from e
             # Whether the run's own source is a scan, read from what is
@@ -6026,11 +6230,12 @@ class TaskEngine(DAPBase):
                     oauth_broker=oauth_broker_url(),
                     media_ffmpeg=media_ffmpeg(),
                     media_ffmpeg_timeout=media_ffmpeg_timeout(),
-                    # Tell the task it runs under a hosted engine, and on its host (see CONST_HOSTED_CHILD_FLAG)
+                    # Tell the task it runs under a hosted engine, and which guards apply (see CONST_HOSTED_CHILD_FLAG)
                     hosted=_is_saas_engine(),
                     shared_host=self._shares_host(),
                     debug_attach=debug_attach,
                     launch_line=launch_line,
+                    nodes=[os.path.join(node_release.nodes_dir(), name) for name in nodes],
                 )
             )
             del task_file, launch_line
@@ -6052,6 +6257,7 @@ class TaskEngine(DAPBase):
                 parent_task=self,
                 id=self.id,
                 process=self._launch.process,
+                exit_source=self._launch,
                 scrub=self.masked_log_line,
             )
             await self._debug_stdio.connect()
@@ -6143,6 +6349,11 @@ class TaskEngine(DAPBase):
         """
         Initiate graceful task termination with resource cleanup.
 
+        Returns when the run has ended, or ``CONST_STOP_WAIT_TIMEOUT`` after
+        the signals when its runtime did not take them: the engine then stays
+        stopping (``left_running``), the task runs on, and a later stop signals
+        it again.
+
         Args:
             reason: WHY the stop happens — 'user' (explicit request) or
                 'ttl' (the run window elapsed). Drives the recorded run
@@ -6189,8 +6400,19 @@ class TaskEngine(DAPBase):
                     except Exception as e:
                         self.debug_message(f'Error during subprocess termination: {e}')
 
-                # Wait for completion
+                # Wait for completion, for a while: a runtime that did not take the signals (a docker
+                # kill or a pod delete refused) leaves the task running, and a later stop sends them again
+                deadline = time.monotonic() + CONST_STOP_WAIT_TIMEOUT
                 while self._status.state not in [TASK_STATE.COMPLETED.value, TASK_STATE.CANCELLED.value]:
+                    if time.monotonic() >= deadline:
+                        message = (
+                            f'Engine "{self.engine_key}" did not end within {CONST_STOP_WAIT_TIMEOUT:g}s '
+                            'after its stop signals and is left running; a later stop signals it again'
+                        )
+                        warning(message)
+                        self.debug_message(message)
+                        self._gave_up = True
+                        return
                     await asyncio.sleep(0.1)
 
         except Exception as e:

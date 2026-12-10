@@ -31,8 +31,7 @@ the container, and it must be one of the node's containers.
 
 The name the node's object paths start with (`/<account>/<container>/...`), in
 a storage account's form: 3 to 24 lowercase letters and digits. It is a label
-only: the storage account itself is the connection's. A converted pipe keeps its
-old account name here.
+only: the storage account itself is the connection's.
 
 ### Containers
 
@@ -104,36 +103,25 @@ are still there. A refusal whose answer carries no body to explain it - a HEAD's
 does not - says what its status means and what to check, rather than handing on
 a bare number.
 
-### Converting a saved pipe
+### Paths, targets and endpoint keys
 
-A pipe saved with the account's name, key and endpoint suffix is converted when
-it is opened, validated, started or published:
-
-- the key and the suffix are dropped;
-- the account name becomes the account label;
-- the containers are filled from the first segment of each include path.
-
-The conversion names the account, the suffix and the containers it found, so
-the connection is chosen for them. A pipe whose include path starts with a
-pattern, or with a container its listed containers leave out, is refused.
+A node whose include path starts with a pattern, or with a container its listed
+containers leave out, is refused.
 
 An account's system containers (`$root`, `$web`, `$logs`) are containers like
 any other: list them in `containers` and in the node's connection by those
 names.
 
-One kind of saved pipe needs a change by hand, and the node says so when it is
-validated or started: one that wrote (an export) with no include paths. The
-conversion finds no container, so `containers` is empty. The node names the
-container its store path writes into; list it in `containers` and in the
-node's connection.
+A target (an export) whose `containers` is empty is refused when it is
+validated or started, and the node names the container its store path writes
+into; list it in `containers` and in the node's connection.
 
-A new node's endpoint is keyed by the account label and the node's id. A
-converted node keeps the key the old node made, the account name and the
-endpoint suffix, which the conversion writes into its hidden `stateKey`, so its
-objects keep their URLs and nothing keyed by them starts over. It holds while the
-node's connection is for that account at that suffix; a connection for another
-account or suffix keys the node anew. The node keeps no delta state of its own
-(it is not a sync source).
+A new node's endpoint is keyed by the account label and the node's id. A node
+that already holds an endpoint key in its hidden `stateKey` keeps it, and its
+objects keep their URLs, while the node's connection is for the account and
+endpoint suffix that key names; a connection for another account or suffix keys
+the node anew, and its objects get new URLs. The node keeps no delta state of
+its own (it is not a sync source).
 
 ### Save-time validation
 

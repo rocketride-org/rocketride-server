@@ -1801,9 +1801,15 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // engine's own openers never are - and it has no need to, since a
         // sub-pipe inherits its parent's caller through parent=.
         //
-        // What that does NOT close, stated rather than implied: a thread the
-        // node started itself carries no chain mark, and every node of a
-        // pipeline shares this process. The engine process is the boundary
+        // WHAT THAT DOES NOT CLOSE, by design and not by omission: a thread
+        // the node started itself carries no chain mark, so its
+        // getPipe(caller=...) is ACCEPTED. That is the intended boundary
+        // rather than a gap left for later: every node of a pipeline shares
+        // one engine process, so node code that wanted another caller's
+        // IGlobal could reach it inside that process whatever this binding
+        // refused. The engine PROCESS is the boundary, and this check exists
+        // to keep the chain honest about which caller a REQUEST serves, not
+        // to stand in for one
         .PYBIND_FUNCTION(
             getPipe,
             [](IServiceEndpoint &self, std::optional<std::string> traceLevel,

@@ -224,6 +224,47 @@ class TestDataOperations:
     """Test data sending and processing operations."""
 
     @pytest.mark.asyncio
+    async def test_should_send_text_data_no_mime_type(self):
+        client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        pipeline_token = None
+        try:
+            await client.connect()
+
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
+            pipeline_token = result['token']
+
+            test_data = 'Hello from integration test!'
+            result = await client.send(pipeline_token, test_data)
+
+            assert result is not None
+            assert isinstance(result, dict)
+
+            # Validate basic response structure
+            assert 'name' in result
+            assert isinstance(result['name'], str)
+            assert len(result['name']) == 36  # UUID format
+
+            assert 'path' in result
+            assert isinstance(result['path'], str)
+            assert result['path'] == ''  # Should be empty for direct sends
+
+            assert 'objectId' in result
+            assert isinstance(result['objectId'], str)
+            assert len(result['objectId']) == 36  # UUID format
+
+            # A string with no MIME type IS text, so the reply is the one the explicit
+            # ``text/plain`` case asserts: the text lane is filled and named. This used to read
+            # "without MIME type, should not have processed content" and pin the opposite --
+            # the string arriving as unprocessed bytes, which is the defect that was fixed.
+            assert result['result_types'] == {'text': 'text'}
+            assert isinstance(result['text'], list) and len(result['text']) > 0
+        finally:
+            if pipeline_token:
+                await ensure_clean_pipeline(client, pipeline_token)
+            if client.is_connected():
+                await client.disconnect()
+
+    @pytest.mark.asyncio
     async def test_should_send_by_address(self):
         """send() given an ADDRESS: the open resolves it and answers with the control id the later frames name."""
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])

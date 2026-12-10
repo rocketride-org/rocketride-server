@@ -86,6 +86,19 @@ def test_a_component_with_no_config_is_read_as_an_empty_one_as_a_start_reads_it(
     assert component_problems([component], structural=False) == []
 
 
+def test_the_type_an_older_engine_wrote_is_ignored_at_validate_and_publish_and_another_is_refused():
+    """A non-source node carrying its own provider (or null) as "type" passes; another value is an unknown key."""
+    for value in (None, 'chunker'):
+        # old shape on purpose: the root type an older engine wrote, which the resolver skips
+        component = {'id': 'chunk_1', 'provider': 'chunker', 'config': {'type': value}}
+        assert component_problems([component], structural=True) == []
+        assert component_problems([component], structural=False) == []
+    # old shape on purpose: any other root type, which is refused as an unknown key
+    other = {'id': 'chunk_1', 'provider': 'chunker', 'config': {'type': 'webhook'}}
+    [problem] = component_problems([other], structural=True)
+    assert 'unknown config key "type"' in problem['message']
+
+
 def test_a_config_the_schema_refuses_is_refused_at_validate_and_publish_alike():
     # old shape on purpose: the refusal of a key the node does not declare
     component = {'id': 'node_1', 'provider': 'webhook', 'config': {'notASetting': 1}}

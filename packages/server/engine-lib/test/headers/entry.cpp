@@ -54,3 +54,33 @@ TEST_CASE("entry::a field of the wrong type is an error") {
         REQUIRE(Entry::__fromJson(entry, withField("flags", "x"), true));
     }
 }
+
+//-----------------------------------------------------------------------------
+// A SYNC SCAN TYPE NOBODY DECLARED IS AN ERROR, NOT AN ABORT.
+//
+// Two readers take this field from outside the engine: the dict a Python
+// SOURCE node returns from its scan (python-endpoint.source.cpp) and an entry
+// read from json, which is what `Entry.fromDict` calls (entry.hpp). Both used
+// `_fs`, which is fromString with Format::NOFAIL and a `.value()` on the end
+// (string/fromString.h), so its ASSERTD fires in release builds too: a node
+// answering `syncScanType: "oops"` ended the engine and every task in it.
+//
+// The case is at the CONVERSION rather than through either reader, and the
+// reason is worth recording: both readers sit behind a SYNC capability
+// (`Url::getCaps`, `isSyncEndpoint`) and no services file in this repository
+// declares that capability, so no shipped node can reach either branch. The
+// fix is still worth making - the next sync node would inherit the abort -
+// and what a case can pin today is that the checked form refuses what the
+// unchecked one died on, and still reads a real value.
+//-----------------------------------------------------------------------------
+TEST_CASE("entry::an unknown sync scan type is refused, not fatal") {
+    // What the readers call now
+    REQUIRE(_fsc<Entry::SyncScanType>("oops").hasCcode());
+    REQUIRE(_fsc<Entry::SyncScanType>("").hasCcode());
+
+    // And a real one still arrives: the refusal is not a refusal of
+    // everything. The names are the enum's own (FULL, DELTA)
+    auto full = _fsc<Entry::SyncScanType>("FULL");
+    REQUIRE(full.hasValue());
+    REQUIRE(*full == Entry::SyncScanType::FULL);
+}

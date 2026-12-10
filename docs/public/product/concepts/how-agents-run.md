@@ -237,6 +237,7 @@ from rocketride import RocketRideClient
 from rocketride.schema import Question
 
 pipeline = {
+    'schema': 2,
     'project_id': 'agent-example',
     'source': 'chat_1',
     'components': [

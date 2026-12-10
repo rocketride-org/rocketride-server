@@ -694,3 +694,169 @@ describe('preflightApp', () => {
 		expect(await preflightApp(folder, ws)).toEqual([expect.objectContaining({ id: 'manifest', state: 'fail' })]);
 	});
 });
+
+describe('a declared icon or readme is a file inside the app folder', () => {
+	/** Verify an app whose manifest declares that path, and return the icon or readme check. */
+	const assetCheck = (key: 'icon' | 'readme', declared: string) => {
+		writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: declared });
+		return verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+	};
+
+	it.each(['icon', 'readme'] as const)('refuses a %s one step outside the app folder', (key) => {
+		// It exists, and the pack leaves it behind: the app would be published without the asset
+		// its manifest promises, which is the one failure a verify is there to prevent.
+		fs.mkdirSync(path.join(ws, 'apps'), { recursive: true });
+		fs.writeFileSync(path.join(ws, 'apps', 'outside.png'), 'x');
+
+		const check = assetCheck(key, '../outside.png');
+
+		expect(check.ok).toBe(false);
+		// Refused one step earlier than it used to be, and so with a sharper reason: the `..` is
+		// refused as the SERVER refuses it, before the path is resolved, rather than by the
+		// containment check afterwards. The refusal itself is what this case is for, and is unchanged
+		expect(check.note).toBe(
+			`${key} "../outside.png" has a ".." segment, which the server refuses, so the asset would be dropped`
+		);
+	});
+
+	it.each(['icon', 'readme'] as const)('refuses an absolute %s path', (key) => {
+		// path.join discards the folder when the second part is absolute, so the check asked about
+		// a file on the developer's machine and passed wherever that file happened to exist.
+		const elsewhere = path.join(ws, 'elsewhere.png');
+		fs.writeFileSync(elsewhere, 'x');
+
+		const check = assetCheck(key, elsewhere);
+
+		expect(check.ok).toBe(false);
+		// Also refused before resolution now: the server refuses an absolute declaration wherever
+		// it points, so pointing outside the folder is no longer the part that matters
+		expect(check.note).toContain('is an absolute path');
+	});
+
+	it.each(['icon', 'readme'] as const)('refuses a folder as the %s', (key) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'src' });
+		fs.mkdirSync(path.join(folder, 'src'), { recursive: true });
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toBe(`${key} "src" is a folder, not a file`);
+	});
+
+	it.each(['icon.png', './icon.png', 'assets/icon.png'])('takes %s, a file inside the folder', (declared) => {
+		// The control: the three refusals above must not have narrowed what an asset may be.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', icon: declared });
+		const target = path.join(folder, ...declared.replace(/^\.\//, '').split('/'));
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		fs.writeFileSync(target, 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'icon')!;
+
+		expect(check.ok).toBe(true);
+		expect(check.note).toBe(`icon "${declared}" exists`);
+	});
+
+	it('still says a missing asset is missing', () => {
+		const check = assetCheck('icon', 'icon.png');
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toBe('icon "icon.png" does not exist in the app folder');
+	});
+});
+
+
+describe('a declaration the server will not carry', () => {
+	// The pack carries the declaration as the manifest wrote it, and the server validates it again
+	// (`_safe_asset_rel`), skipping an asset it refuses without a word. Resolving before asking hid
+	// two shapes: a traversal that collapses onto a real file, and an absolute path pointing inside
+	// the app folder, which resolves to itself.
+
+	it.each(['icon', 'readme'] as const)('refuses a %s whose traversal collapses onto a real file', (key) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'missing/../icon.png' });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toBe(
+			`${key} "missing/../icon.png" has a ".." segment, which the server refuses, so the asset would be dropped`
+		);
+	});
+
+	it.each(['icon', 'readme'] as const)('refuses an absolute %s path pointing inside the app folder', (key) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock' });
+		const asset = path.join(folder, 'icon.png');
+		fs.writeFileSync(asset, 'x');
+		// Written after the folder exists, so the declaration is the app's own real file
+		writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: asset });
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('is an absolute path');
+	});
+
+	it.each(['icon', 'readme'] as const)('refuses a %s whose name the server cannot spell', (key) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'icon#1.png' });
+		fs.writeFileSync(path.join(folder, 'icon#1.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('uses a character the server refuses');
+	});
+
+	it.each(['icon.png', './icon.png', 'assets/icon.png'])('still passes the ordinary path %s', (declared) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', icon: declared });
+		const target = path.join(folder, ...declared.replace(/^\.\//, '').split('/'));
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		fs.writeFileSync(target, 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'icon')!;
+
+		expect(check.ok).toBe(true);
+	});
+});
+
+
+describe('verify tests the name the server will look for', () => {
+	// The server strips the declaration before it looks anything up (`_safe_asset_rel`), so a name
+	// with surrounding spaces is read without them. Resolving the manifest's own text answered about
+	// a file the server never reads.
+
+	it.each(['icon', 'readme'] as const)('refuses a %s whose spaces make the server read another name', (key) => {
+		// A LEADING space, to say the same thing on both runtimes: Windows drops a TRAILING space when
+		// CPython creates the file (Node keeps it), so a trailing-space case cannot be built in the
+		// Python twin and would fail there for the filesystem rather than for the behaviour.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: ' icon.png' });
+		// The file the manifest literally names, and NOT the one the server will read
+		fs.writeFileSync(path.join(folder, ' icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('the server reads the path as "icon.png"');
+	});
+
+	it.each(['icon', 'readme'] as const)('accepts a %s whose stripped name is the real file', (key) => {
+		// The spaces are the typo and the file is the real one: the server finds it, so verify must
+		// agree rather than refuse on the manifest's whitespace.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: ' icon.png ' });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+
+		expect(check.ok).toBe(true);
+	});
+
+	it.each(['./icon.png', 'assets/./icon.png'])('drops the segments the server drops, for %s', (declared) => {
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', icon: declared });
+		const target = path.join(folder, ...declared.split('/').filter((p) => p !== '' && p !== '.'));
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		fs.writeFileSync(target, 'x');
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'icon')!;
+
+		expect(check.ok).toBe(true);
+	});
+});

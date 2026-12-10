@@ -61,13 +61,14 @@ Anthropic:
 
 ```json
 {
+  "schema": 2,
   "project_id": "first-agent",
   "components": [
     { "id": "in", "provider": "webhook", "config": {} },
     {
       "id": "llm",
       "provider": "llm_anthropic",
-      "config": { "profile": "claude-sonnet-4-6" },
+      "config": { "model": "claude-sonnet-4-6" },
       "input": [{ "lane": "questions", "from": "in" }]
     },
     { "id": "out", "provider": "response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
@@ -80,13 +81,14 @@ OpenAI:
 
 ```json
 {
+  "schema": 2,
   "project_id": "first-agent",
   "components": [
     { "id": "in", "provider": "webhook", "config": {} },
     {
       "id": "llm",
       "provider": "llm_openai",
-      "config": { "profile": "openai-4o-mini" },
+      "config": { "model": "gpt-4o-mini" },
       "input": [{ "lane": "questions", "from": "in" }]
     },
     { "id": "out", "provider": "response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
@@ -95,8 +97,9 @@ OpenAI:
 }
 ```
 
-The two files differ only in the model node: `provider` and `profile`, and the
-connection you choose for it. `profile` picks the model. Keep `"source": "in"`:
+The two files differ only in the model node: `provider` and `model`, and the
+connection you choose for it. `model` picks the model. Every pipeline file starts
+with `"schema": 2`, the format marker; the server refuses one without it. Keep `"source": "in"`:
 the webhook has an empty config, so the engine cannot work out the source by
 itself.
 
@@ -184,6 +187,7 @@ memory and tool nodes have no `input`. They attach to the agent through
 
 ```json
 {
+  "schema": 2,
   "project_id": "first-agent",
   "components": [
     { "id": "in", "provider": "webhook", "config": {} },
@@ -196,10 +200,10 @@ memory and tool nodes have no `input`. They attach to the agent through
     {
       "id": "llm",
       "provider": "llm_anthropic",
-      "config": { "profile": "claude-sonnet-4-6" },
+      "config": { "model": "claude-sonnet-4-6" },
       "control": [{ "classType": "llm", "from": "agent" }]
     },
-    { "id": "memory", "provider": "memory_internal", "config": { "type": "memory_internal" }, "control": [{ "classType": "memory", "from": "agent" }] },
+    { "id": "memory", "provider": "memory_internal", "config": {}, "control": [{ "classType": "memory", "from": "agent" }] },
     { "id": "http", "provider": "tool_http_request", "config": { "type": "tool_http_request" }, "control": [{ "classType": "tool", "from": "agent" }] },
     { "id": "out", "provider": "response_answers", "config": {}, "input": [{ "lane": "answers", "from": "agent" }] }
   ],

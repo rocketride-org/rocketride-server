@@ -64,6 +64,9 @@ B_TRACE, B_CONN = 8, 22
 class _Launch:
     """The slice of a Launch the teardown reads, over a real child process."""
 
+    # The runtime did not lose the task (``Launch.lost``)
+    lost = None
+
     def __init__(self, proc):
         """Wrap the child process ``proc``."""
         self.process = proc
@@ -86,6 +89,45 @@ class _Launch:
     async def cleanup(self):
         """Record that the launch's resources were released."""
         self.cleaned = True
+
+
+class _PodLaunch(_Launch):
+    """A pod's launch: its process carries the pod's stdio and exits 0, as kubectl attach does; the pod exits 139."""
+
+    @property
+    def returncode(self):
+        """The pod's code, once the process carrying its stdio has ended."""
+        return None if self.process.returncode is None else 139
+
+    async def wait(self):
+        """Wait for the process carrying the pod's stdio, then give the pod's code."""
+        await self.process.wait()
+        return 139
+
+
+class _LatePodLaunch(_Launch):
+    """A pod's launch whose watch is late: the process carrying its stdio has ended, its code comes on show()."""
+
+    def __init__(self, proc):
+        """Wrap ``proc``, with no code shown yet."""
+        super().__init__(proc)
+        self.code = None
+        self.shown = asyncio.Event()
+
+    @property
+    def returncode(self):
+        """The pod's code, once the watch has shown it."""
+        return self.code
+
+    async def wait(self):
+        """Wait for the watch to show the pod's code."""
+        await self.shown.wait()
+        return self.code
+
+    def show(self, code):
+        """The watch shows the pod's end, with ``code``."""
+        self.code = code
+        self.shown.set()
 
 
 @pytest.fixture
@@ -124,7 +166,7 @@ async def _shared_engine():
     return ts, a, b, engine, teardowns
 
 
-async def _engine_runs(engine, tmp_path, body):
+async def _engine_runs(engine, tmp_path, body, launch_type=_Launch):
     """Run a real child whose Python source is ``body``, its stdio read as the engine's, with an open data channel."""
     script = tmp_path / 'engine_child.py'
     script.write_text('import os, sys, time\n' + body, encoding='utf-8')
@@ -135,9 +177,9 @@ async def _engine_runs(engine, tmp_path, body):
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    launch = _Launch(proc)
+    launch = launch_type(proc)
     engine._launch = launch
-    stdio = TaskEngine.TaskDbgStdio(parent_task=engine, id=engine.id, process=proc)
+    stdio = TaskEngine.TaskDbgStdio(parent_task=engine, id=engine.id, process=proc, exit_source=launch)
     engine._debug_stdio = stdio
     # An open data channel with requests in flight: its teardown is recorded
     data_client = MagicMock()
@@ -322,6 +364,123 @@ async def test_a_genuine_crash_leaves_the_holders_dormant_and_restarts(catalog, 
     assert await ts.ensure_engine(b) is new
 
 
+@pytest.mark.asyncio
+async def test_a_crash_whose_exit_line_comes_through_a_cli_that_exits_0_is_a_crash(catalog, engines, tmp_path):
+    """Under k8s, kubectl attach carries the pod's stdio and exits 0 whatever the pod did: the pod's code decides.
+
+    Measured on a cluster: a pod that prints its exit line and exits 139 leaves kubectl attach with 0.
+    """
+    ts, a, b, engine, teardowns = await _shared_engine()
+
+    body = _print('>EXIT*Crash*boom*x') + 'sys.exit(0)\n'
+    proc, launch, _stdio, _data_client = await _engine_runs(engine, tmp_path, body, launch_type=_PodLaunch)
+    await asyncio.wait_for(engine._teardown_done.wait(), 30)
+    await asyncio.wait_for(proc.wait(), 30)
+    await asyncio.sleep(0.3)
+
+    assert proc.returncode == 0 and launch.returncode == 139
+    assert engine._exit_event_seen and teardowns == [1] and engine._status.exitCode == 139
+    assert engine._status.state == TASK_STATE.CANCELLED.value
+    # A crash after running: both holders dormant
+    assert engine.dormant_reason == 'crash' and engine.state is EngineState.STOPPED
+    ts.engine_crashed.assert_called_once_with(engine)
+    assert a.dormant and b.dormant
+
+
+async def _late_pod_code_run(engine, tmp_path, monkeypatch, line, code, lost=None):
+    """
+    A pod prints ``line`` and ends; its watch shows ``code`` only after the bound, once the line was judged.
+
+    The full bound, as for a genuine exit: the child is the engine, which takes a while to exit.
+    """
+    # A container or pod runtime: a run that ends with 0 and no exit line was cut off (_apply_process_exit_code)
+    monkeypatch.setattr(engine._launcher, 'isolated', True)
+    proc, launch, stdio, _data_client = await _engine_runs(engine, tmp_path, _print(line), launch_type=_LatePodLaunch)
+    launch.lost = lost
+    # The bound passes with no code; the line is kept, not refused
+    await _until(lambda: stdio._transport._held_exit is not None)
+    launch.show(code)
+    await asyncio.wait_for(engine._teardown_done.wait(), 30)
+    await asyncio.sleep(0.3)
+    assert proc.returncode == 0 and not engine._process_killed
+    return proc
+
+
+@pytest.mark.parametrize(
+    'line, code, state',
+    [('>EXIT*0*', 0, TASK_STATE.COMPLETED), ('>EXIT*Crash*boom*x', 139, TASK_STATE.CANCELLED)],
+    ids=['clean', 'crash'],
+)
+@pytest.mark.asyncio
+async def test_an_exit_line_whose_pod_code_comes_after_the_bound_is_told_with_that_code(
+    catalog, engines, tmp_path, monkeypatch, line, code, state
+):
+    """The watch shows the pod's end late (it is started again, or the cluster is slow): its code still decides."""
+    ts, a, b, engine, teardowns = await _shared_engine()
+
+    await _late_pod_code_run(engine, tmp_path, monkeypatch, line, code)
+
+    assert _refused(ts) == [] and teardowns == [1]
+    assert engine._exit_event_seen and engine._status.exitCode == code
+    assert engine._status.state == state.value
+    if code:
+        assert engine._crash == 'boom' and engine.dormant_reason == 'crash'
+        ts.engine_crashed.assert_called_once_with(engine)
+    else:
+        assert engine._crash is None and engine.dormant_reason is None
+        ts.engine_crashed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_kept_exit_line_of_a_task_its_runtime_lost_tells_nothing(catalog, engines, tmp_path, monkeypatch):
+    """The runtime lost the pod after the line: the line did not tell that end, the loss does."""
+    ts, a, b, engine, teardowns = await _shared_engine()
+    lost = "the task's output ended while its pod still ran; the engine asked the cluster to delete the pod"
+
+    await _late_pod_code_run(engine, tmp_path, monkeypatch, '>EXIT*0*', 137, lost=lost)
+
+    assert not engine._exit_event_seen and engine._status.exitCode == 137
+    assert engine._crash == lost and teardowns == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_asked_for_while_the_teardown_runs_never_drops_a_kept_crash_lines_code(
+    catalog, engines, tmp_path, monkeypatch
+):
+    """The pod's code came before the teardown and its crash line was kept: a stop asked for meanwhile changes nothing."""
+    ts, a, b, engine, teardowns = await _shared_engine()
+    cancel = engine._cancel_refusal_reports
+    teardown = engine._teardown
+    held = []
+
+    async def the_code_shown_before_the_teardown():
+        # The line was kept with no code; the watch shows it before the teardown starts, so the run's end is
+        # observed then
+        held.append(engine._debug_stdio._transport._held_exit)
+        engine._launch.show(139)
+        await teardown()
+
+    async def a_stop_arrives_meanwhile():
+        engine._stop_reason = 'user'
+        await cancel()
+
+    engine._teardown = the_code_shown_before_the_teardown
+    engine._cancel_refusal_reports = a_stop_arrives_meanwhile
+    monkeypatch.setattr(engine._launcher, 'isolated', True)
+    proc, _launch, _stdio, _data_client = await _engine_runs(
+        engine, tmp_path, _print('>EXIT*Crash*boom*x'), launch_type=_LatePodLaunch
+    )
+    await asyncio.wait_for(engine._teardown_done.wait(), 30)
+    await asyncio.wait_for(proc.wait(), 30)
+
+    # Recorded as the crash it was, with the pod's code
+    assert held == ['>EXIT*Crash*boom*x'] and teardowns == [1]
+    assert engine._exit_event_seen and engine._status.exitCode == 139
+    assert engine._crash == 'boom' and engine.dormant_reason == 'crash'
+    ts.engine_crashed.assert_called_once_with(engine)
+    assert engine._settling_stop is None
+
+
 # =============================================================================
 # A TRACE ID NAMING ANOTHER ENGINE
 # =============================================================================
@@ -437,9 +596,15 @@ async def test_a_teardown_inside_the_window_reports_nothing_more_and_leaves_no_t
 
 
 class _DevEngine(_ReportingEngine):
-    """A dev engine's event dispatch: on_event and the activity it reads and writes."""
+    """
+    A dev engine's event dispatch: on_event and the activity it reads and writes.
+
+    on_event takes a release's mark out of a line before anything else (_take_release_mark). This engine sent no
+    release, so no line carries a mark and the mark is never settled.
+    """
 
     on_event = TaskEngine.on_event
+    _take_release_mark = TaskEngine._take_release_mark
     _cancel_refusal_reports = TaskEngine._cancel_refusal_reports
 
     def __init__(self):

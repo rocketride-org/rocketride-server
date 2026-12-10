@@ -206,6 +206,12 @@ and sends only the changes given; at least one of `name`, `fields`,
   For a type with scopes, `scopes` among them replaces what it allows; without it
   the scopes are kept. The fields of a connection that is not active change only
   with new `secretFields`.
+- `secretFields` sets the secret fields it names: each replaces its own, and
+  every other secret field the connection holds is kept, so changing a database
+  login's password keeps its read-only password and client key. An update whose
+  `fields` change where the key goes (below) replaces them whole instead, so
+  include every required one there. `{}` is refused, since it would change
+  nothing; a connection's secret is removed by deleting the connection.
 - `status`: `'active'` or `'disabled'` (`auth_required` is the keyring's to set).
 - `scopesLoaded`: beside `fields` holding `scopes`, the scopes as you read them
   before this edit. Only your removals and additions are then applied, to the
@@ -228,10 +234,10 @@ A connection's key goes only where it was entered for. Two rules follow:
 
 - An update whose `fields` change a sending field (any non-secret field but
   `scopes`) of a connection that holds a key must carry the key again in
-  `secretFields`; `{}` does not count. The refusal has `code`
+  `secretFields`. The refusal has `code`
   `TASK_INVALID_ARGUMENT`, `field` `'fields.<first field>'`, `fields` naming every
   one, and `requires` `'secretFields'`.
-- An update that sends `secretFields` (a new key, or `{}` to clear one) on a type
+- An update that sends `secretFields` on a type
   with sending fields must also send `destination`: those sending fields as you
   checked them, such as `{ url: 'https://...' }`. A field you leave out is read as
   its declared default. The server refuses the key when the connection would send

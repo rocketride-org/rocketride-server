@@ -111,8 +111,6 @@ Move documents to the trash and back by object ID. Both take a required `object_
 
 Name the collection and, if needed, the retrieval score. Both are per-call parameters: a pipeline's `parameters` map may name the collection (`"collection": "<node id>.collection"`), and a call may then choose another, as long as the node's connection (see Authentication) lists it. The collection is not a tool argument, so an agent cannot pick one.
 
-A pipeline saved before connections existed (with `host`, `port` and `apikey` in the node) still loads: those three values are dropped, and the node asks for a connection instead.
-
 ### Tool Server Name
 
 The name defaults to `qdrant` and labels this store in tool-response messages.

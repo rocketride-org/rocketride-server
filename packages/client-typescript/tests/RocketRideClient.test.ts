@@ -128,6 +128,43 @@ describe('RocketRideClient Integration Tests', () => {
 			}
 		});
 
+		it(
+			'should send text data - no mime type',
+			async () => {
+				const testData = 'Hello from integration test!';
+
+				const result = await client.send(pipelineToken, testData);
+
+				expect(result).toBeDefined();
+				expect(typeof result).toBe('object');
+
+				if (!result) throw new Error('Result is undefined');
+
+				// Validate basic response structure
+				expect(result.name).toBeDefined();
+				expect(typeof result.name).toBe('string');
+				expect(result.name).toMatch(/^[0-9a-f-]{36}$/); // UUID format
+
+				expect(result.path).toBeDefined();
+				expect(typeof result.path).toBe('string');
+				expect(result.path).toBe(''); // Should be empty for direct sends
+
+				expect(result.objectId).toBeDefined();
+				expect(typeof result.objectId).toBe('string');
+				expect(result.objectId).toMatch(/^[0-9a-f-]{36}$/); // UUID format
+
+				// A string with no MIME type IS text, so the reply is the one the explicit `text/plain`
+				// case asserts below: the text lane is filled and named. This used to expect no
+				// `result_types` at all and pin the opposite -- the string arriving as unprocessed
+				// bytes, which is the defect that was fixed. The BINARY send's own case keeps the
+				// old expectation, because bytes are still binary.
+				expect(result.result_types).toEqual({ text: 'text' });
+				expect(Array.isArray(result.text)).toBe(true);
+				expect((result.text as unknown[]).length).toBeGreaterThan(0);
+			},
+			TEST_CONFIG.timeout
+		);
+
 		it('should send text data - with mime type', async () => {
 			const testData = 'Hello from integration test!';
 

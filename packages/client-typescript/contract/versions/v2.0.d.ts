@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 195a57b978eafa19c7ccab20bf51d104eb9b94ad
+// Source commit: ffad0a952903cbc6ddd9e1d8593340a5c725f441
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1787,10 +1787,17 @@ export interface UpdateCredentialParams {
     name?: string;
     /** New non-secret fields, replacing the old; for a type with scopes, `scopes` among them replaces what it allows. */
     fields?: Record<string, unknown>;
-    /** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
+    /**
+     * Secret fields to set, each non-empty: each replaces the field it names,
+     * and every other secret field the connection holds is kept; the keyring
+     * seals them together. On an update whose `fields` change where the key
+     * goes, they replace the held ones whole instead, every required one
+     * included. `{}` is refused: a field left out is kept, so it would change
+     * nothing (a connection's secret is removed by deleting the connection).
+     */
     secretFields?: Record<string, string>;
     /**
-     * Beside `secretFields` (`{}` included), on a type whose fields decide where
+     * Beside `secretFields`, on a type whose fields decide where
      * its key goes: those sending fields as the person entering the key sees
      * them (as `sendingTo` reports them: a default filled, a blank left out),
      * such as `{ url: 'https://...' }`. The server refuses the key when the
@@ -7650,7 +7657,9 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.params - Per-call parameter values by public name
      * @param options.data - The payload (a string is sent as UTF-8)
      * @param options.objinfo - Object metadata for the payload
-     * @param options.mimetype - The payload's MIME type (default `application/octet-stream`)
+     * @param options.mimetype - The payload's MIME type. Omitted, a string payload is sent as
+     *                 `text/plain` and binary as `application/octet-stream`, whether the payload
+     *                 travels inline or through a pipe
      * @param options.onSSE - Callback for the request's SSE events
      * @param options.threads - Engine threads (spec calls only)
      * @param options.args - Engine arguments (spec calls only)

@@ -683,7 +683,7 @@ def _published_control(publisher_org, *, version=None, pinned=False):
         run_identity=lambda: identity,
         audience='@public' if deployment else '',
         source='webhook_1',
-        pipeline={'name': 'Doc brain', 'components': [{'id': 'webhook_1', 'provider': 'webhook'}]},
+        pipeline={'schema': 2, 'name': 'Doc brain', 'components': [{'id': 'webhook_1', 'provider': 'webhook'}]},
         deployment=deployment,
         task=MagicMock(),
         engine_state='running',

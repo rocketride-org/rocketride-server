@@ -645,3 +645,18 @@ class _WarmupMode(_CollectMode):
         self.lines.append(summary)
         if not_ready:
             self.lines.append(f'{not_ready} model(s) not ready; their tests will fail when they load them.')
+
+
+def pytest_collection_modifyitems(config, items):
+    """Skip the database-door tests when nodes:test runs its tasks in containers or pods.
+
+    A docker or k8s task gets no doors yet: its engine refuses the first call with "this engine has no doors"
+    (docs/public/product/operate/self-hosting/task-containers.md). Every door test runs through a ``rig`` fixture.
+    """
+    runtime = os.environ.get('RR_TEST_TASK_RUNTIME', '')
+    if runtime not in ('docker', 'k8s'):
+        return
+    skip = pytest.mark.skip(reason=f'--runtime={runtime}: a task in a container or a pod has no database doors yet')
+    for item in items:
+        if 'rig' in getattr(item, 'fixturenames', ()):
+            item.add_marker(skip)

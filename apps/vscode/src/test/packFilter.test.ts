@@ -160,7 +160,7 @@ test('a symlink target that is also a separate pack root packs under both paths'
 	});
 	const link = path.join(root, 'apps', 'foo-ui', 'linked-shared');
 	try {
-		fs.symlinkSync(path.join(root, 'shared'), link, 'dir');
+		fs.symlinkSync(path.join(root, 'shared'), link, 'junction');
 	} catch (err) {
 		// Windows without the symlink-creation privilege — nothing to assert.
 		t.skip(`symlinks unavailable: ${err instanceof Error ? err.message : String(err)}`);

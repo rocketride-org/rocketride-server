@@ -102,6 +102,8 @@ async def _drain(ts) -> None:
     """Let every release the server put in the background reach its engine."""
     while ts._release_tasks:
         await asyncio.gather(*list(ts._release_tasks))
+        # A finished task leaves the set by its done callback: one turn of the loop runs it
+        await asyncio.sleep(0)
 
 
 def _other(project_id='docBrainOther'):
@@ -316,6 +318,7 @@ async def test_a_ttl_expiry_releases_the_controls_iglobals_on_an_engine_that_run
 
     clock.advance(60)
     await ts._ttl_cycle()
+    await asyncio.wait_for(asyncio.gather(*ts._ttl_stops), 5)
     await _drain(ts)
 
     assert short.key not in ts._task_control and ts._task_control[patient.key] is patient

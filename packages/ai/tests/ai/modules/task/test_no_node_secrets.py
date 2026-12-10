@@ -140,6 +140,13 @@ WHEN_EXCUSED = {
         "a credential map row's own credential, read only when the map has rows, which the when (credentialMap: "
         '[null]) leaves out'
     ),
+    'nodes/src/nodes/msservices/services.sharepoint.json: parameters.clientSecret': (
+        "the node's own client secret, read only in its settings mode: the when holds for authMode "
+        '"connection", and in that mode the endpoint fetches the connection and overwrites the client id and '
+        'the secret before any sign-in, so a stored value is never read there. It is not inside a selector '
+        'branch, which is what the rule looks for, because moving it under one would change the config path '
+        'of every pipeline that already stores it'
+    ),
 }
 
 

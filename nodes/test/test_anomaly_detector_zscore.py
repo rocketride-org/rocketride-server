@@ -91,12 +91,14 @@ def _parse_z_details(details):
     return {k: float(v) for k, v in m.groupdict().items()}
 
 
-def _assert_equiv(values, warn=2.0, crit=3.0, **cfg):
+def _assert_equiv(values, warn=2.0, crit=3.0, checked=None, **cfg):
     """Feed values through the detector and an independent oracle in lockstep.
 
-    Asserts exact result-dict equality at every step. Non-finite values are
-    expected to be a complete no-op (no window mutation), mirrored here by not
-    advancing the reference window. Returns (detector, mirror_window).
+    Asserts exact result-dict equality at every step, or at the steps in
+    ``checked`` when given (the detector still takes every value, and the
+    reference window follows every one). Non-finite values are expected to
+    be a complete no-op (no window mutation), mirrored here by not advancing
+    the reference window. Returns (detector, mirror_window).
     """
     det = _make_detector(warningThreshold=warn, criticalThreshold=crit, **cfg)
     mirror = deque(maxlen=det.window_size)
@@ -104,6 +106,10 @@ def _assert_equiv(values, warn=2.0, crit=3.0, **cfg):
         if not math.isfinite(v):
             got = det.detect(v)
             assert got == _NON_FINITE_RESULT, f'step {i}: non-finite {v!r} -> {got}'
+            continue
+        if checked is not None and i not in checked:
+            det.detect(v)
+            mirror.append(v)
             continue
         expected = _ref_z_score(list(mirror), v, warn, crit)
         got = det.detect(v)
@@ -172,6 +178,31 @@ class TestEquivalence:
         rng = random.Random(4321)
         values = [1e6 + rng.uniform(-3.0, 3.0) for _ in range(400)]
         _assert_equiv(values, windowSize=50)
+
+    def test_large_window_10000(self):
+        """The maximum window over 3x its size (crossing recomputes) stays 4dp-exact.
+
+        The detector takes all 30000 values; the oracle, a two-pass sum over up
+        to 10000 values, is compared at these steps, each for a reason:
+
+        - the first 50, where the window fills and the guard strings (too few
+          values) give way to the numeric branch;
+        - 25 on each side of every recompute (every 10000 values): the running
+          sums drift most just before one, and just after one they must agree
+          with the rebuilt sums;
+        - every 250th step, 40 per window, so that a drift that shows between
+          recomputes, or a step where the window stops growing and starts to
+          slide, is still caught.
+
+        Comparing at every step cost about 3e8 oracle operations, two minutes
+        on a Linux runner.
+        """
+        rng = random.Random(2024)
+        values = [rng.gauss(0.0, 1.0) for _ in range(30000)]  # 3x window; crosses recompute
+        checked = set(range(0, 50)) | set(range(0, 30000, 250))
+        for recompute in (10000, 20000, 30000):
+            checked |= set(range(recompute - 25, min(recompute + 25, 30000)))
+        _assert_equiv(values, windowSize=10000, checked=checked)
 
 
 class TestLargeMagnitudeStability:

@@ -35,11 +35,13 @@ SDKs that build a transport with no proxy hook.
 """
 
 import atexit
+import functools
 import os
 import re
 import ssl
+import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Callable, Dict, Mapping, Optional
 from urllib.parse import quote, unquote, urlsplit
 
 __all__ = [
@@ -57,6 +59,7 @@ __all__ = [
     'set_current',
     'with_operator_roots',
     'ssl_context',
+    'urllib_opener',
 ]
 
 #: The server's variable naming the operator's outbound proxy.
@@ -527,3 +530,83 @@ def outbound_session(session: Any) -> Any:
     if 'verify' in outbound:
         session.verify = outbound['verify']
     return session
+
+
+#: What :func:`urllib_opener` says, once, when the operator's proxy is an https:// one it cannot reach safely
+HTTPS_PROXY_WARNING = (
+    'outbound: the outbound proxy is an https:// proxy, which a urllib request cannot reach without sending its '
+    'credentials in clear; the request goes direct'
+)
+
+
+def urllib_opener(
+    *handlers: Any, https_proxy_warning: str = HTTPS_PROXY_WARNING, warn: Optional[Callable[[str], None]] = None
+) -> urllib.request.OpenerDirector:
+    """
+    The urllib opener a node sends through: the operator's proxy and CA when the install names them, nothing else.
+
+    ``urllib.request.urlopen`` and a bare ``build_opener`` read HTTP_PROXY, HTTPS_PROXY and NO_PROXY from the
+    process environment and take neither the operator's proxy nor its CA. This one keeps the environment's proxies
+    out (``ProxyHandler({})``), verifies against the machine's store with the operator's CA beside it
+    (:func:`ssl_context` with ``system_store=True``), and sends through the operator's proxy for every host, whatever
+    the environment's NO_PROXY names. An https:// operator proxy is not used: urllib opens no TLS to a proxy, so the
+    CONNECT and the proxy's credentials would go in clear to a proxy that expects TLS. The request goes direct
+    instead, and that is said once (``warn``).
+
+    Built per call, from the setting as it is then: an opener built at import would hold no setting at all, since an
+    engine reads it after its nodes' modules load.
+
+    Args:
+        *handlers: The caller's own handlers (a redirect handler, say), added after these.
+        https_proxy_warning: What is said when the operator's proxy is an https:// one.
+        warn: Says it; by default once per process and message (a rocketlib warning).
+
+    Returns:
+        The opener.
+    """
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl_context(system_store=True)), *handlers
+    )
+    proxies = requests_kwargs().get('proxies')
+    if not proxies:
+        return opener
+    if any(url.lower().startswith('https://') for url in proxies.values()):
+        (warn or _warn_once)(https_proxy_warning)
+        return opener
+    opener.add_handler(_OperatorProxyHandler(proxies))
+    return opener
+
+
+class _OperatorProxyHandler(urllib.request.ProxyHandler):
+    """
+    The operator's outbound proxy for every request, whatever the environment's NO_PROXY names.
+
+    urllib's own handler skips the proxy for a host its environment lists in NO_PROXY (``proxy_bypass``);
+    a node reads nothing from the environment, so this one never does. Otherwise it is urllib's.
+    """
+
+    def proxy_open(self, req: Any, proxy: str, type: str) -> Any:  # noqa: A002 (urllib's own name)
+        """Send through the proxy, as urllib does, with no NO_PROXY check."""
+        import base64
+
+        orig_type = req.type
+        proxy_type, user, password, hostport = urllib.request._parse_proxy(proxy)
+        if proxy_type is None:
+            proxy_type = orig_type
+        # A user name sends the login, its password empty when the setting gives none (``ops:@``, ``ops@``), as
+        # requests and httpx send it through the same proxy; urllib's own handler would drop it
+        if user:
+            creds = base64.b64encode(f'{unquote(user)}:{unquote(password or "")}'.encode()).decode('ascii')
+            req.add_header('Proxy-authorization', 'Basic ' + creds)
+        req.set_proxy(unquote(hostport), proxy_type)
+        if orig_type == proxy_type or orig_type == 'https':
+            return None
+        return self.parent.open(req, timeout=req.timeout)
+
+
+@functools.lru_cache(maxsize=None)
+def _warn_once(message: str) -> None:
+    """Say a warning once per process, however many requests run into it; memoised on the fixed message."""
+    from rocketlib import warning
+
+    warning(message)

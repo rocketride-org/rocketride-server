@@ -1076,7 +1076,7 @@ async def test_a_request_waiting_for_its_engine_when_a_restart_moves_the_spec_is
     await sharing._idle_out(ts, clock)
     assert control.dormant
 
-    async def slow_acquire(key, build, hold):
+    async def slow_acquire(key, build, hold, address=''):
         """The start gate, with a restart landing while the request waits in it."""
         # The restart lands while this request is in the start gate
         await _restart(ts, control, _rewired())
@@ -1673,6 +1673,36 @@ async def test_a_restart_while_a_terminate_stops_the_engine_is_refused_and_the_s
     assert await asyncio.wait_for(stop, 5) is True
     assert held.waited == [engine] and held.stopped == [(engine, 'user')]
     assert control.key not in ts._task_control and dict(ts._engines) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_restart_while_an_idle_expiry_stops_the_engine_is_refused_and_the_control_goes(
+    catalog, engines, clock, monkeypatch
+):
+    """The idle expiry stops through the same path: a restart meanwhile cannot keep the expired task alive."""
+    # A control with a 60 s ttl whose engine stop the test holds
+    ts = _server()
+    control = await _start(ts, _pipeline(), ttl=60)
+    engine = control.task
+    held = _held_stop(monkeypatch)
+
+    # Its ttl passes: the pass releases it, held inside the engine's stop
+    clock.advance(60)
+    cycle = asyncio.ensure_future(ts._ttl_cycle())
+    await asyncio.wait_for(held.entered.wait(), 5)
+
+    # A restart now is refused
+    with pytest.raises(TaskError) as err:
+        await _restart(ts, control, _pipeline())
+    assert err.value.code == TaskError.STOPPED and not control.moved
+
+    # Released, the pass and its stop, which runs as a task of its own (_ttl_stop), end at once: the control
+    # removed and its engine the only one stopped or waited on
+    held.gate.set()
+    await asyncio.wait_for(cycle, 5)
+    await asyncio.wait_for(asyncio.gather(*ts._ttl_stops), 5)
+    assert held.stopped == [(engine, 'ttl')] and held.waited == [engine]
+    assert control.key not in ts._task_control
 
 
 @pytest.mark.asyncio

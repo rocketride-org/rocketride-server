@@ -711,9 +711,27 @@ public:
             // Get the items value
             setJsonValue(item, value);
 
+            // THE SIZE IS READ AGAIN, because the conversion above RAN
+            // PYTHON: setJsonValue takes py::str of every key of a dict
+            // (IJson.cpp), which runs that key's __str__, and such a __str__
+            // can change this very array. The size taken before the
+            // conversion is then stale, `index == size` picks append, and
+            // the value lands at the array's new end - one slot late, with
+            // the requested index keeping whatever the callback put there.
+            //
+            // Deciding on the size as it is NOW puts the value at the index
+            // that was asked for: the array grew, so the index is in range,
+            // and the assignment replaces. The refusal above stays where it
+            // is, before the conversion, so an out-of-range index is still
+            // refused without running the value's conversion at all - and it
+            // is asked again here, because the array may also have SHRUNK
+            const auto now = m_pjson->size();
+            if (index > now)
+                throw std::invalid_argument("list index out of range");
+
             // Save it: in range it replaces, at size() it appends, and
             // either way the array stays dense
-            if (index == size)
+            if (index == now)
                 m_pjson->append(_mv(item));
             else
                 (*m_pjson)[index] = _mv(item);

@@ -24,6 +24,7 @@ from rocketride import RocketRideClient
 from rocketride.schema import Answer, Question
 
 PIPELINE = {
+    'schema': 2,
     'project_id': 'review-example',
     'source': 'chat_1',
     'components': [

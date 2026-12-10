@@ -475,6 +475,16 @@ def test_10000_bindings_on_one_slot_leave_no_instance_behind(endpoint):
 # what the test asks.
 PROBES_PER_CONSTRUCTION = 12
 
+#: How many times cheaper the real construction must be than the probed one.
+#: Raising PROBES_PER_CONSTRUCTION is how a drifting ratio is answered;
+#: lowering THIS weakens what the guard asks.
+COST_FACTOR = 4
+
+
+def _ratio_holds(cheap, expensive):
+    """The guard's own comparison: the cheap construction is COST_FACTOR times cheaper than the probed one."""
+    return cheap * COST_FACTOR < expensive
+
 
 def _per_instance_cost(endpoint, rounds=200, n=20):
     """Seconds the instance construction adds to one binding, from the fastest round of each kind."""
@@ -600,12 +610,12 @@ def test_binding_construction_stays_cheap(endpoint, monkeypatch):
     )
 
     ratio = expensive / cheap if cheap > 0 else float('inf')
-    assert cheap * 4 < expensive, (
+    assert _ratio_holds(cheap, expensive), (
         f'constructing an instance costs {cheap * 1e6:.1f} us against '
         f'{expensive * 1e6:.1f} us with the class probe done per instance '
         f'({PROBES_PER_CONSTRUCTION} probe(s) over {names} names, ratio '
-        f'{ratio:.1f}): the per-class work looks as though it is being '
-        'redone per binding'
+        f'{ratio:.1f}, which must be over {COST_FACTOR}): the per-class work '
+        'looks as though it is being redone per binding'
     )
 
 

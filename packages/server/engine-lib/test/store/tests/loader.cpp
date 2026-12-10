@@ -980,6 +980,54 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
         REQUIRE(raises(live, 1, "second").empty());
         REQUIRE(empty.size() == 2u);
     }
+
+    SECTION("THE VALUE LANDS AT THE INDEX ASKED FOR, whatever its own keys do") {
+        // The conversion of the assigned value RUNS PYTHON: setJsonValue
+        // takes py::str of every key of a dict, which runs that key's
+        // __str__, and a __str__ may change the very array being assigned
+        // into. The size read before the conversion is stale by then, so
+        // `index == size` chose append and the value landed at the array's
+        // NEW end - one slot late, with the requested index keeping whatever
+        // __str__ had put there. Deciding on the size as it is after the
+        // conversion puts the value where the caller asked for it.
+        //
+        // Nothing in a node does this by accident; it is here because the
+        // engine must not be surprised by it, and because it is the one
+        // shape that proves WHEN the size is read
+        py::object live = py::cast(engine::python::IJson(&value));
+        py::dict scope;
+        scope["live"] = live;
+        py::exec(R"PY(
+class Mutates:
+    def __str__(self):
+        live.append("side")
+        return "k"
+
+payload = {Mutates(): 1}
+)PY",
+                 // THE SAME DICT FOR GLOBALS AND LOCALS. `live` is bound in
+                 // the scope, and `__str__` resolves it as a FREE name, which
+                 // Python looks up in the globals of the function's module -
+                 // py::globals() here, where it is not. The conversion would
+                 // have raised NameError instead of appending, so the case
+                 // would never have reached the size it exists to check
+                 scope, scope);
+
+        // Index 2 is at size() when the assignment starts, and index 2 is
+        // where the dict must end up
+        live.attr("__setitem__")(2u, scope["payload"]);
+
+        // Three elements: the two it had, plus the one __str__ appended,
+        // which the assignment then REPLACED at the index it was given. On
+        // the old code this array had four, with "side" sitting at index 2
+        // and the dict at index 3
+        REQUIRE(value.isArray());
+        REQUIRE(value.size() == 3u);
+        REQUIRE(value[0u].asString() == "zero");
+        REQUIRE(value[1u].asString() == "one");
+        REQUIRE(value[2u].isObject());
+        REQUIRE(value[2u]["k"].asInt() == 1);
+    }
 }
 
 //-----------------------------------------------------------------------------

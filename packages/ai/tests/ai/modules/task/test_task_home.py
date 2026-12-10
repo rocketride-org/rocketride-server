@@ -25,7 +25,8 @@
 The operator's HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA, LOCALAPPDATA
 and XDG_* values never reach such a task, by default or by any opt-in; the
 engine makes a fresh, empty home folder for the launch, points the home names
-at it, and removes it when the launch ends, however it ends. A self-hosted
+at it, and removes it when the launch ends, however it ends; a container or
+pod launch makes none and keeps its image's home. A self-hosted
 engine's task keeps the operator's home. The model caches (EasyOCR, DocTR,
 nltk, Hugging Face, torch) and uv's and pip's wheel caches keep the folders a
 task found before: the
@@ -211,6 +212,32 @@ async def test_a_self_hosted_launch_keeps_the_operators_home(monkeypatch, operat
     assert os.listdir(homes_root) == []
     assert not set(CONST_MODEL_CACHE_NAMES) & set(env)
     assert not os.path.exists(os.path.join(operator_home['HOME'], 'nltk_data'))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('saas', 'shared_host'), _HOSTED_OR_SHARED_HOST)
+async def test_a_container_or_pod_launch_makes_no_home_and_still_gets_none_of_the_operators(
+    monkeypatch, operator_home, homes_root, saas, shared_host
+):
+    """An isolated runtime (docker, k8s) keeps its image's own home: no folder is made, no home name and no
+    model-cache default is set, the operator's values are still held back, and the end has nothing to remove.
+    """
+    t = _engine(monkeypatch, saas=saas, shared_host=shared_host)
+    t._launcher = SimpleNamespace(isolated=True)
+
+    env = await TaskEngine._build_subprocess_env(t)
+
+    assert t._task_home is None
+    assert os.listdir(homes_root) == []
+    homes = {'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA'}
+    assert [name for name in env if name.upper() in homes or name.upper().startswith('XDG_')] == []
+    assert not set(CONST_MODEL_CACHE_NAMES) & set(env)
+    assert not os.path.exists(os.path.join(operator_home['HOME'], 'nltk_data'))
+    assert _operator_values_in(env) == []
+
+    await TaskEngine._terminated(t)
+    assert t._teardown_done.is_set()
+    assert t._task_home is None
 
 
 @pytest.mark.asyncio

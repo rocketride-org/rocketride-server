@@ -363,8 +363,8 @@ keep working with none:
   webhook mode, so `{"webhookUrl": [null]}` does not apply to it.
 - **A secret setting** (`"secret": true`): a `when` lists only `[null]` for
   it (whether it is set); its text is never compared. It is set only by a
-  value in the config's tree. A `secureParameters` block an earlier version
-  sealed is never read: the conversion removes it unopened, so a
+  value in the config's tree. A `secureParameters` block an earlier engine
+  sealed is never read: the engine and the resolver skip it unopened, so a
   setting that lived only in it is empty, and a node whose mode it chose (a
   Slack pipe saved with its webhook URL) needs its connection until the
   setting is entered again.
