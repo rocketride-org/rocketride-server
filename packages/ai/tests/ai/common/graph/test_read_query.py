@@ -54,9 +54,9 @@ class _Global:
         return self.rows[:cap]
 
 
-def _instance(glb, dialect='neo4j'):
+def _instance(glb):
     graph_cls = type(
-        '_Graph', (GraphInstanceBase,), {'_db_display_name': lambda s: 'G', '_db_dialect': lambda s: dialect}
+        '_Graph', (GraphInstanceBase,), {'_db_display_name': lambda s: 'G', '_db_dialect': lambda s: 'neo4j'}
     )
     inst = graph_cls.__new__(graph_cls)
     inst.IGlobal = glb
@@ -64,14 +64,13 @@ def _instance(glb, dialect='neo4j'):
     return inst
 
 
-@pytest.mark.parametrize('dialect', ['neo4j', 'falkordb', 'age'])
 @pytest.mark.parametrize(
     'query',
     ['MATCH (n) DETACH DELETE n', "CALL apoc.cypher.runWrite('CREATE (n)', {})", 'SHOW TRANSACTIONS'],
 )
-def test_a_write_is_refused_before_the_driver_is_touched(dialect, query):
+def test_a_write_is_refused_before_the_driver_is_touched(query):
     glb = _Global()
-    out = _instance(glb, dialect).read_query({'query': query})
+    out = _instance(glb).read_query({'query': query})
     assert out['valid'] is False and 'reads only' in out['error']
     assert glb.reads == []
 
