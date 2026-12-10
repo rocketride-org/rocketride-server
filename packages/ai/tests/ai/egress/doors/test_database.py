@@ -2658,7 +2658,7 @@ def test_one_row_past_the_threshold_makes_every_later_fetch_one_row(pg_read_only
     conn = _PgConn(rows=rows)
     _postgres_backend(conn).call('execute', {'sql': _RETURNING, 'maxRows': 2_000}, None)
     asked = conn.results[-1].asked
-    # The residual, accepted (R386 after): the batch in which the first large row arrives is a full one. From the
+    # The residual, accepted: the batch in which the first large row arrives is a full one. From the
     # next fetch on, one row at a time
     assert asked[:2] == [1, 500] and set(asked[2:]) == {1}
     # The mutation pair: small rows only, the next batch is a full one again
@@ -5174,7 +5174,7 @@ def test_a_postgres_commit_runs_under_its_own_bound():
     backend.call('commit', {}, None)
     assert conn.sent == [f'SET LOCAL statement_timeout = {int(database.COMMIT_TIMEOUT * 1000)}; {SESSION_CLEAR}']
     assert finished == [True]
-    # The mutation pair: a rollback sends no bound, nor does the commit of an aborted transaction (R10 refuses it)
+    # The mutation pair: a rollback sends no bound, nor does the commit of an aborted transaction (the pipe connection refuses it)
     conn = _PgConn()
     backend = _postgres_backend(conn, in_transaction=True)
     backend._pc.finish = lambda *, commit: finished.append(commit)

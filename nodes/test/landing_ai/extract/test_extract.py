@@ -213,7 +213,7 @@ def test_the_validator_prefixes_a_message_once(monkeypatch) -> None:
         connConfig={'schema_file': 'data:application/json;base64,!!not-base64!!'},
     )
     validator.validateConfig()
-    # The upload check is the only one left at save time (R418: no ADE call)
+    # The upload check is the only one left at save time (no ADE call)
     assert len(warned) == 1
     assert warned[0].startswith('Landing.ai Extract: could not decode the uploaded schema')
     assert 'Landing.ai Extract: Landing.ai Extract:' not in warned[0]

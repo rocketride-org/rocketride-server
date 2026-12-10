@@ -1658,7 +1658,7 @@ def _pem_root() -> str:
     [
         {'type': 'openai', 'fields': {}, 'secretFields': {}},
         {'type': 'openai', 'fields': {}, 'secretFields': None},
-        # A type with an address field as well (qdrant's key is optional since R121 A1)
+        # A type with an address field as well (qdrant's key is optional)
         {'type': 'dashscope', 'fields': {'url': 'https://dashscope.example.com'}, 'secretFields': {}},
         {'type': 'dashscope', 'fields': {'url': 'https://dashscope.example.com'}, 'secretFields': None},
     ],
@@ -2137,7 +2137,7 @@ async def test_a_oneof_group_is_held_as_the_grant_reads_it_a_blank_user_or_kept_
     assert (refused.value.field, 'holds none of user or token' in str(refused.value)) == ('fields', True)
     assert keyring.created == []
 
-    # A token connection is kept; one whose kept token is spaces alone (a row saved before R376)
+    # A token connection is kept; one whose kept token is spaces alone (a row saved by an older server)
     # holds no group, so an update of its fields alone is refused; a nonblank user is kept
     await _call(
         conn, 'create', **_create_args(type='arangoish', fields={'url': ARANGO_URL}, secretFields={'token': APIKEY})
