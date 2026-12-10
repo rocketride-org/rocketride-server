@@ -69,15 +69,28 @@ describe('owner realm', () => {
 		assert.deepEqual(down.writes, []);
 	});
 
+	it('lets only the newest of two overlapping loads land', async () => {
+		let release!: () => void;
+		const older = fakeStore(new Promise((resolve) => { release = () => resolve([A]); }));
+		const newer = fakeStore([B]);
+		const first = store.load(older.client);
+		await store.load(newer.client);
+		release();
+		await first;
+		store.upsert(A);
+		assert.deepEqual(older.writes, []);
+		assert.deepEqual(newer.writes, [[PATH, [B, A]]]);
+	});
 });
 
 describe('replica realm', () => {
-	it('applies the published list, ignores an identical one, and never writes', () => {
+	it('applies the published list, ignores an identical one, never writes, and keeps it while a consumer renders it', () => {
 		let notified = 0;
 		store.apply([A]);
 		const off = store.subscribe(() => { notified += 1; });
 		store.apply([{ ...A }]);
 		store.remove('a');
+		store.reset();
 		off();
 		assert.equal(notified, 0);
 		assert.deepEqual(store.list(), [A]);

@@ -404,6 +404,7 @@ describe('splitStatements — what each server reads as code or comment', () => 
 	it('MySQL/MariaDB executable comments: the text inside /*! */ and /*M! */ is code', () => {
 		assert.deepEqual(texts('SELECT 1; /*!50000 DELETE FROM orders */', 'mysql'), ['SELECT 1', '/*!50000 DELETE FROM orders */']);
 		assert.deepEqual(texts("/*M!100000 SELECT ';*/' */; SELECT 2", 'mysql'), ["/*M!100000 SELECT ';*/' */", 'SELECT 2']);
+		assert.deepEqual(texts('/*!50000 SELECT 1 */ /*!50000 ; DELETE FROM orders */', 'mysql'), ['/*!50000 SELECT 1 */ /*!50000', 'DELETE FROM orders */']);
 		assert.equal(stripSqlComments('/*! DELETE FROM orders */', 'unknown'), '  DELETE FROM orders  ');
 		assert.equal(stripSqlComments('/*!50000 DELETE FROM orders */', 'postgres'), ' ');
 		assert.equal(stripSqlComments('SELECT /*+ BKA(t) */ 1', 'mysql'), 'SELECT   1', 'an optimizer hint stays a comment');
@@ -411,6 +412,8 @@ describe('splitStatements — what each server reads as code or comment', () => 
 
 	it('PostgreSQL bare CR: a carriage return ends a -- comment', () => {
 		assert.deepEqual(texts('SELECT 1 -- x\r; DELETE FROM orders', 'postgres'), ['SELECT 1 -- x', 'DELETE FROM orders']);
+		// A comment ended by LF does not run on to a later CR (a pasted CRLF line).
+		assert.deepEqual(texts('SELECT 1 -- x\n; DELETE FROM orders;\r\nSELECT 2', 'postgres'), ['SELECT 1 -- x', 'DELETE FROM orders', 'SELECT 2']);
 	});
 
 	it('ClickHouse #: `# ` and `#!` start a comment, any other # is code', () => {
@@ -487,10 +490,6 @@ describe('stripSqlComments', () => {
 
 	it('strips a mysql # comment', () => {
 		assert.equal(stripSqlComments('SELECT 1 # note\nFROM t', 'mysql'), 'SELECT 1  \nFROM t');
-	});
-
-	it('strips a clickhouse `# ` comment', () => {
-		assert.equal(stripSqlComments('SELECT 1 # note', 'clickhouse'), 'SELECT 1  ');
 	});
 
 	it('strips a nested postgres block comment whole', () => {

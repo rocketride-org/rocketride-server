@@ -51,7 +51,10 @@ test('with onDroppedFiles a dropped folder arrives as its files, even after the 
 	event.dataTransfer.items.length = 0;
 	event.dataTransfer.files.length = 0;
 	await settle();
-	assert.deepEqual(received.map((f) => f.path), ['docs/a.md']);
+	assert.deepEqual(
+		received.map((f) => f.path),
+		['docs/a.md']
+	);
 	assert.equal(onFilesCalls, 0);
 });
 
@@ -66,7 +69,10 @@ test('with onDroppedFiles picked files arrive there and onFiles is not called', 
 	let received: IDroppedFile[] = [];
 	let onFilesCalls = 0;
 	pickHandler({ title: 'Drop', onFiles: () => onFilesCalls++, onDroppedFiles: (files) => (received = files) })({ target: { files: [new File(['a'], 'a.txt')], value: 'picked' } });
-	assert.deepEqual(received.map((f) => f.path), ['a.txt']);
+	assert.deepEqual(
+		received.map((f) => f.path),
+		['a.txt']
+	);
 	assert.equal(onFilesCalls, 0);
 });
 
