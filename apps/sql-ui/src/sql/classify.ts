@@ -190,13 +190,9 @@ function normalize(sql: string, dialect: SqlDialect): string {
  * the DELETE behind it, which is the false negative this whole check exists to
  * close.
  *
- * The test is the CTE GRAMMAR, not a single character: an optional column
- * list, then `AS`, then the body's `(`. Anything less misreads real SQL —
- * MySQL's `UPDATE (SELECT 1 AS id) AS d JOIN t ...` opens with a parenthesis
- * and carries an `AS`, and treating that verb as a name left a multi-table
- * update unconfirmed. Reserved words cannot be names at all, and the grammar
- * refuses them anyway: `SELECT (1 + 2)` and `VALUES (1)` have no body behind
- * an `AS`.
+ * The test is the CTE grammar (optional column list, `AS`, the body's `(`),
+ * not a single character: MySQL's `UPDATE (SELECT 1 AS id) AS d JOIN t ...`
+ * opens with a parenthesis and carries an `AS` but has no body behind it.
  *
  * Read on MASKED text, so a parenthesis inside a literal can neither open nor
  * close the column list.
@@ -237,15 +233,9 @@ function namesCte(masked: string, site: KeywordSite): boolean {
  * call the chain a write: `... SELECT * FROM a FOR UPDATE` is over-classified,
  * which is the safe direction.
  *
- * Code is the operative word. The decision reads the same masked text the
- * pattern check reads, so a verb inside a string literal, a dollar-quoted body
- * or a quoted identifier is not a write — `SELECT * FROM "delete"` is a read.
- * The quotes in that example are MySQL's requirement, since it reserves the
- * word; PostgreSQL does not reserve it and does not need them, which is the
- * same fact {@link namesCte} depends on. Either way the identifier is quoted
- * text, not code. Judging that on raw text made the failure banner say
- * "already committed" about a SELECT, labelled it `committed` in the strip,
- * and spent the read's one stale-token retry.
+ * The decision reads the same masked text the pattern check reads, so a verb
+ * inside a literal, a dollar-quoted body or a quoted identifier is not a
+ * write: `SELECT * FROM "delete"` is a read.
  *
  * @param sql - One statement (no terminator needed).
  * @param dialect - The engine dialect; decides comment syntax.
@@ -285,33 +275,18 @@ export function classifyStatement(sql: string, dialect: SqlDialect = 'unknown'):
  * DELETE with no top-level WHERE, an UPDATE or DELETE inside a WITH clause,
  * TRUNCATE, DROP, ALTER.
  *
- * `EXPLAIN ANALYZE` is checked as the statement it would run, because it runs
- * it: the prefix is peeled here the same way {@link classifyStatement} peels
- * it, which is what keeps the two judgements from disagreeing about a form
- * that empties a table. A plain `EXPLAIN` runs nothing and is never a finding.
+ * `EXPLAIN ANALYZE` is checked as the statement it runs, peeled the same way
+ * {@link classifyStatement} peels it; a plain `EXPLAIN` is never a finding.
  *
- * A `WITH` chain is read group by group, because PostgreSQL lets the statement
- * and any CTE body carry a write. Each parenthesised group has a VERB — its
- * first leader that is not a CTE name — and so does the statement itself. The
- * statement's verb is judged exactly like a bare UPDATE/DELETE; a CTE body
- * whose verb mutates is reported as `<VERB> inside a WITH clause` — never as
- * "without WHERE", because a WHERE inside a body cannot be attributed to that
- * verb by a text check. The outer finding is the more specific one and wins
- * when both apply. INSERT, MERGE and REPLACE inside a CTE are not flagged, for
- * parity with a top-level INSERT, which is not flagged either.
- *
- * Reading the body by its verb rather than by what touches its bracket is what
- * keeps `WITH a AS (WITH b AS (SELECT 1) DELETE FROM t RETURNING *) SELECT 1`
- * — a body with a read-only chain of its own — a DELETE inside a WITH clause.
- *
- * Both rules read POSITION, not presence. `WITH a AS (...) SELECT * FROM a FOR
- * UPDATE` locks rows and writes nothing; an upsert's `ON CONFLICT ... DO
- * UPDATE` belongs to its INSERT. Neither is an unbounded UPDATE, and saying so
- * would spend the dialog's credibility on statements that change nothing.
- *
- * A leader followed by the CTE grammar — an optional column list, `AS`, and
- * the body's `(` — is a CTE's NAME and is read past to the real verb behind it
- * (see {@link namesCte}).
+ * A `WITH` chain is read group by group, since PostgreSQL lets the statement
+ * and any CTE body carry a write. Each group's VERB is its first leader that
+ * is not a CTE name ({@link namesCte}): position, not presence, so `... FOR
+ * UPDATE` and an upsert's `DO UPDATE` are not verbs. The statement's verb is
+ * judged like a bare UPDATE/DELETE; a mutating CTE body is reported as
+ * `<VERB> inside a WITH clause`, never "without WHERE", since a text check
+ * cannot attribute a WHERE inside a body. The outer finding wins when both
+ * apply. INSERT, MERGE and REPLACE in a CTE are not flagged, like a top-level
+ * INSERT.
  *
  * LIMITS, stated plainly because the dialog does too:
  * - A WHERE inside a string literal or a comment does not count (correct).
@@ -335,10 +310,8 @@ export function patternCheck(sql: string, dialect: SqlDialect = 'unknown'): Patt
 	const head = normalize(sql, dialect);
 	if (!head) return null;
 
-	// EXPLAIN ANALYZE RUNS the statement it describes, and every call here
-	// commits on its own, so the prefix is peeled exactly as
-	// `classifyStatement` peels it and the check is made on what would really
-	// run. A plain EXPLAIN runs nothing and is never a finding.
+	// EXPLAIN ANALYZE runs the statement it describes, and every call here
+	// commits on its own: check what would run.
 	if (EXPLAIN_LEADER.test(head)) {
 		const prefix = EXPLAIN_PREFIX.exec(head)?.[0] ?? 'explain';
 		if (!/\banaly[sz]e\b/i.test(prefix)) return null;
@@ -351,12 +324,8 @@ export function patternCheck(sql: string, dialect: SqlDialect = 'unknown'): Patt
 	if (/^drop\b/i.test(head)) return { kind: 'DROP' };
 	if (/^alter\b/i.test(head)) return { kind: 'ALTER' };
 
-	// A `WITH` chain can carry the data-modifying verb itself, and `^` anchors
-	// cannot see past it. Every parenthesised group gets the same treatment as
-	// the statement: its verb is its FIRST leader that is not a CTE name —
-	// POSITION, not presence. `... SELECT * FROM a FOR UPDATE` leads with
-	// SELECT and only locks rows, and an upsert's `DO UPDATE` trails its
-	// INSERT. Reading any `update` would call both an unbounded UPDATE.
+	// A `WITH` chain can carry the data-modifying verb itself, past the `^`
+	// anchors; each group's verb is its first leader that is not a CTE name.
 	const leadsWith = /^with\b/i.test(head);
 	const verbs = new Map<number, KeywordSite>();
 	if (leadsWith) {
@@ -377,11 +346,8 @@ export function patternCheck(sql: string, dialect: SqlDialect = 'unknown'): Patt
 	if (verb && !hasTopLevelKeyword(head, 'where', dialect)) return { kind: `${verb} without WHERE` };
 
 	// The outer statement is bounded, or there is none. A CTE body can still
-	// empty a table on its own, and the outer WHERE does not reach inside it.
-	// It is the body's VERB that counts, not a word somewhere inside it, and
-	// that verb need not touch the bracket: a CTE body may open with a `WITH`
-	// chain of its own before the DELETE it runs. Groups were filled in text
-	// order, so the first mutation found is the first one in the statement.
+	// empty a table, and the outer WHERE does not reach inside it. Groups were
+	// filled in text order, so the first mutation found is the first one.
 	const mutation = [...verbs.values()].find((site) => site.depth > 0 && CTE_MUTATIONS.includes(site.keyword));
 	if (mutation) return { kind: `${mutation.keyword.toUpperCase()} inside a WITH clause` };
 	return null;

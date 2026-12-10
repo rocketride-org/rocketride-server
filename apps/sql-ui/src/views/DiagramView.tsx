@@ -133,8 +133,6 @@ const DiagramCanvas: React.FC<DiagramViewProps> = ({ endpoint }) => {
 	 */
 	const rebuild = useCallback(async (): Promise<void> => {
 		if (!snapshot.schema) return;
-		// Capture this run's id — a later rebuild bumps the ref and this run's
-		// results are discarded when they land.
 		const runId = ++runIdRef.current;
 		const model = buildErModel(snapshot.schema);
 		const positioned = await layoutErNodes(model.nodes, model.edges);
@@ -200,7 +198,6 @@ const DiagramCanvas: React.FC<DiagramViewProps> = ({ endpoint }) => {
 
 	return (
 		<>
-			{/* Floating toolbar (pipeline-canvas convention). */}
 			<div style={styles.toolbar}>
 				<Button variant="ghost" small onClick={() => { void autoLayout(); }}>
 					Auto-layout

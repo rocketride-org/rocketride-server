@@ -783,7 +783,7 @@ describe('the temp pipeline\'s connection choice', () => {
 		await upsertSavedConnection({ ...conn, config: { database: 'new' } });
 		await assert.rejects(revivalFor(endpoint.key)!(), /still running with its previous settings/);
 
-		// ctl-1 was stopped, and the endpoint no longer names it (R352)
+		// ctl-1 was stopped, and the endpoint no longer names it
 		assert.ok(calls.some(([name, address]) => name === 'terminate' && address === 'ctl-1'));
 		assert.equal(endpointForConnection(conn).address, '');
 		await releaseDirectEndpoint(client, endpoint.key);
@@ -898,7 +898,7 @@ describe('a retired record and connection pair', () => {
 		const { client, forgets } = fakeStoreClient([conn]);
 		await loadSavedConnections(client);
 
-		// Moved to k8 and back to k7 within one write's latency (R351): the
+		// Moved to k8 and back to k7 within one write's latency: the
 		// first write retired k7, which is the record's pair again by the time
 		// it lands; only k8, retired by the second, is forgotten
 		const away = upsertSavedConnection({ ...conn, connectionId: 'conn-k8' });

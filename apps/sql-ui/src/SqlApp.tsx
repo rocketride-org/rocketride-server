@@ -26,11 +26,10 @@
 //
 // The app follows the rocket-ui document model: an app-owned Documents
 // instance renders DocTabs per editor group, and this component routes each
-// document URI to its view — one workbench doc per open connection plus its
-// query/table/designer/diagram documents. Connections are added and opened
-// from the SIDEBAR (saved-connection list + New Connection modal); there is
-// no landing document any more (2026-10-14). A direct-mode connection's temp
-// tool pipeline is stopped when its last document closes.
+// document URI to its view (one workbench per open connection plus its
+// query/table/designer/diagram documents). Connections are added and opened
+// from the sidebar. A direct-mode connection's temp tool pipeline is stopped
+// when its last document closes.
 // =============================================================================
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -60,13 +59,6 @@ import SqlSidebar from './SqlSidebar';
 import LiveRegion from './components/LiveRegion';
 import { HistoryPrefsBridge } from './history/historyStore';
 import { DatabaseIcon } from './icons';
-
-// =============================================================================
-// TYPES
-// =============================================================================
-
-// The query-document payload type lives beside the URI builders in docs.ts
-// (QueryDocPayload); producers and this consumer import it from there.
 
 // =============================================================================
 // STYLES
@@ -124,8 +116,7 @@ const styles = {
 
 /**
  * SQL Explorer — client area. Initialises the app-owned Documents instance
- * (all documents are static), auto-opens the Connections landing document,
- * and renders the DocTabs + editor-group layout.
+ * (all documents are static) and renders the DocTabs + editor-group layout.
  *
  * @param _props - Shell-injected props (unused; connection comes from hooks).
  */
@@ -168,8 +159,8 @@ const SqlApp: React.FC<ShellAppProps> = (_props) => {
 	// the views get the LOCAL environment (dev-tool frames get the remote one).
 	const env = useMemo(() => createLocalSqlEnv(isConnected ? client : null), [client, isConnected]);
 
-	// Two-column app: the navigation/schema sidebar mounts once Documents is
-	// ready (it shares the singleton with the workbench documents).
+	// Two-column app: the sidebar mounts once Documents is ready (it shares
+	// the singleton with the workbench documents).
 	if (!ready) return <AppLayout showStatus>{null}</AppLayout>;
 	return (
 		<SqlEnvProvider value={env}>
@@ -224,7 +215,7 @@ const SqlConnectionDocument: React.FC<{ connId: string; onChooseConnection: (con
 		return () => { alive = false; };
 	}, [env, conn, need]);
 
-	// Publish the active connection for the sidebar's schema tree, and stop a
+	// Publish the active connection for the sidebar, and stop a
 	// direct connection's temp pipeline when its document closes (the 15-min
 	// idle TTL backstops teardowns this cleanup never sees).
 	useEffect(() => {
@@ -281,10 +272,9 @@ const SqlConnectionDocument: React.FC<{ connId: string; onChooseConnection: (con
 };
 
 /**
- * A database node's workbench opened from its Explore button (plan 3.6): the
- * document is bound to the running control's address and the node, with no
- * saved connection behind it. Queries are tool borrows on that address; the
- * sidebar's schema tree follows it like any other active endpoint.
+ * A database node's workbench opened from its Explore button: the document is
+ * bound to the running control's address and the node, with no saved
+ * connection behind it. Queries are tool borrows on that address.
  */
 const SqlNodeDocument: React.FC<{ address: string; nodeId: string }> = ({ address, nodeId }) => {
 	const env = useSqlEnv();
@@ -341,15 +331,11 @@ const ConnectionEditorBody: React.FC<{
 };
 
 /**
- * Dev-tool FRAME. With a `docKey` it renders a workbench: a saved connection
- * id (opened through DevToolProps.documents), or `<address>/<nodeId>` (a
- * node's Explore button, the URI `tool:rocketride.sql/<address>/<nodeId>`,
- * plan 3.6); without one — the tool's generic document — it shows the
- * landing state. The
- * connections list and schema tree live in the HOST's sidebar panel
- * (SqlDevToolSidebar); sidebar actions arrive over the tool channel and the
- * frame pushes the list + active key back (ref-counted: any number of
- * connection frames share one wiring per realm).
+ * Dev-tool frame. With a `docKey` it renders a workbench: a saved connection
+ * id, or `<address>/<nodeId>` from a node's Explore button (the URI
+ * `tool:rocketride.sql/<address>/<nodeId>`); without one it shows the landing
+ * state. The connection list lives in the host's sidebar panel
+ * (SqlDevToolSidebar); sidebar actions arrive over the tool channel.
  */
 export const SqlDevTool: React.FC<DevToolProps> = ({ channel, docKey, documents }) => {
 	// Document side of the tool protocol: applies the controller's retained
@@ -365,10 +351,7 @@ export const SqlDevTool: React.FC<DevToolProps> = ({ channel, docKey, documents 
 	const ops = useMemo(() => createSqlOpsClient(channel), [channel]);
 	const env = useMemo(() => createRemoteSqlEnv(ops, isConnected ? client : null), [ops, client, isConnected]);
 
-	// The connection editor rides its own docKey family ('edit:…'); a node's
-	// Explore button opens `<address>/<nodeId>` (address-shaped, which a
-	// saved connection's UUID never is); every other docKey is a saved
-	// connection id.
+	// Routes the editor, a node's Explore button and saved connections (docs.ts).
 	const route = routeSqlDocKey(docKey);
 	let body: React.ReactNode;
 	if (route.kind === 'editor') {
@@ -406,9 +389,8 @@ const SqlAppReady: React.FC<{ docs: Documents }> = ({ docs }) => {
 	const state = docs.useStore();
 	const env = useSqlEnv();
 
-	// Publish the active connection (for the sidebar's schema tree): the
-	// active group's active editor, for ANY connection-scoped document —
-	// query/table/design/diagram tabs must keep the tree bound too.
+	// Publish the active connection for the sidebar: the active group's active
+	// editor, for any connection-scoped document (query/table/design/diagram too).
 	useEffect(() => {
 		setActiveConnection(activeSqlEndpointKey(state));
 	}, [state]);
@@ -451,7 +433,6 @@ const SqlAppReady: React.FC<{ docs: Documents }> = ({ docs }) => {
 
 					return (
 						<div style={styles.groupPane} onClick={() => docs.setActiveGroup(groupId)}>
-							{/* Tab bar for this group. */}
 							<DocTabs
 								docs={docs}
 								groupId={groupId}

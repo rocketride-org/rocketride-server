@@ -24,22 +24,17 @@
 // SQL ENV — where the views' engine calls actually go
 // =============================================================================
 //
-// Every view and dialog reaches the engine through this ONE seam. Each realm
-// now holds a real RocketRideClient (the realm client's requests ride the
-// shell bus), so statement traffic, schema reads, service definitions,
-// validation, env keys and keyring connections all run locally on it in BOTH
-// implementations (the connection dialog's pipe picker reads the catalog and
-// `interfaces()` on the realm's client too). What still differs is ENDPOINT
-// LIFECYCLE:
+// Every view and dialog reaches the engine through this one seam. Each realm
+// holds a real RocketRideClient, so statement traffic, schema reads, service
+// definitions, validation, env keys and keyring calls run locally in both
+// implementations. Only endpoint lifecycle differs:
 //
 //   LOCAL  (createLocalSqlEnv)  — the realm that owns the saved-connection
 //          list resolves/releases endpoints itself (the full app).
 //   REMOTE (createRemoteSqlEnv) — a dev-tool document frame forwards
-//          resolve/release to the tool's sidebar controller, which
-//          refcounts direct-mode temp pipelines in ONE realm (ops/types.ts).
+//          resolve/release to the sidebar controller (ops/types.ts).
 //
-// The provider decides which one a subtree gets; views only ever call
-// useSqlEnv().
+// Views only ever call useSqlEnv().
 // =============================================================================
 
 import { createContext, useContext } from 'react';

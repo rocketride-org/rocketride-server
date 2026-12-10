@@ -133,7 +133,7 @@ function buildWhere(dialect: SqlDialect, table: SqlSchemaTable, req: IDataGridPa
 			continue;
 		}
 		// String value = contains. The wrapping `%` belongs to the VALUE, not
-		// to the statement (see the placeholder caveat on buildPageStatements).
+		// to the statement (values are bound; see buildPageStatements).
 		clauses.push(`${quoteIdent(dialect, key)} LIKE ${bind(`%${value}%`)}`);
 	}
 
@@ -175,13 +175,6 @@ export interface PageStatements {
  * passed to `SqlSession.execute` alongside the statement; nothing the user
  * typed is rendered into SQL text. Only identifiers (quoted) and the grid's
  * own page numbers reach the statement directly.
- *
- * Placeholder caveat: the node rewrites `$n` TEXTUALLY before binding
- * (packages/ai/src/ai/common/database/tx_registry.py:43-45), so a literal
- * `$1` inside a string body would be rewritten too. Every statement this
- * module emits is generated here and never places a placeholder inside a
- * literal — which is precisely why LIKE patterns are assembled as bind
- * VALUES (`%term%`) instead of as `'%' || $1 || '%'` or an inlined pattern.
  *
  * @param dialect - The engine dialect.
  * @param tableName - The table to page over.

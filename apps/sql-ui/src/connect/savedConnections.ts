@@ -55,8 +55,8 @@ export type { SavedConnectionsStatus };
 // =============================================================================
 
 /**
- * A connection bound to a database node of a pipe the caller can reach
- * (plan 3.6): the ADDRESS the tool call is made on and the NODE to call.
+ * A connection bound to a database node of a pipe the caller can reach: the
+ * ADDRESS the tool call is made on and the NODE to call.
  */
 export interface PipelineBoundConnection extends SavedConnectionBase {
 	mode: 'pipeline';
@@ -115,7 +115,7 @@ export const savedConnectionsStore = createSavedConnectionsStore<SavedSqlConnect
 	// record deleted, or naming another connection) are forgotten in the
 	// keyring, one after another; a write that failed retires nothing. A pair
 	// a later change brought back by then (A -> B -> A within one write) is
-	// current again and keeps its choice (R351)
+	// current again and keeps its choice
 	afterCommit: async (previous, next, client) => {
 		for (const pair of retiredPairs(previous, next)) {
 			if (!isCurrentPair(pair, savedConnectionsStore.list())) await forgetDirectPair(client, pair);

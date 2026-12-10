@@ -24,9 +24,9 @@
 // SQL — RESULT COLUMN TYPES (grid types for a query result's columns)
 // =============================================================================
 //
-// A query result arrives as plain JSON rows with no type information, so every
-// column used to be declared 'string' — which disables numeric sorting and the
-// number/date range filters in the grid.
+// A query result arrives as plain JSON rows with no type information; typing
+// every column 'string' would disable numeric sorting and the number/date
+// range filters in the grid.
 //
 // Two sources, in order:
 //   1. THE SCHEMA SNAPSHOT, but only when the statement's source table is
@@ -38,9 +38,8 @@
 // Which source was used is reported alongside the type, and the UI shows it in
 // the column tooltip — `BIGINT (schema)` vs `number (inferred from 200 rows)`.
 //
-// Type-name matching is WHOLE-TOKEN. The previous substring test in the data
-// browser matched `/int/` inside `POINT` and missed `MONEY`, `REAL` and
-// `SERIAL`; every mapping here is a token comparison with a test to match.
+// Type-name matching is whole-token, so `int` never matches inside `POINT`;
+// every mapping is a token comparison with a test to match.
 //
 // Value inference has to account for how the node sanitises values
 // (db_instance_base._sanitize_value): `Decimal` becomes a float, `datetime`

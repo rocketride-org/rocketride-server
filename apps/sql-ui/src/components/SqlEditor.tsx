@@ -24,10 +24,9 @@
 // SQL-UI — SQL EDITOR (shared Monaco module, token-themed)
 // =============================================================================
 //
-// On the SHARED Monaco module: the editor and its workers are chunks of this
+// On the shared Monaco module: the editor and its workers are chunks of this
 // remote's own bundle (no CDN loader), and the rr token theme rides with the
-// shared MonacoEditor component — the local theme bridge retired with the
-// migration.
+// shared MonacoEditor component.
 //
 // Two things here are deliberately MODULE-level rather than per-instance:
 //
@@ -110,10 +109,7 @@ export interface SqlEditorProps {
 	onRun?: () => void;
 	/** Fired on Ctrl/Cmd+Shift+Enter (run every statement). */
 	onRunAll?: () => void;
-	/**
-	 * Fired on Ctrl/Cmd+Shift+E. Optional: the EXPLAIN panel is a later
-	 * slice, and the keybinding is a no-op until this is supplied.
-	 */
+	/** Fired on Ctrl/Cmd+Shift+E; the keybinding is a no-op until this is supplied. */
 	onExplain?: () => void;
 	/**
 	 * Fired after the caret or selection settles (debounced), so the caller
@@ -147,10 +143,9 @@ const DECORATION_STYLE_ID = 'sql-ui-statement-decoration-style';
 /**
  * Inject the statement-decoration rules exactly once.
  *
- * Monaco applies decorations by class name, which inline styles cannot reach,
- * so the three states get one document-level rule each (plus a gutter mark).
- * Guarded against non-DOM environments and repeated insertion — the pattern
- * `InputField` uses for its placeholder colour.
+ * Monaco applies decorations by class name, which inline styles cannot reach
+ * (see the module header), so the three states get one document-level rule
+ * each, plus a gutter mark.
  */
 function ensureDecorationStyle(): void {
 	if (typeof document === 'undefined') return;
@@ -279,12 +274,10 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
 	{ value, onChange, dialect, onRun, onRunAll, onExplain, onCursorChange, completion },
 	ref,
 ) {
-	// Keep the latest callbacks reachable from the (once-registered) Monaco
-	// actions. Assigned in an effect: mutating a ref during render is unsafe
-	// under concurrent rendering (a discarded render must not leak its props).
-	// useLayoutEffect: the refs must be current before Monaco's native keydown
-	// — outside React's event system — can fire post-commit; a passive effect
-	// leaves a gap where the stale closure would run.
+	// Keep the latest callbacks reachable from the once-registered Monaco
+	// actions. A layout effect, not render (a discarded render must not leak
+	// its props) nor a passive effect (Monaco's native keydown can fire before
+	// one runs).
 	const onRunRef = useRef(onRun);
 	const onRunAllRef = useRef(onRunAll);
 	const onExplainRef = useRef(onExplain);
@@ -299,8 +292,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
 	}, [onRun, onRunAll, onExplain, onCursorChange, completion, dialect]);
 
 	// Monaco namespace captured at mount, for the imperative surfaces below
-	// (decorations need Range and the stickiness enum). Theme definition and
-	// theme flips are the shared MonacoEditor's job now.
+	// (decorations need Range and the stickiness enum).
 	const monacoRef = useRef<typeof MonacoNS | null>(null);
 	const editorRef = useRef<MonacoNS.editor.IStandaloneCodeEditor | null>(null);
 	const decorationsRef = useRef<MonacoNS.editor.IEditorDecorationsCollection | null>(null);
@@ -315,13 +307,10 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
 	// Publish this editor's completion model for the shared provider to find,
 	// and take it back down on unmount so a closed tab stops answering.
 	//
-	// The URI is STATE, not just a ref, and that is the whole point: @monaco-
-	// editor/react mounts asynchronously (loader promise, then editor, then
-	// onMount), so on the first pass this effect has no URI to publish under.
-	// Keyed on a ref alone it would never run again for a document whose
-	// schema snapshot was already loaded before the editor appeared — the
-	// ordinary path, browse a connection first and then open a query — and the
-	// user would get Monaco's bare keyword list with no tables or columns.
+	// The URI is state, not a ref: the editor mounts asynchronously, so on the
+	// first pass there is no URI to publish under, and a ref-keyed effect would
+	// never re-run for a document whose snapshot loaded first (the ordinary
+	// path), leaving Monaco's bare keyword list with no tables or columns.
 	useEffect(() => {
 		if (!modelUri) return;
 		if (completion) completionByModel.set(modelUri, { model: completion, dialect });

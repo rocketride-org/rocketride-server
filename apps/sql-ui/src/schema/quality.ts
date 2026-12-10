@@ -59,11 +59,7 @@ export type Severity = 'info' | 'warning';
 /** The rules this module can report. */
 export type RuleId = 'R1' | 'R2' | 'R3';
 
-/**
- * What each rule is called on screen. Rule ids are for cross-referencing,
- * not for reading: a grid column of `R1`/`R2`/`R3` tells a first-time reader
- * nothing, and there is nowhere on the page to look them up.
- */
+/** What each rule is called on screen; the ids alone tell a reader nothing. */
 export const RULE_LABELS: Record<RuleId, string> = {
 	R1: 'No primary key',
 	R2: 'Type strings differ',
@@ -153,9 +149,7 @@ export function runSchemaChecks(
 
 	for (const [table, def] of Object.entries(tables)) {
 		// ── R1 — no primary key ──────────────────────────────────────────────
-		// On ClickHouse this says nothing about the table: the engine
-		// reflects no primary-key constraint for any of them, so reporting
-		// every table as a problem would be noise dressed as a finding.
+		// On ClickHouse this is info only (see the module header).
 		if (!def?.primary_key?.length) {
 			findings.push(dialect === 'clickhouse'
 				? {

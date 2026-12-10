@@ -101,16 +101,11 @@ export interface StatementRun {
 // =============================================================================
 
 /**
- * Whether one of these statements is AT THE DATABASE right now.
+ * Whether one of these statements is at the database right now.
  *
- * NOT the same question as "is the batch running". The batch is running from
- * the moment Run is pressed, which includes the time a pattern-check dialog
- * sits open with nothing yet sent; only a run whose outcome is `running` has
- * been handed to `session.execute` and is waiting on an answer.
- *
- * The "Stop waiting" affordance keys on THIS, because what it says when it is
- * used — that the database may still be running the statement and cannot be
- * told to stop — is only true of a request that was actually made.
+ * Not "is the batch running": a run counts only once its outcome is `running`
+ * (sent, not answered), so "Stop waiting" is offered only for a request that
+ * was actually made.
  *
  * @param runs - The batch's statements, in order.
  * @returns True when one of them has been sent and has not answered yet.
@@ -151,11 +146,9 @@ type OutcomeGroup = 'ran' | 'committed' | 'failed' | 'not run' | 'abandoned';
 /**
  * Which word describes a finished statement.
  *
- * A read `ran`; anything else `committed`. The distinction matters because
- * "committed" is the app's way of saying the change is already durable and
- * cannot be undone from here — saying it about a SELECT dilutes the one word
- * that has to carry that weight. Anything not clearly read-only is called
- * committed, which is the safe direction.
+ * A read `ran`; anything else `committed`, the word that says a change is
+ * durable, so it is kept off SELECTs. Anything not clearly read-only is called
+ * committed, the safe direction.
  *
  * @param run - The statement.
  * @returns The group, or null for a statement that has not resolved.
@@ -293,25 +286,18 @@ const LOCKING_CLAUSE_TAIL = /^[\w$.,;\s]*$/;
 
 /**
  * A limit clause of the user's own in that tail. PostgreSQL also accepts
- * `... FOR UPDATE OFFSET 5`, where the statement ENDS in its own limit clause
- * rather than in the lock; inserting a `LIMIT` before the locking clause there
- * would produce `LIMIT 200 FOR UPDATE OFFSET 5`, which does not parse. Such a
- * statement keeps the plain append at the end, which is where that grammar
- * accepts it — and which is what the app did before the clause was recognised
- * at all.
+ * `... FOR UPDATE OFFSET 5`; inserting a `LIMIT` before the lock there would
+ * give `LIMIT 200 FOR UPDATE OFFSET 5`, which does not parse, so such a
+ * statement keeps the plain append at the end.
  */
 const LOCKING_CLAUSE_LIMIT_TAIL = /\b(?:offset|fetch)\b/i;
 
 /**
  * Where the statement's trailing locking clause begins, or -1 when it has none.
  *
- * Read on MASKED text, so a `for update` inside a string literal, a comment or
- * a quoted identifier is not one, and at parenthesis depth 0 only, so a
- * locking clause inside a subquery is not the outer statement's last clause.
- * {@link codeOnly} preserves offsets, so the returned index points at the same
- * character in the statement itself. Sites come back in statement order, so
- * two stacked clauses (`FOR UPDATE OF a FOR SHARE OF b`) report the first —
- * the point the whole locking block starts at.
+ * Read on masked text at parenthesis depth 0, so a `for update` in a literal,
+ * a comment, a quoted identifier or a subquery is not one. Two stacked clauses
+ * (`FOR UPDATE OF a FOR SHARE OF b`) report the first.
  *
  * @param sql - The statement.
  * @param dialect - The engine dialect.
@@ -335,21 +321,15 @@ function trailingLockingClauseAt(sql: string, dialect: SqlDialect): number {
 /**
  * Whether inserting the limit at `lockingAt` would split a `#` line comment.
  *
- * {@link codeOnly} masks a `#` line comment on MySQL (and ClickHouse's `# `
- * and `#!`) only. On every other dialect — `unknown` included, which
- * is where the app lands when the dialect probe fails — `SELECT * FROM t # for
- * update` reads as a statement whose last clause is a lock, and splicing the
- * limit in front of that clause would move `for update` onto a line of its
- * own, OUT of the comment the user wrote it in. Sent to the MySQL server that
- * `#` implies, the statement would then take row locks the user had commented
- * out — the one way this rewrite can change what a statement DOES.
+ * {@link codeOnly} masks `#` comments on MySQL (and ClickHouse's `# ` and
+ * `#!`) only. Elsewhere, `unknown` included (where a failed dialect probe
+ * lands), `SELECT * FROM t # for update` reads as ending in a lock, and
+ * splicing the limit in front would move `for update` out of the comment, so
+ * a MySQL server would take row locks the user had commented out.
  *
- * The test is deliberately blunt: any unmasked `#` between the start of the
- * clause's line and the clause itself sends the statement untouched with
- * `none`, the same path a statement the app cannot bound already takes. The
- * cost is that a PostgreSQL statement using `#` as an operator on the clause's
- * line (`SELECT a # b FROM t FOR UPDATE`) loses its limit and reports `no
- * limit applied` — an honest unbounded read rather than a rewritten statement.
+ * Deliberately blunt: any unmasked `#` between the start of the clause's line
+ * and the clause sends the statement untouched with `none`. The cost is that a
+ * PostgreSQL `#` operator on that line loses its limit.
  *
  * @param sql - The statement.
  * @param lockingAt - Index the trailing locking clause starts at.
@@ -363,14 +343,9 @@ function hashCommentPrecedesClause(sql: string, lockingAt: number, dialect: SqlD
 }
 
 /**
- * The head of the SQL standard's own spelling of a row limit: `FETCH FIRST n
- * { ROW | ROWS } ONLY` or `FETCH NEXT n { ROW | ROWS } ONLY`, `ROW`/`ROWS`
- * interchangeable, `WITH TIES` allowed in place of `ONLY`, and `n` itself
- * optional (it defaults to 1). Only `first`/`next` need matching here — the
- * rest of the clause does not change whether one is present — anchored the
- * same way {@link LOCKING_CLAUSE_HEAD} is, against the text starting at a
- * `fetch` site rather than the bare keyword, so this is a test of what
- * FOLLOWS `fetch`, not of the keyword alone.
+ * The head of the SQL standard's row limit, `FETCH { FIRST | NEXT } [n]
+ * { ROW | ROWS } { ONLY | WITH TIES }`, tested against the text starting at a
+ * `fetch` site; only `first`/`next` decide whether one is present.
  */
 const FETCH_LIMIT_HEAD = /^fetch\s+(?:first|next)(?![\w$])/i;
 
@@ -430,45 +405,24 @@ function trailingClickHouseClauseAt(sql: string, dialect: SqlDialect): number {
 
 /**
  * Where the statement's own outermost row-limit clause starts — `LIMIT` or
- * the SQL standard's `FETCH { FIRST | NEXT } ... ONLY` — or -1 when it has
- * none. Either spelling shares `LIMIT`'s grammar slot, so a statement bounded
- * by one must never also receive the header's `LIMIT`: PostgreSQL's
- * `select_limit` admits at most one limit clause, however it is spelled, and
- * MySQL does not accept the `FETCH` spelling at all.
+ * the standard `FETCH { FIRST | NEXT } ... ONLY` — or -1 when it has none.
+ * Both share `LIMIT`'s grammar slot: PostgreSQL admits one limit clause
+ * however it is spelled, and MySQL does not accept `FETCH` at all, so a
+ * statement bounded by either must never also receive the header's `LIMIT`.
  *
- * {@link keywordSites} finds every `limit`/`fetch` in CODE (masked, so a
- * comment, a string literal or a quoted identifier cannot forge one) and
- * reports each one's parenthesis depth; only depth 0 counts, so a clause
- * inside a subquery, a CTE body or a parenthesised set-query member bounds
- * that member, not the outer statement, and must not be read as the result's
- * bound. A `limit` site is a clause on sight; a `fetch` site still needs
- * {@link FETCH_LIMIT_HEAD} to run on {@link codeOnly} text sliced at the
- * site's index — offsets are preserved, so that slice reads the same
- * characters the original statement has there — which is what keeps an
- * ordinary identifier like `fetch_count` or `prefetch` from matching: the
- * identifier-boundary check already lives inside {@link keywordSites}, so
- * this function does not repeat it.
+ * Sites come from {@link keywordSites} (masked code, so literals, comments
+ * and quoted identifiers cannot forge one); only depth 0 counts, since a
+ * clause inside a subquery, CTE or set member bounds that member only. A
+ * `fetch` site also needs {@link FETCH_LIMIT_HEAD}, which keeps `fetch_count`
+ * or `prefetch` from matching.
  *
- * The index is what lets the caller run {@link hashCommentPrecedesClause} on
- * it: CodeRabbit review 5253101335 (thread r4051099532) noted that on
- * `dialect: 'unknown'` — where the app lands when the dialect probe fails,
- * and a MySQL server is a live possibility behind that failure — an unmasked
- * `#` on the same line as the clause makes it ambiguous exactly the way it
- * already makes a trailing locking clause ambiguous: on MySQL that text is a
- * comment and the SELECT runs unbounded, so reporting `in-statement` would
- * claim a bound that does not exist. The two clause spellings get the same
- * ruling here for the same reason `hashCommentPrecedesClause` already gives
- * it to the locking-clause case, and the guard returns before the append
- * path, so the SQL sent is never changed by it — only the meta line is, from
- * `in-statement` to `none`.
+ * The caller runs {@link hashCommentPrecedesClause} on the index: on
+ * `unknown` (where a failed probe lands, possibly in front of MySQL) an
+ * unmasked `#` on the clause's line may make it a comment, so the bound may
+ * not exist.
  *
- * This does NOT, on its own, tell a `FETCH` limit clause from a cursor's
- * `FETCH NEXT FROM <cursor>` statement — that also matches
- * `fetch\s+(?:first|next)` literally. It is the caller's `returnsRows` gate
- * that keeps this function from ever being asked about one: a bare cursor
- * `FETCH` statement does not start with `SELECT`, a `(`, or a read-only
- * `WITH`, so {@link RETURNS_ROWS} (and the checks beside it) already excludes
- * it before this runs.
+ * A cursor's `FETCH NEXT FROM <cursor>` also matches, but never reaches here:
+ * it fails the caller's `returnsRows` gate.
  *
  * @param sql - The statement.
  * @param dialect - The engine dialect.
@@ -523,62 +477,31 @@ export type LimitState = 'applied' | 'in-statement' | 'none';
 export function applyRowLimit(sql: string, limit: string, dialect: SqlDialect = 'unknown'): { sql: string; limit: number | null; state: LimitState } {
 	const stripped = stripSqlComments(sql, dialect).replace(/;\s*$/, '').trim();
 	const bare = stripped.replace(/^[\s(]+/, '');
-	// The WITH test reads the same masked text and the same word list as
-	// `classifyStatement`, so the two cannot disagree about whether a chain
-	// writes: a `delete` inside a literal or a quoted identifier is not a
-	// mutation, and such a chain gets the header's limit like any other read.
+	// The WITH test uses the same masked text and word list as
+	// `classifyStatement`, so the two cannot disagree about whether a chain writes.
 	const returnsRows = RETURNS_ROWS.test(bare)
 		|| stripped.startsWith('(')
 		|| (/^with\b/i.test(bare) && keywordSites(bare, CTE_WRITE_WORDS, dialect).length === 0);
 	// A SELECT ... INTO returns no rows: sent as typed, with no limit reported.
 	if (returnsRows && selectsInto(sql, dialect)) return { sql, limit: null, state: 'none' };
-	// Checked BEFORE the header selection, so `All` on a statement that limits
-	// itself still reports the statement's limit instead of claiming none. Two
-	// spellings count: `LIMIT n` and the SQL standard's `FETCH { FIRST | NEXT }
-	// n { ROW | ROWS } { ONLY | WITH TIES }` — the same limit_clause production,
-	// and PostgreSQL rejects a statement that carries both. Either way, only a
-	// clause that bounds the OUTERMOST query counts: one inside a subquery, a
-	// CTE body or a parenthesised set member bounds that member, and reporting
-	// it as the result's bound would let an unbounded outer SELECT stream every
-	// row into the browser under a meta line that says otherwise (`inStatementLimitAt`
-	// reads depth off `keywordSites` for exactly this reason). A statement
-	// bounded either way is always left untouched, never treated as an app cap:
-	// `WITH TIES` can return MORE rows than the number named, which the header's
-	// numeric limit could never express, so the honest report is `in-statement`
-	// ("limit in statement"), not a row count the app claims to have enforced.
-	// This is also why `FETCH ... ONLY` cannot be read with a plain top-level
-	// keyword search: `LIMIT` is the only keyword that spells a row limit on
-	// its own, but a bare `fetch` is not — it must be followed by `FIRST`/
-	// `NEXT` to be one, which is what `FETCH_LIMIT_HEAD` tests for, and
-	// `inStatementLimitAt` runs it. Neither that function nor this one needs to
-	// rule out a cursor's `FETCH NEXT FROM <cursor>`: that statement does not
-	// reach here at all, because it fails `returnsRows` above (it is not a
-	// SELECT, a parenthesised set expression, or a read-only WITH chain) — the
-	// same reason it never reached the old LIMIT-only check either.
+	// Checked before the header selection, so `All` on a statement that limits
+	// itself still reports the statement's limit. Only a clause bounding the
+	// outermost query counts (see `inStatementLimitAt`). Such a statement is
+	// left untouched and reported `in-statement`, never as an app cap: `WITH
+	// TIES` can return more rows than the number named.
 	const ownLimitAt = returnsRows ? inStatementLimitAt(sql, dialect) : -1;
 	if (ownLimitAt >= 0) {
-		// Unless the clause sits behind an unmasked `#` on ITS OWN line, where —
-		// same ruling as the locking-clause guard just below — the text may be a
-		// comment on a dialect that does not mask `#`, and `unknown` is where the
-		// app lands when the dialect probe fails, so a MySQL server reading that
-		// text as a comment is a live possibility. Nothing is rewritten either
-		// way: this guard returns before the append path runs, so the SQL sent
-		// is byte-identical to the input; only the meta line changes, from
-		// `limit in statement` to `no limit applied`, which is the honest read
-		// when the clause might not exist on the server that actually runs it.
+		// Same ruling as the locking-clause guard below: behind an unmasked `#`
+		// on its own line the clause may be a comment, so the SQL goes out
+		// unchanged and the meta line says `none` rather than `in-statement`.
 		if (hashCommentPrecedesClause(sql, ownLimitAt, dialect)) return { sql, limit: null, state: 'none' };
 		return { sql, limit: null, state: 'in-statement' };
 	}
 	if (limit === 'All' || !returnsRows) return { sql, limit: null, state: 'none' };
 	const value = Number(limit);
 	if (!Number.isFinite(value) || value <= 0) return { sql, limit: null, state: 'none' };
-	// A statement that ENDS in a locking clause takes the limit INSERTED before
-	// that clause rather than appended after it. MySQL documents the order
-	// `[LIMIT ...] [FOR UPDATE | LOCK IN SHARE MODE]` and rejects a LIMIT that
-	// follows the lock, so appending would send it SQL that does not parse —
-	// naming a clause the user never typed. PostgreSQL accepts either order, so
-	// inserting is valid there too, and the read stays bounded on both engines
-	// instead of streaming every row under a meta line that says so.
+	// A statement ending in a locking clause takes the limit inserted before
+	// it: MySQL rejects a LIMIT after the lock, and PostgreSQL accepts either.
 	const lockingAt = trailingLockingClauseAt(sql, dialect);
 	if (lockingAt >= 0) {
 		// Unless the clause sits behind an unmasked `#`, where it may be text
