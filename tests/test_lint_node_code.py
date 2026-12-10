@@ -5411,3 +5411,52 @@ def test_a_nested_functions_global_assignment_of_the_instance_is_refused(tmp_pat
         },
     )
     assert _instance_shared(node) == ['IInstance.py:9']
+
+
+def test_a_walrus_in_a_nested_functions_default_binds_in_the_enclosing_scope_not_the_function(tmp_path):
+    # Failing first: a nested function's own scope was read from its whole node, header included, so the walrus in
+    # its default made BINDINGS its local and hid its append to the module's registry (the method declares it global)
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                BINDINGS = []
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        global BINDINGS
+
+                        def publish(value=(BINDINGS := [])):
+                            BINDINGS.append(self)
+
+                        publish()
+            """,
+        },
+    )
+    assert _instance_shared(node) == ['IInstance.py:10']
+
+
+def test_a_chain_of_lambda_defaults_is_read_once_per_scope(tmp_path):
+    # Failing first: a lambda in a default was listed by every enclosing walk and processed again for each, so a chain
+    # of lambda defaults cost twice as much per level; each scope is now processed once, and the rule still runs
+    import time
+
+    chain = '0'
+    for _ in range(21):
+        chain = f'(lambda value={chain}: value)'
+    source = '\n'.join(
+        [
+            'class IInstance(IInstanceBase):',
+            '    def beginInstance(self):',
+            f'        chain = {chain}',
+            '        self.IGlobal.current = self',
+            '        return chain',
+            '',
+        ]
+    )
+    node = write_node(tmp_path, {'IInstance.py': source})
+    started = time.monotonic()
+    found = _instance_shared(node)
+    assert time.monotonic() - started < 5
+    assert found == ['IInstance.py:4']
