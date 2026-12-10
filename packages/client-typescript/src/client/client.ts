@@ -2091,7 +2091,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.data - The payload (a string is sent as UTF-8)
 	 * @param options.objinfo - Object metadata for the payload
 	 * @param options.mimetype - The payload's MIME type. Omitted, a string payload is sent as
-	 *                 `text/plain` and binary as `application/octet-stream`
+	 *                 `text/plain` and binary as `application/octet-stream`, whether the payload
+	 *                 travels inline or through a pipe
 	 * @param options.onSSE - Callback for the request's SSE events
 	 * @param options.threads - Engine threads (spec calls only)
 	 * @param options.args - Engine arguments (spec calls only)
@@ -2164,7 +2165,16 @@ export class RocketRideClient extends DAPClient {
 			}
 			arguments_.pipeline = JSON.parse(JSON.stringify(spec));
 		}
-		const optional: Record<string, unknown> = { source, params, objinfo, mimetype, threads, args, ttl, pipelineTraceLevel, appId };
+		// A string payload with no type is text on EVERY path. `send()` applies that rule in the
+		// branch that encodes a string, which covers the streaming path below; the inline path never
+		// reached it -- an undefined `mimetype` is dropped from the arguments and the server fills
+		// `application/octet-stream`, so the same call meant text or binary depending on whether the
+		// payload happened to fit inline. Binary keeps the server's default, because there nothing
+		// can be detected without reading the payload, and an explicit `mimetype` still wins.
+		// `data` above is already the ENCODED payload, so the question is asked of what the caller
+		// passed: `options.data`. Asking it of `data` is always false and the default never applies
+		const sentType = mimetype ?? (typeof options.data === 'string' ? 'text/plain' : undefined);
+		const optional: Record<string, unknown> = { source, params, objinfo, mimetype: sentType, threads, args, ttl, pipelineTraceLevel, appId };
 		for (const [key, value] of Object.entries(optional)) {
 			if (value !== undefined) arguments_[key] = value;
 		}
@@ -2208,7 +2218,7 @@ export class RocketRideClient extends DAPClient {
 		// Step 4: stream on the control the server answered with: its id rides
 		// the token slot, so the data path lands on that control without a
 		// second resolution.
-		const result = await this.send(stamps.token, data, objinfo ?? {}, mimetype, onSSE, undefined, params);
+		const result = await this.send(stamps.token, data, objinfo ?? {}, sentType, onSSE, undefined, params);
 		return { ...(result ?? {}), ...stamps };
 	}
 

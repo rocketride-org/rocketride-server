@@ -83,3 +83,39 @@ describe('the type send() opens a pipe as', () => {
 		expect((sent[0].arguments as Packet).mimeType).toBe('application/octet-stream');
 	});
 });
+
+
+describe("submit()'s inline request carries the same rule", () => {
+	// submit() streams only when the payload is large or the caller wants SSE; otherwise the data
+	// travels inline in the one request, where an absent `mimetype` was left out and the server
+	// filled `application/octet-stream`. So the same call meant text or binary depending on the
+	// payload's size, and the documented default was true of one path only.
+
+	async function submitArguments(data: string | Uint8Array, mimetype?: string): Promise<Packet> {
+		const sent: Packet[] = [];
+		const client = new RocketRideClient({ uri: 'ws://127.0.0.1:9', auth: 'test' });
+		(client as unknown as { request: (request: Packet) => Promise<Packet> }).request = async (request: Packet) => {
+			sent.push(request);
+			return { success: true, body: { token: '=control/abcd', address: 'acme.docBrain.src' } };
+		};
+
+		await client.submit({ name: 'acme.docBrain', data, mimetype });
+
+		expect(sent[0].command).toBe('rrext_submit');
+		return sent[0].arguments as Packet;
+	}
+
+	it('sends an inline string as text', async () => {
+		expect((await submitArguments('Analyse this text for sentiment')).mimetype).toBe('text/plain');
+	});
+
+	it('obeys an explicit type', async () => {
+		expect((await submitArguments('{"name": "John"}', 'application/json')).mimetype).toBe('application/json');
+	});
+
+	it('names no type for inline bytes, leaving the server its own default', async () => {
+		// The control: nothing can be detected from bytes without reading them, so the detection
+		// must not widen into "everything is text".
+		expect((await submitArguments(new Uint8Array([0, 1, 2]))).mimetype).toBeUndefined();
+	});
+});
