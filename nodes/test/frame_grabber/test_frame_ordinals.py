@@ -124,7 +124,8 @@ def _begin_names(inst):
     names = []
     for action, _mime, buffer in inst.instance.images:
         if action == AVI_ACTION.BEGIN and buffer:
-            names.append(json.loads(bytes(buffer).decode('utf-8')).get('name'))
+            # the name sits in the descriptor's metadata, which the producer now sends whole
+            names.append(json.loads(bytes(buffer).decode('utf-8'))['metadata'].get('name'))
     return names
 
 

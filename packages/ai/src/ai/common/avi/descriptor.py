@@ -1,28 +1,27 @@
-"""Audio/video stream descriptor helper (parse + optional enrich).
+"""Audio/video stream descriptor helper: what a producer says about the stream it sends.
 
 A stream *descriptor* is a small JSON document delivered on the media ``BEGIN``
-payload so a receiving node knows what stream it is about to consume — the source
-backlink, size, duration, fps, ... — *before* the raw bytes arrive. Today a receiver
-gets only an ``AVI_ACTION`` + mime + bytes and must buffer blindly.
+payload so a receiving node knows what stream it is about to consume — its size,
+duration, fps, which stream of the object it is, ... — *before* the raw bytes arrive.
+Without one a receiver gets an ``AVI_ACTION`` + mime + bytes and must buffer blindly.
 
 THE PRODUCING NODE OWNS THIS METADATA. The node that calls ``BEGIN`` describes the
 stream it is about to send - which stream of the object it is, and the detail only it
-knows - and the engine forwards that buffer. What the metadata never carries is
-anything a receiver can already find out for itself: the object's name, id, path and
+knows - and the engine forwards that buffer untouched. What the metadata never carries
+is anything a receiver can already find out for itself: the object's name, id, path and
 permissions come from the current object, not from here.
 
-While the engine's own injection still exists (``buildStreamDescriptor()`` in
-``store/core/stream_descriptor.hpp``, called from ``Binder::buildBeginPayload()``) a
-producer's payload is MERGED into a descriptor the engine builds from ``currentEntry``,
-and the engine's keys win over the producer's. So today a receiver sees the producer's
-media detail plus the engine's identity keys; when that injection goes, it sees the
-producer's payload alone and takes identity from the current object. Both halves of this
-module are written for the second state and work in the first.
+The engine used to build the descriptor instead, from the object's ``Entry``, merging
+the producer's fields into an identity block of its own and numbering the stream from
+its own counter. That is gone: there is one producer of a descriptor per stream, and it
+is the node (or, for media extracted from a document, the parse node's Java extractor,
+which sends the same shape). A receiver that reads identity keys off a descriptor finds
+none and must read the current object, which is where they were always true.
 
 Here :func:`descriptor_from_payload` parses the payload back into a :class:`Doc`.
 Canonical keys are the module constants below, mirrored in the guardrail fixture
-``testdata/contracts/descriptor_keys.json``; those lists describe the WIRE, so they
-change when the engine stops injecting, not before.
+``testdata/contracts/descriptor_keys.json``, which is what holds this module and the
+Java extractor to the same key set.
 
 Wire contract (canonical keys mirrored in the guardrail fixture
 ``testdata/contracts/descriptor_keys.json``):
@@ -56,15 +55,17 @@ _KIND_TO_TYPE = {'video': 'VideoStream', 'audio': 'AudioStream', 'image': 'Image
 # origin values: how the media entered the pipeline.
 ORIGINS = ('ingested', 'extracted', 'generated')
 
-# Source-backlink metadata keys the C++ builder always emits for a real (non-generated)
-# stream. `origin` is excluded: buildStreamDescriptor() never defaults it (only Tika/node
-# enrichment sets it), so a bare native BEGIN can omit it. Synced to descriptor_keys.json.
+# The metadata keys a producer is expected to send for a stream it describes: which
+# stream of the object this is, how many bytes it promises, and what the stream itself
+# is. The five identity keys this tuple used to hold - objectId, parent, permissionId,
+# signature, nodeId - went with the engine's builder: every one of them is true of the
+# OBJECT, which a receiver reads from the current object, and repeating them in a
+# stream's metadata invited a receiver to trust a copy. `origin` is not here because a
+# producer that knows nothing else about its stream still sends a usable descriptor.
+# `size` is omitted rather than sent as 0 by a producer that cannot know it before the
+# first bytes go out, so a reader takes every one of these defensively. Synced to
+# descriptor_keys.json, which the Java extractor is held to as well.
 REQUIRED_METADATA_KEYS = (
-    'objectId',
-    'parent',
-    'permissionId',
-    'signature',
-    'nodeId',
     'source_mime',
     'size',
     'stream_index',
@@ -96,14 +97,30 @@ _PARSER_DEFAULTED = {'chunkId': 0, 'objectId': ''}
 def descriptor_to_payload(doc: Doc) -> bytes:
     """Serialize a stream descriptor to UTF-8 JSON bytes for the ``BEGIN`` payload.
 
+    The two keys :data:`_PARSER_DEFAULTED` names are dropped when they still hold the
+    placeholder the model was given, so the wire carries only what is true of the
+    stream. :class:`DocMetadata` demands an ``objectId`` and a ``chunkId``; a stream
+    has neither - its identity is the current object's and it is not a chunk - so
+    sending ``""`` and ``0`` would put two meaningless keys in front of every
+    receiver, and an empty ``objectId`` in particular reads as "this stream belongs to
+    nothing". The parser puts both back (also :data:`_PARSER_DEFAULTED`), which is why
+    dropping them loses nothing. A descriptor that carries a REAL objectId - one
+    forwarded from a hop that had one - keeps it: only the placeholder goes.
+
     Args:
         doc: The stream descriptor document (``type`` in :data:`STREAM_TYPES`).
 
     Returns:
-        UTF-8 encoded JSON bytes. ``ensure_ascii=False`` keeps non-ASCII ``parent``
-        paths (e.g. emoji) intact; both sides treat the payload as UTF-8.
+        UTF-8 encoded JSON bytes. ``ensure_ascii=False`` keeps a non-ASCII name intact;
+        both sides treat the payload as UTF-8.
     """
-    return json.dumps(doc.toDict(), ensure_ascii=False).encode('utf-8')
+    data = doc.toDict()
+    metadata = data.get('metadata')
+    if isinstance(metadata, dict):
+        for key, placeholder in _PARSER_DEFAULTED.items():
+            if metadata.get(key) == placeholder:
+                metadata.pop(key, None)
+    return json.dumps(data, ensure_ascii=False).encode('utf-8')
 
 
 def descriptor_from_payload(buffer: Optional[bytes]) -> Optional[Doc]:
@@ -371,42 +388,53 @@ def next_stream_index(owner: Any, lane: str) -> int:
 def _media_begin_payload(
     descriptor: Optional[Doc],
     *,
+    kind: str,
     size: Optional[int],
     origin: str,
     name: Optional[str],
     **detail: Any,
 ) -> bytes:
-    """Assemble a media ``BEGIN`` enrichment payload — the shape shared by all three lanes.
+    """Assemble a media ``BEGIN`` payload — the whole descriptor, the shape all three lanes send.
 
-    Top level describes the stream being emitted, the input's provenance is projected and
+    THE PAYLOAD IS THE DESCRIPTOR NOW. This used to return the bare media fields, which the
+    engine merged into a descriptor it built from the object's Entry; the engine is a pipe,
+    so the producer sends ``{type, metadata:{...}}`` itself. Nothing was added to what a
+    producer says — the same fields go out under one wrapper — and nothing of the object's
+    identity goes with them: a receiver reads that off the current object.
+
+    The metadata describes the stream being emitted, the input's provenance is projected and
     nested under ``source`` (so an existing chain nests to any depth), and ``name`` labels
-    this hop's output. Absent fields are omitted, which is what keeps the C++ merge clean:
-    it fills only keys the producer did not supply.
+    this hop's output. Absent fields are omitted.
 
     Args:
         descriptor: The input stream descriptor to project as ``source``, or None.
+        kind: The lane — ``'image'``, ``'audio'`` or ``'video'``; it picks the ``type``
+            marker (``ImageStream``/``AudioStream``/``VideoStream``) that tells a receiver
+            these bytes are a descriptor and not the stream itself.
         size: The emitted stream's byte length. Omitted when None — a producer that streams
-            its bytes cannot know the total before the first one goes out.
+            its bytes cannot know the total before the first one goes out. A stream that
+            declares no size is one whose delivery the media lane cannot check
+            (``_avi_declared_size``), which is why it is omitted rather than sent as 0.
         origin: How the stream entered this hop.
         name: The output's name (omitted when None).
         **detail: Lane-specific media fields (``duration``, ``fps``, ``channels``, ...).
             None values are skipped.
 
     Returns:
-        bytes: UTF-8 JSON enrichment for the media ``BEGIN``.
+        bytes: The descriptor as UTF-8 JSON, for the media ``BEGIN``.
     """
-    payload: dict = {'origin': origin}
+    fields: dict = {'origin': origin}
     if size is not None:
-        payload['size'] = size
+        fields['size'] = size
     for key, value in detail.items():
         if value is not None:
-            payload[key] = value
+            fields[key] = value
     source = source_media_detail(descriptor)
     if source:
-        payload['source'] = source
+        fields['source'] = source
     if name:
-        payload['name'] = name
-    return json.dumps(payload).encode('utf-8')
+        fields['name'] = name
+    return descriptor_to_payload(build_stream_descriptor(None, kind, **fields))
 
 
 def image_begin_payload(
@@ -446,6 +474,7 @@ def image_begin_payload(
     """
     return _media_begin_payload(
         descriptor,
+        kind='image',
         size=size,
         origin=origin,
         name=name,
@@ -540,6 +569,7 @@ def audio_begin_payload(
     """
     return _media_begin_payload(
         descriptor,
+        kind='audio',
         size=size,
         origin=origin,
         name=name,
@@ -580,6 +610,7 @@ def video_begin_payload(
     """
     return _media_begin_payload(
         descriptor,
+        kind='video',
         size=size,
         origin=origin,
         name=name,
