@@ -222,9 +222,10 @@ export class WorkspaceStore {
 	private preAuthSeeded = false;
 	private diskLoaded = false;
 
-	/** Dirty state survives transport interruptions; a timer is only a wake-up. */
-	private dirtyAppPartitions = new Set<Partition>();
+	/** Each edit is dirty until the write of that version succeeds. */
+	private dirtyAppPartitions = new Map<Partition, symbol>();
 	private appSaveTimers = new Map<Partition, ReturnType<typeof setTimeout>>();
+	private appWrites = new Map<Partition, Promise<void>>();
 	private globalSaveTimer: ReturnType<typeof setTimeout> | undefined;
 
 	private listeners = new Set<() => void>();
@@ -257,7 +258,7 @@ export class WorkspaceStore {
 	 * survives unload (a keepalive beacon), not this one.
 	 */
 	public flushNow = (): void => {
-		for (const partition of this.dirtyAppPartitions) this.flushAppWrite(partition);
+		for (const partition of this.dirtyAppPartitions.keys()) this.flushAppWrite(partition);
 
 		if (this.globalSaveTimer !== undefined) {
 			clearTimeout(this.globalSaveTimer);
@@ -349,6 +350,7 @@ export class WorkspaceStore {
 			this.partitions = {};
 			this.provisional.clear();
 			this.dirtyAppPartitions.clear();
+			this.appWrites.clear();
 			clearTimeout(this.globalSaveTimer);
 			this.globalSaveTimer = undefined;
 			this.shellPrefs = {};
@@ -384,7 +386,7 @@ export class WorkspaceStore {
 		if (changed) {
 			// Old socket reads cannot settle a partition in the new revision.
 			for (const partition of this.provisional.keys()) void this.ensurePartition(partition);
-			for (const partition of this.dirtyAppPartitions) {
+			for (const partition of this.dirtyAppPartitions.keys()) {
 				if (!this.provisional.has(partition)) this.scheduleAppWrite(partition);
 			}
 		}
@@ -458,11 +460,27 @@ export class WorkspaceStore {
 	private flushAppWrite(partition: Partition): void {
 		clearTimeout(this.appSaveTimers.get(partition));
 		this.appSaveTimers.delete(partition);
-		if (!this.canSave() || this.provisional.has(partition) || !this.dirtyAppPartitions.has(partition)) return;
+		if (!this.canSave() || this.provisional.has(partition) || this.appWrites.has(partition)) return;
+		const pending = this.dirtyAppPartitions.get(partition);
 		const slice = this.partitions[partition];
-		if (!slice) return;
-		this.dirtyAppPartitions.delete(partition);
-		this.client!.fsWriteJson(partitionPath(this.workspaceDir, partition), slice).catch(() => {});
+		if (pending === undefined || !slice) return;
+
+		const revision = this.connectionRevision;
+		const write = this.client!.fsWriteJson(partitionPath(this.workspaceDir, partition), slice);
+		this.appWrites.set(partition, write);
+		const finish = (succeeded: boolean) => {
+			if (this.appWrites.get(partition) !== write) return; // workspace replaced
+			this.appWrites.delete(partition);
+			const latest = this.dirtyAppPartitions.get(partition);
+			if (succeeded && latest === pending) {
+				this.dirtyAppPartitions.delete(partition);
+			} else if (latest !== undefined && !this.appSaveTimers.has(partition) && (latest !== pending || revision !== this.connectionRevision)) {
+				// A newer edit or socket may have tried to flush while this write
+				// was in flight. Failures on the same socket alone must not spin.
+				this.scheduleAppWrite(partition);
+			}
+		};
+		void write.then(() => finish(true), () => finish(false));
 	}
 
 	/** The global.json body: active app + shell prefs + shell-owned settings. */
@@ -531,7 +549,7 @@ export class WorkspaceStore {
 		const current = this.partitions[partition] ?? makeDefaultAppState();
 		this.partitions = { ...this.partitions, [partition]: update(current) };
 		this.provisional.get(partition)?.push(replay);
-		this.dirtyAppPartitions.add(partition);
+		this.dirtyAppPartitions.set(partition, Symbol());
 		this.scheduleAppWrite(partition);
 	}
 
@@ -771,12 +789,14 @@ export class WorkspaceStore {
 				// A failed read does not mean the file is missing. Only a complete
 				// parent listing with no matching entry establishes an empty baseline.
 				const slash = path.lastIndexOf('/');
+				const basename = path.slice(slash + 1).toLowerCase();
 				const { entries, count } = await client.fsListDir(path.slice(0, slash));
 				if (
 					Array.isArray(entries) &&
 					entries.length === count &&
 					entries.every((entry) => typeof entry?.name === 'string' && entry.name.length > 0 && (entry.type === 'file' || entry.type === 'dir')) &&
-					!entries.some(({ name }) => name === path.slice(slash + 1))
+					// A case variant may name the same file on the server's filesystem.
+					!entries.some(({ name }) => name.toLowerCase() === basename)
 				) {
 					slice = makeDefaultAppState();
 				}
@@ -791,7 +811,8 @@ export class WorkspaceStore {
 		}
 		const updates = this.provisional.get(partition) ?? [];
 		this.provisional.delete(partition);
-		this.partitions = { ...this.partitions, [partition]: updates.reduce((state, update) => update(state), slice) };
+		const hydrated = updates.reduce((state, update) => update(state), slice);
+		this.partitions = { ...this.partitions, [partition]: partition === this.activePartition ? this.withShellPrefs(hydrated) : hydrated };
 		if (updates.length) this.scheduleAppWrite(partition);
 		this.commit();
 		this.notifyPrefs(partition);

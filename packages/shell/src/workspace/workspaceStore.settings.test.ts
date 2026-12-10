@@ -427,3 +427,159 @@ test('a headless host does not probe its placeholder after connecting from offli
 	assert.deepEqual(reads, ['.workspace/global.json']);
 	assert.equal(writes.size, 0);
 });
+
+test('recovering a provisional active app keeps the shell theme and panel state', async () => {
+	const file = '.workspace/test.app.workspace.json';
+	const saved = { prefs: { activeView: 'saved-view', theme: 'old-theme', sidePanelOpen: false }, appState: { document: 42 } };
+	let readApp = false;
+	const { client } = makeClient({ [file]: saved }, async (path) => {
+		if (path === '.workspace/global.json') return { shellPrefs: { theme: 'shell-theme', sidePanelOpen: true } };
+		if (path === file && readApp) return saved;
+		throw new Error('Temporarily unreadable');
+	});
+	const store = new WorkspaceStore({ defaultAppId: 'test.app' });
+	store.setConnection(client, true);
+	await settle();
+	await settle();
+	assert.equal(store.getSnapshot().loaded, true);
+	assert.equal(store.getSnapshot().prefs.theme, 'shell-theme');
+
+	readApp = true;
+	await store.ensurePartition(store.activePartition);
+	assert.deepEqual(store.getSnapshot().prefs, { activeView: 'saved-view', theme: 'shell-theme', sidePanelOpen: true });
+	assert.deepEqual(store.getSnapshot().appState, { document: 42 });
+});
+
+test('a failed app write stays dirty for an explicit retry without spinning', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const file = '.workspace/test.app.workspace.json';
+	const { store, client } = await makeStore({ [file]: { prefs: { activeView: 'saved-view' }, appState: {} } });
+	let attempts = 0;
+	client.fsWriteJson = async () => {
+		attempts++;
+		throw new Error('Persistent write failure');
+	};
+
+	store.setAppStateKey(store.activePartition, 'newDocument', 43);
+	store.flushNow();
+	await settle();
+	t.mock.timers.tick(2000);
+	assert.equal(attempts, 1, 'do not retry a failed write on the same socket without another trigger');
+
+	store.flushNow();
+	await settle();
+	assert.equal(attempts, 2, 'another explicit flush can retry the same edit');
+	t.mock.timers.tick(2000);
+	assert.equal(attempts, 2);
+});
+
+test('a failed old socket write is retried after reconnect to the same workspace', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const file = '.workspace/test.app.workspace.json';
+	const { store, client, writes } = await makeStore({ [file]: { prefs: { activeView: 'saved-view' }, appState: {} } });
+	let failOld!: (error: Error) => void;
+	const oldWrite = new Promise<void>((_, reject) => {
+		failOld = reject;
+	});
+	let attempts = 0;
+	client.fsWriteJson = async (path, body) => {
+		if (++attempts === 1) return oldWrite;
+		writes.set(path, body);
+	};
+
+	store.setAppStateKey(store.activePartition, 'newDocument', 43);
+	store.flushNow();
+	store.setConnection(client, false);
+	store.setConnection(client, true);
+	t.mock.timers.tick(500);
+	assert.equal(attempts, 1, 'keep one write in flight per partition');
+
+	failOld(new Error('Old socket closed'));
+	await settle();
+	t.mock.timers.tick(500);
+	await settle();
+	assert.equal(attempts, 2);
+	assert.deepEqual(writes.get(file), { prefs: { activeView: 'saved-view' }, appState: { newDocument: 43 } });
+});
+
+test('a successful write does not clear a newer dirty edit', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const file = '.workspace/test.app.workspace.json';
+	const { store, client, writes } = await makeStore({ [file]: { prefs: { activeView: 'saved-view' }, appState: {} } });
+	let acknowledge!: () => void;
+	const firstWrite = new Promise<void>((resolve) => {
+		acknowledge = resolve;
+	});
+	let attempts = 0;
+	client.fsWriteJson = async (path, body) => {
+		if (++attempts === 1) await firstWrite;
+		writes.set(path, body);
+	};
+
+	store.setAppStateKey(store.activePartition, 'firstEdit', 42);
+	store.flushNow();
+	store.setAppStateKey(store.activePartition, 'secondEdit', 43);
+	t.mock.timers.tick(500);
+	assert.equal(attempts, 1);
+
+	acknowledge();
+	await settle();
+	t.mock.timers.tick(500);
+	await settle();
+	assert.equal(attempts, 2);
+	assert.deepEqual(writes.get(file), { prefs: { activeView: 'saved-view' }, appState: { firstEdit: 42, secondEdit: 43 } });
+});
+
+test('a completion from a replaced workspace does not affect its new writes', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const file = '.workspace/test.app.workspace.json';
+	const { store, client } = await makeStore({ [file]: { prefs: { activeView: 'old-view' }, appState: {} } });
+	let failOld!: (error: Error) => void;
+	client.fsWriteJson = () =>
+		new Promise<void>((_, reject) => {
+			failOld = reject;
+		});
+	store.setAppStateKey(store.activePartition, 'oldEdit', true);
+	store.flushNow();
+
+	const saved = { prefs: { activeView: 'current-view' }, appState: { saved: 42 } };
+	const replacement = makeClient({ [file]: saved });
+	let acknowledge!: () => void;
+	const newWrite = new Promise<void>((resolve) => {
+		acknowledge = resolve;
+	});
+	let attempts = 0;
+	replacement.client.fsWriteJson = async (path, body) => {
+		attempts++;
+		await newWrite;
+		replacement.writes.set(path, body);
+	};
+	store.setConnection(replacement.client, true);
+	await settle();
+	await store.ensurePartition(store.activePartition);
+	store.setAppStateKey(store.activePartition, 'currentEdit', 43);
+	store.flushNow();
+
+	failOld(new Error('Old socket closed'));
+	await settle();
+	store.flushNow();
+	assert.equal(attempts, 1, 'the replacement still has one write in flight');
+
+	acknowledge();
+	await settle();
+	t.mock.timers.tick(1000);
+	assert.equal(attempts, 1);
+	assert.deepEqual(replacement.writes.get(file), { ...saved, appState: { saved: 42, currentEdit: 43 } });
+});
+
+test('a case-variant listing entry cannot establish that a workspace file is absent', async () => {
+	const file = '.workspace/acme.tool.workspace.json';
+	const { store, writes } = await makeStore({ '.workspace/Acme.Tool.workspace.json': { prefs: { activeView: 'saved-view' }, appState: { document: 42 } } });
+	const partition = appPartition('acme.tool');
+	store.setPref(partition, 'activeView', 'new-view');
+	await store.ensurePartition(partition);
+	store.flushNow();
+
+	assert.equal(writes.has(file), false);
+	assert.equal(store.prefsFor(partition).activeView, 'new-view');
+});
