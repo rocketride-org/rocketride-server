@@ -116,3 +116,80 @@ def test_a_pipe_opened_with_no_type_is_still_octet_stream():
         loop.close()
 
     assert transport.sent[0]['arguments']['mimeType'] == 'application/octet-stream'
+
+
+# ---------------------------------------------------------------------------
+# submit()'s INLINE request carries the same rule
+# ---------------------------------------------------------------------------
+
+
+class _SubmitScripted:
+    """Answer ``rrext_submit`` and keep every frame, so the request can be read off the wire."""
+
+    def __init__(self) -> None:
+        self.client = None
+        self.sent: list = []
+
+    def bind(self, **handlers) -> None:
+        """Accept the client's callbacks; nothing here calls them."""
+
+    def is_connected(self) -> bool:
+        return True
+
+    async def send(self, message) -> None:
+        self.sent.append(message)
+        await self.client.on_receive(
+            {
+                'type': 'response',
+                'request_seq': message['seq'],
+                'success': True,
+                'body': {'token': CONTROL_ID, 'address': 'acme.docBrain.src'},
+            }
+        )
+
+
+def _submit_arguments(data, mimetype=None):
+    """Submit one inline payload and return the arguments the request carried."""
+    from rocketride.mixins.execution import ExecutionMixin
+
+    transport = _SubmitScripted()
+    client = ExecutionMixin(module='TEST', transport=transport)
+    # The real client gains this from the events mixin; this one is the execution half alone,
+    # and ``submit()`` reads it on every call
+    client._on_trace = None
+    transport.client = client
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(client.submit(name='acme.docBrain', data=data, mimetype=mimetype))
+    finally:
+        loop.close()
+
+    assert transport.sent[0]['command'] == 'rrext_submit'
+    return transport.sent[0]['arguments']
+
+
+def test_an_inline_string_submit_is_sent_as_text():
+    """The rule ``send()`` applies, on the path that never reached it.
+
+    ``submit()`` streams only when the payload is large or the caller wants SSE; otherwise the data
+    travels inline in the one request, where an absent ``mimetype`` was simply left out and the
+    server filled ``application/octet-stream``. So the same call meant text or binary depending on
+    the payload's size, and the documented default was true of one path only.
+    """
+    assert _submit_arguments('Analyse this text for sentiment')['mimetype'] == 'text/plain'
+
+
+def test_an_inline_submit_obeys_an_explicit_type():
+    """A default, not an override, here as well."""
+    assert _submit_arguments('{"name": "John"}', 'application/json')['mimetype'] == 'application/json'
+
+
+def test_an_inline_bytes_submit_names_no_type():
+    """Bytes are left to the server's own default, which is what they had before.
+
+    The control: nothing can be detected from bytes without reading them, so the client says
+    nothing and the server fills ``application/octet-stream`` as it always did. The detection must
+    not widen into "everything is text".
+    """
+    assert 'mimetype' not in _submit_arguments(b'\x00\x01\x02binary')
