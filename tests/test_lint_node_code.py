@@ -5486,6 +5486,29 @@ def test_a_comprehension_target_of_a_module_names_spelling_is_not_the_methods_lo
     assert _instance_shared(node) == ['IInstance.py:8']
 
 
+def test_an_append_inside_a_comprehension_to_its_own_target_is_not_the_module_registrys(tmp_path):
+    # Failing first: the comprehension's target was left out of the method's locals (so an append outside it is
+    # refused, above), but a receiver inside the comprehension was then resolved to the module name, so an append to
+    # the comprehension's own list was reported as one to the shared registry
+    node = write_node(
+        tmp_path,
+        {
+            'registry.py': """
+                BINDINGS = []
+            """,
+            'IInstance.py': """
+                from .registry import BINDINGS
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        return [BINDINGS.append(self) for BINDINGS in ([],)]
+            """,
+        },
+    )
+    assert _instance_shared(node) == []
+
+
 # ==== The connection trust helpers are outbound helpers like the rest ====================================
 
 
