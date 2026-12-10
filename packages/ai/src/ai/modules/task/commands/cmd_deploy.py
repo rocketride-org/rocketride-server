@@ -1233,11 +1233,22 @@ def _without_data_matching(args: Dict[str, Any]) -> Dict[str, Any]:
     """
     filters = args.get('filters')
     sort = args.get('sort')
+    kept_filters = (
+        {key: value for key, value in filters.items() if split_range_suffix(key)[0] != 'data'}
+        if isinstance(filters, dict)
+        else filters
+    )
+    kept_sort = (
+        [s for s in sort if not (isinstance(s, dict) and s.get('field') == 'data')] if isinstance(sort, list) else sort
+    )
+    if kept_filters == filters and kept_sort == sort:
+        # Nothing on `data`: the arguments travel to the backend untouched, the same object
+        return args
     out = dict(args)
     if isinstance(filters, dict):
-        out['filters'] = {key: value for key, value in filters.items() if split_range_suffix(key)[0] != 'data'}
+        out['filters'] = kept_filters
     if isinstance(sort, list):
-        out['sort'] = [s for s in sort if not (isinstance(s, dict) and s.get('field') == 'data')]
+        out['sort'] = kept_sort
     return out
 
 
