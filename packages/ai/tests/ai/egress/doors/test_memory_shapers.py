@@ -569,6 +569,36 @@ def test_a_reply_whose_rest_the_pool_cannot_take_is_refused_in_memory_words_neve
     assert backend2._hand_reply(dbapi2, 600, refuse=False) is False
 
 
+def test_a_reply_whose_top_up_fails_beside_a_cursors_pending_rows_is_refused_before_a_byte_moves():
+    # Failing first: the gate held enough for the reply alone (100 against 60), so the reply took its 60 and was
+    # answered, and the cursor's pending rows stayed on the gate with 40 counted for the 80 they hold
+    pool = DoorMemory(1000, 1.0)
+    holder = Holder('org', person='p', owner='o')
+    assert pool.try_reserve(holder, 100) and pool.try_reserve(Holder('other'), 900)
+    gate = _Gate(pool, holder)
+    backend, dbapi = _backend(gate)
+    backend._pending_held = 80
+    with pytest.raises(DoorMemoryFailure) as refused:
+        backend._hand_reply(dbapi, 60)
+    assert refused.value.error_class == 'memory' and refused.value.kind == KIND_BUSY
+    assert gate.reserved == [40] and gate.held == 100 and backend._reply_charge is None
+    # A failure's own path is told False, with nothing moved either
+    assert backend._hand_reply(dbapi, 60, refuse=False) is False
+    assert gate.held == 100 and backend._reply_charge is None
+
+
+def test_a_reply_beside_a_cursors_pending_rows_is_handed_over_when_its_top_up_is_granted():
+    # The mutation pair: room for the top-up, the reply takes its 60 and the pending rows keep their 80
+    pool = DoorMemory(1000, 1.0)
+    holder = Holder('org', person='p', owner='o')
+    assert pool.try_reserve(holder, 100)
+    gate = _Gate(pool, holder)
+    backend, dbapi = _backend(gate)
+    backend._pending_held = 80
+    assert backend._hand_reply(dbapi, 60) is True
+    assert gate.reserved == [40] and backend._reply_charge.size == 60 and gate.held == 80 and pool.used == 140
+
+
 def test_a_reply_from_a_gate_that_ended_takes_its_rest_from_the_pool_at_once():
     pool = DoorMemory(1000, 1.0)
     holder = Holder('org', person='p', owner='o')
