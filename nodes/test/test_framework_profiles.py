@@ -123,3 +123,11 @@ def _blocks():
 )
 def test_every_test_block_names_a_declared_branch(test_id, profile, paths):
     assert paths.profile_problem(profile) is None, f'{test_id}: {paths.profile_problem(profile)}'
+
+
+def test_a_test_config_is_found_by_provider_before_directory_name():
+    """llm_openai_api/ holds two service files; the listing order must not pick the Nebius one for its name."""
+    from .framework.discovery import get_node_test_config
+
+    assert get_node_test_config('llm_openai_api').credentials['type'] == 'openai_compatible'
+    assert get_node_test_config('llm_nebius').provider == 'llm_nebius'
