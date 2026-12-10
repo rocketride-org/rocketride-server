@@ -72,11 +72,31 @@ _STDERR_ONE_LONG_LINE = f'(the end of a line over {_STDERR_WINDOW} characters, n
 
 #: What an exited server's error says of its environment: it inherits none of the engine's variables (no
 #: ROCKETRIDE_* either), so a variable it needs, a RocketRide server's ROCKETRIDE_URI and key included, is set
-#: in this node's own setting
+#: in this node's own setting. Kept short: the whole error is shown at most STDERR_LIMIT characters long
 ENV_SETTING_HINT = (
-    "The server gets no variable from the engine's environment: set any it needs "
-    "(ROCKETRIDE_URI and ROCKETRIDE_APIKEY for the RocketRide MCP server) in this node's Environment variables."
+    "Set any variable it needs in this node's Environment variables "
+    '(ROCKETRIDE_URI and ROCKETRIDE_APIKEY for the RocketRide server).'
 )
+
+
+def _exit_message(req_id: int, err: str) -> str:
+    """
+    The error for a server that exited before answering: the hint, then as much of stderr's end as fits.
+
+    The node shows an error at most :data:`STDERR_LIMIT` characters long, cut at its end (the provider-message
+    sanitizer's bound), so stderr is cut here instead, from its start: the end, where a server says why it
+    stopped, is what stays.
+    """
+    head = f'MCP server exited while waiting for response (id={req_id}). {ENV_SETTING_HINT} stderr: '
+    room = STDERR_LIMIT - len(head)
+    if len(err) > room:
+        tail = err[-(room - 1) :] if room > 1 else ''
+        # A word the cut splits is dropped whole, as _stderr_tail does at its own bound
+        if tail and not err[-room].isspace():
+            parts = tail.split(None, 1)
+            tail = parts[1] if len(parts) > 1 else ''
+        err = '…' + tail if tail else ''
+    return head + err
 
 
 class McpProtocolError(RuntimeError):
@@ -322,9 +342,7 @@ class McpStdioClient:
                 # that stops for a missing variable says so in its own words (rocketride_mcp: "Missing required
                 # environment variable"), so the setting it goes in is named here, before the quote
                 err = _stderr_tail(proc.stderr) if proc.stderr else ''
-                raise RuntimeError(
-                    f'MCP server exited while waiting for response (id={req_id}). {ENV_SETTING_HINT} stderr: {err}'
-                )
+                raise RuntimeError(_exit_message(req_id, err))
 
             line = line.strip()
             if not line:
