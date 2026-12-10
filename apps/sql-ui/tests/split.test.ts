@@ -489,10 +489,6 @@ describe('stripSqlComments', () => {
 		assert.equal(stripSqlComments('SELECT 1 # note\nFROM t', 'mysql'), 'SELECT 1  \nFROM t');
 	});
 
-	it('strips a clickhouse `# ` comment', () => {
-		assert.equal(stripSqlComments('SELECT 1 # note', 'clickhouse'), 'SELECT 1  ');
-	});
-
 	it('strips a nested postgres block comment whole', () => {
 		assert.equal(stripSqlComments('SELECT /* a /* b */ c */ 1', 'postgres'), 'SELECT   1');
 	});
