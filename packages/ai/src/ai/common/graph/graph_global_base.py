@@ -59,7 +59,7 @@ A driver node implements the driver lifecycle hooks and the query hooks. See
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 from rocketlib import IGlobalBase, debug, warning
 
@@ -115,6 +115,25 @@ def allow_execute(settings: Mapping) -> bool:
         bool: True when the EXECUTE path is on.
     """
     return parse_bool(settings.get('allow_execute'))
+
+
+def extra_read_procedures(settings: Mapping) -> FrozenSet[str]:
+    """Return the procedure names the operator adds to this engine's read list.
+
+    The key is configuration only (no ``param``), so neither a caller nor an
+    agent can set it. Names are exact: an entry holding ``*`` is dropped.
+
+    Args:
+        settings: The call's settings (``IInstance.settings``).
+
+    Returns:
+        FrozenSet[str]: The names, possibly empty.
+    """
+    raw = settings.get('extra_read_procedures')
+    if not isinstance(raw, (list, tuple)):
+        return frozenset()
+    names = (item.strip() for item in raw if isinstance(item, str))
+    return frozenset(name for name in names if name and '*' not in name)
 
 
 def max_execute_rows(settings: Mapping) -> int:
@@ -248,11 +267,11 @@ class GraphGlobalBase(IGlobalBase, ABC):
         instance. ``settings`` is the calling instance's ``self.settings``:
         the driver reads its per-call values (row cap, timeout, graph) from it.
 
-        Implementations MUST refuse writes. Prefer the engine's own read-only
-        execution path over the ``is_cypher_safe`` regex, which is only
-        defence-in-depth. FalkorDB's ``GRAPH.RO_QUERY`` is the implemented
-        example; a Neo4j driver on this base should open sessions in READ access
-        mode rather than lean on the regex.
+        Implementations MUST refuse writes. The base runs ``check_read_cypher``
+        on every query it generates; also use the engine's own read-only
+        execution path where it has one (FalkorDB's ``GRAPH.RO_QUERY``). On
+        Neo4j the check is the defence: it is not proven that a READ
+        access-mode session refuses an APOC write.
 
         ``params`` carries bound values for ``$name`` placeholders — user data
         must never be interpolated into the query string.

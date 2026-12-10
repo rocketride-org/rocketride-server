@@ -126,6 +126,18 @@ small. This node has no separate read limit, so the same number caps generated
 reads: `get_data` clamps its `limit` to it and flags a cut result as
 `truncated`, and a `questions` lane query returns at most that many rows.
 
+### Extra read procedures
+
+Generated reads may `CALL` only the procedures on the node's read list:
+`db.labels`, `db.relationshipTypes`, `db.propertyKeys`,
+`db.schema.visualization`, `db.schema.nodeTypeProperties`,
+`db.schema.relTypeProperties`, and the fulltext and vector index queries (`db.index.fulltext.queryNodes`, `db.index.vector.queryNodes` and their
+relationship forms). Every other procedure, `apoc.*` and `dbms.*` included, is
+refused. **Extra read procedures** adds exact names, such as
+`gds.pageRank.stream`, to that list. It takes no wildcards and is configuration
+only: neither a pipeline caller nor an agent can set it. List only procedures
+that do not write.
+
 ## Authentication
 
 Choose **Username & Password** (the default) to send the configured user and
@@ -139,9 +151,10 @@ be verified.
 
 The `noremote` capability pins this node to the local worker because it holds a
 database client and credentials. The ordinary graph-query flow uses a
-client-side best-effort blacklist for selected write and administrative clauses
-and Neo4j READ access mode. Neither is a guaranteed read-only boundary: READ
-access controls routing, and the blacklist cannot cover every mutating procedure.
+client-side read-only check and Neo4j READ access mode. The check is the
+defence: READ access controls routing, and it is not proven that it refuses an
+APOC write. The check admits only read clauses and listed procedures, but it is
+a client-side parser, not the server's.
 Enabling direct execution grants trusted callers an explicit write-capable escape
 hatch.
 
@@ -158,9 +171,18 @@ LLM has less structure to ground its Cypher generation.
 
 The LLM is instructed to generate queries only from the reflected schema;
 generated output is checked for unsafe clauses after comments are removed and
-validated with `EXPLAIN`. The safety
-gate rejects `CREATE`, `MERGE`, `DELETE`, `SET`, `DROP`, and other write or
-admin clauses including mutating `apoc` procedures. The actual read query has a
+validated with `EXPLAIN`. The read-only
+check rejects `CREATE`, `MERGE`, `DELETE`, `SET`, `DROP` and the other write
+clauses; `PROFILE`, which runs the query (`EXPLAIN` and `CYPHER` options pass);
+any statement, `UNION` branch or `CALL { ... }` subquery that does not open with
+`MATCH`, `OPTIONAL MATCH`, `WITH`, `UNWIND`, `RETURN` or `CALL`, so admin
+commands (`SHOW`, `GRANT`, `TERMINATE`, ...) and `USE`; and any procedure not on
+the read list (see **Extra read procedures**). Neo4j decodes `\uXXXX`
+escapes before it parses (Neo4j 4.4, and 5.x unless its ANTLR parser is on, also
+`\uuXXXX` with any number of u's; the ANTLR parser reads the four characters as
+Java's `Integer.parseInt` does, so a sign or fullwidth and other Unicode digits,
+as in `\u+043`, count too), so the check reads the query both as written
+and with its escapes decoded, and refuses it if either reading fails. The actual read query has a
 30-second timeout and the implementation returns one row beyond the requested
 limit to report `truncated` correctly.
 
