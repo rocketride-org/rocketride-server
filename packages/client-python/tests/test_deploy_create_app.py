@@ -34,6 +34,7 @@ import pytest
 
 from rocketride import _app_pack, _app_scaffold
 from rocketride.deploy import DeployApi
+from linear_time import assert_linear_time
 
 
 class _FakeClient:
@@ -325,14 +326,15 @@ def test_npmrc_holds_token_answers_the_shared_table(case):
     assert _app_pack.npmrc_holds_token(case['content'].encode('utf-8')) is case['refused']
 
 
-def test_npmrc_holds_token_reads_a_4_mb_line_of_comment_markers_in_linear_time():
-    """Text behind any number of comment markers is read in one pass: 4 MB lines take well under the bound."""
-    import time
-
-    started = time.perf_counter()
-    assert _app_pack.npmrc_holds_token(b';' * 4_000_000) is False
-    assert _app_pack.npmrc_holds_token(b'x;' * 2_000_000 + b'_authToken=npm_old') is True
-    assert time.perf_counter() - started < 2
+@pytest.mark.parametrize(
+    ('make', 'holds'),
+    [(lambda size: b';' * size, False), (lambda size: b'x;' * (size // 2) + b'_authToken=npm_old', True)],
+    ids=['markers only', 'a credential behind them'],
+)
+def test_npmrc_holds_token_reads_a_4_mb_line_of_comment_markers_in_linear_time(make, holds):
+    """Text behind any number of comment markers is read in one pass (linear_time.py); a 4 MB line gets its answer."""
+    assert_linear_time(_app_pack.npmrc_holds_token, make(25_000), make(100_000))
+    assert _app_pack.npmrc_holds_token(make(4_000_000)) is holds
 
 
 @pytest.mark.parametrize(
