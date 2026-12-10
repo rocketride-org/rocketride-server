@@ -1197,8 +1197,9 @@ class DeployCommands(_DeployBase):
         # list never replaces it
         asked = (args.get('filters') or {}).get('version')
         if asked is not None:
-            wanted = set(asked) if isinstance(asked, (list, tuple, set)) else {asked}
-            readable = [number for number in readable if number in wanted]
+            # Compared as text, as the list convention reads a filter: a version sent as "3" is version 3
+            wanted = {str(v) for v in (asked if isinstance(asked, (list, tuple, set)) else [asked])}
+            readable = [number for number in readable if str(number) in wanted]
 
         # Step 2: those versions' failure rows, paged in the backend. A caller who may read none gets an empty page
         filters = {**(args.get('filters') or {}), 'action': FAILURE_ACTION, 'version': readable}
