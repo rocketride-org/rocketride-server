@@ -263,10 +263,23 @@ def test_image_dims_reads_a_header_or_answers_nothing():
 
 
 def test_attach_source_stamps_the_description_and_no_ops_without_one():
-    """A document carries its stream's description under ``source``, identity stripped."""
+    """A document carries its stream's description under ``source``, as the producer sent it.
+
+    This case used to feed an ``objectId`` and assert it was taken out again. Nothing filters
+    a description any more, and nothing sends an identity key into one either: the 47
+    description-writing call sites in this repository pass none of the six, the Java
+    extractor writes twelve keys and none of them is an identity, and the engine's own
+    injection went with #4242. So the key this case used to feed was one no producer could
+    have put there, and asserting its removal tested a filter rather than a fact.
+
+    What is true, and is asserted here, is that a document's ``source`` is the stream's
+    description: whatever that producer chose, unchanged.
+    """
     metadata = DocMetadata(objectId='o1', chunkId=0)
-    D.attach_source(metadata, {'source_mime': 'image/png', 'size': 7, 'objectId': 'leaked'})
-    assert metadata.source == {'source_mime': 'image/png', 'size': 7}
+    description = {'source_mime': 'image/png', 'size': 7, 'origin': 'extracted'}
+    D.attach_source(metadata, description)
+    assert metadata.source == description
+    assert metadata.source is not description, 'the document holds a copy, not the live dict'
 
     untouched = DocMetadata(objectId='o1', chunkId=0)
     D.attach_source(untouched, None)
@@ -297,7 +310,10 @@ def test_rename_ext_swaps_the_extension_on_a_copy():
     assert renamed.name == 'BBC.frame0.txt'
     assert original.name == 'BBC.frame0.png'
     assert D.rename_ext(None, 'txt') is None
-    assert D.rename_ext(DocMetadata(objectId='o1', chunkId=0), 'txt').name is None
+    # DocMetadata declares no `name`, so an unnamed one HAS no attribute to read: the
+    # function returns it untouched, and reading `.name` off it raises rather than answering
+    unnamed = D.rename_ext(DocMetadata(objectId='o1', chunkId=0), 'txt')
+    assert getattr(unnamed, 'name', None) is None
 
 
 @pytest.mark.parametrize(
