@@ -203,6 +203,18 @@ RENDER_WINDOW = 32 * 1024 * 1024
 #: The most characters (Unicode code points) one ``render`` page holds: at most 4 MB of UTF-8.
 RENDER_PAGE_CHARS = 1_000_000
 
+#: A ``render`` version as a request may carry it: the object's row count in ASCII digits (a 64-bit count, at most
+#: 19 digits), a dot, and the digest of its rows' ids and content, 32 lowercase hex digits (:data:`PG_SQL`'s
+#: ``render_page`` says how it is made). Matched whole (``fullmatch``), so its length is bounded; it is only ever
+#: compared as a string, never parsed and never put into SQL.
+RENDER_VERSION = re.compile(r'[0-9]{1,19}\.[0-9a-f]{32}')
+
+#: The version of an object with no rows (an absent collection holds none).
+EMPTY_RENDER_VERSION = '0.' + '0' * 32
+
+#: The kind of the refusal of a ``render`` page whose object changed since the version the request carries.
+KIND_DOCUMENT_CHANGED = 'document_changed'
+
 #: The most chunks one ``upsert`` takes.
 MAX_UPSERT_CHUNKS = MAX_ROWS
 
@@ -345,10 +357,32 @@ PG_SQL = {
     # length, where its text ends in the whole and the whole's length; only the chunks a page [offset, end) covers,
     # with their content, and the last chunk (its content NULL unless covered), in chunkId order, so a page reads
     # what it needs. render_document stays as rocketride_vector wrote it, unused by the door.
+    # Every row also carries the object's version, of this same snapshot (one statement, one snapshot): the
+    # count of the rows the window holds (all of them, before one per chunkId is kept) and a digest bound to their
+    # content and place. Each row is hashed as md5(id || ':' || chunkId || ':' || md5(content)), a NULL content as
+    # ''; the row hashes are joined in id order and the join is hashed again: md5(string_agg(row hash, ',' ORDER BY
+    # id)). The digest is of the exact list of (id, chunkId, content) triples, so it changes when any row is added,
+    # removed or edited in place (an UPDATE through the database door changes no id), when two rows swap their
+    # content, and when rows swap their chunkIds (the same rows and contents in another order). It is not a sum
+    # or an XOR, in which two different sets of rows can cancel to one value (ids taken at INSERT and committed out
+    # of order can give two sets of one highest id, count and sum), and nothing in it is integer arithmetic, so no
+    # id overflows it. A collection dropped and made again with the same ids and different content gets another
+    # digest; with the same ids and the same content it gets the same one, which is harmless: its text is the
+    # same. md5 is a fingerprint here, not a secret: the rows are the tenant's own, so only the tenant could
+    # contrive a collision, and only against its own reads. SQLite makes the same digest with rr_digest.
+    # Each page reads every row's content of the window to hash it; nothing is stored or migrated for it.
+    # The count and the digest are uncorrelated scalar subqueries, which PostgreSQL runs as InitPlans: once a
+    # statement, whatever the plan, on every version. As a joined subquery, the planner recomputed them for every
+    # page row whenever it took the page's rows for one (a nested loop with no Materialize): 251 full digests of the
+    # object for one page.
     'render_page': (
         'SELECT w.chunkId AS chunk_id, w.len AS len, w.pos_end AS pos_end, w.total AS total, '
         'CASE WHEN w.pos_end > %s AND w.pos_end - w.len < %s '
-        'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content '
+        'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content, '
+        '(SELECT COUNT(*) FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS n_rows, '
+        "(SELECT md5(string_agg(md5(id::text || ':' || COALESCE(chunkId::text, '') || ':' || "
+        "md5(COALESCE(content, ''))), ',' ORDER BY id)) "
+        'FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS digest '
         'FROM (SELECT id, chunkId, len, '
         'SUM(len) OVER (ORDER BY chunkId ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS pos_end, '
         'SUM(len) OVER () AS total '
@@ -357,6 +391,14 @@ PG_SQL = {
         'FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS latest '
         'WHERE rn = 1) AS w '
         'WHERE (w.pos_end > %s AND w.pos_end - w.len < %s) OR w.pos_end = w.total ORDER BY w.chunkId'
+    ),
+    # render_page's version alone, no content read out: the count and the digest of the same window, as it makes
+    # them. A request that carries a version whose page passes the byte cap is checked against it (_render).
+    'render_version': (
+        'SELECT (SELECT COUNT(*) FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS n_rows, '
+        "(SELECT md5(string_agg(md5(id::text || ':' || COALESCE(chunkId::text, '') || ':' || "
+        "md5(COALESCE(content, ''))), ',' ORDER BY id)) "
+        'FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS digest'
     ),
     # fmt: off
     'create_hnsw_index': (
@@ -434,12 +476,16 @@ SQLITE_SQL = {
     'mark_deleted': 'UPDATE {collection} SET isDeleted = 1 WHERE objectId IN (SELECT value FROM json_each(?))',
     'mark_active': 'UPDATE {collection} SET isDeleted = 0 WHERE objectId IN (SELECT value FROM json_each(?))',
     'render_document': 'SELECT content, chunkId FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ? ORDER BY chunkId',
-    # Postgres's render_page; a length in characters counted past a NUL too (rr_length, the door's own function:
-    # SQLite's length() stops at a NUL, and replace() will not replace one)
+    # Postgres's render_page, with its version; a length in characters counted past a NUL too (rr_length, the door's
+    # own function: SQLite's length() stops at a NUL, and replace() will not replace one), and the digest made by
+    # rr_digest, the door's own aggregate (:class:`_RowsDigest`): the same digest Postgres makes of the same rows
     'render_page': (
         'SELECT w.chunkId AS chunk_id, w.len AS len, w.pos_end AS pos_end, w.total AS total, '
         'CASE WHEN w.pos_end > ? AND w.pos_end - w.len < ? '
-        'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content '
+        'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content, '
+        '(SELECT COUNT(*) FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) AS n_rows, '
+        '(SELECT rr_digest(id, chunkId, content) FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) '
+        'AS digest '
         'FROM (SELECT id, chunkId, len, '
         'SUM(len) OVER (ORDER BY chunkId ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS pos_end, '
         'SUM(len) OVER () AS total '
@@ -448,6 +494,12 @@ SQLITE_SQL = {
         'FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) AS latest '
         'WHERE rn = 1) AS w '
         'WHERE (w.pos_end > ? AND w.pos_end - w.len < ?) OR w.pos_end = w.total ORDER BY w.chunkId'
+    ),
+    # Postgres's render_version: render_page's count and digest alone
+    'render_version': (
+        'SELECT (SELECT COUNT(*) FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) AS n_rows, '
+        '(SELECT rr_digest(id, chunkId, content) FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) '
+        'AS digest'
     ),
     # Only a blob of the collection's width is read whole (length() reads no blob): a batch is bounded in bytes
     'search_embeddings': (
@@ -676,6 +728,36 @@ def _number(args: Dict[str, Any], key: str) -> Optional[float]:
     if not math.isfinite(number):
         raise ValueError(f'{key} must be a number')
     return number
+
+
+def _render_version(args: Dict[str, Any]) -> Optional[str]:
+    """
+    Return ``render``'s ``version`` argument, or None when absent or None.
+
+    It is only ever compared, as a string, with the version the page's own
+    statement computed: never read as a number, never put into SQL. So it
+    must be exactly what a page answers (:data:`RENDER_VERSION`, matched
+    whole), and anything else is refused as an argument of the wrong shape.
+    """
+    value = args.get('version', None)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not RENDER_VERSION.fullmatch(value):
+        raise ValueError(
+            'version must be the version a render page answered: a row count and 32 hex digits joined by a dot'
+        )
+    return value
+
+
+class DocumentChanged(DoorRefusal):
+    """
+    A ``render`` page refused because its object changed since the version the request carries.
+
+    Answered as ``{class: 'refused', kind: 'document_changed', message}``,
+    with no text: the node reads the object again from its first page.
+    """
+
+    kind = KIND_DOCUMENT_CHANGED
 
 
 def _refuse_setup_record_id(object_id: str, where: str) -> None:
@@ -1015,6 +1097,75 @@ def _char_length(value: Any) -> Optional[int]:
     return len(str(value))
 
 
+def _md5(data: bytes) -> Any:
+    """An md5 of ``data``, a fingerprint (``usedforsecurity=False``: it guards no secret)."""
+    return hashlib.md5(data, usedforsecurity=False)
+
+
+def _place_text(chunk_id: Any) -> str:
+    """
+    A row's chunkId as the row hash writes it: an integer in decimal, as Postgres's ``chunkId::text`` gives it.
+
+    SQLite keeps whatever a write stored in its INTEGER column, a fraction too (0.25), so a value that is not a
+    whole number is written in full (``repr``), never cut to an integer: two rows that swap 0.25 and 0.75 would
+    otherwise hash alike. NULL is ``''``.
+    """
+    if chunk_id is None:
+        return ''
+    if isinstance(chunk_id, float):
+        return str(int(chunk_id)) if chunk_id.is_integer() else repr(chunk_id)
+    if isinstance(chunk_id, int):
+        return str(chunk_id)
+    return str(chunk_id)
+
+
+def _row_digest(row_id: int, chunk_id: Any, content: Any) -> bytes:
+    """
+    One row's hash in ``render_page``'s version: md5 of ``"<id>:<chunkId>:<md5 hex of content>"``, as Postgres makes it.
+
+    A NULL content is ``''``; a text is hashed as its UTF-8 bytes (Postgres's
+    ``md5(text)``), a blob as its bytes, anything else as its text.
+    """
+    if content is None:
+        data = b''
+    elif isinstance(content, str):
+        data = content.encode('utf-8', 'surrogatepass')
+    elif isinstance(content, bytes):
+        data = content
+    else:
+        data = str(content).encode('utf-8')
+    place = _place_text(chunk_id)
+    return _md5(f'{row_id}:{place}:{_md5(data).hexdigest()}'.encode('ascii')).digest()
+
+
+class _RowsDigest:
+    """
+    SQLite's ``rr_digest(id, chunkId, content)``: ``render_page``'s digest, the one Postgres's statement makes.
+
+    md5 of the rows' hashes (:func:`_row_digest`, in hex) joined by ``,`` in
+    id order, NULL when there are none: Postgres's ``md5(string_agg(md5(id ||
+    ':' || chunkId || ':' || md5(content)), ',' ORDER BY id))``. SQLite feeds an aggregate its
+    rows in no promised order, so each row's 16-byte hash is kept with its id
+    and they are put in id order at the end: one id and 16 bytes a row of the
+    object, never its content.
+    """
+
+    def __init__(self) -> None:
+        """No rows yet."""
+        self._rows: List[Tuple[int, bytes]] = []
+
+    def step(self, row_id: Any, chunk_id: Any, content: Any) -> None:
+        """Take one row: its id and its hash."""
+        self._rows.append((int(row_id), _row_digest(int(row_id), chunk_id, content)))
+
+    def finalize(self) -> Optional[str]:
+        """The digest, 32 lowercase hex digits; None for no rows."""
+        if not self._rows:
+            return None
+        self._rows.sort(key=lambda row: row[0])
+        return _md5(','.join(digest.hex() for _, digest in self._rows).encode('ascii')).hexdigest()
+
+
 def _raw_size(row: Sequence[Any]) -> int:
     """About the bytes one row read holds: its strings' and blobs' lengths, eight for any other value."""
     return sum(len(value) if isinstance(value, (str, bytes, bytearray, memoryview)) else 8 for value in row)
@@ -1263,8 +1414,8 @@ _PATHS_SHAPE = _Shape(('parent', 'objectId'))
 #: the first and the last covered chunk can be large (an uncovered chunk's content is NULL). Each row is held to
 #: the cap alone: a covered chunk over it arrives as NULLs and the flag and is refused, so what a page receives is
 #: at most two rows of the cap and its own few MB; and a page past many small chunks is never cut by a running
-#: total.
-_RENDER_SHAPE = _Shape(('chunk_id', 'len', 'pos_end', 'total', 'content'), running=False)
+#: total. ``n_rows`` and ``digest`` are the object's version, the same on every row.
+_RENDER_SHAPE = _Shape(('chunk_id', 'len', 'pos_end', 'total', 'content', 'n_rows', 'digest'), running=False)
 
 
 def _guard_suffix() -> str:
@@ -1813,9 +1964,9 @@ class _Store:
             _PATHS_SHAPE,
         )
 
-    def render(self, cur: Any, collection: str, object_id: str, offset: int, length: int) -> Tuple[str, int]:
+    def render(self, cur: Any, collection: str, object_id: str, offset: int, length: int) -> Tuple[str, int, str]:
         """
-        One page of the object's content, its chunks joined in chunkId order (``render``), and the whole's length.
+        One page of the object's content, its chunks joined in chunkId order (``render``), its length and version.
 
         The text is ``render``'s: the chunks of one chunkId window, ``[0,
         RENDER_WINDOW)``, joined in chunkId order, a NULL content as ``''``;
@@ -1832,6 +1983,11 @@ class _Store:
         chunk that fills the page: a page reads its own chunks' content and
         no other.
 
+        The version is the rows' own, ``"<row count>.<digest>"`` of the rows
+        the statement reads (the digest is of every row's id and content, see
+        ``render_page``), of the same snapshot as the text; an object with no
+        rows is :data:`EMPTY_RENDER_VERSION`.
+
         Args:
             cur: The operation's cursor.
             collection: The collection.
@@ -1840,16 +1996,20 @@ class _Store:
             length: The page's characters at most.
 
         Returns:
-            The page's text and the whole text's length.
+            The page's text, the whole text's length and the object's version.
         """
         end = offset + length
         pieces: List[str] = []
         total = 0
+        version = EMPTY_RENDER_VERSION
         statement = self.format('render_page', collection)
-        params = (offset, end, object_id, 0, RENDER_WINDOW, offset, end)
+        # In the statement's order: the page, the count's window, the digest's window, the rows' window, the page
+        window = (object_id, 0, RENDER_WINDOW)
+        params = (offset, end, *window, *window, *window, offset, end)
         with closing(self.stream(cur, statement, params, _Budget(count_rows=False), _RENDER_SHAPE)) as chunks:
             for chunk in chunks:
                 total = int(chunk['total'] or 0)
+                version = f'{int(chunk["n_rows"] or 0)}.{chunk["digest"]}'
                 if offset >= total:
                     break
                 ends = int(chunk['pos_end'] or 0)
@@ -1858,7 +2018,24 @@ class _Store:
                     pieces.append((chunk['content'] or '')[max(0, offset - starts) : end - starts])
                 if ends >= end:
                     break
-        return ''.join(pieces), total
+        return ''.join(pieces), total, version
+
+    def render_version(self, cur: Any, collection: str, object_id: str) -> str:
+        """
+        The object's version as :meth:`render` answers it, read alone: no content is sent.
+
+        Args:
+            cur: The operation's cursor.
+            collection: The collection.
+            object_id: The object.
+
+        Returns:
+            ``"<row count>.<digest>"``, or :data:`EMPTY_RENDER_VERSION` for an object with no rows.
+        """
+        window = (object_id, 0, RENDER_WINDOW)
+        cur.execute(self.format('render_version', collection), window + window)
+        n_rows, digest = cur.fetchone()
+        return f'{int(n_rows)}.{digest}' if n_rows else EMPTY_RENDER_VERSION
 
     def drop(self, cur: Any, collection: str) -> None:
         """Drop the collection's table (its index goes with it)."""
@@ -2584,6 +2761,8 @@ class _SqliteStore(_Store):
                 setlimit(length_limit, SQLITE_MAX_LENGTH)
             # render_page's character count (SQLite's length() stops at a NUL)
             conn.create_function('rr_length', 1, _char_length, deterministic=True)
+            # render_page's version digest (Postgres makes it with md5 and string_agg)
+            conn.create_aggregate('rr_digest', 3, _RowsDigest)
             sqlite_guard.guard(conn)
             conn.set_progress_handler(self._progress, SQLITE_PROGRESS_STEPS)
         except sqlite3.Error as exc:
@@ -2956,12 +3135,20 @@ class VectorBackend:
     list         collection, parent, deleted=False, offset=0,          {items: [{objectId, parent, chunks}], total}
                  limit=100
     paths        collection, parent, offset=0, limit=1000              {paths: {parent: objectId}}
-    render       collection, objectId, offset=0, length=None           {text, offset, total, next}
+    render       collection, objectId, offset=0, length=None,          {text, offset, total, next, version}
+                 version?
     drop         collection                                            {}
     begin        -                                                     {inTransaction: true}
     commit       -                                                     {inTransaction: false}
     rollback     -                                                     {inTransaction: false}
     ===========  ====================================================  =============================================
+
+    A ``render`` page answers the object's ``version``, an opaque string
+    (``"<count>.<digest>"``, its row count and a digest of its rows' ids
+    and content); a page asked with a ``version`` that is no longer the
+    object's is refused with the kind ``document_changed`` and no text
+    (:class:`DocumentChanged`), so a reader of many pages never joins two
+    versions of one object.
 
     Between ``begin`` and ``commit``/``rollback`` every operation runs inside
     the handle's one transaction (each in a savepoint of it) instead of a
@@ -3470,7 +3657,7 @@ class VectorBackend:
 
     def _render(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        One page of the object's content: ``{text, offset, total, next}``.
+        One page of the object's content: ``{text, offset, total, next, version}``.
 
         The text is ``render``'s (its chunks joined in chunkId order), and only
         the page of it is built, from the chunks the page covers, read as they
@@ -3481,7 +3668,19 @@ class VectorBackend:
         UTF-8 sequence. ``length`` None, or past :data:`RENDER_PAGE_CHARS`, is
         :data:`RENDER_PAGE_CHARS`. ``next`` is the next page's offset, None on
         the last page; an offset at or past the end gives ``''`` and None.
-        Each page is one statement, so its text and ``total`` are of one snapshot.
+        Each page is one statement, so its text, ``total`` and ``version``
+        are of one snapshot.
+
+        ``version`` is the object's (:meth:`_Store.render`). A request that
+        carries one, as every page after a reader's first does, is answered
+        only while it is still the object's: otherwise the page is refused
+        (:class:`DocumentChanged`) and its text is not sent, so pages of two
+        versions are never joined. A request with none is answered as it
+        always was. Nothing is held between pages.
+
+        Raises:
+            DocumentChanged: The object's version is no longer ``version``.
+            ValueError: A ``version`` not of a page's form (:data:`RENDER_VERSION`).
         """
         collection = _collection(args)
         object_id = args.get('objectId')
@@ -3489,17 +3688,43 @@ class VectorBackend:
             raise ValueError('objectId must be a string')
         offset = _int(args, 'offset', 0, 0)
         length = min(_int(args, 'length', RENDER_PAGE_CHARS, 1), RENDER_PAGE_CHARS)
+        asked = _render_version(args)
         store = self._store
-        text, total = '', 0
+        text, total, version = '', 0, EMPTY_RENDER_VERSION
         with store.transaction(write=False) as cur:
             if store.exists(cur, collection):
-                text, total = store.render(cur, collection, object_id, offset, length)
+                try:
+                    text, total, version = store.render(cur, collection, object_id, offset, length)
+                except DoorQueryFailure as failure:
+                    # A page over the byte cap asked of an older version: the object changed since the reader's
+                    # first page (a chunk grew past the cap, say), which the reader restarts on; the cap stands
+                    # only for the version it asked. Read alone, the version sends no content
+                    if asked is None or failure.kind != KIND_OVERFLOW:
+                        raise
+                    try:
+                        version = store.render_version(cur, collection, object_id)
+                    except DoorQueryFailure as caught:
+                        # The operation's deadline reached while the version was read is that timeout, which the
+                        # transaction ends on (aborted inside a handle's own), never the overflow; a database error
+                        # reaches the transaction's handling the same way, by not being caught here. Only another
+                        # refusal of the door's own leaves the overflow as the answer
+                        if caught.kind == KIND_TIMEOUT:
+                            raise
+                        raise failure from None
+                    if version == asked:
+                        raise
+        if asked is not None and asked != version:
+            raise DocumentChanged(
+                'render: the object changed while it was being read (it was replaced, edited, added to or removed '
+                'since its first page); read it again from its first page'
+            )
         end = offset + length
         return {
             'text': text,
             'offset': offset,
             'total': total,
             'next': end if end < total else None,
+            'version': version,
         }
 
     def _drop(self, args: Dict[str, Any]) -> Dict[str, Any]:

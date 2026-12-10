@@ -54,7 +54,7 @@ from rocketlib.types import IInvokeLLM
 
 from ai.common.schema import Answer, Question, QuestionType
 from ai.common.table import Table
-from ai.common.utils import normalize_tool_input, parse_bool, require_str
+from ai.common.utils import json_number, normalize_tool_input, parse_bool, require_str
 
 from .cypher_safety import CYPHER_SYNTAX_REFUSALS, check_read_cypher
 from .graph_global_base import (
@@ -467,10 +467,10 @@ class GraphInstanceBase(IInstanceBase, ABC):
         """Convert a graph value (node, edge, temporal, primitive) to JSON-safe data."""
         if val is None or isinstance(val, (str, int, float, bool)):
             return val
-        # Numeric-but-not-native (Decimal, numpy scalars) -> JSON number, matching
-        # db_instance_base so the same value serialises the same across node types.
-        if hasattr(val, '__float__'):
-            return float(val)
+        # Numeric-but-not-native (Decimal, numpy scalars): exact, the database tools' own rule (json_number), so the
+        # same value serialises the same across node types; never rounded through a float, never inf
+        if hasattr(val, '__float__') or hasattr(val, '__index__'):
+            return json_number(val)
         if isinstance(val, dict):
             return {str(k): cls._sanitize_value(v) for k, v in val.items()}
         if isinstance(val, (list, tuple)):

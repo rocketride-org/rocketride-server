@@ -1618,9 +1618,9 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
                              context.def.definitionPath,
                              "is not allowed inside an array item");
             if (isFlagged("readonly"))
-                context.def.secureParameters[path] = PARAM_TYPE::READONLY;
+                context.def.flaggedPaths[path] = PARAM_TYPE::READONLY;
             if (isFlagged("secret"))
-                context.def.secureParameters[path] = PARAM_TYPE::SECURE;
+                context.def.flaggedPaths[path] = PARAM_TYPE::SECURE;
         }
     }
 

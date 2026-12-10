@@ -10,7 +10,7 @@ The real, observed mistakes when building RocketRide pipelines (condensed from t
 1. **`.pipe` extension** — the pipeline file ends in `.pipe`, not `.json`. (RocketRide only loads
    `.pipe`.)
 2. **`components` first; meta last** *(editor convention)* — keep `components` as the first key;
-   `project_id`, `viewport`, `version` at the bottom. The schema marks key order optional, but the
+   `project_id`, `viewport`, `schema` at the bottom. The schema marks key order optional, but the
    visual editor is happiest this way. (`--static` flags this as a warning, not an error.)
 3. **`project_id`, if present, is a literal GUID** *(optional, editor convention)* — never a
    variable (`"${ROCKETRIDE_PROJECT_ID}"` is read before env substitution). The current schema marks
@@ -28,15 +28,15 @@ The real, observed mistakes when building RocketRide pipelines (condensed from t
 
 ## Configuration anti-patterns
 - **Empty source config.** Source nodes need the full block, not `{}`:
-  `{ "hideForm": true, "mode": "Source", "parameters": {}, "type": "<provider>" }` (use the
-  provider name as `type`: `"webhook"`, `"chat"`, `"dropper"`, …). `memory_internal` needs
-  `{ "type": "memory_internal" }`.
-- **Missing required LLM config.** LLM nodes need a profile:
-  `{ "profile": "openai-5", "openai-5": {}, "parameters": {} }`. Their key is not config but a
+  `{ "hideForm": true, "mode": "Source", "type": "<provider>" }` (use the
+  provider name as `type`: `"webhook"`, `"chat"`, `"dropper"`, …). `memory_internal` takes an
+  empty config, `{}`: it declares no `type`, so write none there.
+- **Missing LLM model.** LLM nodes select their model with `model`: `{ "model": "gpt-5" }`
+  (omitted, the schema's default model runs). Their key is not config but a
   connection, chosen for the node in Settings > Agent Connections (`list_integrations` over MCP).
-  Read the schema's `Pipe.schema.dependencies.profile.oneOf` for the available profiles.
+  Read the schema's `model` field for the models it offers.
 - **Guessing field names.** Fetch the schema; e.g. LLM token limit is `modelTotalTokens`, not
-  `max_tokens`. Profile keys are provider-specific.
+  `max_tokens`. Selector keys and their values are provider-specific.
 - **Ignoring conditional constraints.** Schema prose like "if `batch_size` set, `max_batch_wait_ms`
   required" is binding — required fields are not the whole story.
 

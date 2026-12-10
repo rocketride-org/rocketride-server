@@ -137,8 +137,9 @@
 		"mysql.sslrootcert": {
 			"type": "string",
 			"title": "Root certificate",
-			"description": "The PEM certificate of a CA (issuer) trusted beside the usual ones, such as a cloud provider's own (Amazon RDS, Cloud SQL, Supabase). verify-ca and verify-full check the database's certificate against it, and require with a CA becomes verify-ca; prefer, allow and disable do not use it, except where a hosted server makes them verify-full. Only verify-full also checks the host name. At most 64 KB.",
-			"format": "textarea"
+			"description": "The PEM certificate of the CA (issuer) the database's certificate must come from, such as a cloud provider's own (Amazon RDS, Cloud SQL, Supabase). With it, the connection trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots; leave it empty to trust the usual roots and the server's outbound CA. verify-ca and verify-full check the database's certificate against it, and require with a CA becomes verify-ca; prefer, allow and disable do not use it, except where a hosted server makes them verify-full. Only verify-full also checks the host name. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
 		},
 		"mysql.sslcert": {
 			"type": "string",
@@ -219,15 +220,5 @@
 		"description": "A MySQL database server: where it runs, the user to log in as, and an optional read-only user.",
 		"properties": ["mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.readUser", "mysql.readPassword", "mysql.sslmode", "mysql.sslrootcert", "mysql.sslcert", "mysql.sslkey", "mysql.sslpassword", "mysql.scopes"],
 		"scopes": ["write", { "field": "database" }]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"database": "database"
-			}
-		},
-		"dropped": ["host", "port", "user", "password"]
 	}
 }

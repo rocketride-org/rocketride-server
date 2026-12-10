@@ -20,9 +20,9 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""A hosted engine's validate reports the engine's ``$ENV[...]`` macro where a reference RESOLVES to one (R468 (b)).
+"""Validate reports the engine's ``$ENV[...]`` macro where a reference RESOLVES to one, on every engine.
 
-A hosted start checks the pipeline with its ``${ROCKETRIDE_*}`` references resolved, so a reference whose
+Every start checks the pipeline with its ``${ROCKETRIDE_*}`` references resolved, so a reference whose
 value holds the macro refuses the run. Validate says so first, naming the field or the key as the author
 wrote it, never the resolved text; a reference that resolves to ordinary text passes.
 """
@@ -50,7 +50,7 @@ def _prompt(config):
 
 
 def _macro_errors(reply):
-    """The reply's errors that are the hosted macro refusal."""
+    """The reply's errors that are the macro refusal."""
     return [entry for entry in reply.get('errors') or [] if 'holds $ENV[' in entry['message']]
 
 
@@ -109,12 +109,16 @@ async def test_a_macro_written_in_the_pipeline_is_reported_once(monkeypatch, hos
 
 
 @pytest.mark.asyncio
-async def test_a_self_hosted_validate_reports_no_resolved_macro(monkeypatch):
-    """A self-hosted engine does not refuse the macro, so its validate does not report one."""
+async def test_a_self_hosted_validate_reports_the_macro_as_a_hosted_one_does(monkeypatch):
+    """A self-hosted engine refuses the macro at every start too, so its validate reports it, written or resolved."""
     monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: False)
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom=(): copy.deepcopy(payload))
     conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_TONE': MACRO})
 
-    reply = await _reply(conn, _prompt({'instructions': TONE}))
+    reply = await _reply(conn, _prompt({'instructions': TONE, 'note': MACRO}))
 
-    assert _macro_errors(reply) == []
+    assert _macro_errors(reply) == [
+        {'id': 'prompt_1', 'message': ENGINE_ENV_MACRO_REFUSED.format(where='prompt_1: config.note')},
+        {'id': 'prompt_1', 'message': ENGINE_ENV_MACRO_REFUSED.format(where='prompt_1: config.instructions')},
+    ]
+    assert 'ROCKETRIDE_OPENAI_KEY' not in str(reply.get('errors'))
