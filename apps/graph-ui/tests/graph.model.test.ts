@@ -29,10 +29,10 @@ import { MAX_NEW_NEIGHBORS, MAX_NODES, MAX_RELATIONSHIPS } from '../src/graph/bu
 import { collapseNode, connectNodes, dismissNodes, expandNode, isExpanded, mergePath, modelFromResult, neighborIds, relationshipsOf, revealMore } from '../src/graph/model';
 import { deepFreeze, entitiesOf, generateGraph, node, rel } from './support/generate';
 
-/** A star: center `c` with `count` leaves, relationships stored c -> leaf. */
-function star(count: number) {
+/** A star: center `c` with `count` leaves, relationships stored c -> leaf (leaf -> c when `inward`). */
+function star(count: number, inward = false) {
 	const leaves = Array.from({ length: count }, (_, i) => node(`leaf${i}`));
-	const spokes = leaves.map((n, i) => rel(`r${i}`, 'T', 'c', n.id));
+	const spokes = leaves.map((n, i) => (inward ? rel(`r${i}`, 'T', n.id, 'c') : rel(`r${i}`, 'T', 'c', n.id)));
 	return entitiesOf([node('c'), ...leaves], spokes);
 }
 
@@ -99,8 +99,8 @@ describe('merging an expansion', () => {
 
 	it('stops at the node and relationship budgets', () => {
 		const full = modelFromResult(entitiesOf([...generateGraph({ nodes: 995, relationships: 0, seed: 1 }).nodes, node('c')], []), 1000);
-		const outcome = expandNode(full, 'c', star(50));
-		assert.deepEqual([outcome.model.nodes.size, outcome.budget, outcome.skippedNeighbors], [MAX_NODES, 'nodes', 46]);
+		const outcome = expandNode(full, 'c', star(50, true));
+		assert.deepEqual([outcome.model.nodes.size, outcome.budget, outcome.skippedNeighbors, outcome.addedRelationships.length], [MAX_NODES, 'nodes', 46, 4], "a skipped neighbour's relationship is not drawn");
 		const rels = Array.from({ length: MAX_RELATIONSHIPS }, (_, i) => rel(`p${i}`, 'T', 'm0', 'm1'));
 		const blocked = expandNode(modelFromResult(entitiesOf([node('m0'), node('m1')], rels)), 'm0', entitiesOf([node('m0'), node('m2')], [rel('one-more', 'T', 'm0', 'm2')]));
 		assert.deepEqual([blocked.budget, blocked.model.relationships.size], ['relationships', MAX_RELATIONSHIPS]);
