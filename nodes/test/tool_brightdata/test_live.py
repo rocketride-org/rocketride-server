@@ -61,5 +61,6 @@ def test_google_search_returns_parsed_results():
 def test_fetch_returns_markdown_for_a_public_page():
     bd = _client()
     resp = bd.request(api_key=API_KEY, zone=UNLOCKER_ZONE, url='https://example.com/', data_format='markdown')
-    _, body = bd.unwrap_envelope(resp.text)
+    body = resp.text
     assert 'Example Domain' in body
+    assert '<h1>' not in body, 'got HTML, not markdown'

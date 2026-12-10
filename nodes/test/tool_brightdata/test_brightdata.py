@@ -789,11 +789,17 @@ class TestFetchTool:
         assert out['success'] is True
         assert 'render' not in _body(mock_requests)
 
-    def test_an_envelope_response_is_unwrapped(self, mock_requests):
-        text = json.dumps({'status_code': 203, 'headers': {}, 'body': 'inner page'})
-        mock_requests.post.return_value = _resp(200, text=text)
+    def test_a_json_page_is_returned_exactly_as_fetched(self, mock_requests):
+        page = json.dumps({'status_code': 203, 'body': 'inner page', 'extra': 'keep'})
+        mock_requests.post.return_value = _resp(200, text=page)
         out = _instance().brightdata_fetch({'url': 'https://example.com/a'})
-        assert (out['status'], out['content']) == (203, 'inner page')
+        assert (out['status'], out['content']) == (200, page)
+
+    def test_a_malformed_url_is_an_error_not_an_exception(self, mock_requests):
+        out = _instance().brightdata_fetch({'url': 'https://[example.com'})
+        assert out['success'] is False
+        assert 'absolute http or https URL' in out['error']
+        mock_requests.post.assert_not_called()
 
     def test_the_country_goes_in_the_body(self, mock_requests):
         mock_requests.post.return_value = _resp(200, text='ok')

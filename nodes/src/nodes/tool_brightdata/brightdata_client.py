@@ -244,8 +244,11 @@ def check_target(url: str, allowed_domains: str) -> str:
     """Return the host of ``url``; raise ``BrightDataAPIError`` if it is not an
     http(s) URL or is outside the allow-list. An empty allow-list allows any host.
     """
-    parts = urlsplit(url)
-    host = (parts.hostname or '').lower()
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or '').lower()
+    except ValueError as exc:
+        raise BrightDataAPIError(0, 'url must be an absolute http or https URL') from exc
     if parts.scheme not in ('http', 'https') or not host:
         raise BrightDataAPIError(0, 'url must be an absolute http or https URL')
     domains = parse_domains(allowed_domains)

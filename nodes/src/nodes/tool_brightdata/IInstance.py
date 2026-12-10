@@ -202,8 +202,9 @@ class IInstance(IInstanceBase):
                 country=country or None,
                 render=render,
             )
-            status, body = bd.unwrap_envelope(resp.text)
-            content, truncated = bd.clip_content(body, cfg.max_content_bytes)
-            return {'url': url, 'status': status or resp.status_code, 'content': content, 'truncated': truncated}
+            # The request asks for a raw body, so the page is returned exactly as
+            # it came: a page that happens to be JSON is never unwrapped.
+            content, truncated = bd.clip_content(resp.text, cfg.max_content_bytes)
+            return {'url': url, 'status': resp.status_code, 'content': content, 'truncated': truncated}
 
         return _run(op)

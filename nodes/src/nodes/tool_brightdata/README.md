@@ -12,7 +12,7 @@ The node has no data lanes; it exists only as an agent tool server, exposing two
 
 ## As a tool
 
-The server-name prefix is `brightdata`, producing these registered functions.
+The tool server prefix is `brightdata`, so the functions are registered as `brightdata.brightdata_search` and `brightdata.brightdata_fetch`.
 
 | Function | Description |
 |---|---|
@@ -40,6 +40,10 @@ A zone is a Bright Data product instance created once in the control panel, unde
 ### Allowed Domains
 
 A comma-separated list such as `example.com, docs.example.org`. When it is set, `brightdata_fetch` refuses every URL whose host is not one of the domains or a subdomain of one. Empty allows any host. The list applies to every fetch; `brightdata_search` cannot be pointed at a URL, because the node builds the search URL itself.
+
+### Allow JavaScript Rendering
+
+Off by default. When it is on, an agent may pass `render=true` to `brightdata_fetch`, and Bright Data runs the page's JavaScript before returning it, which costs more per request. When it is off, a fetch that asks for `render` is refused before any request is sent.
 
 ### Max Content Bytes
 
