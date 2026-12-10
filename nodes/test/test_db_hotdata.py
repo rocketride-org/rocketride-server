@@ -4177,3 +4177,28 @@ def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_senten
             g.endGlobal()
     finally:
         server.shutdown()
+
+
+def test_a_client_call_on_a_pinned_connection_keeps_the_refusals_sentence_and_does_not_retry(monkeypatch, tmp_path):
+    """Through a Hotdata call, as the node makes it: the refusal reaches the error in its own words, at once."""
+    # Failing first: the client retried the refusal until its budget ran out, then said only that Hotdata could not
+    # be reached, so the instruction to clear the CA field was lost
+    from ._operator_ca import private_ca, public_stand_in_server
+    from ._real_utils import real_utils
+
+    no_operator_ca(monkeypatch)
+    url, server = public_stand_in_server(monkeypatch, tmp_path)
+    try:
+        g = _begun(server=_server(customEndpoint=url, caCertificate=private_ca('Hotdata connection CA')))
+        try:
+            g.client.retry_budget_s = 3.0
+            started = time.monotonic()
+            with pytest.raises(Exception) as refused:
+                g.client.information_schema('conn-1')
+            assert type(refused.value).__name__ == 'HotdataError'
+            assert real_utils('outbound').PINNED_REFUSAL in str(refused.value)
+            assert time.monotonic() - started < 2.0
+        finally:
+            g.endGlobal()
+    finally:
+        server.shutdown()
