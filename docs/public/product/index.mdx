@@ -18,7 +18,7 @@ import { VscVscode } from 'react-icons/vsc';
 
 # RocketRide <span className="rr-accent">Documentation</span>
 
-RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. Pipelines are portable JSON that run the same way on your laptop, your servers, or RocketRide Cloud.
+RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. Build, run and deploy AI agents from your coding agent over MCP, the CLI, the Python or TypeScript SDK, or VS Code, on your laptop, your servers, or RocketRide Cloud.
 
 <div className="rr-hero-actions">
   <a className="rr-btn rr-btn--primary" href="/quickstart/">Get Started</a>
@@ -28,19 +28,28 @@ RocketRide is an open source AI meta-harness with an enterprise-grade runtime bu
 </div>
 
 <span className="rr-kicker">01 · Build</span>
-## Build your first pipeline
+## Build your first agent
 
 New to RocketRide? Start here: run a working pipeline and pick up the core concepts along the way.
 
 <CardGrid columns={3}>
-  <Card href="/quickstart/ide-walkthrough" title="Build in your IDE" icon={<LuZap />}>
-    Install the VS Code extension, deploy a local runtime, and assemble a pipeline visually in minutes.
+  <Card href="/connect/mcp/http/connect" title="Connect over MCP" icon={<LuPlug />}>
+    Add the RocketRide MCP server to Claude Code, Cursor, VS Code or another MCP client, then ask your agent to build and run agents.
+  </Card>
+  <Card href="/quickstart/coding-agents" title="Use from a coding agent" icon={<LuBot />}>
+    Copy-paste commands for any coding agent: run the engine, check it, connect over MCP.
+  </Card>
+  <Card href="/concepts/agents-tools-skills" title="How agents are wired" icon={<LuZap />}>
+    Wire an agent to the model it thinks with and the tools it calls, and let agents call other agents.
+  </Card>
+  <Card href="/quickstart/cli" title="Run from the CLI" icon={<LuRocket />}>
+    Install the CLI, sign in or point it at a local engine, then validate and start agents from the terminal.
   </Card>
   <Card href="/quickstart/sdk-integration" title="Integrate with an SDK" icon={<LuCode />}>
     Drop pipelines into your TypeScript or Python application with a few lines of code.
   </Card>
-  <Card href="/quickstart/coding-agents" title="Use from a coding agent" icon={<LuBot />}>
-    Copy-paste commands for any coding agent: run the engine, check it, connect over MCP.
+  <Card href="/quickstart/ide-walkthrough" title="Build in VS Code" icon={<VscVscode />}>
+    Install the VS Code extension, deploy a local runtime, and assemble a pipeline visually in minutes.
   </Card>
 </CardGrid>
 
