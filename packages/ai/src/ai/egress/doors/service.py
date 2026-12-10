@@ -3312,7 +3312,7 @@ def _is_write(door: str, op: str, ending: str) -> bool:
     COMMIT, END, ROLLBACK or ABORT (``_ending``: the door's commit or
     rollback, with the commit's own deadline). A SELECT sent to execute is a
     write too: it can call a function that writes, and the door does not
-    judge that from the text (R10 does not either).
+    judge that from the text (the pipe connection does not either).
 
     Args:
         door: The door.

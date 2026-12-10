@@ -1888,7 +1888,7 @@ def returning_statement(
     text = statement.text
     main = _with_main(statement) if statement.word(0) == 'with' else None
     # The CTE's name carries the statement's random suffix, as the guard's columns do, so a node's own CTE of
-    # any name never meets it (R479: a WITH rr_returning of the node's was refused as a duplicate)
+    # any name never meets it (a WITH rr_returning of the node's was refused as a duplicate)
     suffix = suffix or guard_suffix()
     name = f'{RETURNING_NAME}_{suffix}'
     if max_bytes is None:

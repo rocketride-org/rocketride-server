@@ -242,7 +242,7 @@ Error IFilterInstance::endUnended() noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Take the quarantine mark (R351 items 3 and 8). The mark is read
+///		Take the quarantine mark. The mark is read
 ///		first and the count after it: a count-out that saw the count reach
 ///		zero, then stalled past the pipe's release, its next binding and
 ///		that binding's own quarantine, reads that binding's mark and its

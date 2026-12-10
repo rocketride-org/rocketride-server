@@ -2308,7 +2308,7 @@ class TaskMetrics:
         The bindings the server admitted for each control in the window are
         its requests, posted with its CPU share (``requests=n``), or alone
         with no tokens when it has no share (every control of a private
-        engine). The health lines (plan 4.4, and the busy window of R106) are noted
+        engine). The health lines (plan 4.4, and the busy window) are noted
         for the report to send.
 
         The window (its busy CPU, in-flight time and admitted bindings) and
