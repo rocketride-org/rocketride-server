@@ -5651,6 +5651,29 @@ def test_an_unaliased_package_import_beside_the_outbound_one_is_the_same_package
     assert rules(node) == []
 
 
+def test_a_dotted_import_that_rebinds_the_outbound_alias_is_not_the_outbound_module(tmp_path):
+    # Failing first: with the module imported as `outbound`, a function's `import outbound.other` binds `outbound` to
+    # another package, but every unaliased dotted import was skipped, so its httpx_kwargs passed for the helper
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                import ai.common.utils.outbound as outbound
+                from ai.common.utils import no_cookies
+
+
+                def open_client():
+                    import outbound.other
+
+                    return httpx.Client(**outbound.httpx_kwargs(), cookies=no_cookies())
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
 def test_an_aliased_import_spelled_as_the_package_is_not_the_outbound_one(tmp_path):
     # Still refused: `import json as ai` makes `ai` another module in that function, whatever the file imports
     node = write_node(
