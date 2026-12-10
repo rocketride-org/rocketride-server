@@ -85,8 +85,7 @@ Developer API key (create it in Google AI Studio), then choose it for the node (
 yourself, your team or the workspace). The node fetches its key when the pipeline starts.
 A pipeline started with no connection
 chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen"). A pipe saved before connections existed still opens: the
-`apikey` it stored is dropped when it is converted.
+connection chosen").
 
 Vertex AI is not used by this node; it targets the Gemini Developer API only.
 

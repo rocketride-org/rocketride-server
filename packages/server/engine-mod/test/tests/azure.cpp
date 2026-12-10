@@ -875,8 +875,13 @@ TEST_CASE("azure: a transport failure says where to put the CA, whatever the "
         REQUIRE(failure.message().find("could not be reached") != Text::npos);
         REQUIRE(failure.message().find("CA certificate (optional)") !=
                 Text::npos);
+        // AND NOT THE OFF SWITCH, which the advice named until this
+        // release: it is gone, so the sentence says so rather than
+        // sending a person to a field that is no longer there
         REQUIRE(failure.message().find(
-                    "Verify the storage account's certificate") != Text::npos);
+                    "Verify the storage account's certificate") == Text::npos);
+        REQUIRE(failure.message().find(
+                    "verification can no longer be turned off") != Text::npos);
     }
 }
 
@@ -1049,12 +1054,44 @@ TEST_CASE(
         REQUIRE(!*trust);
     }
 
-    SECTION("verification off: no bundle, whatever either names") {
+    SECTION("A STORED OFF SWITCH CHANGES NOTHING: the CA is still taken") {
+        // A row saved before the off switch was removed can still carry
+        // the key - a served row's fields are its stored fields as they
+        // are - and nothing reads it any more. So the CA beside it is
+        // parsed and trusted exactly as it would be with no key present,
+        // which is what makes the removal real rather than cosmetic
         fields["verifyCertificate"] = false;
         fields["caCertificate"] = connectionPem;
         auto trust = egress::connectionTrust(fields, operatorPem);
+        if (!haveRoots && !windows) {
+            // The same answer as the "both" section below, for the same
+            // reason: with no roots to trust them beside, a connection's
+            // CA is refused rather than trusted alone. What matters here
+            // is that the stored key changed nothing either way
+            REQUIRE(trust.hasCcode());
+            return;
+        }
         REQUIRE_NO_ERROR(trust);
-        REQUIRE(!*trust);
+        REQUIRE(*trust);
+        auto written = file::fetchString((*trust)->path());
+        REQUIRE_NO_ERROR(written);
+        REQUIRE(written->find(connectionPem) != Text::npos);
+    }
+
+    SECTION("a CA that cannot be read is refused, and its field is named") {
+        // It used to be IGNORED whenever the off switch sat beside it, so
+        // a damaged certificate could not fail a start. With no switch
+        // left there is nothing to ignore it for, and the refusal says
+        // which field holds the text that cannot be read - the bundle's
+        // own sentence says only what is wrong with it
+        fields["verifyCertificate"] = false;
+        fields["caCertificate"] = "-----BEGIN CERTIFICATE-----\nAAAA\n"
+                                  "-----END CERTIFICATE-----\n";
+        auto trust = egress::connectionTrust(fields, operatorPem);
+        REQUIRE(trust.hasCcode());
+        INFO(trust.ccode().message());
+        REQUIRE(trust.ccode().message().find("CA certificate (optional)")
+                != Text::npos);
     }
 
     SECTION("the server's CA alone: after the engine's roots, or no bundle "
@@ -1483,7 +1520,9 @@ TEST_CASE(
     REQUIRE(said.find("the storage account could not be reached") !=
             Text::npos);
     REQUIRE(said.find("CA certificate (optional)") != Text::npos);
-    REQUIRE(said.find("Verify the storage account's certificate") !=
+    REQUIRE(said.find("Verify the storage account's certificate") ==
+            Text::npos);
+    REQUIRE(said.find("verification can no longer be turned off") !=
             Text::npos);
 
     REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
