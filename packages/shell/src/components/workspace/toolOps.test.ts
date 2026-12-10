@@ -30,6 +30,7 @@ import assert from 'node:assert/strict';
 import { createToolOpClient, createToolOpServer, asToolCallMessage, asToolReplyMessage } from './toolOps';
 import type { ToolOpMap, ToolOpSpec } from './toolOps';
 import { createToolChannel } from './toolChannel';
+import { createLoopbackPeer } from './toolHost';
 import type { IToolPeer, ToolChannel } from './toolChannel';
 
 type Peer = IToolPeer;
@@ -123,14 +124,25 @@ test('an unserved op rejects instead of hanging (while the controller serves any
 	server.dispose();
 });
 
-test('a channel serving NOTHING ignores calls entirely (loopback safety)', async () => {
+test('a channel never answers its own call, even once it serves (loopback safety)', async () => {
 	// On a shared loopback pipe the caller's own channel sees its own call;
-	// answering it would race the controller's real reply - so a channel with
-	// an empty registry stays silent and the timeout is the only reporter.
-	const { frame, controller: ctrl } = channelPair();
-	void ctrl; // exists, but serves nothing
+	// answering it would race the controller's real reply - so a channel that
+	// serves nothing yet does not hold its own call for a later serve, and
+	// only the controller's channel answers it.
+	const bus = createLoopbackPeer();
+	const frame = createToolChannel(bus);
+	const ctrl = createToolChannel(bus);
 	const call = createToolOpClient<TestOps>(frame);
-	await assert.rejects(call('test.unknown', undefined, { timeoutMs: 30 }), /did not answer within/);
+	const answer = call('test.echo', { text: 'x' }, { timeoutMs: 500 });
+	await settle();
+
+	const ownServer = createToolOpServer<TestOps>(frame);
+	ownServer.serve('test.echo', async ({ text }) => `frame:${text}`);
+	const server = createToolOpServer<TestOps>(ctrl);
+	server.serve('test.echo', async ({ text }) => `controller:${text}`);
+	assert.equal(await answer, 'controller:x');
+	ownServer.dispose();
+	server.dispose();
 });
 
 test('a timeout rejects with an answer-not-execution error; the late reply is dropped silently', async () => {
@@ -196,8 +208,8 @@ test('unserve removes exactly its handler; dispose silences the server', async (
 
 	server.serve('test.echo', async ({ text }) => `two:${text}`);
 	server.dispose();
-	// Disposed server: the registry is empty, the channel ignores calls —
-	// only the timeout fires.
+	// Disposed server: the registry is empty, so the call is held for a
+	// serve that never comes — only the timeout fires.
 	await assert.rejects(call('test.echo', { text: 'y' }, { timeoutMs: 30 }), /did not answer within/);
 });
 
