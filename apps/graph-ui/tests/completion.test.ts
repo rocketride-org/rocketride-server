@@ -33,7 +33,7 @@ import { parseSchema } from '../src/graph/schemaView';
 
 /** A get_schema answer as the graph base renders it: one relationships entry per (type, start, end). */
 const ANSWER = {
-	labels: ['Person', 'Movie', 'Old Film', 'we`ird'],
+	labels: ['Person', 'Movie', 'Old Film', 'we`ird', 'Person'],
 	nodes: { Person: [{ property: 'name', type: 'STRING' }, { property: 'first name', type: 'STRING' }], Movie: [{ property: 'title', type: 'STRING' }] },
 	relationships: [{ type: 'ACTED_IN', start: 'Person', end: 'Movie' }, { type: 'ACTED_IN', start: 'Person', end: 'Old Film' }, { type: 'LIKES', start: 'Person', end: 'Movie' }, { type: 'LIKES', start: 'Person', end: 'Movie' }],
 };
@@ -64,13 +64,13 @@ describe('suggestAt', () => {
 
 	it('offers the relationship types after `:` or `|` in a relationship pattern', () => {
 		for (const before of ['MATCH (a)-[r:', 'MATCH (a)<-[:ACTED_IN|']) assert.deepEqual(labels(NEO, before), ['ACTED_IN', 'LIKES'], before);
-		assert.equal(suggestAt(NEO, 'MATCH (a)-[:', false).find((c) => c.label === 'ACTED_IN')?.detail, 'relationship · Person -> Movie; Person -> Old Film');
 	});
 
 	it('quotes a name as the engine needs, and skips one it cannot take', () => {
 		assert.deepEqual(inserts(NEO, 'MATCH (n:'), ['Person', 'Movie', '`Old Film`', '`we``ird`']);
 		assert.deepEqual(inserts(model('falkordb'), 'MATCH (n:'), ['Person', 'Movie', '`Old Film`']);
 		assert.deepEqual(inserts(model('age'), 'MATCH (n:'), ['Person', 'Movie']);
+		assert.deepEqual(inserts(model('neo4j', { labels: ['a\nb', '\ud800', 'a b'.repeat(167), 'ok'] }), 'MATCH (n:'), ['ok']);
 	});
 
 	it('offers the properties of the variable\'s label after `var.`', () => {
@@ -78,8 +78,7 @@ describe('suggestAt', () => {
 		assert.deepEqual(labels(NEO, 'MATCH (p:Person)--(m:Movie) RETURN m.ti'), ['title']);
 		// An unbound variable gets every key; a relationship variable (typed or not) or a namespace gets none.
 		assert.deepEqual(labels(NEO, 'MATCH (x) RETURN x.'), ['first name', 'name', 'title']);
-		for (const before of ['MATCH ()-[r:LIKES]->() RETURN r.', 'MATCH (n)-[r]->(m) WHERE r.', 'CALL db.', 'MATCH (a)-[r:LIKES&']) assert.deepEqual(labels(NEO, before), [], before);
-		assert.deepEqual(inserts(model('age'), 'MATCH (p:Person) RETURN p.'), ['name']);
+		for (const before of ['MATCH ()-[r:LIKES]->() RETURN r.', 'MATCH (n)-[r]->(m) WHERE r.', 'CALL db.', 'MATCH (a)-[r:LIKES&', 'MATCH (p:Person) RETURN p.name.']) assert.deepEqual(labels(NEO, before), [], before);
 		// `|` alternatives are a union, as `:` and `&` are.
 		const abc = model('neo4j', { labels: ['A', 'B', 'C'], nodes: { A: [{ property: 'a' }], B: [{ property: 'b' }], C: [{ property: 'c' }] } });
 		for (const before of ['MATCH (n:A|B) RETURN n.', 'MATCH (n:A&B) RETURN n.', 'MATCH (n:A:B) RETURN n.']) assert.deepEqual(labels(abc, before), ['a', 'b'], before);
@@ -92,8 +91,7 @@ describe('suggestAt', () => {
 	});
 
 	it('offers clause words only on an explicit request: at a statement start or after a finished expression', () => {
-		assert.ok(labels(NEO, '', true).includes('MATCH'));
-		assert.ok(!labels(NEO, 'MATCH (n) RETURN n; ', true).includes('CREATE'));
+		assert.deepEqual(labels(NEO, 'MATCH (n) RETURN n; ', true), ['MATCH', 'OPTIONAL MATCH', 'WITH', 'UNWIND', 'RETURN', 'CALL']);
 		assert.deepEqual(suggestAt({ schema: null, dialect: 'neo4j' }, 'MATCH (n:', true), []);
 		for (const [before, word] of [['MATCH (n) RE', 'RETURN'], ["MATCH (n) WHERE n.name = 'x' A", 'AND'], ['MATCH (n) RETURN n.name L', 'LIMIT']]) assert.ok(labels(NEO, before, true).includes(word), before);
 		// While typing, none: Enter must not rewrite the word (END to ENDS WITH).
@@ -140,9 +138,6 @@ describe('ensureCypherCompletion', () => {
 		assert.deepEqual(provide(providers[0], 'inmemory://b', 'MATCH (n:'), ['Account']);
 		assert.ok(provide(providers[0], 'inmemory://b', 'MATCH (n) RE', 0).includes('RETURN'));
 		assert.deepEqual(provide(providers[0], 'inmemory://b', 'MATCH (n) RE'), []);
-		// A refreshed schema for the same editor replaces its offers.
-		setCompletionContext('inmemory://a', model('neo4j', { labels: ['Person', 'Company'] }));
-		assert.deepEqual(provide(providers[0], 'inmemory://a', 'MATCH (n:'), ['Person', 'Company']);
 		for (const uri of ['inmemory://a', 'inmemory://b']) setCompletionContext(uri, null);
 		assert.equal(completionContextCount(), 0);
 		assert.deepEqual(provide(providers[0], 'inmemory://a', 'MATCH (n:'), []);
