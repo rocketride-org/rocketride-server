@@ -315,15 +315,7 @@ The automated tests make no paid calls. To check renders by hand:
 2. Send one short line with talking_head, then with image, scene_video (720p draft, 5 s) and live.
 3. Each check costs well under one credit at those settings. Compare each receipt's `size_bytes` with the bytes received.
 
-## Upstream docs
-
-- [Masky developer portal](https://masky.ai/developer)
-- [Masky OpenAPI specification](https://masky.ai/api/docs/masky-openapi.json)
-
-<!-- ROCKETRIDE:GENERATED:PARAMS START -->
-<!-- ROCKETRIDE:GENERATED:PARAMS END -->
-
-## What it says about a stream it sends
+### What it says about a stream it sends
 
 A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
 node that sends the stream. Nothing in the engine requires any key, so a consumer
@@ -340,3 +332,11 @@ On `audio`, `video` or `image`, for whatever the provider returns:
 - `height` — pixel height; as the provider reports it
 - `format` — container or codec short name; for audio, `mp3`
 - `name` — a name for this output; the job id with the kind's extension, on the `audio` and `video` lanes. The image path sends none, so its name is derived from the object
+
+## Upstream docs
+
+- [Masky developer portal](https://masky.ai/developer)
+- [Masky OpenAPI specification](https://masky.ai/api/docs/masky-openapi.json)
+
+<!-- ROCKETRIDE:GENERATED:PARAMS START -->
+<!-- ROCKETRIDE:GENERATED:PARAMS END -->

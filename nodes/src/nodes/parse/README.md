@@ -44,10 +44,7 @@ reflection, such as the optional Aspose PDF parser, still extract the images;
 only sending them to the lane is skipped. Connect the `image` lane, for example
 to an OCR node, to receive them.
 
-<!-- ROCKETRIDE:GENERATED:PARAMS START -->
-<!-- ROCKETRIDE:GENERATED:PARAMS END -->
-
-## What it says about a stream it sends
+### What it says about a stream it sends
 
 A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
 node that sends the stream. Nothing in the engine requires any key, so a consumer
@@ -57,7 +54,7 @@ On `image`, `audio` or `video`, for each media stream it extracts from a documen
 
 - `source_mime` — the emitted stream's own mime type; the embedded stream, as Tika detected it
 - `container_mime` — the mime type of the document it was extracted from
-- `resource_name` — the name the stream had inside its container; absent when the container does not name it
+- `resource_name` — the name the stream had inside its container; the container's relationship id instead when it names no file, so this may be an id rather than a filename, and absent when it is neither
 - `origin` — how the stream came about; `extracted`, except on the path where a parser calls in with no media detail at all (the Aspose PDF parser): that `BEGIN` carries the stream's mime and its number and nothing else
 - `stream_index` — which stream of this object, on this lane, counting from 0; counted per lane across the whole document, embedded documents included
 - `width` — pixel width; as Tika reports it, absent when it does not
@@ -67,3 +64,6 @@ On `image`, `audio` or `video`, for each media stream it extracts from a documen
 - `sample_rate` — samples per second; as Tika reports it
 - `channels` — the channel layout as Tika names it, e.g. `Stereo`; a string, not a count
 - `format` — container or codec short name; as Tika reports it
+
+<!-- ROCKETRIDE:GENERATED:PARAMS START -->
+<!-- ROCKETRIDE:GENERATED:PARAMS END -->

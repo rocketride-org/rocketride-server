@@ -147,6 +147,25 @@ name without extension and `N` counts the object's frames — the same number as
 `chunkId`, so an object carrying several videos is numbered straight through
 and no two frames share a name. Omitted when the source has no name.
 
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On the `image` lane, for each frame it extracts:
+
+- `source_mime` — the emitted stream's own mime type; always `image/png`
+- `size` — the stream's byte length; always known: the frame is encoded before it is sent
+- `origin` — how the stream came about; always `extracted`
+- `stream_index` — which stream of this object, on this lane, counting from 0; the lane's own count, so it keeps counting if this node ever sends anything else
+- `width` — pixel width; best-effort: absent when the frame cannot be read
+- `height` — pixel height; best-effort: absent when the frame cannot be read
+- `name` — a name for this output; `<stem>.frame<N>.png`, from the video's own name or from the object; absent when nothing names either
+
+A description this node received is nested under `source`, with the object's identity
+keys removed. The chain goes as deep as the pipeline is long.
+
 ## Upstream docs
 
 - [Pillow documentation](https://pillow.readthedocs.io/)
@@ -180,22 +199,3 @@ and no two frames share a name. Omitted when the source has no name.
 
 [<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true" style="vertical-align:-0.15em;margin-right:0.35em"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> View source](https://github.com/rocketride-org/rocketride-server/tree/develop/nodes/src/nodes/frame_grabber)
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->
-
-## What it says about a stream it sends
-
-A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
-node that sends the stream. Nothing in the engine requires any key, so a consumer
-reads each one with a default. This is what this node sends.
-
-On the `image` lane, for each frame it extracts:
-
-- `source_mime` — the emitted stream's own mime type; always `image/png`
-- `size` — the stream's byte length; always known: the frame is encoded before it is sent
-- `origin` — how the stream came about; always `extracted`
-- `stream_index` — which stream of this object, on this lane, counting from 0; the lane's own count, so it keeps counting if this node ever sends anything else
-- `width` — pixel width; best-effort: absent when the frame cannot be read
-- `height` — pixel height; best-effort: absent when the frame cannot be read
-- `name` — a name for this output; `<stem>.frame<N>.png`, from the video's own name or from the object; absent when nothing names either
-
-A description this node received is nested under `source`, with the object's identity
-keys removed. The chain goes as deep as the pipeline is long.

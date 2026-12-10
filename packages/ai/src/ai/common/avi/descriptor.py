@@ -264,11 +264,29 @@ def _ext_for_mime(mime: Optional[str]) -> str:
 
 
 def _swap_ext(name: Optional[str], ext: str) -> Optional[str]:
-    """``a.b.png`` to ``a.b.<ext>``; the name unchanged when it has no extension."""
+    """
+    Set a name's extension: ``a.b.png`` to ``a.b.<ext>``, ``clip.frame0`` to
+    ``clip.frame0.<ext>``.
+
+    The test for whether the trailing dot-part IS an extension carries the weight here. A
+    name derived for one of many outputs ends in its ordinal rather than its type -
+    ``clip.frame0`` - and swapping that away collapses every frame of one video onto the
+    same name. So a trailing part is replaced only where it looks like an extension, short
+    and alphanumeric; otherwise it is kept and the new extension appended.
+
+    Args:
+        name (Optional[str]): The existing name, or None.
+        ext (str): The extension to set, with no leading dot.
+
+    Returns:
+        Optional[str]: The renamed string, or None when there was no name.
+    """
     if not name:
         return name
-    stem, dot, _old = name.rpartition('.')
-    return f'{stem}.{ext}' if dot else name
+    stem, dot, last = name.rpartition('.')
+    if dot and last.isalnum() and len(last) <= 5:
+        return f'{stem}.{ext}'
+    return f'{name}.{ext}'
 
 
 def derived_name(

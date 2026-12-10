@@ -39,6 +39,25 @@ The implementation runs MediaPipe Tasks on CPU/XNNPACK; it does not enable a GPU
 
 The node writes its text and image results only if the corresponding output lane has a listener. If a frame cannot be decoded, or face detection or writing the outputs fails, the node raises an error that names the cause, and the engine marks the object as failed: the image, or the whole video the frame came from. The task goes on with the next object. Output already written is not withdrawn, such as the faces JSON when only the annotated image fails, or other frames of the same video.
 
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On the `image` lane, for the annotated image, as JPEG:
+
+- `source_mime` — the emitted stream's own mime type; the mime this node encodes to
+- `size` — the stream's byte length; always known: the image is encoded before it is sent
+- `origin` — how the stream came about; always `extracted`
+- `stream_index` — one more than the number the inbound stream carried, because this node forwards that stream on and emits its own beside it. It is NOT a count of this lane's streams: with inbound streams 0 and 1 the lane carries 0 and 1 forwarded and 1 and 2 emitted, so the number 1 appears twice and a consumer cannot use it alone to tell two streams apart. When the inbound stream named no number — nothing requires it to — this node falls back to its own count of what it has emitted on this lane, starting at 0
+- `width` — pixel width; best-effort, read from the bytes
+- `height` — pixel height; best-effort, read from the bytes
+- `name` — a name for this output; the input's name, kept; else derived from the object
+
+A description this node received is nested under `source`, with the object's identity
+keys removed. The chain goes as deep as the pipeline is long.
+
 ## Upstream docs
 
 - [MediaPipe Tasks documentation](https://ai.google.dev/edge/mediapipe/solutions/vision/face_detector)
@@ -58,22 +77,3 @@ The node writes its text and image results only if the corresponding output lane
 
 [<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true" style="vertical-align:-0.15em;margin-right:0.35em"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> View source](https://github.com/rocketride-org/rocketride-server/tree/develop/nodes/src/nodes/face_detection)
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->
-
-## What it says about a stream it sends
-
-A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
-node that sends the stream. Nothing in the engine requires any key, so a consumer
-reads each one with a default. This is what this node sends.
-
-On the `image` lane, for the annotated image, as JPEG:
-
-- `source_mime` — the emitted stream's own mime type; the mime this node encodes to
-- `size` — the stream's byte length; always known: the image is encoded before it is sent
-- `origin` — how the stream came about; always `extracted`
-- `stream_index` — which stream of this object, on this lane, counting from 0; the number AFTER the stream this node passes through: the inbound stream is forwarded on, so two streams leave on this lane
-- `width` — pixel width; best-effort, read from the bytes
-- `height` — pixel height; best-effort, read from the bytes
-- `name` — a name for this output; the input's name, kept; else derived from the object
-
-A description this node received is nested under `source`, with the object's identity
-keys removed. The chain goes as deep as the pipeline is long.

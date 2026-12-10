@@ -300,6 +300,27 @@ def test_rename_ext_swaps_the_extension_on_a_copy():
     assert D.rename_ext(DocMetadata(objectId='o1', chunkId=0), 'txt').name is None
 
 
+@pytest.mark.parametrize(
+    ('name', 'renamed'),
+    [
+        ('BBC.frame0.png', 'BBC.frame0.txt'),  # a real extension is replaced
+        ('clip.frame0', 'clip.frame0.txt'),  # an ORDINAL is not an extension: it is kept
+        ('clip.frame1', 'clip.frame1.txt'),  # ...so two frames do not collapse onto one name
+        ('clip', 'clip.txt'),  # no dot at all: the extension is appended
+        ('my.video.file', 'my.video.txt'),  # short and alphanumeric, so it is an extension
+    ],
+)
+def test_renaming_keeps_a_trailing_part_that_is_not_an_extension(name, renamed):
+    """An output named for its ordinal keeps the ordinal.
+
+    ``embedding_video`` names its documents ``clip.frame0``, ``clip.frame1`` and so on, with
+    no extension, and the vision handler renames them to ``txt``. Replacing that trailing
+    part as though it were an extension gives every frame of one video the same name, and
+    the frames are then indistinguishable to whatever reads them.
+    """
+    assert D.rename_ext(DocMetadata(objectId='o1', chunkId=0, name=name), 'txt').name == renamed
+
+
 # ---------------------------------------------------------------------------
 # Sending a whole stream
 # ---------------------------------------------------------------------------
