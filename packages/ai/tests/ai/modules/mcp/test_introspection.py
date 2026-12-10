@@ -626,7 +626,6 @@ async def test_resolve_config_passes_provider_and_config_through(fake_engine):
         'paths': {'model': 'model'},
         'params': [],
         'paramKeys': [],
-        'envKeys': [],
     }
     registry = ToolRegistry()
     introspection.register(registry)
@@ -650,7 +649,6 @@ async def test_resolve_config_explains_per_call_parameters(fake_engine):
         'paths': {'maxEdge': 'maxEdge', 'model': 'model'},
         'params': [{'name': 'maxEdge', 'path': 'maxEdge', 'type': 'integer'}],
         'paramKeys': ['maxEdge'],
-        'envKeys': [],
     }
     registry = ToolRegistry()
     introspection.register(registry)
@@ -670,7 +668,6 @@ async def test_resolve_config_stays_quiet_without_parameters(fake_engine):
         'paths': {},
         'params': [],
         'paramKeys': [],
-        'envKeys': [],
     }
     registry = ToolRegistry()
     introspection.register(registry)

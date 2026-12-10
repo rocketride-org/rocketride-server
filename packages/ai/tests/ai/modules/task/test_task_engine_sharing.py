@@ -56,7 +56,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import rocketlib
-from rocketlib.config import ENV_PLACEHOLDER
 from rocketride import EVENT_TYPE
 from rocketride.types.task import TASK_STATE
 
@@ -126,25 +125,15 @@ PARAMS = {'prompt': ('instructions',)}
 TYPES = {bool: 'boolean', int: 'integer', float: 'number', str: 'string', list: 'array'}
 
 
-def _from_env(value: Any) -> bool:
-    """Whether a value holds a ``${ROCKETRIDE_*}`` placeholder, as ``ConfigView.env_keys`` counts one."""
-    if isinstance(value, str):
-        return ENV_PLACEHOLDER.search(value) is not None
-    if isinstance(value, (list, tuple)):
-        return any(_from_env(item) for item in value)
-    return False
-
-
 class _View:
     """The slice of a resolved ConfigView the server reads: values, param keys, paths, descriptors, overlay."""
 
     def __init__(self, provider, config):
-        """Defaults with the stored config on top; the keys set from the environment found as the resolver finds them."""
+        """Defaults with the stored config on top."""
         self._defaults = DEFAULTS[provider]
         self._values = {**self._defaults, **(config or {})}
         self.param_keys = frozenset(PARAMS.get(provider, ()))
         self.param_paths = self.param_keys
-        self.env_keys = frozenset(key for key, value in self._values.items() if _from_env(value))
 
     def to_dict(self):
         return dict(self._values)
@@ -396,16 +385,6 @@ def test_the_source_and_the_wiring_are_content(catalog):
     base = engine_content(_pipeline(), 'webhook_1', component_facts).content_hash
     assert engine_content(rewired, 'webhook_1', component_facts).content_hash != base
     assert engine_content(_pipeline(), 'prompt_1', component_facts).content_hash != base
-
-
-def test_placeholders_stay_unexpanded_in_the_resolved_config(catalog):
-    """The configuration identity holds the placeholder, so it never depends on whose env fills it."""
-    spec = _pipeline(instructions=['${ROCKETRIDE_TONE}'])
-    first = task_control.config_hash(engine_content(spec, 'webhook_1', component_facts))
-    again = task_control.config_hash(engine_content(copy.deepcopy(spec), 'webhook_1', component_facts))
-    assert again == first
-    other = engine_content(_pipeline(instructions=['friendly']), 'webhook_1', component_facts)
-    assert first != task_control.config_hash(other)
 
 
 def test_a_door_source_shares_and_a_self_driven_source_keeps_its_owner(catalog):
@@ -835,38 +814,32 @@ async def test_a_dormant_control_rejoins_without_a_database_question(catalog, en
 
 @pytest.mark.asyncio
 async def test_a_shared_engine_carries_no_user_identity_and_no_user_env(catalog, engines, monkeypatch, tmp_path):
-    """Plan 7.2: a shared engine starts as nobody, from the shape alone; env rides each control's open."""
+    """Plan 7.2: a shared engine starts as nobody, from the shape alone; its file's env section is empty."""
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
     ts = _server()
-    env_source = AsyncMock(return_value={'ROCKETRIDE_TONE': 'secret-of-a'})
-    import ai.account
-
-    monkeypatch.setattr(ai.account.account, 'get_merged_env', env_source)
     spec = _pipeline(instructions=['Be brief.'], parameters={'tone': 'prompt_1.instructions'})
     control = await _publish(ts, spec, user='user-a', pipelineTraceLevel='full')
     engine = control.task
 
-    assert engine.shared and engine._env_source is not env_source and await engine._env_source() == {}
+    assert engine.shared
     assert (engine.client_id, engine.team_id, engine.org_id, engine.address, engine.project_id) == ('', '', '', '', '')
     assert 'user-a' not in engine.id and control.address not in engine.id
     assert engine._pipelineTraceLevel == 'none' and engine._launch_args == {}
-    assert await engine._default_env(spec) == {}
 
-    task = engine._build_task(engine._pipeline, env={'ROCKETRIDE_TONE': 'secret-of-a'})
+    task = engine._build_task(engine._pipeline)
     written = task['config']['pipeline']
     assert task['config']['env'] == {}
     assert 'identity' not in task and 'storage' not in task
     assert written['project_id'] == '' and written['name'] is None and written['parameters'] == {}
     assert all(component['config'] == {} for component in written['components'])
-    assert 'secret-of-a' not in str(task) and 'docBrain' not in str(task) and 'Be brief.' not in str(task)
+    assert 'docBrain' not in str(task) and 'Be brief.' not in str(task)
 
     # Its own usage names nobody and writes no remainder debit (plan 15 item 21)
     identity = engine._metrics_identity()
     assert (identity['client_id'], identity['team_id'], identity['org_id']) == ('', '', '')
     assert identity['debit_remainder'] is False
 
-    # The control still carries its own environment to the engine on its open
-    env_source.assert_not_awaited()
+    # The control carries its own config to the engine on its open
     assert control.task is engine and control.address == 'acme.docBrain.webhook_1'
 
 
@@ -1624,7 +1597,7 @@ async def test_a_request_on_a_dormant_control_restarts_the_engine_under_the_same
 
 @pytest.mark.asyncio
 async def test_a_restart_carries_the_stopped_engines_shape(catalog, engines, clock):
-    """A private engine with a custom thread count restarts with the same key, threads and env source."""
+    """A private engine with a custom thread count restarts with the same key and threads."""
     ts = _server()
     control = await _start(ts, _pipeline(), user='user-a', threads=4, ttl=3600)
     stopped = control.task
@@ -1634,7 +1607,6 @@ async def test_a_restart_carries_the_stopped_engines_shape(catalog, engines, clo
 
     assert engine.engine_key == stopped.engine_key and not engine.shared
     assert engine._threads == 4
-    assert engine._env_source is stopped._env_source
     assert stopped.self_driven is False and engine.self_driven is False
 
 
@@ -2165,22 +2137,22 @@ async def test_a_restart_refuses_a_foreign_control_id(catalog, engines):
 
 
 @pytest.mark.asyncio
-async def test_a_deployment_revoked_while_a_restart_is_checked_releases_the_control(catalog, engines):
+async def test_a_deployment_revoked_while_a_restart_is_checked_releases_the_control(catalog, engines, monkeypatch):
     """A kill switch that lands during the restart's checks takes the control the way it takes every hold."""
     ts = _server()
     deployment = DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id='docBrain')
     run = await _start(ts, _pipeline(), user='user-a', run_kind='deploy', owner_kind='user', deployment=deployment)
     old_engine = run.task
-    resolve_env = ts._resolve_control_env
+    resolve = task_server.resolve_credentials
 
-    async def revoked_during_setup(control, chain):
-        """Resolve the environment, the kill switch landing first."""
+    async def revoked_during_setup(control, told=None, *, record=True):
+        """Resolve the credentials, the kill switch landing first."""
         # The kill switch lands while the new spec is checked
         await asyncio.sleep(0.05)  # a monotonic tick is 15 ms on Windows
         ts._deployment_revoked[deployment] = time.monotonic()
-        return await resolve_env(control, chain)
+        return await resolve(control, told, record=record)
 
-    ts._resolve_control_env = revoked_during_setup
+    monkeypatch.setattr(task_server, 'resolve_credentials', revoked_during_setup)
 
     conn = MagicMock()
     conn._account_info = _account('user-a')
@@ -2234,22 +2206,22 @@ async def test_a_control_whose_engine_is_stopping_is_passed_over_not_reused(cata
 
 
 @pytest.mark.asyncio
-async def test_a_control_stays_registered_and_reachable_while_its_restart_is_checked(catalog, engines):
+async def test_a_control_stays_registered_and_reachable_while_its_restart_is_checked(catalog, engines, monkeypatch):
     """An event in flight and a request naming its id both still find the control during the checks."""
     ts = _server()
     dev = await _start(ts, _pipeline(), user='user-a')
     seen = {}
-    resolve_env = ts._resolve_control_env
+    resolve = task_server.resolve_credentials
 
-    async def during_setup(control, chain):
-        """Resolve the environment, noting what the registry holds meanwhile."""
+    async def during_setup(control, told=None, *, record=True):
+        """Resolve the credentials, noting what the registry holds meanwhile."""
         # The new spec is being checked on a copy: the control itself is the
         # registered one of its id, untouched
         seen['registered'] = ts._task_control.get(dev.key) is dev
         seen['checked_on_a_copy'] = control is not dev
-        return await resolve_env(control, chain)
+        return await resolve(control, told, record=record)
 
-    ts._resolve_control_env = during_setup
+    monkeypatch.setattr(task_server, 'resolve_credentials', during_setup)
     conn = MagicMock()
     conn._account_info = _account('user-a')
     result = await ts.restart_task({'arguments': {'token': dev.control_id, 'pipeline': _pipeline()}}, conn=conn)
@@ -2945,9 +2917,9 @@ def test_no_engine_names_a_user(monkeypatch, tmp_path):
         assert 'identity' not in task_file and 'storage' not in task_file
 
 
-def _written(engine, pipeline=None, env=None):
+def _written(engine, pipeline=None):
     """Each component's config as ``engine``'s task file writes it, by id."""
-    task = engine._build_task(pipeline or engine._pipeline, env)
+    task = engine._build_task(pipeline or engine._pipeline)
     return {component['id']: component['config'] for component in task['config']['pipeline']['components']}
 
 
@@ -2971,37 +2943,37 @@ async def test_only_a_self_driven_engines_task_file_carries_config(catalog, engi
     for control in (private, shared):
         assert all(config == {} for config in _written(control.task).values())
     assert _written(scan.task) == {'prompt_1': {'instructions': ['dry']}, 'webhook_1': {}}
-    assert _written(scan.task) == scan.caller_config_by_id({})
+    assert _written(scan.task) == scan.caller_config_by_id()
 
     # The digest of what it wrote is kept for a restart or a join to compare with (R284); no other engine keeps one
-    assert scan.task.started_config == written_config_digest(scan.caller_config_by_id({}))
+    assert scan.task.started_config == written_config_digest(scan.caller_config_by_id())
     assert private.task.started_config is None and shared.task.started_config is None
 
 
 @pytest.mark.asyncio
-async def test_a_self_driven_engines_config_is_filled_with_the_values_its_start_loaded(
-    catalog, engines, deployments, monkeypatch, tmp_path
-):
-    """The placeholders take the values this start loaded (the launch line's env), not the control's earlier snapshot."""
+async def test_a_self_driven_engines_file_and_launch_line_carry_no_env(catalog, engines, monkeypatch, tmp_path):
+    """A self-driven engine's file writes its control's config as written; its launch line carries the egress alone.
+
+    No pipeline holds a ``${...}`` placeholder, so no start has a value to
+    fill one with: the file's env section is empty, and the line written to
+    the engine's stdin is ``{"v":1,"egress":...}`` with no env beside it.
+    """
+    import json
+
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
-    monkeypatch.setattr(deployments, 'get_merged_env', AsyncMock(return_value={'ROCKETRIDE_TONE': 'dry'}))
     ts = _server()
-    scan = await _start(ts, _pipeline(instructions=['${ROCKETRIDE_TONE}']), user='user-a', source='prompt_1')
-    assert scan.env == {'ROCKETRIDE_TONE': 'dry'}
+    scan = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a', source='prompt_1')
 
-    # The owner's stored value changed between the control's resolve and the engine's start
     line = LaunchLine()
-    task = scan.task._build_task(scan.task._pipeline, {'ROCKETRIDE_TONE': 'warm'}, line=line)
+    egress = {'host': '127.0.0.1', 'port': 5600, 'token': 'launch-token'}
+    task = scan.task._build_task(scan.task._pipeline, egress=egress, line=line)
     written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
-    assert written['prompt_1'] == {'instructions': ['warm']}
-    # The loaded values ride the launch line; the file's env is empty (R293)
-    assert line.env == {'ROCKETRIDE_TONE': 'warm'}
+    assert written['prompt_1'] == {'instructions': ['Be brief.']}
     assert task['config']['env'] == {} and task['launchLine'] == 1
-
-    # The spec the engine keeps, and the control's own config, still hold the placeholder
-    stored = {component['id']: component['config'] for component in scan.task._pipeline['components']}
-    assert stored['prompt_1'] == {'instructions': ['${ROCKETRIDE_TONE}']}
-    assert scan.config[scan.index_map.to_index('prompt_1')] == {'instructions': ['${ROCKETRIDE_TONE}']}
+    # The file keeps the addresses; the token rides the line, and the line holds nothing else
+    assert task['egress'] == {'host': '127.0.0.1', 'port': 5600}
+    assert json.loads(line.encode()) == {'v': 1, 'egress': egress}
+    assert not hasattr(line, 'env')
 
 
 @pytest.mark.asyncio
@@ -3082,20 +3054,14 @@ def test_an_engine_key_names_its_control_only_when_its_source_drives_itself():
 
 
 @pytest.mark.asyncio
-async def test_start_task_builds_an_owner_qualified_engine_with_the_owners_env(catalog, engines, monkeypatch):
-    """A @spec engine is its owner's: the owner's client id, trace level and environment chain (plan 6.2)."""
-    import ai.account
-
-    asked = []
-
-    async def merged(user_id, org_id, team_id):
-        asked.append((user_id, org_id, team_id))
-        return {'ROCKETRIDE_TONE': 'secret-of-a'}
-
-    monkeypatch.setattr(ai.account.account, 'get_merged_env', merged)
+async def test_start_task_builds_an_owner_qualified_engine_and_lists_a_requests_env_as_ignored(catalog, engines):
+    """A @spec engine is its owner's (client id, trace level); an ``env`` the call sends fills and refuses nothing."""
     ts = _server()
-    request = {'command': 'execute', 'arguments': {'pipeline': _pipeline(), 'pipelineTraceLevel': 'full'}}
-    await ts.start_task(
+    request = {
+        'command': 'execute',
+        'arguments': {'pipeline': _pipeline(), 'pipelineTraceLevel': 'full', 'env': {'ROCKETRIDE_MINE': 'x'}},
+    }
+    result = await ts.start_task(
         request,
         MagicMock(),
         client_id='user-a',
@@ -3103,17 +3069,16 @@ async def test_start_task_builds_an_owner_qualified_engine_with_the_owners_env(c
         team_id='team-1',
         org_id='org-1',
         developer_id='acme',
-        caller_env={'ROCKETRIDE_MINE': 'x'},
     )
     (control,) = ts._task_control.values()
     engine = control.task
 
     assert not engine.shared and engine.client_id == 'user-a'
     assert engine._pipelineTraceLevel == 'full' and control.trace_level == 'full'
-    # One chain: the engine's default is the owner's org, home team and user,
-    # with the @spec call's own values on top
-    assert await engine._env_source() == {'ROCKETRIDE_TONE': 'secret-of-a', 'ROCKETRIDE_MINE': 'x'}
-    assert asked == [('user-a', 'org-1', 'team-1')]
+    # The env is listed, never applied: neither the control nor its engine keeps one
+    assert result['converged'] == 'started' and result['ignored'] == ['env']
+    assert not hasattr(control, 'env') and not hasattr(engine, 'env')
+    assert 'ROCKETRIDE_MINE' not in str(engine._build_task(engine._pipeline))
 
 
 def test_metrics_accumulate_per_trace_for_their_own_control():
@@ -3227,9 +3192,6 @@ class _Deployments:
 
     async def get_developer_id(self, org_id):
         return next((dev for dev, org in self.developer_orgs.items() if org == org_id), None)
-
-    async def get_merged_env(self, user_id, org_id, team_id):
-        return {}
 
 
 @pytest.fixture
@@ -3651,27 +3613,29 @@ async def test_a_crashed_request_response_engine_waits_for_a_request(catalog, en
 
 
 @pytest.mark.asyncio
-async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_its_hold(catalog, engines, clock):
+async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_its_hold(
+    catalog, engines, clock, monkeypatch
+):
     """A request on the dormant control during the restart's checks moves its hold; the restart keeps that hold."""
     ts = _server()
     dev = await _start(ts, _pipeline(), user='user-a', ttl=3600)
     stopped = dev.task
     await _idle_out(ts, clock)
     assert dev.dormant
-    resolve_env = ts._resolve_control_env
+    resolve = task_server.resolve_credentials
     moved = {}
 
-    async def during_setup(control, chain):
-        """Resolve the environment, a request restarting the dormant engine first."""
+    async def during_setup(control, told=None, *, record=True):
+        """Resolve the credentials, a request restarting the dormant engine first."""
         # An id-based request reaches the dormant control while its restart
         # is checked: ensure_engine starts the key again and the control's
         # hold moves onto the replacement engine
         if not moved:
             moved['engine'] = await ts.ensure_engine(dev)
             assert dev.task is moved['engine'] and moved['engine'] is not stopped
-        return await resolve_env(control, chain)
+        return await resolve(control, told, record=record)
 
-    ts._resolve_control_env = during_setup
+    monkeypatch.setattr(task_server, 'resolve_credentials', during_setup)
     conn = MagicMock()
     conn._account_info = _account('user-a')
     result = await ts.restart_task({'arguments': {'token': dev.control_id, 'pipeline': _pipeline()}}, conn=conn)
@@ -3695,21 +3659,21 @@ async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_i
 async def test_a_dormant_controls_restart_asks_the_pre_launch_refusal_again(
     catalog, engines, clock, deployments, monkeypatch, hosted
 ):
-    """Item 9: ensure_engine refuses, in Step 7's words, a dormant control whose values now fill a placeholder with
-    the engine's $ENV[...] macro, before it starts an engine or takes a hold, on every engine, self-hosted included.
+    """Item 9: ensure_engine refuses, in Step 7's words, a dormant control whose spec holds the engine's $ENV[...]
+    macro, before it starts an engine or takes a hold, on every engine, self-hosted included.
 
-    The control's values are set by hand: ensure_engine itself reloads none (``control.env`` is set by
-    ``_build_spec`` and by a restart's ``apply``), so the check reads the rules (hosted or not, the engine's
-    environment, the node definitions) as they are when the engine starts again.
+    The spec is changed by hand, standing for a control admitted before the rule: ensure_engine reads the spec
+    as written and the rules (hosted or not, the engine's environment, the node definitions) as they are when
+    the engine starts again.
     """
-    monkeypatch.setattr(deployments, 'get_merged_env', AsyncMock(return_value={'ROCKETRIDE_TONE': 'dry'}))
     ts = _server()
-    control = await _start(ts, _pipeline(instructions=['${ROCKETRIDE_TONE}']), user='user-a', ttl=3600)
+    control = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a', ttl=3600)
     stopped = control.task
     await _idle_out(ts, clock)
     assert control.dormant
 
-    control.env = {'ROCKETRIDE_TONE': '$ENV[ROCKETRIDE_OPENAI_KEY]'}
+    prompt = next(component for component in control.pipeline['components'] if component['id'] == 'prompt_1')
+    prompt.setdefault('config', {})['instructions'] = ['$ENV[ROCKETRIDE_OPENAI_KEY]']
     monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: hosted)
 
     with pytest.raises(ValueError, match=r'prompt_1: config\.instructions\[0\] holds \$ENV\[\.\.\.\]'):

@@ -1,5 +1,5 @@
 {
-	"comment": "A store node's stored endpoint key pin, checked at a run against its services file's stateKeyRule: for each case, the pin the node holds in its stateKey setting, the store patterns state_key.pin_store gives for it, and the key task_credentials.fill_state_key gives on the case's connection (null: the connection is for another store). storeless is the same pin without its store (a key set from a ${ROCKETRIDE_*} variable); forged is the pin with store patterns of the author's own making, which the rule refuses. The values were taken from the server's code before the rule moved out of the services files' legacy section, so the move changes no key and no store. The cases are those of state_key_cases.json, by name.",
+	"comment": "A store node's stored endpoint key pin, checked at a run against its services file's stateKeyRule: for each case, the pin the node holds in its stateKey setting, the store patterns state_key.pin_store gives for it, and the key task_credentials.fill_state_key gives on the case's connection (null: the connection is for another store). storeless is the same pin without its store, which takes the store the rule makes from its key (state_key.pin_store); forged is the pin with store patterns of the author's own making, which the rule refuses. The values were taken from the server's code before the rule moved out of the services files' legacy section, so the move changes no key and no store. The cases are those of state_key_cases.json, by name.",
 	"cases": [
 		{
 			"name": "aws with no url: the public endpoint",
@@ -44,7 +44,7 @@
 			}
 		},
 		{
-			"name": "aws with its access key from ROCKETRIDE_AWS_ACCESS_KEY",
+			"name": "aws in eu-west-1 with its access key written",
 			"service": "aws",
 			"connection": {
 				"type": "s3",

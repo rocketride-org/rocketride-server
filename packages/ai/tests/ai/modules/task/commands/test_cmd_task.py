@@ -203,10 +203,6 @@ async def test_on_execute_ignores_client_team_override(monkeypatch):
     cannot choose which team a run is billed/authorized/secret-resolved under.
     The run proceeds under the session's default team.
     """
-    from ai.account import account as account_mod
-
-    monkeypatch.setattr(account_mod, 'get_merged_env', AsyncMock(return_value={}))
-
     organization = {'id': 'org-1', 'teams': [{'id': 'team-1'}, {'id': 'team-target'}]}
     server = MagicMock()
     server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
@@ -227,12 +223,6 @@ async def test_on_execute_accepts_team_id_matching_session_team(monkeypatch):
     dispatch sends teamId = the synthesized devTeam) and task.control is
     verified on that team.
     """
-    from ai.account import account as account_mod
-
-    # The check passes, so execution continues into the secret merge —
-    # stub it out so the test never depends on the ambient account backend.
-    monkeypatch.setattr(account_mod, 'get_merged_env', AsyncMock(return_value={}))
-
     server = MagicMock()
     server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=_account_info(dev_team='team-1'), server=server)
@@ -243,28 +233,20 @@ async def test_on_execute_accepts_team_id_matching_session_team(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_on_execute_foreign_team_secrets_resolve_to_dev_team(monkeypatch):
-    """A foreign teamId is ignored, so the env/secret merge resolves the
-    SESSION's default team — never the client-supplied one. This closes the
-    cross-team secret-exfiltration hole by construction: a client cannot point
-    the merge at another team at all.
+async def test_on_execute_foreign_team_resolves_to_dev_team():
+    """A foreign teamId is ignored, so the run's team and its team layer are
+    the SESSION's default team — never the client-supplied one: a client
+    cannot point the run at another team at all.
     """
-    from ai.account import account as account_mod
-
-    merged_env = AsyncMock(return_value={})
-    monkeypatch.setattr(account_mod, 'get_merged_env', merged_env)
-
     server = MagicMock()
     server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=_account_info(dev_team='team-1'), server=server)
 
     await TaskCommands.on_execute(conn, {'arguments': {'teamId': 'team-foreign'}})
 
-    # The control's environment chain (resolved by start_task, plan 6.2) has
-    # the session's home team as its team layer, never the foreign one.
+    # The session's home team is the run's team layer, never the foreign one
     kwargs = server.start_task.await_args.kwargs
     assert (kwargs['team_id'], kwargs['env_team']) == ('team-1', 'team-1')
-    merged_env.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -273,12 +255,6 @@ async def test_on_execute_run_kind_cannot_be_spoofed_via_dap(monkeypatch):
     from the trusted in-process dispatch attributes, so a remote client can
     never write into the deploy continuum or claim a scheduled trigger.
     """
-    from ai.account import account as account_mod
-
-    # The dev path merges the user env layer — stub it out so the test
-    # never depends on the ambient account backend.
-    monkeypatch.setattr(account_mod, 'get_merged_env', AsyncMock(return_value={}))
-
     server = MagicMock()
     server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=_account_info(), server=server)
@@ -296,7 +272,8 @@ async def test_on_execute_run_kind_cannot_be_spoofed_via_dap(monkeypatch):
 async def test_on_execute_trusted_attributes_classify_deploy_runs(monkeypatch):
     """The in-process dispatch sets the run's row of the rung table on its
     connection (plan 8.3); on_execute forwards it to start_task whole: an
-    unattended team run has no user layer, no caller and no caller env.
+    unattended team run has no user layer and no caller. A request's env is
+    passed to nothing.
     """
     from ai.modules.task.task_control import unattended_attribution
 
@@ -319,39 +296,27 @@ async def test_on_execute_trusted_attributes_classify_deploy_runs(monkeypatch):
         'org-1',
     )
     assert (kwargs['caller_id'], kwargs['env_team']) == ('', 'team-1')
-    assert 'caller_env' not in kwargs
+    assert not {'env', 'caller_env', 'apply_env'} & set(kwargs)
     conn.verify_team_permission.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_on_execute_hands_the_task_a_loader_not_the_values(monkeypatch):
-    """on_execute decrypts nothing itself: the server's ONE chain loads the
-    values at each (re)start, so they are current and not kept on the task.
-    Caller ROCKETRIDE_* values still override the saved ones.
+async def test_on_execute_passes_a_requests_env_to_nothing():
+    """An older client's env is applied to nothing: on_execute builds no caller env and asks for no in-place apply.
+
+    The request goes to start_task as sent, which lists ``env`` in its reply's ``ignored``
+    (``TaskServer.start_task``).
     """
-    from ai.account import account as account_mod
-    from ai.modules.task.task_server import TaskServer
-
-    merged = AsyncMock(side_effect=[{'ROCKETRIDE_A': 'v1', 'ROCKETRIDE_B': 'saved'}, {'ROCKETRIDE_A': 'v2'}])
-    monkeypatch.setattr(account_mod, 'get_merged_env', merged)
-
     server = MagicMock()
     server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=_account_info(), server=server)
+    request = {'arguments': {'pipeline': {'components': []}, 'env': {'ROCKETRIDE_B': 'caller', 'OTHER': 'x'}}}
 
-    await TaskCommands.on_execute(
-        conn,
-        {'arguments': {'pipeline': {'components': []}, 'env': {'ROCKETRIDE_B': 'caller', 'OTHER': 'x'}}},
-    )
+    await TaskCommands.on_execute(conn, request)
 
     kwargs = server.start_task.await_args.kwargs
-    assert 'env' not in kwargs and 'env_source' not in kwargs
-    assert kwargs['caller_env'] == {'ROCKETRIDE_B': 'caller'}
-    merged.assert_not_awaited()
-
-    chain = TaskServer._env_chain(kwargs['org_id'], kwargs['env_team'], kwargs['user_id'], kwargs['caller_env'])
-    assert await chain() == {'ROCKETRIDE_A': 'v1', 'ROCKETRIDE_B': 'caller'}
-    assert await chain() == {'ROCKETRIDE_A': 'v2', 'ROCKETRIDE_B': 'caller'}
+    assert not {'env', 'env_source', 'caller_env', 'apply_env'} & set(kwargs)
+    assert server.start_task.await_args.args[0] is request
 
 
 @pytest.mark.asyncio
@@ -1260,15 +1225,12 @@ def test_store_commands_init_builds_subcommand_dispatch_table():
 
 @pytest.mark.asyncio
 async def test_on_execute_never_exposes_server_settings_to_sys_admin(monkeypatch):
-    """Server RR_* settings are never a placeholder layer, even for sys.admin.
+    """A run is handed no environment at all, even a sys.admin's: no server RR_* setting rides into it.
 
-    A pipeline an admin runs could otherwise write ${ROCKETRIDE_<setting>}
-    into any node config and read the server's internal secrets.
+    No pipeline takes a ``${...}`` placeholder, so there is no layer of values for a setting to reach a node
+    config through.
     """
-    from ai.account import account as account_mod
-
     monkeypatch.setenv('RR_TEST_INTERNAL_SECRET', 'must-not-leak')
-    monkeypatch.setattr(account_mod, 'get_merged_env', AsyncMock(return_value={'ROCKETRIDE_SAVED': 'ok'}))
 
     account = _account_info(dev_team='team-1')
     account.sysPermissions = ['sys.admin']
@@ -1278,12 +1240,9 @@ async def test_on_execute_never_exposes_server_settings_to_sys_admin(monkeypatch
 
     await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
 
-    from ai.modules.task.task_server import TaskServer
-
-    kwargs = server.start_task.await_args.kwargs
-    env = await TaskServer._env_chain(kwargs['org_id'], kwargs['env_team'], kwargs['user_id'], kwargs['caller_env'])()
-    assert env == {'ROCKETRIDE_SAVED': 'ok'}
-    assert 'must-not-leak' not in env.values()
+    call = server.start_task.await_args
+    assert not {'env', 'env_source', 'caller_env', 'apply_env'} & set(call.kwargs)
+    assert 'must-not-leak' not in repr(call)
 
 
 # ---------------------------------------------------------------------------
