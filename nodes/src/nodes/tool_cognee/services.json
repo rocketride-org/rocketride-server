@@ -36,8 +36,9 @@
 		"cognee.caCertificate": {
 			"type": "string",
 			"title": "CA certificate (optional)",
-			"description": "The PEM certificate of the CA that issued your Cognee server's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
-			"format": "textarea"
+			"description": "The PEM certificate of the CA that issued your Cognee server's own certificate, for a server behind a private CA or with a self-signed certificate. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
 		},
 		"cognee.dataset": {
 			"type": "string",
@@ -116,37 +117,6 @@
 			{
 				"name": "Config validation with placeholder credentials",
 				"text": "test"
-			}
-		]
-	},
-	//
-	// Optional:
-	//		A pipe saved with a URL and a key converts: the key is dropped with
-	//		a warning (a person chooses a connection for the node), and the
-	//		server's URL it stored is named, so the connection chosen is one
-	//		for that server. The profile is the old node's, as it was; its URL
-	//		and key go with "dropped".
-	//
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Cognee",
-				"base_url": "http://localhost:8000",
-				"api_key": "",
-				"dataset": "main",
-				"allow_dataset_override": false,
-				"search_type": "GRAPH_COMPLETION_DECOMPOSITION",
-				"top_k": 15,
-				"request_timeout": 120
-			}
-		},
-		"dropped": ["api_key", "base_url"],
-		"warn": [
-			{
-				"key": "base_url",
-				"message": "this pipe used the Cognee server {value}: choose a Cognee connection with that server's URL for this node in Settings > Agent Connections"
 			}
 		]
 	}

@@ -678,7 +678,32 @@ public:
 
         if (m_pjson->isArray()) {
             // Get the index
-            auto index = getIndex(key);
+            const auto index = getIndex(key);
+
+            // AN INDEX PAST THE END APPENDS, AND ONLY ONE PAST IT. The
+            // siblings decide this, not a preference: `insert` at size()
+            // appends, and `delitem` and `remove` both refuse an index at
+            // or beyond size() with "list index out of range". So the one
+            // position that is not yet there but is reachable in one step
+            // is size() itself, and anything beyond that is refused.
+            //
+            // IT USED TO FILL THE GAP, and that is the fault being removed.
+            // `resize(index + 1)` looks like it writes nulls up to the
+            // index; jsoncpp's resize materialises only `[newSize - 1]`
+            // (jsonCpp.cpp Value::resize), so the indices in between were
+            // never STORED. The array then reported a size that counted
+            // positions it did not hold, and every reader after it met a
+            // hole: `removeIndex` returns false for an unstored index, so a
+            // delete reported success and removed nothing, and reading a
+            // hole through the non-const operator[] created it, so merely
+            // walking such an array materialised a null per hole.
+            //
+            // Refusing is better than filling honestly: a write to index
+            // 999,999 of a two-element array is a mistake in the caller,
+            // and a million nulls is not what it meant
+            const auto size = m_pjson->size();
+            if (index > size)
+                throw std::invalid_argument("list index out of range");
 
             // Create a value
             auto item = json::Value();
@@ -686,16 +711,36 @@ public:
             // Get the items value
             setJsonValue(item, value);
 
-            // Ensure the array has all the indices up to and including 'index'
-            unsigned currentSize = m_pjson->size();
-            if (index >= currentSize) {
-                // If the array is smaller than 'index', add null values to fill
-                // the gap
-                m_pjson->resize(index + 1);
-            }
+            // THE SIZE IS READ AGAIN, because the conversion above RAN
+            // PYTHON: setJsonValue takes py::str of every key of a dict
+            // (IJson.cpp), which runs that key's __str__, and such a __str__
+            // can change this very array. The size taken before the
+            // conversion is then stale, `index == size` picks append, and
+            // the value lands at the array's new end - one slot late, with
+            // the requested index keeping whatever the callback put there.
+            //
+            // Deciding on the size as it is NOW puts the value at the index
+            // that was asked for: the array grew, so the index is in range,
+            // and the assignment replaces. The refusal above stays where it
+            // is, before the conversion, so an out-of-range index is still
+            // refused without running the value's conversion at all - and it
+            // is asked again here, because the array may also have SHRUNK
+            const auto now = m_pjson->size();
+            if (index > now)
+                throw std::invalid_argument("list index out of range");
 
-            // Save it
-            (*m_pjson)[index] = item;
+            // Save it: in range it replaces, at size() it appends, and
+            // either way the array stays dense
+            if (index == now)
+                m_pjson->append(_mv(item));
+            else
+                (*m_pjson)[index] = _mv(item);
+
+            // AND IT RETURNS. This fell through to the throw below, so
+            // every assignment by index wrote its value and then raised
+            // "Invalid type" - the object branch above has always returned,
+            // and this one never did
+            return;
         }
 
         throw std::invalid_argument("Invalid type");

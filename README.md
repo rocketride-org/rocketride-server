@@ -64,7 +64,7 @@ _Drop pipelines into any Python or TypeScript app with a few lines of code, no i
 </tr>
 <tr>
 <td valign="top" align="left"><strong>Want to contribute?</strong><br/><br/>Claim an issue with one comment, add a node in Python, or fix the docs you're reading.<br/><br/><a href="#contributing"><strong>Contributing →</strong></a></td>
-<td valign="top" align="left"><strong>Want to run it without ops?</strong><br/><br/>We operate the engine; your <code>.pipe</code> runs unchanged, with nothing to provision.<br/><br/><a href="#rocketride-cloud-now-live"><strong>RocketRide Cloud →</strong></a></td>
+<td valign="top" align="left"><strong>Want to run it without ops?</strong><br/><br/>We operate the engine; your <code>.pipe</code> uses the same format, with nothing to provision.<br/><br/><a href="#rocketride-cloud-now-live"><strong>RocketRide Cloud →</strong></a></td>
 </tr>
 </table>
 
@@ -92,6 +92,14 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 | **Rocket Builder**                | Drag, connect, and configure nodes visually, no boilerplate. Real-time observability tracks token usage, LLM calls, latency, and execution. Pipelines are portable `.pipe` JSON, version-controllable, shareable, and runnable anywhere. |
 | **Zero Dependency Headaches**     | Python environments, C++ toolchains, Java/Tika, and all node dependencies managed automatically. Clone, build, run, no manual setup.                                                                                                |
 | **One-Click Deploy**              | Run on Docker, on-prem, or [RocketRide Cloud](https://cloud.rocketride.ai/). Production-ready architecture from day one, not retrofitted from a demo.                                                                               |
+
+## What you should know before choosing RocketRide
+
+- **Engine:** pipelines run in a separate engine process; the VS Code extension starts one, `docker run` or RocketRide Cloud host it.
+- **Agents:** they plan, call tools and hand off to other agents. Not yet: resuming after the engine stops, or pausing for a person ([How agents run](https://docs.rocketride.ai/concepts/how-agents-run)).
+- **Portable:** a `.pipe` file uses the same format locally, self-hosted and on Cloud; a few nodes work on only one side ([Portability](https://docs.rocketride.ai/operate/portability)).
+- **Webhooks:** one request, one answer, no retries; read failures in the response body.
+- **Testing, debugging, status:** [pytest guide](https://docs.rocketride.ai/guides/testing-pipelines), [debugging](https://docs.rocketride.ai/guides/debugging), [versioning](https://docs.rocketride.ai/support/versioning-and-stability), [CHANGELOG](CHANGELOG.md).
 
 ## Quick Start
 
@@ -267,7 +275,7 @@ Repo-wide contributor rules live in [AGENTS.md](AGENTS.md).
 **Good places to start**
 
 - **Claim an issue with one comment.** Comment `/assign` on any open issue and it's yours. No permissions or membership needed.
-- **Good first issues** are labelled [`good first issue`](https://github.com/rocketride-org/rocketride-server/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22); `help wanted` marks bigger ones we'd like a hand with.
+- **Good first issues** are labeled [`good first issue`](https://github.com/rocketride-org/rocketride-server/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22); `help wanted` marks bigger ones we'd like a hand with.
 - **Add a node.** Every node is a small Python package under [`nodes/src/nodes/`](nodes/src/nodes). A new provider, tool, or store makes a good first contribution. Guide: [Adding a New Node](docs/development/nodes/index.md#adding-a-new-node).
 - **Fix what you just read.** Docs PRs are welcome, including this README.
 
@@ -291,8 +299,8 @@ _Let us handle the infrastructure, or own every layer._
 <td width="50%" valign="top" align="left"><strong>ON-PREM</strong></td>
 </tr>
 <tr>
-<td valign="top" align="left"><strong>Let us run it, zero ops</strong><br/><br/>The fastest way to get started. We operate the engine; you point a client at the endpoint and build. The same <code>.pipe</code> file runs unchanged, with no infrastructure to provision, from prototype to production.</td>
-<td valign="top" align="left"><strong>Run it yourself, free</strong><br/><br/>Docker, on-prem, or local. Full control and data residency. Open source, MIT, no lock-in, ever.</td>
+<td valign="top" align="left"><strong>Let us run it, zero ops</strong><br/><br/>The fastest way to get started. We operate the engine; you point a client at the endpoint and build. The same <code>.pipe</code> format works here, with no infrastructure to provision, from prototype to production.</td>
+<td valign="top" align="left"><strong>Run it yourself, free</strong><br/><br/>Docker, on-prem, or local. Full control and data residency. Open source, MIT, self-hostable, with pipelines in portable JSON.</td>
 </tr>
 <tr>
 <td align="center"><a href="https://cloud.rocketride.ai/"><strong>Get Started</strong></a></td>
@@ -347,7 +355,7 @@ ROCKETRIDE_APIKEY=your-api-key
 
 <p>
 <strong>Run the very same engine yourself, wherever your data lives.</strong><br/>
-Docker, on-premises, or a local process in your IDE. Full control, full data residency, and zero lock-in. The exact <code>.pipe</code> you build on Cloud runs unchanged on your own hardware.
+Docker, on-premises, or a local process in your IDE. Full control, full data residency, and portable pipelines. The <code>.pipe</code> format you build on Cloud runs on your own hardware (see <a href="https://docs.rocketride.ai/operate/portability">Portability and licensing</a>).
 </p>
 
 </div>
@@ -359,7 +367,7 @@ Docker, on-premises, or a local process in your IDE. Full control, full data res
 </tr>
 <tr>
 <td valign="top" align="left"><strong>Runs anywhere</strong><br/><br/>Docker, on-premises, bare metal, or local. Scale out to a cluster with the Helm chart when you need to.</td>
-<td valign="top" align="left"><strong>The same C++ engine</strong><br/><br/>Identical multithreaded runtime and execution semantics as Cloud. Move a pipeline between them anytime.</td>
+<td valign="top" align="left"><strong>The same C++ engine</strong><br/><br/>Identical multithreaded runtime and execution semantics as Cloud. Move a pipeline between them; a few nodes work on only one side.</td>
 </tr>
 </table>
 

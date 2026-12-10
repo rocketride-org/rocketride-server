@@ -363,6 +363,29 @@ def _constraints_args(constraints_path: str, exe_dir: str) -> list[str]:
     return []
 
 
+#: How every uv install the engine runs places a package's files: copied out of uv's cache, never linked to it.
+_UV_LINK_MODE_ARGS = ['--link-mode', 'copy']
+
+
+def _link_mode_args() -> list[str]:
+    """
+    ``--link-mode copy`` for a uv install: the engine's site-packages never shares a file with uv's cache.
+
+    uv links an install's files to its own cache by default (hardlinks on
+    Windows and Linux, copy-on-write clones on macOS). A hardlinked file has
+    two names and one content, so anything that later writes the file in
+    place, a copy of another engine's packages over this one included, also
+    rewrites the cache entry, and every later install of that version, by any
+    engine on the machine, gets the rewritten files. Copying costs the disk of
+    a second copy and the time to write it; the cache is unchanged by anything
+    done to an installed file.
+
+    Returns:
+        The arguments to add to a ``uv pip install`` or ``uv pip sync``.
+    """
+    return list(_UV_LINK_MODE_ARGS)
+
+
 def _get_overrides_path() -> str:
     """Path of the combined overrides file in the engine cache."""
     return os.path.join(engine_cache_dir(), 'overrides-combined.txt')
@@ -926,9 +949,16 @@ def _file_lines(path: str, seen: Optional[set] = None) -> list[str]:
     for line in raw:
         include = _INCLUDE_DIRECTIVE.match(line)
         if include:
-            target = include.group(1) or include.group(2) or include.group(3)
-            if '://' not in target:
-                lines.extend(_file_lines(os.path.join(os.path.dirname(path), target), seen))
+            target = _expand_env(include.group(1) or include.group(2) or include.group(3))
+            local = os.path.join(os.path.dirname(path), target)
+            if '://' not in target and os.path.isfile(local):
+                lines.extend(_file_lines(local, seen))
+            elif '://' not in target:
+                # A local include that is not there cannot be covered by anything: kept as its own line, so the
+                # check fails naming it and an install resolves the file (and meets the missing include) itself
+                normalized = _normalize_line(line)
+                if normalized is not None:
+                    lines.append(normalized)
             else:
                 # A remote include cannot be read without fetching it: kept as its own line, so the lock
                 # covers it only if it was resolved with it, and an install resolves it rather than trusting the lock
@@ -1710,6 +1740,7 @@ def _converge_installed(lock: ConstraintsLock, constraints_path: str) -> None:
         os.path.relpath(constraints, exe_dir),
         '--excludes',
         os.path.relpath(_write_excludes_file(), exe_dir),
+        *_link_mode_args(),
     ]
     args.extend(_write_excludes_args(hook_excludes, exe_dir))
     args.extend(_override_args(exe_dir))
@@ -1777,7 +1808,13 @@ def _constraints_for_uncovered(lock: ConstraintsLock, requirements: str, uncover
     exe_dir = _get_executable_dir()
     # The key names the lock text the cached body is built from, not the file as it is now
     lock_digest = hashlib.md5(lock.text.encode('utf-8')).hexdigest()
-    parts = [lock_digest, _file_digest(_get_overrides_path()), *uncovered]
+    # THE LINES AS THEY WILL BE READ, with each line's ``${VAR}`` put in: two
+    # values of one variable leave the raw lines byte-identical, so a key over
+    # those alone served both values the same cached resolve and the install
+    # was built against whichever one resolved first. uv still receives the
+    # RAW lines in the file written below - it does its own expansion, and
+    # that is the text it must see - so this expansion is for the key only.
+    parts = [lock_digest, _file_digest(_get_overrides_path()), *(_expand_env(line) for line in uncovered)]
     digest = hashlib.md5('\0'.join(parts).encode('utf-8')).hexdigest()[:16]
     result_path = os.path.join(cache_dir, f'constraints-{digest}.txt')
     if os.path.exists(result_path):
@@ -1857,6 +1894,28 @@ def _lock_inputs() -> tuple[list[str], list[str]]:
     return req_files, override_files
 
 
+def _uv_version() -> str:
+    """
+    The version of the uv this engine runs, from ``uv --version``; '' when it cannot be read.
+
+    Returns:
+        ``0.11.25`` for ``uv 0.11.25 (...)``, or ''.
+    """
+    try:
+        result = subprocess.run(
+            [_uv_abs_path(), '--version'],
+            capture_output=True,
+            text=True,
+            check=False,
+            encoding='utf-8',
+            errors='replace',
+        )
+    except OSError:
+        return ''
+    match = re.match(r'^uv\s+(\S+)', (result.stdout or '').strip())
+    return match.group(1) if result.returncode == 0 and match else ''
+
+
 def refresh_lock(output_path: str) -> None:
     """
     Resolve the constraints lock and write it to ``output_path``: the only step that ever moves it.
@@ -1875,6 +1934,14 @@ def refresh_lock(output_path: str) -> None:
     """
     if not _uv_available():
         raise RuntimeError('uv executable not found')
+    # The header records the pinned uv as the resolver: the uv that resolves must be that one
+    pinned = _BOOTSTRAP_TOOL_VERSIONS['uv']
+    found = _uv_version()
+    if found != pinned:
+        raise RuntimeError(
+            f'The lock is resolved with uv {pinned}, and this engine has uv {found or "of an unknown version"}. '
+            f'Reinstall it ({sys.executable} -m pip install uv=={pinned}) and refresh again.'
+        )
     req_files, override_files = _lock_inputs()
     requirement_lines = sorted(_set_lines(req_files))
     override_lines = sorted(_set_lines(override_files))
@@ -2095,12 +2162,39 @@ def _file_digest(path: str) -> str:
 # ``-c``/``--constraint``, with the path after whitespace or ``=``.
 _INCLUDE_DIRECTIVE = re.compile(r'^\s*(?:-r|--requirement|-c|--constraint)(?:\s+|=)(?:"([^"]+)"|\'([^\']+)\'|(\S+))')
 
+# ``${VAR}`` in a requirements file, which pip and uv expand from the
+# environment - an include's path included. THEIR RULE EXACTLY, which is
+# narrower than a programming language's idea of a name: upper case, digits
+# and underscores, nothing else. ``$VAR`` and ``%VAR%`` are not expanded by
+# either, and neither is ``${lower}``, so none of the three is expanded here -
+# expanding a name the INSTALLER leaves alone is worse than expanding nothing,
+# because the lock check would then read one file and uv another.
+_ENV_REFERENCE = re.compile(r'\$\{([A-Z0-9_]+)\}')
+
+
+def _expand_env(target: str) -> str:
+    """``target`` with every ``${VAR}`` the environment holds put in; an unset one is left as written.
+
+    Expanded BEFORE an include's file is looked for, in both resolvers. An
+    include that names a variable (``-r ${EXTRA}.txt``) names a real file
+    beside its own once the value is in, so its lines are what a lock has to
+    cover; keeping the directive instead handed it to the resolver to read
+    again, relative to the cache file the uncovered lines are written into,
+    where no such sibling exists. A variable that is NOT set leaves the
+    target as it is, so an include naming nothing is still the missing
+    include it looks like.
+    """
+    return _ENV_REFERENCE.sub(lambda match: os.environ.get(match.group(1), match.group(0)), target)
+
 
 def _requirements_closure(requirements_path: str) -> list[str]:
     """``requirements_path`` plus every file it pulls in through ``-r`` / ``-c``, recursively.
 
     Included paths resolve relative to the including file, as pip and uv resolve
-    them. Each file is visited once, so an include cycle terminates.
+    them, with ``${VAR}`` expanded as they expand it (``_expand_env``), so a
+    file an include names through a variable is one of the files whose digest
+    decides whether the resolve runs again. Each file is visited once, so an
+    include cycle terminates.
     """
     closure: list[str] = []
     pending = [os.path.abspath(requirements_path)]
@@ -2121,7 +2215,7 @@ def _requirements_closure(requirements_path: str) -> list[str]:
         for line in lines:
             match = _INCLUDE_DIRECTIVE.match(line)
             if match:
-                target = match.group(1) or match.group(2) or match.group(3)
+                target = _expand_env(match.group(1) or match.group(2) or match.group(3))
                 pending.append(os.path.normpath(os.path.join(os.path.dirname(path), target)))
     return closure
 
@@ -2169,6 +2263,22 @@ def _verdict_key(requirements_path: str, constraints_path: str) -> Optional[str]
 
     parts = [_VERDICT_SCHEMA, sys.executable, sys.version]
     parts.extend(_file_digest(path) for path in closure)
+
+    # WHAT THE LINES MEAN, not only what they say. pip and uv expand ``${VAR}``
+    # in a requirements line, so two runs with different values for one
+    # variable ask for different packages out of byte-identical files -
+    # ``demo @ ${WHEEL_URL}`` is one wheel today and another tomorrow. The
+    # digests above cannot see that, and a verdict keyed on them alone stayed
+    # "satisfied" across such a change and left the old install in place.
+    #
+    # So the expanded text of every line this file asks for goes in too,
+    # includes resolved (``_file_lines``) and each line's variables put in.
+    # Hashed, never stored or logged: a value here can be a URL carrying
+    # credentials, and only the digest of it reaches the key.
+    parts.append(
+        hashlib.md5('\0'.join(_expand_env(line) for line in _file_lines(requirements_path)).encode('utf-8')).hexdigest()
+    )
+
     parts.extend(
         [
             _file_digest(constraints_path),
@@ -2437,6 +2547,7 @@ def _install_requirements_inner(requirements_path: str, constraints_path: str):
     uv_args.extend(_constraints_args(constraints_path, exe_dir))
     uv_args.extend(_write_excludes_args(hook_excludes, exe_dir))
     uv_args.extend(_override_args(exe_dir))
+    uv_args.extend(_link_mode_args())
 
     # Run uv and stream output (heartbeat is already running from the caller)
     debug(f'Install: {uv_args}')
@@ -2602,6 +2713,9 @@ def main():
             # For install/sync commands, add constraints file if available
             if sys.argv[1] in ('install', 'sync'):
                 uv_args.extend(_constraints_args(_get_constraints_path(), exe_dir))
+                # Copied, never linked to uv's cache, unless the caller chose a link mode itself
+                if not any(arg == '--link-mode' or arg.startswith('--link-mode=') for arg in sys.argv[2:]):
+                    uv_args.extend(_link_mode_args())
 
             # Run uv
             result = subprocess.run(uv_args, cwd=exe_dir)

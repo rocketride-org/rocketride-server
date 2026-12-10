@@ -329,7 +329,6 @@ const CLIENT_POLICY: ClientPolicy = {
 
 	// Pipelines: run, talk to, watch
 	validate: FREE,
-	convert: FREE,
 	interfaces: FREE,
 	// rocketride_client refuses a use, submit or restart with an inline pipeline, so they run only workspace files or a deployed app's pipe.
 	// On top of these rows, a use, submit or restart of a file the agent wrote or edited (a user save over it does not clear that), or of an app's pipe by reference, asks (runsCode).
@@ -482,6 +481,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'credentials.types': FREE,
 	'credentials.agents': FREE,
 	'credentials.list': FREE,
+	'credentials.get': FREE,
 	'credentials.test': FREE,
 	'credentials.create': never(CONNECTIONS),
 	'credentials.update': never(CONNECTIONS),
@@ -513,6 +513,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'deploy.versions': FREE,
 	'deploy.artifact': FREE,
 	'deploy.history': FREE,
+	'deploy.failures': FREE,
 	'deploy.preview': FREE,
 	'deploy.deploy': ask(publishVersionCard),
 	'deploy.delete': ask(async ([projectId, version], n) => ({ title: `Delete v${text(version)} of ${await n.deployment(projectId, undefined)}`, detail: 'The version is gone from the server for good.' })),

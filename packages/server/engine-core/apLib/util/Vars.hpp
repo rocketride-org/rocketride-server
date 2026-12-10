@@ -67,14 +67,27 @@ ROCKETRIDE_CORE_API bool printableEnvKeys(TextView keys) noexcept;
 ///		The `$ENV[...]` text, as it sits
 ///	@param[in]	length
 ///		Its length in characters
-///	@param[in]	keyMissing
-///		True when a named variable is not set in this process, which is the
-///		second reason an expansion may not proceed
+///	@param[in]	why
+///		Which of the two reasons an expansion may not proceed
 ///	@returns
 ///		True when the expansion must not proceed
 //-----------------------------------------------------------------------------
+
+//-----------------------------------------------------------------------------
+/// @details
+///		WHY AN ENVIRONMENT READ DID NOT PROCEED. The two reasons a `bool
+///		keyMissing` carried, named instead of spelled true and false at
+///		each call - which is all this is: the reasons themselves are
+///		unchanged
+//-----------------------------------------------------------------------------
+enum class EnvRefusal {
+    Sealed,  ///< A hosted engine does not read its environment after start
+    NotSet,  ///< No variable of that name in this process
+    Unread   ///< Set, and could not be read (plat::EnvRead::Unread)
+};
+
 ROCKETRIDE_CORE_API bool refuseEnvRead(const char *text, size_t length,
-                                       bool keyMissing) noexcept;
+                                       EnvRefusal why) noexcept;
 
 // Vars is a contextual macro expansion utility to expand
 // custom keys enclosed by %'s
@@ -204,7 +217,8 @@ private:
             // is thrown either - this is noexcept and its callers are
             // everywhere - so the record is the log line and the refusal
             // belongs to whoever can fail the task
-            if (refuseEnvRead(val.data(), val.size(), false)) return val;
+            if (refuseEnvRead(val.data(), val.size(), EnvRefusal::Sealed))
+                return val;
 
             string::Str<ChrT, TraitsT, AllocT> res(val.get_allocator());
 
@@ -217,23 +231,51 @@ private:
             // name in one task's configuration called std::abort() and took
             // the process down with every other task running in it.
             //
-            // Nothing is expanded unless all of them are set, so the
-            // multi-key form keeps the meaning it had - a concatenation of
-            // every value, never a partial one
+            // The read is what changed under this, not the rule: a value
+            // of 1,024 characters or more used to come back empty on
+            // Windows and count as missing, so `$ENV[PATH]` was reported
+            // as unset on a machine whose PATH is 1,451 characters. It now
+            // reads at whatever length the system reports, and a key that
+            // is genuinely not set still leaves the whole text alone -
+            // nothing is expanded unless every key reads, so the multi-key
+            // form keeps the meaning it had, a concatenation of every value
+            // and never a partial one
             bool missing = false;
+            bool unread = false;
             for (auto key : string::extract(keys, '[', ']').split(',')) {
-                auto env = plat::env(key);
-                if (!env) {
+                // Built from the characters, not converted as a view: this
+                // is a template over several string traits, and only the
+                // pointer-and-length constructor takes all of them
+                Text value;
+                const auto answer =
+                    plat::envValue(Text{key.data(), key.size()}, value);
+
+                // AN EMPTY VALUE IS MISSING HERE, as it always was. The
+                // test used to be `!plat::env(key)`, which is false for
+                // an empty value on every platform; reading the answer
+                // alone made a variable set to "" count as present on
+                // POSIX, so `$ENV[A,B]` with A="" and B="x" expanded to
+                // "x" there and was still refused on Windows. One rule
+                // for both: a key with nothing in it cannot contribute to
+                // a concatenation, so the whole form is left as written
+                if (answer != plat::EnvRead::Set || !value) {
+                    // A value that is SET and could not be read is not a
+                    // value that is missing, and an author told the wrong
+                    // one of those goes looking for the wrong thing
+                    unread = answer == plat::EnvRead::Unread;
                     missing = true;
                     break;
                 }
-                res += env;
+                res += value;
             }
 
             // Left exactly as written, and recorded once. The task-side
             // check fails the task that carries it, naming the member
             if (missing || !res)
-                if (refuseEnvRead(val.data(), val.size(), true)) return val;
+                if (refuseEnvRead(val.data(), val.size(),
+                                  unread ? EnvRefusal::Unread
+                                         : EnvRefusal::NotSet))
+                    return val;
 
             val = res.append(trailing);
         }
