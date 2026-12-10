@@ -291,6 +291,13 @@ class HotdataClient:
                     timeout=self.timeout,
                 )
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                # A connection that names its CA met a server that CA does not sign: the refusal says what to do
+                # (clear the CA field), and no retry changes the certificate, so it is raised at once, in its words.
+                # Deferred: the outbound module is the engine's
+                from ai.common.utils.outbound import PINNED_REFUSAL
+
+                if str(exc) == PINNED_REFUSAL:
+                    raise HotdataError(f'hotdata: {method} {path}: {PINNED_REFUSAL}') from exc
                 # Pre-response: the request never left, so any method may be replayed.
                 if not self._sleep_before_retry(None, attempt, deadline):
                     raise HotdataError(

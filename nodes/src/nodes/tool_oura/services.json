@@ -27,16 +27,5 @@
 			"required": true
 		}
 	},
-	"properties": ["type", "oura.token"],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Oura",
-				"token": ""
-			}
-		},
-		"dropped": []
-	}
+	"properties": ["type", "oura.token"]
 }

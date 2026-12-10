@@ -55,18 +55,5 @@
 			"maximum": 10080
 		}
 	},
-	"properties": ["type", "butterbase.transport", "butterbase.bearer", "butterbase.endpoint", "butterbase.serverName", "butterbase.sessionKeepMinutes"],
-	"legacy": {
-		"selector": "profile",
-		"default": "butterbase",
-		"profiles": {
-			"butterbase": {
-				"title": "Butterbase MCP server",
-				"serverName": "butterbase",
-				"transport": "streamable-http",
-				"endpoint": "https://api.butterbase.ai/mcp"
-			}
-		},
-		"dropped": []
-	}
+	"properties": ["type", "butterbase.transport", "butterbase.bearer", "butterbase.endpoint", "butterbase.serverName", "butterbase.sessionKeepMinutes"]
 }

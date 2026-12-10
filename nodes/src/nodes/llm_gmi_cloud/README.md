@@ -103,20 +103,12 @@ connections, one node picked the host per call from the call's model; a connecti
 
 The node fetches its key when the pipeline starts. A pipeline started with no
 connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen"). A pipe saved before connections existed still opens: the `apikey` and
-`serverbase` it stored are dropped when it is converted, with a warning naming them and
-another naming the endpoint the pipe used, so choose a connection whose endpoint host is
-that endpoint's. Only the endpoint host is kept: the connection reaches
-`https://<endpoint host>.gmi-serving.com/v1`, so a stored path other than `/v1` (such as
-`/serve/v1`), a port (such as `:8443`), or a host of more than three labels before
-gmi-serving.com is not kept, and the warning says so. GMI's documentation does not show a
-dedicated endpoint's URL (the console does); if yours has a path other than /v1, a port,
-or more than three labels before gmi-serving.com, the connection cannot reach it yet
-(R465). A `serverbase` off gmi-serving.com was a server of the pipe's own (the
-node never ran on one): that pipe is refused with "this node now reaches only GMI Cloud's
-API (a host under gmi-serving.com); for your own server use the OpenAI-compatible node
-with an OpenAI-compatible connection", and moves to `llm_openai_api` with an
-OpenAI-compatible connection to that server.
+connection chosen"). The connection reaches `https://<endpoint host>.gmi-serving.com/v1`.
+GMI's documentation does not show a dedicated endpoint's URL (the console does); if yours
+has a path other than /v1, a port, or more than three labels before gmi-serving.com, the
+connection cannot reach it yet (R465). The node reaches only GMI Cloud's API (a host under
+gmi-serving.com); for your own server use the OpenAI-compatible node (`llm_openai_api`)
+with an OpenAI-compatible connection.
 
 ## Notes
 

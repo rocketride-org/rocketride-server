@@ -792,7 +792,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			// Non-configurable definitions never flag the node as needing
 			// configuration; configurable ones take the resolver's verdict.
 			if (service?.properties && hasConfigurableSchema(service)) {
-				formDataValid = validateConfig(service, config).length === 0;
+				formDataValid = validateConfig(service, config, data.provider).length === 0;
 			}
 
 			// Default the display name from the service catalog if not already set
@@ -964,7 +964,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 					// Non-configurable definitions render no config form: force
 					// valid (self-healing any stale persisted flag) instead of
 					// validating a form the user could never fill in.
-					const valid = hasConfigurableSchema(service) ? validateConfig(service, config).length === 0 : true;
+					const valid = hasConfigurableSchema(service) ? validateConfig(service, config, provider).length === 0 : true;
 					(data as any).formDataValid = valid;
 					if (!valid) unconfigured++;
 				}
@@ -1119,7 +1119,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			// Non-configurable definitions render no config form: force valid
 			// (self-healing any stale persisted flag) instead of validating a
 			// form the user could never fill in.
-			const valid = hasConfigurableSchema(service) ? validateConfig(service, config).length === 0 : true;
+			const valid = hasConfigurableSchema(service) ? validateConfig(service, config, provider).length === 0 : true;
 			if (configChanged || (data as any).formDataValid !== valid) {
 				changed = true;
 				return { ...node, data: { ...data, config, formDataValid: valid } };

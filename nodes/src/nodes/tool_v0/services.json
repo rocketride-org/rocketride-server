@@ -38,15 +38,5 @@
 		"label": "v0",
 		"description": "The v0 API, with an API key.",
 		"properties": ["v0.apikey"]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "v0 by Vercel"
-			}
-		},
-		"dropped": ["apikey"]
 	}
 }

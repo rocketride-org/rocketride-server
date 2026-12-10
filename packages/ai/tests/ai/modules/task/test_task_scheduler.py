@@ -673,3 +673,67 @@ class TestSkipVisibility:
 
         assert decisions == ['dispatch', 'skip', 'skip', 'dispatch']
         assert dispatch.await_count == 2
+
+
+# ============================================================================
+# The publishing team's failure record of a refused fire (deployment_failures)
+# ============================================================================
+
+
+def _refusal_cases():
+    """Each refusal that was only a log line, with how to cause it and the text the record must carry."""
+    from ai.account.store import StorageError
+    from ai.modules.task.types import TaskError
+
+    return [
+        (
+            'artifact',
+            StorageError('C:/store/org-1/acme.proj-1/v3.json: sha256 mismatch'),
+            'The version could not be loaded',
+        ),
+        ('dispatch', PermissionError('Permission task.control denied'), 'Permission task.control denied'),
+        ('dispatch', TaskError(TaskError.ENGINE_START_FAILED, 'the engine did not start'), 'the engine did not start'),
+        (
+            'dispatch',
+            TaskError(TaskError.AUTH_REQUIRED, 'no Qdrant connection chosen', missing=[]),
+            'no Qdrant connection chosen',
+        ),
+        ('dispatch', RuntimeError('subprocess died at 0x7ff (internal)'), 'The run could not be started'),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('where, raised, text', _refusal_cases())
+async def test_a_refused_fire_is_recorded_for_the_team_that_publishes_it(
+    scheduler, account_stub, dispatch, monkeypatch, where, raised, text
+):
+    """
+    Each way a scheduled fire is refused writes one schedule_refused row: the refusal's own sentence, or a fixed one
+    where the exception could carry the server's internals (a path, an address), with the source and the audience.
+    """
+    recorded = AsyncMock(return_value=True)
+    monkeypatch.setattr(sched_mod.deployment_failures, 'record', recorded)
+    account_stub.deployments_schedule_set_paused = AsyncMock(return_value=_dep())
+    if where == 'artifact':
+        account_stub.deployments_artifact.side_effect = raised
+    else:
+        dispatch.side_effect = raised
+
+    await scheduler._start_run(_entry(scheduler))
+
+    recorded.assert_awaited_once()
+    args, kwargs = recorded.await_args.args, recorded.await_args.kwargs
+    assert args[1:5] == ('org-1', 'proj-1', _dep()['version'], 'schedule_refused')
+    assert kwargs == {'text': text, 'source': 'src-1', 'audience': '=team/team-1'}
+
+
+@pytest.mark.asyncio
+async def test_a_fire_that_starts_records_nothing(scheduler, account_stub, dispatch, monkeypatch):
+    """A fire that dispatches is no failure."""
+    recorded = AsyncMock(return_value=True)
+    monkeypatch.setattr(sched_mod.deployment_failures, 'record', recorded)
+
+    await scheduler._start_run(_entry(scheduler))
+
+    dispatch.assert_awaited_once()
+    recorded.assert_not_awaited()

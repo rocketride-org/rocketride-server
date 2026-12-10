@@ -42,7 +42,7 @@ from typing import Dict, Any, Optional
 from ..core import CommandException, DAPClient
 from ..types.pipeline import AppPipeRef, PipelineConfig
 from .execution import _app_argument
-from ..types.service import CONVERT_RESULT, SERVICES_RESPONSE, SERVICE_DEFINITION, VALIDATION_RESULT
+from ..types.service import SERVICES_RESPONSE, SERVICE_DEFINITION, VALIDATION_RESULT
 
 
 class ServicesMixin(DAPClient):
@@ -172,7 +172,7 @@ class ServicesMixin(DAPClient):
         version exactly as a run does, and checks its connections, and
         records what its nodes need, under the app's agent key
         (``app:<appId>/<project_id>``). A by-reference validate answers its
-        diagnostics only (no ``pipeline``, ``component`` or ``converted``):
+        diagnostics only (no ``pipeline`` or ``component``):
         the pipe is the publisher's, not the caller's; its text is the app's
         own file (``pipe``), read from the app's source.
 
@@ -220,48 +220,3 @@ class ServicesMixin(DAPClient):
             raise CommandException({**err.dap_result, 'message': f'Pipeline validation failed: {err}'}) from err
         except Exception as err:
             raise RuntimeError(f'Pipeline validation failed: {err}') from err
-
-    async def convert(self, pipeline: PipelineConfig, name_hint: Optional[str] = None) -> CONVERT_RESULT:
-        """
-        Rewrite a pipeline from the old node-config format to the current one.
-
-        A ``.pipe`` saved against the old ``profile``-based node configuration
-        is converted by the server from each node's migration data; the
-        server also converts on its own at validate, start and publish, so this
-        call is for writing the converted text back to a file. Nothing is
-        stored server-side.
-
-        Args:
-            pipeline: Pipeline configuration, flat or in the ``.pipe`` file envelope.
-            name_hint: The name a nameless pipeline takes when the conversion
-                fills it in: pass the file's name without its extension. Without
-                one the server uses the ``project_id``, never a GUID.
-
-        Returns:
-            ``{'pipeline', 'warnings', 'errors', 'touched'}``: the pipeline to
-            use (the input when ``touched`` is False), what changed per
-            component, and the components that could not be converted (they
-            keep their original config). ``warnings`` and ``errors`` are
-            ALWAYS lists.
-
-        Raises:
-            CommandException: If the server refuses the command (``code`` says why, when it
-                sends one). It is a ``RuntimeError``, as this call raised before.
-
-        Example:
-            result = await client.convert(pipeline, name_hint='docBrain')
-            if result['touched'] and not result['errors']:
-                save(result['pipeline'])
-        """
-        try:
-            hint = {'nameHint': name_hint} if name_hint is not None else {}
-            result = await self.call('rrext_convert', pipeline=pipeline, **hint)
-            result.setdefault('warnings', [])
-            result.setdefault('errors', [])
-            result.setdefault('touched', False)
-            return result
-        except CommandException as err:
-            # Keep the server's code with the message, as validate() does
-            raise CommandException({**err.dap_result, 'message': f'Pipeline conversion failed: {err}'}) from err
-        except Exception as err:
-            raise RuntimeError(f'Pipeline conversion failed: {err}') from err

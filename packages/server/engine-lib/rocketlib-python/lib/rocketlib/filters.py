@@ -1066,7 +1066,7 @@ def _avi_declared_size(payload: Any) -> Optional[int]:
     demands ``metadata.objectId``, which the C++ builder emits only when the entry
     carries one. A stream can declare a perfectly usable size without it.
 
-    A ``type`` marker is required, though. With ``ROCKETRIDE_STREAM_DESCRIPTOR=0``
+    A ``type`` marker is required, though. With ``RR_STREAM_DESCRIPTOR=0``
     the engine forwards the producer's own enrichment unwrapped, and that carries a
     ``size`` but never a ``type`` — reading it would make the kill switch quietly
     change behaviour instead of disabling the feature.
