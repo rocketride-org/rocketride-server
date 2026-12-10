@@ -6,8 +6,9 @@
 """
 A Git connection's token, with the real libgit2, against a server that redirects the repository to another path.
 
-libgit2's "no redirect" setting stops only redirects to another host: a redirect to another path on the same host
-is followed with the credential libgit2 already holds, and the node's credential call never sees that path. These
+libgit2's "no redirect" setting stops only redirects to another host: where libgit2 follows a redirect to another
+path on the same host, it does so with the credential it already holds, and the node's credential call never sees
+that path (reproduced on Linux with libgit2 1.9.7; the Windows build stopped such a redirect itself). These
 cases run ``pygit2`` itself (not test_tools' stand-in) against a local HTTPS server that answers the repository's
 discovery request with a 302 to ``/other`` once the login is sent, and record what reaches ``/other``.
 
@@ -127,8 +128,11 @@ def operator_trusts(redirecting_server):
 def test_a_redirect_to_another_path_on_the_host_never_carries_the_connections_token(
     git_repo, redirecting_server, operator_trusts, tmp_path
 ):
-    # Failing first: libgit2 sent the login to /acme, followed the 302 to /other on the same host, and sent the
-    # token there too, without the node's credential call ever seeing /other
+    # The property is the first assertion: no Authorization reaches /other. Where libgit2 follows a same-host
+    # redirect with the credential it holds (the review reproduced it on Linux, libgit2 1.9.7), the code before the
+    # probe fails it there. On the Windows build of pygit2 1.21.0 libgit2 stopped on its own ("too many redirects or
+    # authentication replays"), so there the old code failed only the refusal sentence: the leak was not reproduced
+    # on Windows, and the case is not limited to a platform, so it still catches it where it happens
     from ai.common.utils import ConnectionOrigin
 
     base = f'https://127.0.0.1:{redirecting_server.port}'
