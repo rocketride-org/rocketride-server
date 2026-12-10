@@ -65,11 +65,13 @@ Opening a connection first asks the node for its `dialect`:
   A reference whose id the reply does not list shows as missing
   (`(missing node 7)`). The node count includes each relationship's two
   ends, even when the query returned only the relationship.
-- While a query runs, **Run** waits for it: a second Run does nothing until
-  the answer comes. **Stop waiting** stops waiting for it; it does not
-  cancel the query on the node, and an answer that comes later is dropped,
-  so an older answer never replaces a newer one. A reconnect or an edit to
-  the connection stops waiting the same way.
+- While a query runs, **Run again** (or Ctrl/Cmd+Enter) runs the editor's
+  query in its place. **Stop waiting** stops waiting for it. Neither
+  cancels the query on the node; an answer that comes later is dropped, so
+  an older answer never replaces a newer one. A reconnect or an edit to the
+  connection drops it the same way, and says the connection changed.
+- A reply without its `rows`, `nodes` and `relationships` lists is shown as
+  an answer this tool cannot read, never as zero rows.
 - A call that fails before the node answers (a stopped pipeline, a lost
   connection) shows one sentence for the kind of failure, with the
   server's message under it.

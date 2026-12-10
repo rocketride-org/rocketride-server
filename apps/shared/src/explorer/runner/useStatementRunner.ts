@@ -28,9 +28,11 @@
 // batch.ts and are tested there. This file owns the runner's tickets (one
 // latest gate per instance), the clock reading of the statement in flight,
 // and a mounted flag that gates `record`. A run started while a batch runs
-// is ignored: the newer run comes after the first answers or after Stop
-// waiting, whose late answer is dropped. The hooks are read from a ref at
-// call time, so a run uses the app's current decisions.
+// is ignored, unless the app opts into `supersede` (safe only for reads):
+// then the batch in progress is dropped, its statement in flight marked
+// abandoned and its late answer never shown, and the newer run starts. Stop
+// waiting and `dropRun` drop it the same way. The hooks are read from a ref
+// at call time, so a run uses the app's current decisions.
 // =============================================================================
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -43,6 +45,12 @@ import type { IFailureNotice, IFailureState, IRunTarget, IRunTickets, IStatement
 export interface IStatementRunnerConfig<TRun extends IStatementRunBase, TResult, TNotice extends IFailureNotice = IFailureNotice> extends IBatchHooks<TRun, TResult, TNotice> {
 	/** Whether a run may start now. Default: always. */
 	canRun?(): boolean;
+	/**
+	 * A run started while a batch runs replaces it (the batch's late answer is
+	 * dropped) instead of being ignored. Only for statements that cannot write:
+	 * the replaced statement may still finish on the node. Default false.
+	 */
+	supersede?: boolean;
 	/** The app's reset when a batch starts. */
 	onStart?(): void;
 	/** The app's reaction when a batch ends without being dropped. */
@@ -66,10 +74,12 @@ export interface IStatementRunner<TRun extends IStatementRunBase, TNotice extend
 	failure: IFailureState<TNotice> | null;
 	/** The Stop waiting sentence, if the user stopped. */
 	abandonNotice: string | null;
-	/** Run statements in order, stopping at the first failure; ignored while a batch runs. */
+	/** Run statements in order, stopping at the first failure; while a batch runs, ignored or (with `supersede`) replacing it. */
 	runTargets(targets: IRunTarget[]): Promise<void>;
 	/** Stop waiting for the statement in flight; it is not cancelled on the node. */
 	stopWaiting(): void;
+	/** Drop the batch in progress for a reason that is not the user's (a session change), shown as `notice`. */
+	dropRun(notice: string): void;
 }
 
 /** What the runner's owner holds while it is mounted. */
@@ -163,7 +173,13 @@ export function useStatementRunner<TRun extends IStatementRunBase, TResult, TNot
 	const runTargets = useCallback(async (targets: IRunTarget[]): Promise<void> => {
 		const cfg = configRef.current;
 		if (cfg.canRun !== undefined && !cfg.canRun()) return;
-		if (runningRef.current || targets.length === 0) return;
+		if (targets.length === 0) return;
+		if (runningRef.current) {
+			if (!cfg.supersede) return;
+			// The batch in progress goes stale: nothing more is sent and its late answer is dropped.
+			tickets.invalidate();
+			release();
+		}
 
 		const ticket = tickets.next();
 		const view: IBatchView<TRun, TNotice> = {
@@ -198,14 +214,27 @@ export function useStatementRunner<TRun extends IStatementRunBase, TResult, TNot
 		}
 	}, [tickets, publishRuns, record, release]);
 
-	const stopWaiting = useCallback((): void => {
-		if (!runningRef.current) return;
+	/**
+	 * Drop the batch in progress and show a notice.
+	 *
+	 * @param notice - The sentence, from how long the statement had waited.
+	 * @returns Whether a batch was dropped.
+	 */
+	const abandon = useCallback((notice: (ms: number) => string): boolean => {
+		if (!runningRef.current) return false;
 		tickets.invalidate();
-		const ms = release();
-		setAbandonNotice(formatAbandonNotice(ms));
-		configRef.current.onStopped?.();
+		setAbandonNotice(notice(release()));
+		return true;
 	}, [tickets, release]);
 
+	const stopWaiting = useCallback((): void => {
+		if (abandon(formatAbandonNotice)) configRef.current.onStopped?.();
+	}, [abandon]);
+
+	const dropRun = useCallback((notice: string): void => {
+		abandon(() => notice);
+	}, [abandon]);
+
 	const inFlight = runs.some((run) => run.outcome === 'running');
-	return { runs, running, inFlight, selectedRun, setSelectedRun, failure, abandonNotice, runTargets, stopWaiting };
+	return { runs, running, inFlight, selectedRun, setSelectedRun, failure, abandonNotice, runTargets, stopWaiting, dropRun };
 }

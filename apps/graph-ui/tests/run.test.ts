@@ -70,6 +70,9 @@ describe('running read_query', () => {
 	it('shows the kind sentence for a failed call, with the message kept verbatim', async () => {
 		const { failed } = await runOnce(() => Promise.reject(Object.assign(new Error('task is stopping'), { code: 'TASK_STOPPED' })));
 		assert.deepEqual(failed, [{ kind: 'unavailable', headline: 'The pipeline is not running, so the node cannot answer.', verbatim: 'task is stopping' }]);
+		const lists = await runOnce(async () => ({ valid: true, query: '', rows: 'none' }) as unknown as ReadQueryResult);
+		assert.equal(lists.failed[0]?.kind, 'malformed');
+		assert.equal(lists.finished[0].shown, null);
 		const timedOut = await runOnce(() => Promise.reject(new Error('Request timed out after 30000ms')));
 		assert.deepEqual(timedOut.failed, [{ kind: 'timeout', headline: 'The server did not answer: the connection failed or the wait ran out.', verbatim: 'Request timed out after 30000ms' }]);
 	});
