@@ -23,7 +23,6 @@
 
 import os
 import re
-import tempfile
 import urllib.parse
 from typing import Any, Dict, Optional
 
@@ -39,6 +38,7 @@ from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
 from ai.common.database import DatabaseGlobalBase
+from ai.common.database.tls import pem_file
 from ai.common.utils.outbound import connection_roots_pem, roots_pem
 
 # clickhouse-driver inlines bind values client-side, so wherever ClickHouse repeats the statement or its
@@ -198,9 +198,8 @@ class IGlobal(DatabaseGlobalBase):
 
     def _pem_file(self, pem: str) -> str:
         """Write the roots file the driver reads to a file only this user can read; endGlobal removes it."""
-        handle, path = tempfile.mkstemp(prefix='rr-clickhouse-', suffix='.pem')
-        with os.fdopen(handle, 'w', encoding='utf-8') as out:
-            out.write(pem)
+        # The shared writer removes a file whose write fails, which nothing here would record
+        path = pem_file(pem, prefix='rr-clickhouse-')
         self.__dict__.setdefault('_pem_files', []).append(path)
         return path
 

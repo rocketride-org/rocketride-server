@@ -221,6 +221,41 @@ def test_build_url_tls_trusts_the_operator_ca_through_a_file_removed_at_end(g, m
     assert not path.exists()
 
 
+def test_a_roots_file_whose_write_fails_is_not_left_behind(g, monkeypatch):
+    """A write that fails (a full disk) removes the file it made: no path of it was recorded for endGlobal."""
+    import os
+    import tempfile
+
+    made = []
+    mkstemp = tempfile.mkstemp
+
+    def recorded(*args, **kwargs):
+        handle, path = mkstemp(*args, **kwargs)
+        made.append(path)
+        return handle, path
+
+    class Full:
+        def __init__(self, handle):
+            os.close(handle)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def write(self, text):
+            raise OSError(28, 'No space left on device')
+
+    monkeypatch.setattr(tempfile, 'mkstemp', recorded)
+    monkeypatch.setattr(os, 'fdopen', lambda handle, *args, **kwargs: Full(handle))
+
+    with pytest.raises(OSError):
+        g._pem_file('roots')
+
+    assert made and not any(Path(path).exists() for path in made)
+
+
 def test_a_failed_start_removes_the_roots_file_it_wrote(g, IGlobal, monkeypatch):
     """A start that fails after writing the roots file removes it at once, since endGlobal will not run."""
     written = []
