@@ -203,6 +203,7 @@ _WRITE = "'MATCH (n) DETACH DELETE n', {}"
         rf'MATCH (n) \u0043ALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
         r"""RETURN 'x\u0027 AS a CALL apoc.cypher.runWrite("RETURN 1", {}) YIELD value RETURN \u0027y'""",
         r"""RETURN '\u0027' CALL apoc.cypher.runWrite("RETURN 1", {}) YIELD value RETURN '\u0027'""",
+        r"""WITH 'x\u0027 AS `b\\u0060 q` CALL apoc.cypher.runWrite("RETURN 1", {}) YIELD value RETURN \u0027y' // `""",
     ],
 )
 def test_check_read_cypher_refuses(cypher, engine):
