@@ -89,7 +89,7 @@ test('a VS Code dev-tool frame and the full app read what the other wrote', asyn
 		return React.createElement(React.Fragment, null, String(prefs.getPref('sql.lastQuery')));
 	};
 	const view = (): string => renderToStaticMarkup(React.createElement(DevToolFrameMount, { appId: 'sql', Frame, channel: {} as DevToolProps['channel'] }));
-	view();
+	assert.equal(view(), '');
 	await toolPrefsStore('sql').ready;
 	assert.equal(view(), 'SELECT 1');
 

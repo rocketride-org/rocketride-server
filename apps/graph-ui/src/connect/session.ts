@@ -112,10 +112,10 @@ const NO_HANDLER = /No handler found for tool/i;
 
 /**
  * Learn on connect whether a node runs Cypher. A `dialect` answer outside the
- * Cypher dialects means it does not. A node without the `dialect` tool
- * (Arango, HydraDB) fails that call with the engine's no-handler sentence, so
- * `get_schema` is asked once: an answer means the node is reachable but runs
- * no Cypher, and its failure is the error shown. Any other `dialect`
+ * Cypher dialects means it does not (Arango answers `arango`). A node without
+ * the `dialect` tool (HydraDB) fails that call with the engine's no-handler
+ * sentence, so `get_schema` is asked once: an answer means the node is
+ * reachable but runs no Cypher, and its failure is the error shown. Any other `dialect`
  * failure (a timeout, a stopped pipeline) is an error, so a Cypher node is
  * never shown as one without Cypher.
  *

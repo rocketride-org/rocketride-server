@@ -137,13 +137,113 @@ def test_at_hands_out_one_door_per_word_of_one_binding():
     assert NodeState('other').at('@team') is not state.at('@team')
 
 
-@pytest.mark.parametrize('word', ['team', '=team/t1', '@team/x', '@a\\b', '@', 5])
+@pytest.mark.parametrize('word', ['team', '@team/x', '@a\\b', '@', '=', '=team\\a', 5])
 def test_a_word_that_is_no_scope_word_is_refused_where_it_is_written(channel, word):
     recorder = channel()
-    with pytest.raises(DoorError, match='a scope is @me, @team, @org or @<team name>'):
+    with pytest.raises(DoorError, match='a scope is @me, @team, @org, @<team name> or =team/<team id>'):
         NodeState('cid').at(word)
     with pytest.raises(DoorError, match='a scope is'):
         NodeFiles('cid').at(word)
+    assert recorder.requests == []
+
+
+@pytest.mark.parametrize('word', ['=user/u1', '=org/o1', '=control/c1', '=USER/u1'])
+def test_an_identity_other_than_a_team_is_refused_where_it_is_written(channel, word):
+    recorder = channel()
+    with pytest.raises(DoorError, match="the one id a scope word names is a team's"):
+        NodeState('cid').at(word)
+    with pytest.raises(DoorError, match="the one id a scope word names is a team's"):
+        NodeFiles('cid').at(word)
+    assert recorder.requests == []
+
+
+@pytest.mark.parametrize('word', ['=team/', '=team', '=team/a/b', '=team/a\\b', '=team/..', '=team/.'])
+def test_a_team_id_word_of_the_wrong_shape_is_refused_where_it_is_written(channel, word):
+    recorder = channel()
+    with pytest.raises(DoorError, match='a team id is =team/<team id>'):
+        NodeState('cid').at(word)
+    with pytest.raises(DoorError, match='a team id is =team/<team id>'):
+        NodeFiles('cid').at(word)
+    assert recorder.requests == []
+
+
+@pytest.mark.parametrize('word', ['=team/.x', '=team/@x', '=team/=x', '=team/a\x00b', '=team/a\tb', '=team/\x1f'])
+def test_a_team_id_the_server_refuses_is_refused_before_anything_is_sent(channel, word):
+    # check_id's rule (ai.account.roots): no leading @, = or ., no character below U+0020
+    recorder = channel()
+    with pytest.raises(DoorError, match='an id that starts with none of @, = or . and holds no control character'):
+        NodeState('cid').at(word).get('p.k')
+    with pytest.raises(DoorError, match='an id that starts with none of @, = or . and holds no control character'):
+        NodeFiles('cid').at(word).put_json('x.json', 1)
+    assert recorder.requests == []
+
+
+def test_a_team_id_the_server_admits_is_sent_as_written(channel):
+    # The pair of the test above: a space, a trailing dot and a non-ASCII letter are ids check_id admits
+    recorder = channel(({'found': False}, None), ({'found': False}, None), ({'found': False}, None))
+    for word in ('=team/t-123', '=team/a b', '=team/x.é'):
+        assert NodeState('cid').at(word).get('p.k') is None
+    assert [arguments['scope'] for _, arguments, _ in recorder.requests] == ['=team/t-123', '=team/a b', '=team/x.é']
+
+
+def _team_id_corpus():
+    """``=`` words: every ASCII character as an id, alone, leading and inside one; and the hand-picked forms."""
+    ids = ['t-123', 'a b', ' ', '..', '.', '.x', 'x.', 'a..b', '@x', 'x@', '=x', 'x=', 'é', ' ', ' ', '\x85']
+    for code in range(0x80):
+        ch = chr(code)
+        ids += [ch, ch + 'a', 'a' + ch + 'b']
+    words = [f'=team/{ident}' for ident in ids] + [f'=TEAM/{ident}' for ident in ('x', '.x', 'a\x00')]
+    words += ['=team', '=team/', '=team//x', '=team/x/', '=team/x/y', '=team\\x', '=team/a\\b', '=Team/x', '=teAM/x']
+    words += ['=team /x', '= team/x', '=teams/x', '=/x', '=', '=user/x', '=org/x', '=control/x']
+    words += ['=control/0123456789abcdef0123456789abcdef', '=team/=team/x', '==team/x']
+    return words
+
+
+def test_the_engine_and_the_server_refuse_the_same_team_id_words():
+    # The non-live agreement check: rocketlib's word rule against the server's own resolver, one corpus
+    from ai.modules.task.door_scope import WORD_TEAM_ID, ScopeRefused, scope_word
+
+    disagreements, answers = [], set()
+    for word in _team_id_corpus():
+        try:
+            doors._scope_word(word)
+            engine = True
+        except DoorError:
+            engine = False
+        try:
+            kind, ref = scope_word(word)
+            server = True
+            assert kind == WORD_TEAM_ID and ref == word.partition('/')[2], word
+        except ScopeRefused:
+            server = False
+        answers.add(engine)
+        if engine != server:
+            disagreements.append((word, engine, server))
+    assert disagreements == []
+    # The corpus holds both answers, so the check is not vacuous
+    assert answers == {True, False}
+
+
+def test_a_team_id_word_reaches_the_server_as_written(channel):
+    # The server judges the id and the binding's reach; the engine sends the word unchanged, kind spelling included
+    recorder = channel(({'found': False}, None), ({}, None))
+    state = NodeState('cid')
+    assert state.at('=team/t-123') is state.at('=team/t-123') and state.scope('=team/t-123') is state.at('=team/t-123')
+    assert state.at('=team/t-123').get('p.k') is None
+    NodeFiles('cid').at('=Team/t-123').put_json('x.json', 1)
+    assert recorder.requests == [
+        ('state.get', {'correlationId': 'cid', 'key': 'p.k', 'scope': '=team/t-123'}, None),
+        ('fs_put_json', {'correlationId': 'cid', 'path': 'x.json', 'value': 1, 'scope': '=Team/t-123'}, None),
+    ]
+
+
+def test_a_person_id_word_is_refused_before_anything_is_sent(channel):
+    # The pair of the test above: =user/ is refused by the engine, so no request carries it
+    recorder = channel()
+    with pytest.raises(DoorError, match='names an identity no door reaches by id'):
+        NodeState('cid').at('=user/u1').get('p.k')
+    with pytest.raises(DoorError, match='names an identity no door reaches by id'):
+        NodeFiles('cid').at('=user/u1').put_json('x.json', 1)
     assert recorder.requests == []
 
 

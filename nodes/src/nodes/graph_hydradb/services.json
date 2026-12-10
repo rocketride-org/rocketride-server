@@ -13,7 +13,7 @@
 	"classType": ["graph", "database", "tool"],
 	//
 	// Required: Capabilities are flags that change engine behavior.
-	//   noremote - holds a client to its connection at the egress proxy, so it pins to the local worker (per db_neo4j/db_arango)
+	//   noremote - holds a client to its connection, so it pins to the local worker (per db_neo4j/db_arango)
 	//   invoke   - agent-invocable tool node. NOTE: unlike db_neo4j/db_arango there is NO "invoke": {llm}
 	//              block below - HydraDB retrieves natively (no NL-to-query translation), so no LLM is consumed.
 	//
@@ -50,10 +50,31 @@
 	//
 	// Optional:
 	//		Local property definitions. Every field is stored flat; the
-	//		database is required. The API key and the endpoint are the
+	//		database is required. The database and the collection are the
+	//		node's own settings, never a call's, so a call cannot point the
+	//		node at another collection. The API key and the endpoint are the
 	//		connection's (see "credentials" below), never the node's.
 	//
 	"propertyDefinitions": {
+		"hydradb.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
+		"hydradb.customEndpoint": {
+			"type": "string",
+			"title": "Custom endpoint (optional)",
+			"description": "The provider's API at another address: a self-hosted or private deployment, a regional endpoint, or an emulator, such as https://api.example.internal. Empty, the provider's usual endpoint. The connection's key is sent there.",
+			"format": "url"
+		},
+		"hydradb.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued a private HydraDB deployment's certificate (its Custom endpoint's), as REQUESTS_CA_BUNDLE gave it before. It is trusted beside the usual trusted roots, never instead of them. A self-signed certificate is given here as its own CA. At most 64 KB.",
+			"format": "textarea"
+		},
 		"hydradb.database": {
 			"type": "string",
 			"title": "Database",
@@ -66,9 +87,7 @@
 			"title": "Collection",
 			"default": "default",
 			"minLength": 1,
-			"description": "Collection scope within the database (per-user/workspace partition for memories).",
-			"param": true,
-			"tool": false
+			"description": "Collection scope within the database (per-user/workspace partition for memories). Every tool call stays in it: a call cannot name another."
 		},
 		"hydradb.max_results": {
 			"type": "integer",
@@ -87,17 +106,15 @@
 	"properties": ["hydradb.database", "hydradb.collection", "hydradb.max_results"],
 	//
 	// Optional:
-	//		The connection this node reaches HydraDB with: a keyring connection
-	//		of the shared "hydradb" type (core/services.credentials.json), which
-	//		holds the API key and, for a private deployment, its endpoint. The
-	//		node's config names none and holds no key: each level (a person, a
-	//		team, the workspace) chooses a connection for the node, and the
-	//		egress proxy writes its key into each request. The type has no
-	//		scopes: the database and the collection travel in a form field, a
-	//		JSON body or a query, where the proxy cannot judge them, so the
-	//		collection stays a per-call parameter with no perCall entry.
+	//     The fields of this node's own hydradb connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('hydradb')
 	//
-	"credentials": { "type": "hydradb" },
+	"credentials": {
+		"type": "hydradb",
+		"label": "HydraDB",
+		"description": "The HydraDB API, with an API key: HydraDB's own, or a private deployment at the connection's Custom endpoint. It has no scopes: a node reaches every database and collection the key can, since HydraDB takes them in a form field, a JSON body or a query, never in the path.",
+		"properties": ["hydradb.apikey", "hydradb.customEndpoint", "hydradb.caCertificate"]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",

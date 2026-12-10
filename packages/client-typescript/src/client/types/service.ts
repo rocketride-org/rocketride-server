@@ -277,15 +277,18 @@ export interface CredentialBinding {
 	type: string;
 	/**
 	 * `bound`: a connection is chosen and allows what the node asks for.
-	 * `insufficient`: one is chosen but lacks `missing`. `unbound`: none is
-	 * usable (`reason`). `unchecked`: not looked up (`reason`).
+	 * `insufficient`: one is chosen but does not allow all the node needs
+	 * (`missing`); a connection the caller cannot view that lists no target
+	 * for a per-call node is reported so too. `unbound`: none is usable
+	 * (`reason`; `lists_no_target` only for a connection the caller can
+	 * view). `unchecked`: not looked up (`reason`).
 	 */
 	status: 'bound' | 'unbound' | 'insufficient' | 'unchecked';
 	/** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
 	level?: 'user' | 'team' | 'org';
 	/** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`), except at a team the caller's own `list` does not reach (a dev team read for a key with no home team): then `level` alone. */
 	connection?: { id: string; name: string };
-	/** The scopes the node needs beyond the connection's: present when insufficient. */
+	/** What the node still needs: what its connection lacks when the connection is named (`connection` present), otherwise everything the node needs. Present when insufficient. */
 	missing?: string[];
 	/** Why: present when unbound or unchecked. */
 	reason?: CredentialBindingReason;

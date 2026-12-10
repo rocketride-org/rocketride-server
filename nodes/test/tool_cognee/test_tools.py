@@ -5,15 +5,13 @@
 
 """Unit tests for the tool_cognee node.
 
-No server, no live Cognee. The node reaches Cognee through its ``cognee``
-connection at the egress proxy: ``IGlobal.beginGlobal`` builds one httpx
-client on ``self.server.credential()`` (``ai.egress.client.http_client``), and
-every ``cognee_client`` call goes through it. The client's HTTP layer is run
-here for real, against a stand-in upstream on an ``httpx.MockTransport``: the
-paths under the connection's URL, the label and the engine's token, no key at
-all (the proxy writes the connection's into ``X-Api-Key``), the single attempt
-of the two POSTs and the retried GETs, and each failure as one sentence that
-names no key, host or Cognee text. Tool methods are tested by patching the
+No server, no live Cognee. ``IGlobal.beginGlobal`` fetches the node's
+``cognee`` connection and builds one httpx client from it, and every
+``cognee_client`` call goes through it. The client's HTTP layer is run here
+for real, against a stand-in Cognee on an ``httpx.MockTransport``: the paths
+under the connection's URL, the single attempt of the two POSTs and the
+retried GETs, and each failure as one sentence that names no key, host or
+Cognee text. Tool methods are tested by patching the
 ``cognee_client`` helper functions.
 
 Covers the supported REST contracts — ``remember``, ``recall``, and dataset
@@ -35,14 +33,11 @@ from pathlib import Path
 
 import httpx
 import pytest
-from rocketlib import GatewayError
 from rocketlib.config import ConfigError
 
-from ai.egress.client import REFUSAL_REASON_CODE_HEADER, http_client
-from ai.egress.http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
-from ai.modules.task.task_convert import convert_pipeline
+from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
-from test._egress import ENGINE_TOKEN, LABEL, egress_credential
+
 from test.framework.discovery import _parse_service_json
 
 _NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'tool_cognee'
@@ -50,8 +45,17 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 _LOGICAL_TYPE = 'tool_cognee'
 
-#: The connection's path at the proxy: the type's name (it has no clientBase).
-_BASE = '/h/cognee'
+#: The fields of the node's own cognee connection form, as services.json lists them
+_FORM_FIELDS = ('cognee.url', 'cognee.apikey', 'cognee.caCertificate')
+
+#: The path of the connection's URL: a Cognee served under a base path.
+_BASE = '/cognee'
+
+#: The connection's URL.
+_URL = f'https://cognee.example{_BASE}'
+
+#: The connection's key.
+_KEY = 'cognee-test-connection-key'  # gitleaks:allow
 
 #: The sentence for a key Cognee refuses.
 _KEY_REFUSED = 'Cognee: Cognee refused the key: check the connection chosen for this node in Agent Connections'
@@ -87,10 +91,11 @@ def waits(monkeypatch):
     return slept
 
 
+#: The control's dataset scope a test starts from (the schema defaults): the node's config, never a call's.
+_SCOPE_DEFAULTS = {'dataset': 'main', 'allow_dataset_override': False}
+
 #: The call settings a test binds to its control (the schema defaults).
 _CALL_DEFAULTS = {
-    'dataset': 'main',
-    'allow_dataset_override': False,
     'search_type': 'GRAPH_COMPLETION_DECOMPOSITION',
     'top_k': 15,
     'request_timeout': 120,
@@ -101,9 +106,13 @@ _CLIENT = object()
 
 
 def _make_global(**overrides):
-    """Build an IGlobal holding a stand-in client, carrying the call settings its instances bind."""
+    """Build an IGlobal holding a stand-in client and a dataset scope, carrying the call settings its instances bind."""
     glb = IGlobal()
     glb.client = overrides.pop('client', _CLIENT)
+    scope = {key: overrides.pop(key, default) for key, default in _SCOPE_DEFAULTS.items()}
+    # The scope as beginGlobal holds it: the configured dataset, stripped, and the override gate
+    glb.dataset = scope['dataset'].strip()
+    glb.allow_dataset_override = scope['allow_dataset_override']
     glb.call_settings = {**_CALL_DEFAULTS, **overrides}
     return glb
 
@@ -112,14 +121,14 @@ def _instance(glb):
     """Construct an IInstance bound to the given IGlobal and the call settings it carries."""
     inst = IInstance()
     inst.IGlobal = glb
-    # The dataset scope and the recall defaults are the call's settings
+    # The recall defaults are the call's settings; the dataset scope is the control's
     inst._settings = types.SimpleNamespace(**glb.call_settings)
     return inst
 
 
 def _upstream_client(replies):
     """
-    The proxy's client on a stand-in upstream answering each attempt with the next reply (the last repeats).
+    The node's client on a stand-in Cognee answering each attempt with the next reply (the last repeats).
 
     A reply is an ``httpx.Response`` (answered as a fresh copy each time), an
     exception to raise, or a JSON body answered with 200.
@@ -135,10 +144,8 @@ def _upstream_client(replies):
             return httpx.Response(reply.status_code, headers=reply.headers, content=reply.content)
         return httpx.Response(200, json=reply)
 
-    proxy_client = http_client(
-        egress_credential(f'http://127.0.0.1:7480{_BASE}'), transport=httpx.MockTransport(upstream)
-    )
-    return proxy_client, seen
+    http = httpx.Client(base_url=_URL, headers={'X-Api-Key': _KEY}, transport=httpx.MockTransport(upstream))
+    return http, seen
 
 
 def _timeout(seconds):
@@ -146,20 +153,13 @@ def _timeout(seconds):
     return {'connect': seconds, 'read': seconds, 'write': seconds, 'pool': seconds}
 
 
-def _proxy_refusal(status=403, message='The cognee credential does not allow this request'):
-    """The egress proxy's own refusal, as it answers one."""
-    return httpx.Response(
-        status, headers={'x-rr-proxy': 'refused'}, json={'error': 'request_not_allowed', 'message': message}
-    )
+def _remember(http, timeout=7):
+    return client.remember(http, text='memory', dataset='demo', run_in_background=False, timeout=timeout)
 
 
-def _remember(proxy_client, timeout=7):
-    return client.remember(proxy_client, text='memory', dataset='demo', run_in_background=False, timeout=timeout)
-
-
-def _recall(proxy_client, include_references=True):
+def _recall(http, include_references=True):
     return client.recall(
-        proxy_client,
+        http,
         query='Who wrote the first algorithm?',
         dataset='demo',
         search_type='GRAPH_COMPLETION_DECOMPOSITION',
@@ -246,7 +246,6 @@ def test_shared_cognee_example_topology_and_documentation():
         'search_type': 'GRAPH_COMPLETION_DECOMPOSITION',
         'top_k': 15,
         'request_timeout': 120,
-        'show_advanced': False,
         'type': 'tool_cognee',
         'name': 'Shared Cognee memory',
     }
@@ -262,8 +261,9 @@ def test_shared_cognee_example_topology_and_documentation():
     anthropic = [component for component in components if component['provider'] == 'llm_anthropic']
     assert len(anthropic) == 2
     for component in anthropic:
-        assert 'apikey' not in component['config']
-        assert 'apikey' not in component['config'][component['config']['profile']]
+        # The model is written out; the key is the connection's, nowhere in the config
+        assert component['config'] == {'model': 'claude-sonnet-4-6'}
+        assert 'apikey' not in json.dumps(component['config'])
 
     readme = (_NODE_DIR / 'README.md').read_text(encoding='utf-8').lower()
     for requirement in (
@@ -287,7 +287,12 @@ def test_shared_cognee_example_topology_and_documentation():
 def test_the_service_declares_a_cognee_credential_and_neither_url_nor_key():
     service = _parse_service_json(str(_NODE_DIR / 'services.json'))
 
-    assert service['credentials'] == {'type': 'cognee'}
+    # The node's own connection form: its fields are the connection's, never the node's config
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'cognee',
+        'properties': list(_FORM_FIELDS),
+    }
+    assert not set(_FORM_FIELDS) & set(json.dumps(service['properties']).split('"'))
     declared = json.dumps([service['properties'], service['propertyDefinitions']])
     assert 'api_key' not in declared and 'base_url' not in declared
     # No environment variable feeds the node any more
@@ -309,67 +314,23 @@ def test_the_config_holds_neither_url_nor_key():
             _configured_global(stored).beginGlobal()
 
 
-def _convert(config):
-    """Convert one tool_cognee component through the engine's schema: ``(result, its config as it stands)``."""
-    pipe = {
-        'name': 'T',
-        'project_id': 't',
-        'components': [{'id': 'c1', 'provider': _LOGICAL_TYPE, 'name': 'Cognee', 'config': config}],
-    }
-    result = convert_pipeline(pipe)
-    return result, result.pipeline['components'][0]['config']
-
-
-def test_a_pipe_saved_with_a_url_and_a_key_converts_naming_the_server():
-    result, kept = _convert(
-        {'api_key': '${ROCKETRIDE_COGNEE_APIKEY}', 'base_url': 'https://cognee.example/', 'dataset': 'team'}
-    )
-
-    assert not result.errors and result.touched
-    assert kept == {'dataset': 'team'}
-    assert [w['message'] for w in result.warnings] == [
-        f'removed api_key, base_url, which {_LOGICAL_TYPE} no longer takes; the rest of its config is kept as written',
-        'this pipe used the Cognee server https://cognee.example/: choose a Cognee connection with that '
-        "server's URL for this node in Settings > Agent Connections",
-    ]
-
-
-def test_a_pipe_on_the_default_local_server_converts_naming_it():
-    # The URL's user information is never named, nor a query
-    result, kept = _convert({'base_url': 'http://user:pw@localhost:8000?x=1', 'top_k': 7})
-
-    assert not result.errors
-    assert kept == {'top_k': 7}
-    assert any('used the Cognee server http://localhost:8000:' in w['message'] for w in result.warnings)
-    assert not any('pw' in w['message'] for w in result.warnings)
-
-
-def test_a_pipe_on_the_old_profile_keeps_neither_its_url_nor_its_key():
-    # The old profile's URL and key reach the converted config from no side: both are dropped
-    result, kept = _convert({'profile': 'default', 'dataset': 'team'})
-
-    assert not result.errors
-    assert 'base_url' not in json.dumps(kept) and 'api_key' not in json.dumps(kept)
-    assert kept.get('dataset') == 'team'
-
-
 # ---------------------------------------------------------------------------
-# The client, through a stand-in upstream at the proxy
+# The client, against a stand-in Cognee
 # ---------------------------------------------------------------------------
 
 
-def test_remember_posts_one_multipart_file_to_api_v1_remember_with_the_label_and_no_key():
-    """Remember uploads exactly one UTF-8 markdown file with JSON-compatible form fields, through the proxy."""
+def test_remember_posts_one_multipart_file_to_api_v1_remember_with_the_key():
+    """Remember uploads exactly one UTF-8 markdown file with JSON-compatible form fields."""
     reply = {
         'status': 'DATASET_PROCESSING_STARTED',
         'dataset_name': 'demo',
         'dataset_id': 'dataset-uuid',
         'pipeline_run_id': 'run-uuid',
     }
-    proxy_client, seen = _upstream_client([reply])
-    with proxy_client:
+    http, seen = _upstream_client([reply])
+    with http:
         result = client.remember(
-            proxy_client,
+            http,
             text='Ada wrote the first algorithm. ✓',
             dataset='demo',
             run_in_background=True,
@@ -380,10 +341,7 @@ def test_remember_posts_one_multipart_file_to_api_v1_remember_with_the_label_and
     (request,) = seen
     assert request.method == 'POST'
     assert request.url.path == f'{_BASE}/api/v1/remember'
-    assert request.headers[CREDENTIAL_HEADER] == LABEL
-    assert request.headers[ENGINE_HEADER] == ENGINE_TOKEN
-    # No key of the node's: the proxy writes the connection's into X-Api-Key, or none for a keyless server
-    assert 'x-api-key' not in request.headers
+    assert request.headers['x-api-key'] == _KEY
     assert request.headers['accept'] == 'application/json'
     assert request.headers['content-type'].startswith('multipart/form-data; boundary=')
     assert request.extensions['timeout'] == _timeout(19)
@@ -415,9 +373,9 @@ def test_remember_posts_one_multipart_file_to_api_v1_remember_with_the_label_and
 )
 def test_remember_is_single_attempt_for_ambiguous_write_failures(failure, message, waits):
     """A non-idempotent remember failure is surfaced after one POST without leaking any detail."""
-    proxy_client, seen = _upstream_client([failure])
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        _remember(proxy_client)
+    http, seen = _upstream_client([failure])
+    with http, pytest.raises(client.CogneeRequestError) as error:
+        _remember(http)
 
     assert len(seen) == 1
     assert waits == []
@@ -426,16 +384,15 @@ def test_remember_is_single_attempt_for_ambiguous_write_failures(failure, messag
 
 def test_recall_posts_camel_case_include_references_and_is_single_attempt():
     """Recall uses the modern JSON contract and does not retry its completion-generating POST."""
-    proxy_client, seen = _upstream_client([[{'text': 'Ada', 'references': [{'id': 'source-1'}]}]])
-    with proxy_client:
-        result = _recall(proxy_client)
+    http, seen = _upstream_client([[{'text': 'Ada', 'references': [{'id': 'source-1'}]}]])
+    with http:
+        result = _recall(http)
 
     assert result == [{'text': 'Ada', 'references': [{'id': 'source-1'}]}]
     (request,) = seen
     assert request.method == 'POST'
     assert request.url.path == f'{_BASE}/api/v1/recall'
-    assert request.headers[CREDENTIAL_HEADER] == LABEL
-    assert 'x-api-key' not in request.headers
+    assert request.headers['x-api-key'] == _KEY
     assert request.headers['accept'] == 'application/json'
     assert request.extensions['timeout'] == _timeout(23)
     assert json.loads(request.content) == {
@@ -449,9 +406,9 @@ def test_recall_posts_camel_case_include_references_and_is_single_attempt():
 
 def test_recall_always_requests_camel_case_references_when_caller_passes_false():
     """The wire contract keeps references enabled even when a caller attempts to disable them."""
-    proxy_client, seen = _upstream_client([[{'text': 'Ada', 'references': []}]])
-    with proxy_client:
-        _recall(proxy_client, include_references=False)
+    http, seen = _upstream_client([[{'text': 'Ada', 'references': []}]])
+    with http:
+        _recall(http, include_references=False)
 
     assert json.loads(seen[0].content)['includeReferences'] is True
 
@@ -466,9 +423,9 @@ _INVALID_BODIES = [
 @pytest.mark.parametrize('reply', _INVALID_BODIES, ids=['empty-body', 'invalid-json', 'wrong-shape'])
 def test_remember_rejects_invalid_successful_response(reply):
     """A 2xx remember response must contain valid JSON in the expected run-result shape."""
-    proxy_client, _ = _upstream_client([reply])
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        _remember(proxy_client)
+    http, _ = _upstream_client([reply])
+    with http, pytest.raises(client.CogneeRequestError) as error:
+        _remember(http)
 
     assert str(error.value) == 'cognee: remember returned an invalid response'
 
@@ -476,9 +433,9 @@ def test_remember_rejects_invalid_successful_response(reply):
 @pytest.mark.parametrize('reply', _INVALID_BODIES, ids=['empty-body', 'invalid-json', 'wrong-shape'])
 def test_recall_rejects_invalid_successful_response(reply):
     """A 2xx recall response must contain valid JSON as a list of result objects."""
-    proxy_client, _ = _upstream_client([reply])
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        _recall(proxy_client)
+    http, _ = _upstream_client([reply])
+    with http, pytest.raises(client.CogneeRequestError) as error:
+        _recall(http)
 
     assert str(error.value) == 'cognee: recall returned an invalid response'
 
@@ -486,9 +443,9 @@ def test_recall_rejects_invalid_successful_response(reply):
 @pytest.mark.parametrize('status', [429, 500, 503])
 def test_recall_is_single_attempt_for_failures_and_names_the_status_only(status, waits):
     """Recall failures are surfaced after one POST without Cognee's text."""
-    proxy_client, seen = _upstream_client([httpx.Response(status, text='sentinel-response-body')])
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        _recall(proxy_client)
+    http, seen = _upstream_client([httpx.Response(status, text='sentinel-response-body')])
+    with http, pytest.raises(client.CogneeRequestError) as error:
+        _recall(http)
 
     assert len(seen) == 1
     assert str(error.value) == f'cognee: recall request failed (HTTP {status}): HTTPError'
@@ -506,31 +463,30 @@ def test_list_datasets_uses_unpaginated_endpoint_and_accepts_supported_response_
             'ownerId': 'owner-uuid',
         }
     ]
-    proxy_client, seen = _upstream_client([rows if payload_shape == 'bare-list' else {'datasets': rows}])
-    with proxy_client:
-        assert client.list_datasets(proxy_client, timeout=11) == rows
+    http, seen = _upstream_client([rows if payload_shape == 'bare-list' else {'datasets': rows}])
+    with http:
+        assert client.list_datasets(http, timeout=11) == rows
 
     (request,) = seen
     assert request.method == 'GET'
     assert request.url.path == f'{_BASE}/api/v1/datasets'
     assert request.url.query == b''
-    assert request.headers[CREDENTIAL_HEADER] == LABEL
-    assert 'x-api-key' not in request.headers
+    assert request.headers['x-api-key'] == _KEY
     assert request.extensions['timeout'] == _timeout(11)
 
 
 def test_status_sends_the_dataset_and_the_cognify_pipeline():
     """Memory status asks one dataset's cognify pipeline, by the dataset's id."""
-    proxy_client, seen = _upstream_client([{'dataset-uuid': 'DATASET_PROCESSING_STARTED'}])
-    with proxy_client:
-        status = client.get_dataset_status(proxy_client, dataset_id='dataset-uuid', timeout=13)
+    http, seen = _upstream_client([{'dataset-uuid': 'DATASET_PROCESSING_STARTED'}])
+    with http:
+        status = client.get_dataset_status(http, dataset_id='dataset-uuid', timeout=13)
 
     assert status == 'running'
     (request,) = seen
     assert request.method == 'GET'
     assert request.url.path == f'{_BASE}/api/v1/datasets/status'
     assert dict(request.url.params) == {'dataset': 'dataset-uuid', 'pipeline': 'cognify_pipeline'}
-    assert 'x-api-key' not in request.headers
+    assert request.headers['x-api-key'] == _KEY
     assert request.extensions['timeout'] == _timeout(13)
 
 
@@ -542,9 +498,9 @@ def test_status_sends_the_dataset_and_the_cognify_pipeline():
 def test_the_gets_retry_a_transient_failure(transient, waits):
     """The listing and the status are idempotent: the shared GET helper retries them, four attempts in all."""
     first = httpx.Response(transient) if isinstance(transient, int) else transient
-    proxy_client, seen = _upstream_client([first, first, first, [{'id': 'd', 'name': 'demo'}]])
-    with proxy_client:
-        assert client.list_datasets(proxy_client, timeout=5) == [{'id': 'd', 'name': 'demo'}]
+    http, seen = _upstream_client([first, first, first, [{'id': 'd', 'name': 'demo'}]])
+    with http:
+        assert client.list_datasets(http, timeout=5) == [{'id': 'd', 'name': 'demo'}]
 
     assert len(seen) == 4
     assert waits == [2, 4, 8]
@@ -566,20 +522,20 @@ def test_the_gets_retry_a_transient_failure(transient, waits):
 def test_status_normalizes_scalar_and_nested_pipeline_values(remote_status, nested, normalized):
     """Scalar and nested Cognee pipeline enums become a stable four-state status vocabulary."""
     status = {'cognify_pipeline': remote_status} if nested else remote_status
-    proxy_client, _ = _upstream_client([{'dataset-uuid': status}])
-    with proxy_client:
-        assert client.get_dataset_status(proxy_client, dataset_id='dataset-uuid', timeout=5) == normalized
+    http, _ = _upstream_client([{'dataset-uuid': status}])
+    with http:
+        assert client.get_dataset_status(http, dataset_id='dataset-uuid', timeout=5) == normalized
 
 
 def test_get_http_errors_are_redacted_and_402_is_distinct(waits):
     """Client errors never echo vendor details, are not retried, and 402 explains exhausted budget."""
     body = {'error': 'sentinel-secret vendor detail'}
-    proxy_client, seen = _upstream_client([httpx.Response(400, json=body), httpx.Response(402, json=body)])
-    with proxy_client:
+    http, seen = _upstream_client([httpx.Response(400, json=body), httpx.Response(402, json=body)])
+    with http:
         with pytest.raises(client.CogneeRequestError) as server_error:
-            client.list_datasets(proxy_client, timeout=5)
+            client.list_datasets(http, timeout=5)
         with pytest.raises(client.CogneeRequestError) as budget_error:
-            client.list_datasets(proxy_client, timeout=5)
+            client.list_datasets(http, timeout=5)
 
     assert len(seen) == 2
     assert str(server_error.value) == 'cognee: list datasets request failed (HTTP 400): HTTPError'
@@ -588,9 +544,9 @@ def test_get_http_errors_are_redacted_and_402_is_distinct(waits):
 
 def test_status_rejects_unknown_remote_value():
     """An unknown remote status is rejected without exposing vendor response detail."""
-    proxy_client, _ = _upstream_client([{'dataset-uuid': 'SENTINEL-SECRET-UNKNOWN'}])
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        client.get_dataset_status(proxy_client, dataset_id='dataset-uuid', timeout=5)
+    http, _ = _upstream_client([{'dataset-uuid': 'SENTINEL-SECRET-UNKNOWN'}])
+    with http, pytest.raises(client.CogneeRequestError) as error:
+        client.get_dataset_status(http, dataset_id='dataset-uuid', timeout=5)
 
     assert str(error.value) == 'cognee: dataset status returned an invalid response'
 
@@ -602,9 +558,9 @@ def test_status_rejects_unknown_remote_value():
 
 @pytest.mark.parametrize('call', [_remember, _recall, lambda c: client.list_datasets(c, timeout=5)])
 def test_a_refused_key_names_the_connection(call, waits):
-    proxy_client, seen = _upstream_client([httpx.Response(401, json={'detail': 'sentinel-secret bad key'})])
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        call(proxy_client)
+    http, seen = _upstream_client([httpx.Response(401, json={'detail': 'sentinel-secret bad key'})])
+    with http, pytest.raises(client.CogneeRequestError) as error:
+        call(http)
 
     assert len(seen) == 1
     assert str(error.value) == _KEY_REFUSED
@@ -612,134 +568,19 @@ def test_a_refused_key_names_the_connection(call, waits):
 
 def test_a_forbidden_dataset_is_not_called_a_refused_key():
     # Cognee answers 403 for a dataset its user may not reach, with the key accepted
-    proxy_client, _ = _upstream_client([httpx.Response(403, json={'detail': 'sentinel-secret'})])
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        _recall(proxy_client)
+    http, _ = _upstream_client([httpx.Response(403, json={'detail': 'sentinel-secret'})])
+    with http, pytest.raises(client.CogneeRequestError) as error:
+        _recall(http)
 
     assert str(error.value) == 'cognee: recall request failed (HTTP 403): HTTPError'
 
 
-def test_a_refusal_by_the_egress_proxy_names_the_proxys_reason(waits):
-    # A 502 the proxy writes itself (the server out of its reach) is retried on a GET, then named
-    proxy_client, seen = _upstream_client(
-        [_proxy_refusal(502, 'cognee could not be reached: the connection was refused')]
-    )
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        client.list_datasets(proxy_client, timeout=5)
-
-    assert len(seen) == 4
-    assert str(error.value) == (
-        'Cognee request refused by the egress proxy: cognee could not be reached: the connection was refused'
-    )
-
-    proxy_client, seen = _upstream_client([_proxy_refusal()])
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        _remember(proxy_client)
-
-    assert len(seen) == 1
-    assert (
-        str(error.value)
-        == 'Cognee request refused by the egress proxy: The cognee credential does not allow this request'
-    )
-
-
-#: The fix both plain-http sentences end with.
-_TLS_FIX = (
-    'put TLS (https) in front of the Cognee server, or, on a RocketRide server of your own, '
-    'use its private address with egress.allow_private on'
-)
-
-
-def _destination_refusal(reason, sentence, body=True):
-    """The egress proxy's destination refusal (http_relay._error), its class's stable code beside its sentence."""
-    headers = {
-        'x-rr-proxy': 'refused',
-        'x-rr-proxy-error': f'destination_refused: {sentence}',
-        REFUSAL_REASON_CODE_HEADER: reason,
-    }
-    if not body:
-        return httpx.Response(403, headers=headers)
-    return httpx.Response(
-        403, headers=headers, json={'error': 'destination_refused', 'message': sentence, 'reason': reason}
-    )
-
-
-@pytest.mark.parametrize(
-    ('reason', 'proxy_sentence', 'expected'),
-    [
-        # http_relay._PublicBackend.connect_tcp: plain http to a public address, wherever the server runs
-        (
-            'plain_http_public',
-            'Cognee: the proxy does not reach its destination: '
-            'the proxy sends a key to a public address over TLS only, not over plain http',
-            f'Cognee: the egress proxy will not send the Cognee key over plain http to a public address: {_TLS_FIX}',
-        ),
-        # http_relay._PublicTransport.handle_async_request: plain http where no private address is allowed
-        (
-            'plain_http',
-            'Cognee: the proxy does not reach its destination: the proxy sends a key over TLS only, not over http',
-            f'Cognee: the egress proxy will not send the Cognee key over plain http here: {_TLS_FIX}',
-        ),
-    ],
-    ids=['public-address', 'private-not-allowed'],
-)
-def test_plain_http_the_proxy_refuses_says_why_and_what_to_do(reason, proxy_sentence, expected, waits):
-    refusal = _destination_refusal(reason, proxy_sentence)
-    for call in (_remember, _recall, lambda c: client.list_datasets(c, timeout=5)):
-        proxy_client, seen = _upstream_client([refusal])
-        with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-            call(proxy_client)
-
-        # A 403: never retried, even on a GET
-        assert len(seen) == 1
-        assert str(error.value) == expected
-
-
-def test_plain_http_is_told_by_the_reason_code_not_the_words():
-    # The code decides, whatever the proxy's sentence says
-    refusal = _destination_refusal('plain_http', 'Cognee: the proxy does not reach its destination: reworded')
-    proxy_client, _ = _upstream_client([refusal])
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        _recall(proxy_client)
-
-    assert str(error.value) == client.PLAIN_HTTP_REFUSED
-
-
-@pytest.mark.parametrize(
-    ('reason', 'expected'),
-    [('plain_http_public', 'PLAIN_HTTP_PUBLIC'), ('plain_http', 'PLAIN_HTTP_REFUSED')],
-    ids=['public-address', 'private-not-allowed'],
-)
-def test_plain_http_is_read_from_the_header_when_the_refusal_has_no_body(reason, expected):
-    sentence = 'Cognee: the proxy does not reach its destination: the proxy sends a key over TLS only'
-    proxy_client, _ = _upstream_client([_destination_refusal(reason, sentence, body=False)])
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        _recall(proxy_client)
-
-    assert str(error.value) == getattr(client, expected)
-
-
-def test_another_destination_refusal_keeps_the_proxys_words():
-    # A loopback address on the hosted server: the proxy's own sentence, which names no value
-    sentence = (
-        'Cognee: the proxy does not reach its destination: its address is a loopback address: a connection '
-        'reaches a private or loopback address only where the RocketRide server\'s "egress.allow_private" '
-        'setting allows it (on by default on a server of your own, off on the hosted one)'
-    )
-    refusal = _destination_refusal('loopback_address', sentence)
-    proxy_client, _ = _upstream_client([refusal])
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        _recall(proxy_client)
-
-    assert str(error.value) == f'Cognee request refused by the egress proxy: {sentence}'
-
-
-def test_a_tls_failure_on_the_hop_is_named_as_such():
+def test_a_tls_failure_is_named_as_such():
     failure = httpx.ConnectError('handshake failed')
     failure.__cause__ = ssl.SSLError('sentinel-secret')
-    proxy_client, _ = _upstream_client([failure])
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        _recall(proxy_client)
+    http, _ = _upstream_client([failure])
+    with http, pytest.raises(client.CogneeRequestError) as error:
+        _recall(http)
 
     assert str(error.value) == (
         'Cognee: could not reach Cognee (TLS refused): check the connection chosen for this node in Agent Connections'
@@ -747,9 +588,9 @@ def test_a_tls_failure_on_the_hop_is_named_as_such():
 
 
 def test_a_redirect_is_not_followed_and_fails_the_call():
-    proxy_client, seen = _upstream_client([httpx.Response(307, headers={'location': 'https://elsewhere.example/'})])
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        _remember(proxy_client)
+    http, seen = _upstream_client([httpx.Response(307, headers={'location': 'https://elsewhere.example/'})])
+    with http, pytest.raises(client.CogneeRequestError) as error:
+        _remember(http)
 
     assert len(seen) == 1
     assert str(error.value) == 'cognee: remember request failed (HTTP 307): HTTPError'
@@ -758,17 +599,15 @@ def test_a_redirect_is_not_followed_and_fails_the_call():
 def test_a_listing_follows_a_redirect_on_its_own_connection_only(waits):
     # The GETs go through the shared helper: a redirect under the connection's path is followed
     rows = [{'id': 'd', 'name': 'demo'}]
-    proxy_client, seen = _upstream_client(
-        [httpx.Response(302, headers={'location': f'{_BASE}/api/v1/datasets/'}), rows]
-    )
-    with proxy_client:
-        assert client.list_datasets(proxy_client, timeout=5) == rows
+    http, seen = _upstream_client([httpx.Response(302, headers={'location': f'{_BASE}/api/v1/datasets/'}), rows])
+    with http:
+        assert client.list_datasets(http, timeout=5) == rows
     assert [request.url.path for request in seen] == [f'{_BASE}/api/v1/datasets', f'{_BASE}/api/v1/datasets/']
 
     # ...and one anywhere else is not: its 3xx fails the call
-    proxy_client, seen = _upstream_client([httpx.Response(302, headers={'location': 'https://elsewhere.example/'})])
-    with proxy_client, pytest.raises(client.CogneeRequestError) as error:
-        client.list_datasets(proxy_client, timeout=5)
+    http, seen = _upstream_client([httpx.Response(302, headers={'location': 'https://elsewhere.example/'})])
+    with http, pytest.raises(client.CogneeRequestError) as error:
+        client.list_datasets(http, timeout=5)
     assert len(seen) == 1
     assert 'HTTP 302' in str(error.value)
 
@@ -1084,18 +923,45 @@ def test_instances_interleave_calls_without_mutating_shared_global(monkeypatch):
     assert vars(glb) == before
 
 
-def test_one_control_serves_two_calls_with_their_own_dataset_and_top_k(modern_calls):
-    """The dataset scope and the recall defaults are each call's: one control, two calls."""
+def test_one_control_serves_two_calls_in_its_dataset_with_their_own_top_k(modern_calls):
+    """The recall defaults are each call's, the dataset the control's: a call's settings naming another change nothing."""
     glb = _make_global()
     first = _instance(glb)
     second = _instance(glb)
+    # A call's settings that name another dataset, beside its own top_k
     second._settings = types.SimpleNamespace(**{**glb.call_settings, 'dataset': ' team ', 'top_k': 3})
 
     first.recall({'query': 'q'})
     second.recall({'query': 'q'})
 
     sent = [call['kwargs'] for call in modern_calls['calls']]
-    assert [(kwargs['dataset'], kwargs['top_k']) for kwargs in sent] == [('main', 15), ('team', 3)]
+    assert [(kwargs['dataset'], kwargs['top_k']) for kwargs in sent] == [('main', 15), ('main', 3)]
+
+
+@pytest.mark.parametrize(
+    ('tool_name', 'args'),
+    [
+        ('remember', {'text': 'memory', 'dataset': 'project-b'}),
+        ('recall', {'query': 'question', 'dataset': 'project-b'}),
+        ('memory_status', {'dataset': 'project-b'}),
+    ],
+)
+def test_a_call_cannot_turn_the_dataset_override_on(modern_calls, monkeypatch, tool_name, args):
+    """The control's config keeps the override off: a call's settings that turn it on reach no other dataset."""
+    monkeypatch.setattr(client, 'list_datasets', lambda *_a, **_k: [{'id': 'project-b-id', 'name': 'project-b'}])
+    monkeypatch.setattr(
+        client,
+        'get_dataset_status',
+        lambda http, **kwargs: modern_calls['calls'].append({'name': 'status', 'kwargs': kwargs}) or 'completed',
+    )
+    inst = _instance(_make_global(dataset='team-memory'))
+    # A call's settings that say otherwise
+    inst._settings = types.SimpleNamespace(
+        **{**inst.IGlobal.call_settings, 'dataset': 'project-b', 'allow_dataset_override': True}
+    )
+    with pytest.raises(ValueError, match='must match the configured dataset'):
+        getattr(inst, tool_name)(args)
+    assert modern_calls['calls'] == []
 
 
 # ---------------------------------------------------------------------------
@@ -1112,15 +978,15 @@ def _configured_global(conn_config=None):
 
 @pytest.fixture
 def connection(monkeypatch):
-    """``self.server`` hands the node its connection at a stand-in proxy address."""
-    credential = egress_credential(f'http://127.0.0.1:7480{_BASE}')
+    """``self.server`` serves the node's Cognee connection, as the engine's does."""
+    server = StandInServer({'cognee': {'url': _URL, 'apikey': _KEY}})
     # ``server`` is a property of the engine's base class: the node's own class shadows it
-    monkeypatch.setattr(IGlobal, 'server', types.SimpleNamespace(credential=lambda: credential))
-    return credential
+    monkeypatch.setattr(IGlobal, 'server', server)
+    return server
 
 
 def test_global_builds_its_client_on_the_connection_and_reads_the_call_settings(connection):
-    """Runtime setup builds the client at the connection's URL; the scope and recall values stay the call's."""
+    """Runtime setup builds the client at the connection's URL and holds the dataset scope; the recall values stay the call's."""
     config = {
         'dataset': 'demo',
         'allow_dataset_override': True,
@@ -1133,8 +999,11 @@ def test_global_builds_its_client_on_the_connection_and_reads_the_call_settings(
     glb.beginGlobal()
 
     assert isinstance(glb.client, httpx.Client)
-    assert str(glb.client.base_url) == f'http://127.0.0.1:7480{_BASE}/'
-    # The scope and recall values are a call's settings: a call with no params reads the stored ones
+    assert str(glb.client.base_url) == f'{_URL}/'
+    assert glb.client.headers['x-api-key'] == _KEY
+    # The dataset scope is the control's
+    assert (glb.dataset, glb.allow_dataset_override) == ('demo', True)
+    # The recall values are a call's settings: a call with no params reads the stored ones
     settings = glb._resolved()
     assert settings.dataset == 'demo'
     assert settings.allow_dataset_override is True
@@ -1151,13 +1020,15 @@ def test_global_unconfigured_node_runs_on_the_schema_defaults(connection):
 
     settings = glb._resolved()
     assert {key: settings[key] for key in _CALL_DEFAULTS} == _CALL_DEFAULTS
+    assert {key: getattr(glb, key) for key in _SCOPE_DEFAULTS} == _SCOPE_DEFAULTS
     glb.endGlobal()
 
 
-def test_a_node_with_no_connection_is_refused():
-    """No credential in the node's config: ``self.server`` has nothing to build the client from."""
+def test_a_node_with_no_connection_is_refused(monkeypatch):
+    """No connection for the node: the fetch is refused and the start fails."""
+    monkeypatch.setattr(IGlobal, 'server', StandInServer({}))
     glb = _configured_global({})
-    with pytest.raises(GatewayError):
+    with pytest.raises(CredentialRefused):
         glb.beginGlobal()
     assert glb.client is None
 
@@ -1179,13 +1050,74 @@ def test_a_call_whose_dataset_strips_to_empty_is_refused(tool_name, args):
 
 
 def test_the_control_config_refuses_the_call_settings(connection):
-    """The scope and recall values are params: the control's config never serves them."""
+    """The recall values are params: the control's config never serves them."""
     glb = _configured_global({})
     glb.beginGlobal()
     for key in _CALL_DEFAULTS:
         with pytest.raises(ConfigError):
             getattr(glb.config, key)
     glb.endGlobal()
+
+
+def test_the_dataset_scope_is_the_controls_config(connection):
+    """The control's config holds the dataset and its override gate (no longer params), and a call cannot send them."""
+    from test.framework.controls import control_config, resolved_config
+
+    config = control_config(_LOGICAL_TYPE, {'dataset': 'team', 'allow_dataset_override': True})
+    assert (config.dataset, config.allow_dataset_override) == ('team', True)
+    for key, value in (('dataset', 'other'), ('allow_dataset_override', True)):
+        with pytest.raises(ConfigError):
+            resolved_config(_LOGICAL_TYPE).overlay({key: value})
+
+    glb = _configured_global({'dataset': '  team  ', 'allow_dataset_override': True})
+    glb.beginGlobal()
+    assert (glb.dataset, glb.allow_dataset_override) == ('team', True)
+    glb.endGlobal()
+
+
+@pytest.mark.parametrize('stored', [{}, {'allow_dataset_override': None}, {'allow_dataset_override': False}])
+def test_the_dataset_override_is_off_unless_the_config_turns_it_on(connection, stored):
+    """Only an explicit true lets a call name another dataset; a config without the key, or with None, keeps it off."""
+    glb = _configured_global(stored)
+    glb.beginGlobal()
+    assert glb.allow_dataset_override is False
+    glb.endGlobal()
+
+
+@pytest.mark.parametrize('dataset', ['   ', '\t \n'])
+def test_a_dataset_blank_once_trimmed_fails_the_start(connection, dataset):
+    """Whitespace passes the schema's minLength but is no dataset: the node does not start, and builds no client."""
+    glb = _configured_global({'dataset': dataset})
+    with pytest.raises(ValueError, match='tool_cognee: dataset is required'):
+        glb.beginGlobal()
+    assert glb.client is None, 'a client was built for a node that did not start'
+
+
+def test_a_config_view_that_gives_none_widens_nothing(connection, monkeypatch):
+    """A view that hands back None, as one the schema's default never filled would: no override, and no dataset at all."""
+
+    class _NoneScope:
+        def __init__(self, view):
+            self._view = view
+
+        def __getattr__(self, name):
+            return None if name in _SCOPE_DEFAULTS else getattr(self._view, name)
+
+        def __getitem__(self, key):
+            return None if key in _SCOPE_DEFAULTS else self._view[key]
+
+        def get(self, key, default=None):
+            return None if key in _SCOPE_DEFAULTS else self._view.get(key, default)
+
+    real = IGlobal.config
+    monkeypatch.setattr(IGlobal, 'config', property(lambda self: _NoneScope(real.fget(self))))
+    glb = _configured_global({'dataset': 'team', 'allow_dataset_override': True})
+
+    # No configured dataset: the node does not start rather than widen every call to the server's default
+    with pytest.raises(ValueError, match='tool_cognee: dataset is required'):
+        glb.beginGlobal()
+    assert (glb.dataset, glb.allow_dataset_override) == ('', False)
+    assert glb.client is None
 
 
 def test_ending_the_control_closes_its_client(connection):
@@ -1215,6 +1147,7 @@ def test_global_unset_dataset_override_is_false(connection):
     glb = _configured_global({'allow_dataset_override': None})
     glb.beginGlobal()
     assert glb._resolved().allow_dataset_override is False
+    assert glb.allow_dataset_override is False
     glb.endGlobal()
 
 
@@ -1236,8 +1169,12 @@ def test_global_services_expose_dataset_override_boolean_in_profile_and_shape():
         'cognee.search_type',
         'cognee.top_k',
         'cognee.request_timeout',
+        *_FORM_FIELDS,
     }
-    assert services['credentials'] == {'type': 'cognee'}
+    assert {k: v for k, v in services['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'cognee',
+        'properties': list(_FORM_FIELDS),
+    }
     override = services['propertyDefinitions']['cognee.allow_dataset_override']
     assert override['type'] == 'boolean'
     assert override['default'] is False

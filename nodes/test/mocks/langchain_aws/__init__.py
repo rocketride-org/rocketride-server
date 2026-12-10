@@ -21,6 +21,8 @@ class ChatBedrock:
         self.region_name = region_name
         self.client = kwargs.get('client')
         self.bedrock_client = kwargs.get('bedrock_client')
+        # The real class chooses the Converse API for a Nova unless told (chat_models/bedrock.py:914-925)
+        self.beta_use_converse_api = kwargs.get('beta_use_converse_api', 'amazon.nova' in str(self.model_id or ''))
 
     def bind(self, **kwargs):
         """Bind a call's request values (model, max_tokens, ...); the stub answers the same for every call."""
@@ -31,3 +33,11 @@ class ChatBedrock:
 
     def get_num_tokens(self, text: str) -> int:
         return max(1, len(text) // 4)
+
+
+class ChatBedrockConverse(ChatBedrock):
+    """Mock ChatBedrockConverse (the node's object for a non-Anthropic ARN) - the same stub as ChatBedrock."""
+
+    def __init__(self, model_id=None, region_name=None, **kwargs):
+        super().__init__(model_id=model_id, region_name=region_name, **kwargs)
+        self.provider = kwargs.get('provider', '')

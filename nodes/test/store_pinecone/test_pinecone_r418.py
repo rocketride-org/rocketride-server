@@ -19,15 +19,18 @@ with its status and Pinecone's own words, anything else with its kind and its
 words, both sanitized (no URL, host or key), the SDK's error as the cause.
 """
 
+import importlib
 import socket
 import sys
+import threading
 import types
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 import httpx
 import pytest
-from rocketlib.config import ConfigError
+import rocketlib
+from rocketlib.config import ConfigError, resolveConfig
 
 import nodes.store_pinecone.IValidator as pinecone_validator
 from nodes.store_pinecone.IGlobal import IGlobal
@@ -147,6 +150,7 @@ def _store(profile='serverless-dense'):
     store.client = MagicMock()
     store.collection = 'docs'
     store.profile = profile
+    store._index_lock = threading.Lock()
     return store
 
 
@@ -431,3 +435,61 @@ def test_a_blank_key_is_refused_before_any_client_is_built():
 
     with pytest.raises(ValueError, match=r"^Pinecone: no API key: set the node's API key\.$"):
         glb.beginGlobal()
+
+
+def test_a_failed_open_is_tried_again_and_the_index_is_kept_once_open():
+    """A failed open caches nothing; the next call opens the index, and every call after it reuses that one."""
+    store = _store()
+    store.client.Index.side_effect = [_MaxRetryError(_NewConnectionError('Connection refused')), MagicMock()]
+
+    with pytest.raises(RuntimeError):
+        store._index()
+    opened = store._index()
+
+    assert store._index() is opened
+    assert store.client.Index.call_count == 2
+
+
+def test_one_client_serves_every_store_and_each_store_s_index_closes_at_the_end(monkeypatch):
+    """The node's own IGlobal and Store on the SDK's surface: one client, one index per store, all closed at the end."""
+    grpc = pytest.importorskip('pinecone.grpc')
+
+    # The driver's requirements are installed in the engine; the check that installs them is not run here
+    monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(depends=lambda *_args: None))
+    driver = importlib.import_module('nodes.store_pinecone.pinecone')
+
+    # Spec'd on the installed SDK, so a close() the SDK does not have fails the test
+    client = create_autospec(grpc.PineconeGRPC, instance=True)
+    opened = []
+
+    def open_index(name):
+        index = create_autospec(grpc.GRPCIndex, instance=True)
+        opened.append((name, index))
+        return index
+
+    client.Index.side_effect = open_index
+    pinecone = MagicMock(name='Pinecone', return_value=client)
+    monkeypatch.setattr(driver, 'Pinecone', pinecone)
+    glb = IGlobal()
+    glb.glb = types.SimpleNamespace(
+        logicalType=_LOGICAL_TYPE, connConfig={'apikey': f' {_KEY} '}, id='store_1', name='store_1'
+    )
+    glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}))
+    schema = rocketlib.getServiceSchema('pinecone')
+
+    glb.beginGlobal()
+    one = glb.store_for(resolveConfig(schema, {'apikey': _KEY, 'collection': 'one'}))
+    two = glb.store_for(resolveConfig(schema, {'apikey': _KEY, 'collection': 'two'}))
+    for store in (one, two, one, two):
+        store._index().describe_index_stats()
+    glb.endGlobal()
+
+    pinecone.assert_called_once_with(api_key=_KEY)
+    assert isinstance(one, driver.Store) and isinstance(two, driver.Store)
+    assert one.client is client and two.client is client
+    assert not any(hasattr(store, 'apikey') for store in (one, two))
+    assert [name for name, _ in opened] == ['one', 'two']
+    for _, index in opened:
+        index.close.assert_called_once_with()
+    client.close.assert_called_once_with()
+    assert glb.client is None

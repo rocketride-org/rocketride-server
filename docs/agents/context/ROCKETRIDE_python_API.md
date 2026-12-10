@@ -100,7 +100,7 @@ ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 
 **A provider key is a connection, not a variable.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and an `apikey` written there is dropped on conversion with a warning. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
 
-**A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the proxy judges each request's collection. The service's server and key are the connection's, chosen in Settings > Agent Connections:
+**A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the node checks each call's collection against that list. The service's server and key are the connection's, chosen in Settings > Agent Connections:
 
 ```json
 {
@@ -319,7 +319,11 @@ Start a RocketRide pipeline for processing data.
 - `use_existing` (bool, optional): Attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
 - `args` (List[str], optional): Extra command-line flags appended to the run's engine process (see the note below); not a data channel
 - `ttl` (int, optional): Time-to-live in seconds for idle pipelines (server default if not provided; use 0 for no timeout)
-- `pipelineTraceLevel` (str, optional): Trace level: `'none'`, `'metadata'`, `'summary'`, or `'full'`. When set, captures every lane write and invoke call in the response under `_trace`.
+- `pipelineTraceLevel` (str, optional): Trace level: `'none'`, `'metadata'`, `'summary'`, or `'full'`. When set to anything other than `'none'`, the run emits flow events (`apaevt_flow`) and records per-object traces, from lane writes to invoke calls; read them with a `'flow'` monitor subscription or the run-log trace calls (the `use()` result has no `_trace` field).
+  - `'metadata'` records components, lanes and sizes without payloads.
+  - `'summary'` adds JSON sizes, classification counts and the final response.
+  - `'full'` adds payloads such as model requests, tool input and output, and answers.
+  - A `use()` that reuses a running control (`reused` is true, as with `use_existing=True`) keeps that control's trace level and ignores this one; terminate the run and start it again to change the level.
 - `name` (str, optional): Display name for the task. If omitted and `filepath` is given, the file's base name (minus `.pipe`) is used.
 - `env` (Dict[str, str], optional): Extra `ROCKETRIDE_*` values for placeholder substitution, merged over the client's `.env` values for this run.
 - `app_id` (str, optional): The app this pipeline is run for: its registry name `developerId.slug` (sent as `appId`; see "Running a pipeline for an app" below). Omit it outside an app.
@@ -378,6 +382,7 @@ pipeline = {
         },
     ],
     'source': 'webhook_1',
+    'schema': 2,
     'project_id': '{guid}',  # Replace with your unique GUID
 }
 
@@ -409,7 +414,7 @@ result = await client.use(pipeline=pipeline, args=['--trace=debugOut'])
 
 One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Pass exactly one of `name`, `pipeline`, `filepath` or `app` (an app's own pipe by reference, as on `use()`). `app_id` names the app a spec is run for, as on `use()` (spec calls only; a name call lists `appId` in `ignored`).
 
-- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) parses and is permission-checked but is refused as not yet supported, and `@org/...` is refused the same way until the org rung serves. The per-call `team` option is gone: write the root instead. A published rung starts from its artifact when nothing is live. `threads`/`args`/`env`/`ttl` are ignored on a name call and listed in `ignored`.
+- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then your active organization's `@org` publication, then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other), and `@org/...` or `=org/<oid>/...` (your active organization only); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) runs that registry version on the rung that answers (`@spec` refuses one): the rung's published version is an ordinary call, any other version needs `task.control` on that rung (an org admin on `@org`), and `@public` serves only `ready` versions; a pinned run is a control of its own. The per-call `team` option is gone: write the root instead. A published rung starts from its artifact when nothing is live. On a team rung, a pipe whose source runs on its own (a listener or a scan, not a webhook or other request source) is started by name only for a caller holding `task.control` on that team; with `task.data` alone the call is refused. A request source starts on `task.data`. `threads`/`args`/`env`/`ttl` are ignored on a name call and listed in `ignored`.
 - **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone. When the reused control runs with other `ROCKETRIDE_*` values than this call resolves (its `env`, or a changed saved setting), they are put on it in place, as a restart would, and the request runs with them under the same `token`.
 - Data up to `SUBMIT_INLINE_MAX` (1 MiB) travels inline in the one request; larger data, and every call with `on_sse`, streams through a pipe on the control the server answered with. Same result either way.
 - No timeout of its own, on either side: the request runs until the pipeline answers or fails (a request timeout configured on the client still applies, as your own bound). To stop a request, stream it through your own `pipe()` and call `cancel()` on it. The pipeline stays up afterwards and expires on its idle ttl.
@@ -427,7 +432,7 @@ result = await client.submit(filepath='docBrain.pipe', data=b'...')
 
 ### `async terminate(token: str) -> None`
 
-Terminate a running pipeline. `token` is the control id; the control is removed at once and its id is dead afterwards. Termination is graceful (in-flight items finish) and final — start a new pipeline for further processing.
+Terminate a running pipeline. `token` is the control id; the control is removed at once and its id is dead afterwards. Termination is immediate and final. When no other control holds the pipeline's engine, the server stops the engine at once: it signals the engine process to stop and kills it if it has not exited within 5 seconds. Nothing waits for items in flight, and an object still open on the control (an upload, for example) can no longer be written or closed. When other controls hold the same engine, only this control goes and the engine keeps serving them. Start a new pipeline for further processing.
 
 ### `async restart(*, project_id: str, source: str, pipeline: PipelineConfig, token: Optional[str] = None, team_id: str = '', env: Dict[str, str] = None) -> None`
 
@@ -443,19 +448,19 @@ await client.send(token, 'next request')  # the same id; this request starts the
 
 ### `async get_task_status(token: str) -> TASK_STATUS`
 
-Get the current status of a running pipeline. `token` is the control id. Returns a dict with `state` (`'starting'`, `'running'`, `'waiting'`, `'completed'`, `'failed'`, `'terminated'`) and `controlId`, plus progress, error, timing, and performance fields when available.
+Get the current status of a running pipeline. `token` is the control id. Returns a dict with `state` and `controlId`, plus progress, error, timing, and performance fields when available. `state` is an int, a `TASK_STATE` value (`from rocketride import TASK_STATE`): `0` NONE, `1` STARTING, `2` INITIALIZING, `3` RUNNING, `4` STOPPING, `5` COMPLETED, `6` CANCELLED. A run ends in COMPLETED when its engine exits cleanly, and in CANCELLED when it is stopped or fails (`exitCode`, `exitMessage` and `status` say which). Compare with the enum's value (`status['state'] == TASK_STATE.RUNNING.value`), or read `completed`, which turns true once the run ends.
 
 A control a `restart()` moved off its engine reads stopped until its next request: `state` CANCELLED, `completed` true, `status` `'Stopped'`, `engine.availability` `'stopped'`, and `awaitingRequestAfterRestart: True`, which tells it apart from a run that ended. The field is absent from every other status, so read it with `status.get('awaitingRequestAfterRestart')`; the `TASK_STATUS` model defaults it to `None` and leaves it out of `model_dump()` while it is `None`. The same body reaches `summary` monitors as an `apaevt_status_update` when the restart moves the control.
 
-### `async get_task_token(project_id: str, source: str, *, team_id: str = '') -> str | None`
+### `async get_task_token(project_id: str, source: str, *, team_id: str = '') -> str`
 
-Resolve a running task's control id from its project ID and source component. The control id is what `terminate()`, `restart()`, `send()` and the status verbs take. Use it to find a control another session started (the id `use()` or `submit()` gave you stays valid across a restart). Returns `None` if no task is currently running for the given project/source.
+Resolve a running task's control id from its project ID and source component. The control id is what `terminate()`, `restart()`, `send()` and the status verbs take. Use it to find a control another session started (the id `use()` or `submit()` gave you stays valid across a restart). **Raises** when there is no such run, and when there is one you may not see: the server resolves the run and checks `task.monitor` through one path, so a missing run and a refused one both come back as an error rather than as a value. There is no "not found" return to read -- a successful answer always carries the control id.
 
 The scope IS the kind: pass `team_id` to resolve the team's DEPLOYED run; omit it to resolve your own dev run.
 
 ### `async get_task_pipeline(token: str) -> dict | None`
 
-Retrieve the unresolved pipeline for a running task. The pipeline is returned exactly as stored on the task — `${ROCKETRIDE_*}` placeholders are NOT substituted, so no secrets are included in the response. Returns `None` if the task is not found. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (the server's `PermissionError`), and the `rrext_get_tasks` row of that run carries `pipeline: None`.
+Retrieve the unresolved pipeline for a running task. The pipeline is returned exactly as stored on the task — `${ROCKETRIDE_*}` placeholders are NOT substituted, so no secrets are included in the response. **Raises** when there is no such task, and when there is one you may not see, for the reason above. `None` means something else: the control carries no pipeline, which is a control's state rather than a lookup failure. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (the server's `PermissionError`), and the `rrext_get_tasks` row of that run carries `pipeline: None`.
 
 ### `async interfaces(address: str) -> dict`
 
@@ -463,7 +468,8 @@ What the publication that answers `address` offers a front end: its callable nod
 
 ```python
 answer = await client.interfaces('acme.docBrain')
-databases = answer['interfaces'].get('acme.docBrain', {}).get('database', [])   # [{'nodeId': 'db_main', 'name': 'Ops DB'}]
+# databases: [{'nodeId': 'db_main', 'name': 'Ops DB'}]
+databases = answer['interfaces'].get('acme.docBrain', {}).get('database', [])
 dialect = await client.tool(address='acme.docBrain', node_id=databases[0]['nodeId'], tool='dialect')
 ```
 
@@ -493,7 +499,7 @@ Validate a pipeline configuration server-side without starting it. It checks wha
 result = await client.validate(pipeline, source='webhook_1')
 ```
 
-When the pipeline is in the OLD node-config format (a `profile` key, a profile-named block, flat keys), the server converts it before validating and the result carries `converted` (the rewritten pipeline) and `conversion` (what changed, per component). A component the converter cannot map is one of the result's `errors`, naming the key.
+A whole pipeline without its format marker (`"schema": 2` at its root) is refused: the call fails with `This pipeline was saved without its format marker: add "schema": 2 to the pipeline`. Nothing converts a pipeline saved in the old node-config format any more; the single-component form carries no marker.
 
 ### `async convert(pipeline: PipelineConfig, name_hint: Optional[str] = None) -> CONVERT_RESULT`
 
@@ -724,7 +730,7 @@ Every account has a private server-side file store. The `fs_*` methods give hand
 
 ### File & Directory Operations
 
-- `async fs_delete(path: str) -> None` — delete a file.
+- `async fs_delete(path: str, *, if_version: Any = ANY_VERSION) -> None` — delete a file; with `if_version` (a version string), only while the file is at that version (else `STORE_VERSION_MISMATCH`: this request deleted nothing; a file that is gone is a mismatch too). On S3 the version is checked and then the file deleted, not in one atomic step: a writer that replaces the file between the two can have its file deleted. `if_version=None` is refused with `ValueError` ("must be absent" is a write's condition only).
 - `async fs_list_dir(path: str = '') -> Dict[str, Any]` — list immediate children of a directory (default: account root). Returns `{'entries': [{'name', 'type', 'size'?, 'modified'?}], 'count'}`; file entries include `size` (bytes) and `modified` (epoch timestamp).
 - `async fs_mkdir(path: str) -> None` — create a directory.
 - `async fs_rmdir(path: str, *, recursive: bool = False) -> None` — remove a directory. `recursive=True` deletes contents; otherwise a non-empty directory raises `RuntimeError`.
@@ -740,11 +746,30 @@ These handle open/read-loop/close internally:
 - `async fs_read_string(path: str, encoding: str = 'utf-8') -> str` — read a whole file as a decoded string.
 - `async fs_write_string(path: str, text: str, encoding: str = 'utf-8') -> None` — write a string to a file.
 - `async fs_read_json(path: str) -> Any` — read and parse a JSON file.
-- `async fs_write_json(path: str, obj: Any) -> None` — write an object as pretty-printed JSON.
+- `async fs_write_json(path: str, obj: Any, if_version: Any = ANY_VERSION) -> None` — write an object as pretty-printed JSON; `if_version` as below.
+- `async fs_read_json_versioned(path: str) -> VersionedJson` — read with the version of exactly what was read: `VersionedJson(value, version, versioned)`.
+- `async fs_write_json_versioned(path: str, obj: Any, if_version: Any = ANY_VERSION) -> JsonWrite` — write and return `JsonWrite(version, versioned)`.
 
 ```python
 await client.fs_write_json('configs/settings.json', {'threshold': 0.8})
 url = await client.fs_get_url('configs/settings.json', expires_in=600)
+```
+
+**Write only if unchanged.** Read with `fs_read_json_versioned`, then pass `if_version=read.version` to `fs_write_json` / `fs_write_json_versioned` (or `fs_delete`): the server's storage refuses the write atomically when another writer changed the file in between, raising `CommandException` with `e.code == 'STORE_VERSION_MISMATCH'` (the refused attempt wrote nothing; an earlier request whose answer was lost, or on S3 an earlier attempt of the same call, may already have stored the bytes and another writer may since have replaced them: read again and decide). On a filesystem store the check holds among the writers that take the store's lock, which the versioned calls do; an unconditional write from an older client is not ordered against it. `if_version=None` is only for creating a file that must not exist yet (it writes only while no file is there), and a write conditions on a version string only; leaving it out (`ANY_VERSION`) is the unconditional write. The version is an **opaque string** (ETag, modification time): compare it for equality only, never parse it. `versioned` is `False` when the server predates versions (it also ignores `if_version`); a write whose `version` is `None` while `versioned` is `True` had none to tell, so read the version again before the next conditional write. `VersionedJson`, `JsonWrite` and `ANY_VERSION` import from `rocketride`.
+
+```python
+read = await client.fs_read_json_versioned('configs/settings.json')
+# Only a version string conditions the write: None would ask for a create, and a server without versions ignores it
+if not isinstance(read.version, str):
+    raise RuntimeError('no version to write against: read again, or stop')
+try:
+    await client.fs_write_json_versioned(
+        'configs/settings.json', {**read.value, 'threshold': 0.9}, if_version=read.version
+    )
+except CommandException as e:
+    if e.code != 'STORE_VERSION_MISMATCH':
+        raise
+    # changed by someone else since the read: the refused attempt wrote nothing
 ```
 
 ## 7. Templates & Run Logs
@@ -822,11 +847,12 @@ session.close_event_stream()
 ```python
 def on_item(item):
     if 'snapshot' in item:
-        render(item['snapshot']['status'])   # once, first
+        render(item['snapshot']['status'])  # once, first
     else:
-        append(item['event'])                # every later event, in order
+        append(item['event'])  # every later event, in order
 
-await session.show('live', 0, on_item)       # or an epoch-seconds float
+
+await session.show('live', 0, on_item)  # or an epoch-seconds float
 ```
 
 ## 8. Events & Monitoring
@@ -1111,7 +1137,7 @@ Account management: profile, API keys, organization, members, teams, and server-
 
 - `async list_teams(org_id: str) -> list[TeamRecord]`
 - `async get_team_detail(org_id: str, team_id: str) -> TeamDetail` — full detail including member list.
-- `async create_team(org_id: str, name: str) -> None` / `async delete_team(org_id: str, team_id: str) -> None`
+- `async create_team(org_id: str, name: str) -> None` / `async delete_team(org_id: str, team_id: str) -> None`. A new team's name is at most 32 characters, counted after trimming and Unicode NFC normalization, and may not match another team's name in the organization ignoring case (or how a character is encoded); the server stores the NFC form. Teams made before this rule keep their names, however long.
 - `async add_team_member(org_id: str, *, team_id: str, user_id: str, permissions: list[str]) -> None`
 - `async update_team_member_perms(org_id: str, *, team_id: str, user_id: str, permissions: list[str]) -> None`
 - `async remove_team_member(org_id: str, *, team_id: str, user_id: str) -> None`
@@ -1124,7 +1150,8 @@ Account management: profile, API keys, organization, members, teams, and server-
 
 ```python
 new_key = await client.account.create_key(name='ci-runner')
-await client.account.set_env('team', {'ROCKETRIDE_MASKY_KEY': 'mky_...'}, scope_id=team_id)  # a node that still takes its own key
+# a node that still takes its own key
+await client.account.set_env('team', {'ROCKETRIDE_MASKY_KEY': 'mky_...'}, scope_id=team_id)
 ```
 
 #### What members can do vs admins
@@ -1175,13 +1202,13 @@ Billing and subscription operations: plans, checkout, portal, and compute credit
 
 ### `client.credentials` (Agent Connections)
 
-The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `async types() -> list[CredentialTypeInfo]` (each `{type, label, description, fields, sendingFields}`: `sendingFields` names the fields that decide where the type's key goes, `[]` for a fixed-origin type) · `async list(*, type=None, scope=None, status=None) -> list[CredentialRecord]` (each with `id`, `type`, `fields`, `canEdit`, ...) · `async create(*, type, scope, name, secret_fields, fields=None, team_id=None)` · `async update(credential_id, *, name=None, fields=None, secret_fields=None, destination=None, status=None, scopes_loaded=None) -> CredentialRecord` · `async delete(credential_id)` · `async allow(credential_id, scopes)` · `async test(credential_id, scopes=None)` · `async choose(agent_key, node_id, changes)` · `async agents()` · `async context()`. `create` needs no `destination`.
+The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `async types() -> list[CredentialTypeInfo]` (each `{type, label, description, fields, sendingFields}`: `sendingFields` names the fields that decide where the type's key goes: every non-secret field but `scopes`, `[]` for a type whose only other fields are secret) · `async list(*, type=None, scope=None, status=None) -> list[CredentialRecord]` (each with `id`, `type`, `fields`, `canEdit`, ...) · `async create(*, type, scope, name, secret_fields, fields=None, team_id=None)` · `async update(credential_id, *, name=None, fields=None, secret_fields=None, destination=None, status=None, scopes_loaded=None) -> CredentialRecord` · `async delete(credential_id)` · `async allow(credential_id, scopes)` · `async test(credential_id, scopes=None, node=None)` · `async choose(agent_key, node_id, changes)` · `async agents()` · `async context()`. `create` needs no `destination`. `test` answers "not available" (`available: False`) for every type: a node reaches its provider itself, so a wrong key shows on the node's first call.
 
 #### Updating a connection's key
 
-An `update` that sends `secret_fields` (a new key, or `{}` to clear one) must also send `destination`: the connection's sending fields as you read them, `{field: value}`. The server refuses the key when the connection will send it anywhere else after this update, so a member who moved the connection after you read it never receives your key. When the same update writes `fields` (they replace the connection's fields whole), `destination` is where the connection will send the key after it: the sending fields among those new `fields`, and for one left blank what the connection reads there then: the URL, region or labels of the origin it was saved with, as `list()` shows them for a connection saved before its type had the field, otherwise the field's default. A type with no sending fields (`sendingFields == []`) needs none; `{}` is accepted there.
+An `update` that sends `secret_fields` (a new key, or `{}` to clear one) must also send `destination`: the connection's sending fields as you read them, `{field: value}`. The server refuses the key when the connection will send it anywhere else after this update, so a member who moved the connection after you read it never receives your key. When the same update writes `fields` (they replace the connection's fields whole), `destination` is where the connection will send the key after it: the sending fields among those new `fields`, and for one left blank the field's declared default. `list()` shows a connection's fields as they are stored. A type with no sending fields (`sendingFields == []`) needs none; `{}` is accepted there.
 
-An `update` whose `fields` change a sending field of a connection that holds a key, without a new key, is refused: `field` `'fields.url'` (the first such field; `fields` names every one) and `requires` `'secret_fields'`, "Changing url needs the key entered again: a connection's key goes only where it was entered for". Nothing was written. Send the key again in `secret_fields` (with `destination` stating the new place); `{}` does not satisfy it, since clearing the key would leave the new place for the next key to go to unseen. A connection that holds no key moves without one.
+An `update` whose `fields` change a sending field of a connection that holds a key, without a new key, is refused. Every non-secret field but `scopes` is a sending field, so this holds for a change of `url`, `region`, `user`, `accessKeyId` or any other such field: only the name and the scopes list change without the key. The refusal names the first such field (`field` `'fields.url'` for a changed URL; `fields` names every one) and `requires` `'secretFields'` (the wire name of `secret_fields`), "Changing url needs the key entered again: a connection's key goes only where it was entered for". Nothing was written. Send the key again in `secret_fields` (with `destination` stating the new place); `{}` does not satisfy it, since clearing the key would leave the new place for the next key to go to unseen. A connection that holds no key moves without one.
 
 A script must read the connection, take its sending fields (named by `types()`, valued by `list()`; one the row leaves blank is read as its declared default, the `default` of its entry in the type's `fields`, so take that), check they point where it means the key to go, and send them back as `destination`. Echoing them unchecked states whatever someone else last set: a script that reads the connection and sends its fields back unchecked gets no protection from this rule. Check the address before you send a key, as the example below does.
 
@@ -1247,7 +1274,8 @@ A `query` is a standalone tool call: one statement, committed when it succeeds. 
   - **Idle reap:** the server reaps a pipe that receives no call for 60 seconds and rolls its transaction back; like `tx.rollback()`, that undoes only what the database itself can roll back. The SDK sends no keepalive: keep a transaction's statements together and never hold one open across a wait for a person. After a reap the next call fails with the server's error
   - **The insert lanes join it; a generated query is refused.** Nothing on the pipe waits for the transaction to end: the node's insert lanes run inside the open transaction and see its uncommitted writes, each batch in a savepoint released when the whole batch succeeds and rolled back to when it fails, which undoes what the database itself can roll back (as for `tx.rollback()`). The node's generated-query tools (`get_data`, `get_sql`) and its questions lane are refused while the transaction is open, on every database, before the LLM is asked: send the transaction's SQL with `tx.query()`, or commit or roll back first. After a failed statement has aborted the transaction, nothing more runs in it until you roll back
 - `async database.begin_transaction(...)`, `async database.commit(*, token, session_id, ...)`, `async database.rollback(*, token, session_id, ...)` — **removed**: kept so old calls get a clear answer; each raises `ValueError` naming `transaction()`, `tx.commit()` and `tx.rollback()`, and sends nothing.
-- `async database.dialect(*, token: str, node_id: str = '') -> DatabaseDialect` — discover the underlying engine: `POSTGRES` (`'postgres'`), `MYSQL` (`'mysql'`), or `NEO4J` (`'neo4j'`). Raises `ValueError` when the node reports no dialect (i.e. it is not a database node).
+- `async database.dialect(*, token: str, node_id: str = '') -> DatabaseDialect` — discover the underlying engine: `POSTGRES` (`'postgres'`), `MYSQL` (`'mysql'`), `NEO4J` (`'neo4j'`), or `ARANGO` (`'arango'`, ArangoDB, a graph database). Raises `ValueError` when the node reports no dialect (i.e. it is not a database node).
+- `async database.dialect_name(*, token: str, node_id: str = '') -> str` — the same `dialect` call, returning the node's identifier as a plain string (`'postgres'`, `'mysql'`, `'neo4j'`, `'arango'`, or any identifier a later database node reports). Raises `ValueError` when the node reports no identifier.
 
 ```python
 async with await client.database.transaction(token=token, node_id='db_postgres_1') as tx:
@@ -1311,6 +1339,7 @@ pipeline = {
         }
     ],
     'source': str,  # Entry point component ID
+    'schema': int,  # The pipeline format marker: 2
     'project_id': str,  # Project identifier
 }
 ```
@@ -1335,7 +1364,7 @@ pipeline = {
 
 ### Task Status
 
-`{'state': str, 'progress': dict, 'error': str, ...}` — `state` is `'starting'`, `'running'`, `'waiting'`, `'completed'`, `'failed'`, or `'terminated'`; plus timing/performance fields. `awaitingRequestAfterRestart` (`True`) appears only on a control a restart moved off its engine, which reads stopped until its next request starts or joins the engine of its new pipeline.
+`{'state': int, 'completed': bool, 'status': str, 'errors': list, ...}` — `state` is a `TASK_STATE` value: `0` NONE, `1` STARTING, `2` INITIALIZING, `3` RUNNING, `4` STOPPING, `5` COMPLETED, `6` CANCELLED; plus timing/performance fields. `awaitingRequestAfterRestart` (`True`) appears only on a control a restart moved off its engine, which reads stopped until its next request starts or joins the engine of its new pipeline.
 
 ### List Envelope
 
@@ -1422,9 +1451,10 @@ DAPException                      (base; wraps DAP error responses)
 
 Every `DAPException` also exposes the packet's structured fields, so a caller classifies a failure without matching the message (written for people, and reworded at will):
 
-- `code`: the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, ...), or `None`.
+- `code`: the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, `STORE_VERSION_MISMATCH` for a conditional store write or delete whose file moved on, ...), or `None`.
 - `hint`: troubleshooting text the SDK attached for a developer, or `None`.
 - `names`: a tuple of strings the error names, empty when the packet carries none. `TASK_ENV_CHANGED` carries the `ROCKETRIDE_*` variables whose values differ (never a value), so a UI can list them.
+- `missing`: a tuple of `MissingCredential` dicts, the nodes a `TASK_AUTH_REQUIRED` refusal names (empty for any other failure), beside `pipelineKey` (the agent) and `authUrl`. Each has `node`, `type`, `reason`, `scopes`, and, for a chosen connection that does not allow what the node needs, `credentialId` (that connection's id), with `scopes` then what it is missing. `credentialId` is absent when the connection chosen for the node is not one the person can view (their credentials `list` does not show it, or the run is another person's); `scopes` is then everything the node needs, read from the pipeline. `text` is the node's sentence, as the refusal's message words it (absent from an older server). A per-call node's `scopes` can hold `/per-call`: a marker for any target its connection lists, never a name to allow (the credentials `allow` command refuses it). For a connection the person can view that lists no target, it is the whole of `scopes`: the connection must list a target, or another be chosen. `authUrl` is `None` on a server with no public web address (`RR_APP_URL` unset), where a client opens its own connection settings instead; `pipelineKey` is `None` when the refusal names no agent, and `authUrl` then opens the Agents page.
 
 ```python
 from rocketride.core.exceptions import CommandException

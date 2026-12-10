@@ -79,7 +79,7 @@ class IInstance(IInstanceBase):
 
     IGlobal: IGlobal
 
-    # This call's run options, read from its settings on first use (see _run_options)
+    # This call's run options, read from its settings and the control on first use (see _run_options)
     _call_options: SimpleNamespace | None = None
 
     # True while the object holds lane input no flush has sent. open() sets it, so an
@@ -104,12 +104,13 @@ class IInstance(IInstanceBase):
         This call's run options: the default workflow, the result mode and its timeouts,
         the payload mode, TLS verification and the read-only gate.
 
-        The control holds the instance URL and the credentials; these are each
+        The control holds the instance URL, the credentials and TLS verification
+        (the node's setting, which a call cannot turn off); the rest are each
         call's settings. Only the selected result mode's timeout is in the view;
         the other keeps its schema default.
 
         Returns:
-            The options, read once per call from its settings.
+            The options, read once per call from its settings and the control.
         """
         if self._call_options is None:
             settings = self.settings
@@ -119,7 +120,7 @@ class IInstance(IInstanceBase):
                 payload_mode=settings.payloadMode,
                 sync_timeout=settings.get('syncTimeout', 30),
                 async_timeout=settings.get('asyncTimeout', 120),
-                verify_tls=settings.verifyTls,
+                verify_tls=self.IGlobal.verify_tls,
                 read_only=settings.readOnly,
             )
         return self._call_options
@@ -127,7 +128,7 @@ class IInstance(IInstanceBase):
     def _preflight_once(self) -> None:
         """Probe reachability once per instance (deploy-aware error on failure)."""
         if not self._preflight_done:
-            n8n_client.preflight(self.IGlobal.base_url, verify=self._run_options().verify_tls)
+            n8n_client.preflight(self.IGlobal.http, self.IGlobal.base_url, verify_tls=self._run_options().verify_tls)
             self._preflight_done = True
 
     def _require_write(self) -> None:
@@ -202,13 +203,14 @@ class IInstance(IInstanceBase):
             started_after = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
 
         body = n8n_client.trigger_webhook(
+            g.http,
             g.base_url,
             path,
             payload,
             files=files,
             auth=g.webhook_auth,
             test_mode=test_mode,
-            verify=self._run_options().verify_tls,
+            verify_tls=self._run_options().verify_tls,
             timeout=self._run_options().sync_timeout,
         )
 
@@ -218,16 +220,17 @@ class IInstance(IInstanceBase):
 
         if is_async:
             workflow_id = n8n_client.find_workflow_id_by_path(
-                g.base_url, g.api_key, path, verify=self._run_options().verify_tls
+                g.http, g.base_url, g.api_key, path, verify_tls=self._run_options().verify_tls
             )
             execution = n8n_client.wait_for_execution(
+                g.http,
                 g.base_url,
                 g.api_key,
                 workflow_id,
                 correlation_id=correlation_id,
                 started_after=started_after,
                 timeout=self._run_options().async_timeout,
-                verify=self._run_options().verify_tls,
+                verify_tls=self._run_options().verify_tls,
             )
             return {'success': True, 'started': True, 'result': execution}
 
@@ -311,7 +314,13 @@ class IInstance(IInstanceBase):
         }
         try:
             data = n8n_client.call(
-                g.base_url, g.api_key, 'GET', '/workflows', params=params, verify=self._run_options().verify_tls
+                g.http,
+                g.base_url,
+                g.api_key,
+                'GET',
+                '/workflows',
+                params=params,
+                verify_tls=self._run_options().verify_tls,
             )
         except ValueError as exc:
             return {'success': False, 'workflows': [], 'error': str(exc)}
@@ -333,7 +342,7 @@ class IInstance(IInstanceBase):
         try:
             wid = require_str(args, 'id', tool_name='get_workflow')
             data = n8n_client.call(
-                g.base_url, g.api_key, 'GET', f'/workflows/{wid}', verify=self._run_options().verify_tls
+                g.http, g.base_url, g.api_key, 'GET', f'/workflows/{wid}', verify_tls=self._run_options().verify_tls
             )
         except ValueError as exc:
             return {'success': False, 'workflow': None, 'error': str(exc)}
@@ -366,7 +375,13 @@ class IInstance(IInstanceBase):
         }
         try:
             data = n8n_client.call(
-                g.base_url, g.api_key, 'GET', '/executions', params=params, verify=self._run_options().verify_tls
+                g.http,
+                g.base_url,
+                g.api_key,
+                'GET',
+                '/executions',
+                params=params,
+                verify_tls=self._run_options().verify_tls,
             )
         except ValueError as exc:
             return {'success': False, 'executions': [], 'error': str(exc)}
@@ -394,12 +409,13 @@ class IInstance(IInstanceBase):
         try:
             eid = require_str(args, 'id', tool_name='get_execution')
             data = n8n_client.call(
+                g.http,
                 g.base_url,
                 g.api_key,
                 'GET',
                 f'/executions/{eid}',
                 params={'includeData': include_data},
-                verify=self._run_options().verify_tls,
+                verify_tls=self._run_options().verify_tls,
             )
         except ValueError as exc:
             return {'success': False, 'execution': None, 'error': str(exc)}
@@ -447,7 +463,12 @@ class IInstance(IInstanceBase):
             self._require_write()
             wid = require_str(args, 'id', tool_name=tool_name)
             n8n_client.call(
-                g.base_url, g.api_key, 'POST', f'/workflows/{wid}/{verb}', verify=self._run_options().verify_tls
+                g.http,
+                g.base_url,
+                g.api_key,
+                'POST',
+                f'/workflows/{wid}/{verb}',
+                verify_tls=self._run_options().verify_tls,
             )
         except ValueError as exc:
             return {'success': False, 'error': str(exc)}

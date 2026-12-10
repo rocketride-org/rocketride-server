@@ -8,8 +8,8 @@ sidebar_position: 8
 
 Every task writes a **run log**: one continuous JSONL event stream per task
 identity (`projectId` + `source`, plus the scope: a `teamId` addresses that
-team's DEPLOY continuum — [deploy runs](/clients/typescript/deploy) log into the
-team's tree, readable by any teammate with monitor rights — while omitting it
+team's DEPLOY continuum ([deploy runs](/clients/typescript/deploy) log into the
+team's tree, readable by any teammate with monitor rights) while omitting it
 addresses your own stream, where the optional `runKind` picks between your dev
 stream (the default) and your personal deploy stream: `'deploy'` without a
 `teamId` addresses that continuum, as does `teamId` set to your own `=user/<uid>`;
@@ -18,24 +18,24 @@ addresses the org's deploy stream; `owner` — the run's owner as a task row or 
 `streams()` entry carries it, `=user/<uid>`, `=team/<tid>` or `=org/<oid>` —
 addresses that tree directly and wins over `teamId`; `version` opens a pinned
 run's continuum). Individual runs are
-**chapters** (tracks) inside the stream — there are no per-run log files. The log
+**chapters** (tracks) inside the stream; there are no per-run log files. The log
 survives disconnects and server restarts, powers replay of past runs through the
 same panels that render live monitoring, and is retained on a ring (last ~1 GB)
 plus a history age (7 days dev / 30 days deploy).
 
-Streams are addressed by the plain identity tuple — never by task token (tokens
+Streams are addressed by the plain identity tuple, never by task token (tokens
 are credentials and appear nowhere in the log system).
 
 ## The DVR session — `openEventStream()`
 
-Opens a **DVR session** over one source continuum — the recommended way to consume
+Opens a **DVR session** over one source continuum. It is the recommended way to consume
 a run log. The session thinks in *positions* on the timeline; storage details
 (segments, keyframes, deltas) are invisible and every event it delivers is fully
 reconstructed.
 
 The protocol is **seed-then-stream**: `seek(pos)` positions the session, the
 `get*()` calls seed your panels with state *as of* that position, and
-`play(pos, speed, cb)` streams events strictly *after* what the seeds covered — no
+`play(pos, speed, cb)` streams events strictly *after* what the seeds covered, no
 gap, no duplicate. Speed `0` delivers as fast as possible, `1` is real time, `10`
 is 10×. Playing from a past position auto-pins to live on catching the wall clock;
 live is just the position pinned to now (`seek('live')`), not a separate mode.
@@ -63,11 +63,11 @@ session.pause();            // freeze the position
 session.closeEventStream(); // dispose
 ```
 
-`getTraces(n)` errors when `n > 50` — the session exposes all in-flight traces
+`getTraces(n)` errors when `n > 50`: the session exposes all in-flight traces
 plus a sliding window of the 50 most recently closed; any older trace is still
 reachable by seeking to a position inside its lifetime. `getTrace(traceId)`
 resolves a trace by its begin event's continuum seq (pass the trace's own
-`beginSeq` from its `LogTraceSummary`, not the chapter's) — the permanent identity (slot
+`beginSeq` from its `LogTraceSummary`, not the chapter's). That seq is the permanent identity (slot
 ids recycle; `beginSeq` never does). Hosts that own a live subscription feed
 arriving events to the session via `ingestLive(event)`; while pinned, arrival
 paces delivery.
@@ -119,16 +119,16 @@ do {
 } while (cursor !== undefined);
 ```
 
-Every event carries the continuum stamps in its **body** — the only place they
+Every event carries the continuum stamps in its **body**, the only place they
 exist: `body.eventTime` (epoch seconds, stamped once at engine ingress) and
-`body.logSeq` (catalog-seeded — a fresh stream starts at 1 and continues from the
-recorded `lastSeq + 1` across runs and restarts; strictly monotonic) — identical
+`body.logSeq` (catalog-seeded, a fresh stream starts at 1 and continues from the
+recorded `lastSeq + 1` across runs and restarts; strictly monotonic): identical
 live and on replay. The DAP envelope's own `seq` is per-connection protocol
 bookkeeping and says nothing about the continuum.
 
 ## `segment()`
 
-Fetches one segment's raw JSONL bytes, chunked by byte offset — the bulk replay
+Fetches one segment's raw JSONL bytes, chunked by byte offset. This is the bulk replay
 path. The server hands over the immutable segment content as-is, in
 **whole-line-aligned chunks** (every response ends on a newline, so each chunk
 parses standalone). Repeat with the returned `nextOffset` until `final`. The
@@ -176,4 +176,4 @@ check. A key with an `endpoints` scope reaches only the streams of the addresses
 inside it, whoever holds it. `openEventStream()` is client-side
 composition: it issues `chapters` and `segment` calls under the hood and
 registers a live monitor subscription while open (released by
-`closeEventStream()`) — it adds no wire surface of its own.
+`closeEventStream()`); it adds no wire surface of its own.
