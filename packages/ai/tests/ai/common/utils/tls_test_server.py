@@ -243,8 +243,9 @@ class TunnelProxy:
 
     The client is given the relay's port: the relay records every byte the client sends as it crosses the wire
     (``wire``), then hands it to the proxy, which speaks TLS with its own certificate (``cert``/``key``), records each
-    request head it read inside that TLS (``heads``), answers ``status`` to a ``CONNECT`` (200 by default) and pipes
-    the tunnel to the target. ``wire`` shows what an onlooker saw; ``heads`` what the proxy was told.
+    request head it read inside that TLS (``heads``), answers a plain ``GET http://...`` itself (``proxied``),
+    answers ``status`` to a ``CONNECT`` (200 by default) and pipes the tunnel to the target. ``wire`` shows what an
+    onlooker saw; ``heads`` what the proxy was told.
     """
 
     def __init__(self, cert: str, key: str, status: int = 200) -> None:
@@ -299,6 +300,10 @@ class TunnelProxy:
             text = head.split(b'\r\n\r\n', 1)[0].decode('latin-1')
             self.heads.append(text)
             method, target = text.split(' ', 2)[:2]
+            if method == 'GET' and target.startswith('http://'):
+                # A plain http:// request sent to the proxy as it is (absolute form): answered here, not forwarded
+                conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nproxied')
+                return
             if method != 'CONNECT':
                 conn.sendall(b'HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n')
                 return
