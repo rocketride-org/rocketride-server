@@ -455,11 +455,16 @@ def _cut_whole(text: str, limit: int) -> str:
     """
     cut = text[:limit]
     start = cut.rfind(TOKEN_START)
-    if start != -1 and TOKEN_END not in cut[start:] and not (start and cut[start - 1] == ESCAPE):
+    if start != -1 and TOKEN_END not in cut[start:] and not _escaped(cut, start):
         cut = cut[:start]
-    if cut.endswith(ESCAPE) and not cut.endswith(ESCAPE + ESCAPE):
+    if _escaped(cut, len(cut)):
         cut = cut[:-1]
     return cut
+
+
+def _escaped(text: str, end: int) -> bool:
+    """Whether ``text[end]`` is escaped: an odd run of escape characters stands right before it (a pair is one)."""
+    return (end - len(text[:end].rstrip(ESCAPE))) % 2 == 1
 
 
 def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAYLOAD_BYTES) -> Dict[str, Any]:

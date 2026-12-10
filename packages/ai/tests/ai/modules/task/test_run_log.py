@@ -784,6 +784,16 @@ class TestTruncation:
         msg = output_event('short')
         assert truncate_event(msg, max_bytes=1024) is msg
 
+    def test_a_token_after_a_literal_escape_is_never_cut_through(self):
+        # Failing first: a literal escape (written doubled) right before a sealed token read as escaping the
+        # token's start, so the 1024-character cut kept part of the token, which a reader shows as text
+        from ai.modules.task.run_log_seal import ESCAPE, TOKEN_END, TOKEN_START
+
+        token = TOKEN_START + 'x' * 100 + TOKEN_END
+        msg = output_event('a' * 970 + ESCAPE * 2 + token + 'b' * 200_000)
+        output = truncate_event(msg, max_bytes=1024)['body']['output']
+        assert TOKEN_START not in output and output.startswith('a' * 970 + ESCAPE * 2)
+
 
 # =============================================================================
 # LEASES + STARTUP HYGIENE
