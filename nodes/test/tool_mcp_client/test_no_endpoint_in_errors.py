@@ -204,7 +204,7 @@ def test_a_failed_refresh_logs_no_endpoint_from_a_librarys_error(monkeypatch):
 def _exited_with(stderr):
     """The error a stdio client raises when its server exits with ``stderr`` before answering."""
     stdio = _module('mcp_stdio_client')
-    client = stdio.McpStdioClient(process=None, command='server', args=[])
+    client = stdio.McpStdioClient(process=_node_process(), command='server', args=[])
     client._proc = SimpleNamespace(stdout=io.StringIO(''), stderr=io.StringIO(stderr))
     with pytest.raises(RuntimeError) as raised:
         client._recv_response(req_id=1)
@@ -367,7 +367,7 @@ def test_a_failed_send_reports_within_its_bound_while_the_server_holds_stderr_op
 
     stdio = _module('mcp_stdio_client')
     # raising=False: a client without the bound (the code before it) is measured as it is, not refused here
-    monkeypatch.setattr(stdio, '_SEND_FAILURE_STDERR_WAIT_S', 0.3, raising=False)
+    monkeypatch.setattr(stdio, '_STDERR_WAIT_S', 0.3, raising=False)
     client = stdio.McpStdioClient(process=_node_process(), command='server', args=[])
     stderr = _HeldStderr('ValueError: Missing required environment variable: ROCKETRIDE_URI\n')
     client._proc = SimpleNamespace(stdin=_ClosedStdin(), stdout=io.StringIO(''), stderr=stderr)
@@ -383,6 +383,106 @@ def test_a_failed_send_reports_within_its_bound_while_the_server_holds_stderr_op
     message = str(raised.value)
     assert "this node's Environment variables" in message
     assert message.rstrip().endswith('Missing required environment variable: ROCKETRIDE_URI')
+
+
+# ---------------------------------------------------------------------------
+# A real server that stops at start: the error and the stop are bounded however its stderr is held
+# ---------------------------------------------------------------------------
+
+_MISSING = 'ValueError: Missing required environment variable: ROCKETRIDE_URI'
+
+#: A server that starts a process holding its stderr (30 s), writes why it stops, and exits
+_EXITS_WHILE_A_DESCENDANT_HOLDS_STDERR = f"""
+import subprocess, sys
+held = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=sys.stderr)
+open(sys.argv[1], 'w').write(str(held.pid))
+sys.stderr.write({_MISSING!r} + '\\n')
+sys.stderr.flush()
+"""
+
+#: A server that writes why it stops, closes its stdin and stdout, and lives on with stderr open (30 s)
+_HOLDS_STDERR_ITSELF = f"""
+import os, sys, time
+open(sys.argv[1], 'w').write(str(os.getpid()))
+sys.stderr.write({_MISSING!r} + '\\n')
+sys.stderr.flush()
+os.close(0)
+os.close(1)
+time.sleep(30)
+"""
+
+#: A server that writes why it stops and exits, nothing left holding its streams
+_EXITS = f"""
+import sys
+open(sys.argv[1], 'w').write('')
+sys.stderr.write({_MISSING!r} + '\\n')
+sys.stderr.flush()
+"""
+
+
+def _stopped_at_start(tmp_path, script):
+    """
+    Start a real stdio client on ``script``: ``(the error, seconds to it, seconds the stop took, the pid to end)``.
+
+    The pid file names a process the script leaves running (empty when it leaves none), for the caller to end.
+    """
+    import subprocess
+    import sys
+    import time
+
+    stdio = _module('mcp_stdio_client')
+    process = _node_process()
+    process.popen = subprocess.Popen
+    pid_file = tmp_path / 'pid'
+    client = stdio.McpStdioClient(
+        process=process, command=sys.executable, args=['-c', script, str(pid_file)], timeout_s=30
+    )
+    started = time.monotonic()
+    with pytest.raises(RuntimeError) as raised:
+        client.start()
+    to_error = time.monotonic() - started
+    started = time.monotonic()
+    client.stop()
+    to_stop = time.monotonic() - started
+    pid = pid_file.read_text().strip() if pid_file.exists() else ''
+    return str(raised.value), to_error, to_stop, int(pid) if pid else None
+
+
+def _end(pid):
+    """End a process a script left running."""
+    import os
+    import signal
+
+    if pid is not None:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+
+@pytest.mark.parametrize(
+    'script',
+    [_EXITS_WHILE_A_DESCENDANT_HOLDS_STDERR, _HOLDS_STDERR_ITSELF, _EXITS],
+    ids=['a-descendant-holds-stderr', 'the-server-holds-stderr', 'an-ordinary-early-exit'],
+)
+def test_a_server_that_stops_at_start_is_reported_and_stopped_within_the_bound(tmp_path, script):
+    """
+    However the server's stderr is held, its error comes back within the bound, its last line quoted.
+
+    The stop that follows does not wait on the stream.
+    """
+    stdio = _module('mcp_stdio_client')
+    message, to_error, to_stop, pid = _stopped_at_start(tmp_path, script)
+    try:
+        assert to_error < stdio._STDERR_WAIT_S + 3.0, to_error
+        # The stop's own waits are for the process: 2 s for it to exit, 2 s after terminate. Never for the stream
+        assert to_stop < 5.0, to_stop
+        assert message.startswith('MCP server exited ')
+        assert "this node's Environment variables" in message
+        assert message.rstrip().endswith(_MISSING)
+    finally:
+        _end(pid)
 
 
 # ---------------------------------------------------------------------------
