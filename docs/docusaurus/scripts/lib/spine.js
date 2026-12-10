@@ -115,6 +115,7 @@ const SPINE = [
 			{ id: 'operate', label: 'Choose How to Run' },
 			{ id: 'operate/cloud', label: 'Cloud' },
 			{ id: 'operate/cloud-databases', label: 'Cloud Databases' },
+			{ id: 'operate/portability', label: 'Portability and Licensing' },
 			{
 				label: 'Self-hosting',
 				items: [
@@ -147,6 +148,7 @@ const SPINE = [
 			{ id: 'support/contributing', label: 'Contributing' },
 			{ id: 'support/security-policy', label: 'Security Policy' },
 			{ id: 'support/release-notes', label: 'Release Notes' },
+			{ id: 'support/versioning-and-stability', label: 'Versioning and Stability' },
 		],
 	},
 ];
