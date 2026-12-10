@@ -14,6 +14,7 @@ re-quotes it, and the base64 of the Basic pair).
 """
 
 import base64
+import urllib.parse
 import uuid
 
 import pytest
@@ -186,6 +187,25 @@ def test_a_proxy_login_with_a_user_longer_than_the_pairing_bound_has_its_basic_p
         if environ_or_setting == 'outbound-setting'
         else ('', {'HTTPS_PROXY': f'http://{user}:Prx%21pw%2F2026@proxy.example:3128'})
     )
+    try:
+        credential_scrub.register_operator(proxy_auth, environ)
+        assert credential_scrub.mask(f'Proxy-Authorization: Basic {header}', []) == 'Proxy-Authorization: Basic ***'
+    finally:
+        credential_scrub._held.pop(credential_scrub.OPERATOR_KEY, None)
+
+
+@pytest.mark.parametrize('environ_or_setting', ['outbound-setting', 'ambient-variable'])
+@pytest.mark.parametrize('encoded_user', ['a%0Ab', 'ops%0D%0Aproxy', 'ops%09team'])
+def test_a_proxy_login_whose_user_holds_a_control_character_has_its_basic_pair_masked(environ_or_setting, encoded_user):
+    # A percent-encoded line break or tab in the user passes the setting's check; every client base64-encodes the
+    # decoded pair into its Basic header (no break reaches the header), and that header is held as any other
+    url = f'http://{encoded_user}:Prx%21pw%2F2026@proxy.example:8080'
+    user = urllib.parse.unquote(encoded_user)
+    header = base64.b64encode(f'{user}:Prx!pw/2026'.encode()).decode()
+    if environ_or_setting == 'outbound-setting':
+        proxy_auth, environ = outbound.read_settings({outbound.PROXY_VARIABLE: url}).proxy_auth, {}
+    else:
+        proxy_auth, environ = '', {'HTTPS_PROXY': url}
     try:
         credential_scrub.register_operator(proxy_auth, environ)
         assert credential_scrub.mask(f'Proxy-Authorization: Basic {header}', []) == 'Proxy-Authorization: Basic ***'

@@ -566,9 +566,10 @@ def register_operator(proxy_auth: str, environ: Mapping[str, str]) -> None:
         # basic_form pairs only a named user, so the empty-user pair is held here
         if not user and password:
             values.append(f':{password}')
-        # handed_forms pairs a user-like value only up to MAX_BASIC_USER (a bound on what a fetch hands out), but a
-        # proxy URL takes a user of any length, and the client sends its Basic header all the same: held here
-        if user and password and len(user) > MAX_BASIC_USER:
+        # handed_forms pairs only what looks like a user among a fetch's fields (one line, up to MAX_BASIC_USER), but
+        # a proxy URL's user is a user whatever it holds: of any length, or with a line break or tab percent-encoded
+        # in it. The client base64-encodes the pair into its Basic header all the same, so the pair is held here
+        if user and password:
             values.append(f'{user}:{password}')
     with _lock:
         _held.pop(OPERATOR_KEY, None)
