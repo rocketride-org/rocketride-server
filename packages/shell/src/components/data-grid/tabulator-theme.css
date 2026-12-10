@@ -29,6 +29,21 @@
 	cursor: pointer;
 }
 
+/* Keyboard rows (onRowActivate / selectable; DataGrid adds the modifier
+   class): a focus ring on the keyboard-focused row and on the row holder
+   (the grid's tab stop, unringed by the base theme), and a wash on selected
+   rows mixed from the list-selection token. The extra .rr-grid keeps the
+   wash above the even-row, zebra and hover rules below. */
+.rr-grid--keyboard.tabulator .tabulator-row:focus-visible,
+.rr-grid--keyboard.tabulator .tabulator-tableholder:focus-visible {
+	outline: 2px solid var(--rr-border-focus); /* focus ring (inputs) */
+	outline-offset: -2px;
+}
+.rr-grid.rr-grid--keyboard.tabulator .tabulator-row.tabulator-selected,
+.rr-grid.rr-grid--keyboard.tabulator .tabulator-row.tabulator-selected:hover {
+	background: color-mix(in srgb, var(--rr-bg-list-active) 18%, transparent); /* list selection */
+}
+
 /* ── Header ────────────────────────────────────────────────────────────────
    Old headerCell spec: 11px/700, 0.08em tracking, uppercase,
    --rr-text-secondary, 9px 12px padding, --rr-border separator. */
