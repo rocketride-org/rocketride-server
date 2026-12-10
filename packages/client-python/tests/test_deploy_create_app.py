@@ -627,7 +627,12 @@ def test_an_asset_outside_the_app_folder_is_refused(key, tmp_path):
     check = _asset_check(str(tmp_path), key, '../outside.png')
 
     assert check.ok is False, 'an asset outside the app folder passed'
-    assert check.note == f'{key} "../outside.png" is not inside the app folder, so the pack would not carry it'
+    # Refused one step earlier than it used to be, and so with a sharper reason: the `..` is
+    # refused as the SERVER refuses it, before the path is resolved, rather than by the
+    # containment check afterwards. The refusal itself is what this case is for, and is unchanged
+    assert check.note == (
+        f'{key} "../outside.png" has a ".." segment, which the server refuses, so the asset would be dropped'
+    )
 
 
 @pytest.mark.parametrize('key', ['icon', 'readme'])
@@ -645,7 +650,9 @@ def test_an_absolute_asset_path_is_refused(key, tmp_path):
     check = _asset_check(str(tmp_path), key, elsewhere)
 
     assert check.ok is False, 'an absolute path outside the app folder passed'
-    assert 'is not inside the app folder' in check.note
+    # Also refused before resolution now: the server refuses an absolute declaration wherever it
+    # points, so pointing outside the folder is no longer the part that matters
+    assert 'is an absolute path' in check.note
 
 
 @pytest.mark.parametrize('key', ['icon', 'readme'])
@@ -682,3 +689,88 @@ def test_a_missing_asset_still_says_it_is_missing(tmp_path):
 
     assert check.ok is False
     assert check.note == 'icon "icon.png" does not exist in the app folder'
+
+
+# ---------------------------------------------------------------------------
+# A declaration the server will not carry is refused here, where it can be fixed
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_an_asset_whose_traversal_collapses_onto_a_real_file_is_refused(key, tmp_path):
+    """``missing/../icon.png``, with ``icon.png`` really there.
+
+    Lexical resolution collapses the ``..`` away, so the resolved path is a file that does exist
+    inside the app folder and the check passed. What travels in the pack is the declaration as the
+    manifest wrote it, and the server refuses that for its ``..`` segment and SKIPS the asset
+    without a word -- so verification said publishable and the app published without its icon.
+    """
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', key: 'missing/../icon.png'})
+    with open(os.path.join(folder, 'icon.png'), 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == key)
+
+    assert check.ok is False, 'a declaration the server drops passed verification'
+    assert check.note == (
+        f'{key} "missing/../icon.png" has a ".." segment, which the server refuses, so the asset would be dropped'
+    )
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_an_absolute_asset_path_inside_the_app_folder_is_refused(key, tmp_path):
+    """An absolute path that really does point at the app's own file.
+
+    The absolute case that was already refused pointed OUTSIDE, where resolution left the folder.
+    This one resolves to itself, so it passed every test that came after resolution -- and the
+    server refuses an absolute declaration whatever it points at.
+    """
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock'})
+    asset = os.path.join(folder, 'icon.png')
+    with open(asset, 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    # The manifest is rewritten in place, because the declaration has to BE that real file's
+    # absolute path and the folder must exist before there is a path to declare
+    with open(os.path.join(folder, 'package.json'), 'w', encoding='utf-8') as f:
+        json.dump({'name': 'clock', 'appManifest': {'id': 'clock', 'name': 'Clock', key: asset}}, f)
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == key)
+
+    assert check.ok is False, 'an absolute declaration pointing inside the app folder passed'
+    assert 'is an absolute path' in check.note
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_an_asset_path_the_server_cannot_spell_is_refused(key, tmp_path):
+    """A character outside the server's set, on a file that exists.
+
+    The server's asset rule is a character set as well as a shape, so a name it cannot spell is
+    skipped there exactly as a traversal is. Refusing it here is the same rule in the same place.
+    """
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', key: 'icon#1.png'})
+    with open(os.path.join(folder, 'icon#1.png'), 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == key)
+
+    assert check.ok is False, 'a name the server refuses passed verification'
+    assert 'uses a character the server refuses' in check.note
+
+
+@pytest.mark.parametrize('declared', ['icon.png', './icon.png', 'assets/icon.png'])
+def test_an_ordinary_asset_path_still_passes(declared, tmp_path):
+    """The control: the shapes a manifest legitimately uses are untouched by the rules above."""
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', 'icon': declared})
+    target = os.path.join(folder, *declared.removeprefix('./').split('/'))
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == 'icon')
+
+    assert check.ok is True, check.note
