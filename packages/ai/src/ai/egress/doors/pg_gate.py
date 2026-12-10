@@ -2037,6 +2037,28 @@ class Gate:
             # Stopped between the check and the queue: the _let_go queued never runs
             self._die()
 
+    def sever(self) -> None:
+        """
+        End the gate for a cancel past its grace: both sides closed, what it holds kept counted; returns at once.
+
+        The cancel's last step (``graph.sever``) runs on the canceller's
+        thread while the door's worker may still be shaping a row it read:
+        the operation's reservation is what counts that row. So the gate ends
+        as when the database closes its side (:meth:`_end`: its holder ended
+        in the pool, nothing granted to it again, what it holds kept), and
+        the worker gives the bytes back in its own ``finally``
+        (:meth:`release`, then :meth:`close`), once it has let the row go.
+
+        A loop that cannot take it ends the gate from here, the holder's
+        bytes kept the same way.
+        """
+        if self._loop_gone() or not self._soon(lambda: self._end('severed by a cancel')):
+            self._die(keep=True)
+            return
+        if self._loop_gone():
+            # Stopped between the check and the queue: the _end queued never runs
+            self._die(keep=True)
+
     def _loop_gone(self) -> bool:
         """Whether the gate thread's loop no longer runs (it died, or stopped unclosed): nothing queued on it runs."""
         return bool(self._runner.dead) or not self._loop.is_running()

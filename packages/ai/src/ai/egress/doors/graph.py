@@ -55,7 +55,8 @@ IGlobal before R7, moved here unchanged in what they send:
   after ``SET LOCAL statement_timeout`` of the time left; the decoding of
   its rows is held to it too. ``cancel`` (``Backend.cancel``) stops it from
   another thread: the gate's CancelRequest, then the socket shut and the
-  gate closed after :data:`CANCEL_GRACE` seconds.
+  gate severed after :data:`CANCEL_GRACE` seconds (its reservation kept
+  counted until the worker lets go: :func:`sever`).
 * The connection goes through the doors' PostgreSQL gate (:mod:`.pg_gate`):
   every message libpq reads is framed and bounded before it does.
   Each statement is held to the cap (``Gate.arm_default``), its pool waits
@@ -525,7 +526,12 @@ def gate_check(gate: Optional[Gate], over: Callable[[], Exception], *, door: str
 
 def sever(conn: Any, gate: Optional[Gate]) -> None:
     """
-    The cancel's last step (Backend.cancel): the connection's socket shut, then its gate closed (both sides).
+    The cancel's last step (Backend.cancel): the connection's socket shut, then its gate severed (both sides).
+
+    The gate ends but keeps what its operation reserved counted
+    (:meth:`~.pg_gate.Gate.sever`): the worker may still hold the row it was
+    shaping when the grace ran out, and gives the bytes back in its own
+    ``finally`` (its gate's release, then its close), never before.
 
     Never raises.
 
@@ -535,7 +541,7 @@ def sever(conn: Any, gate: Optional[Gate]) -> None:
     """
     shut_socket(conn)
     if gate is not None:
-        _quietly(gate.close)
+        _quietly(lambda: gate.sever())
 
 
 def _close_quietly(conn: Any) -> None:
@@ -809,7 +815,7 @@ class Operation:
         The driver's cancel first (a connection through the PostgreSQL gate:
         the gate's own CancelRequest), then, when the operation has not ended
         within :data:`CANCEL_GRACE` seconds, the shut of its socket (and the
-        gate's close), so the blocked call returns. Never raises.
+        gate severed), so the blocked call returns. Never raises.
         """
         try:
             with self.lock:
@@ -2083,7 +2089,7 @@ class GraphBackend:
         # Every operation is one explicit transaction: READ ONLY and SET LOCAL hold only inside one
         conn.autocommit = False
         # What a cancel reaches from another thread: the gate's CancelRequest with the database's own key, then
-        # the socket shut and the gate closed, both sides (Backend.cancel)
+        # the socket shut and the gate severed, both sides (Backend.cancel)
         self._op.attach(gate.cancel, lambda: sever(conn, gate))
         self._arm_gate()
 
