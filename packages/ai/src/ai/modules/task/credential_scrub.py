@@ -888,7 +888,8 @@ def mask_answer(body: Any, control_keys: Iterable[str]) -> Any:
         if isinstance(value, str):
             if not value:
                 return value
-            if value[:1] in '{[':
+            # JSON text may open after whitespace, as json.loads reads it
+            if value.lstrip()[:1] in '{[':
                 try:
                     json.loads(value)
                 except ValueError:

@@ -724,3 +724,15 @@ def test_a_control_that_holds_nothing_costs_less_than_reading_the_line(control):
 
     parse_time, masked_time = _medians((parse, frames), (masked, frames))
     assert masked_time < 2 * parse_time, (parse_time, masked_time)
+
+
+def test_a_json_text_answer_after_leading_whitespace_is_masked_as_json(control):
+    """Failing first: JSON text after a leading space was masked as plain text, leaving an escape json cannot read."""
+    credential_scrub.register_values(control, ['n12345678'])
+    # JSON text holding the escape \n just before the held value's spelling, opened after a space
+    answer = {'x': ' {"x":"\\n12345678"}'}
+
+    served = credential_scrub.mask_answer(answer, [control])['x']
+
+    # Still JSON once masked: plain-text masking would leave the escape \*** behind, which json cannot read
+    assert isinstance(json.loads(served), dict)
