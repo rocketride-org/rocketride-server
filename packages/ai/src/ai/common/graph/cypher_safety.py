@@ -36,6 +36,7 @@ not proven that a READ access-mode session refuses an APOC write.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Dict, Iterable, List, Optional, Tuple
 
 # The leading ``(?<![\w.])`` refuses a match when the keyword is preceded by a
@@ -182,10 +183,37 @@ CYPHER_SYNTAX_REFUSALS = frozenset({_NOT_CLOSED, _NOT_BALANCED})
 # escaped quote can close a string and an escaped letter can spell a keyword.
 # Its JavaCC parser (Neo4j 4.4, and 5.x unless the ANTLR parser is on) also
 # reads ``\uuXXXX`` with any number of u's; the ANTLR parser refuses that form,
-# so decoding it only adds refusals there. A ``\`` escaped by the ``\`` before
-# it starts no escape: a ``\\`` pair is matched first and kept, so ``\\u0060``
-# stays as written.
-_UNICODE_ESCAPE = re.compile(r'\\(?:\\|u+([0-9a-fA-F]{4}))')
+# so decoding it only adds refusals there. The ANTLR parser (the default from
+# 5.24, the only one in 2025.x) reads the four chars with Java's
+# ``Integer.parseInt(chars, 16)``, which takes a leading sign and any char
+# ``Character.digit`` takes, so ``\u+043`` and fullwidth or other Unicode
+# digits spell ``C`` too; at the end of the text it reads what is left. A ``\``
+# escaped by the ``\`` before it starts no escape: a ``\\`` pair is matched
+# first and kept, so ``\\u0060`` stays as written.
+_UNICODE_ESCAPE = re.compile(r'\\(?:\\|u+(.{1,4}))', re.DOTALL)
+
+
+def _java_hex_digit(ch: str) -> int:
+    """Return ``ch``'s value as Java's ``Character.digit(ch, 16)`` does, or -1."""
+    if '\uff21' <= ch <= '\uff5a':  # fullwidth A-Z and a-z count as their letters
+        ch = chr(ord(ch) - 0xFEE0)
+    if ch in 'abcdefABCDEF':
+        return int(ch, 16)
+    return unicodedata.decimal(ch, -1)
+
+
+def _decode_escape(m: 're.Match[str]') -> str:
+    """Return the char an escape stands for, read as Java's ``parseInt`` reads it, or the escape if it does not parse."""
+    if m.group(1) is None:
+        return m.group()
+    sign = m.group(1)[0] if m.group(1)[0] in '+-' else ''
+    digits = [_java_hex_digit(ch) for ch in m.group(1)[len(sign) :]]
+    if not digits or -1 in digits:
+        return m.group()
+    value = 0
+    for digit in digits:
+        value = value * 16 + digit
+    return chr((-value if sign == '-' else value) & 0xFFFF)
 
 
 def _tokens(cypher: str) -> Optional[List[_Token]]:
@@ -341,7 +369,7 @@ def check_read_cypher(cypher: str, engine: str, extra_procedures: Iterable[str] 
     UNWIND, RETURN or CALL, which refuses admin commands and USE; and any CALL of
     a procedure on neither ``READ_PROCEDURES[engine]`` nor ``extra_procedures``.
     The text is checked as written and with its ``\\uXXXX`` (and ``\\uuXXXX``)
-    escapes decoded as Neo4j decodes them.
+    escapes decoded as Neo4j decodes them, signed and non-ASCII digits included.
 
     Args:
         cypher (str): The statement to inspect.
@@ -352,7 +380,7 @@ def check_read_cypher(cypher: str, engine: str, extra_procedures: Iterable[str] 
         Optional[str]: Why it is refused, or None.
     """
     allowed = READ_PROCEDURES.get(engine, frozenset()) | frozenset(extra_procedures)
-    decoded = _UNICODE_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)) if m.group(1) else m.group(), cypher)
+    decoded = _UNICODE_ESCAPE.sub(_decode_escape, cypher)
     # The text is checked as written and, when it holds escapes, as Neo4j reads it
     return _read_reason(cypher, allowed) or (_read_reason(decoded, allowed) if decoded != cypher else None)
 

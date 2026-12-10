@@ -179,7 +179,9 @@ any statement, `UNION` branch or `CALL { ... }` subquery that does not open with
 commands (`SHOW`, `GRANT`, `TERMINATE`, ...) and `USE`; and any procedure not on
 the read list (see **Extra read procedures**). Neo4j decodes `\uXXXX`
 escapes before it parses (Neo4j 4.4, and 5.x unless its ANTLR parser is on, also
-`\uuXXXX` with any number of u's), so the check reads the query both as written
+`\uuXXXX` with any number of u's; the ANTLR parser reads the four characters as
+Java's `Integer.parseInt` does, so a sign or fullwidth and other Unicode digits,
+as in `\u+043`, count too), so the check reads the query both as written
 and with its escapes decoded, and refuses it if either reading fails. The actual read query has a
 30-second timeout and the implementation returns one row beyond the requested
 limit to report `truncated` correctly.
