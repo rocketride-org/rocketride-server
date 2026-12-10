@@ -18,6 +18,7 @@ const {
 	diagnoseTestTarget,
 	withDotenv,
 	withoutDockerTarget,
+	diagnoseDesktopDaemon,
 	isLocalContext,
 	parseCluster,
 	isLocalServer,
@@ -296,6 +297,15 @@ test('the docker CLI is left to its own context: DOCKER_HOST and DOCKER_CONTEXT 
 	assert.deepStrictEqual(withoutDockerTarget(env), { DOCKER_CONFIG: '/c', HOME: '/h' });
 	// A copy: the builder's own environment stays as it was
 	assert.strictEqual(env.DOCKER_HOST, 'tcp://elsewhere:2375');
+});
+
+test("the docker-desktop image check wants Docker Desktop's daemon, whatever the CLI's context reaches", () => {
+	assert.strictEqual(diagnoseDesktopDaemon({ code: 0, stdout: 'Docker Desktop\n' }), null);
+	const other = diagnoseDesktopDaemon({ code: 0, stdout: 'Ubuntu 22.04.4 LTS\n' });
+	assert.match(other.problem, /docker reaches another one \(Ubuntu 22\.04\.4 LTS\)$/);
+	assert.match(other.fix[0], /docker context use/);
+	// A daemon that does not answer the question is not taken for Desktop's
+	assert.match(diagnoseDesktopDaemon({ code: 1, stdout: 'Docker Desktop' }).problem, /does not say which it is/);
 });
 
 test('Path and PATH are one name on Windows', { skip: process.platform !== 'win32' }, () => {

@@ -251,9 +251,11 @@ Under `docker` and `k8s` the builder does three more things:
 
 - **Checks first.** `nodes:docker-preflight` wants a daemon and the image;
   `nodes:k8s-preflight` wants `kubectl`, a local context, the namespace and,
-  on Docker Desktop, the image. Each stops at the first missing piece and says
-  how to add it. `container:test` also stops when the engine would run the
-  tasks in another image or on another daemon than the ones it built with:
+  on Docker Desktop, the image on Docker Desktop's own daemon (a docker CLI
+  whose context reaches another one is refused). Each stops at the first
+  missing piece and says how to add it. `container:test` also stops when the
+  engine would run the tasks in another image or on another daemon than the
+  ones it built with:
   a `RR_DOCKER_IMAGE` of another image, or a `DOCKER_HOST` or
   `DOCKER_CONTEXT` that only `dist/server/.env` sets. It refuses
   `--taskserver` too: it tests on a server it starts itself.

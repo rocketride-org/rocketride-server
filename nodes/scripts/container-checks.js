@@ -409,6 +409,26 @@ function withoutDockerTarget(env) {
 	return Object.fromEntries(Object.entries(env).filter(([key]) => !/^DOCKER_(HOST|CONTEXT)$/i.test(key)));
 }
 
+/**
+ * The daemon the docker CLI reaches must be Docker Desktop's, the one the
+ * docker-desktop cluster takes its images from, whatever context the CLI has.
+ * @param {object} p - `docker info --format {{.OperatingSystem}}`, as capture() returns it
+ * @param {number} p.code
+ * @param {string} [p.stdout]
+ * @returns {{problem: string, fix: string[]}|null}
+ */
+function diagnoseDesktopDaemon({ code, stdout = '' }) {
+	const system = stdout.trim();
+	// The docker runtime's rule too (launcher/docker.py): Desktop's daemon says Docker Desktop
+	if (code === 0 && system.startsWith('Docker Desktop')) return null;
+	return {
+		problem:
+			"the docker-desktop cluster runs images from Docker Desktop's daemon, and docker reaches " +
+			(code === 0 ? `another one (${system || 'it names no system'})` : 'a daemon that does not say which it is'),
+		fix: ["Point docker at Docker Desktop's daemon: docker context ls, then docker context use <its context>"],
+	};
+}
+
 const KUBECTL_INSTALL_URL = 'https://kubernetes.io/docs/tasks/tools/';
 
 // The contexts of clusters that run on this machine: the node tests run against no other
@@ -723,6 +743,7 @@ module.exports = {
 	diagnoseTestTarget,
 	withDotenv,
 	withoutDockerTarget,
+	diagnoseDesktopDaemon,
 	isLocalContext,
 	parseCluster,
 	isLocalServer,

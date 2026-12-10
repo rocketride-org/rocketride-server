@@ -77,6 +77,7 @@ const {
 	diagnoseTestTarget,
 	withDotenv,
 	withoutDockerTarget,
+	diagnoseDesktopDaemon,
 	parseCluster,
 	k8sLabelValue,
 	diagnoseKubernetes,
@@ -850,7 +851,8 @@ function makeDockerPreflightAction() {
 // and is not seen.
 // Docker Desktop's cluster takes its images from Desktop's own docker daemon, so there the node
 // image is checked on it, without a DOCKER_HOST or DOCKER_CONTEXT the project .env may give the
-// docker runtime; any other cluster has to be given the image.
+// docker runtime, and a CLI whose own context reaches another daemon is refused; any other
+// cluster has to be given the image.
 // The project .env is loaded here first too, as the docker preflight does.
 function makeK8sPreflightAction() {
 	return {
@@ -905,6 +907,10 @@ function makeK8sPreflightAction() {
 			}
 			const desktop = withoutDockerTarget(process.env);
 			await checkLocalDocker(name, desktop);
+			const elsewhere = diagnoseDesktopDaemon(
+				await capture('docker', ['info', '--format', '{{.OperatingSystem}}'], { env: desktop })
+			);
+			if (elsewhere) throw new Error(formatDiagnosis(name, elsewhere));
 			if ((await imageLabels(image, desktop)) === null)
 				throw new Error(formatDiagnosis(name, missingImage(os.platform(), image, named && 'RR_K8S_IMAGE')));
 			task.output = `${context}, namespace ${namespace}; ${image} is on the daemon`;
