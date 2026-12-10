@@ -29,12 +29,11 @@ passes; a model that needs its code is refused at load with a sentence naming th
 setting and the operator's setting. A hosted or shared-host engine refuses the setting, at its start and at each
 task's start; a self-hosted engine hands it to its tasks.
 
-The library is a stand-in that records the flag and refuses as the library does, so no model is downloaded; one
-case loads a local folder whose config names classes of its own through the real transformers, when it is
-installed.
+The library is a stand-in that records the flag and refuses as the library does, so no model is downloaded. The
+real library's refusal of a local folder whose config names classes of its own is the NER node's own test
+(nodes/test/test_ner_remote_code.py), where the node's loader installs the library.
 """
 
-import json
 import sys
 import types
 from types import SimpleNamespace
@@ -200,28 +199,6 @@ def test_only_the_exact_id_counts_never_a_prefix_or_a_wildcard(library, load, mo
     with pytest.raises(ValueError):
         load(CUSTOM)
     assert library.flags == [False]
-
-
-def test_a_real_model_folder_whose_config_names_its_own_classes_is_refused(tmp_path, monkeypatch):
-    """No network: a local folder whose config's auto_map names a class of its own, loaded by the real library."""
-    pytest.importorskip('transformers')
-    pytest.importorskip('torch')
-    monkeypatch.delenv('RR_TRUSTED_MODEL_CODE', raising=False)
-    (tmp_path / 'config.json').write_text(
-        json.dumps(
-            {
-                'model_type': 'custom-test',
-                'auto_map': {'AutoConfig': 'its_code.TheConfig', 'AutoModel': 'its_code.TheModel'},
-            }
-        ),
-        encoding='utf-8',
-    )
-    monkeypatch.setattr(tf_module.TransformersLoader, '_load_tokenizer', staticmethod(lambda name: None))
-
-    with pytest.raises(ValueError) as refused:
-        tf_module.TransformersLoader._load_model(str(tmp_path), 'cpu', None, [], None)
-
-    assert str(refused.value).startswith(f'The model {tmp_path} needs to run code from its own repository')
 
 
 # ==== Where the setting is taken =================================================================================
