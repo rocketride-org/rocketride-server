@@ -29,8 +29,9 @@ import type { RocketRideClient } from 'shell';
 import type { DirectConnection, SqlEndpoint } from '../src/connect';
 import { createSqlSession } from '../src/connect/session';
 import { resolveEndpoint, setDirectAppId } from '../src/connect/resolver';
-import { applySavedConnections, resetSavedConnections } from '../src/connect/savedConnections';
+import { applySavedConnections, getSavedConnections, resetSavedConnections } from '../src/connect/savedConnections';
 import { countRecorder, getCachedCount } from '../src/sql/countCache';
+import { isOldProfileForm } from '../src/connect/keyring';
 
 // =============================================================================
 // FAKES
@@ -222,6 +223,95 @@ describe('retry policy', () => {
 		} finally {
 			setDirectAppId(undefined);
 		}
+	});
+});
+
+// =============================================================================
+// A RECORD SAVED IN THE OLD PROFILE FORM
+// =============================================================================
+
+describe('a record saved in the old profile form', () => {
+	/** Every call a start could make on the client, by name, and the node configs `use()` was given. */
+	function recordingClient(): { client: RocketRideClient; calls: string[]; configs: unknown[] } {
+		const calls: string[] = [];
+		const configs: unknown[] = [];
+		const client = {
+			credentials: {
+				choose: async () => {
+					calls.push('credentials.choose');
+					return { teams: {} };
+				},
+			},
+			use: async (spec: { pipeline: { components: Array<{ provider: string; config: unknown }> } }) => {
+				calls.push('use');
+				configs.push(spec.pipeline.components.find((c) => c.provider === 'db_mysql')?.config);
+				return { token: 'acme.sqlconn-c1.tools_1' };
+			},
+			terminate: async () => {
+				calls.push('terminate');
+			},
+			tool: async () => {
+				calls.push('tool');
+				return { rows: [], affected_rows: 0 };
+			},
+		} as unknown as RocketRideClient;
+		return { client, calls, configs };
+	}
+
+	/** Old form: the profile selector at the root, the settings in the profile's block. */
+	const OLD: DirectConnection = {
+		id: 'c-old',
+		name: 'Legacy shop',
+		mode: 'direct',
+		provider: 'db_mysql',
+		config: { profile: 'default', default: { database: 'shop' } },
+		connectionId: 'conn-k1',
+	};
+
+	/** Current form: nested by the node's own group, no profile key. */
+	const NESTED: DirectConnection = {
+		id: 'c-nested',
+		name: 'Nested shop',
+		mode: 'direct',
+		provider: 'db_mysql',
+		config: { mysql: { database: 'shop' } },
+		connectionId: 'conn-k1',
+	};
+
+	before(() => applySavedConnections([DIRECT, OLD, NESTED]));
+	after(() => applySavedConnections([DIRECT]));
+
+	it('is refused by name with what to do, and nothing reaches the client', async () => {
+		const fake = recordingClient();
+		const saved = JSON.stringify(OLD);
+		await assert.rejects(resolveEndpoint(fake.client, OLD), (err: Error) => {
+			assert.equal(err.message, 'Legacy shop was saved by an older version and can no longer be opened: delete it and add the connection again');
+			return true;
+		});
+		assert.deepEqual(fake.calls, []);
+		// The record is left as it was: not rewritten, not deleted
+		assert.equal(JSON.stringify(OLD), saved);
+		assert.ok(getSavedConnections().some((conn) => conn.id === OLD.id && JSON.stringify(conn) === saved));
+	});
+
+	it('a current nested record is started with its config as saved', async () => {
+		const fake = recordingClient();
+		await resolveEndpoint(fake.client, NESTED);
+		assert.deepEqual(fake.calls, ['credentials.choose', 'use']);
+		assert.deepEqual(fake.configs, [{ mysql: { database: 'shop' } }]);
+	});
+
+	it('a flat record still goes through, its login fields left out as before', async () => {
+		const fake = recordingClient();
+		await resolveEndpoint(fake.client, DIRECT);
+		assert.deepEqual(fake.calls, ['credentials.choose', 'use']);
+		assert.deepEqual(fake.configs, [{}]);
+	});
+
+	it('tells the old form by its root profile key alone', () => {
+		assert.equal(isOldProfileForm(OLD.config), true);
+		assert.equal(isOldProfileForm(NESTED.config), false);
+		assert.equal(isOldProfileForm(DIRECT.config), false);
 	});
 });
 

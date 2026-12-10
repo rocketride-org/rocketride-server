@@ -262,6 +262,7 @@ def _server() -> TaskServer:
     ts._engine_restarts = {}
     ts._restart_tasks = set()
     ts._release_tasks = set()
+    ts._ttl_stops = set()
     ts._connections = {}
     ts._connection_id = 0
     ts._unauthed_by_ip = {}
@@ -1255,6 +1256,41 @@ async def test_every_running_engine_is_scheduled_once(catalog, engines, clock):
 
 
 @pytest.mark.asyncio
+async def test_a_control_and_its_engine_due_in_one_pass_stop_once_as_the_controls(catalog, engines, clock, monkeypatch):
+    """The control's stop runs as its own task, yet the engine check after it sees the engine stopping.
+
+    Stopped again as inactive, the engine would be marked dormant, and a control that expired would wake it.
+    The stop holds the engine stopping until the gate opens, as a real stop does while its process ends.
+    """
+    gate = asyncio.Event()
+
+    async def held_stop(self, reason='user'):
+        engines.append((self, reason))
+        self._stop_reason = reason
+        self.state = EngineState.STOPPING
+        await gate.wait()
+        self.state = EngineState.STOPPED
+        self._status.state = 6  # CANCELLED
+
+    monkeypatch.setattr(TaskEngine, 'stop_task', held_stop)
+    ts = _server()
+    only = await _start(ts, _pipeline(), user='user-a', ttl=CONST_ENGINE_IDLE_TTL)
+    engine = only.task
+
+    clock.advance(CONST_ENGINE_IDLE_TTL)
+    assert await ts._ttl_cycle() == 2
+    # The engine check met the control's stop under way
+    assert len(ts._ttl_stops) == 1 and engines == [(engine, 'ttl')] and engine.dormant_reason is None
+
+    gate.set()
+    await asyncio.gather(*list(ts._ttl_stops))
+
+    assert engines == [(engine, 'ttl')]
+    assert engine.dormant_reason is None
+    assert ts._task_control == {}
+
+
+@pytest.mark.asyncio
 async def test_a_zero_ttl_holder_outlives_a_lapsing_sibling(catalog, engines, clock):
     """A ttl-0 control never expires by idle, even beside a holder that does."""
     ts = _server()
@@ -1599,6 +1635,7 @@ async def test_a_restart_carries_the_stopped_engines_shape(catalog, engines, clo
     assert engine.engine_key == stopped.engine_key and not engine.shared
     assert engine._threads == 4
     assert engine._env_source is stopped._env_source
+    assert stopped.self_driven is False and engine.self_driven is False
 
 
 @pytest.mark.asyncio
@@ -2036,6 +2073,25 @@ async def test_a_spec_that_cannot_be_keyed_is_refused_at_start(catalog, engines)
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_before_a_shared_engine_starts_names_its_own_reason(catalog, engines):
+    """A shared engine's holders read a fixed end, but a start refused before any engine names what refused it."""
+    ts = _server()
+    unknown = {'id': 'x_1', 'provider': 'no_such_node', 'config': {}}
+    deployment = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='docBrain')
+
+    # A team's publication, on its team's rung: the rung whose engines are shared
+    with pytest.raises(TaskError) as err:
+        await _start(ts, _pipeline(extra=unknown), user='', run_kind='deploy', owner_kind='team', deployment=deployment)
+
+    assert err.value.code == TaskError.ENGINE_START_FAILED
+    assert str(err.value).startswith('The pipeline cannot start: ') and 'no_such_node' in str(err.value)
+    assert ts._task_control == {} and ts._engines == {}
+    # The same publication without the unknown node runs on a shared engine
+    control = await _start(ts, _pipeline(), user='', run_kind='deploy', owner_kind='team', deployment=deployment)
+    assert control.task.shared
+
+
+@pytest.mark.asyncio
 async def test_a_restart_keeps_the_id_and_the_engine_when_the_shape_holds(catalog, engines):
     """A restart puts the new spec on the same control: its id, its engine and both holds stay."""
     ts = _server()
@@ -2447,6 +2503,336 @@ async def test_stopping_an_unknown_engine_says_so():
     with pytest.raises(TaskError) as err:
         await ts.stop_engine('nope')
     assert err.value.code == TaskError.NOT_REGISTERED
+
+
+# =============================================================================
+# A STOP ITS RUNTIME DID NOT TAKE
+# =============================================================================
+
+
+@pytest.fixture
+def unkillable(monkeypatch):
+    """Engines that start as ``engines`` do, in a container whose runtime refuses every stop signal.
+
+    The real ``stop_task`` runs with its waits cut short: it gives up, the
+    engine stays stopping, and its launch runs on (``returncode`` None) until
+    a test ends it. Returns the engines started, in order.
+    """
+    started: List[TaskEngine] = []
+
+    async def runs_on():
+        await asyncio.Event().wait()
+
+    async def start(self):
+        # The subprocess reports its service up at once; docker wait never answers
+        self.state = EngineState.STARTING
+        self._confirm_running()
+        self._launch = MagicMock(returncode=None, lost=None, wait=AsyncMock(side_effect=runs_on), cleanup=AsyncMock())
+        started.append(self)
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start)
+    monkeypatch.setattr(task_engine, 'CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.01)
+    monkeypatch.setattr(task_engine, 'CONST_STOP_WAIT_TIMEOUT', 0.05)
+    monkeypatch.setattr(task_engine, 'warning', MagicMock())
+    monkeypatch.setattr(task_server, 'CONST_TEARDOWN_WAIT_TIMEOUT', 0.01)
+    return started
+
+
+async def _stop_left_running(ts, control) -> TaskEngine:
+    """The user's terminate of ``control``, which its runtime does not take: the engine is left running."""
+    engine = control.task
+    await asyncio.wait_for(ts.stop_task(control.key), timeout=5)
+    assert engine.left_running and engine._launch.kill.call_count == 1
+    return engine
+
+
+def _listener(**kwargs):
+    """A self-driven shape: the prompt as the entry source (no door classType), as a listener's."""
+    return {**_pipeline(**kwargs), 'source': 'prompt_1'}
+
+
+async def _give_up(clock, stop) -> None:
+    """Move the clock past the stop's bound until it gives up; its TERM and KILL waits are real but short."""
+
+    async def until_done():
+        while not stop.done():
+            clock.advance(task_engine.CONST_STOP_WAIT_TIMEOUT)
+            await asyncio.sleep(0.01)
+        await stop
+
+    await asyncio.wait_for(until_done(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_a_start_beside_an_engine_left_running_is_refused(catalog, unkillable):
+    """Run a listener, stop it (docker refuses the kill), run it again: no second engine of the key takes its input."""
+    ts = _server()
+    first = await _start(ts, _listener(), user='user-a')
+    engine = await _stop_left_running(ts, first)
+
+    with pytest.raises(TaskError) as refused:
+        await _start(ts, _listener(), user='user-a')
+
+    assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'stopping')
+    assert refused.value.engineKey == engine.engine_key and 'still runs' in str(refused.value)
+    assert refused.value.address == first.address
+    assert unkillable == [engine]
+    assert ts._engines[engine.engine_key] is engine
+    assert list(ts._task_control) == [first.key]
+
+
+#: A Play of a listener's run: the same shape, and a changed one
+_PLAYS = [
+    pytest.param(_listener(instructions='second draft'), id='same_shape'),
+    # The tool is fed by the prompt: a component nothing feeds is outside the engine's shape
+    pytest.param(
+        _listener(
+            extra={
+                'id': 'tool_1',
+                'provider': 'local_tool',
+                'config': {},
+                'input': [{'lane': 'text', 'from': 'prompt_1'}],
+            }
+        ),
+        id='changed_shape',
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pipeline', _PLAYS)
+async def test_a_restart_over_an_engine_left_running_is_refused_and_keeps_its_predecessor(
+    catalog, unkillable, pipeline
+):
+    """
+    Play on a run whose terminate its runtime did not take: the successor is refused, the predecessor stays as it was.
+
+    The terminate's wait for the teardown ran out too, so the run stays marked stopping: the mark refuses the Play
+    (TASK_STOPPED) before the engine left running would.
+    """
+    ts = _server()
+    first = await _start(ts, _listener(), user='user-a')
+    engine = await _stop_left_running(ts, first)
+
+    conn = MagicMock()
+    conn._account_info = _account('user-a')
+    with pytest.raises(TaskError) as refused:
+        await ts.restart_task({'arguments': {'token': first.control_id, 'pipeline': pipeline}}, conn=conn)
+
+    assert refused.value.code == TaskError.STOPPED and first.stopping == 1
+    assert unkillable == [engine]
+    assert ts._task_control[first.key] is first and not first.restarting
+    assert first.task is engine and engine.holds == {first.key}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pipeline', _PLAYS)
+async def test_a_restart_over_an_engine_its_inactivity_stop_left_running_is_refused_and_keeps_its_predecessor(
+    catalog, unkillable, clock, pipeline
+):
+    """
+    Play on a run whose inactivity stop its runtime did not take: nothing marks the run stopping, and the engine
+    left running refuses the successor; the predecessor stays as it was.
+    """
+    ts = _server()
+    first = await _start(ts, _listener(), user='user-a', ttl=24 * 3600)
+    engine = first.task
+    await _idle_out(ts, clock)
+    await _give_up(clock, next(iter(ts._ttl_stops)))
+    assert engine.left_running and not first.dormant and not first.stopping
+
+    conn = MagicMock()
+    conn._account_info = _account('user-a')
+    with pytest.raises(TaskError) as refused:
+        await ts.restart_task({'arguments': {'token': first.control_id, 'pipeline': pipeline}}, conn=conn)
+
+    assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'stopping')
+    assert unkillable == [engine]
+    assert ts._task_control[first.key] is first and not first.restarting
+    assert first.task is engine and engine.holds == {first.key}
+
+
+async def _played_during_its_inactivity_stop(ts, clock):
+    """
+    A listener's run whose inactivity stop its runtime does not take, Played while that stop still signals.
+
+    The Play moves the run to a new engine of the same shape, keyed by the
+    same control (R199): the run's own key, which no other control reaches.
+    Returns the control, the engine being stopped and its stop.
+    """
+    control = await _start(ts, _listener(), user='user-a', ttl=24 * 3600)
+    old = control.task
+    await _idle_out(ts, clock)
+    stopping = next(iter(ts._ttl_stops))
+
+    conn = MagicMock()
+    conn._account_info = _account('user-a')
+    await ts.restart_task({'arguments': {'token': control.control_id, 'pipeline': _listener()}}, conn=conn)
+    assert control.moved and control.spec_engine_key == old.engine_key
+    assert not stopping.done() and old.engine_key not in ts._engines
+    return control, old, stopping
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('newer', ['live', 'left_running', 'finished', 'ending'])
+async def test_an_engine_left_running_takes_its_key_back_unless_another_serves_it(catalog, unkillable, clock, newer):
+    """
+    The Play's next request starts a new engine of the run's key while the old
+    one's stop still signals; at the give-up the old engine takes the key back
+    unless the new one still serves or was left running too.
+    """
+    ts = _server()
+    control, old, stopping = await _played_during_its_inactivity_stop(ts, clock)
+    new = await asyncio.wait_for(ts.ensure_engine(control), timeout=5)
+    assert new is not old and new.engine_key == old.engine_key
+    if newer == 'left_running':
+        new.state = EngineState.STOPPING  # its own stop gave up too
+        new._gave_up = True
+        assert new.left_running
+    elif newer == 'finished':
+        new._launch.returncode = 0
+        await asyncio.wait_for(_crash(new, exit_code=0), timeout=5)  # a clean end: Completed, not dormant
+        assert new.state is EngineState.STOPPED and not new.dormant_reason
+    elif newer == 'ending':
+        new.state = EngineState.STOPPING  # its own teardown runs
+    assert ts._engines[old.engine_key] is new  # still in the pool
+
+    await _give_up(clock, stopping)
+
+    assert old.left_running
+    assert ts._engines[old.engine_key] is (new if newer in ('live', 'left_running') else old)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('end', ['exit_code', 'teardown_without_one'])
+async def test_once_the_launch_left_running_ends_the_key_starts_again(catalog, unkillable, end):
+    """
+    The container ended (its exit code, before the teardown), or the teardown
+    ended without one: a start builds anew.
+    """
+    ts = _server()
+    engine = await _stop_left_running(ts, await _start(ts, _listener(), user='user-a'))
+    if end == 'exit_code':
+        engine._launch.returncode = 137
+        assert engine.state is EngineState.STOPPING
+    else:
+        await asyncio.wait_for(engine._terminated(), timeout=5)
+        assert engine.is_task_complete() and engine._launch.returncode is None
+
+    again = await _start(ts, _listener(), user='user-a')
+
+    assert again.task is not engine and unkillable == [engine, again.task]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('later', ['terminate', 'operator'])
+async def test_a_later_stop_signals_an_engine_left_running_again_and_holds_its_key_meanwhile(
+    catalog, unkillable, monkeypatch, later
+):
+    """
+    The run's terminate or rrext_engine_stop signals it again; no start slips
+    in while it waits; once it ends it leaves the pool.
+    """
+    ts = _server()
+    first = await _start(ts, _listener(), user='user-a')
+    engine = await _stop_left_running(ts, first)
+    monkeypatch.setattr(task_engine, 'CONST_STOP_WAIT_TIMEOUT', 60)
+    again = asyncio.ensure_future(
+        ts.stop_task(first.key) if later == 'terminate' else ts.stop_engine(engine.engine_key, 'ops')
+    )
+    await asyncio.wait({again}, timeout=0)
+    assert engine._launch.terminate.call_count == 2
+    assert ts._engines.get(engine.engine_key) is engine
+
+    with pytest.raises(TaskError) as refused:
+        await _start(ts, _listener(), user='user-a')
+    assert refused.value.reason == 'stopping' and unkillable == [engine]
+
+    engine._launch.returncode = 137  # the signals are taken at last
+    await asyncio.wait_for(engine._terminated(), timeout=5)  # its teardown ends the stop
+    await asyncio.wait_for(again, timeout=5)
+    assert engine.engine_key not in ts._engines
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('rung', ['spec', 'public'])
+async def test_a_door_engine_left_running_does_not_hold_its_key(catalog, unkillable, rung):
+    """
+    A webhook's requests reach only the engine their control holds: the next
+    start, any org's on a published rung, builds anew.
+    """
+    ts = _server()
+    if rung == 'spec':
+        first = await _start(ts, _pipeline(), user='user-a')
+    else:
+        first = await _publish(ts, _pipeline(), user='user-a', org='org-a')
+    engine = await _stop_left_running(ts, first)
+
+    if rung == 'spec':
+        again = await _start(ts, _pipeline(), user='user-a')
+    else:
+        again = await _publish(ts, _pipeline(), user='user-b', org='org-b')
+
+    assert again.task is not engine and ts._engines[engine.engine_key] is again.task
+    assert unkillable == [engine, again.task]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('dormant', ['moved', 'crashed'])
+async def test_a_dormant_control_stays_dormant_while_the_engine_of_its_key_is_left_running(
+    catalog, unkillable, clock, dormant
+):
+    """
+    The run waits for its next request: moved by the Play, or on the new engine
+    that crashed. Its stop gave up meanwhile and the old engine took the key
+    back: the request is refused, and the run stays dormant for the next one.
+    """
+    ts = _server()
+    control, old, stopping = await _played_during_its_inactivity_stop(ts, clock)
+    held = old
+    if dormant == 'crashed':
+        held = await asyncio.wait_for(ts.ensure_engine(control), timeout=5)
+        held._launch.returncode = 139
+        await asyncio.wait_for(_crash(held), timeout=5)
+        assert held.dormant_reason == 'crash'
+    await _give_up(clock, stopping)
+    assert control.dormant and old.left_running and ts._engines[old.engine_key] is old
+
+    with pytest.raises(TaskError) as refused:
+        await asyncio.wait_for(ts.ensure_engine(control), timeout=5)
+
+    assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'stopping')
+    assert refused.value.engineKey == old.engine_key and refused.value.address == control.address
+    assert control.dormant and control.task is held and ts._engines[old.engine_key] is old
+    assert unkillable == ([old] if held is old else [old, held])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reason', ['ttl', 'user'])
+async def test_the_last_stop_after_an_inactivity_stop_gave_up_leaves_no_control_dormant(
+    catalog, unkillable, clock, reason
+):
+    """A deploy control whose engine's inactivity stop gave up is not left dormant by its own last stop."""
+    ts = _server()
+    deployment = DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id='docBrain')
+    control = await _start(
+        ts, _pipeline(), user='user-a', run_kind='deploy', owner_kind='user', deployment=deployment, ttl=24 * 3600
+    )
+    engine = control.task
+
+    clock.advance(CONST_ENGINE_IDLE_TTL)
+    await ts._ttl_cycle()
+    await _give_up(clock, next(iter(ts._ttl_stops)))
+    assert engine.left_running and engine.dormant_reason == 'ttl'
+
+    stop = asyncio.ensure_future(ts.stop_task(control.key, reason=reason))
+    await asyncio.wait({stop}, timeout=0)
+    assert engine._launch.terminate.call_count == 2 and not stop.done()
+    engine._launch.returncode = 137  # the signals are taken this time
+    await asyncio.wait_for(engine._terminated(), timeout=5)
+    await asyncio.wait_for(stop, timeout=5)
+
+    assert engine.state is EngineState.STOPPED and not control.dormant
 
 
 # =============================================================================
@@ -3310,7 +3696,7 @@ async def test_a_dormant_controls_restart_asks_the_pre_launch_refusal_again(
     catalog, engines, clock, deployments, monkeypatch, hosted
 ):
     """Item 9: ensure_engine refuses, in Step 7's words, a dormant control whose values now fill a placeholder with
-    the engine's $ENV[...] macro, before it starts an engine or takes a hold; a self-hosted engine starts it again.
+    the engine's $ENV[...] macro, before it starts an engine or takes a hold, on every engine, self-hosted included.
 
     The control's values are set by hand: ensure_engine itself reloads none (``control.env`` is set by
     ``_build_spec`` and by a restart's ``apply``), so the check reads the rules (hosted or not, the engine's
@@ -3326,10 +3712,6 @@ async def test_a_dormant_controls_restart_asks_the_pre_launch_refusal_again(
     control.env = {'ROCKETRIDE_TONE': '$ENV[ROCKETRIDE_OPENAI_KEY]'}
     monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: hosted)
 
-    if hosted:
-        with pytest.raises(ValueError, match=r'prompt_1: config\.instructions\[0\] holds \$ENV\[\.\.\.\]'):
-            await ts.ensure_engine(control)
-        assert control.dormant and control.task is stopped
-    else:
-        engine = await ts.ensure_engine(control)
-        assert engine is not stopped and control.task is engine
+    with pytest.raises(ValueError, match=r'prompt_1: config\.instructions\[0\] holds \$ENV\[\.\.\.\]'):
+        await ts.ensure_engine(control)
+    assert control.dormant and control.task is stopped

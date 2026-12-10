@@ -113,13 +113,50 @@ collection the connection does not list is refused.
 The OpenAI key is a connection too: add an OpenAI connection in Settings > Agent
 Connections and choose it for `embed_1` and `llm_1`. The pipeline names no key.
 
+To answer with Claude, replace `llm_1` with an `llm_anthropic` node and choose
+an Anthropic connection for it. Save and validate the edited `rag.pipe` before
+you choose: until then, Agent Connections keeps the OpenAI requirement it
+recorded for `llm_1` and refuses an Anthropic connection. The embedding node
+stays `embedding_openai`, so the OpenAI connection is still needed for the
+vectors:
+
+```json
+{
+  "id": "llm_1",
+  "provider": "llm_anthropic",
+  "config": {
+    "model": "claude-sonnet-4-6"
+  },
+  "input": [
+    { "lane": "questions", "from": "store_1" }
+  ]
+}
+```
+
 ## Start the pipeline
+
+Validate the pipeline first. Validating records which connection each node
+needs, so the pipeline then appears in Settings > Agent Connections:
 
 ```bash
 # The key the CLI sends. Replace rr_local with the key your engine requires (its
 # RR_APIKEY). A local engine started without a key accepts any non-empty value.
 export ROCKETRIDE_APIKEY=rr_local
 
+rocketride validate ./rag.pipe
+```
+
+The first `validate` reports the file as `invalid`, names each node that has no
+connection, and exits with status 1. A node shows `no OpenAI connection yet:
+create one` when you have no connection of its type, or `no connection chosen`
+when you have one but have not chosen it for this node. That is expected: it
+still records what the pipeline needs.
+
+Choose the Qdrant and OpenAI connections described above (for the Claude
+variant, OpenAI for `embed_1` and Anthropic for `llm_1`), validate again (it
+now reports `valid`), then start it:
+
+```bash
 rocketride start --pipeline ./rag.pipe
 ```
 
@@ -173,7 +210,7 @@ curl -X POST http://localhost:5565/webhook/rocketride.rag-example.source_1 \
   -d '{"type":"question","questions":[{"text":"What does the document say about refund policy?"}]}'
 ```
 
-The pipeline retrieves the relevant chunks from Qdrant and asks GPT-4o. The
+The pipeline retrieves the relevant chunks from Qdrant and asks the model in `llm_1` (GPT-4o, or Claude if you swapped it in). The
 answer comes back in the `answers` array of the JSON reply, as shown on the
 [webhook pipeline](/examples/webhook-pipeline) page.
 

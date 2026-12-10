@@ -84,6 +84,29 @@ def field_paths(resolved: Mapping[str, Any]) -> Tuple[Dict[str, bool], Dict[str,
     return plain, sealed
 
 
+#: The marker a type's field carries when it holds the connection's own CA (``caCertificate``, ``sslrootcert``)
+CA_ROLE = 'ca'
+
+
+def ca_field_paths(resolved: Mapping[str, Any]) -> List[str]:
+    """
+    A type's CA fields by path: the plain fields its form marks ``"role": "ca"``.
+
+    Found by the marker, not by name, so a new CA field is checked by marking it, whatever it is called.
+
+    Args:
+        resolved: The resolved type.
+
+    Returns:
+        The paths, in the form's order.
+    """
+    return [
+        prop['path']
+        for prop in type_fields(resolved)
+        if prop.get('role') == CA_ROLE and prop.get('secret') is not True and isinstance(prop.get('path'), str)
+    ]
+
+
 def listing_entry(name: str, resolved: Mapping[str, Any]) -> Dict[str, Any]:
     """
     One type as the connection screens list it.
