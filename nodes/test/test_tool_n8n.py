@@ -1200,3 +1200,58 @@ def test_pipeline_flush_keeps_a_stream_still_arriving_for_the_next_flush():
     fields, files = sent[1]
     assert fields == {}
     assert files == {'image_0': ('image_0.png', b'abcd', 'image/png')}
+
+
+@pytest.mark.parametrize(
+    'mime,lane',
+    [('image/png', 'image'), ('audio/mpeg', 'audio'), ('video/mp4', 'video')],
+)
+def test_binary_from_a_workflow_describes_its_stream_on_begin(mime, lane):
+    """Whatever a workflow returns describes itself: this BEGIN carried no payload at all.
+
+    The engine used to build a descriptor for an empty BEGIN out of the object being read.
+    It forwards what the producer sends now, and ``descriptor_from_payload`` answers None
+    for an absent payload, so a receiver got no ``metadata`` for anything n8n returned.
+    Everything here is known before the first byte - the bytes are complete - so the size
+    is declared, and ``origin`` is ``generated`` because a workflow made them.
+    """
+    pytest.importorskip('ai.common.avi.descriptor')
+
+    inst = _bin_inst()
+    inst.instance = _FakeInstance(listeners=(lane,))
+    inst._emit_binary(mime, b'abcd')
+
+    # The whole triplet went out on that lane, and the payload rides the BEGIN
+    assert [call[1] for call in inst.instance.calls] == [A.BEGIN, A.WRITE, A.END]
+    begin = inst.instance.calls[0]
+    assert begin[0] == lane and begin[2] == mime
+    assert len(begin) == 4, f'the BEGIN carries no payload argument: {begin!r}'
+
+    sent = json.loads(bytes(begin[3]).decode('utf-8'))
+    assert sent['type'] == {'image': 'ImageStream', 'audio': 'AudioStream', 'video': 'VideoStream'}[lane]
+    assert sent['metadata'] == {
+        'origin': 'generated',
+        'size': 4,
+        'source_mime': mime,
+        'stream_index': 0,
+    }
+
+    # The bytes still go out on their own write, untouched by the descriptor
+    assert inst.instance.calls[1][3] == b'abcd'
+
+
+def test_two_streams_on_one_lane_are_numbered_in_turn():
+    """A workflow that returns two pictures for one object numbers them 0 and 1, as the engine did."""
+    pytest.importorskip('ai.common.avi.descriptor')
+
+    inst = _bin_inst()
+    inst.instance = _FakeInstance(listeners=('image',))
+    inst._emit_binary('image/png', b'first')
+    inst._emit_binary('image/png', b'second-one')
+
+    numbers = [
+        json.loads(bytes(call[3]).decode('utf-8'))['metadata']['stream_index']
+        for call in inst.instance.calls
+        if call[1] == A.BEGIN
+    ]
+    assert numbers == [0, 1], inst.instance.calls
