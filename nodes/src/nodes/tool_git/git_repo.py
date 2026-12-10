@@ -335,6 +335,69 @@ class _TokenCallbacks(_Callbacks):
         return pygit2.UserPass(self._username, self._token)
 
 
+#: How long the redirect check may wait for the Git server's answer, in seconds
+_DISCOVERY_TIMEOUT = 30
+
+
+def _refuse_off_origin_redirect(url: str, service: str, username: str, token: str, origin: Any) -> None:
+    """
+    Refuse a remote call whose repository the Git server redirects off the connection's origin.
+
+    libgit2 follows a redirect to another path on the same host with the credential it already holds, without
+    asking :meth:`_ConnectionCallbacks.credentials` again (its "no redirect" setting stops only redirects to another
+    host), so the origin check there never sees the path the token goes to. The request a smart-HTTP server
+    redirects is the first one libgit2 makes, the discovery ``GET <url>/info/refs?service=<service>`` (a POST is
+    never replayed to a redirect), so that request is made here first, with the connection's login and redirects
+    off: a redirect to a URL off the origin refuses the call before libgit2 runs. What remains is a server that
+    answers this request and libgit2's differently: it is the connection's own server, already trusted with the
+    token, and the README says so.
+
+    Args:
+        url: The repository URL the call is for (the clone URL, or the remote's fetch or push URL).
+        service: ``git-upload-pack`` for a clone or fetch, ``git-receive-pack`` for a push.
+        username: The connection's user name.
+        token: The connection's token; never quoted.
+        origin: The connection's origin (``ai.common.utils.ConnectionOrigin``).
+
+    Raises:
+        GitError: The server redirects off the origin, or could not be asked. Nothing names the token.
+    """
+    # deferred: engine-path imports, as the node's others are
+    from urllib.parse import urljoin
+
+    from ai.common.utils.no_env_http import no_cookie_session
+    from ai.common.utils.outbound import outbound_session
+
+    probe = f'{str(url).rstrip("/")}/info/refs?service={service}'
+    try:
+        origin.require(probe, 'The Git remote URL')
+    except ValueError as exc:
+        raise GitError(str(exc)) from None
+    session = outbound_session(no_cookie_session())
+    try:
+        response = session.get(
+            probe, auth=(username, token), allow_redirects=False, stream=True, timeout=_DISCOVERY_TIMEOUT
+        )
+        status, location = response.status_code, response.headers.get('Location', '')
+        response.close()
+    except Exception as exc:
+        # Unanswered, the redirect cannot be ruled out: the call is refused rather than handed to libgit2 blind
+        raise GitError(
+            f'The Git server could not be asked whether it redirects the repository ({type(exc).__name__}), so the '
+            "Git connection's token is not given to it."
+        ) from None
+    finally:
+        session.close()
+    if 300 <= status < 400 and location:
+        try:
+            origin.require(urljoin(probe, location), 'The URL the Git server redirects to')
+        except ValueError:
+            raise GitError(
+                "The Git server redirects the repository off the Git connection's server and path, so the "
+                "connection's token is not given to it."
+            ) from None
+
+
 class _ConnectionCallbacks(_TokenCallbacks):
     """A Git connection's user name and token, given only to URLs on the connection's origin (path included)."""
 
@@ -680,6 +743,15 @@ class GitRepo:
             if isinstance(cb, _SshCallbacks):
                 cb.close()
 
+    def _check_redirects(self, url: Optional[str], service: str) -> None:
+        """On a Git connection, refuse a repository its server redirects off the connection's origin (http(s) only)."""
+        if self._auth_type != 'connection' or self._origin is None or not url:
+            return
+        if not str(url).lower().startswith(('https://', 'http://')):
+            # Not smart HTTP: the connection's token is a user name and password, which only HTTP(S) takes
+            return
+        _refuse_off_origin_redirect(url, service, self._username, self._token, self._origin)
+
     def _require_repo(self) -> pygit2.Repository:
         """Return the active repository or raise GitError if none is loaded."""
         if self._repo is None:
@@ -746,7 +818,8 @@ class GitRepo:
         # Step 2: the destination must be new or empty
         self._refuse_occupied(path)
 
-        # Step 3: the clone, with the configuration's credentials
+        # Step 3: the clone, with the configuration's credentials (on a connection, after the redirect check)
+        self._check_redirects(url, 'git-upload-pack')
         with self._callbacks() as cb:
             try:
                 kwargs: Dict[str, Any] = {'callbacks': cb}
@@ -1263,6 +1336,7 @@ class GitRepo:
             rem = repo.remotes[remote]
         except KeyError:
             raise GitError(f'Remote {remote!r} not found') from None
+        self._check_redirects(rem.url, 'git-upload-pack')
         with self._callbacks() as cb:
             refspecs = [f'refs/heads/{branch}:refs/remotes/{remote}/{branch}'] if branch else []
             try:
@@ -1329,6 +1403,7 @@ class GitRepo:
 
         prefix = '+' if force else ''
         refspec = f'{prefix}refs/heads/{target}:refs/heads/{target}'
+        self._check_redirects(getattr(rem, 'push_url', None) or rem.url, 'git-receive-pack')
         with self._callbacks() as cb:
             try:
                 rem.push([refspec], callbacks=cb)
