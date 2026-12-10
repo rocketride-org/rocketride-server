@@ -700,6 +700,27 @@ async def test_a_source_that_drives_itself_is_not_repointed_and_the_refusal_says
     assert listener.version == 1 and _instructions(listener) == ['v1']
 
 
+async def test_a_run_that_drives_itself_is_not_repointed_to_a_version_where_its_source_takes_requests(
+    catalog, engines, deployments
+):
+    """The run is read as well as the new version: a listener whose next version answers requests keeps running."""
+    _promote(deployments, 1, 'v1')
+    ts = _server()
+    controller = _team_reader(['task.data', 'task.control'])
+    listener = await _resolve(ts, 'acme.docBrain.prompt_1', controller, 'task.data')
+
+    # Version 2 keeps the id prompt_1, its provider now one that takes requests
+    answers_requests = _pipeline(instructions=['v2'])
+    answers_requests['components'][1]['provider'] = 'webhook'
+    answers_requests['components'][1].pop('input')
+    deployments.deploy('=team/team-1', version=2, pipeline=answers_requests)
+    with pytest.raises(TaskError) as excinfo:
+        await _resolve(ts, 'acme.docBrain.prompt_1', controller, 'task.data')
+
+    assert excinfo.value.reason == 'superseded'
+    assert listener.version == 1 and _instructions(listener) == ['v1']
+
+
 async def test_a_call_naming_the_version_it_read_keeps_the_run_on_it(monkeypatch, catalog, engines, deployments):
     """A ``:1`` call that read version 1 as published, the rung promoted before it walked: the run stays on 1."""
     from ai.modules.task import task_server as task_server_module

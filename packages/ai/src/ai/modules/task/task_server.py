@@ -2909,7 +2909,9 @@ class TaskServer(DAPBase):
                 return self._check_engine_available(self._verify_control(existing, account_info, require)), False
             if running:
                 superseded = running[0]
-                if not self_driven:
+                # The run as it is and the version it would move to: either driving itself keeps it on its version
+                was_self_driven = self._drives_itself((superseded.pipeline or {}).get('components') or [], source)
+                if not self_driven and not was_self_driven:
                     repointed = await self._repoint_superseded(
                         superseded, pin, parsed, {**pipeline, 'source': source}, listing, confirmed_at, account_info
                     )
