@@ -22,6 +22,7 @@
 // =============================================================================
 
 #include "test.h"
+#include <string/icu/icu.h>
 
 namespace rocketride::string {
 

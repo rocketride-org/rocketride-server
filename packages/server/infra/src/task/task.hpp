@@ -57,10 +57,8 @@ using namespace rocketride::store;
 #include "./tasks/scan_catalog.hpp"
 #include "./tasks/scan_console.hpp"
 #include "./tasks/commit_scan.hpp"
-#include "./tasks/search_batch.hpp"
 #include "./tasks/services.hpp"
 #include "./tasks/sysinfo.hpp"
-#include "./tasks/tokenize.hpp"
 #include "./tasks/transform.hpp"
 #include "./tasks/validate_regex.hpp"
 

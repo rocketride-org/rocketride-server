@@ -11,3 +11,7 @@ include(${ROCKETRIDE_PACKAGES_DIR}/server/cmake/rocketride-node.cmake)
 rocketride_add_node(parse
     scripts/tasks.js
     lib/parse/*)
+
+# ICU, to normalize the text Tika extracts
+find_package(ICU REQUIRED COMPONENTS i18n)
+target_link_libraries(parse PRIVATE ICU::i18n)

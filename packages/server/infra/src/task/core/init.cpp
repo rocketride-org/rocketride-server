@@ -22,6 +22,11 @@
 // =============================================================================
 
 #include <infra.h>
+#include <index/index.h>
+
+// The index's tasks, out of task.hpp as they need ICU
+#include "../tasks/search_batch.hpp"
+#include "../tasks/tokenize.hpp"
 
 namespace rocketride::task {
 

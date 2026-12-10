@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace rocketride {
+namespace rocketride::string {
 
 // Convert from Text to icu::StringPiece
 inline void __transform(const TextView &source, string::icu::StringPiece &piece) noexcept {
@@ -76,4 +76,4 @@ inline void __transform(const Utf32View &source, string::icu::UnicodeString &str
                                                    _nc<int32_t>(source.size()));
 }
 
-}  // namespace rocketride
+}  // namespace rocketride::string

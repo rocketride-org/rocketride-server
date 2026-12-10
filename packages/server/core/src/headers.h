@@ -166,15 +166,3 @@ using namespace std::chrono_literals;
 
 // TinyXml2
 #include <tinyxml2.h>
-
-// ICU
-#include <unicode/utypes.h>
-#include <unicode/locid.h>
-#include <unicode/ubrk.h>
-#include <unicode/unistr.h>
-#include <unicode/brkiter.h>
-#include <unicode/ustring.h>
-#include <unicode/parseerr.h>
-#include <unicode/rbbi.h>
-#include <unicode/coll.h>
-#include <unicode/normalizer2.h>

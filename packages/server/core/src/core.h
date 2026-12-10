@@ -441,18 +441,8 @@ typedef Text Backtrace;
 #include "async/threaded_queue.hpp"
 #include "async/threaded_queues.hpp"
 #include "async/buffers.hpp"
-#include "string/icu/types.h"
-#include "string/icu/text_sink.hpp"
-#include "string/icu/api.hpp"
-#include "string/icu/transform.hpp"
-#include "string/icu/multibyte_case_collator.hpp"
-#include "string/icu/multibyte_no_case_collator.hpp"
 #include "string/case_collator.hpp"
 #include "string/no_case_collator.hpp"
-#include "string/icu/rules.h"
-#include "string/icu/normalizer.hpp"
-#include "string/icu/boundary_iterator.hpp"
-#include "string/icu/iter_types.h"
 // Node module C abi
 #include <rocketride/node_api.h>
 #include "factory/factory.h"

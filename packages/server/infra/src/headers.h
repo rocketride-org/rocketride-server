@@ -77,10 +77,6 @@
 #include <grp.h>
 #endif
 
-// ICU conversion
-#include <unicode/ucnv.h>
-#include <unicode/errorcode.h>
-
 // JNI (Java)
 #include <jni.h>
 

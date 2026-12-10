@@ -39,7 +39,6 @@
 #include "core/index.hpp"
 #include "core/match.hpp"
 #include "core/sync_entry_stack.hpp"
-#include "core/token_iterator.hpp"
 #include "core/metadata.hpp"
 
 // Configuration and monitoring
@@ -141,30 +140,8 @@
 #include "store/core/ibuffer.hpp"
 #include "store/core/virtual_buffer.hpp"
 
-// Word DB
-#include "index/db/config.h"
-#include "index/db/inverted_index_container.hpp"
-#include "index/db/word_doc_bucket_array.hpp"
-#include "index/db/types.h"
+// The word index itself is in index/index.h, which needs ICU
 #include "tag/word_index.hpp"
-#include "index/db/write.hpp"
-#include "index/db/detail/paginated_vector_word_db_data_supplier.hpp"
-#include "index/db/detail/lazy_paginated_vector_word_db_data_supplier.hpp"
-#include "index/db/detail/remote.hpp"
-#include "index/db/detail/local.hpp"
-#include "index/db/read.hpp"
 
-#include "index/render.hpp"
-#include "index/context.hpp"
-#include "index/search/patterns.h"
-#include "index/search/op.hpp"
-#include "index/search/types.h"
-#include "index/search/results.hpp"
-#include "index/search/search.h"
-#include "index/search/search.hpp"
-#include "index/search/compiled_op.hpp"
-#include "index/search.h"
-#include "index/search.hpp"
-#include "index/search/patterns.hpp"
 #include "store/store.hpp"
 #include "task/task.hpp"

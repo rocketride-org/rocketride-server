@@ -82,7 +82,6 @@ Error IFilterInstance::getPermissions(Entry &object) noexcept {
 //-----------------------------------------------------------------
 Error IFilterInstance::mapId(TextView id, std::unordered_set<Text> &mappedIds) noexcept {
     using namespace perms;
-    using namespace string::icu;
     if (!id) return {};
 
     if (mappedIds.find(id) != mappedIds.end()) return {};

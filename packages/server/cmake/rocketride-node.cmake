@@ -185,10 +185,7 @@ function(rocketride_add_node targetName)
     target_compile_definitions(${targetName} PRIVATE ${ROCKETRIDE_ENGINE_DEFINITIONS})
 
     # Third-party libraries engine_abi does not re-export, so the node links its
-    # own copy
-    find_package(ICU REQUIRED COMPONENTS i18n)
-    target_link_libraries(${targetName} PRIVATE ICU::i18n)
-
+    # own copy. ICU is not among them: a node that uses it links it itself
     if(ROCKETRIDE_PLAT_WIN)
         find_package(Boost CONFIG REQUIRED COMPONENTS stacktrace_windbg)
         target_link_libraries(${targetName} PRIVATE Boost::stacktrace_windbg)

@@ -96,6 +96,8 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
+#include <index/index.h>
+
 namespace rocketride::store::filter::indexer {
 using namespace rocketride::index;
 

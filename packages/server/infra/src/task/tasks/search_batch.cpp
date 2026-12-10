@@ -22,6 +22,9 @@
 // =============================================================================
 
 #include <infra.h>
+#include <index/index.h>
+
+#include "search_batch.hpp"
 
 namespace rocketride::task::search_batch {
 

@@ -22,7 +22,6 @@
 // =============================================================================
 
 #include "azure.hpp"
-#include <unicode/unistr.h>
 
 namespace rocketride::store::filter::azure {
 inline Text renderUid(Text uid) noexcept { return _fmt("U:{}", uid); }
@@ -42,7 +41,6 @@ inline ErrorOr<TextView> parseId(TextView string) noexcept { return string.subst
 //-----------------------------------------------------------------
 Error IFilterInstance::mapId(TextView idStr, std::unordered_set<Text> &mappedIds) noexcept {
     using namespace perms;
-    using namespace string::icu;
     if (!idStr) return {};
 
     if (mappedIds.find(idStr) != mappedIds.end()) return {};
