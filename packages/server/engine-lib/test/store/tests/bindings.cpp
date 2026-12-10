@@ -2495,6 +2495,117 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         deferredEnd("");
     }
 
+    // B73: what putPipe ANSWERS, and the report that follows a pipe it kept
+    // back. The holder has to know both, because a release mark written while
+    // a deferred endInstance still has text to print would promise a
+    // control's output was all out when it was not
+    const auto keptBackAndReported = [&] {
+        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(pipe);
+        ServicePipe held = *pipe;
+        auto lastNode = nodeOf(endpoint, held, "cc_last");
+        REQUIRE(lastNode);
+
+        // What the report saw when it ran: its arguments, whether the pipe was
+        // still busy (so it cannot already be serving another binding), and
+        // whether the deferred end had already run (so its text is out first)
+        int calls = 0;
+        uint64_t reportedPipe = 0;
+        uint64_t reportedGeneration = 0;
+        bool busyAtReport = false;
+        bool endRanBeforeReport = false;
+        endpoint->onPipeFreed = [&](uint64_t pipeId, uint64_t generation) {
+            ++calls;
+            reportedPipe = pipeId;
+            reportedGeneration = generation;
+            busyAtReport = held->busy.load();
+            endRanBeforeReport = count("end:cc_last:begin") == 1;
+        };
+        util::Guard noReport{[] {}, [&] { endpoint->onPipeFreed = nullptr; }};
+
+        // A call counted in on the pipe (as a worker's BoundCall is) builds
+        // cc_last, its global cold for 8 s: past the put's waits, so the put
+        // reaches its pass with the build still holding the lock
+        setState("last_global_sleep", 8.0);
+        held->inflight.fetch_add(1);
+        std::thread builder([&] { (void)lastNode->bindToGeneration(); });
+        util::Guard joinBuilder{[] {}, [&] {
+                                    if (builder.joinable()) builder.join();
+                                }};
+        REQUIRE(waitLogged("global:cc_last:start"));
+
+        // Read before the put: the generation the put quarantines is the one
+        // the pipe carries now, and the report must name THAT binding
+        const uint64_t generation = held->generation.load();
+
+        // The put keeps the pipe back and says so. Nothing is reported yet:
+        // the deferred end has not run
+        bool freed = true;
+        REQUIRE_NO_ERROR(endpoint->putPipe(held, &freed));
+        REQUIRE_FALSE(freed);
+        REQUIRE(held->busy.load());
+        REQUIRE(held->hasUnended());
+        REQUIRE(calls == 0);
+        REQUIRE(count("end:cc_last:begin") == 0);
+
+        // The build ends and the pipe's last call counts out, as
+        // BoundCall::countOut does, which is where the engine reaches
+        // givePipeBack
+        builder.join();
+        REQUIRE(held->inflight.fetch_sub(1) == 1);
+        endpoint->givePipeBack(held);
+
+        // Reported once, naming this pipe and the generation that was
+        // quarantined, AFTER the deferred end ran and BEFORE the pipe was free
+        REQUIRE(calls == 1);
+        REQUIRE(reportedPipe == uint64_t(held->pipeId));
+        REQUIRE(reportedGeneration == generation);
+        REQUIRE(endRanBeforeReport);
+        REQUIRE(busyAtReport);
+        REQUIRE_FALSE(held->busy.load());
+        REQUIRE_FALSE(held->hasUnended());
+    };
+
+    SECTION("a put that keeps a pipe back answers so, and the pipe's give-back is reported once the deferred end has run (B73)") {
+        keptBackAndReported();
+    }
+
+    SECTION("a put that frees the pipe itself answers so, and reports nothing (B73)") {
+        int calls = 0;
+        endpoint->onPipeFreed = [&](uint64_t, uint64_t) { ++calls; };
+        util::Guard noReport{[] {}, [&] { endpoint->onPipeFreed = nullptr; }};
+
+        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(pipe);
+        ServicePipe held = *pipe;
+
+        bool freed = false;
+        REQUIRE_NO_ERROR(endpoint->putPipe(held, &freed));
+
+        // The ordinary path: the teardown finished inside the put, so the
+        // holder is told the pipe is free and no report is owed
+        REQUIRE(freed);
+        REQUIRE_FALSE(held->busy.load());
+        REQUIRE(calls == 0);
+    }
+
+    SECTION("a put answers nothing when its caller asks nothing, and an unset report costs the give-back nothing (B73)") {
+        // Every existing caller passes no `freed`, and a standalone engine
+        // registers no report: the two together are the shape the engine ships
+        // in, and this is the case that keeps them working
+        REQUIRE_FALSE(endpoint->onPipeFreed);
+
+        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(pipe);
+        ServicePipe held = *pipe;
+        REQUIRE_NO_ERROR(endpoint->putPipe(held));
+        REQUIRE_FALSE(held->busy.load());
+
+        // And a give-back with no quarantine to take reports nothing either,
+        // whoever calls it
+        endpoint->givePipeBack(held);
+    }
+
     SECTION("a node's endInstance the endpoint's end runs reaches the node's own handle") {
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);

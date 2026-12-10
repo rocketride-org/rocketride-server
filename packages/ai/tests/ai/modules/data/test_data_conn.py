@@ -2759,6 +2759,140 @@ async def test_a_mark_waits_for_the_controls_last_pipe_and_follows_the_teardown_
     assert len(events) == 5
 
 
+@pytest.mark.asyncio
+async def test_a_pipe_the_engine_kept_back_holds_the_mark_until_it_reports_the_give_back(monkeypatch):
+    """
+    A putPipe that keeps the pipe back leaves the control un-clear, and the engine's report releases the mark.
+
+    This is what the switch waited for. A put that cannot finish the binding's teardown returns before the
+    deferred endInstance - and the slot's endGlobal with it - has run, and that end can print the control's
+    values. Counting the pipe back there would write the mark while its text was still to come.
+    """
+    events, stdout = _descriptors(monkeypatch)
+    pipes = data_conn._CONTROL_PIPES
+    caller = {'controlId': _MARKED, 'userId': 'u1'}
+    pipes.taking(caller)
+
+    # The put answered "not free": the pipe is no longer out, but it is kept back
+    pipes.returned(caller, pipe_id=7, freed=False)
+    await _release_marked(_RELEASE_ID)
+    assert events == [('release', _MARKED)], 'the engine still has the pipe: no mark'
+
+    # The deferred end runs and prints into the buffer above the descriptor, and only
+    # then does the engine report the give-back
+    stdout.held = 'endGlobal closed session placeholder-KEY\n'
+    pipes._pipe_freed(7, 3)
+
+    assert events[1:] == [
+        ('write', 1, b'endGlobal closed session placeholder-KEY\n'),
+        ('fflush', None),
+        ('write', 1, _MARK_LINE),
+        ('write', 2, _MARK_LINE),
+    ], 'the mark follows the teardown text it promises is out'
+
+
+@pytest.mark.asyncio
+async def test_a_mark_asked_for_while_a_pipe_is_kept_back_waits_for_the_report(monkeypatch):
+    """The other order: the pipe is kept back, then the release arrives, then the report."""
+    events, _ = _descriptors(monkeypatch)
+    pipes = data_conn._CONTROL_PIPES
+    caller = {'controlId': _MARKED}
+    pipes.taking(caller)
+    pipes.returned(caller, pipe_id=11, freed=False)
+
+    # mark() itself must see the kept-back pipe, not only returned()
+    pipes.mark(_MARKED, _RELEASE_ID)
+    assert events == [], 'a mark asked for with a pipe kept back is not written'
+
+    pipes._pipe_freed(11, 1)
+    # The writes, not the flush's place among them: the ordering of the flush against
+    # the teardown's own text is what the case above pins
+    assert [e for e in events if e[0] == 'write'] == [
+        ('write', 1, _MARK_LINE),
+        ('write', 2, _MARK_LINE),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_report_for_a_pipe_no_control_waits_on_writes_nothing(monkeypatch):
+    """A pipe kept back for a request with no control, or one already accounted for: nothing to do."""
+    events, _ = _descriptors(monkeypatch)
+    pipes = data_conn._CONTROL_PIPES
+    caller = {'controlId': _MARKED}
+    pipes.taking(caller)
+    pipes.returned(caller, pipe_id=5, freed=False)
+    await _release_marked(_RELEASE_ID)
+
+    # Another pipe entirely
+    pipes._pipe_freed(6, 1)
+    assert events == [('release', _MARKED)], 'a report for another pipe clears nothing'
+
+    # The right one, reported twice: the second finds nothing left to clear
+    pipes._pipe_freed(5, 1)
+    written = len(events)
+    pipes._pipe_freed(5, 1)
+    assert len(events) == written, 'a repeated report writes the mark once'
+
+
+@pytest.mark.asyncio
+async def test_a_control_with_one_pipe_out_and_one_kept_back_waits_for_both(monkeypatch):
+    """Clear means no pipe out AND none kept back; either one alone holds the mark."""
+    events, _ = _descriptors(monkeypatch)
+    pipes = data_conn._CONTROL_PIPES
+    caller = {'controlId': _MARKED}
+    pipes.taking(caller)
+    pipes.taking(caller)
+
+    pipes.returned(caller, pipe_id=21, freed=False)
+    await _release_marked(_RELEASE_ID)
+    assert events == [('release', _MARKED)], 'one out, one kept back'
+
+    # The kept-back one is reported first: a pipe is still out
+    pipes._pipe_freed(21, 1)
+    assert events == [('release', _MARKED)], 'the other pipe is still out'
+
+    pipes.returned(caller)
+    assert [e for e in events if e[0] == 'write'] == [
+        ('write', 1, _MARK_LINE),
+        ('write', 2, _MARK_LINE),
+    ]
+
+
+def test_the_report_is_installed_once_per_endpoint_and_an_engine_without_it_keeps_masking():
+    """
+    ``watch`` installs the report once, and an engine that has none leaves a kept-back pipe uncleared.
+
+    An engine without the report is the pre-B73 behaviour and the safe direction: the control's values keep
+    masking that engine's later output, which costs masking, where a mark written too early costs a credential
+    in the text.
+    """
+    from ai.modules.data.data_conn import _ControlPipes
+
+    class _Endpoint:
+        def __init__(self):
+            self.installed = []
+
+        def onPipeFreed(self, fn):  # noqa: N802 (engine method name)
+            self.installed.append(fn)
+
+    pipes = _ControlPipes()
+    target = _Endpoint()
+    pipes.watch(target)
+    pipes.watch(target)
+    assert len(target.installed) == 1, 'installed once per endpoint'
+
+    class _OlderEngine:
+        """No report at all: the attribute is missing, as an older build has it."""
+
+    older = _ControlPipes()
+    older.watch(_OlderEngine())  # must not raise
+    caller = {'controlId': _MARKED}
+    older.taking(caller)
+    older.returned(caller, pipe_id=1, freed=False)
+    older.mark(_MARKED, _RELEASE_ID)
+    assert older._waiting.get(_MARKED) == [_RELEASE_ID], 'the mark waits for a report that never comes'
+
+
 class _StuckStream(_HeldStream):
     """A stream whose flush fails and keeps its text: the text reaches the descriptor only at a later flush."""
 
