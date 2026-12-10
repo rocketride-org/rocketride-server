@@ -56,9 +56,12 @@ CARRIER_HELPERS = frozenset(
 
 #: Node folders that import the outbound helpers yet whose clients do not take both settings, each with the
 #: reason the page gives. The HTTP Request tool sends every call through its DNS-pinned session, which refuses a
-#: proxy, and trusts a CA only when a connection gives one; its import of the helpers serves that connection's CA.
+#: proxy (it trusts the operator's CA and a connection's); the page lists only nodes whose clients take both.
+#: The Git tool clones and fetches through libgit2, which takes neither setting; only the check it makes before
+#: handing a connection's token to libgit2 goes through the helpers.
 NOT_COVERED: Dict[str, str] = {
-    'tool_http_request': 'its calls go through its own DNS-pinned session, which takes no proxy',
+    'tool_git': 'its clones and fetches go through libgit2, which takes neither setting',
+    'tool_http_request': 'its calls go through its own DNS-pinned session, which takes the CA but no proxy',
 }
 
 #: The page that lists the nodes, relative to the repository root, and the markers around the list
