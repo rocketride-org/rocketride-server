@@ -45,6 +45,7 @@ No engine imports: safe to load standalone in node unit tests.
 from __future__ import annotations
 
 import ipaddress
+from typing import Iterable
 from urllib.parse import urlsplit
 
 #: The schemes that carry a request unencrypted
@@ -106,9 +107,34 @@ def key_in_clear(url: str) -> bool:
     except ValueError:
         # Not a URL the client could send to either; the client's own check refuses it
         return False
-    if parts.scheme.lower() not in CLEAR_SCHEMES:
+    return login_in_clear(encrypted=parts.scheme.lower() not in CLEAR_SCHEMES, hosts=[host])
+
+
+def login_in_clear(*, encrypted: bool, hosts: Iterable[str]) -> bool:
+    """
+    The one decision: whether a credential sent to *hosts* would cross a network unencrypted.
+
+    Every check of the rule comes here, a URL's (:func:`key_in_clear`) and a protocol's own (a database's connection
+    string, which says itself whether it uses TLS), so a change to which hosts may take a credential in the clear is
+    made in this one place.
+
+    Args:
+        encrypted: Whether the connection is encrypted (or, for a scheme this rule does not judge, not in the clear).
+        hosts: The hosts the credential would be sent to, as written; a Unix socket path counts as this machine.
+
+    Returns:
+        True when the connection is not encrypted and any host is not this machine, or no host is named.
+    """
+    if encrypted:
         return False
-    return not is_loopback_host(host)
+    named = [str(host or '') for host in hosts]
+    return not named or not all(_is_this_machine(host) for host in named)
+
+
+def _is_this_machine(host: str) -> bool:
+    """A loopback host, or a Unix socket path (an absolute path to a ``.sock`` file, which no host name can be)."""
+    path = host.strip()
+    return is_loopback_host(path) or (path.startswith('/') and path.lower().endswith('.sock'))
 
 
 def is_credential_header(name: str) -> bool:

@@ -30,6 +30,7 @@ from ai.common.utils import (
     is_credential_header,
     is_loopback_host,
     key_in_clear,
+    login_in_clear,
     refuse_key_in_clear,
 )
 
@@ -134,6 +135,31 @@ def test_nothing_is_looked_up_on_the_network(monkeypatch):
 )
 def test_a_header_carries_a_credential_by_its_name(name, credential):
     assert is_credential_header(name) is credential
+
+
+@pytest.mark.parametrize(
+    ('encrypted', 'hosts', 'in_clear'),
+    [
+        (True, ['db.example.com'], False),
+        (False, ['localhost'], False),
+        (False, ['127.0.0.1', '::1'], False),
+        (False, ['/tmp/mongodb-27017.sock'], False),
+        (False, ['localhost', 'db.example.com'], True),
+        (False, ['10.0.0.5'], True),
+        (False, ['db.sock'], True),
+        (False, [], True),
+    ],
+)
+def test_one_decision_for_every_protocol_says_which_hosts_may_take_a_login_in_the_clear(encrypted, hosts, in_clear):
+    """A protocol's own check (a connection string that says whether it uses TLS) asks the same decision a URL's does."""
+    assert login_in_clear(encrypted=encrypted, hosts=hosts) is in_clear
+
+
+def test_the_url_rule_is_the_shared_decision():
+    """key_in_clear asks login_in_clear: plain http to this machine passes, to another machine does not."""
+    assert key_in_clear('http://localhost:8080') is login_in_clear(encrypted=False, hosts=['localhost'])
+    assert key_in_clear('http://db.example.com') is login_in_clear(encrypted=False, hosts=['db.example.com'])
+    assert key_in_clear('https://db.example.com') is login_in_clear(encrypted=True, hosts=['db.example.com'])
 
 
 def test_the_refusal_is_a_value_error():

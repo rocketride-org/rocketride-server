@@ -71,6 +71,7 @@ from .cleartext import (
     is_credential_header,
     is_loopback_host,
     key_in_clear,
+    login_in_clear,
     refuse_key_in_clear,
 )
 from .config_utils import config_int, parse_bool
@@ -133,6 +134,7 @@ __all__ = [
     'is_loopback_host',
     'json_number',
     'key_in_clear',
+    'login_in_clear',
     'decode_ndarray',
     'encode_ndarray',
     'image_to_bytes',

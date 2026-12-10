@@ -24,34 +24,124 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task
 # ------------------------------------------------------------------------------
+"""
+MongoDB Atlas - global (shared) state.
+
+The node signs in with its own connection string, or, with none of its own,
+with the one its MongoDB Atlas connection holds, fetched when the control
+starts. Either string takes the same sign-in checks before pymongo reads it
+(``IValidator.auth_refusal``), and the one client built on it is held on the
+instance until ``endGlobal`` closes it.
+"""
+
 import os
-from typing import Any, Dict, Mapping
+import re
+from typing import Any, Dict, List, Mapping, Optional
+from urllib.parse import unquote_plus
 
 from ai.common.store import StoreGlobalBase
 
-from .IValidator import auth_refusal
+from .IValidator import _uri_options, auth_refusal
+
+#: The credential type a node with no connection string of its own asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'atlas'
+
+# A mongodb:// string (not mongodb+srv://, which has TLS on unless told otherwise) leaves TLS off unless an option
+# turns it on, so its password would cross the network unencrypted to any server that is not this machine
+CONNECTION_IN_CLEAR_REFUSED = (
+    "MongoDB Atlas: the MongoDB Atlas connection's connection string is mongodb:// with TLS off, to a server that "
+    'is not this machine, so its password would cross the network unencrypted: use the mongodb+srv:// string Atlas '
+    'gives, or add tls=true'
+)
+
+# Appended to a sign-in refusal of the connection's string, so the person knows where to change it
+CONNECTION_STRING_NOTE = ". The string is the MongoDB Atlas connection's: change it under Settings > Agent Connections"
+
+
+def _hosts(uri: str) -> List[str]:
+    """
+    The hosts a mongodb:// string names, as pymongo splits them: after the last ``@``, before the path, at commas.
+
+    Each host is percent-decoded (a Unix socket path is written encoded) and loses its port; an IPv6 address loses
+    its brackets.
+    """
+    _, _, scheme_free = uri.partition('://')
+    host_part = scheme_free.partition('?')[0].partition('/')[0].rpartition('@')[2]
+    hosts = []
+    for entry in host_part.split(','):
+        entry = unquote_plus(entry).strip()
+        if entry.startswith('['):
+            entry = entry[1:].partition(']')[0]
+        elif not entry.endswith('.sock'):
+            entry = re.sub(r':\d*$', '', entry)
+        hosts.append(entry)
+    return hosts
+
+
+def cleartext_refusal(uri: str) -> Optional[str]:
+    """
+    The refusal for a connection's string whose password would cross a network unencrypted, or None.
+
+    The MongoDB form of the rule every node keeps for http:// (``ai.common.utils.refuse_key_in_clear``, which judges
+    http and ws addresses only): a ``mongodb+srv://`` string has TLS on, and ``tls=false`` is refused by
+    ``auth_refusal``; a ``mongodb://`` string has it off unless ``tls`` or ``ssl`` is true, and is then allowed only
+    to this machine (``localhost``, a loopback address, a Unix socket). Read from the text alone: nothing is looked
+    up.
+
+    Args:
+        uri: The connection's connection string, stripped, already passed by ``auth_refusal``.
+
+    Returns:
+        A fixed sentence that names nothing of the string, or None when the string may be used.
+    """
+    # deferred: an engine-path import, as the other store nodes keep theirs
+    from ai.common.utils import login_in_clear
+
+    if not uri.lower().startswith('mongodb://'):
+        return None
+    tls = any(
+        name in ('tls', 'ssl') and unquote_plus(value).strip().lower() == 'true' for name, value in _uri_options(uri)
+    )
+    # The decision is the shared one every node's rule takes (which hosts may take a login in the clear)
+    return CONNECTION_IN_CLEAR_REFUSED if login_in_clear(encrypted=tls, hosts=_hosts(uri)) else None
 
 
 class IGlobal(StoreGlobalBase):
+    """The MongoClient of one caller, built from the node's connection string or its MongoDB Atlas connection's."""
+
     serverName: str = 'atlas'
     # The connection string carries the user name and password.
     credential_fields = ('host',)
 
     def _build_client(self, creds: Any) -> Any:
         """
-        Build the caller's one MongoClient from the node's connection string; the base closes it at the end.
+        Build the caller's one MongoClient from the node's connection string, or its connection's; the base closes it.
+
+        The node's own string is used when it has one, exactly as before. With none (absent, empty or whitespace, as
+        the services.json "when" reads it) the string is the MongoDB Atlas connection's, fetched here, in
+        ``beginGlobal``; it reaches only the client, which the instance holds until ``endGlobal`` closes it.
 
         The node's CA certificate, when it names one, is trusted beside the machine's roots and the server's
         outbound CA, never instead of them.
 
         Raises:
             ValueError: The string names a sign-in that would use the engine's own identity or files
-                (``IValidator.auth_refusal``), or the CA certificate is over 64 KB; no client is built.
+                (``IValidator.auth_refusal``), or the CA certificate is over 64 KB; on a connection, no
+                connection could be had, its string is empty, or its password would cross a network
+                unencrypted (``cleartext_refusal``). No client is built, and no message quotes the string.
         """
         uri = (self.config['host'] or '').strip()
+        on_connection = not uri
+        if on_connection:
+            uri = self._fetch_connection()
         # Refused before pymongo reads the string: pymongo would fetch what the engine holds and send it to the
-        # server the string names
+        # server the string names. The connection's string takes the same checks as the node's own
         refusal = auth_refusal(uri)
+        if refusal and on_connection:
+            refusal += CONNECTION_STRING_NOTE
+        if not refusal and on_connection:
+            # The plain-text rule, on the connection's string; a string of the node's own runs as it always did
+            refusal = cleartext_refusal(uri)
         if refusal:
             raise ValueError(refusal)
 
@@ -92,6 +182,30 @@ class IGlobal(StoreGlobalBase):
             super().endGlobal()
         finally:
             self._remove_ca_file()
+
+    def _fetch_connection(self) -> str:
+        """
+        The MongoDB Atlas connection's connection string, fetched from the server for this control.
+
+        Returns:
+            The string, stripped; it goes only to the cluster it names.
+
+        Raises:
+            ValueError: No connection could be had (the server's words, and what to do), or its string is empty.
+                Never quotes the string.
+        """
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'store_atlas has no connection string of its own, and no MongoDB Atlas connection could be had '
+                f'({e}); set its connection string, or choose a connection for this node in its settings, or add one '
+                'under Settings > Agent Connections'
+            ) from None
+        uri = str(fields.get('host') or '').strip()
+        if not uri:
+            raise ValueError("store_atlas: the MongoDB Atlas connection's connection string is empty")
+        return uri
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
         """Return the driver's Store on the caller's client, imported lazily so the validator path never loads the driver."""

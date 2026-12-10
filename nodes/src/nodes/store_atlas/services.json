@@ -73,13 +73,23 @@
 	// Optional:
 	//     Local property definitions. Atlas has one host type, so every
 	//     property is stored flat. The connection string carries the user
-	//     name and password, so it is the credential of this node.
+	//     name and password, so it is the credential of this node; left
+	//     empty, the node uses its MongoDB Atlas connection's instead (see
+	//     "credentials" below).
 	//
 	"propertyDefinitions": {
 		"atlas.host": {
 			"base": "vector.host",
 			"title": "Connection string",
-			"description": "Enter the MongoDB SRV connection string e.g. mongodb+srv://<user>:<password>@<cluster>.<id>.mongodb.net/?retryWrites=true",
+			"description": "Enter the MongoDB SRV connection string e.g. mongodb+srv://<user>:<password>@<cluster>.<id>.mongodb.net/?retryWrites=true. Leave it empty to use a MongoDB Atlas connection (Settings > Agent Connections) instead.",
+			"secret": true,
+			"optional": true
+		},
+		"atlas_connection.host": {
+			"type": "string",
+			"title": "Connection string",
+			"description": "The MongoDB SRV connection string, with the user name and password the node signs in with, such as mongodb+srv://<user>:<password>@<cluster>.<id>.mongodb.net/?retryWrites=true. The node sends the sign-in only to the cluster this string names.",
+			"format": "url",
 			"secret": true,
 			"required": true
 		},
@@ -109,5 +119,24 @@
 	// Required:
 	//     Defines the properties shown in the node's config panel, in order
 	//
-	"properties": ["atlas.host", "atlas.caCertificate", { "base": "vector.score", "param": true }, "atlas.database", { "base": "vector.collection", "param": true, "tool": false }, "atlas.serverName"]
+	"properties": ["atlas.host", "atlas.caCertificate", { "base": "vector.score", "param": true }, "atlas.database", { "base": "vector.collection", "param": true, "tool": false }, "atlas.serverName"],
+	//
+	// Optional:
+	//		The connection mode (no connection string in the node): a MongoDB
+	//		Atlas connection the server holds. The node fetches it when it
+	//		starts, with self.server.credentials('atlas'), checks its string as
+	//		it checks its own, and sends the sign-in only to the cluster the
+	//		string names. The database, collection and every other setting stay
+	//		the node's. A node with its own string asks for no connection and
+	//		runs as before. "when": only a node whose string is absent, or
+	//		empty once resolved (null), asks: the string was always required,
+	//		so no stored pipeline ran without one.
+	//
+	"credentials": {
+		"type": "atlas",
+		"label": "MongoDB Atlas",
+		"description": "A MongoDB Atlas cluster: its mongodb+srv:// connection string, which holds the user name and password the node signs in with. The node sends the sign-in only to the cluster the string names.",
+		"properties": ["atlas_connection.host"],
+		"when": { "host": [null] }
+	}
 }
