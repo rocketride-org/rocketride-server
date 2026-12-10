@@ -26,6 +26,7 @@ test('decideRowKey: the holder resumes the row focused last (by key); Enter and 
 	assert.deepEqual(decideRowKey({ key: 'ArrowDown' }, onHolder(rows, null)), { kind: 'focus', index: 0 });
 	const resorted = fakeRows(6, 5, 4, 3, 2, 1);
 	assert.deepEqual(decideRowKey({ key: 'ArrowDown' }, onHolder(resorted, { el: fakeElement(), index: 0, key: 4 })), { kind: 'focus', index: 3 });
+	assert.deepEqual(decideRowKey({ key: 'PageDown' }, onRow(rows, 1)), { kind: 'focus', index: 4 });
 	assert.deepEqual(decideRowKey({ key: 'Enter' }, onRow(rows, 2)), { kind: 'activate', index: 2 });
 	assert.deepEqual(decideRowKey({ key: ' ' }, onRow(rows, 0)), { kind: 'toggle', index: 0 });
 	const remembered = { el: rows[1].el, index: 1, key: 2 };
@@ -72,7 +73,7 @@ test('focusRow scrolls in then focuses (no tab stop); with scroll off it focuses
 	assert.deepEqual([still.el.focused, still.el.tabIndex, still.scrolled], [[{ preventScroll: true }], -1, 0]);
 });
 
-test('selection: a data replace re-selects surviving keys and a delete reports, each only when the selected set changed', () => {
+test('selection: a data replace re-selects surviving keyed rows and a delete reports, each only when the selected set changed', () => {
 	const rows = fakeRows(1, 2, 3);
 	let shown = rows;
 	const reports: unknown[][] = [];
@@ -104,6 +105,12 @@ test('selection: a data replace re-selects surviving keys and a delete reports, 
 	assert.deepEqual(reports, [[1, 2], [1]]);
 	replace(fakeRows(3));
 	assert.deepEqual(reports, [[1, 2], [1], []]);
+	// A user selection after a replace still reports; keyless rows are never kept.
+	shown = fakeRows(undefined, undefined);
+	shown[0].selected = true;
+	sync.selectionChanged();
+	replace(fakeRows(undefined, undefined));
+	assert.deepEqual(reports.slice(3), [[undefined], []]);
 });
 
 test('selectable rows carry aria-selected from their first render, and the caller formatter still runs', () => {
