@@ -412,6 +412,8 @@ describe('splitStatements — what each server reads as code or comment', () => 
 
 	it('PostgreSQL bare CR: a carriage return ends a -- comment', () => {
 		assert.deepEqual(texts('SELECT 1 -- x\r; DELETE FROM orders', 'postgres'), ['SELECT 1 -- x', 'DELETE FROM orders']);
+		// A comment ended by LF does not run on to a later CR (a pasted CRLF line).
+		assert.deepEqual(texts('SELECT 1 -- x\n; DELETE FROM orders;\r\nSELECT 2', 'postgres'), ['SELECT 1 -- x', 'DELETE FROM orders', 'SELECT 2']);
 	});
 
 	it('ClickHouse #: `# ` and `#!` start a comment, any other # is code', () => {

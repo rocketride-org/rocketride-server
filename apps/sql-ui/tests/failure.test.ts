@@ -853,6 +853,7 @@ describe('applyRowLimit — SELECT INTO and ClickHouse LIMIT BY, SETTINGS, FORMA
 		limitedAt('SELECT * FROM events SETTINGS max_threads = 4 FORMAT CSV', 'SETTINGS');
 		limitedAt("SELECT * FROM events WHERE kind = 'click' SETTINGS max_threads = 4", 'SETTINGS');
 		appended('SELECT * FROM t SETTINGS max_threads = 4', 'postgres');
+		appended('SELECT count() FROM (SELECT * FROM events SETTINGS max_threads = 1)');
 	});
 
 	it('ClickHouse FORMAT: the header limit goes in front of it, not of a name spelled format', () => {
