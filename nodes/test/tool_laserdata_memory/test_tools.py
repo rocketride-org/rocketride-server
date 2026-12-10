@@ -631,23 +631,38 @@ def _bridged(glb, op_timeout):
 
 
 def test_a_cold_call_spends_one_op_timeout_on_its_connect_and_its_operation(bridge, monkeypatch):
-    """The first connect counts against the call's op_timeout: connect plus operation past it fails the call."""
+    """The first connect counts against the call's op_timeout: the operation waits only on what the connect left."""
     glb = bridge()
-    inst, state = _bridged(glb, op_timeout=0.5)
+    inst, state = _bridged(glb, op_timeout=1)
     monkeypatch.setattr(IGlobalMod, '_connect', _slow_connect(state, 0.3))
-    slow_recall = FakeMemory.recall
+    # Each wait on the real bridge records its budget, as StubGlobal records them
+    bridge_run = glb.run
 
-    async def recall(self, **kwargs):
-        await asyncio.sleep(0.3)
-        return await slow_recall(self, **kwargs)
+    def run(coro, *, timeout):
+        state.setdefault('timeouts', []).append(timeout)
+        return bridge_run(coro, timeout=timeout)
 
-    monkeypatch.setattr(FakeMemory, 'recall', recall)
+    monkeypatch.setattr(glb, 'run', run)
+    # The cold call's recall never ends on its own: only the call's budget ends it, however late its
+    # waiting thread wakes up
+    fake_recall = FakeMemory.recall
 
-    # 0.3 s of connect leaves 0.2 s for a 0.3 s recall
+    async def stuck(self, **kwargs):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(FakeMemory, 'recall', stuck)
     with pytest.raises(RuntimeError, match='timed out'):
         inst.recall({})
-    # A warm call has the whole budget for the same recall
+
+    # Both waits drew on the one 1 s op_timeout (a tick more on a coarse clock): the recall had at most
+    # the 0.7 s the 0.3 s connect left, never the whole second
+    connect_budget, recall_budget = state['timeouts']
+    assert connect_budget < 1.05 and recall_budget < 0.8
+
+    # A warm call has no connect to wait for: its recall is its one wait, and it returns
+    monkeypatch.setattr(FakeMemory, 'recall', fake_recall)
     assert inst.recall({}) == {'results': [], 'count': 0}
+    assert len(state['timeouts']) == 3
 
 
 def test_a_call_waiting_on_another_calls_connect_gives_up_by_its_own_op_timeout(bridge, monkeypatch):
