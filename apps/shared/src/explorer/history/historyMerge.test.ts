@@ -51,10 +51,10 @@ const api: IPrefsApi = {
 const detach: (() => void)[] = [];
 
 /** One realm's store, built with SQL Explorer's parameters and attached. */
-function realm(): { emitRun: (key: string, entry: Entry) => void; store: ReturnType<typeof createHistoryStore<Entry>> } {
+function realm(prefs: IPrefsApi = api): { emitRun: (key: string, entry: Entry) => void; store: ReturnType<typeof createHistoryStore<Entry>> } {
 	const { emitRun, subscribeRuns } = createRunEvents<Entry>();
 	const store = createHistoryStore<Entry>({ historyKey: 'sql.history', recordingKey: 'sql.historyRecording', textField: 'sql', readEntry: historyEntryReader<Entry>('sql'), subscribeRuns });
-	detach.push(store.attachPrefs(api));
+	detach.push(store.attachPrefs(prefs));
 	return { emitRun, store };
 }
 
@@ -101,6 +101,16 @@ describe('history store — two realms, one key', () => {
 		b.emitRun('private', run('later', 4));
 		settle();
 		assert.deepEqual(stored('private'), []);
+	});
+
+	it('does not write back the switches when this realm flipped none', () => {
+		const a = realm();
+		// B's mirror has not caught up with A's switch-off yet.
+		const b = realm({ getPref: () => undefined, setPref: api.setPref });
+		a.store.setRecording('private', false);
+		b.emitRun('conn', run('new', 1));
+		settle();
+		assert.deepEqual(values['sql.historyRecording'], { private: false });
 	});
 
 	it('drops a held run when the other realm switched recording off while it was detached', () => {
