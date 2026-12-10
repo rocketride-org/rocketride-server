@@ -50,7 +50,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from rocketlib import IInstanceBase, error, tool_function, warning
+from rocketlib import IInstanceBase, debug, error, monitorUser, tool_function, warning
 from rocketlib.types import IInvokeLLM
 
 from ai.common.schema import Answer, Question, QuestionType
@@ -108,6 +108,42 @@ class GraphInstanceBase(IInstanceBase, ABC):
         if refused in CYPHER_SYNTAX_REFUSALS:
             return f'Generated query is not valid Cypher: {refused}'
         return f'Generated query contains write or admin clauses: {refused}'
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def beginInstance(self) -> None:
+        """Announce this node's front end once per control, as the database base does."""
+        self._announceOpenTool()
+
+    def _announceOpenTool(self) -> None:
+        """Publish the ``open-tool`` status note that is this node's Explore button.
+
+        The note names the Graph Explorer app (``rocketride.graph``) and this
+        node's component id; the server fills ``{address}``. A failure is
+        logged and swallowed, and the control is marked announced only once
+        the note went out, so a binding that could not publish leaves the next
+        one to try.
+        """
+        glb = self.IGlobal
+        if glb is None or getattr(glb, 'open_tool_announced', False):
+            return
+        try:
+            node_id = glb.config.node.id
+            if not node_id:
+                return
+            note = {
+                'button-text': 'Explore',
+                'open-tool': 'rocketride.graph',
+                'nodeId': node_id,
+                'address': '{address}',
+            }
+            monitorUser([note])
+        except Exception as e:
+            debug(f'Could not publish the open-tool note: {e}')
+            return
+        glb.open_tool_announced = True
 
     # ------------------------------------------------------------------
     # The session the IGlobal's hooks run on, and the refusals of a door

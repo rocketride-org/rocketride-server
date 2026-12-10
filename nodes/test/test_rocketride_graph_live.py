@@ -308,6 +308,7 @@ def rr_env(_own_modules_isolated, monkeypatch):
     rocketlib.tool_function = lambda **kwargs: lambda f: f
     rocketlib.debug = lambda *a, **kw: None
     rocketlib.error = lambda *a, **kw: None
+    rocketlib.monitorUser = lambda *a, **kw: None
     rocketlib.warning = warnings.append
     rocketlib.DoorError = _DoorError
     rocketlib.DoorRefused = _DoorRefused

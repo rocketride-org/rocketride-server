@@ -166,6 +166,7 @@ def _install_stubs() -> None:
     rocketlib.ConfigError = _StubConfigError
     rocketlib.tool_function = lambda **kwargs: lambda f: f
     rocketlib.debug = lambda *a, **kw: None
+    rocketlib.monitorUser = lambda *a, **kw: None
     rocketlib.error = lambda *a, **kw: None
     rocketlib.warning = _WARNINGS.append
     rocketlib.DoorError = _DoorError
