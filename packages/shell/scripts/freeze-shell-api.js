@@ -976,15 +976,6 @@ function conformanceSource(maxN, versionsDir = VERSIONS_DIR) {
 }
 
 /**
- * The newest version whose floors hold while v<prev> is re-minted: the one
- * before it. v<prev> is the in-progress version, never released (the re-mint
- * refuses a published one), so the live surface may lose a member only it
- * froze; every released version's floors stay in force.
- *
- * @param {number} prev - The version being re-minted.
- * @returns {number} The newest version held, -1 when none is.
- */
-/**
  * Undo a failed re-mint: put vN's previous text back (when it was being
  * rewritten), restore the derived files and remove the scratch folder. Each
  * step runs whatever the one before it did, and a step that fails is reported
@@ -1020,6 +1011,15 @@ function recoverFailedRemint({ changed, versionPath, original, restoreDerived, c
 	}
 }
 
+/**
+ * The newest version whose floors hold while v<prev> is re-minted: the one
+ * before it. v<prev> is the in-progress version, never released (the re-mint
+ * refuses a published one), so the live surface may lose a member only it
+ * froze; every released version's floors stay in force.
+ *
+ * @param {number} prev - The version being re-minted.
+ * @returns {number} The newest version held, -1 when none is.
+ */
 function remintFloorVersion(prev) {
 	return prev - 1;
 }
