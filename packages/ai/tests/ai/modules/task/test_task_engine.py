@@ -1718,7 +1718,7 @@ async def test_the_runtime_is_given_the_folders_of_the_nodes_its_run_loads(monke
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
     monkeypatch.setattr(engine.node_store, 'place', lambda pipeline, isolated: ['embed_y', 'llm_x'] if isolated else [])
     monkeypatch.setattr(engine.node_release, 'nodes_dir', lambda: str(tmp_path))
-    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}

@@ -425,7 +425,9 @@ def test_a_read_only_install_still_names_the_copies_on_disk(server, monkeypatch)
     monkeypatch.setattr(node_store.tempfile, 'NamedTemporaryFile', read_only)
     node_store.start()
 
-    assert node_store.place({'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]}) == ['webhook']
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]}) == [
+        'webhook'
+    ]
 
 
 def _unpacked_before(server, name, digest):
@@ -580,7 +582,7 @@ def test_a_copy_an_earlier_run_unpacked_is_named_after_the_nodes_placed(server):
     _unpacked_before(server, 'webhook', 'w')
     node_store.start()
 
-    placed = node_store.place({'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]})
+    placed = node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]})
 
     assert placed == ['llm_x', 'webhook']
     assert server['unpacked'] == [('llm_x', b'llm_x:x', 'x', server['nodes'])]
@@ -590,7 +592,9 @@ def test_a_node_folder_the_server_carries_is_not_named(server):
     os.makedirs(os.path.join(server['nodes'], 'webhook'))
     node_store.start()
 
-    assert node_store.place({'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]}) == ['llm_x']
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]}) == [
+        'llm_x'
+    ]
 
 
 def test_a_placed_node_comes_with_the_copy_an_earlier_run_unpacked_of_what_it_imports(server, monkeypatch):
@@ -600,7 +604,7 @@ def test_a_placed_node_comes_with_the_copy_an_earlier_run_unpacked_of_what_it_im
     _unpacked_before(server, 'webhook', 'w')
     node_store.start()
 
-    assert node_store.place({'components': [{'provider': 'provider_x'}]}) == ['llm_x', 'webhook']
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == ['llm_x', 'webhook']
     assert [args[0] for args in server['unpacked']] == ['llm_x']
 
 
@@ -747,7 +751,7 @@ def test_an_isolated_run_gets_the_nodes_a_source_tree_engine_loads(server, monke
 
     monkeypatch.setattr(node_store.node_packages, 'unpack', unpack)
     node_store.start()
-    pipeline = {'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]}
+    pipeline = {'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]}
 
     assert node_store.place(pipeline) == ['llm_x']
     assert node_store.place(pipeline, isolated=True) == ['llm_x', 'webhook']
@@ -758,7 +762,7 @@ def test_an_isolated_run_leaves_the_server_s_own_folder_alone(server):
     os.makedirs(os.path.join(server['nodes'], 'webhook'))
     node_store.start()
 
-    assert node_store.place({'components': [{'provider': 'webhook'}]}, isolated=True) == []
+    assert node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}]}, isolated=True) == []
     assert server['unpacked'] == []
 
 
@@ -794,7 +798,7 @@ def test_an_isolated_run_gets_no_node_the_start_refused_that_a_copy_on_disk_impo
 
     monkeypatch.setattr(node_store.node_packages, 'unpack', unpack)
     node_store.start()
-    pipeline = {'components': [{'provider': 'webhook'}]}
+    pipeline = {'schema': 2, 'components': [{'provider': 'webhook'}]}
 
     assert node_store.served('provider_z') is None
     assert node_store.place(pipeline) == []
