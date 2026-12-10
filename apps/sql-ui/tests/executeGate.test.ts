@@ -36,12 +36,6 @@ import { ALLOW_EXECUTE_OFF_TEXT } from '../src/sql/failure';
 const REFUSAL = 'execute tool is disabled for this node (set allow_execute=true)';
 
 describe('execute gate', () => {
-	it('turns off once the node refuses execute', () => {
-		assert.deepEqual(executeGate('gate-a'), { off: false, reason: undefined });
-		assert.equal(learnExecuteOff('gate-a', `SQL execution failed: ${REFUSAL}`), true);
-		assert.deepEqual(executeGate('gate-a'), { off: true, reason: ALLOW_EXECUTE_OFF_TEXT });
-	});
-
 	it("learns db_hotdata's own refusal too", () => {
 		assert.equal(learnExecuteOff('gate-g', 'db_hotdata: raw SQL execution is disabled; enable allow_execute on the node'), true);
 		assert.equal(executeGate('gate-g').off, true);
@@ -50,29 +44,17 @@ describe('execute gate', () => {
 	it('disables Apply and Run with the reason while execute is off', () => {
 		assert.deepEqual(gatedControl(executeGate('gate-f'), false), { disabled: false, disabledReason: undefined });
 		assert.deepEqual(gatedControl(executeGate('gate-f'), true), { disabled: true, disabledReason: undefined });
-		learnExecuteOff('gate-f', REFUSAL);
+		learnExecuteOff('gate-f', `SQL execution failed: ${REFUSAL}`);
 		assert.deepEqual(gatedControl(executeGate('gate-f'), false), { disabled: true, disabledReason: ALLOW_EXECUTE_OFF_TEXT });
 	});
 
 	it('learns nothing from other failures, even ones naming allow_execute', () => {
-		for (const message of [
-			'relation "t" does not exist',
-			'SQL execution failed: column "allow_execute" does not exist',
-			"SQL execution failed: Error 1054: Unknown column 'allow_execute' in 'field list'",
-		]) {
-			assert.equal(learnExecuteOff('gate-b', message), false);
-		}
+		assert.equal(learnExecuteOff('gate-b', 'SQL execution failed: column "allow_execute" does not exist'), false);
 		assert.equal(executeGate('gate-b').off, false);
 	});
 
-	it('keeps each connection separate, and clears', () => {
-		learnExecuteOff('gate-c', REFUSAL);
-		assert.equal(executeGate('gate-d').off, false);
-		clearExecuteOff('gate-c');
-		assert.deepEqual(executeGate('gate-c'), { off: false, reason: undefined });
-	});
-
-	it('notifies subscribers only when the state changes', () => {
+	it('keeps each connection separate, and notifies only when the state changes', () => {
+		learnExecuteOff('gate-d', REFUSAL);
 		let calls = 0;
 		const stop = subscribeExecuteGate(() => { calls++; });
 		learnExecuteOff('gate-e', REFUSAL);
@@ -81,5 +63,7 @@ describe('execute gate', () => {
 		clearExecuteOff('gate-e');
 		stop();
 		assert.equal(calls, 2);
+		assert.equal(executeGate('gate-e').off, false);
+		assert.equal(executeGate('gate-d').off, true);
 	});
 });

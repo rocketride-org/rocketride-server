@@ -12,7 +12,7 @@ Use this node when an agent must make and follow up on an AI-powered outbound ph
 
 ## As a tool
 
-The server name defaults to `bland`, registering the following functions as `bland.make_call`, `bland.get_call`, and `bland.analyze_call`.
+The node registers the following functions under its server name, which defaults to `bland`: `bland.make_call`, `bland.get_call`, and `bland.analyze_call`. Pipeline agents address them as `<node id>.<server name>.<function>`, where the node id is this node's id in the pipeline (for example `tool_bland_ai_1.bland.make_call` for a node with id `tool_bland_ai_1`).
 
 | Function | Description |
 |---|---|
@@ -38,7 +38,7 @@ Choose a Bland AI connection for the node (see Authentication), then set default
 
 ### Server name
 
-This hidden field controls the tool namespace and defaults to `bland`. Change it only when multiple Bland AI nodes share an agent and their names must differ.
+This hidden field is the middle part of each function's name (`<node id>.bland.make_call`) and defaults to `bland`. Several Bland AI nodes on one agent never collide, since each name starts with its node's id.
 
 ### Default Voice and Language
 
@@ -57,14 +57,10 @@ This boolean defaults to enabled and is sent on every `make_call` request. Set i
 The node has no `apikey` field and holds no key. Its service declares a `bland`
 credential, so the key is the one held by an **Agent Connections** connection of the
 Bland AI type: add one in Settings → Agent Connections with your Bland AI API key, then
-choose it for the node (for yourself, your team or the workspace). The node reaches
-Bland AI through the egress proxy, which writes the connection's key into each request's
-`authorization` header, raw, as Bland AI takes it; the node's requests carry no key. A
-pipeline started with no connection chosen for the node is refused with
+choose it for the node (for yourself, your team or the workspace). The node fetches its
+key when the pipeline starts. A pipeline started with no connection chosen for the node is refused with
 `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
 connections existed still opens: the `apikey` it stored is dropped when it is converted.
-
-A request the egress proxy refuses itself (a path or method the connection does not allow, a private address the server does not reach) fails as `Bland AI request refused by the egress proxy: <reason>`, the proxy's own sentence, which names the connection's type and what was refused, never the key or the proxy's address. Any other failure is the provider's.
 
 ## Notes
 

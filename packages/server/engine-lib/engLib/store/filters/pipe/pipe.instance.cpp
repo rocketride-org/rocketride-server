@@ -31,11 +31,12 @@ IFilterInstance::IFilterInstance(const FactoryArgs &args) noexcept
       global(std::dynamic_pointer_cast<IFilterGlobal>(Parent::global)) {}
 
 IFilterInstance::~IFilterInstance() noexcept {
-    // The caller handle is a Python object: drop it under the GIL
+    // The caller handle is a Python object: drop it under the GIL, through
+    // the one door that drops the key with it
     _block() {
         engine::python::LockPython lock;
 
-        caller = {};
+        clearCaller();
     }
 }
 
@@ -228,6 +229,10 @@ Error IFilterInstance::endUnended() noexcept {
     Error ccode;
     for (auto &held : taken) {
         egress::BindingScope scope{held.binding};
+        // This thread ends that binding: its node's endInstance using its
+        // own handle is the end's own call, admitted though the pipe is
+        // marked closing by now (store::EndingScope)
+        engine::store::EndingScope ending{this, held.generation};
         if (auto rc = held.instance->releaseBindingOf(held.generation);
             rc && !ccode)
             ccode = rc;

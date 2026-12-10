@@ -13,12 +13,6 @@ target_link_libraries(engLib PRIVATE MINIZIP::minizip-ng)
 find_package(zstd CONFIG REQUIRED)
 target_link_libraries(engLib PRIVATE zstd::libzstd)
 
-find_package(CURL CONFIG REQUIRED)
-target_link_libraries(engLib PRIVATE CURL::libcurl)
-# The egress CONNECT client (egress/connect.cpp); its definitions (static
-# libcurl) go on engLib's interface too, so engineMod's REUSE_FROM PCH matches
-rocketride_reexport_library_defines(engLib CURL::libcurl)
-
 find_package(cpprestsdk CONFIG REQUIRED)
 target_link_libraries(engLib PRIVATE cpprestsdk::cpprest)
 rocketride_reexport_library_defines(engLib cpprestsdk::cpprest)

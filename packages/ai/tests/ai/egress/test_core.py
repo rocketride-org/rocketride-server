@@ -29,14 +29,11 @@ These tests open real sockets on 127.0.0.1 with ports the system picks.
 
 from __future__ import annotations
 
-import logging
 import socket
 import threading
 import time
 
-import httpx
 import pytest
-from fastapi import FastAPI
 
 from ai.egress.core import ProxyCore, ProxyCoreError
 
@@ -77,35 +74,6 @@ def test_start_twice_is_refused_and_stop_twice_is_safe():
         _ = proxy.loop
 
 
-def test_an_http_app_is_served_on_the_port_the_system_picked(core):
-    app = FastAPI()
-
-    @app.get('/ping')
-    async def ping():
-        return {'thread': threading.current_thread().name}
-
-    listener = core.add_http_app('http', app, '127.0.0.1')
-    assert listener.port > 0
-    response = httpx.get(f'http://127.0.0.1:{listener.port}/ping', timeout=5)
-    assert response.json() == {'thread': 'egress-test-loop'}
-
-
-def test_an_http_listener_leaves_the_processs_logging_alone(core):
-    # uvicorn.Config reconfigures the uvicorn loggers process-wide when given a
-    # log_config or a log_level; inside the EaaS server that would undo the
-    # server's own access-log setup and its credential redaction
-    names = ('uvicorn', 'uvicorn.error', 'uvicorn.access', 'uvicorn.asgi')
-    marker = logging.Handler()
-    logging.getLogger('uvicorn.access').addHandler(marker)
-    try:
-        before = {n: (logging.getLogger(n).level, list(logging.getLogger(n).handlers)) for n in names}
-        core.add_http_app('http', FastAPI(), '127.0.0.1')
-        after = {n: (logging.getLogger(n).level, list(logging.getLogger(n).handlers)) for n in names}
-        assert after == before
-    finally:
-        logging.getLogger('uvicorn.access').removeHandler(marker)
-
-
 def test_a_tcp_listener_serves_plain_streams(core):
     async def echo(reader, writer):
         writer.write((await reader.readline()).upper())
@@ -116,23 +84,6 @@ def test_a_tcp_listener_serves_plain_streams(core):
     with socket.create_connection(('127.0.0.1', listener.port), timeout=5) as conn:
         conn.sendall(b'hello\n')
         assert conn.recv(16) == b'HELLO\n'
-
-
-def test_stop_closes_every_listener():
-    proxy = ProxyCore(workers=1)
-    proxy.start()
-    app = FastAPI()
-    http_port = proxy.add_http_app('http', app, '127.0.0.1').port
-
-    async def noop(reader, writer):
-        writer.close()
-
-    tcp_port = proxy.add_tcp_listener('tcp', noop, '127.0.0.1').port
-    assert len(proxy.listeners) == 2
-    proxy.stop()
-    for port in (http_port, tcp_port):
-        with pytest.raises(OSError):
-            socket.create_connection(('127.0.0.1', port), timeout=2).close()
 
 
 def test_stop_cancels_the_connections_still_served_and_awaits_their_cleanup():

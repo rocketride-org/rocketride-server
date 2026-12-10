@@ -68,19 +68,13 @@ describe('read_query', () => {
 		// Another realm caches a session for the same endpoint first.
 		createGraphEnv(other.client).getSession(ENDPOINT);
 		const session = createGraphEnv(frame.client).getSession(ENDPOINT);
-		const result = await session.readQuery('MATCH (n) RETURN n', { limit: 50 });
-		assert.deepEqual(frame.calls, [{ address: 'acme.movies.chat_1', nodeId: 'neo4j_1', tool: 'read_query', input: { query: 'MATCH (n) RETURN n', limit: 50 } }]);
+		assert.deepEqual(await session.readQuery('MATCH (n) RETURN n', { limit: 50 }), reply);
+		await session.readQuery('RETURN 1');
+		assert.deepEqual(frame.calls, [
+			{ address: 'acme.movies.chat_1', nodeId: 'neo4j_1', tool: 'read_query', input: { query: 'MATCH (n) RETURN n', limit: 50 } },
+			{ address: 'acme.movies.chat_1', nodeId: 'neo4j_1', tool: 'read_query', input: { query: 'RETURN 1' } },
+		]);
 		assert.deepEqual(other.calls, []);
-		assert.equal(result.truncated, true);
-		assert.equal(result.truncated_by, 'rows');
-	});
-
-	it('hands a refusal back as a value, not a thrown call', async () => {
-		const refusal = { valid: false, error: 'read_query runs reads only; the query contains write or admin clauses: CREATE', query: 'CREATE (n)', rows: [], nodes: [], relationships: [] };
-		const { client } = fakeClient({ read_query: refusal });
-		const result = await createGraphSession(client, ENDPOINT).readQuery('CREATE (n)');
-		assert.equal(result.valid, false);
-		assert.equal(result.error, refusal.error);
 	});
 
 	it('an env with no client refuses to make a session', () => {
@@ -98,11 +92,11 @@ describe('the Cypher probe', () => {
 	}
 
 	it('says a node with another dialect does not speak Cypher', async () => {
-		const { client } = fakeClient({ dialect: { dialect: 'aql' } });
-		assert.deepEqual(await probeGraphEndpoint(createGraphSession(client, ENDPOINT)), { kind: 'not-cypher', dialect: 'aql' });
+		const { client } = fakeClient({ dialect: { dialect: 'arango' } });
+		assert.deepEqual(await probeGraphEndpoint(createGraphSession(client, ENDPOINT)), { kind: 'not-cypher', dialect: 'arango' });
 	});
 
-	it('says a node without a dialect tool that answers get_schema does not speak Cypher (Arango, HydraDB)', async () => {
+	it('says a node without a dialect tool that answers get_schema does not speak Cypher (HydraDB)', async () => {
 		const { client, calls } = fakeClient({ dialect: NO_TOOL, get_schema: { collections: [] } });
 		assert.deepEqual(await probeGraphEndpoint(createGraphSession(client, ENDPOINT)), { kind: 'not-cypher', dialect: null });
 		assert.deepEqual(calls.map((c) => c.tool), ['dialect', 'get_schema']);

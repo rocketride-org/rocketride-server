@@ -143,6 +143,27 @@
 	//     and the tool name are the node's.
 	//
 	"propertyDefinitions": {
+		"astra.url": {
+			"type": "string",
+			"title": "URL",
+			"description": "Where the service runs, such as https://example.com.",
+			"format": "url",
+			"required": true
+		},
+		"astra.applicationToken": {
+			"type": "string",
+			"title": "Application token",
+			"description": "The database's application token (AstraCS:...), or the token your own Data API server expects.",
+			"secret": true,
+			"required": true
+		},
+		"astra.scopes": {
+			"type": "array",
+			"title": "Collections",
+			"description": "The collections this connection may reach. With none listed it reaches none.",
+			"item": { "name": "collection", "type": "string", "title": "Collection" },
+			"default": []
+		},
 		"astra_db.serverName": {
 			"type": "string",
 			"title": "Tool Server Name",
@@ -160,19 +181,14 @@
 	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "astra_db.serverName"],
 	//
 	// Optional:
-	//     The connection this node reaches Astra DB with: a keyring
-	//     connection of the shared "astra" type (core/services.credentials.json),
-	//     which holds the Data API endpoint (an Astra DB database, a custom
-	//     domain or your own Data API server), its application token and the
-	//     collections it may reach. The node's config names none and holds no
-	//     token: each level (a person, a team, the workspace) chooses a
-	//     connection for the node, and the egress proxy writes its token into
-	//     each request. The collection stays a per-call parameter: the scope
-	//     is per call, so the node is granted every collection the connection
-	//     lists and the proxy judges each request's collection against them.
+	//     The fields of this node's own astra connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('astra')
 	//
 	"credentials": {
 		"type": "astra",
+		"label": "Astra DB",
+		"description": "An Astra DB database's Data API, or your own Data API server: its API endpoint, an application token, and the collections the connection may reach.",
+		"properties": ["astra.url", "astra.applicationToken", "astra.scopes"],
 		"scopes": [{ "field": "collection", "perCall": true }]
 	},
 	"legacy": {
@@ -200,13 +216,7 @@
 		// token goes without a word; where the pipe sent its requests is named, so
 		// the connection is made for it: the host type too, since a local pipe that
 		// kept the defaults stored no endpoint
-		"dropped": [
-			"mode",
-			"provider",
-			"profile",
-			"api_endpoint",
-			"application_token"
-		],
+		"dropped": ["mode", "provider", "profile", "api_endpoint", "application_token"],
 		"warn": [
 			{
 				"key": "profile",

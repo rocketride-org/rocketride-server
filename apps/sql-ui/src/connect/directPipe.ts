@@ -39,6 +39,7 @@
 // listing. Both are best effort.
 // =============================================================================
 
+import { PIPELINE_FORMAT_SCHEMA } from 'rocketride';
 import type { RocketRideClient } from 'rocketride';
 
 // =============================================================================
@@ -158,7 +159,7 @@ export async function forgetDirectPair(client: RocketRideClient, pair: DirectPai
 	// Step 2: the recorded requirements, replaced by none
 	try {
 		await client.validate({
-			pipeline: { project_id: projectId, source: TOOLS_SOURCE_ID, components: [{ id: TOOLS_SOURCE_ID, provider: TOOLS_PROVIDER, config: {} }] },
+			pipeline: { schema: PIPELINE_FORMAT_SCHEMA, project_id: projectId, source: TOOLS_SOURCE_ID, components: [{ id: TOOLS_SOURCE_ID, provider: TOOLS_PROVIDER, config: {} }] },
 			source: TOOLS_SOURCE_ID,
 		});
 	} catch (err) {
