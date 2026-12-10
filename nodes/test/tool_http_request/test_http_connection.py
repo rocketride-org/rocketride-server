@@ -188,6 +188,22 @@ def test_a_basic_connection_and_an_api_key_connection_are_sent_as_their_types(no
     assert sent['headers']['X-API-Key'] == 'k1'
 
 
+def test_a_basic_connections_password_is_sent_with_its_spaces(node_modules, monkeypatch):
+    # Failing first: the password was read stripped, so ' p w ' went out as 'p w' and a password whose spaces are
+    # part of it could not sign in, though the connection keeps it as typed ("trim": false)
+    http_client, iglobal, iinstance = node_modules
+    sent = _capture_transport(monkeypatch, http_client)
+    basic = {'apiUrl': 'https://api.example.com', 'apiAuth': 'basic', 'apiUsername': 'svc', 'apiPassword': ' p w '}
+    control, _asked = _connected(monkeypatch, iglobal, basic)
+    _call(iinstance, control, 'https://api.example.com/anything')
+    assert (sent['auth'].username, sent['auth'].password) == ('svc', ' p w ')
+    # An empty password is still a password the connection may hold
+    sent.clear()
+    control, _asked = _connected(monkeypatch, iglobal, {**basic, 'apiPassword': ''})
+    _call(iinstance, control, 'https://api.example.com/anything')
+    assert (sent['auth'].username, sent['auth'].password) == ('svc', '')
+
+
 @pytest.mark.parametrize(
     'url, why',
     [

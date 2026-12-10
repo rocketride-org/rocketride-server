@@ -112,7 +112,9 @@ def _connection_auth(fields: Mapping) -> dict:
         return {'type': 'bearer', 'bearer': {'token': token}}
     if auth == 'basic':
         username = _config_text(fields, 'apiUsername')
-        password = _config_text(fields, 'apiPassword')
+        # As typed: the connection keeps a password's spaces ("trim": false), and so does what is sent
+        raw = fields.get('apiPassword')
+        password = raw if isinstance(raw, str) else ''
         if not username:
             raise ValueError('The HTTP API connection sends a user name and password, but its user name is empty')
         _check_wire_value("The connection's user name", username)
