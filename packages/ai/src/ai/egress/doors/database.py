@@ -356,7 +356,17 @@ from ai.common.database.statements import (
 )
 
 from . import RawJSON, sqlite_guard
-from .charge import ESCAPE_RATE, GROWTH_RATE, GROWTH_STEP, CHARGE_JSON, Charge, Reply, json_text_cost, row_charge
+from .charge import (
+    ESCAPE_RATE,
+    FAMILY_FACTORS,
+    GROWTH_RATE,
+    GROWTH_STEP,
+    CHARGE_JSON,
+    Charge,
+    Reply,
+    json_text_cost,
+    row_charge,
+)
 from .backend import (
     forget_frames,
     CANCEL_GRACE_SECONDS,
@@ -3753,6 +3763,7 @@ class _Parts:
         raw: Optional[Set[int]] = None,
         on_start: Optional[Callable[[List[int]], None]] = None,
         utf8: Optional[Set[int]] = None,
+        on_wide: Optional[Callable[[int, bytearray], None]] = None,
     ) -> Any:
         """
         One part; once the row is whole, its columns' texts (None for a NULL column), or :data:`_PASSED`.
@@ -3774,6 +3785,10 @@ class _Parts:
                 the door reserves the row's cost there; it may raise to refuse the row.
             utf8: The positions of columns answered as their bytes too, once checked to be UTF-8 as a str of
                 them is (a text's, json's or jsonb's), written to JSON from its bytes.
+            on_wide: Called with a column's position and its buffer, once the row is whole, for each column read
+                as a str whose bytes are not all ASCII, before its str is made: CPython holds such a str at 2 or 4
+                bytes a character, past what the row's first part charged; the door reserves the rest there, and
+                may raise to refuse the row.
 
         Raises:
             _PartsBroken: A part out of order, texts that do not add up to the lengths, or a guard column no guard
@@ -3781,7 +3796,7 @@ class _Parts:
                 are no UTF-8, lengths past the parts or the cap: a node forging the guard's columns).
         """
         try:
-            return self._add(part, parts, lengths, chunk, raw, on_start, utf8)
+            return self._add(part, parts, lengths, chunk, raw, on_start, utf8, on_wide)
         except (TypeError, ValueError):
             # binascii.Error and UnicodeDecodeError are ValueErrors
             self._columns, self.held = [], 0
@@ -3796,6 +3811,7 @@ class _Parts:
         raw: Optional[Set[int]],
         on_start: Optional[Callable[[List[int]], None]],
         utf8: Optional[Set[int]] = None,
+        on_wide: Optional[Callable[[int, bytearray], None]] = None,
     ) -> Any:
         """:meth:`add`, raising what a forged column raises (the caller turns it into :class:`_PartsBroken`)."""
         if part == 1:
@@ -3845,6 +3861,10 @@ class _Parts:
                 _check_utf8(column)
                 texts.append(column)
             else:
+                if on_wide is not None and not column.isascii():
+                    # A character past ASCII makes the whole str 2 or 4 bytes a character (a scan, no copy):
+                    # what it holds past the row's charge is reserved before it is made
+                    on_wide(position, column)
                 # Each column's buffer goes as soon as its str is made
                 texts.append(str(column, 'utf-8'))
             column = None
@@ -3965,6 +3985,39 @@ class _Rows:
         self._parts.charge = charge
         if self.on_row is not None:
             self.on_row(charge)
+
+    def _row_widened(self, position: int, column: bytearray) -> None:
+        """
+        A joined chunked row's column about to be read as a str holding a character past ASCII: the rest reserved.
+
+        Its first part charged it by its family's factor (an array, hstore or
+        caster column at :data:`~.charge.CHARGE_JSON`), which holds for a str
+        of one byte a character. One character past U+00FF makes CPython
+        hold the whole str at 2 bytes a character, one past U+FFFF at 4, and
+        what is written from it (an array's JSON: its pieces and their join)
+        as wide. So before the str is made, what it may hold at most is
+        counted from the buffer's bytes as a json value read as a str is
+        (:func:`~.charge.json_text_cost` of :func:`_utf8_shape`), and the
+        rest is reserved as escaping and growth are (:attr:`on_row`) and
+        added to the row's charge. A row the pool cannot hold this for is
+        refused in memory words before the str exists, never held
+        under-counted.
+
+        Args:
+            position: The column's position.
+            column: Its buffer (the row's UTF-8 text of it).
+        """
+        plans = self._plans
+        family = plans[position].family if position < len(plans) else None
+        length = len(column)
+        chars, width_in, width_out = _utf8_shape(column)
+        charged = int(FAMILY_FACTORS.get(family or 'text', CHARGE_JSON) * length)
+        more = json_text_cost(length, chars, width_in, width_out) - charged
+        if more <= 0:
+            return
+        if self.on_row is not None:
+            self.on_row(more)
+        self._parts.charge += more
 
     @property
     def parts(self) -> '_Parts':
@@ -4088,6 +4141,7 @@ class _Rows:
                         raw=self._raw or None,
                         on_start=self._row_started,
                         utf8=self._utf8 or None,
+                        on_wide=self._row_widened,
                     )
                     if texts is None:
                         return _PARTIAL
