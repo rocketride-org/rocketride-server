@@ -2143,7 +2143,15 @@ export class RocketRideClient extends DAPClient {
 		if (app !== undefined) {
 			refuseBesideApp({ appId });
 		}
-		const data = typeof options.data === 'string' ? new TextEncoder().encode(options.data) : options.data;
+		// Whether the payload is text is read HERE, beside the payload itself, because everything
+		// below may be reached through an await: a `filepath` call reads the file, and a caller that
+		// reuses its options object can replace `options.data` while that read is in flight. Reading
+		// it again later would send the payload captured on this line and label it from whatever
+		// replaced it -- bytes sent as `text/plain`. The Python client reads its own flag in the same
+		// place, and is safe twice over, since its payload is a parameter rather than a caller's object
+		const payload = options.data;
+		const sentText = typeof payload === 'string';
+		const data = typeof payload === 'string' ? new TextEncoder().encode(payload) : payload;
 
 		// Step 2: the request arguments
 		const arguments_: Record<string, unknown> = {};
@@ -2171,9 +2179,9 @@ export class RocketRideClient extends DAPClient {
 		// `application/octet-stream`, so the same call meant text or binary depending on whether the
 		// payload happened to fit inline. Binary keeps the server's default, because there nothing
 		// can be detected without reading the payload, and an explicit `mimetype` still wins.
-		// `data` above is already the ENCODED payload, so the question is asked of what the caller
-		// passed: `options.data`. Asking it of `data` is always false and the default never applies
-		const sentType = mimetype ?? (typeof options.data === 'string' ? 'text/plain' : undefined);
+		// From the flag captured with the payload, never from `options.data` again (see above) and
+		// never from `data`, which is already encoded and so never a string
+		const sentType = mimetype ?? (sentText ? 'text/plain' : undefined);
 		const optional: Record<string, unknown> = { source, params, objinfo, mimetype: sentType, threads, args, ttl, pipelineTraceLevel, appId };
 		for (const [key, value] of Object.entries(optional)) {
 			if (value !== undefined) arguments_[key] = value;
