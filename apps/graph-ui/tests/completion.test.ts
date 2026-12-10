@@ -91,7 +91,7 @@ describe('suggestAt', () => {
 	});
 
 	it('offers clause words only on an explicit request: at a statement start or after a finished expression', () => {
-		assert.deepEqual(labels(NEO, 'MATCH (n) RETURN n; ', true), ['MATCH', 'OPTIONAL MATCH', 'WITH', 'UNWIND', 'RETURN', 'CALL']);
+		for (const before of ['', 'MATCH (n) RETURN n; ']) assert.deepEqual(labels(NEO, before, true), ['MATCH', 'OPTIONAL MATCH', 'WITH', 'UNWIND', 'RETURN', 'CALL'], before);
 		assert.deepEqual(suggestAt({ schema: null, dialect: 'neo4j' }, 'MATCH (n:', true), []);
 		for (const [before, word] of [['MATCH (n) RE', 'RETURN'], ["MATCH (n) WHERE n.name = 'x' A", 'AND'], ['MATCH (n) RETURN n.name L', 'LIMIT']]) assert.ok(labels(NEO, before, true).includes(word), before);
 		// While typing, none: Enter must not rewrite the word (END to ENDS WITH).
@@ -136,6 +136,8 @@ describe('ensureCypherCompletion', () => {
 		setCompletionContext('inmemory://b', model('neo4j', { labels: ['Account'] }));
 		assert.deepEqual(provide(providers[0], 'inmemory://a', 'MATCH (n:'), ['Person']);
 		assert.deepEqual(provide(providers[0], 'inmemory://b', 'MATCH (n:'), ['Account']);
+		setCompletionContext('inmemory://a', model('neo4j', { labels: ['Person', 'Company'] }));
+		assert.deepEqual(provide(providers[0], 'inmemory://a', 'MATCH (n:'), ['Person', 'Company']);
 		assert.ok(provide(providers[0], 'inmemory://b', 'MATCH (n) RE', 0).includes('RETURN'));
 		assert.deepEqual(provide(providers[0], 'inmemory://b', 'MATCH (n) RE'), []);
 		for (const uri of ['inmemory://a', 'inmemory://b']) setCompletionContext(uri, null);
