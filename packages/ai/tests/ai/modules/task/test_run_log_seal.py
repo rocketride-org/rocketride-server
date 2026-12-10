@@ -78,10 +78,12 @@ def test_a_tampered_token_does_not_open_and_reads_as_the_mask():
     key, aad = os.urandom(32), seal.associated_data(ORG, 's')
     _client, stored = seal.seal_copies({'v': SECRET}, FORMS, _sealer(key, aad))
     match = seal.TOKEN.search(stored['v'])
+    # The second-last character of the base64url text: always whole data bits (the last may hold unused ones,
+    # which a lenient decoder ignores, so flipping it could leave the token opening)
     flipped = (
-        stored['v'][: match.end() - 2]
-        + ('A' if stored['v'][match.end() - 2] != 'A' else 'B')
-        + stored['v'][match.end() - 1 :]
+        stored['v'][: match.end() - 3]
+        + ('A' if stored['v'][match.end() - 3] != 'A' else 'B')
+        + stored['v'][match.end() - 2 :]
     )
     unopened: list = []
     assert _replay({'v': flipped}, key, aad, unopened) == {'v': '***'} and unopened == [1]
