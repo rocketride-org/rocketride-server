@@ -79,15 +79,17 @@ ENV_SETTING_HINT = (
 )
 
 
-def _exit_message(req_id: int, err: str) -> str:
+def _exit_message(req_id: Optional[int], err: str, *, sending: bool = False) -> str:
     """
-    The error for a server that exited before answering: the hint, then as much of stderr's end as fits.
+    The error for a server that exited before answering, or before a message could be sent to it: the hint, then
+    as much of stderr's end as fits.
 
     The node shows an error at most :data:`STDERR_LIMIT` characters long, cut at its end (the provider-message
     sanitizer's bound), so stderr is cut here instead, from its start: the end, where a server says why it
     stopped, is what stays.
     """
-    head = f'MCP server exited while waiting for response (id={req_id}). {ENV_SETTING_HINT} stderr: '
+    when = f'before a message could be sent (id={req_id})' if sending else f'while waiting for response (id={req_id})'
+    head = f'MCP server exited {when}. {ENV_SETTING_HINT} stderr: '
     room = STDERR_LIMIT - len(head)
     if len(err) > room:
         tail = err[-(room - 1) :] if room > 1 else ''
@@ -322,8 +324,14 @@ class McpStdioClient:
         if proc is None or proc.stdin is None:
             raise RuntimeError('MCP stdio client not started')
         line = json.dumps(msg, ensure_ascii=False)
-        proc.stdin.write(line + '\n')
-        proc.stdin.flush()
+        try:
+            proc.stdin.write(line + '\n')
+            proc.stdin.flush()
+        except OSError:
+            # The server closed its stdin, as a server that stopped at start does (a missing variable, before the
+            # initialize request is written): the same error as an exit while waiting, its stderr's end and the hint
+            err = _stderr_tail(proc.stderr) if proc.stderr else ''
+            raise RuntimeError(_exit_message(msg.get('id'), err, sending=True)) from None
 
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
         proc = self._proc

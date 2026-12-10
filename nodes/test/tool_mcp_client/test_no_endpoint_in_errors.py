@@ -292,6 +292,34 @@ def test_the_error_the_node_shows_keeps_the_end_of_stderr_beside_the_hint():
     assert shown.rstrip().endswith('Missing required environment variable: ROCKETRIDE_URI')
 
 
+class _ClosedStdin:
+    """A server's stdin after the server stopped: every write fails as a closed pipe does."""
+
+    def write(self, text):
+        """Fail as a closed pipe does."""
+        raise BrokenPipeError(32, 'Broken pipe')
+
+    def flush(self):
+        """Fail as a closed pipe does."""
+        raise BrokenPipeError(32, 'Broken pipe')
+
+
+def test_a_server_that_stops_before_the_first_request_is_told_where_the_variable_goes():
+    """A server that exits before initialize is written gets the same error: the setting named, stderr's end quoted."""
+    stdio = _module('mcp_stdio_client')
+    client = stdio.McpStdioClient(process=None, command='server', args=[])
+    stderr = 'ValueError: Missing required environment variable: ROCKETRIDE_URI\n'
+    client._proc = SimpleNamespace(stdin=_ClosedStdin(), stdout=io.StringIO(''), stderr=io.StringIO(stderr))
+    with pytest.raises(RuntimeError) as raised:
+        client._request('initialize', {})
+    message = str(raised.value)
+
+    assert message.startswith('MCP server exited before a message could be sent (id=')
+    assert "this node's Environment variables" in message and 'ROCKETRIDE_URI' in message
+    assert message.rstrip().endswith('Missing required environment variable: ROCKETRIDE_URI')
+    assert len(message) <= stdio.STDERR_LIMIT
+
+
 # ---------------------------------------------------------------------------
 # A library's error text, which can name the endpoint, reaches the log sanitized
 # ---------------------------------------------------------------------------
