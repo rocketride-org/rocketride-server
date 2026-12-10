@@ -26,8 +26,8 @@ SQL passes its resolver's `directAddressFor` and `revivalFor`, with
 
 ## Saved connections
 
-`createSavedConnectionsStore({ storePath, logPrefix, log, accept })` keeps the
-user's list in one server-store file per app (SQL:
+`createSavedConnectionsStore({ storePath, logPrefix, log, accept, afterCommit })`
+keeps the user's list in one server-store file per app (SQL:
 `.workspace/rocketride.sql.json`). Records extend `SavedConnectionBase`
 (`id`, `name`).
 
@@ -52,6 +52,10 @@ user's list in one server-store file per app (SQL:
 - `reset()` is skipped while any listener remains.
 - `accept(record)` drops stored records the app can no longer use (SQL drops
   pipeline records saved before addresses).
+- `afterCommit(previous, next, client)` runs once a commit's write has
+  landed, with the list before and after it and the owner realm's client;
+  a failed write runs nothing, and a failure inside it is the app's to log.
+  SQL uses it to forget the keyring pairs a commit retired.
 
 ## Bridge, ops and navigation
 
