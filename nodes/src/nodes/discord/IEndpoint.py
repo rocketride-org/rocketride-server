@@ -81,7 +81,6 @@ from .text_utils import (
     should_process_message,
     with_thread_context,
 )
-from ai.common.avi.descriptor import audio_begin_payload, image_begin_payload, video_begin_payload
 
 # Returned by ``_send_chunk`` in place of a thread when creating the response
 # thread failed: the remaining chunks must keep replying instead of asking
@@ -3013,6 +3012,19 @@ class IEndpoint(IEndpointBase):
             pipe.open(entry)
             self._send_metadata(pipe, obj_meta)
             self._send_sse(pipe, 'message', obj_meta, binary_payload)
+            # IMPORTED HERE, NOT AT THE TOP OF THE MODULE. `ai.common.avi`
+            # pulls its frame extractor in its __init__, which imports
+            # rocketlib own names, and this endpoint is loaded standalone
+            # against a STUBBED rocketlib by its tests (and by anything else
+            # that reads the class without the engine). A module-level import
+            # breaks that load outright; media_inspect imports the same
+            # helpers inside its method for the same reason
+            from ai.common.avi.descriptor import (
+                audio_begin_payload,
+                image_begin_payload,
+                video_begin_payload,
+            )
+
             # ONE WHOLE OBJECT AS ONE STREAM, so its number is 0 and its name
             # is the object's, which a receiver reads off the current object
             # rather than from here. What only this producer can say is the
