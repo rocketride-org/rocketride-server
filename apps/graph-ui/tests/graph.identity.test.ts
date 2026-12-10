@@ -46,7 +46,7 @@ describe('identityConflicts', () => {
 
 	it('treats a relationship as the same only with the same type, start and end', () => {
 		assert.deepEqual(identityConflicts(model, [], [rel('r', 'KNOWS', '1', '2', { since: 1 })]), []);
-		for (const other of [rel('r', 'LIKES', '1', '2'), rel('r', 'KNOWS', '3', '2'), rel('r', 'KNOWS', '1', '3')]) {
+		for (const other of [rel('r', 'LIKES', '1', '2'), rel('r', 'KNOWS', '2', '1'), rel('r', 'KNOWS', '3', '2'), rel('r', 'KNOWS', '1', '3')]) {
 			assert.deepEqual(
 				identityConflicts(model, [], [other]).map((c) => [c.kind, c.drawn]),
 				[['relationship', 'type KNOWS from 1 to 2']]
