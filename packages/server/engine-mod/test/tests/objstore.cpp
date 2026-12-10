@@ -594,8 +594,8 @@ TEST_CASE("objstore: HTTPS_PROXY and HTTP_PROXY in the environment are "
     REQUIRE(trap.requests().empty());
 }
 
-TEST_CASE("objstore: a connection's CA and its verification switch are read, "
-          "and what each means is said") {
+TEST_CASE("objstore: a connection's CA is read, and what it means on this "
+          "platform is said") {
     using namespace objstoreTest;
     // WHAT THIS PLATFORM DOES WITH A CA, asserted rather than assumed. On
     // Windows this SDK build ships only the WinHTTP client, where caFile
@@ -646,17 +646,26 @@ TEST_CASE("objstore: a connection's CA and its verification switch are read, "
         REQUIRE_FALSE(provider.requests().empty());
     }
 
-    SECTION("verification off is honoured, and a CA beside it is ignored") {
+    SECTION("A STORED OFF SWITCH SAVES NOTHING: the damaged CA is still "
+            "refused") {
         provider.clear();
         auto fields = s3Connection(provider.url());
+        // A row saved before the off switch was removed can still carry
+        // the key. It used to be the stronger instruction - a CA beside it
+        // was not even parsed, so a damaged certificate could not fail a
+        // start - and now nothing reads it, so the certificate below is
+        // refused exactly as it would be with no key present
         fields["verifyCertificate"] = false;
-        // A CA named beside the off switch is NOT parsed: the switch is
-        // the stronger instruction, so a damaged certificate cannot fail
-        // a start that the switch says should not care
         fields["caCertificate"] = "-----BEGIN CERTIFICATE-----\nAAAA\n"
                                   "-----END CERTIFICATE-----\n";
-        REQUIRE_NO_ERROR(open(_mv(fields)));
-        REQUIRE_FALSE(provider.requests().empty());
+        const auto refused = open(_mv(fields));
+        REQUIRE(refused);
+        INFO(refused.message());
+        REQUIRE(refused.message().find("CA certificate (optional)")
+                != Text::npos);
+        // AND NO REQUEST WAS MADE: the refusal happens while the client is
+        // built, so the store is never reached with trust left unsettled
+        REQUIRE(provider.requests().empty());
     }
 }
 
@@ -1371,8 +1380,13 @@ TEST_CASE(
                                            "reached") != Text::npos);
         REQUIRE(unreachable.message().find("For a store behind a private CA") !=
                 Text::npos);
-        REQUIRE(unreachable.message().find("Verify the store's certificate") !=
+        // AND NOT THE OFF SWITCH, which the advice named until this
+        // release: it is gone, so the sentence says so rather than
+        // sending a person to a field that is no longer there
+        REQUIRE(unreachable.message().find("Verify the store's certificate") ==
                 Text::npos);
+        REQUIRE(unreachable.message().find(
+                    "verification can no longer be turned off") != Text::npos);
     }
 }
 
@@ -1579,6 +1593,94 @@ TEST_CASE("objstore: the store's TLS is verified") {
     // is its certificate check, not a listener that serves nobody
     REQUIRE(unverifiedRequest(tls.port()));
     REQUIRE(tls.requests() == 1);
+}
+
+TEST_CASE("objstore: a connection that still holds the off switch meets a "
+          "store the engine does not trust") {
+    using namespace objstoreTest;
+    // THE STORED KEY, END TO END. A row saved before the off switch was
+    // removed still carries `verifyCertificate: false`, because a served
+    // row's fields are its stored fields as they are. It no longer buys
+    // anything: the store's certificate is checked, the scan is refused,
+    // and the refusal tells the person what to do instead. Then the SAME
+    // row with the store's authority in its CA field is accepted, which is
+    // the whole of the path left to them.
+    //
+    // The stand-in is issued by a private CA of its own rather than being
+    // self-signed, so what the CA field holds here is a CA certificate -
+    // the shape the advice describes, and a trust path no TLS stack can
+    // read two ways. A self-signed store takes the same path with its own
+    // certificate in the same field; the case above this one is where such
+    // a store is refused
+    UntrustedTls tls{UntrustedTls::Issuer::OwnCa};
+    REQUIRE(tls);
+
+    engine::store::Path path{"photos"};
+    const auto scan = [&](json::Value fields) {
+        test::CredentialStandIn served{{{ConnectionType, _mv(fields)}}};
+        auto job = jobFor(objstoreService("source"));
+        auto endpoint = sourceEndpoint(job);
+        if (endpoint.hasCcode()) return endpoint.ccode();
+        return (*endpoint)->scanObjects(path, [](Entry &) -> Error {
+            return {};
+        });
+    };
+
+    SECTION("the off switch turns nothing off any more") {
+        auto fields = s3Connection(tls.url());
+        fields["verifyCertificate"] = false;
+
+        const auto refused = scan(_mv(fields));
+        REQUIRE(refused);
+        INFO(refused.message());
+
+        // The certificate was refused rather than the port being dead: a
+        // handshake began and no request was ever read
+        REQUIRE(tls.handshakes() >= 1);
+        REQUIRE(tls.requests() == 0);
+
+        // AND THE SENTENCE SAYS WHAT TO DO NOW. A person who had the
+        // switch set is the one most likely to meet this failure, so the
+        // advice has to say the switch is gone and name the field that
+        // works instead - which differs by platform for this node
+        REQUIRE(refused.message().find("could not be reached") != Text::npos);
+        REQUIRE(refused.message().find(
+                    "verification can no longer be turned off") != Text::npos);
+#if ROCKETRIDE_PLAT_WIN
+        REQUIRE(refused.message().find("Windows certificate store")
+                != Text::npos);
+#else
+        REQUIRE(refused.message().find("CA certificate (optional)")
+                != Text::npos);
+#endif
+    }
+
+    SECTION("the same row, with the store's CA in its CA field") {
+        auto fields = s3Connection(tls.url());
+        fields["verifyCertificate"] = false;
+        fields["caCertificate"] = tls.issuerPem();
+
+        const auto answered = scan(_mv(fields));
+#if ROCKETRIDE_PLAT_WIN
+        // WINDOWS: this SDK build cannot apply a connection's CA at all -
+        // caFile does nothing on its WinHTTP client, which the node says
+        // once at start - so the certificate in the field changes nothing
+        // here and the refusal stands, with the advice that does work on
+        // this platform. That is the platform's behaviour with or without
+        // the off switch, not something this change took away
+        REQUIRE(answered);
+        INFO(answered.message());
+        REQUIRE(answered.message().find("Windows certificate store")
+                != Text::npos);
+        REQUIRE(tls.requests() == 0);
+#else
+        // ELSEWHERE: the CA is trusted BESIDE the engine's roots and the
+        // store is reached - the request is read after the handshake,
+        // which is what the refusal above never got to
+        REQUIRE_NO_ERROR(answered);
+        REQUIRE(tls.requests() >= 1);
+#endif
+    }
 }
 
 TEST_CASE("objstore: stat calls an object deleted only on the store's own "

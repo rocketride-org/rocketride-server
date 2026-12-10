@@ -89,8 +89,7 @@ choose it for the node (for yourself, your team or the workspace). The node reac
 OpenAI through the egress proxy, which writes the connection's key into each request;
 the node's clients carry only a placeholder key. A pipeline started with no connection
 chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen"). A pipe saved before connections existed still opens: the
-`apikey` it stored is dropped when it is converted.
+connection chosen").
 
 ## Notes
 

@@ -379,9 +379,7 @@ GoHighLevel type: add one in Settings → Agent Connections with the token, then
 for the node (for yourself, your team or the workspace), and set the node's **Location ID**
 to the sub-account that token belongs to. The node fetches its token when the pipeline
 starts; `ROCKETRIDE_GOHIGHLEVEL_TOKEN` is not read. A pipeline started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
-connections existed still opens: the `privateIntegrationToken` it stored is dropped, with a
-warning, when it is converted, and its location id and settings are kept.
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 
 A request that gets no answer fails as
 `GoHighLevel: could not reach GoHighLevel (timed out | TLS refused | unreachable): check the

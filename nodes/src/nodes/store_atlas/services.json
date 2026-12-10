@@ -104,17 +104,5 @@
 	// Required:
 	//     Defines the properties shown in the node's config panel, in order
 	//
-	"properties": ["atlas.host", { "base": "vector.score", "param": true }, "atlas.database", { "base": "vector.collection", "param": true, "tool": false }, "atlas.serverName"],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"serverName": "atlas"
-			}
-		},
-		"dropped": [
-			"provider"
-		]
-	}
+	"properties": ["atlas.host", { "base": "vector.score", "param": true }, "atlas.database", { "base": "vector.collection", "param": true, "tool": false }, "atlas.serverName"]
 }
