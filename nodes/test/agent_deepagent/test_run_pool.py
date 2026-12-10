@@ -44,7 +44,7 @@ def one_worker(monkeypatch):
     """Every pool with a single worker: the node engine's shared one (shut down after the test) and each new_executor's."""
     shared = process.MeteredExecutor(max_workers=1)
     monkeypatch.setattr(process, 'METERED_EXECUTOR', shared)
-    # The engine's own reference, which self.process submits to (R389)
+    # The engine's own reference, which self.process submits to
     monkeypatch.setattr(process, '_EXECUTOR', shared)
     monkeypatch.setattr(
         process.ProcessApi,

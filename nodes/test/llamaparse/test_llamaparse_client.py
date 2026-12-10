@@ -289,7 +289,7 @@ def _process() -> ProcessApi:
     """The IGlobal's process API, as the parser uses it: a started thread, a new event loop.
 
     No node type is named: the parser takes no engine pool, and the name is
-    never an argument (R389, a node global's own comes from rocketlib).
+    never an argument (a node global's own comes from rocketlib).
     """
     return ProcessApi()
 
@@ -889,7 +889,7 @@ def test_an_error_while_handling_a_document_fails_it_with_a_fixed_sentence_and_w
 
 
 # =============================================================================
-# Saving the node checks the block locally and leaves the process for nothing (R418)
+# Saving the node checks the block locally and leaves the process for nothing
 # =============================================================================
 
 

@@ -258,7 +258,7 @@ def test_invalidation_is_scoped_to_one_artifact(monkeypatch):
 
 
 def test_a_by_reference_run_reads_the_bundle_routes_own_verdict(monkeypatch):
-    """serving_dirs (R252) is the same cached verdict: one walk serves both, and a deploy change drops it for both.
+    """serving_dirs is the same cached verdict: one walk serves both, and a deploy change drops it for both.
 
     The OSS leg of the resolver is what answers here: open serving, every
     servable version, no binding walk (decision 5).

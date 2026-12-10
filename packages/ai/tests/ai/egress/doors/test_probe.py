@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Unit tests for ai.egress.doors.probe: the doors' on-demand probe (R7).
+Unit tests for ai.egress.doors.probe: the doors' on-demand probe.
 
 The probe runs against a real :class:`DoorsService` made current with
 ``install``: its target resolver is the real OSS one (the SQLite files land

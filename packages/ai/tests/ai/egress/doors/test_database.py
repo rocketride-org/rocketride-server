@@ -6480,7 +6480,7 @@ def _stats_admin():
     """
     A psycopg2 connection (autocommit) on ``RR_TEST_PG_ADMIN_DSN``, for the statistics views only; None when unset.
 
-    A tenant role's catalogs are hardened (R417): pg_stat_database and
+    A tenant role's catalogs are hardened: pg_stat_database and
     pg_stat_activity are not the tenant's to read, so the tenant DSN runs the
     door and this one reads the statistics. Without it the reads are skipped,
     and the test says so.

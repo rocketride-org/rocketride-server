@@ -82,7 +82,7 @@ PRIVATE = (ipaddress.ip_address('10.0.0.7'),)
         (PUBLIC, None, True, 'verify-full'),
         (PRIVATE, 'disable', True, 'disable'),  # hosted: a private host takes the connection's sslmode
         (PRIVATE, None, True, 'prefer'),
-        (PUBLIC, 'require', False, 'require'),  # OSS: the connection's sslmode for any host (D5)
+        (PUBLIC, 'require', False, 'require'),  # OSS: the connection's sslmode for any host
         (PUBLIC, None, False, 'prefer'),
         (PRIVATE, 'verify-ca', False, 'verify-ca'),
     ],

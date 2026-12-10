@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""The Chroma client takes its settings from the node, never from CHROMA_* or a ./.env (R427).
+"""The Chroma client takes its settings from the node, never from CHROMA_* or a ./.env.
 
 chromadb's ``Settings`` is a pydantic ``BaseSettings``: by default it reads every
 field from the environment and from a ``.env`` file in the working directory.

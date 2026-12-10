@@ -107,7 +107,7 @@ def _reset_store_singleton():
 
 @pytest.fixture(autouse=True)
 def _reset_keyring_backend():
-    """Clear the process's keyring registry around every test (R250).
+    """Clear the process's keyring registry around every test.
 
     ``ai.egress.keyring`` holds one registered backend for the whole process,
     and ``TaskServer.start_egress`` keeps a registered one rather than its
@@ -136,7 +136,7 @@ def _reset_keyring_backend():
 
 @pytest.fixture(autouse=True)
 def _reset_egress_gateway():
-    """Start every test with no egress gateway installed (R389).
+    """Start every test with no egress gateway installed.
 
     ``setNodeGateway`` is the engine's one call: the first in a process is
     the only one, and every later call is refused. Each test is a fresh

@@ -1275,7 +1275,7 @@ async def test_create_seals_the_secret_fields_as_one_json_object_apart_from_the_
         '',
         (),
     )
-    # Who added it reaches the store, which records it where it can (R126)
+    # Who added it reaches the store, which records it where it can
     assert created['created_by'] == USER
     assert body == {
         'id': 'new-1',
@@ -1609,7 +1609,7 @@ def _local_args(**over: Any) -> Dict[str, Any]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize('over', [{'secretFields': {}}, {}], ids=['empty secretFields', 'secretFields omitted'])
 async def test_a_keyless_openai_compatible_connection_is_created_holding_no_secret(keyring, over):
-    """Its type's key is optional (R280): an empty or omitted secretFields seals {}, which the proxy reads as no key."""
+    """Its type's key is optional: an empty or omitted secretFields seals {}, which the proxy reads as no key."""
     body = await _call(_conn(), 'create', **_local_args(**over))
 
     [created] = keyring.created
@@ -2322,7 +2322,7 @@ def test_a_type_without_both_fields_warns_of_nothing():
 
 
 # =============================================================================
-# REGIONS AND HOST TEMPLATES (R269): kept as the proxy reads them, by both keyrings' one door
+# REGIONS AND HOST TEMPLATES: kept as the proxy reads them, by both keyrings' one door
 # =============================================================================
 
 
@@ -3244,7 +3244,7 @@ async def test_every_place_a_change_moves_is_named_the_first_as_the_field(keyrin
 
 @pytest.mark.asyncio
 async def test_a_connection_holding_no_key_moves_without_one(keyring):
-    # A keyless Qdrant (R121 A1) holds no secret: there is none to carry to the new place
+    # A keyless Qdrant holds no secret: there is none to carry to the new place
     keyring.secrets['own'] = '{}'
 
     await _call(_conn(), 'update', credentialId='own', fields={'url': 'https://q2.example.com'})
@@ -4358,7 +4358,7 @@ async def test_the_limit_is_held_inside_the_keyrings_write_whatever_was_added_me
     assert file_keyring.get(row_id).scopes == ('a', 'b', 'docs')
 
 
-# ==== A form's save applies only its own scope changes (R254) ==========================
+# ==== A form's save applies only its own scope changes ==========================
 
 
 @pytest.mark.asyncio
@@ -4490,7 +4490,7 @@ async def test_scopes_loaded_alone_or_malformed_is_refused_and_nothing_changes(k
 
 
 # =============================================================================
-# THE EGRESS PROXY HEARS OF A DELETED OR CHANGED ROW (R312)
+# THE EGRESS PROXY HEARS OF A DELETED OR CHANGED ROW
 # =============================================================================
 
 
@@ -4562,7 +4562,7 @@ async def test_create_and_update_trim_every_text_value_but_a_field_kept_exactly(
 
 
 # =============================================================================
-# A SECRET'S SURROUNDING WHITESPACE (R376)
+# A SECRET'S SURROUNDING WHITESPACE
 # =============================================================================
 
 

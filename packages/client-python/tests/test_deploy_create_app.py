@@ -145,7 +145,7 @@ async def test_add_app_caller_project_id_wins(sent, tmp_path):
     assert sent['metadata']['projectId'] == 'caller-guid'
 
 
-# The .env refusal (R456): the TS twin's isEnvFile / packAppSource cases, mirrored
+# The .env refusal: the TS twin's isEnvFile / packAppSource cases, mirrored
 
 
 def _env_refusal(path):
@@ -176,7 +176,7 @@ def _env_refusal(path):
         'apps\\clock\\.env',
         'cfg/.env/x',
         'cfg/.env/.env.example',
-        # The credentials files beside them (R469): exact names, any case, trailing dots/spaces trimmed
+        # The credentials files beside them: exact names, any case, trailing dots/spaces trimmed
         'apps/clock/.Dev.Vars ',
         '.netrc.',
     ],
@@ -188,7 +188,7 @@ def test_is_env_file_names_every_spelling_of_a_env_file(path):
 @pytest.mark.parametrize(
     'path',
     [
-        # A token-free .npmrc is legitimate registry config, not refused by name (R469)
+        # A token-free .npmrc is legitimate registry config, not refused by name
         '.npmrc',
         '.env.example',
         '.env.sample',
@@ -206,7 +206,7 @@ def test_is_env_file_allows_the_templates_and_lookalikes(path):
 
 
 # The one table every env-file predicate is tested against (the TS packer, the agent's predicate and the
-# server's deploy door too), so the copies cannot drift: NTFS stream suffixes and 8.3 short names (R464)
+# server's deploy door too), so the copies cannot drift: NTFS stream suffixes and 8.3 short names
 _ENV_FILE_CASES = json.loads(
     (Path(__file__).resolve().parents[3] / 'testdata' / 'contracts' / 'env_file_cases.json').read_text(encoding='utf-8')
 )['cases']
@@ -219,14 +219,14 @@ def test_the_shared_env_file_table_is_read():
 
 @pytest.mark.parametrize('case', _ENV_FILE_CASES, ids=lambda case: repr(case['path']))
 def test_is_env_file_answers_the_shared_table(case):
-    """is_env_file and is_credentials_file give the table's answer for every path (R464)."""
+    """is_env_file and is_credentials_file give the table's answer for every path."""
     assert _app_pack.is_env_file(case['path']) is case['refused']
     assert _app_pack.is_credentials_file(case['path']) is case['credentials']
 
 
 @pytest.mark.parametrize('path', ['apps/clock/.Dev.Vars ', '.netrc.', '.netrc'])
 def test_a_credentials_file_is_refused_as_what_it_is(path):
-    """``.dev.vars`` and ``.netrc`` are refused by name, but the refusal never calls them .env files (R469)."""
+    """``.dev.vars`` and ``.netrc`` are refused by name, but the refusal never calls them .env files."""
     assert _app_pack.env_file_refusal(path) == (
         f'{path} is a credentials file: uploads never include it. Remove it or add it to .gitignore. '
         'Credentials live in Agent Connections.'
