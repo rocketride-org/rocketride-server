@@ -54,7 +54,7 @@ import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePosixPath
-from typing import Any, NamedTuple, Optional
+from typing import Any, Mapping, NamedTuple, Optional
 
 from .audience import AudienceError, parse_owner
 from .models import RequestContext, resolve_task_permissions, team_id_of_name
@@ -96,19 +96,23 @@ MAX_HANDLES_PER_CONNECTION = 64
 FETCH_CLAIM_VERSION = 2
 
 # The /task/fetch signing key used when RR_SIGNING_KEY is unset: random, made
-# once per server process, and held only in memory. Links it signed stop
-# verifying when the process restarts; set RR_SIGNING_KEY to keep them.
-_PROCESS_FETCH_SIGNING_KEY = secrets.token_urlsafe(32)
+# on first use in each server process, and held only in memory. Links it signed
+# stop verifying when the process restarts; set RR_SIGNING_KEY to keep them.
+_PROCESS_FETCH_SIGNING_KEY: dict = {}
 
 
-def fetch_signing_key() -> str:
+def fetch_signing_key(environ: Optional[Mapping[str, str]] = None) -> str:
     """
     Return the key that signs and verifies /task/fetch tokens.
 
-    The one reader of ``RR_SIGNING_KEY``: both minting sites and the fetch
-    handler call this, so they always agree. Unset or empty gives the
-    per-process key. A configured value must be at least
-    ``CONST_FETCH_SIGNING_KEY_MIN_BYTES`` bytes of valid UTF-8 and not blank.
+    The one reader of ``RR_SIGNING_KEY``: both minting sites, the fetch handler
+    and the startup check (``check_server_environment``) call this, so they
+    always agree. Unset or empty gives the per-process key. A configured value
+    must be at least ``CONST_FETCH_SIGNING_KEY_MIN_BYTES`` bytes of valid UTF-8
+    and not blank.
+
+    Args:
+        environ: The environment to read (default: this process's).
 
     Raises:
         ValueError: If ``RR_SIGNING_KEY`` is set to a value that is too short,
@@ -116,9 +120,12 @@ def fetch_signing_key() -> str:
     """
     from ai.constants import CONST_FETCH_SIGNING_KEY_MIN_BYTES
 
-    raw = os.environ.get('RR_SIGNING_KEY', '')
+    raw = (os.environ if environ is None else environ).get('RR_SIGNING_KEY', '')
     if raw == '':
-        return _PROCESS_FETCH_SIGNING_KEY
+        # setdefault keeps the first key made, so two first calls on different threads agree
+        return _PROCESS_FETCH_SIGNING_KEY.get('key') or _PROCESS_FETCH_SIGNING_KEY.setdefault(
+            'key', secrets.token_urlsafe(32)
+        )
 
     # Encode strictly inside a flag-only handler and raise afterwards, so the
     # raised error has no chained exception that carries the key.
@@ -132,11 +139,6 @@ def fetch_signing_key() -> str:
             f'RR_SIGNING_KEY must be at least {CONST_FETCH_SIGNING_KEY_MIN_BYTES} bytes, not blank, and valid UTF-8'
         )
     return raw
-
-
-def fetch_signing_key_is_ephemeral() -> bool:
-    """Whether /task/fetch tokens are signed with the per-process key (``RR_SIGNING_KEY`` unset or empty)."""
-    return os.environ.get('RR_SIGNING_KEY', '') == ''
 
 
 # Characters forbidden inside any single path segment. ':' blocks Windows

@@ -153,8 +153,9 @@ engine:
     # JSON blob the store provider expects:
     # RR_STORE_SECRET_KEY: '{"access_key_id": "...", "secret_access_key": "..."}'
     #
-    # Signing secret for /task/fetch download URLs. Only read on the
-    # filesystem backend — cloud backends presign natively and ignore it.
+    # Signing secret for /task/fetch download URLs. Only signs on the
+    # filesystem backend — cloud backends presign natively — but a value
+    # that is set is checked at startup on every backend.
     # Set it explicitly there: unset or empty, the engine mints an ephemeral
     # per-process key, so every previously issued download URL stops
     # verifying the moment the pod restarts. A value you set must be at least

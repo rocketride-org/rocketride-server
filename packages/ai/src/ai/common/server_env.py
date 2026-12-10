@@ -75,13 +75,16 @@ MEDIA_FFMPEG_TIMEOUT_SETTING = 'RR_MEDIA_FFMPEG_TIMEOUT'
 
 def check_server_environment(environ: Optional[Mapping[str, str]] = None, *, hosted: bool = False) -> None:
     """
-    Refuse to start with a retired spelling of a server setting (``RENAMED_SETTINGS``), or a bad OAuth broker URL.
+    Refuse to start with a retired spelling of a server setting (``RENAMED_SETTINGS``), a bad OAuth broker URL, or a
+    bad download-link signing key.
 
     Called once the server has loaded its ``.env``, before anything reads a
     setting. Engine processes never call it: they read the values the server
     hands them. ``RR_OAUTH_BROKER_URL`` is checked here as well as where it is
     read (``oauth_broker_url``), so a bad one stops the server at start rather
-    than failing every task it would have been handed to.
+    than failing every task it would have been handed to. ``RR_SIGNING_KEY`` is
+    checked the same way (``ai.account.file_store.fetch_signing_key``), so a
+    bad one stops the server at start rather than failing every download link.
 
     On a hosted engine, whose every task shares its host, the environment its
     tasks would be handed is checked too, with the words each task's start
@@ -98,7 +101,8 @@ def check_server_environment(environ: Optional[Mapping[str, str]] = None, *, hos
 
     Raises:
         EnvironmentError: Naming every retired variable that is set and what
-            replaced it, a bad ``RR_OAUTH_BROKER_URL`` (never its value), and on
+            replaced it, a bad ``RR_OAUTH_BROKER_URL`` or ``RR_SIGNING_KEY``
+            (never their values), and on
             a hosted engine every refusal its tasks' environment would meet.
     """
     environ = os.environ if environ is None else environ
@@ -112,14 +116,23 @@ def check_server_environment(environ: Optional[Mapping[str, str]] = None, *, hos
     except ValueError as e:
         problems.append(str(e))
 
-    # Step 3: on a hosted engine, what every task's start would refuse its environment for. Imported here: the
+    # Step 3: the key that signs download links, when one is set. Imported here, as the task engine is below, so
+    # importing this module stays light
+    from ai.account.file_store import fetch_signing_key
+
+    try:
+        fetch_signing_key(environ)
+    except ValueError as e:
+        problems.append(str(e))
+
+    # Step 4: on a hosted engine, what every task's start would refuse its environment for. Imported here: the
     # task engine imports this module, and by the time the server checks, it has been loaded
     if hosted:
         from ai.modules.task.task_engine import subprocess_env_refusals
 
         problems.extend(refusal.rstrip('.') for refusal in subprocess_env_refusals(environ))
 
-    # Step 4: one error naming them all, so one restart fixes the whole list
+    # Step 5: one error naming them all, so one restart fixes the whole list
     if problems:
         raise EnvironmentError('; '.join(problems) + ' — update the deployment configuration.')
 

@@ -216,6 +216,18 @@ def test_the_server_exits_on_a_bad_broker_url(monkeypatch):
         eaas._require_current_settings()
 
 
+@pytest.mark.parametrize(('key', 'starts'), [('', True), ('k' * 32, True), ('hunter2-' * 3, False), (' ' * 40, False)])
+def test_a_bad_signing_key_refuses_the_start_without_naming_it(key, starts):
+    if starts:
+        check_server_environment({'RR_SIGNING_KEY': key})
+        return
+    with pytest.raises(EnvironmentError) as raised:
+        check_server_environment({'RR_SIGNING_KEY': key, 'ROCKETRIDE_MOCK': 'x'})
+    assert 'RR_SIGNING_KEY must be at least 32 bytes' in str(raised.value)
+    assert 'ROCKETRIDE_MOCK has been renamed to RR_MOCK' in str(raised.value)
+    assert 'hunter2' not in str(raised.value)
+
+
 # ==== A hosted server checks its tasks' environment at start (M3(c), R436) ====================================
 
 #: Two environments every hosted task's start would refuse: a wide opt-in, and a credentialed private index

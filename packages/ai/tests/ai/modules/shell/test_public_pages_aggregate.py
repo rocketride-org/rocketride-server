@@ -807,7 +807,6 @@ def _boot(monkeypatch, load):
 
     monkeypatch.setattr(eaas, 'WebServer', Server)
     monkeypatch.setattr(eaas, '_require_writable_task_data', lambda: None)
-    monkeypatch.setattr(eaas, '_require_fetch_signing_key', lambda: None)
     monkeypatch.setattr(eaas, '_make_engine_private', lambda: None)
     monkeypatch.setattr(account, 'init_account', init_account)
     monkeypatch.setattr(pp, 'load_published', load_published)

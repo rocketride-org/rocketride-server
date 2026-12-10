@@ -36,8 +36,10 @@ links it hands out (`/task/fetch` URLs) with `RR_SIGNING_KEY`:
 - A value that is shorter, only spaces or not valid UTF-8 stops the engine
   at startup with an error that names the variable. A set key does not make
   a link last longer than its expiry.
-- S3 and Azure stores with credentials presign their own links and do not use
-  it.
+- Every engine that shares a store needs the same key, or a link one engine
+  signed fails on the others.
+- S3 and Azure stores with credentials presign their own links and do not sign
+  with it, but a value that is set is still checked at startup.
 - Pipeline tasks never receive it.
 
 ## Public pages

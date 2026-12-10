@@ -844,32 +844,11 @@ class Store:
         Raises:
             ValueError: If URL format is invalid or backend not supported
         """
-        url = Store._resolve_url(url)
-
-        if secret_key is None:
-            secret_key = os.environ.get('RR_STORE_SECRET_KEY')
-            if secret_key is None and os.environ.get('STORE_SECRET_KEY'):
-                raise EnvironmentError(
-                    'STORE_SECRET_KEY has been renamed to RR_STORE_SECRET_KEY — update the deployment configuration.'
-                )
-
-        backend = Store._backend_class(Store._parse_scheme(url))(url, secret_key)
-
-        # Wrap backend in Store instance
-        return Store(backend)
-
-    @staticmethod
-    def _resolve_url(url: Optional[str] = None) -> str:
-        """
-        The storage URL a store is built from: ``url``, else ``RR_STORE_URL``, else the default, with variables expanded.
-
-        Raises:
-            EnvironmentError: If only the LEGACY ``STORE_URL`` is set.
-        """
-        # The variables live in the RR_* server-internal tier; the LEGACY
-        # unprefixed names are a HARD ERROR (no fallback — a fallback would
-        # never get updated, and silently ignoring the legacy value would flip
-        # that deployment onto the default directory, which is worse than failing).
+        # Get configuration from environment if not provided. The variables
+        # live in the RR_* server-internal tier; the LEGACY unprefixed names
+        # are a HARD ERROR (no fallback — a fallback would never get updated,
+        # and silently ignoring the legacy value would flip that deployment
+        # onto the default directory, which is worse than failing).
         if url is None:
             url = os.environ.get('RR_STORE_URL')
             if url is None and os.environ.get('STORE_URL'):
@@ -881,98 +860,44 @@ class Store:
         if url is None:
             url = Store._get_default_storage_url()
 
+        if secret_key is None:
+            secret_key = os.environ.get('RR_STORE_SECRET_KEY')
+            if secret_key is None and os.environ.get('STORE_SECRET_KEY'):
+                raise EnvironmentError(
+                    'STORE_SECRET_KEY has been renamed to RR_STORE_SECRET_KEY — update the deployment configuration.'
+                )
+
         # Expand environment variables
-        return Store._expand_url_path(url)
+        url = Store._expand_url_path(url)
 
-    @staticmethod
-    def _parse_scheme(url: str) -> str:
-        """
-        The lower-cased scheme of a storage URL.
-
-        Raises:
-            ValueError: If the URL has no scheme. The message does not echo
-                the URL, which may carry credentials.
-        """
+        # Parse URL scheme
         if '://' not in url:
-            raise ValueError('Invalid storage URL format: no scheme')
+            raise ValueError(f'Invalid storage URL format: {url}')
 
         scheme, _ = url.split('://', 1)
-        return scheme.lower()
+        scheme = scheme.lower()
 
-    @staticmethod
-    def _backend_class(scheme: str) -> type:
-        """
-        The IStore backend class for a storage scheme.
-
-        Raises:
-            ValueError: If no backend serves the scheme.
-        """
-        Store._require_known_scheme(scheme)
+        # Create appropriate backend
         if scheme == 'filesystem':
             from .store_providers.filesystem import FilesystemStore
 
-            return FilesystemStore
+            backend = FilesystemStore(url, secret_key)
 
-        if scheme == 's3':
+        elif scheme == 's3':
             from .store_providers.s3 import S3Store
 
-            return S3Store
+            backend = S3Store(url, secret_key)
 
-        if scheme == 'azureblob' or scheme == 'azure':
+        elif scheme == 'azureblob' or scheme == 'azure':
             from .store_providers.azure import AzureBlobStore
 
-            return AzureBlobStore
+            backend = AzureBlobStore(url, secret_key)
 
-        raise ValueError(f'Unsupported storage backend: {scheme}')  # unreachable: scheme is known
-
-    _BACKEND_SCHEMES = ('filesystem', 's3', 'azureblob', 'azure')
-
-    @staticmethod
-    def _require_known_scheme(scheme: str) -> None:
-        """
-        Refuse a scheme no backend serves, without importing any backend.
-
-        Raises:
-            ValueError: If no backend serves the scheme.
-        """
-        if scheme not in Store._BACKEND_SCHEMES:
+        else:
             raise ValueError(f'Unsupported storage backend: {scheme}')
 
-    @staticmethod
-    def storage_scheme(url: Optional[str] = None) -> str:
-        """
-        The configured store's scheme, checked without importing a backend.
-
-        Raises:
-            EnvironmentError: If only the LEGACY ``STORE_URL`` is set.
-            ValueError: If the URL has no scheme or no backend serves it.
-        """
-        resolved = Store._resolve_url(url)
-        scheme = Store._parse_scheme(resolved)
-        Store._require_known_scheme(scheme)
-        # The filesystem backend matches its scheme as written (FilesystemStore
-        # refuses FILESYSTEM://), so a check that passes here must not let it
-        # fail on first use. The message names no part of the URL.
-        if scheme == 'filesystem' and not resolved.startswith('filesystem://'):
-            raise ValueError('Invalid storage URL: write the filesystem scheme in lower case')
-        return scheme
-
-    @staticmethod
-    def signs_fetch_urls_locally(url: Optional[str] = None) -> bool:
-        """
-        Whether the configured store's backend signs /task/fetch URLs here rather than presigning its own.
-
-        A backend presigns when its class overrides ``IStore.get_url``; the
-        filesystem backend does not, so ``FileStore.get_url`` signs a
-        /task/fetch token with ``fetch_signing_key``. Builds no store, but
-        imports the backend's module.
-
-        Raises:
-            EnvironmentError: If only the LEGACY ``STORE_URL`` is set.
-            ValueError: If the URL has no scheme or no backend serves it.
-            Anything the backend's import raises.
-        """
-        return Store._backend_class(Store.storage_scheme(url)).get_url is IStore.get_url
+        # Wrap backend in Store instance
+        return Store(backend)
 
     def _file_store(self, ctx, client_id: 'Optional[str]' = None, root: 'Optional[str]' = None) -> 'FileStore':
         """
