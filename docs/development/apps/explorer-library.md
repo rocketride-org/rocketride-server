@@ -109,7 +109,10 @@ passes `parseEditorDocKey` and the pipe tools' `parseToolDocKey`
 maxBagChars, subscribeRuns })` keeps per-connection run history in workspace
 prefs. SQL passes `sql.history`, `sql.historyRecording`, the `sql` field,
 `historyEntryReader('sql')`, `DEFAULT_HISTORY_LIMITS` (100 entries, 8 KiB
-text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
+text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB). Graph passes
+`graph.history`, `graph.historyRecording`, the `cypher` field and the same
+bounds, and records from the shared runner's `record` hook
+(`apps/graph-ui/src/userData/history.ts`).
 
 - It writes only while a `HistoryPrefsBridge` is mounted (the shell files a
   write under the app active at write time); the last detach drops a pending
