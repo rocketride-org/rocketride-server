@@ -127,7 +127,8 @@
 			"type": "string",
 			"title": "Password",
 			"description": "Aparavi login password",
-			"secret": true
+			"secret": true,
+			"trim": false
 		}
 	},
 	//
