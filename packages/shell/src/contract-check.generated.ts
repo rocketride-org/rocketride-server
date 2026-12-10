@@ -1018,6 +1018,8 @@ import type { IConnectionTestResult as Frozen_IConnectionTestResult } from '../c
 import type { IConnectionTestResult as Current_IConnectionTestResult } from './api';
 import type { IConnectionTestViewProps as Frozen_IConnectionTestViewProps } from '../contract/versions/v15';
 import type { IConnectionTestViewProps as Current_IConnectionTestViewProps } from './api';
+import type { IDroppedFile as Frozen_IDroppedFile } from '../contract/versions/v15';
+import type { IDroppedFile as Current_IDroppedFile } from './api';
 import type { TurnControllerOptions as Frozen_TurnControllerOptions } from '../contract/versions/v15';
 import type { TurnControllerOptions as Current_TurnControllerOptions } from './api';
 import type { TurnController as Frozen_TurnController } from '../contract/versions/v15';
@@ -2084,6 +2086,8 @@ const _t_IConnectionTestResult: Frozen_IConnectionTestResult = {} as Current_ICo
 void _t_IConnectionTestResult;
 const _t_IConnectionTestViewProps: Frozen_IConnectionTestViewProps = {} as Current_IConnectionTestViewProps;
 void _t_IConnectionTestViewProps;
+const _t_IDroppedFile: Frozen_IDroppedFile = {} as Current_IDroppedFile;
+void _t_IDroppedFile;
 const _t_TurnControllerOptions: Frozen_TurnControllerOptions = {} as Current_TurnControllerOptions;
 void _t_TurnControllerOptions;
 const _t_TurnController: Frozen_TurnController = {} as Current_TurnController;

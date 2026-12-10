@@ -11,13 +11,16 @@
  * chrome, where a 26px button overflows the node card). Every colour is drawn
  * from a `--rr-*` token so the button tracks
  * light and dark themes automatically. The disabled state composes
- * `commonStyles.buttonDisabled` (dimmed + non-interactive).
+ * `commonStyles.buttonDisabled` (dimmed + non-interactive). With a
+ * `disabledReason` the disabled button stays focusable: it is marked
+ * `aria-disabled`, ignores activation, and describes the reason to assistive
+ * tech (and as its tooltip).
  *
  * At most one `primary` Button should appear per view (it is the page's single
  * call to action); `danger` is reserved for destructive actions.
  */
 
-import React, { CSSProperties, ReactNode } from 'react';
+import React, { CSSProperties, ReactNode, useId } from 'react';
 import { commonStyles } from '../../themes/styles';
 
 // =============================================================================
@@ -37,6 +40,14 @@ export interface IButtonProps {
 	mini?: boolean;
 	/** Disable the button — dimmed and non-interactive. */
 	disabled?: boolean;
+	/**
+	 * Why the button is disabled. Only read while `disabled` is set: the
+	 * button then stays focusable (`aria-disabled` instead of the native
+	 * `disabled` attribute), ignores clicks, Enter and Space, and announces
+	 * the reason as its description. It is also the tooltip unless `title`
+	 * is given.
+	 */
+	disabledReason?: string;
 	/** Click handler. */
 	onClick?: () => void;
 	/** Button label / content. */
@@ -139,6 +150,13 @@ const styles = {
 		...commonStyles.buttonDisabled,
 		pointerEvents: 'none',
 	} as CSSProperties,
+
+	// Disabled-with-a-reason modifier — dimmed but still hoverable, so the
+	// tooltip shows and the focus ring draws.
+	disabledWithReason: {
+		...commonStyles.buttonDisabled,
+		cursor: 'not-allowed',
+	} as CSSProperties,
 };
 
 /** Lookup of the per-variant colour treatment. */
@@ -159,7 +177,10 @@ const VARIANT_STYLES: Record<ButtonVariant, CSSProperties> = {
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export function Button({ variant = 'primary', small, mini, disabled, onClick, children, title, pressed, ariaExpanded, ariaLabel }: IButtonProps): React.ReactElement {
+export function Button({ variant = 'primary', small, mini, disabled, disabledReason, onClick, children, title, pressed, ariaExpanded, ariaLabel }: IButtonProps): React.ReactElement {
+	const reasonId = useId();
+	const reason = disabled && disabledReason ? disabledReason : undefined;
+
 	// Compose base + variant colour + optional size (mini wins over small) +
 	// the quiet ghost-small weight + optional disabled modifier.
 	const style: CSSProperties = {
@@ -168,12 +189,19 @@ export function Button({ variant = 'primary', small, mini, disabled, onClick, ch
 		...(small ? styles.small : null),
 		...(small && variant === 'ghost' ? styles.ghostSmall : null),
 		...(mini ? styles.mini : null),
-		...(disabled ? styles.disabled : null),
+		...(disabled ? (reason ? styles.disabledWithReason : styles.disabled) : null),
 	};
 
+	// The `hidden` reason span stays out of the button's name; aria-describedby
+	// still reads hidden text it points at.
 	return (
-		<button type="button" style={style} onClick={onClick} disabled={disabled} title={title} aria-pressed={pressed} aria-expanded={ariaExpanded} aria-label={ariaLabel}>
+		<button type="button" style={style} onClick={reason ? undefined : onClick} disabled={reason ? undefined : disabled} aria-disabled={reason ? true : undefined} aria-describedby={reason ? reasonId : undefined} title={title ?? reason} aria-pressed={pressed} aria-expanded={ariaExpanded} aria-label={ariaLabel}>
 			{children}
+			{reason && (
+				<span id={reasonId} hidden>
+					{reason}
+				</span>
+			)}
 		</button>
 	);
 }
