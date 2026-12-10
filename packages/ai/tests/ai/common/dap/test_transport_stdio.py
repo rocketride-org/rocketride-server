@@ -1101,3 +1101,112 @@ async def test_a_close_asked_by_another_task_still_cancels_both_readers():
     assert out.cancelled(), 'a reader nobody waits on is still cancelled'
     assert err.cancelled()
     assert process.terminated == 1
+
+
+# ---------------------------------------------------------------------------
+# A cancelled caller does not skip the teardown's tail
+# ---------------------------------------------------------------------------
+
+
+class _SlowToEnd(_Running):
+    """A subprocess whose ``wait()`` takes a moment, so a close can be cancelled while it runs."""
+
+    async def wait(self):
+        """Not instant: this is the window a caller's cancellation lands in."""
+        await asyncio.sleep(0.05)
+        return self.returncode
+
+
+async def _await_close(stub) -> None:
+    """A CALLER: its own task, awaiting the teardown ``disconnect()`` handed back.
+
+    Not ``ensure_future(stub.disconnect())``, which returns the shared teardown itself and would
+    make the case cancel the teardown directly rather than a caller of it -- the shape the engine
+    actually uses is ``await self._debug_stdio.disconnect()`` from a task of its own.
+    """
+    await stub.disconnect()
+
+
+async def _settled(stub, tries: int = 200) -> None:
+    """Wait for the close to report itself, since the tail may finish in a task of its own."""
+    for _ in range(tries):
+        if stub.disconnects:
+            return
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_a_caller_cancelled_mid_close_does_not_skip_the_teardown():
+    """The close a caller is cancelled out of still ends the transport and tells its owner.
+
+    ``disconnect()`` hands back THIS task and its caller awaits it bare, so cancelling the caller
+    cancels the future it is parked on -- the teardown. ``CancelledError`` is a ``BaseException``,
+    so the body's ``except Exception`` did not catch it and the tail was skipped: no state reset and
+    no ``_transport_disconnected``, which is the owner's whole run-end chain. The transport was left
+    claiming to be connected with its run never ended.
+    """
+    process = _SlowToEnd()
+    stub = _Closing(process)
+
+    waiter = asyncio.ensure_future(_await_close(stub))
+    await asyncio.sleep(0)  # let the teardown start and reach the subprocess wait
+    await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+
+    await _settled(stub)
+
+    assert stub._connected is False, 'the transport still claims to be connected'
+    assert stub.disconnects == [{'reason': 'Disconnected while closing', 'has_error': True}], (
+        'the owner was told exactly once, and told that the close was interrupted'
+    )
+    assert process.terminated == 1, 'the subprocess was left running'
+
+
+@pytest.mark.asyncio
+async def test_a_second_awaiter_sees_the_teardown_complete_when_the_first_is_cancelled():
+    """What a co-awaiter gets, said plainly rather than implied.
+
+    The cancellation travels into the shared task, so a second awaiter of it is cancelled too --
+    this fix does not rescue the waiters, it rescues the TEARDOWN. The close completes: the state is
+    reset and the owner is told once, which is what the second awaiter was waiting for.
+    """
+    process = _SlowToEnd()
+    stub = _Closing(process)
+
+    first = asyncio.ensure_future(_await_close(stub))
+    second = asyncio.ensure_future(_await_close(stub))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert first is not second, 'two callers, two tasks, one shared teardown between them'
+
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    # The second is parked on the same teardown, so it ends cancelled as well
+    with pytest.raises(asyncio.CancelledError):
+        await second
+
+    await _settled(stub)
+
+    assert stub._connected is False
+    assert len(stub.disconnects) == 1, 'the run-end chain ran once, not once per awaiter'
+    assert process.terminated == 1
+
+
+@pytest.mark.asyncio
+async def test_a_close_that_has_already_reported_does_not_report_again():
+    """The tail is reachable twice -- from the body and from the cancellation path -- and runs once.
+
+    Running it twice would put the owner's run-end chain through a second time, which is a worse
+    failure than the one being fixed: a run cannot end twice.
+    """
+    process = _Running()
+    stub = _Closing(process)
+
+    await stub._report_close('Disconnected by request', has_error=False)
+    await stub._report_close('Disconnected while closing', has_error=True)
+
+    assert stub.disconnects == [{'reason': 'Disconnected by request', 'has_error': False}]
+    assert stub._connected is False

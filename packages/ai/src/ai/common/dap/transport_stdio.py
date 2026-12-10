@@ -168,6 +168,12 @@ class TransportStdio(TransportBase):
     #: that skips this init reads None instead of raising.
     _drain_asked_by: Optional[asyncio.Task] = None
 
+    #: Whether THIS close has already reported itself (the state reset and ``on_disconnected``).
+    #: The tail can be reached twice -- once by the body, once by the ``finally`` that covers a
+    #: cancellation -- and the owner's run-end chain must not be run twice. Declared on the class
+    #: as well, like the fields above, so a double that skips ``__init__`` reads False.
+    _close_reported: bool = False
+
     def __init__(self, subprocess: Optional[asyncio.subprocess.Process] = None) -> None:
         """
         Initialize the stdio transport.
@@ -432,6 +438,40 @@ class TransportStdio(TransportBase):
             self._drain_task = asyncio.create_task(self._do_disconnect())
         return self._drain_task
 
+    async def _report_close(self, reason: str, has_error: bool) -> None:
+        """
+        Reset the transport's state and report the close, once per close.
+
+        This is the part a cancellation must never skip: until ``_transport_disconnected`` runs,
+        the owner has not been told the run ended -- no ``on_disconnected``, so no terminal state,
+        no final status and no run-log close -- and the transport still claims to be connected.
+
+        Args:
+            reason: What to tell the owner the close was.
+            has_error: Whether the close is being reported as a failure.
+        """
+        if self._close_reported:
+            return
+        # Set BEFORE the await, so a second caller arriving while the report is in flight does not
+        # start a second one
+        self._close_reported = True
+        self._connected = False
+        self._process = None
+        self._stdout_task = None
+        self._stderr_task = None
+        self._debug_message(
+            f'Disconnected stdio transport: {reason}' if has_error else 'Successfully disconnected stdio transport'
+        )
+        await self._transport_disconnected(reason, has_error=has_error)
+
+    def _close_report_read(self, finish: Any) -> None:
+        """Read the shielded report's outcome, so a failure is logged rather than left unretrieved."""
+        if finish.cancelled():
+            return
+        error = finish.exception()
+        if error is not None:
+            self._debug_message(f'The close report failed after a cancellation: {error}')
+
     async def _do_disconnect(self) -> None:
         """
         Stop monitoring, cancel the stream tasks, terminate the subprocess, and report it.
@@ -446,6 +486,8 @@ class TransportStdio(TransportBase):
             if not self._connected:
                 return
 
+            # This close has not reported itself yet; the previous one's flag says nothing about it
+            self._close_reported = False
             self._debug_message('Disconnecting stdio transport')
 
             # Cancel monitoring tasks -- except the one that asked for this close, which is
@@ -481,32 +523,31 @@ class TransportStdio(TransportBase):
                     self._process.kill()
                     await self._process.wait()
 
-            self._connected = False
-            self._process = None
-            self._stdout_task = None
-            self._stderr_task = None
-            self._debug_message('Successfully disconnected stdio transport')
-
-            # Trigger on_disconnected callback (gracefully)
-            await self._transport_disconnected('Disconnected by request', has_error=False)
+            await self._report_close('Disconnected by request', has_error=False)
 
         except Exception as e:
             # Log error but don't re-raise to ensure cleanup completes
             self._debug_message(f'Error during stdio disconnect: {e}')
-
-            # Still mark as disconnected even if cleanup failed
-            self._connected = False
-            self._process = None
-            self._stdout_task = None
-            self._stderr_task = None
-
-            # Trigger on_disconnected callback (error)
-            await self._transport_disconnected(f'Disconnect error: {e}', has_error=True)
+            await self._report_close(f'Disconnect error: {e}', has_error=True)
 
         finally:
             # Whatever happened, including the early return above, the identity goes: a stale one
             # would have the NEXT close skip a task that is not waiting for it at all.
             self._drain_asked_by = None
+
+            # A cancellation reaches this task through its own callers: `disconnect()` hands back
+            # THIS task and a caller awaits it bare, so cancelling that caller cancels the future
+            # it is parked on, which is this task. `CancelledError` is a BaseException, so neither
+            # branch above catches it and the tail would be skipped -- leaving the transport
+            # claiming to be connected and the owner never told the run ended. So the tail runs
+            # here instead, in a task of its own behind `shield`, which the cancellation cannot
+            # reach; the cancellation is NOT swallowed and goes on to the caller, whose own
+            # semantics are unchanged. `_connected` still True with nothing reported is precisely
+            # the state of a body that began and did not finish.
+            if self._connected and not self._close_reported:
+                finish = asyncio.ensure_future(self._report_close('Disconnected while closing', has_error=True))
+                finish.add_done_callback(self._close_report_read)
+                await asyncio.shield(finish)
 
     async def send(self, message: Dict[str, Any]) -> None:
         """
