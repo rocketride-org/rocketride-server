@@ -36,8 +36,6 @@
 //    in a file an SDK can be pointed at - with chooseRootsFile,
 //    systemRootsCandidates and engineRootsFile deciding which roots those
 //    are, and the file living exactly as long as the client built from it.
-//  - verifyCertificate(): whether the connection asks for the endpoint's
-//    certificate to be checked at all.
 //  - BindingScope / currentBinding(): which control's work is running on
 //    this thread, so a fetch can name it.
 //  - redacted(): the task JSON fit for a log line, with every secret under
@@ -195,13 +193,20 @@ ROCKETRIDE_CORE_API std::vector<file::Path> systemRootsCandidates() noexcept;
 /// what a caller asks to say which of the three states it is in
 ROCKETRIDE_CORE_API bool engineRootsFile(file::Path &chosen) noexcept;
 
-/// Whether a connection's fields say to verify the endpoint's certificate.
-/// ON unless the value is the boolean false or the text "false": a value
-/// saved before the field was typed (a legacy 0) reads as ON, and an absent
-/// value is ON, which is the form's default. OFF means NO certificate check
-/// at all for that endpoint, which is a man-in-the-middle risk the form
-/// warns about, so a caller that honours it logs one line per client build
-ROCKETRIDE_CORE_API bool verifyCertificate(const json::Value &fields) noexcept;
+/// NOTHING READS A "verifyCertificate" FIELD ANY MORE. A connection could
+/// turn the endpoint's certificate check off, and `verifyCertificate()` was
+/// what honoured it; the field is gone from every form and the engine no
+/// longer looks for it, so an endpoint's certificate is always verified.
+///
+/// A ROW SAVED BEFORE THE REMOVAL CAN STILL CARRY THE KEY: a served row's
+/// fields are its stored fields as they are, so the key arrives and means
+/// nothing. That is the whole reason this reader had to go rather than the
+/// form alone - with it here, a stored "false" would have kept the check
+/// off with nothing in the form, the docs or the schema to say so.
+///
+/// A private CA now has exactly one answer: the authority's certificate in
+/// the connection's CA certificate field, which connectionTrust below
+/// trusts BESIDE the usual roots.
 
 /// The server's outbound CA certificates (RR_OUTBOUND_CA_FILE), as the
 /// launch line's egress section carries them (outboundCaPem); empty when
@@ -211,7 +216,7 @@ ROCKETRIDE_CORE_API Text operatorCertificates() noexcept;
 /// The trust a connection's client is built with: a bundle of the
 /// engine's roots, the server's outbound CA and the connection's own CA,
 /// or none for the client's own default trust. None when the connection
-/// does not verify, or names no CA and the server names none. Where the
+/// names no CA and the server names none. Where the
 /// engine has no roots file (Windows), the server's CA alone never
 /// replaces the system store: a bundle is made only when the connection
 /// names a CA, as before, and then carries the server's CA beside it

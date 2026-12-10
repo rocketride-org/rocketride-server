@@ -190,15 +190,5 @@
 		"graph_neo4j.allow_execute",
 		"graph_neo4j.max_execute_rows",
 		"graph_neo4j.extra_read_procedures"
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"database": "neo4j"
-			}
-		},
-		"dropped": []
-	}
+	]
 }

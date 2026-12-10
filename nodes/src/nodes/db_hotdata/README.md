@@ -63,7 +63,7 @@ The node has no `apikey`, `workspace_id` or `api_url` field and holds no key. It
 
 For one of Hotdata's alternate environments (the node's former **API URL**), set its address as the connection's **Custom endpoint**, and for one behind a private CA, that CA as its **CA certificate**. The node reaches every database and table the key can.
 
-A pipeline started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before connections existed still opens: the `apikey`, `workspace_id` and `api_url` it stored are dropped when it is converted, and the conversion names the workspace and any API URL it used, so the connection can be made for them. It also names the account variables a pipe's key came from, `ROCKETRIDE_DB_HOTDATA_APIKEY` (the old field's) and `ROCKETRIDE_DB_HOTDATA_KEY` (the example's and the node test's), so the key they hold can be put in the connection; a key the pipe held as written is never named.
+A pipeline started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 
 ### Uploads
 

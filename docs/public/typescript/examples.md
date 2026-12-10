@@ -31,7 +31,7 @@ await client.disconnect();
 ```typescript
 import { RocketRideClient } from 'rocketride';
 
-const myPipelineConfig = { components: [] }; // your pipeline object, e.g. JSON.parse of a .pipe file
+const myPipelineConfig = { components: [], schema: 2 }; // your pipeline object, e.g. JSON.parse of a .pipe file
 
 const status = await RocketRideClient.withConnection({ auth: 'my-key', uri: 'wss://api.rocketride.ai' }, async (client) => {
 	const { token } = await client.use({ pipeline: myPipelineConfig });

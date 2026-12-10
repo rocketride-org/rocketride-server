@@ -287,8 +287,8 @@ def test_the_service_declares_a_reducto_credential_and_no_key():
         'properties': ['reducto.apikey', 'reducto.customEndpoint'],
     }
     assert 'api_key' not in json.dumps([service['properties'], service['propertyDefinitions']])
-    # A pipe written with a key converts: the key is dropped, never refused
-    assert 'api_key' in service['legacy']['dropped']
+    # The old-format section is gone: no pipeline is converted any more
+    assert 'legacy' not in service
 
 
 def test_the_config_holds_no_key():
