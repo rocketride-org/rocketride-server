@@ -389,14 +389,11 @@ class _StuckRoot:
 
     def __init__(self, release):
         self._release = release
+        self.parent = self
 
-    def exists(self):
+    def stat(self):
         self._release.wait(5)
-        return False
-
-    def is_dir(self):
-        self._release.wait(5)
-        return False
+        raise FileNotFoundError(2, 'No such file or directory', '/mnt/stuck/store')
 
     def __str__(self):
         return '/mnt/stuck/store'
@@ -405,14 +402,38 @@ class _StuckRoot:
 class _RefusedRoot:
     """A store root whose metadata read the system refuses."""
 
-    def exists(self):
-        raise PermissionError(13, 'Permission denied', '/mnt/locked/store')
+    def __init__(self):
+        self.parent = self
 
-    def is_dir(self):
+    def stat(self):
         raise PermissionError(13, 'Permission denied', '/mnt/locked/store')
 
     def __str__(self):
         return '/mnt/locked/store'
+
+
+def test_filesystem_probe_refuses_a_root_below_a_file(tmp_path):
+    """
+    ``<file>/store``: no write could ever make that folder, so the start is refused.
+
+    ``Path.exists`` reads such a path as merely missing, the same as a root the first write will make; the probe
+    looks at the nearest path that exists instead, and here that is a file.
+    """
+    blocker = tmp_path / 'blocker'
+    blocker.write_text('a file, not a folder')
+    root = blocker / 'store'
+    with pytest.raises(StoreUnavailable) as exc:
+        _probe(FilesystemStore(f'filesystem://{root.as_posix()}'))
+    assert exc.value.missing is False
+    assert exc.value.reason == 'a path above it is a file, so the folder can never be made'
+    assert blocker.read_text() == 'a file, not a folder'
+
+
+def test_filesystem_probe_passes_a_root_several_missing_folders_deep(tmp_path):
+    """Missing folders all the way up to an existing one: the first write makes them, so the start goes on."""
+    root = tmp_path / 'a' / 'b' / 'store'
+    assert _probe(FilesystemStore(f'filesystem://{root.as_posix()}')) is None
+    assert not (tmp_path / 'a').exists()
 
 
 def test_filesystem_probe_reads_a_refused_metadata_read_as_unreachable_with_the_reason(tmp_path):
