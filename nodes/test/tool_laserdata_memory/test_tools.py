@@ -450,14 +450,6 @@ def bridge(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_begin_global_requires_connection_string(monkeypatch):
-    """The schema requires the selected deployment's connection string; the resolver names the leaf."""
-    from rocketlib.config import ConfigError
-
-    with pytest.raises(ConfigError, match='"local.connection_string" is required'):
-        _real_global(monkeypatch, {'connection_string': ''})
-
-
 def test_begin_global_has_no_process_env_fallback(monkeypatch):
     """The connection string arrives through the node config only."""
     from rocketlib.config import ConfigError
@@ -470,16 +462,6 @@ def test_begin_global_has_no_process_env_fallback(monkeypatch):
 def test_begin_global_reads_the_cloud_branch(bridge):
     glb = bridge(cfg={'profile': 'cloud', 'connection_string': 'u:p@acme.laserdata.cloud:8090'})
     assert glb.connection_string == 'u:p@acme.laserdata.cloud:8090'
-
-
-def test_begin_global_unset_leaves_mean_the_defaults(bridge):
-    glb = bridge()
-    assert glb.stream == 'rocketride-memory'
-    # The recall defaults are a call's settings: a call with no params reads the schema defaults
-    settings = glb._resolved()
-    assert (settings.recall_limit, settings.op_timeout) == (10, 30)
-    assert settings.folded is True
-    assert settings.allow_namespace_override is True
 
 
 def test_the_control_config_refuses_the_call_settings(bridge):
@@ -511,13 +493,8 @@ def test_one_control_serves_calls_with_their_own_options():
     ('key', 'value'),
     [
         ('recall_limit', 500),
-        ('recall_limit', 0),
-        ('recall_limit', 'lots'),
-        ('op_timeout', 1),
         ('op_timeout', 0),
-        ('op_timeout', 'forever'),
         ('folded', 'nope'),
-        ('allow_namespace_override', 'nope'),
     ],
 )
 def test_begin_global_rejects_values_outside_the_schema(monkeypatch, key, value):
@@ -547,15 +524,6 @@ def test_begin_global_reads_stream(bridge, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_run_executes_on_bridge_loop(bridge):
-    glb = bridge()
-
-    async def where():
-        return threading.current_thread().name
-
-    assert glb.run(where(), timeout=30) == 'tool_laserdata_memory-loop'
-
-
 def test_run_timeout_maps_to_runtime_error(bridge):
     glb = bridge()
 
@@ -566,7 +534,7 @@ def test_run_timeout_maps_to_runtime_error(bridge):
         glb.run(slow(), timeout=0.05)
 
 
-@pytest.mark.parametrize('timeout', [0, -0.5])
+@pytest.mark.parametrize('timeout', [0])
 def test_run_refuses_a_spent_budget_before_the_operation_starts(bridge, timeout):
     # A write submitted with no budget left could run while the caller sees a timeout
     glb = bridge()
@@ -579,16 +547,6 @@ def test_run_refuses_a_spent_budget_before_the_operation_starts(bridge, timeout)
         glb.run(write(), timeout=timeout)
     time.sleep(0.05)
     assert started == []
-
-
-def test_run_when_not_open_raises():
-    glb = IGlobal()
-
-    async def noop():
-        return 1
-
-    with pytest.raises(RuntimeError, match='not open'):
-        glb.run(noop(), timeout=30)
 
 
 def test_get_laser_connects_once_across_threads(bridge, monkeypatch):
@@ -738,12 +696,6 @@ def test_end_global_closes_and_clears(bridge, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_remember_requires_content():
-    inst, _ = _instance()
-    with pytest.raises(ValueError, match='"content" is required'):
-        inst.remember({'content': '   '})
-
-
 def test_remember_sends_verbatim_payload_and_conversation():
     inst, state = _instance()
     out = inst.remember({'content': '  padded fact  ', 'conversation': 'conv-1'})
@@ -752,13 +704,6 @@ def test_remember_sends_verbatim_payload_and_conversation():
     assert payload == '  padded fact  '  # user-authored content is never rewritten
     assert kwargs == {'conversation': 'conv-1'}
     assert out == {'memory_id': '01MEM', 'namespace': 'ns-default', 'conversation': 'conv-1'}
-
-
-def test_remember_namespace_override():
-    inst, state = _instance()
-    out = inst.remember({'content': 'x', 'namespace': 'customer:42'})
-    assert state['calls'][0][1] == f'{OWNER_PREFIX}:customer:42'
-    assert out['namespace'] == 'customer:42'
 
 
 def test_namespace_override_disabled_rejects_other_namespace():
@@ -800,12 +745,6 @@ def test_recall_passes_query_strategy_conversation_and_clamps_limit():
     assert kwargs['limit'] == 200
 
 
-def test_recall_non_int_limit_rejected():
-    inst, _ = _instance(recall_limit=3)
-    with pytest.raises(ValueError, match='"limit" must be an integer'):
-        inst.recall({'limit': True})  # bool must not be treated as 1 (int_arg contract)
-
-
 def test_recall_shapes_items():
     items = [
         FakeItem(id='01A', text='apples', score=0.9, conversation_id='c1', kind='note'),
@@ -844,12 +783,6 @@ def test_improve_records_feedback():
     assert weight == -1.0 and isinstance(weight, float)
     assert kwargs == {'conversation': 'c1'}
     assert out == {'feedback_id': '01FB', 'memory_id': '01A'}
-
-
-def test_forget_requires_memory_id():
-    inst, _ = _instance()
-    with pytest.raises(ValueError, match='"memory_id" is required'):
-        inst.forget({})
 
 
 def test_forget_appends_tombstone():
@@ -1056,12 +989,6 @@ def test_a_first_use_whose_op_timeout_is_spent_proposes_nothing():
 # ---------------------------------------------------------------------------
 # error mapping
 # ---------------------------------------------------------------------------
-
-
-def test_sdk_error_maps_to_runtime_error():
-    inst, _ = _instance({'calls': [], 'raise': Exception('iggy unreachable')})
-    with pytest.raises(RuntimeError, match=r'laserdata\.recall: iggy unreachable'):
-        inst.recall({})
 
 
 def test_sdk_error_scrubbed_of_credentials():

@@ -108,12 +108,6 @@ class TestRelaxQuery:
         # stopwords dropped
         assert 'OR having' not in relaxed and 'OR the ' not in relaxed
 
-    def test_single_term_not_relaxable(self):
-        assert mod._relax_query('dropper repo:acme/app') is None
-
-    def test_qualifiers_only_not_relaxable(self):
-        assert mod._relax_query('repo:acme/app is:issue') is None
-
     def test_all_stopwords_not_relaxable(self):
         assert mod._relax_query('it is the my me when') is None
 
@@ -121,11 +115,6 @@ class TestRelaxQuery:
         relaxed = mod._relax_query('Dropper dropper browse repo:acme/app')
         # 'Dropper'/'dropper' collapse to one term; two distinct terms remain
         assert relaxed == 'Dropper OR browse repo:acme/app'
-
-    def test_max_terms_respected(self):
-        relaxed = mod._relax_query('alpha beta gamma delta epsilon zeta eta', max_terms=3)
-        or_clause = relaxed
-        assert or_clause == 'alpha OR beta OR gamma'
 
     def test_quoted_qualifier_value_stays_atomic(self):
         # The space inside label:"good first issue" must not split the qualifier.

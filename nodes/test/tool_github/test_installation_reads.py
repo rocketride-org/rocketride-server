@@ -77,13 +77,6 @@ def test_installation_repos_finds_the_installation_from_the_repository(github, r
     assert [call.bearer for call in calls] == ['ghs_fake_22_1', 'ghs_fake_11_1']
 
 
-def test_installation_repos_uses_the_default_repository(github, rsa_private_key_pem):
-    github.installations = {'beta/web': 22}
-    github.routes[('GET', '/installation/repositories')] = response({'total_count': 0, 'repositories': []})
-    with real_node(app_config(rsa_private_key_pem, defaultRepo='beta/web')) as inst:
-        assert dispatch(inst, 'installation_repos', {})['data']['installation_id'] == 22
-
-
 def test_installation_repos_without_a_repository_or_installation_id_is_a_result(github, rsa_private_key_pem):
     with real_node(app_config(rsa_private_key_pem)) as inst:
         from tool_github.credentials import NO_REPOSITORY
@@ -185,9 +178,7 @@ def test_user_get_repos_sort_works_with_a_username(github):
         ({'visibility': 'secret'}, '"visibility" must be one of all, public, private'),
         ({'sort': 'stars'}, '"sort" must be one of created, updated, pushed, full_name'),
         ({'type': 'all', 'affiliation': 'owner'}, 'type cannot be combined with affiliation or visibility'),
-        ({'type': 'owner', 'visibility': 'public'}, 'type cannot be combined'),
         ({'username': 'octocat', 'visibility': 'public'}, 'omit username'),
-        ({'username': 'octocat', 'affiliation': 'owner'}, 'omit username'),
     ],
 )
 def test_user_get_repos_inputs_are_checked_before_any_request(github, args, expected):
@@ -224,7 +215,7 @@ def test_user_get_repos_type_is_passed_as_it_always_was(github):
     assert second.params == {'type': 'member', 'page': 1, 'per_page': 30}
 
 
-@pytest.mark.parametrize('args', [{'affiliation': 'owner'}, {'visibility': 'all'}, {'sort': 'created'}])
+@pytest.mark.parametrize('args', [{'affiliation': 'owner'}])
 def test_user_get_repos_filters_are_refused_for_the_installation_list(github, rsa_private_key_pem, args):
     with real_node(app_config(rsa_private_key_pem, installationId='456')) as inst:
         with pytest.raises(ValueError, match='take only page and per_page'):

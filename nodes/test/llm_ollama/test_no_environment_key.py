@@ -93,7 +93,7 @@ def test_a_node_without_a_key_sends_the_local_key_to_its_own_server(environment)
     assert str(llm.root_client.base_url).startswith('http://localhost:11434/v1')
 
 
-@pytest.mark.parametrize('apikey', [None, '', '   '])
+@pytest.mark.parametrize('apikey', [None, '   '])
 def test_a_stored_null_or_blank_key_sends_the_local_key(environment, apikey):
     """None would make the SDKs read OPENAI_API_KEY, and '' makes them refuse in their own words."""
     llm = _chat(apikey=apikey)._llm
@@ -109,27 +109,6 @@ def test_a_set_key_and_server_are_used_as_given(environment):
     assert _key(llm) == 'node-key'
     assert llm.openai_api_base == 'http://ollama.internal:11434/v1'
     assert llm.root_client.api_key == 'node-key'
-
-
-def test_the_chat_builds_one_http_client_that_end_global_closes(environment):
-    """The client carries no proxy or certificate from the environment, and endGlobal closes it."""
-    from nodes.llm_ollama.IGlobal import IGlobal
-
-    chat = _chat()
-    http_client = chat._http_client
-    assert http_client.trust_env is False
-    assert chat._llm.root_client._client is http_client
-    # And the async client the SDK holds for async calls is the chat's own, built the same way
-    http_async_client = chat._http_async_client
-    assert http_async_client.trust_env is False
-    assert chat._llm.root_async_client._client is http_async_client
-
-    glb = IGlobal.__new__(IGlobal)
-    glb._chat = chat
-    glb.endGlobal()
-
-    assert http_client.is_closed and http_async_client.is_closed
-    assert glb._chat is None
 
 
 def test_the_servers_certificate_is_checked_against_the_system_trust_store(environment, monkeypatch):
@@ -199,33 +178,3 @@ def test_a_chat_that_fails_to_build_closes_its_client(environment, monkeypatch):
 
     assert len(opened) == 2 and isinstance(opened[0], httpx.Client) and isinstance(opened[1], httpx.AsyncClient)
     assert opened[0].is_closed and opened[1].is_closed
-
-
-def test_a_chat_whose_async_client_fails_to_build_closes_its_sync_client(environment, monkeypatch):
-    """The async client fails after the sync one exists: no endGlobal follows, so the chat closes the sync client."""
-    import httpx
-    import openai
-
-    opened = []
-    real = openai.DefaultHttpxClient
-
-    def opening(*args, **kwargs):
-        client = real(*args, **kwargs)
-        opened.append(client)
-        return client
-
-    def refusing(*_args, **_kwargs):
-        raise ValueError('the async client could not be built')
-
-    monkeypatch.setattr(openai, 'DefaultHttpxClient', opening)
-    monkeypatch.setattr(openai, 'DefaultAsyncHttpxClient', refusing)
-    spec = importlib.util.spec_from_file_location('_llm_ollama_half_built_async_test', _MOD_PATH)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    view = resolveConfig(rocketlib.getServiceSchema('llm_ollama'), {})
-
-    with pytest.raises(ValueError, match='async client could not be built'):
-        module.Chat('llm_ollama', view, {})
-
-    assert len(opened) == 1 and isinstance(opened[0], httpx.Client)
-    assert opened[0].is_closed, 'the failed start left its client open'

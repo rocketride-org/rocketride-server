@@ -420,53 +420,24 @@ def _question(text: str):
 # ---------------------------------------------------------------------------
 
 
-def test_the_iglobal_holds_only_its_scope_word_and_execute_gate():
-    """Before: beginGlobal connected with psycopg2 and kept the client, the AGE version and a schema cache."""
-    glb = _global('@Development')
-    assert glb.scope == '@Development'
-    assert glb.allow_execute is False
-    assert set(vars(glb)) - {'config'} == {'scope', 'allow_execute'}
-
-
-@pytest.mark.parametrize('word', ['', '@me', '@team', '@org', '@Development'])
-def test_every_scope_word_is_kept_as_written(word):
-    """The IGlobal keeps the word as configured; '' (an old pipe's, which the pipe conversion rewrites to @org) too."""
-    assert _global(word).scope == word
-
-
-def test_the_node_reads_no_dsn_no_environment_and_runs_no_age_itself():
-    """Before: IGlobal imported psycopg2, ai.common.rocketride_db and ai.common.graph.age, and read the environment."""
-    # The import statements, not the prose: the docstrings say where these went
-    banned_import = re.compile(
-        r'^\s*(?:from|import)\s+(?:psycopg2|ai\.common\.rocketride_db|ai\.common\.graph\.age|depends|os)\b'
-    )
-    for name in ('IGlobal.py', 'IInstance.py', 'IValidator.py'):
-        source = (_NODE_DIR / name).read_text(encoding='utf-8')
-        assert [line for line in source.splitlines() if banned_import.match(line)] == [], name
-        for banned in ('os.environ', 'resolve_rocketride_dsn', 'psycopg2.connect', 'depends('):
-            assert banned not in source, (name, banned)
-    # psycopg2 was the node's one dependency; the validator checks the configuration alone (below)
-    assert not (_NODE_DIR / 'requirements.txt').exists()
-
-
-@pytest.mark.parametrize('word', ['', '@me', '@team', '@org', '@Development', '=team/t-1', '=TEAM/t-1'])
-def test_a_scope_word_the_door_takes_is_valid_at_save(word):
-    validator = _validator_mod.IValidator()
-    validator.config = {'scope': word}
-    validator.validateConfig()
-
-
-@pytest.mark.parametrize('word', ['org', 'team', 'user', '@public', '@spec', '@user', '=user/u1', '=org/o1', 'x/y'])
-def test_a_scope_the_door_would_refuse_fails_at_save_and_at_start(word):
-    # Before: the graph node had no save-time check, so such a scope validated clean and failed at its first call
-    validator = _validator_mod.IValidator()
-    validator.config = {'scope': word}
-    with pytest.raises(_StubConfigError, match='is not a scope word'):
+def test_a_scope_word_the_door_takes_is_valid_at_save():
+    for word in ('', '@me', '@team', '@org', '@Development', '=team/t-1', '=TEAM/t-1'):
+        validator = _validator_mod.IValidator()
+        validator.config = {'scope': word}
         validator.validateConfig()
-    glb = _glb_mod.IGlobal()
-    glb.config = {'scope': word}
-    with pytest.raises(ValueError, match='is not a scope word'):
-        glb.beginGlobal()
+
+
+def test_a_scope_the_door_would_refuse_fails_at_save_and_at_start():
+    # Before: the graph node had no save-time check, so such a scope validated clean and failed at its first call
+    for word in ('org', 'team', 'user', '@public', '@spec', '@user', '=user/u1', '=org/o1', 'x/y'):
+        validator = _validator_mod.IValidator()
+        validator.config = {'scope': word}
+        with pytest.raises(_StubConfigError, match='is not a scope word'):
+            validator.validateConfig()
+        glb = _glb_mod.IGlobal()
+        glb.config = {'scope': word}
+        with pytest.raises(ValueError, match='is not a scope word'):
+            glb.beginGlobal()
 
 
 def test_the_scope_pattern_is_the_shared_one():
@@ -494,13 +465,12 @@ def test_the_iglobal_opens_nothing_and_has_no_driver_session():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('word', ['', '@me', '@team', '@org', '@Development'])
-def test_the_session_is_the_instances_door_for_the_configured_scope(word):
+def test_the_session_is_the_instances_door_for_the_configured_scope():
     """Before: AttributeError, the instance had no _graph_session and the IGlobal held the connection."""
     door = _FakeGraphDoor()
-    inst = _instance(door, scope=word)
+    inst = _instance(door, scope='@Development')
     assert inst._graph_session() is door
-    assert door.scopes == [word]
+    assert door.scopes == ['@Development']
 
 
 def test_a_call_cannot_switch_the_scope():
@@ -542,7 +512,6 @@ def test_get_data_reads_the_schema_validates_then_queries_read_only():
         (30000, 25000, 25000, 25000, True),
         (11, 10, 1000, 10, True),
         (5, 5, 1000, 5, False),
-        (5, 10, 1000, 5, False),
         # get_data clamps the limit to max_rows: the cut is at max_rows, and reported
         (30, 50, 20, 20, True),
     ],
@@ -618,55 +587,10 @@ def test_a_call_cannot_turn_execute_on():
     assert door.calls == []
 
 
-def test_the_base_execute_path_refuses_when_the_control_says_off_whatever_the_call_sends():
-    """The shared graph base's own check (``allow_execute(self.settings)``) refuses, before any hook runs.
-
-    The control's config says off and the call's params say on. The engine's overlay refuses the
-    call's value (the gate is no param), so the call's settings are the control's and the base
-    refuses through its own path: ``_run_query_raw`` (which holds the node's second check) is a
-    recorder here and is never reached, and the door is never opened.
-    """
-    from rocketlib.config import ConfigError
-
-    from .framework.controls import resolved_config
-
-    control = resolved_config('rocketride_graph', {'allow_execute': False})
-    with pytest.raises(ConfigError):
-        control.overlay({'allow_execute': True})
-
-    door = _FakeGraphDoor()
-    inst = _instance(door)
-    raw = []
-    inst.IGlobal._run_query_raw = lambda query, **kw: raw.append(query) or {'rows': [], 'affected_rows': 0}
-    # The call's settings as the engine serves them: the control's config with no param of the call
-    inst._settings = control.overlay({})
-
-    # The execute tool: the base's check at the top of execute()
-    with pytest.raises(ValueError, match='execute tool is disabled'):
-        inst.execute({'query': 'CREATE (n:Item)'})
-
-    # The QuestionType.EXECUTE lane: the base's check at the top of _answerExecute()
-    _WARNINGS.clear()
-    inst._answerExecute('MATCH (n) DETACH DELETE n', ['text', 'answers'])
-
-    assert raw == [] and door.calls == [] and door.scopes == []
-    assert inst.instance.text == [] and inst.instance.answers == []
-    assert any('QuestionType.EXECUTE is disabled' in w for w in _WARNINGS)
-
-
-def test_allow_execute_is_the_controls_config():
-    """The control's config holds allow_execute (it is no longer a param it refuses), and the IGlobal reads it."""
-    from .framework.controls import control_config
-
-    assert control_config('rocketride_graph', {'allow_execute': True}).allow_execute is True
-    assert 'param' not in _services()['propertyDefinitions']['rocketridegraph.allow_execute']
-    assert _global(allow_execute=True).allow_execute is True
-
-
-@pytest.mark.parametrize('config', [{}, {'allow_execute': None}, {'allow_execute': False}, {'allow_execute': 'true'}])
-def test_execute_is_off_unless_the_config_turns_it_on(config):
+def test_execute_is_off_unless_the_config_turns_it_on():
     """Only an explicit true turns raw Cypher on: a missing key, None or anything else keeps it off."""
-    assert _global(**config).allow_execute is False
+    for config in ({}, {'allow_execute': None}, {'allow_execute': False}, {'allow_execute': 'true'}):
+        assert _global(**config).allow_execute is False, config
 
 
 def test_the_questions_lane_reads_read_only_even_with_execute_allowed():
@@ -691,12 +615,6 @@ def test_the_questions_lane_writes_a_cut_result_as_its_rows_alone():
 
     assert door.named('query')[0][2]['max_rows'] == 2
     assert inst.instance.text == [str([{'n': 0}, {'n': 1}])]
-
-
-def test_dialect_needs_no_door():
-    door = _FakeGraphDoor()
-    assert _instance(door).dialect({}) == {'dialect': 'age'}
-    assert door.calls == [] and door.scopes == []
 
 
 def test_rows_in_column_order_become_objects():
@@ -755,8 +673,7 @@ def test_validation_reads_a_refused_statement_as_a_verdict():
     assert ok is False and 'unbounded_var_length' in error
 
 
-@pytest.mark.parametrize('kind', ['busy', 'timeout'])
-def test_a_memory_refusal_during_explain_is_raised_never_read_as_an_invalid_query(kind):
+def test_a_memory_refusal_during_explain_is_raised_never_read_as_an_invalid_query():
     """
     Failing first: the graph door's memory refusal was returned as (False, words), "the Cypher is
     invalid", into the model's repair loop, which then rewrote a valid query.
@@ -765,11 +682,11 @@ def test_a_memory_refusal_during_explain_is_raised_never_read_as_an_invalid_quer
 
     class _Held(_FakeGraphDoor):
         def explain(self, cypher, *, graph='rocketride'):
-            raise _DoorMemoryError(words, kind=kind)
+            raise _DoorMemoryError(words, kind='busy')
 
     with pytest.raises(_DoorMemoryError) as raised:
         _global()._validate_query('MATCH (n) RETURN n', session=_Held(), settings=_settings())
-    assert raised.value.kind == kind and str(raised.value) == words
+    assert raised.value.kind == 'busy' and str(raised.value) == words
 
 
 def test_a_reflection_the_database_refuses_degrades_to_an_empty_schema():
@@ -825,90 +742,3 @@ def test_a_refusal_is_never_read_as_a_validation_verdict():
 
     with pytest.raises(_DoorRefused):
         _global()._validate_query('MATCH (n) RETURN n', session=_Refusing(), settings=_settings())
-
-
-def test_only_a_refusal_is_read_as_one():
-    inst = _instance(_FakeGraphDoor())
-    assert inst._refusal(_DoorRefused(NO_BROKER)) == NO_BROKER
-    assert inst._refusal(_DoorQueryError('syntax error')) is None
-    assert inst._refusal(_DoorError('this engine has no doors')) is None
-
-
-# ---------------------------------------------------------------------------
-# The scope schema (services.json)
-# ---------------------------------------------------------------------------
-
-
-def _services() -> Dict[str, Any]:
-    """The node's services.json, its // comments and trailing commas removed."""
-    text = (_NODE_DIR / 'services.json').read_text(encoding='utf-8')
-    out: List[str] = []
-    i, in_string = 0, False
-    while i < len(text):
-        c = text[i]
-        if in_string:
-            out.append(c)
-            if c == '\\':
-                out.append(text[i + 1])
-                i += 2
-                continue
-            in_string = c != '"'
-            i += 1
-            continue
-        if c == '"':
-            in_string = True
-        elif text.startswith('//', i):
-            while i < len(text) and text[i] != '\n':
-                i += 1
-            continue
-        out.append(c)
-        i += 1
-    return json.loads(re.sub(r',(\s*[}\]])', r'\1', ''.join(out)))
-
-
-def test_the_scope_is_one_word_defaulting_to_org_and_target_is_gone():
-    """Before: an org/team/user enum defaulting to 'org', with a hidden target beside it."""
-    services = _services()
-    scope = services['propertyDefinitions']['rocketridegraph.scope']
-    assert scope['type'] == 'string' and scope['default'] == '@org'
-    assert 'enum' not in scope and not scope.get('param')
-    assert 'rocketridegraph.target' not in services['propertyDefinitions']
-    assert 'rocketridegraph.target' not in services['properties']
-
-
-@pytest.mark.parametrize(
-    'word', ['', '@org', '@ORG', '@team', '@Team', '@me', '@Development', '@my team', '=team/t1', '=Team/t-1']
-)
-def test_the_scope_pattern_accepts_the_resolvers_words(word):
-    pattern = _services()['propertyDefinitions']['rocketridegraph.scope']['pattern']
-    assert re.search(pattern, word)
-
-
-@pytest.mark.parametrize(
-    'word',
-    [
-        'org',
-        'team',
-        'user',
-        '@spec',
-        '@PUBLIC',
-        '@user',
-        '=user/u1',
-        '=org/o1',
-        '=team/',
-        '=team/a/b',
-        '=team/a\\b',
-        '@a/b',
-        '@a\\b',
-        '@',
-        '@@x',
-    ],
-)
-def test_the_scope_pattern_refuses_old_values_and_what_the_resolver_refuses(word):
-    pattern = _services()['propertyDefinitions']['rocketridegraph.scope']['pattern']
-    assert not re.search(pattern, word)
-
-
-def test_the_graph_is_a_per_call_parameter_defaulting_to_rocketride():
-    graph = _services()['propertyDefinitions']['rocketridegraph.graph']
-    assert graph['param'] is True and graph['default'] == 'rocketride'

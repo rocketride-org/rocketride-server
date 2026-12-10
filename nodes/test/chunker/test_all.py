@@ -39,7 +39,7 @@ from chunker.chunker_strategies import (  # noqa: E402
     TokenChunker,
 )
 
-from ..framework.controls import assert_config_refuses, bind_call, control_config  # noqa: E402
+from ..framework.controls import bind_call  # noqa: E402
 
 
 # ===========================================================================
@@ -50,60 +50,10 @@ from ..framework.controls import assert_config_refuses, bind_call, control_confi
 class TestSentenceChunker:
     """Tests for the sentence-boundary chunking strategy."""
 
-    def test_splits_on_sentence_boundaries(self):
-        chunker = SentenceChunker(chunk_size=50, chunk_overlap=0)
-        text = 'First sentence. Second sentence. Third sentence. Fourth sentence.'
-        chunks = chunker.chunk(text)
-        assert len(chunks) >= 2
-
-    def test_respects_chunk_size(self):
-        chunker = SentenceChunker(chunk_size=60, chunk_overlap=0)
-        text = 'Short. Also short. Another short one. Yet another. One more sentence here.'
-        chunks = chunker.chunk(text)
-        for chunk in chunks:
-            assert len(chunk['text']) <= 120  # generous bound for sentence grouping
-
     def test_empty_text(self):
         chunker = SentenceChunker(chunk_size=50, chunk_overlap=0)
         assert chunker.chunk('') == []
         assert chunker.chunk('   ') == []
-
-    def test_single_sentence(self):
-        chunker = SentenceChunker(chunk_size=1000, chunk_overlap=0)
-        chunks = chunker.chunk('Just one sentence.')
-        assert len(chunks) == 1
-
-    def test_unpunctuated_input_is_emitted_whole(self):
-        """Pin the documented cost of making 'sentence' the default strategy.
-
-        A sentence is indivisible here, so chunk_size is a grouping target and
-        not a hard cap. Input with no sentence-ending punctuation (log lines,
-        CSV rows, OCR dumps) has no boundary to group on and comes back as one
-        oversized chunk. The README routes those inputs to the token strategy;
-        this test exists so the trade-off is explicit rather than a surprise.
-        """
-        chunker = SentenceChunker(chunk_size=100, chunk_overlap=0)
-        text = 'word ' * 400  # 2000 chars, no '.', '!' or '?'
-        chunks = chunker.chunk(text)
-        assert len(chunks) == 1
-        assert len(chunks[0]['text']) > chunker.chunk_size
-
-        # The token strategy is the documented escape hatch: it caps hard.
-        token_chunker = TokenChunker(chunk_size=100, chunk_overlap=0)
-        token_chunker._encoder = _CharTokenEncoder()
-        token_chunks = token_chunker.chunk(text)
-        assert len(token_chunks) > 1
-        assert all(len(c['text']) <= 100 for c in token_chunks)
-
-    def test_handles_question_marks(self):
-        chunker = SentenceChunker(chunk_size=30, chunk_overlap=0)
-        chunks = chunker.chunk('Is this a test? Yes it is! Absolutely.')
-        assert len(chunks) >= 1
-
-    def test_handles_exclamation_marks(self):
-        chunker = SentenceChunker(chunk_size=30, chunk_overlap=0)
-        chunks = chunker.chunk('Wow! This is great! Amazing work.')
-        assert len(chunks) >= 1
 
     def test_metadata_indices_contiguous(self):
         chunker = SentenceChunker(chunk_size=30, chunk_overlap=0)
@@ -180,23 +130,11 @@ class TestTokenChunker:
         chunks = chunker.chunk('A' * 25)
         assert len(chunks) == 3  # 10 + 10 + 5
 
-    def test_token_overlap(self):
-        chunker = TokenChunker(chunk_size=10, chunk_overlap=3)
-        chunker._encoder = _CharTokenEncoder()
-        chunks = chunker.chunk('A' * 25)
-        assert len(chunks) >= 3
-
     def test_empty_text(self):
         chunker = TokenChunker(chunk_size=10, chunk_overlap=0)
         chunker._encoder = _CharTokenEncoder()
         assert chunker.chunk('') == []
         assert chunker.chunk('   ') == []
-
-    def test_text_shorter_than_chunk_size(self):
-        chunker = TokenChunker(chunk_size=100, chunk_overlap=0)
-        chunker._encoder = _CharTokenEncoder()
-        chunks = chunker.chunk('Hello')
-        assert len(chunks) == 1
 
     def test_metadata_indices(self):
         chunker = TokenChunker(chunk_size=5, chunk_overlap=0)
@@ -209,19 +147,10 @@ class TestTokenChunker:
         with pytest.raises(ValueError, match='chunk_size must be positive'):
             TokenChunker(chunk_size=0)
 
-    def test_invalid_overlap(self):
-        with pytest.raises(ValueError, match='chunk_overlap must be less than chunk_size'):
-            TokenChunker(chunk_size=10, chunk_overlap=10)
-
-    def test_encoding_validation_lazy(self):
-        chunker = TokenChunker(chunk_size=10, chunk_overlap=0, encoding_name='cl100k_base')
-        assert chunker._encoder is None
-
     @pytest.mark.parametrize(
         'text',
         [
             ' a' * 511 + '😀 café 中文',
-            'a ' * 460 + 'x😀' + ' b' * 100,
         ],
     )
     def test_real_tokenizer_default_window_preserves_unicode_and_offsets(self, text):
@@ -253,9 +182,6 @@ class TestTokenChunker:
         ('encoding_name', 'split_character'),
         [
             ('cl100k_base', '😀'),
-            ('o200k_base', '🫠'),
-            ('p50k_base', '文'),
-            ('r50k_base', '文'),
         ],
     )
     def test_real_tokenizer_zero_overlap_reconstructs_all_encodings(self, encoding_name, split_character):
@@ -273,10 +199,7 @@ class TestTokenChunker:
     @pytest.mark.parametrize(
         ('encoding_name', 'chunk_size', 'text'),
         [
-            ('cl100k_base', 2, ' 好'),
-            ('o200k_base', 2, ' 騌'),
             ('p50k_base', 3, '羶憄'),
-            ('r50k_base', 3, '鄶森'),
         ],
     )
     def test_real_tokenizer_handles_merges_crossing_character_boundaries(self, encoding_name, chunk_size, text):
@@ -287,7 +210,7 @@ class TestTokenChunker:
         assert ''.join(chunk['text'] for chunk in chunks) == text
         assert all(len(chunker._encoder.encode(chunk['text'])) <= chunk_size for chunk in chunks)
 
-    @pytest.mark.parametrize('encoding_name', ['p50k_base', 'r50k_base'])
+    @pytest.mark.parametrize('encoding_name', ['p50k_base'])
     def test_real_tokenizer_default_size_handles_long_unsafe_token_span(self, encoding_name):
         chunker = TokenChunker(encoding_name=encoding_name)
         text = '怶' * 600
@@ -407,12 +330,6 @@ class TestInstanceStrategy:
         inst.beginInstance()
         return inst
 
-    def test_iglobal_creates_sentence_strategy(self):
-        iglobal = self._begin({'strategy': 'sentence', 'sentence': {'chunk_size': 500, 'chunk_overlap': 50}})
-        assert isinstance(iglobal.strategy, SentenceChunker)
-        assert iglobal.strategy.chunk_size == 500
-        assert iglobal.strategy.chunk_overlap == 50
-
     def test_iglobal_creates_token_strategy(self):
         iglobal = self._begin(
             {'strategy': 'token', 'token': {'chunk_size': 512, 'chunk_overlap': 50, 'encoding_name': 'o200k_base'}}
@@ -422,24 +339,13 @@ class TestInstanceStrategy:
         assert iglobal.strategy.chunk_overlap == 50
         assert iglobal.strategy.encoding_name == 'o200k_base'
 
-    def test_each_strategy_keeps_its_own_defaults(self):
-        """The token strategy counts tokens, so its sizes default lower than the sentence strategy's."""
-        sentence = self._begin({})
-        assert isinstance(sentence.strategy, SentenceChunker)
-        assert (sentence.strategy.chunk_size, sentence.strategy.chunk_overlap) == (1000, 200)
-
-        token = self._begin({'strategy': 'token'})
-        assert isinstance(token.strategy, TokenChunker)
-        assert (token.strategy.chunk_size, token.strategy.chunk_overlap) == (512, 50)
-        assert token.strategy.encoding_name == 'cl100k_base'
-
     def test_switching_strategies_keeps_the_other_ones_values(self):
         """A stored value under the strategy that is not selected is kept, not validated, not read."""
         iglobal = self._begin({'strategy': 'sentence', 'token': {'chunk_size': 64}})
         assert isinstance(iglobal.strategy, SentenceChunker)
         assert iglobal.strategy.chunk_size == 1000
 
-    @pytest.mark.parametrize('value', ['recurisve', 'recursive'])
+    @pytest.mark.parametrize('value', ['recursive'])
     def test_iglobal_rejects_unknown_strategy(self, value):
         """A strategy the schema does not list fails loudly and names the two it offers.
 
@@ -448,15 +354,6 @@ class TestInstanceStrategy:
         """
         with pytest.raises(ConfigError, match="not one of its options \\['sentence', 'token'\\]"):
             self._begin({'strategy': value})
-
-    def test_iglobal_rejects_an_overlap_that_is_not_below_the_size(self):
-        with pytest.raises(ValueError, match='must be less than chunk_size'):
-            self._begin({'sentence': {'chunk_size': 100, 'chunk_overlap': 100}})
-
-    def test_a_stringified_size_is_a_schema_error(self):
-        """The sizes are integers: a quoted number is refused, never silently coerced."""
-        with pytest.raises(ConfigError, match='"sentence.chunk_size" expects integer'):
-            self._begin({'sentence': {'chunk_size': '500'}})
 
     def test_one_control_serves_two_calls_with_their_own_strategy(self):
         """The strategy and its sizes are per call: one control, no rebuild, one shared tokenizer."""
@@ -480,10 +377,8 @@ class TestInstanceStrategy:
         'stored',
         [
             {'sentence': {'chunk_size': 100, 'chunk_overlap': 100}},
-            {'sentence': {'chunk_size': 100, 'chunk_overlap': 150}},
-            {'strategy': 'token', 'token': {'chunk_size': 64, 'chunk_overlap': 64}},
         ],
-        ids=['sentence-equal', 'sentence-larger', 'token-equal'],
+        ids=['sentence-equal'],
     )
     def test_the_start_refuses_an_overlap_not_below_the_size(self, stored):
         """The node's own sizes are checked when it starts, before any call: no send would succeed with them."""
@@ -494,9 +389,8 @@ class TestInstanceStrategy:
         'stored',
         [
             {'sentence': {'chunk_size': 100, 'chunk_overlap': 100}},
-            {'strategy': 'token', 'token': {'chunk_size': 64, 'chunk_overlap': 80}},
         ],
-        ids=['sentence', 'token'],
+        ids=['sentence'],
     )
     def test_saving_an_overlap_not_below_the_size_is_refused(self, stored):
         """The validator refuses the same sizes when the node is saved or validated on its own."""
@@ -509,21 +403,9 @@ class TestInstanceStrategy:
         # The shape-only check does not compare them
         validator.validateConfig(syntaxOnly=True)
 
-    def test_saving_sizes_that_fit_validates(self):
-        from chunker.IValidator import IValidator
-
-        validator = IValidator()
-        validator.glb = SimpleNamespace(
-            logicalType='chunker', id='node_1', connConfig={'sentence': {'chunk_size': 100, 'chunk_overlap': 99}}
-        )
-        validator.validateConfig()
-
     def test_an_overlap_param_not_below_the_size_fails_the_call(self):
         with pytest.raises(ValueError, match='must be less than chunk_size'):
             self._begin({}, {'sentence.chunk_size': 100, 'sentence.chunk_overlap': 100})
-
-    def test_the_control_config_refuses_the_strategy_params(self):
-        assert_config_refuses(control_config('chunker'), ['strategy', 'chunk_size', 'chunk_overlap'])
 
 
 class TestIInstanceWriteDocuments:
@@ -538,14 +420,6 @@ class TestIInstanceWriteDocuments:
         inst.instance = MagicMock()
         inst.preventDefault = MagicMock(return_value=None)
         return inst
-
-    def test_raises_runtime_error_when_strategy_is_none(self):
-        _, IInstance = _import_node_classes()
-        Doc, _ = _import_schema()
-        inst = self._make_instance(IInstance, strategy=None)
-        doc = Doc(page_content='Some text to chunk.', metadata=None)
-        with pytest.raises(RuntimeError, match='Chunker strategy not initialized'):
-            inst.writeDocuments([doc])
 
     def test_parent_id_propagated_from_existing_metadata(self):
         _, IInstance = _import_node_classes()

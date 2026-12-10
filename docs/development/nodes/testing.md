@@ -590,7 +590,7 @@ set. A run without the variables never connects to a database or a server.
 | --- | --- | --- |
 | `RR_TEST_PG_DSN` | PG16 + pgvector 0.8.0 | `test_vector_store_writes_live.py`, `test_vector_store_listing_live.py`, `test_pgvector_search_live.py` |
 | `RR_TEST_AGE_DSN` | PG16 + Apache AGE 1.5.0 or 1.6.0 | `test_rocketride_graph_live.py` |
-| `ROCKETRIDE_URI` and `RR_TEST_LIVE_SERVER=1` (the `nodes:test` bracket sets both for the server it starts) | the test server's own database: PostgreSQL with pgvector when that server has `RR_DB_BROKER_URL` and `RR_DB_BROKER_TOKEN`, otherwise a SQLite file per scope, whatever `RR_TEST_PG_DSN` says | `test_rocketride_vector_tools_live.py`, and the `rocketride_vector` cases of `test_vector_store_writes_live.py` |
+| `ROCKETRIDE_URI` and `RR_TEST_LIVE_SERVER=1` (the `nodes:test` bracket sets both for the server it starts) | the test server's own database: PostgreSQL with pgvector when that server has `RR_DB_BROKER_URL` and `RR_DB_BROKER_TOKEN`, otherwise a SQLite file per scope, whatever `RR_TEST_PG_DSN` says | `test_rocketride_vector_tools_live.py` |
 
 `RR_REQUIRE_DB_TESTS=1` turns a missing or unreachable database into a failure.
 CI sets `RR_TEST_PG_DSN`, `RR_TEST_AGE_DSN` and `RR_REQUIRE_DB_TESTS` on Linux and runs the graph suite twice: on AGE 1.5.0 in the

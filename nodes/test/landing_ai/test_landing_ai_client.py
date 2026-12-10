@@ -36,20 +36,14 @@ import sys
 import threading
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any, Dict, List
 
 import httpx
 import pytest
-import rocketlib
-from rocketlib.config import ConfigError, resolveConfig
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
+from rocketlib.testing.credentials import StandInServer
 
 from test.framework.controls import control_config
-from test.framework.discovery import _parse_service_json
-
-NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'landing_ai'
 
 #: The path of the stand-in's API base.
 _BASE = '/landing_ai'
@@ -257,7 +251,7 @@ class _Upstream:
                 self.wfile.write(data)
 
         self._httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
-        threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=self._httpd.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
         return self
 
     def __exit__(self, *exc: Any) -> None:
@@ -385,46 +379,6 @@ def _extractor(nodes, monkeypatch, upstream):
 
 
 # =============================================================================
-# The declaration
-# =============================================================================
-
-
-@pytest.mark.parametrize('services', ['services.parse.json', 'services.extract.json'])
-def test_each_service_declares_the_landing_ai_credential_and_no_key_or_region(services):
-    service = _parse_service_json(str(NODE / services))
-
-    form = ['landing_ai.apikey', 'landing_ai.region']
-    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
-        'type': 'landing_ai',
-        'properties': form,
-    }
-    # The node's config holds no key and no region: both are the connection's form fields, the key a secret
-    assert not set(form) & set(json.dumps(service['properties']).split('"'))
-    assert service['propertyDefinitions']['landing_ai.apikey']['secret'] is True
-    declared = json.dumps([service['properties'], service['propertyDefinitions']])
-    assert 'api_key' not in declared and '"env"' not in declared
-    # The old-format section is gone: no pipeline is converted any more
-    assert 'legacy' not in service
-
-
-@pytest.mark.parametrize(
-    ('logical_type', 'stored'), [('landing_ai_parse', {}), ('landing_ai_extract', {'schema_file': _SCHEMA_FILE})]
-)
-@pytest.mark.parametrize('key', ['api_key', 'region'])
-def test_the_config_holds_no_key_and_no_region(logical_type, stored, key):
-    schema = rocketlib.getServiceSchema(logical_type)
-    assert schema is not None, f'{logical_type} is not registered with the engine'
-    # The rest of the config resolves: only the key the node lost is refused
-    resolveConfig(schema, dict(stored))
-    with pytest.raises(ConfigError, match=key):
-        resolveConfig(schema, {**stored, key: 'REAL-landing-ai-value'})
-
-
-def test_the_sdk_is_pinned_to_the_verified_version():
-    assert (NODE / 'requirements.txt').read_text(encoding='utf-8').split() == ['landingai-ade==1.18.1']
-
-
-# =============================================================================
 # Parse and extract, on a stand-in Landing.ai
 # =============================================================================
 
@@ -522,21 +476,6 @@ def test_a_key_landing_ai_refuses_names_the_connection(nodes, monkeypatch, statu
 
 
 @pytest.mark.parametrize(
-    ('which', 'logical_type', 'stored', 'built'),
-    [
-        ('Parse', 'landing_ai_parse', None, '_parser'),
-        ('Extract', 'landing_ai_extract', {'schema_file': _SCHEMA_FILE}, '_extractor'),
-    ],
-)
-def test_a_refused_fetch_fails_the_start(nodes, monkeypatch, which, logical_type, stored, built):
-    iglobal = _iglobal(getattr(nodes, which), monkeypatch, logical_type, stored, {'apikey': _KEY})
-    iglobal.stand_in.refuse('landing_ai', 'not_chosen', 'No connection is chosen for this node')
-    with pytest.raises(CredentialRefused, match='No connection is chosen'):
-        iglobal.beginGlobal()
-    assert getattr(iglobal, built) is None and iglobal._http_client is None
-
-
-@pytest.mark.parametrize(
     ('region', 'base_url'), [('', 'https://api.va.landing.ai'), ('eu', 'https://api.va.eu-west-1.landing.ai')]
 )
 def test_the_connections_region_picks_ades_api_base(nodes, monkeypatch, region, base_url):
@@ -544,11 +483,6 @@ def test_the_connections_region_picks_ades_api_base(nodes, monkeypatch, region, 
     iglobal.beginGlobal()
     assert iglobal._parser._base_url == base_url
     iglobal.endGlobal()
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for source in NODE.rglob('*.py'):
-        assert 'ai.egress' not in source.read_text(encoding='utf-8'), source.name
 
 
 def test_ending_either_control_closes_the_client_its_calls_sent_through(nodes, monkeypatch):

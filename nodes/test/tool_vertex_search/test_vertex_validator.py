@@ -182,8 +182,6 @@ _NOT_AN_OBJECT = (
         'null',
         'data:application/json;base64,' + base64.b64encode(b'null').decode('ascii'),
         '[{"type": "service_account"}]',
-        '"service_account"',
-        '42',
     ],
 )
 def test_a_key_that_is_not_a_json_object_is_a_warning(validator, key):

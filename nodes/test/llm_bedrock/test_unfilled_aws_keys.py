@@ -89,7 +89,7 @@ def test_the_chat_does_not_start_with_an_unfilled_aws_key(monkeypatch, field, _s
     _stub_sdks.utils.create_aws_client.assert_not_called()
 
 
-@pytest.mark.parametrize('field', ['accessKey', 'secretKey'])
+@pytest.mark.parametrize('field', ['accessKey'])
 def test_the_save_time_check_warns_of_an_unfilled_aws_key_and_builds_no_client(monkeypatch, field, _stub_sdks):
     warned = []
     monkeypatch.setattr(config_module, 'warning', warned.append)

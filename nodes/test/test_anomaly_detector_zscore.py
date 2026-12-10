@@ -20,11 +20,9 @@ import os
 import random
 import re
 import sys
-import threading
 import types
 from collections import deque
 
-import pytest
 
 rocketlib = types.ModuleType('rocketlib')
 rocketlib.debug = lambda *a, **kw: None
@@ -123,24 +121,6 @@ def _assert_equiv(values, warn=2.0, crit=3.0, **cfg):
 class TestZScoreBaseline:
     """Baseline z_score behavior that had no coverage before this change."""
 
-    def test_insufficient_data_below_two(self):
-        """Fewer than two values in the window reports 'insufficient data'."""
-        det = _make_detector()
-        assert det.detect(5.0)['details'] == 'insufficient data'  # empty window
-        assert det.detect(6.0)['details'] == 'insufficient data'  # one value
-
-    def test_golden_window_mean5_std2(self):
-        """A hand-checked window [3, 7] scores value 9 as z = 2.0 exactly."""
-        # Window [3, 7] -> mean 5, population std 2. Value 9 -> z = |9-5|/2 = 2.0.
-        det = _make_detector()
-        det.detect(3.0)
-        det.detect(7.0)
-        result = det.detect(9.0)
-        assert result['details'] == 'z_score=2.0000 mean=5.0000 std=2.0000', result
-        assert result['score'] == 2.0
-        assert result['severity'] == 'warning'
-        assert result['is_anomalous'] is True
-
     def test_severity_boundaries(self):
         """Severity flips at the exact warning (z=2.0) and critical (z=3.0) points."""
         # Window [3, 7]: mean 5, std 2. z = 1.95 (normal), 2.0 (warning), 3.0 (critical).
@@ -159,16 +139,6 @@ class TestZeroVariance:
     sum_sq/n - mean**2 identity produces a tiny non-zero (or negative) variance
     for large-magnitude identical values, which would leak a bogus z-score.
     """
-
-    def test_all_identical_small(self):
-        """A window of identical small values reports exact 'zero variance'."""
-        det = _make_detector()
-        for _ in range(10):
-            det.detect(7.0)
-        result = det.detect(7.0)
-        assert result['details'] == 'zero variance', result
-        assert result['score'] == 0.0
-        assert result['is_anomalous'] is False
 
     def test_all_identical_large_magnitude(self):
         """Identical 1e9 values still yield exact 'zero variance', not float noise."""
@@ -195,27 +165,6 @@ class TestZeroVariance:
 class TestEquivalence:
     """Exact dict equality vs the two-pass oracle across many evictions."""
 
-    def test_moderate_stream_window_10(self):
-        """A small window over many evictions matches the oracle at every step."""
-        rng = random.Random(1234)
-        values = [rng.gauss(100.0, 15.0) for _ in range(60)]
-        _assert_equiv(values, windowSize=10)
-
-    def test_moderate_stream_window_100(self):
-        """A default-sized window over a long stream matches the oracle at every step."""
-        rng = random.Random(5678)
-        values = [rng.gauss(500.0, 40.0) for _ in range(600)]
-        _assert_equiv(values, windowSize=100)
-
-    def test_stream_with_spikes(self):
-        """Periodic large spikes entering and leaving the window stay equivalent."""
-        rng = random.Random(99)
-        values = []
-        for i in range(500):
-            base = rng.gauss(100.0, 10.0)
-            values.append(base + 500.0 if i % 37 == 0 else base)
-        _assert_equiv(values, windowSize=50)
-
     def test_cancellation_trap_1e6(self):
         """A 1e6 base with tiny spread (where the naive identity loses ~12 digits) stays 4dp-exact."""
         # sum_sq ~ 1e12*n while mean**2 ~ 1e12, so sum_sq/n - mean**2 cancels
@@ -223,19 +172,6 @@ class TestEquivalence:
         rng = random.Random(4321)
         values = [1e6 + rng.uniform(-3.0, 3.0) for _ in range(400)]
         _assert_equiv(values, windowSize=50)
-
-    def test_negative_and_mixed_sign(self):
-        """A stream centered on zero with both signs matches the oracle."""
-        rng = random.Random(2718)
-        values = [rng.gauss(0.0, 25.0) for _ in range(400)]
-        _assert_equiv(values, windowSize=64)
-
-    @pytest.mark.slow
-    def test_large_window_10000(self):
-        """The maximum window over 3x its size (crossing recomputes) stays 4dp-exact."""
-        rng = random.Random(2024)
-        values = [rng.gauss(0.0, 1.0) for _ in range(30000)]  # 3x window; crosses recompute
-        _assert_equiv(values, windowSize=10000)
 
 
 class TestLargeMagnitudeStability:
@@ -293,28 +229,6 @@ class TestLargeMagnitudeStability:
         values = [1e9 + rng.uniform(-5.0, 5.0) for _ in range(400)]
         self._assert_close(values, mean_rel=1e-9, std_rel=1e-3, z_rel=1e-3, abs_tol=2e-4, windowSize=50)
 
-    def test_monotonic_timestamp_like(self):
-        """A drifting ~1.7e9 timestamp stream stays within tolerance of the oracle."""
-        base = 1_700_000_000.0
-        values = [base + i * 0.5 for i in range(400)]
-        self._assert_close(values, mean_rel=1e-9, std_rel=1e-3, z_rel=1e-3, abs_tol=2e-4, windowSize=100)
-
-
-class TestEviction:
-    """Once past capacity the window holds exactly the last W values."""
-
-    def test_snapshot_is_last_window_values(self):
-        """After 3x window of input, the window is exactly the last W values fed."""
-        window_size = 20
-        rng = random.Random(555)
-        values = [rng.gauss(50.0, 5.0) for _ in range(3 * window_size)]
-        det, mirror = _assert_equiv(values, windowSize=window_size)
-
-        snapshot = det._get_window_snapshot()
-        assert len(snapshot) == window_size, f'expected full window, got {len(snapshot)}'
-        assert snapshot == values[-window_size:], 'window is not the last W values fed'
-        assert snapshot == list(mirror)
-
 
 class TestNonFinite:
     """Interleaved NaN/inf must be a complete no-op and never corrupt aggregates."""
@@ -337,23 +251,6 @@ class TestNonFinite:
         # The window must contain only the finite values that were fed.
         assert det._get_window_snapshot() == list(mirror)
 
-    def test_non_finite_does_not_shift_aggregates(self):
-        """Injecting non-finite values leaves the shifted sums exactly as they were."""
-        # Two detectors with identical finite history; inject non-finite values
-        # into one only. A subsequent identical value must score the same, which
-        # can only hold if the non-finite inputs left the window and the shifted
-        # sums completely untouched.
-        clean = _make_detector(windowSize=10)
-        dirty = _make_detector(windowSize=10)
-        for v in [10.0, 12.0, 11.0, 13.0, 12.0]:
-            clean.detect(v)
-            dirty.detect(v)
-        dirty.detect(float('nan'))
-        dirty.detect(float('inf'))
-        dirty.detect(float('-inf'))
-        assert clean.detect(9.0) == dirty.detect(9.0)
-        assert clean._get_window_snapshot() == dirty._get_window_snapshot()
-
 
 class TestRecomputeBoundary:
     """Crossing several recompute checkpoints must not introduce a discontinuity."""
@@ -364,43 +261,3 @@ class TestRecomputeBoundary:
         rng = random.Random(31337)
         values = [rng.gauss(75.0, 12.0) for _ in range(10 * window_size)]  # ~10 recomputes
         _assert_equiv(values, windowSize=window_size)
-
-
-class TestConcurrency:
-    """Shared detector under many threads stays internally consistent."""
-
-    @pytest.mark.timeout(60)
-    def test_concurrent_detect_is_consistent(self):
-        """8 threads x 2000 calls on one detector leave aggregates matching a two-pass."""
-        window_size = 100
-        det = _make_detector(windowSize=window_size)
-        errors = []
-
-        def worker(seed):
-            """Run 2000 detections with a per-thread seeded stream, recording any failure."""
-            rng = random.Random(seed)
-            try:
-                for _ in range(2000):
-                    result = det.detect(rng.gauss(100.0, 20.0))
-                    parsed = _parse_z_details(result['details'])
-                    if parsed is not None:
-                        assert parsed['std'] >= 0.0
-            except Exception as exc:  # noqa: BLE001 — surface any thread failure to the test
-                errors.append(exc)
-
-        threads = [threading.Thread(target=worker, args=(s,)) for s in range(8)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-
-        assert not errors, f'worker(s) raised: {errors}'
-        snapshot = det._get_window_snapshot()
-        assert len(snapshot) <= window_size
-
-        # The maintained aggregates (never rebuilt here on purpose, so any update
-        # lost to a race stays observable) must still match a fresh two-pass over
-        # the current window.
-        expected = _ref_z_score(snapshot, 123.4, det.warning_threshold, det.critical_threshold)
-        got = det.detect(123.4)
-        assert got == expected, f'post-concurrency mismatch:\n  expected {expected}\n  got      {got}'

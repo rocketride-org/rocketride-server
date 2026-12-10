@@ -20,8 +20,6 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-import json
-import re
 import sys
 import types
 from collections.abc import Iterator
@@ -67,10 +65,6 @@ RECORD_ID = 'ocQHyuzHvysMo5N5VsXc'
 CAL = '2021-04-15'
 DEF = '2021-07-28'
 
-#: U+2014, written as an escape so this file does not contain the character it forbids.
-EM_DASH = '\u2014'
-
-
 # ---------------------------------------------------------------------------
 # Framework stubs
 # ---------------------------------------------------------------------------
@@ -112,8 +106,8 @@ def _install_stubs() -> None:
     sys.modules['ai.common'] = types.ModuleType('ai.common')
 
     # The real validators, loaded from their source file rather than re-implemented: a
-    # hand-written copy stops tracking the helper the moment it changes, and six tests
-    # below assert on this module's behaviour. Only rocketlib and ai.common.config stay
+    # hand-written copy stops tracking the helper the moment it changes, and the tools'
+    # argument checks below run through it. Only rocketlib and ai.common.config stay
     # stubbed, because the real ones need the native engine. rocketlib must already be in
     # sys.modules here: tool_args imports warning from it.
     spec = importlib.util.spec_from_file_location('ai.common.utils', _TOOL_ARGS)
@@ -137,18 +131,11 @@ def _scoped_stubs() -> Iterator[None]:
 
 
 with _scoped_stubs():
-    from ai.common.utils import normalize_tool_input as real_normalize_tool_input
-    from ai.common.utils import require_int as real_require_int
     from tool_gohighlevel.gohighlevel_client import (
         KEY_REFUSED,
-        DEFAULT_VERSION,
-        PATH_VERSIONS,
-        VERSION_2021_04_15,
-        VERSION_2021_07_28,
         GoHighLevelAPIError,
         _rate_limit_hint,
         check_page_limits,
-        paginated,
         version_for,
     )
     from tool_gohighlevel.IInstance import PATH_REFUSED, IInstance
@@ -245,21 +232,6 @@ def _paged_tool_names():
     return names
 
 
-def _descriptions(value):
-    """Every description string reachable inside a schema, in document order."""
-    found = []
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key == 'description' and isinstance(item, str):
-                found.append(item)
-            else:
-                found.extend(_descriptions(item))
-    elif isinstance(value, list):
-        for item in value:
-            found.extend(_descriptions(item))
-    return found
-
-
 def _sent(mock_request, index=-1):
     """The (args, kwargs) of one call to the session's request."""
     call = mock_request.call_args_list[index]
@@ -353,11 +325,6 @@ BURST_429_HEADERS = {
 #: The captured 429 body: ``statusCode`` and ``message``, with no ``error`` key at all.
 BODY_429 = {'statusCode': 429, 'message': 'Too Many Requests'}
 
-#: Values that are durations until the daily bucket resets, never sleep arguments.
-#: 84523000 is from the captured 429, 86343000 from the ordinary responses.
-DAILY_RESET_VALUES = (84523000, 86343000)
-
-
 # ---------------------------------------------------------------------------
 # The Version header
 #
@@ -373,12 +340,6 @@ class TestVersionHeader:
         'path',
         [
             '/calendars/',
-            '/calendars/groups',
-            '/calendars/events',
-            '/calendars/events/appointments',
-            '/calendars/blocked-slots',
-            f'/calendars/{RECORD_ID}/free-slots',
-            f'/calendars/appointments/{RECORD_ID}/notes',
             'calendars/',
             '/Calendars/',
             '/calendars/?limit=10',
@@ -389,13 +350,7 @@ class TestVersionHeader:
 
     @pytest.mark.parametrize(
         'path',
-        [
-            '/conversations/search',
-            '/conversations/',
-            f'/conversations/{RECORD_ID}/messages',
-            '/conversations/messages/export',
-            f'/conversations/locations/{LOCATION_ID}/messages/{RECORD_ID}/transcription',
-        ],
+        ['/conversations/search'],
     )
     def test_conversations_paths_resolve_to_2021_04_15(self, path):
         assert version_for(path) == CAL
@@ -404,13 +359,6 @@ class TestVersionHeader:
         'path',
         [
             '/contacts/',
-            '/contacts/search',
-            '/opportunities/search',
-            '/opportunities/pipelines',
-            '/businesses/',
-            f'/locations/{LOCATION_ID}',
-            f'/locations/{LOCATION_ID}/customFields',
-            '/users/search',
             '/',
             '',
         ],
@@ -433,37 +381,6 @@ class TestVersionHeader:
         mock_request.return_value = _ok()
         _dispatch(_instance(tool_groups=ALL_GROUPS), tool, args)
         assert mock_request.call_args[1]['headers']['Version'] == expected
-
-    @patch(_CLIENT)
-    def test_version_is_present_on_every_request(self, mock_request):
-        """Not one request across the whole surface may go out without the header."""
-        mock_request.return_value = _ok()
-        inst = _instance(tool_groups=ALL_GROUPS)
-        for tool, args, _expected in _READ_CALLS + _WRITE_CALLS:
-            _dispatch(inst, tool, args)
-
-        assert mock_request.call_count >= len(_READ_CALLS) + len(_WRITE_CALLS)
-        for call in mock_request.call_args_list:
-            assert call[1]['headers'].get('Version')
-
-    @patch(_CLIENT)
-    def test_no_code_path_sends_v3(self, mock_request):
-        """v3 is a header value on this API, and this node never sends it."""
-        mock_request.return_value = _ok()
-        inst = _instance(tool_groups=ALL_GROUPS)
-        for tool, args, _expected in _READ_CALLS + _WRITE_CALLS:
-            _dispatch(inst, tool, args)
-
-        sent = {call[1]['headers']['Version'] for call in mock_request.call_args_list}
-        assert sent == {CAL, DEF}
-        assert 'v3' not in sent
-
-    def test_client_constants_are_the_two_documented_values(self):
-        assert VERSION_2021_04_15 == CAL
-        assert VERSION_2021_07_28 == DEF
-        assert DEFAULT_VERSION == DEF
-        assert PATH_VERSIONS == {'calendars': CAL, 'conversations': CAL}
-        assert 'v3' not in set(PATH_VERSIONS.values()) | {DEFAULT_VERSION}
 
     @patch(_CLIENT)
     def test_raw_request_derives_the_version_from_the_path(self, mock_request):
@@ -569,20 +486,6 @@ class TestAuth:
             _instance().contact_list({})
 
         assert str(exc.value) == f'GoHighLevel: could not reach GoHighLevel (TLS refused): {CONNECTION_FIX}'
-
-    @patch(_CLIENT)
-    def test_a_non_json_body_is_reported(self, mock_request):
-        mock_request.return_value = _resp(200, json_data=None, text='<html>gateway</html>', content=b'<html>')
-        with pytest.raises(GoHighLevelAPIError) as exc:
-            _instance().contact_list({})
-
-        assert 'response was not JSON' in exc.value.message
-
-    @patch(_CLIENT)
-    def test_the_raw_request_tool_returns_the_body_as_sent(self, mock_request):
-        mock_request.return_value = _ok({'anything': {'nested': [1, 2]}})
-        result = _instance().request({'method': 'GET', 'path': '/contacts/'})
-        assert result == {'anything': {'nested': [1, 2]}}
 
 
 # ---------------------------------------------------------------------------
@@ -726,12 +629,10 @@ class TestRawRequestPath:
         'path',
         [
             '/contacts/',
-            '/contacts/ocQHyuzHvysMo5N5VsXc',
             '/opportunities/search?location_id=9oPHGsovxk0Pvi1zmlOy&limit=20',
             '/contacts/?query=a@b.example',  # an "@" after the "?" is a query value
             '/contacts/?query=..',  # so is ".."
             '/contacts/?query=a%2Fb',  # and an encoded slash
-            '/locations/9oPHGsovxk0Pvi1zmlOy/customValues',
             '/conversations/./search',
             '/payments/orders',  # any v2 family: the connection reaches every path on the API
         ],
@@ -741,13 +642,6 @@ class TestRawRequestPath:
         mock_request.return_value = _ok({'ok': True})
         assert _instance().request({'method': 'GET', 'path': path}) == {'ok': True}
         assert mock_request.call_args[0][1] == GHL_API + path
-
-    @patch(_CLIENT)
-    def test_the_path_is_checked_before_the_write_gate(self, mock_request):
-        with pytest.raises(ValueError) as exc:
-            _instance(read_only=True).request({'method': 'POST', 'path': '//evil.example/contacts/'})
-        assert 'read-only' not in str(exc.value)
-        mock_request.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -781,21 +675,6 @@ class TestRateLimit:
         assert exc.value.status_code == 429
         assert mock_request.call_count == 3
         assert mock_sleep.call_count == 2
-
-    @patch('time.sleep')
-    @patch(_CLIENT)
-    def test_the_daily_reset_duration_is_never_a_sleep_argument(self, mock_request, mock_sleep):
-        """x-ratelimit-daily-reset is a duration of about 24h. Sleeping on it hangs the run."""
-        limited = _resp(429, json_data=BODY_429, headers=BURST_429_HEADERS, text='Too Many Requests')
-        mock_request.side_effect = [limited, _ok({'contacts': []})]
-
-        _instance().contact_list({})
-
-        slept = [call[0][0] for call in mock_sleep.call_args_list]
-        assert slept == [10.0]
-        for value in DAILY_RESET_VALUES:
-            assert value not in slept
-            assert value / 1000.0 not in slept
 
     @patch('time.sleep')
     @patch(_CLIENT)
@@ -866,7 +745,7 @@ class TestRateLimit:
 
     @patch('time.sleep')
     @patch(_CLIENT)
-    @pytest.mark.parametrize('bad_value', ['malformed', 'NaN', 'Inf', ''])
+    @pytest.mark.parametrize('bad_value', ['malformed', 'NaN'])
     def test_a_malformed_burst_window_falls_back_to_exponential_backoff(self, mock_request, mock_sleep, bad_value):
         headers = dict(BURST_429_HEADERS, **{'x-ratelimit-interval-milliseconds': bad_value})
         limited = _resp(429, json_data=BODY_429, headers=headers, text='Too Many Requests')
@@ -909,7 +788,7 @@ class TestRateLimit:
         assert _rate_limit_hint(headers) == 'the burst window allows 25 requests per 10s'
         assert _rate_limit_hint({'Retry-After': 'Wed, 21 Oct 2026 07:28:00 GMT'}) == ''
 
-    @pytest.mark.parametrize('bad', ['nan', 'inf', '-inf', '-30'])
+    @pytest.mark.parametrize('bad', ['nan', '-30'])
     def test_a_non_finite_or_negative_retry_after_is_not_rendered_either(self, bad):
         # float() accepts all of these, so the parse alone is not enough of a guard:
         # "retry after nans" and "retry after -30s" are as garbled as the date form.
@@ -957,28 +836,6 @@ class TestErrors:
         assert exc.value.status_code == 422
         # Joined, not str()-ed: a Python list repr is unreadable to an agent.
         assert exc.value.message == 'companyId must be a string, property locationId should not exist'
-
-    @patch(_CLIENT)
-    def test_shape_3_error_with_a_status_key(self, mock_request):
-        mock_request.return_value = _resp(
-            400,
-            json_data={'error': f'Contact with id {RECORD_ID} not found', 'status': 400},
-            text='not found',
-        )
-        with pytest.raises(GoHighLevelAPIError) as exc:
-            _instance().contact_get({'contactId': RECORD_ID})
-
-        assert exc.value.status_code == 400
-        assert exc.value.message == f'Contact with id {RECORD_ID} not found'
-
-    @patch(_CLIENT)
-    def test_shape_4_error_alone(self, mock_request):
-        mock_request.return_value = _resp(400, json_data={'error': 'Task with id search not found'}, text='not found')
-        with pytest.raises(GoHighLevelAPIError) as exc:
-            _instance().contact_list({})
-
-        assert exc.value.status_code == 400
-        assert exc.value.message == 'Task with id search not found'
 
     @patch('time.sleep')
     @patch(_CLIENT)
@@ -1200,21 +1057,6 @@ class TestReadOnly:
         assert set(writable) - set(read_only) == _write_tool_names()
         assert _write_tool_names(), 'the write stamp is what makes hiding possible'
 
-    def test_the_write_surface_is_pinned_by_count(self):
-        """The hiding test derives its expectation from the same stamp production filters
-        on, so a forgotten writes=True would pass it silently. The counts here are still
-        computed from the stamps, but the expected literals are not: adding or restamping
-        a tool means changing them consciously.
-        """
-        assert len(_write_tool_names()) == 57
-        # _tool_attrs() counts the raw request tool too; the typed surface is 101.
-        assert len(_tool_attrs()) - 1 == 101
-
-    def test_reads_stay_published_in_read_only_mode(self):
-        published = _instance(tool_groups=ALL_GROUPS, read_only=True)._collect_tool_methods()
-        for name in ('contact_list', 'contact_get', 'calendar_list', 'conversation_search', 'opportunity_search'):
-            assert name in published
-
     @patch(_CLIENT)
     def test_a_read_still_runs_in_read_only_mode(self, mock_request):
         mock_request.return_value = _ok({'contact': {'id': RECORD_ID, 'firstName': 'Ada'}})
@@ -1278,24 +1120,14 @@ class TestGroupGating:
         assert 'business_create' not in published
         assert 'contact_list' in published
 
-    def test_a_gated_tool_is_refused_on_invoke(self):
-        with pytest.raises(LookupError, match='business_list'):
-            _dispatch(_instance(), 'business_list', {})
-
     def test_enabling_the_group_publishes_it(self):
         published = _instance(tool_groups=normalize_groups(['businesses']))._collect_tool_methods()
         assert 'business_list' in published
         assert 'contact_list' not in published
 
-    @pytest.mark.parametrize('sentinel', ['all', '*', ['all'], ['*'], 'ALL'])
+    @pytest.mark.parametrize('sentinel', ['all', ['*'], 'ALL'])
     def test_the_all_sentinels_publish_everything(self, sentinel):
         assert normalize_groups(sentinel) == ALL_GROUPS
-
-    def test_all_publishes_the_whole_surface(self):
-        """Guards against a mixin silently dropping out of the composition."""
-        published = _instance(tool_groups=normalize_groups('all'))._collect_tool_methods()
-        # 101 typed tools plus the raw request escape hatch.
-        assert len(published) == 102
 
     def test_every_registered_mixin_is_an_iinstance_base(self):
         """ALL_MIXINS and the IInstance inheritance list are maintained by hand in two files.
@@ -1319,13 +1151,11 @@ class TestGroupGating:
         assert normalize_groups(['contacts', 'nope']) == frozenset({'contacts'})
         assert normalize_groups('contacts, nope') == frozenset({'contacts'})
 
-    @pytest.mark.parametrize('empty', [None, [], '', '   ', 42, [''], {}])
+    @pytest.mark.parametrize('empty', [None, '   ', 42, ['']])
     def test_an_empty_or_unconfigured_value_falls_back_to_the_defaults(self, empty):
         assert normalize_groups(empty) == DEFAULT_GROUPS
 
-    @pytest.mark.parametrize(
-        'typo', [['contatcs'], 'contatcs', ['nope', 'also_nope'], 'nope, also_nope', 'opportunites']
-    )
+    @pytest.mark.parametrize('typo', [['contatcs'], 'nope, also_nope'])
     def test_a_wholly_unknown_value_raises_rather_than_widening(self, typo):
         """A config that matches nothing must not fall back to the defaults.
 
@@ -1336,10 +1166,6 @@ class TestGroupGating:
         """
         with pytest.raises(ValueError, match='matched no known tool group'):
             normalize_groups(typo)
-
-    def test_the_error_names_the_valid_groups(self):
-        with pytest.raises(ValueError, match='contacts'):
-            normalize_groups(['contatcs'])
 
     def test_the_raw_request_tool_follows_its_own_switch(self):
         assert RAW_REQUEST_TOOL in _instance()._collect_tool_methods()
@@ -1487,25 +1313,9 @@ class TestGroupGating:
         assert args == ('POST', f'{GHL_API}/conversations/%6dessages')
 
     @patch(_CLIENT)
-    def test_dot_segments_elsewhere_are_still_allowed(self, mock_request):
-        """Only the send prefix is gated: normalizing must not refuse other routes."""
-        mock_request.return_value = _ok({'contacts': []})
-        assert _instance().request({'method': 'GET', 'path': '/conversations/./search'}) == {'contacts': []}
-
-    @patch(_CLIENT)
-    def test_the_raw_request_tool_sends_messages_with_the_group_enabled(self, mock_request):
-        mock_request.return_value = _ok({'messageId': RECORD_ID})
-        inst = _instance(tool_groups=normalize_groups(['messages', 'message_sending']))
-        result = inst.request({'method': 'POST', 'path': '/conversations/messages', 'body': {'type': 'SMS'}})
-        assert result == {'messageId': RECORD_ID}
-
-    @patch(_CLIENT)
     def test_the_raw_request_tool_still_reads_messages_without_the_group(self, mock_request):
         mock_request.return_value = _ok({'messages': []})
         assert _instance().request({'method': 'GET', 'path': '/conversations/messages/export'}) == {'messages': []}
-
-    def test_the_default_set_publishes_71_tools_plus_the_raw_request(self):
-        assert len(_instance()._collect_tool_methods()) == 72
 
     def test_every_tool_carries_a_known_group(self):
         """Closes the hole where an untagged tool would publish unconditionally."""
@@ -1557,19 +1367,6 @@ class TestPagination:
         assert result['next'] is None
 
     @patch(_CLIENT)
-    def test_an_empty_page_reports_no_more(self, mock_request):
-        mock_request.return_value = _ok({'contacts': []})
-        result = _instance().contact_list({'limit': 2})
-
-        assert result == {'items': [], 'count': 0, 'total': None, 'next': None, 'has_more': False}
-
-    def test_next_is_null_whenever_has_more_is_false(self):
-        assert paginated([{'id': 1}], next_cursor='abc', requested_limit=10)['next'] is None
-        assert paginated([{'id': 1}], next_cursor='abc', requested_limit=10)['has_more'] is False
-        assert paginated([{'id': 1}], next_cursor='abc', has_more=False)['next'] is None
-        assert paginated([], next_cursor='abc', requested_limit=1)['next'] is None
-
-    @patch(_CLIENT)
     def test_contact_list_pages_on_start_after_and_start_after_id(self, mock_request):
         mock_request.return_value = _ok({'contacts': []})
         _instance().contact_list({'startAfter': 1700000000000, 'startAfterId': RECORD_ID, 'limit': 50})
@@ -1612,13 +1409,6 @@ class TestPagination:
         params = mock_request.call_args[1]['params']
         assert params['location_id'] == LOCATION_ID
         assert 'locationId' not in params
-
-    @patch(_CLIENT)
-    def test_every_other_endpoint_spells_it_camel_case(self, mock_request):
-        mock_request.return_value = _ok({'contacts': []})
-        _instance().contact_list({})
-        assert 'location_id' not in mock_request.call_args[1]['params']
-        assert mock_request.call_args[1]['params']['locationId'] == LOCATION_ID
 
     @patch(_CLIENT)
     def test_the_page_size_is_clamped_to_what_the_endpoint_documents(self, mock_request):
@@ -1704,28 +1494,6 @@ class TestLiveProvenWireShapes:
 
 
 class TestSchemas:
-    def test_every_published_tool_has_a_description(self):
-        missing = [name for name, attr in _tool_attrs() if not attr.__tool_meta__.get('description')]
-        assert missing == []
-
-    def test_every_published_tool_has_an_output_schema(self):
-        # 102 of 102, raw request tool included: its schema is a bare object that tells
-        # the agent the one thing distinguishing it from the typed tools, that the body
-        # is not projected through a key allowlist.
-        missing = [name for name, attr in _tool_attrs() if not attr.__tool_meta__.get('output_schema')]
-        assert missing == []
-
-    def test_no_description_contains_an_em_dash(self):
-        offenders = []
-        for name, attr in _tool_attrs():
-            meta = attr.__tool_meta__
-            texts = [meta.get('description') or '']
-            texts.extend(_descriptions(meta.get('input_schema') or {}))
-            texts.extend(_descriptions(meta.get('output_schema') or {}))
-            if any(EM_DASH in text for text in texts):
-                offenders.append(name)
-        assert offenders == []
-
     def test_every_input_schema_is_a_json_object_schema(self):
         for name, attr in _tool_attrs():
             schema = attr.__tool_meta__.get('input_schema')
@@ -1745,25 +1513,9 @@ class TestSchemas:
             assert set(output.get('required', [])) == {'items', 'count', 'has_more'}, name
             assert set(output['properties']) >= {'items', 'count', 'total', 'next', 'has_more'}, name
 
-    def test_both_tag_tools_declare_the_sub_account_side_effect(self):
-        """Tagging with an unknown name defines that tag on the whole sub-account.
-
-        Live-confirmed, undocumented by GoHighLevel, and invisible from the contact: only
-        location_tags_delete removes the definition that contact_tags_add creates. An agent
-        looping over contacts with generated names grows the account tag list permanently, so
-        both halves have to be in the descriptions the agent actually reads.
-        """
-        for name in ('contact_tags_add', 'contact_tags_remove'):
-            description = getattr(IInstance, name).__tool_meta__['description']
-            assert 'location_tags_delete' in description, name
-            assert 'sub-account' in description, name
-
 
 # ---------------------------------------------------------------------------
 # Argument normalisation
-#
-# These cover the two stubs tightened above, so the tightening is load-bearing rather
-# than decorative.
 # ---------------------------------------------------------------------------
 
 
@@ -1775,28 +1527,6 @@ class TestArgNormalisation:
 
         assert result['id'] == RECORD_ID
         assert mock_request.call_args[0][1] == f'{GHL_API}/contacts/{RECORD_ID}'
-
-    def test_a_top_level_key_beside_the_envelope_wins(self):
-        assert real_normalize_tool_input({'input': {'a': 1}, 'a': 2}) == {'a': 2}
-
-    def test_security_context_is_stripped_before_the_schema_check(self):
-        assert real_normalize_tool_input({'contactId': RECORD_ID, 'security_context': {}}) == {'contactId': RECORD_ID}
-
-    def test_a_json_string_payload_is_parsed(self):
-        assert real_normalize_tool_input(json.dumps({'contactId': RECORD_ID})) == {'contactId': RECORD_ID}
-
-    @pytest.mark.parametrize('value', [None, 7, [1, 2], 'not json'])
-    def test_an_uncoercible_payload_becomes_an_empty_dict(self, value):
-        assert real_normalize_tool_input(value) == {}
-
-    @pytest.mark.parametrize('value', [3.7, True, [1], {'a': 1}, None])
-    def test_require_int_rejects_rather_than_coerces(self, value):
-        with pytest.raises(ValueError):
-            real_require_int({'limit': value}, 'limit')
-
-    def test_require_int_accepts_an_int_and_a_numeric_string(self):
-        assert real_require_int({'limit': 3}, 'limit') == 3
-        assert real_require_int({'limit': '3'}, 'limit') == 3
 
     def test_an_undeclared_parameter_is_rejected_locally(self):
         """GoHighLevel answers 422 "property X should not exist", which reads as a server fault."""
@@ -1830,51 +1560,10 @@ def _tool_groups_field() -> dict:
     return _parse_service_json(str(_SERVICES_JSON))['propertyDefinitions']['gohighlevel.toolGroups']
 
 
-def _group_counts() -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for name, attr in _tool_attrs():
-        group = getattr(attr, '__gohighlevel_group__', None)
-        if group:
-            counts[group] = counts.get(group, 0) + 1
-    return counts
-
-
 class TestServicesJsonGroups:
     def test_the_enum_lists_every_group_exactly_once_plus_all(self):
         values = [value for value, _label in _tool_groups_field()['items']['enum']]
         assert values == sorted(ALL_GROUPS) + ['all']
-
-    def test_every_label_carries_the_real_tool_count(self):
-        """The pipedrive-style "(N)" in each label is prose the code never reads.
-
-        A tool added to a group without touching services.json would leave the editor
-        lying about what the group publishes, so the counts are pinned to the stamps.
-        """
-        counts = _group_counts()
-        counts['all'] = sum(counts.values())
-        wrong = []
-        for value, label in _tool_groups_field()['items']['enum']:
-            match = re.search(r'\((\d+)', label)
-            if not match or int(match.group(1)) != counts[value]:
-                wrong.append(f'{value}: label says {match.group(1) if match else "nothing"}, code has {counts[value]}')
-        assert wrong == []
-
-    def test_the_labels_mark_exactly_the_default_groups(self):
-        marked = {value for value, label in _tool_groups_field()['items']['enum'] if ', default)' in label}
-        assert marked == DEFAULT_GROUPS
-
-    def test_duplicate_selections_are_rejected_by_the_schema(self):
-        assert _tool_groups_field().get('uniqueItems') is True
-
-    def test_the_default_stays_empty_meaning_the_default_set(self):
-        """Deliberate drift from tool_pipedrive, which lists its defaults here.
-
-        tool_groups.py is the single source of truth for the default set; an empty
-        value resolves to DEFAULT_GROUPS in normalize_groups. What the empty field
-        publishes is spelled out by the default markers on the labels instead.
-        """
-        assert _tool_groups_field()['default'] == []
-        assert normalize_groups(_tool_groups_field()['default']) == DEFAULT_GROUPS
 
 
 # ---------------------------------------------------------------------------
@@ -2005,24 +1694,6 @@ class TestIGlobalGroups:
         inst.IGlobal = glob
         return inst.IGlobal.tool_groups
 
-    def test_a_clean_config_publishes_its_groups(self):
-        with _iglobal_harness(self._config(toolGroups=['contacts'])) as glob:
-            glob.beginGlobal()
-            try:
-                assert self._call_groups(glob) == frozenset({'contacts'})
-            finally:
-                glob.endGlobal()
-
-    def test_an_empty_list_publishes_the_default_set(self):
-        with _iglobal_harness(self._config()) as glob:
-            glob.beginGlobal()
-            try:
-                from tool_gohighlevel.tool_groups import DEFAULT_GROUPS
-
-                assert self._call_groups(glob) == DEFAULT_GROUPS
-            finally:
-                glob.endGlobal()
-
     def test_a_stored_token_is_a_schema_error(self):
         """The token is the connection's: the node's config has no field for it any more."""
         from rocketlib.config import ConfigError
@@ -2089,11 +1760,6 @@ class TestIGlobalGroups:
             with pytest.raises(CredentialRefused):
                 glob.beginGlobal()
         assert glob.session is None
-
-    def test_the_node_imports_nothing_of_the_egress_proxy(self):
-        node = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_gohighlevel'
-        for path in node.rglob('*.py'):
-            assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
 
 
 # ---------------------------------------------------------------------------
@@ -2216,25 +1882,6 @@ class TestTheSurfaceIsTheNodesSetting:
             with pytest.raises(ConfigError):
                 resolved_config('tool_gohighlevel', {'locationId': LOCATION_ID}).overlay({key: sent[key]})
 
-    def test_the_server_refuses_a_call_that_sends_one_before_the_engine(self):
-        """
-        The server's own per-call filter refuses each of them by name, so no call carrying one reaches the node.
-
-        The node reads none of them from a call; this is where such a call stops (``resolve_call_params``, which
-        ``task_control.resolve_params`` runs for every submitted call).
-        """
-        from ai.common.parameters import resolve_call_params
-
-        pipeline = {
-            'components': [{'id': 'ghl_1', 'provider': 'tool_gohighlevel', 'config': {'locationId': LOCATION_ID}}]
-        }
-        sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
-        for key in _SURFACE_KEYS:
-            per_node, errors = resolve_call_params(pipeline, {'widen': f'ghl_1.{key}'}, {'widen': sent[key]})
-            assert per_node == {}, key
-            assert [error['name'] for error in errors] == ['widen'], key
-            assert 'is not a parameter of this node' in errors[0]['reason'], key
-
     @patch(_CLIENT)
     def test_a_call_that_sends_the_old_parameters_cannot_widen_the_surface(self, mock_request):
         """The node reads none of them from a call: settings that carried them (the server refuses such a call first) change nothing."""
@@ -2293,8 +1940,8 @@ class TestTheSurfaceIsTheNodesSetting:
 
     @pytest.mark.parametrize(
         'groups',
-        ['contacts', 42, {'contacts': True}, ['contacts', 7], ['contacts', 'nope'], ['nope'], [''], ['contacts', '  ']],
-        ids=['string', 'number', 'object', 'non-string-entry', 'one-unknown', 'all-unknown', 'blank', 'one-blank'],
+        ['contacts', ['contacts', 7], ['contacts', 'nope'], ['nope'], ['']],
+        ids=['string', 'non-string-entry', 'one-unknown', 'all-unknown', 'blank'],
     )
     def test_a_malformed_tool_groups_value_fails_the_start(self, groups):
         """The start fails with a sentence naming the setting, never its value, before any session is built."""

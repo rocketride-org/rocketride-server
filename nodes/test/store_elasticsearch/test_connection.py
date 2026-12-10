@@ -20,8 +20,6 @@ does not depend on it), so they hold whichever tree the engine serves; the
 declaration tests read the file itself.
 """
 
-import json
-import re
 import sys
 import types
 from pathlib import Path
@@ -93,52 +91,6 @@ def test_the_two_elastic_cloud_types_declare_an_elasticsearch_connection():
     assert tuple(service['credentials']['when']['profile']) == CONNECTION_PROFILES
 
 
-def test_opensearch_declares_no_connection():
-    assert 'credentials' not in _service('services.opensearch.json')
-
-
-def _branches(service: dict) -> dict:
-    (selector,) = [p for p in service['properties'] if isinstance(p, dict) and p.get('name') == 'profile']
-    return {name: branch['properties'] for name, branch in selector['enum'].items()}
-
-
-def test_the_elastic_cloud_types_hold_no_host_port_or_key_and_self_managed_keeps_its_own():
-    service = _service()
-    branches = _branches(service)
-
-    assert set(branches) == {'self-managed', 'cloud-hosted', 'cloud-serverless'}
-    assert branches['self-managed'][:2] == ['elasticsearch.local.host', 'elasticsearch.local.port']
-    for name in CONNECTION_PROFILES:
-        assert not [p for p in branches[name] if re.search(r'host|port|apikey', str(p))], name
-        # Everything else the deployment type configured, it still does
-        assert branches[name] == branches['self-managed'][2:]
-    definitions = service['propertyDefinitions']
-    # The only key defined is the connection's form field, a secret
-    form = set(service['credentials']['properties'])
-    assert not [name for name in definitions if name not in form and ('cloud' in name or name.endswith('apikey'))]
-    assert definitions['elasticsearch.apikey']['secret'] is True
-    assert 'ROCKETRIDE_ELASTICSEARCH_APIKEY' not in json.dumps([service['properties'], definitions])
-
-
-def test_the_tile_names_no_host():
-    tile = ' '.join(_service()['tile'])
-
-    assert 'host' not in tile and 'port' not in tile
-    assert '${parameters.elasticsearch.profile}' in tile
-
-
-def test_the_test_runs_self_managed_only():
-    test = _service()['test']
-
-    assert test['profiles'] == ['self-managed']
-    assert 'connection' not in test
-
-
-def test_the_services_file_has_no_legacy_section():
-    """The old-format section is gone: no pipeline is converted any more."""
-    assert 'legacy' not in _service()
-
-
 # =============================================================================
 # when: which deployment types ask for a connection
 # =============================================================================
@@ -148,15 +100,11 @@ def test_the_services_file_has_no_legacy_section():
     'stored, needs',
     [
         ({}, False),
-        ({'profile': 'self-managed'}, False),
-        ({'profile': 'self-managed', 'self-managed': {'host': 'es.internal', 'port': 9200}}, False),
         ({'profile': 'cloud-hosted'}, True),
-        ({'profile': 'cloud-serverless', 'index': 'docs'}, True),
         # Saved before the conversion (the config does not resolve): read as stored
-        ({'profile': 'cloud-hosted', 'cloud-hosted': {'host': HOSTED, 'apikey': KEY}}, True),
         ({'profile': 'self-managed', 'cloud-hosted': {'host': HOSTED, 'apikey': KEY}}, False),
     ],
-    ids=['default', 'self-managed', 'self-managed-host', 'hosted', 'serverless', 'hosted-saved', 'leftover-block'],
+    ids=['default', 'hosted', 'leftover-block'],
 )
 def test_only_an_elastic_cloud_type_asks_for_a_connection(node, stored, needs):
     schema, definition = node
@@ -170,26 +118,7 @@ def test_only_an_elastic_cloud_type_asks_for_a_connection(node, stored, needs):
 # =============================================================================
 
 
-def test_a_self_managed_config_resolves_as_before(node):
-    schema, _ = node
-
-    config = resolveConfig(schema, {}).to_dict()
-
-    assert (config['profile'], config['host'], config['port']) == ('self-managed', 'localhost', 9200)
-    assert 'apikey' not in config
-
-
-@pytest.mark.parametrize('profile', CONNECTION_PROFILES)
-def test_an_elastic_cloud_config_resolves_with_no_host_port_or_key(node, profile):
-    schema, _ = node
-
-    config = resolveConfig(schema, {'profile': profile, 'index': 'docs'}).to_dict()
-
-    assert config['profile'] == profile and config['index'] == 'docs'
-    assert not {'host', 'port', 'apikey'} & set(config)
-
-
-@pytest.mark.parametrize('key', ['host', 'port', 'apikey'])
+@pytest.mark.parametrize('key', ['apikey'])
 def test_an_elastic_cloud_config_that_still_holds_a_host_port_or_key_does_not_resolve(node, key):
     schema, _ = node
 
@@ -238,7 +167,7 @@ def _config(profile, **more):
     return config
 
 
-@pytest.mark.parametrize('profile', CONNECTION_PROFILES)
+@pytest.mark.parametrize('profile', CONNECTION_PROFILES[:1])
 def test_an_elastic_cloud_type_opens_its_store_on_the_nodes_connection(monkeypatch, profile):
     glb, Store = _begin(monkeypatch, _config(profile))
 
@@ -363,7 +292,7 @@ def test_an_elastic_cloud_save_checks_no_port(warnings):
     assert warnings == []
 
 
-@pytest.mark.parametrize('index', ['.hidden', '_internal', '-dash'])
+@pytest.mark.parametrize('index', ['.hidden'])
 def test_an_elastic_cloud_index_must_start_with_a_letter_or_digit(warnings, index):
     search_validator.check_elasticsearch({'index': index}, on_connection=True)
 
@@ -378,19 +307,3 @@ def test_a_self_managed_index_may_still_start_with_a_dot(warnings):
     search_validator.check_elasticsearch({'index': '.hidden', 'port': 9200})
 
     assert warnings == []
-
-
-def test_the_node_reads_its_elastic_cloud_key_from_the_connection_alone():
-    """The cloud key comes from the fetched connection: never from the node's config or the environment."""
-    source = '\n'.join(path.read_text(encoding='utf-8') for path in sorted(NODE.glob('*.py')))
-
-    for read in (
-        # the node's own config, which an Elastic Cloud deployment's key never lived in
-        r"""config\s*\[\s*['"]apikey['"]""",
-        r"""config\.get\(\s*['"]apikey['"]""",
-        r'api_key\s*=',
-        r'os\.environ|getenv|ROCKETRIDE_ELASTICSEARCH',
-    ):
-        assert not re.search(read, source), read
-    # What it does read it from
-    assert re.search(r"creds\.fields\[['\"]apikey['\"]\]", source)

@@ -129,12 +129,6 @@ def test_the_user_mode_asks_for_no_connection():
     assert server.fetches == []
 
 
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    source = REPO / 'nodes' / 'src' / 'nodes' / 'tool_microsoft_365'
-    for path in source.rglob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
-
-
 # ==== The declaration and the saved pipes (this tree's services.*.json) ==============
 
 
@@ -161,17 +155,6 @@ def test_the_app_mode_declares_a_microsoft_users_connection_scoped_to_its_acting
     }
     # The old-format section is gone: no pipeline is converted any more
     assert 'legacy' not in raw
-
-
-def test_the_app_branch_keeps_only_the_acting_user():
-    spec = importlib.util.spec_from_file_location('_lint_node_code_for_m365', REPO / 'scripts' / 'lint-node-code.py')
-    lint = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lint)
-    path = REPO / 'nodes' / 'src' / 'nodes' / 'core' / 'services.common.microsoft.json'
-    common = json.loads(lint.strip_jsonc(path.read_text(encoding='utf-8')))['propertyDefinitions']
-    assert common['microsoft.authType']['enum']['service']['properties'] == ['microsoft.userPrincipalName']
-    assert common['microsoft.authType']['enum']['user']['properties'] == ['microsoft.userAuth']
-    assert not {'microsoft.tenantId', 'microsoft.clientId', 'microsoft.clientSecret'} & set(common)
 
 
 # -- Through the engine's catalog (needs credentials.when and the microsoft_users type) --

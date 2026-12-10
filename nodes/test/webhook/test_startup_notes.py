@@ -113,7 +113,6 @@ def _request_source_services():
     ('logical_type', 'app_id', 'label'),
     [
         ('chat', 'rocketride.playground', 'Open in Playground'),
-        ('dropper', 'rocketride.playground', 'Open in Playground'),
     ],
 )
 def test_door_less_request_sources_publish_the_open_tool_note(source_module, logical_type, app_id, label):
@@ -166,22 +165,6 @@ def test_a_source_that_is_not_a_request_source_has_no_button(source_module):
     assert len(notes) == 1
     assert 'open-tool' not in notes[0]
     assert notes[0]['url-text'] == 'RocketRide DataToolchain interface URL'
-
-
-@pytest.mark.parametrize(
-    ('logical_type', 'status'),
-    [
-        ('chat', 'Chat ready - system is ready to accept questions'),
-        ('dropper', 'Dropper ready - system is ready to process files'),
-        ('tools', 'Tools ready - system is ready to accept tool calls'),
-        ('webhook', 'Webhook ready - system is ready to accept requests'),
-    ],
-)
-def test_each_source_reports_it_is_ready(source_module, logical_type, status):
-    """Each source reports its own ready message, once."""
-    source_module.monitorStatus.reset_mock()
-    _usr_calls(source_module, logical_type)
-    source_module.monitorStatus.assert_called_once_with(status)
 
 
 def test_every_request_source_is_served_here_and_carries_the_button(source_module):

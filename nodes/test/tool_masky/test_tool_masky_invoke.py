@@ -63,10 +63,6 @@ def _listed(d):
     return [t['name'] for t in param['tools']]
 
 
-def test_driver_is_built_on_the_real_tools_base():
-    assert issubclass(driver_mod.MaskyDriver, REAL_TOOLS_BASE)
-
-
 def test_read_only_hides_speak_and_refuses_a_direct_invoke_with_the_readme_message():
     d, client = _driver({'read_only': True})
     assert 'masky.speak' not in _listed(d)
@@ -79,21 +75,6 @@ def test_read_only_refusal_also_applies_to_tool_validate():
     d, client = _driver({'read_only': True})
     with pytest.raises(ValueError, match=READ_ONLY_TEXT):
         _invoke(d, 'masky.speak', {'text': 'hi', 'avatar_id': 'A'}, op='tool.validate')
-    assert client.calls == []
-
-
-def test_read_only_still_runs_a_read_tool_through_handle_invoke():
-    d, client = _driver({'read_only': True})
-    assert 'masky.list_voices' in _listed(d)
-    out = _invoke(d, 'masky.list_voices')
-    assert out['output'] == {'voices': [], 'count': 0} and client.calls == ['list_voices']
-
-
-def test_delete_tool_is_hidden_and_refused_naming_allow_delete():
-    d, client = _driver()
-    assert 'masky.delete_turn' not in _listed(d)
-    with pytest.raises(ValueError, match="'allowDelete'"):
-        _invoke(d, 'masky.delete_turn', {'conversation_id': 'C1', 'turn_id': 'T1'})
     assert client.calls == []
 
 

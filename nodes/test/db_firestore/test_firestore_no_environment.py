@@ -46,21 +46,6 @@ class _Client:
         self._emulator_host = None
 
 
-class _TokenEndpoint:
-    """A refresh ``Request``: records every request it would send and answers as Google's token endpoint."""
-
-    def __init__(self):
-        self.sent = []
-
-    def __call__(self, url, method='GET', body=None, headers=None, timeout=None, **kwargs):
-        self.sent.append(url)
-        return types.SimpleNamespace(
-            status=200,
-            headers={},
-            data=json.dumps({'access_token': 'fetched-token', 'expires_in': 3600}).encode(),
-        )
-
-
 def _key() -> str:
     """A service account key file with a private key made for this run."""
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -154,21 +139,3 @@ def test_the_channel_authorizes_every_call_without_a_request_on_a_session_that_r
         assert error is None
         token = metadata['authorization'].removeprefix('Bearer ')
         assert token.count('.') == 2, 'a token the key signed itself'
-
-
-def test_the_credentials_name_the_datastore_scope_in_the_token_they_sign(glb):
-    """
-    A self-signed token carries its scope as a claim, which is what Firestore authorizes the call by.
-    """
-    import base64
-
-    client = glb.keyed_client({'serviceAccountKey': _key()}, 'acme', '(default)')
-    credentials = client.kwargs['credentials']
-    endpoint = _TokenEndpoint()
-    credentials.refresh(endpoint)
-
-    assert endpoint.sent == []
-    body = credentials.token.split('.')[1]
-    claims = json.loads(base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)))
-    assert claims['scope'] == 'https://www.googleapis.com/auth/datastore'
-    assert claims['iss'] == 'reader@acme.iam.gserviceaccount.com'

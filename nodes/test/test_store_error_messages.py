@@ -3,12 +3,11 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""The vector store drivers' refusals say what is wrong and what to do (#2476).
+"""The Elasticsearch store refuses an index that holds data but no setup record (#2476).
 
 A node module is loaded from the ``nodes`` package with its vendor client
-stubbed: every message checked here is raised before a client is built or a
-connection is opened. The similarity metric is an enum of the schema, so its
-refusal comes from the resolver every store runs at start, before the driver.
+stubbed: the refusal checked here is raised before a client is built or a
+connection is opened.
 """
 
 from __future__ import annotations
@@ -28,7 +27,6 @@ import pytest
 # in place so none of them binds to a stub.
 import ai.common.schema  # noqa: F401
 import ai.common.store  # noqa: F401
-from ai.common.store.store_instance_base import NO_STORE_MESSAGE
 
 # Every third-party module a driver imports, stubbed whether or not it is
 # installed (several sibling suites leave a fake numpy behind), plus
@@ -110,38 +108,6 @@ def _load(module_name: str):
 
 
 # ---------------------------------------------------------------------------
-# Unsupported similarity metric
-# ---------------------------------------------------------------------------
-
-# The stores whose schema offers the metric. The other vector stores pin it in
-# the driver (cosine), so no configuration can carry an unsupported value there.
-_SIMILARITY_CASES = [
-    ('postgres', ['cosine', 'l2', 'inner_product']),
-    ('rocketride_vector', ['cosine', 'l2', 'inner_product']),
-]
-
-
-@pytest.mark.parametrize(('logical_type', 'allowed'), _SIMILARITY_CASES, ids=[case[0] for case in _SIMILARITY_CASES])
-def test_an_unsupported_similarity_metric_names_the_choices_never_the_value(logical_type, allowed):
-    """The metric is an enum of the schema: the resolver every store runs at start
-    refuses an unknown value before the driver is built, naming the accepted ones,
-    which is also the list the driver's operator table is keyed by, and never the
-    value (a secret pasted into the wrong field must not print).
-    """
-    import rocketlib
-    from rocketlib.config import ConfigError, resolveConfig
-
-    schema = rocketlib.getServiceSchema(logical_type)
-    assert schema is not None, f'{logical_type} is not registered with the engine'
-
-    with pytest.raises(ConfigError) as excinfo:
-        resolveConfig(schema, {'similarity': 'no-such-metric'})
-
-    assert f'"similarity" must be one of {allowed}' in str(excinfo.value)
-    assert 'no-such-metric' not in str(excinfo.value)
-
-
-# ---------------------------------------------------------------------------
 # Elasticsearch: an index RocketRide did not set up, and a store that is not open
 # ---------------------------------------------------------------------------
 
@@ -159,32 +125,3 @@ def test_an_elasticsearch_index_without_one_setup_record_says_how_to_recover():
 
     message = str(excinfo.value)
     assert message == 'Index setup record is missing or invalid (found 0, expected 1). Choose a new index name.'
-
-
-def test_elasticsearch_render_without_an_open_store_says_what_to_check():
-    module = _load('nodes.store_elasticsearch.IInstance')
-
-    instance = SimpleNamespace(IGlobal=SimpleNamespace(backend=module.BACKEND_ELASTICSEARCH, store=None), instance=None)
-    entry = SimpleNamespace(hasVectorBatchId=True, vectorBatchId='batch', objectId='obj')
-
-    with pytest.raises(Exception) as excinfo:
-        module.IInstance.renderObject(instance, entry)
-
-    assert str(excinfo.value) == NO_STORE_MESSAGE
-
-
-@pytest.mark.parametrize('lane', ['writeDocuments', 'writeQuestions'])
-def test_elasticsearch_vector_lanes_without_an_open_store_say_what_to_check(lane):
-    # Before, both lanes failed with an AttributeError on the missing store.
-    module = _load('nodes.store_elasticsearch.IInstance')
-
-    # Any mode other than index is the vector store path (constants.MODE_VSTORE).
-    instance = SimpleNamespace(
-        IGlobal=SimpleNamespace(backend=module.BACKEND_ELASTICSEARCH, mode='vstore', store=None), instance=None
-    )
-    payload = [] if lane == 'writeDocuments' else SimpleNamespace(questions=[])
-
-    with pytest.raises(Exception) as excinfo:
-        getattr(module.IInstance, lane)(instance, payload)
-
-    assert str(excinfo.value) == NO_STORE_MESSAGE

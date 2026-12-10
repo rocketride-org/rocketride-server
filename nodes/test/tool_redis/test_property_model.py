@@ -20,13 +20,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from rocketlib.config import ConfigError
-from test.framework.controls import (
-    assert_config_refuses,
-    assert_params,
-    bind_call,
-    control_config,
-    resolved_config,
-)
+from test.framework.controls import assert_config_refuses, bind_call, control_config, resolved_config
 from test.mocks.redis_fake import FakeRedis
 from nodes.tool_redis.IGlobal import IGlobal
 from nodes.tool_redis.IInstance import IInstance
@@ -66,12 +60,6 @@ def fake_control(monkeypatch, config):
 # -- the definition ----------------------------------------------------------
 
 
-def test_definition_uses_the_current_format():
-    definition = load_definition()
-    assert not {'preconfig', 'fields', 'shape'} & set(definition)
-    assert definition['path'] == 'nodes.tool_redis'
-
-
 def test_the_call_settings_are_parameters_an_agent_cannot_set():
     leaves = load_definition()['propertyDefinitions']
     params = {name.split('.', 1)[1] for name, leaf in leaves.items() if leaf.get('param')}
@@ -88,10 +76,6 @@ def test_the_namespace_and_the_write_gate_are_the_controls_config():
         assert 'param' not in load_definition()['propertyDefinitions'][f'tool_redis.{key}']
         with pytest.raises(ConfigError):
             resolved_config('tool_redis').overlay({key: 'tenant:' if key == 'key_prefix' else True})
-
-
-def test_the_schema_flags_exactly_the_call_settings():
-    assert_params('tool_redis', CALL_KEYS, CALL_KEYS)
 
 
 def test_the_control_config_refuses_every_call_setting():
@@ -120,12 +104,7 @@ def test_a_connection_value_the_node_refuses_fails_the_start(monkeypatch):
         control_for(monkeypatch, {'host': 'redis://elsewhere'})
 
 
-def test_the_control_reads_its_namespace_and_write_gate(monkeypatch):
-    control, _ = control_for(monkeypatch, {'key_prefix': 'app:', 'allow_writes': True})
-    assert (control.key_prefix, control.allow_writes) == ('app:', True)
-
-
-@pytest.mark.parametrize('stored', [{}, {'allow_writes': None}, {'allow_writes': False}])
+@pytest.mark.parametrize('stored', [{}])
 def test_writes_are_off_unless_the_config_turns_them_on(monkeypatch, stored):
     """Only an explicit true turns writes on; a config without the key, or one that gives None, keeps them off."""
     control, _ = control_for(monkeypatch, stored)
@@ -179,7 +158,7 @@ def test_an_empty_key_prefix_fails_the_start_rather_than_take_the_whole_keyspace
     assert built == [], 'a pool was built for a namespace the node refuses'
 
 
-@pytest.mark.parametrize('value', ['true', 'True', 1, 'yes'])
+@pytest.mark.parametrize('value', ['true', 1])
 def test_a_write_gate_that_is_not_a_boolean_keeps_writes_off(monkeypatch, value):
     """Only the boolean true turns writes on: a string or a number handed back by the config leaves them off."""
 

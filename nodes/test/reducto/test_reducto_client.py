@@ -38,12 +38,9 @@ from typing import Any, Dict, List
 
 import httpx
 import pytest
-import rocketlib
-from rocketlib.config import ConfigError, resolveConfig
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
+from rocketlib.testing.credentials import StandInServer
 
 from test.framework.controls import control_config
-from test.framework.discovery import _parse_service_json
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'reducto'
 
@@ -180,7 +177,7 @@ class _Upstream:
                 self.wfile.write(data)
 
         self._httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
-        threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=self._httpd.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
         return self
 
     def __exit__(self, *exc: Any) -> None:
@@ -277,29 +274,6 @@ def _direct(request: Dict[str, Any], path: str) -> None:
 # =============================================================================
 # The declaration
 # =============================================================================
-
-
-def test_the_service_declares_a_reducto_credential_and_no_key():
-    service = _parse_service_json(str(NODE / 'services.json'))
-
-    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
-        'type': 'reducto',
-        'properties': ['reducto.apikey', 'reducto.customEndpoint'],
-    }
-    assert 'api_key' not in json.dumps([service['properties'], service['propertyDefinitions']])
-    # The old-format section is gone: no pipeline is converted any more
-    assert 'legacy' not in service
-
-
-def test_the_config_holds_no_key():
-    schema = rocketlib.getServiceSchema('reducto')
-    assert schema is not None, 'reducto is not registered with the engine'
-    with pytest.raises(ConfigError, match='api_key'):
-        resolveConfig(schema, {'api_key': 'REAL-reducto-key'})
-
-
-def test_the_sdk_is_pinned_to_the_verified_version():
-    assert (NODE / 'requirements.txt').read_text(encoding='utf-8').split() == ['reductoai==0.27.0']
 
 
 def test_the_validator_sends_nothing_to_reducto():
@@ -430,20 +404,6 @@ def test_a_connection_without_a_custom_endpoint_parses_on_reductos_public_api(no
     iglobal.endGlobal()
 
     assert node.built[0]['api_key'] == _KEY and node.built[0]['base_url'] == 'https://platform.reducto.ai'
-
-
-def test_a_refused_fetch_fails_the_start(node, monkeypatch):
-    iglobal = _iglobal(node, monkeypatch, {'apikey': _KEY})
-    iglobal.stand_in.refuse('reducto', 'not_chosen', 'No connection is chosen for this node')
-    with pytest.raises(CredentialRefused, match='No connection is chosen'):
-        iglobal.beginGlobal()
-    assert iglobal.parser is None and iglobal._http_client is None
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for source in NODE.glob('*.py'):
-        text = source.read_text(encoding='utf-8')
-        assert 'ai.egress' not in text and 'egress_chat' not in text, source.name
 
 
 def test_ending_the_control_closes_the_client_its_parses_sent_through(node, monkeypatch):

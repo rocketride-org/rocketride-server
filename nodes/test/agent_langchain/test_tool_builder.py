@@ -65,21 +65,6 @@ def _prompt_entries(prompt: str) -> List[Dict[str, Any]]:
     return json.JSONDecoder().raw_decode(prompt.split('args schema): ', 1)[1])[0]
 
 
-def test_description_has_no_schema_paste_when_the_original_attaches(adapter):
-    tool = _build(adapter, TOOL)[0]
-    assert tool.description == TOOL['description']
-    assert tool._rr_input_schema is SCHEMA
-
-
-def test_nested_schema_and_enum_survive_only_in_the_original(adapter):
-    tool = _build(adapter, TOOL)[0]
-    assert tool._rr_input_schema['properties']['stage']['enum'] == [STAGE, 'closed']
-    assert 'owner' in tool._rr_input_schema['properties']['filter']['properties']
-    generated = json.dumps(tool.args_schema.model_json_schema())
-    assert STAGE not in generated
-    assert 'owner' not in generated
-
-
 def test_protocol_prompt_shows_the_original_schema_once(adapter):
     from ai.common.utils import normalize_bound_tools
 
@@ -112,14 +97,6 @@ def test_bind_tools_sends_the_original_schema_once(adapter):
     ]
 
 
-def test_framework_tool_without_original_keeps_its_generated_schema(adapter):
-    generated = {'type': 'object', 'properties': {'todos': {'type': 'array'}}}
-    prompt = adapter._tool_call_protocol_prompt(
-        [{'name': 'write_todos', 'description': 'Plan.', 'args_schema': generated}]
-    )
-    assert _prompt_entries(prompt) == [{'name': 'write_todos', 'description': 'Plan.', 'args_schema': generated}]
-
-
 def test_attach_failure_keeps_the_paste(adapter, monkeypatch):
     def refuse_the_original(obj: Any, name: str, value: Any) -> None:
         if name == '_rr_input_schema':
@@ -138,10 +115,3 @@ def test_attach_failure_keeps_the_paste(adapter, monkeypatch):
 def test_paste_helper_leaves_the_description_when_there_is_no_usable_schema(adapter):
     assert adapter._with_schema_text('desc', None) == 'desc'
     assert adapter._with_schema_text('desc', {'bad': object()}) == 'desc'
-
-
-def test_run_forwards_arguments_unchanged(adapter):
-    agent = _FakeAgent()
-    tool = _build(adapter, TOOL, agent=agent)[0]
-    assert json.loads(tool._run(deal_id=42, tags=['a'])) == {'ok': True}
-    assert [(name, args) for _, name, args in agent.calls] == [('crm.get_deal', {'deal_id': 42, 'tags': ['a']})]

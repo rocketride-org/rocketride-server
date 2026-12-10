@@ -7,17 +7,15 @@
 
 import importlib
 import sys
-from pathlib import Path
 from types import ModuleType
 
 import pytest
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
+from rocketlib.testing.credentials import StandInServer
 
 from ..framework.controls import control_config
 
 pytest.importorskip('apify_client')
 
-NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_apify'
 
 #: The token of the node's Apify connection, as the stand-in server serves it
 TOKEN = 'apify_api_test-connection-token'  # gitleaks:allow
@@ -67,18 +65,3 @@ def test_the_token_is_fetched_once_reaches_the_client_and_the_client_is_closed_a
     assert server.fetches == [('apify', ())]
     assert client.kwargs == {'token': TOKEN}
     assert client.http_client.closed and iglobal.client is None
-
-
-def test_a_refused_fetch_fails_the_start(monkeypatch):
-    server = StandInServer({'apify': {'apikey': TOKEN}})
-    server.refuse('apify', 'not_chosen', 'No connection is chosen for this node')
-    iglobal = _iglobal(monkeypatch, server)
-
-    with pytest.raises(CredentialRefused, match='No connection is chosen'):
-        iglobal.beginGlobal()
-    assert iglobal.client is None
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in NODE.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name

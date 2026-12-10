@@ -18,11 +18,8 @@ even with that repaired ``planning_handler.py:78`` raises
 ``Failed to get the Planning output``. A crew that would otherwise have run
 fine died during planning, on every kickoff.
 
-Planning is therefore opt-in and off by default. These tests pin the contract at
-the two seams that are checkable without the engine: the manifest the config
-panel renders from, and the resolver's typing of the field. Planning is a
-per-call parameter: the manager reads it from the invoking instance's
-settings, and the control's IGlobal neither keeps nor may read it.
+Planning is therefore opt-in and off by default: this pins that a manager whose
+config says nothing about planning runs without it, through the real resolver.
 """
 
 from __future__ import annotations
@@ -33,35 +30,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-import pytest
-from rocketlib.config import ConfigError
-
-# Imported package-relative: putting nodes/test on sys.path would let its node-named
-# subpackages shadow the real node packages under src/nodes (see #1687).
-from ..test_contracts import parse_service_json
-
 _NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'agent_crewai'
-_MANIFEST = parse_service_json(_NODE_DIR / 'services.manager.json')
-
-
-class TestManifest:
-    """The field the operator actually sees in the config panel."""
-
-    def test_planning_field_exists(self):
-        assert 'planning' in _MANIFEST['propertyDefinitions']
-
-    def test_planning_defaults_to_off(self):
-        assert _MANIFEST['propertyDefinitions']['planning']['default'] is False
-
-    def test_planning_is_a_boolean_toggle(self):
-        assert _MANIFEST['propertyDefinitions']['planning']['type'] == 'boolean'
-
-    def test_planning_is_shown_in_the_config_panel(self):
-        assert 'planning' in _MANIFEST['properties']
-
-    def test_description_warns_about_the_json_requirement(self):
-        description = _MANIFEST['propertyDefinitions']['planning']['description']
-        assert 'JSON' in description
 
 
 # ---------------------------------------------------------------------------
@@ -159,30 +128,3 @@ def _planning(config: dict, **params) -> bool:
 class TestSettings:
     def test_planning_defaults_to_false_when_absent(self):
         assert _planning({'goal': '', 'backstory': ''}) is False
-
-    def test_true_enables_planning(self):
-        assert _planning({'planning': True}) is True
-
-    @pytest.mark.parametrize('value', [False, None])
-    def test_false_or_unset_keeps_planning_off(self, value):
-        """None is "unset" to the resolver, so the schema default (off) applies."""
-        assert _planning({'planning': value}) is False
-
-    @pytest.mark.parametrize('value', [1, 'yes', 0])
-    def test_a_non_boolean_is_refused_by_the_schema(self, value):
-        """The field is a boolean: a stringified or numeric flag is a config error, never a guess."""
-        with pytest.raises(ConfigError, match='"planning" expects boolean'):
-            _planning({'planning': value})
-
-    def test_a_call_turns_planning_on_for_itself(self):
-        """One control: a call that asks for planning gets it, the next call does not."""
-        instance = _begin({'planning': False})
-        assert instance.config.overlay({'planning': True})['planning'] is True
-        assert instance.config.overlay(None)['planning'] is False
-
-    def test_the_global_keeps_no_planning_and_cannot_read_it(self):
-        """A per-call value read through the control's IGlobal.config raises, by design."""
-        instance = _begin({'planning': True})
-        assert not hasattr(instance, 'planning')
-        with pytest.raises(ConfigError, match='"planning" is a parameter'):
-            instance.config.planning

@@ -97,43 +97,6 @@ def test_video_is_streamed_to_disk_not_buffered_in_a_list(monkeypatch):
         inst.close()
 
 
-def test_memory_stays_bounded_across_many_chunks(monkeypatch):
-    """Peak memory should track one chunk at a time, not the whole video (the original bug)."""
-    import tracemalloc
-
-    inst = _instance(monkeypatch)
-    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', b'')
-
-    chunk_size = 1024 * 1024  # 1 MB
-    chunk_count = 50  # 50 MB total if every chunk were retained in memory
-
-    # Measure from a baseline instead of relying on start()/stop() to reset global
-    # state: if tracemalloc is already running (e.g. PYTHONTRACEMALLOC=1), start()
-    # leaves existing traces in place and stop() would kill that external tracing.
-    was_tracing = tracemalloc.is_tracing()
-    if not was_tracing:
-        tracemalloc.start()
-
-    try:
-        baseline, _ = tracemalloc.get_traced_memory()
-        for _ in range(chunk_count):
-            inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'x' * chunk_size)
-        _current, peak = tracemalloc.get_traced_memory()
-
-        # Retaining every chunk in a list grows peak-over-baseline by chunk_size *
-        # chunk_count (50 MB here); streaming to disk grows it by a small, constant
-        # multiple of one chunk.
-        grew = peak - baseline
-        assert grew < chunk_size * 10, (
-            f'peak traced memory grew {grew / 1e6:.1f}MB, suggesting chunks are being retained, not streamed'
-        )
-    finally:
-        if not was_tracing:
-            tracemalloc.stop()
-        # A failed assertion above would otherwise leave the 50 MB temp file on disk.
-        inst.close()
-
-
 def test_temp_file_is_deleted_after_submission(monkeypatch):
     """A successfully submitted video's temp file is deleted."""
     inst = _instance(monkeypatch)

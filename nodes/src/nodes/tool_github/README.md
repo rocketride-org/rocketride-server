@@ -827,11 +827,6 @@ dist/server/engine -m pytest --confcutdir=nodes/test/tool_github \
   nodes/test/tool_github/test_repository_reads_engine.py \
   nodes/test/tool_github/test_credentials_engine.py
 
-# Integration tests against a real repository (skipped unless both vars are set)
-export GITHUB_TOKEN=<your token>
-export GITHUB_TEST_REPO=owner/repo
-pytest nodes/test/tool_github/test_tools.py -v
-
 # GitHub App installation-token auth (skipped unless all four vars are set)
 export GITHUB_APP_ID=<app id>
 export GITHUB_APP_PRIVATE_KEY=<PEM contents, or a path to the .pem file>

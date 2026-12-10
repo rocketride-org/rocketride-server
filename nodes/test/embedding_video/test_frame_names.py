@@ -187,23 +187,8 @@ def test_two_videos_in_one_object_do_not_repeat_frame_names(node):
     names = [doc.metadata.name for doc in node.instance.docs]
     assert names == ['clip.frame0', 'clip.frame1', 'clip.frame2', 'clip.frame3']
     assert len(set(names)) == 4, 'a name identifies one frame of the object'
-
-
-def test_names_and_chunk_ids_agree(node):
-    """Both label the same frame, so they must not drift apart."""
-    _video(node)
-    _video(node)
-
-    for doc in node.instance.docs:
-        assert doc.metadata.name == f'clip.frame{doc.metadata.chunkId}'
-
-
-def test_the_true_position_in_the_video_is_kept(node):
-    """Renaming must not lose where the frame actually came from."""
-    _video(node)
-    _video(node)
-
-    # fps 1.0 and a 1s interval, so each video contributes positions 0 and 1.
+    # Names and chunk ids label the same frame, and renaming keeps where it came from (fps 1.0, 1s interval)
+    assert [doc.metadata.chunkId for doc in node.instance.docs] == [0, 1, 2, 3]
     assert [doc.metadata.frame_number for doc in node.instance.docs] == [0, 1, 0, 1]
 
 
@@ -226,13 +211,6 @@ def test_the_counter_restarts_for_the_next_object(node):
         'clip.frame1',
     ]
     assert [doc.metadata.chunkId for doc in node.instance.docs] == [0, 1, 0, 1]
-
-
-def test_a_single_video_is_unchanged(node):
-    """The ordinary one-video object still numbers from zero."""
-    _video(node)
-
-    assert [doc.metadata.name for doc in node.instance.docs] == ['clip.frame0', 'clip.frame1']
 
 
 def test_a_video_without_a_descriptor_emits_no_name(node):

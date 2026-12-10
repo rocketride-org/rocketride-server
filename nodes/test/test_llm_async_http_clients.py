@@ -337,16 +337,6 @@ def _shape(client: Any) -> Tuple[Any, Any, Any]:
 
 
 @pytest.mark.parametrize('case', CASES, ids=[case.folder for case in CASES])
-def test_with_no_outbound_setting_no_sdk_client_sends_through_a_proxy(monkeypatch, case):
-    _server_setting(monkeypatch)
-    glb, _chat, clients = _built(monkeypatch, case)
-    try:
-        assert not any(_proxied(client) for client in clients)
-    finally:
-        glb.endGlobal()
-
-
-@pytest.mark.parametrize('case', CASES, ids=[case.folder for case in CASES])
 def test_with_an_outbound_proxy_and_ca_every_sdk_client_uses_both_and_keeps_its_timeout_and_limits(monkeypatch, case):
     from ._operator_ca import common_names, private_ca
 

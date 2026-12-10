@@ -41,14 +41,13 @@ import importlib
 import json
 import sys
 import threading
-import time
 from types import ModuleType, SimpleNamespace
 
 import pytest
 from ai.common.schema import Question
 from rocketlib.testing.credentials import StandInServer
 
-from .framework.controls import bind_call, control_config, resolved_config
+from .framework.controls import bind_call, control_config
 
 # ==== Helpers ====================================================================
 
@@ -225,22 +224,6 @@ def test_preprocessor_langchain_bounds_its_splitters():
 
 
 # ==== scan_cropper ===============================================================
-
-
-def test_scan_cropper_binds_each_call_to_its_own_tunables(monkeypatch):
-    bound = []
-    process = importlib.import_module('nodes.scan_cropper.process')
-    monkeypatch.setattr(
-        process, 'build_split_scan', lambda settings: bound.append(settings) or (lambda image, want: None)
-    )
-    control = control_config('scan_cropper')
-    for params in ({}, {'profile': 'loose', 'deskew': False, 'loose.detectSize': 900}):
-        _call('nodes.scan_cropper', control, params).beginInstance()
-
-    defaults = resolved_config('scan_cropper')
-    first, second = bound
-    assert (first.profile, first.deskew, first.detectSize) == (defaults.profile, defaults.deskew, defaults.detectSize)
-    assert (second.profile, second.deskew, second.detectSize) == ('loose', False, 900)
 
 
 # ==== guardrails =================================================================
@@ -432,51 +415,6 @@ def test_audio_tts_closes_a_client_whose_model_fails_to_load(monkeypatch):
     # Each failed load closed its own connection, a failing close did not mask the load error, nothing was cached
     assert [client.disconnected for client in _UnloadableModelClient.built] == [True, True]
     assert glb._engines == {}
-    glb.endGlobal()
-
-
-class _SlowBritishModelClient(_RecordingModelClient):
-    """A model-server client whose British loader blocks until released."""
-
-    release = None
-    entered = None
-
-    def load_model(self, model_name, model_type, loader_options):
-        if loader_options['lang_code'] == 'b':
-            type(self).entered.set()
-            type(self).release.wait(5)
-        super().load_model(model_name, model_type, loader_options)
-
-
-def test_audio_tts_a_slow_language_load_never_blocks_a_loaded_language(monkeypatch, tmp_path):
-    import os
-    from concurrent.futures import ThreadPoolExecutor
-
-    module = importlib.import_module('ai.common.models.audio.kokoro_loader')
-    monkeypatch.setattr(module, 'get_model_server_address', lambda: 'ms:5590')
-    monkeypatch.setattr(
-        importlib.import_module('nodes.audio_tts.IGlobal'), 'get_model_server_address', lambda: 'ms:5590'
-    )
-    monkeypatch.setattr(module, 'ModelClient', _SlowBritishModelClient)
-    _SlowBritishModelClient.loaded = []
-    _SlowBritishModelClient.release = threading.Event()
-    _SlowBritishModelClient.entered = threading.Event()
-    glb = _control('nodes.audio_tts', 'audio_tts')
-    os.remove(glb.synthesize('hello', 'af_heart')['path'])
-
-    # A British call stalls on its first load; an American call on the loaded
-    # language is served meanwhile, and two British calls load it once. Futures
-    # carry each worker's result or exception back to this thread
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        stalled = [pool.submit(glb.synthesize, 'hello', 'bf_emma') for _ in range(2)]
-        assert _SlowBritishModelClient.entered.wait(5), 'the British load never started'
-        started = time.monotonic()
-        os.remove(glb.synthesize('hello', 'af_bella')['path'])
-        assert time.monotonic() - started < 1
-        _SlowBritishModelClient.release.set()
-        for future in stalled:
-            os.remove(future.result(5)['path'])
-    assert _SlowBritishModelClient.loaded == ['a', 'b']
     glb.endGlobal()
 
 

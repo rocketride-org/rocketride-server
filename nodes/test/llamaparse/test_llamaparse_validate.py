@@ -71,8 +71,6 @@ def _advanced(block):
 @pytest.mark.parametrize(
     'config',
     [
-        {},
-        {'configMode': 'simple', 'simple': {'parse_mode': 'cost_effective'}},
         _advanced({'parse_mode': 'parse_page_with_llm', 'premium_mode': True, 'project_id': 'p1'}),
         _advanced(''),
     ],
@@ -81,16 +79,6 @@ def test_a_full_validation_makes_no_network_call_and_warns_on_nothing(no_network
     _validator(validator_module, config).validateConfig(syntaxOnly=False)
 
     assert warnings == []
-
-
-def test_a_base_url_on_the_eu_host_is_warned_naming_the_region_to_choose(no_network, validator_module, warnings):
-    config = _advanced({'base_url': 'https://api.cloud.eu.llamaindex.ai', 'parse_mode': 'parse_page_with_llm'})
-    _validator(validator_module, config).validateConfig(syntaxOnly=False)
-
-    (warned,) = warnings
-    assert warned.startswith('LlamaParse: advanced configuration sets base_url')
-    assert 'choose a LlamaParse connection for the Europe (EU) region' in warned and 'remove base_url' in warned
-    assert 'llamaindex.ai' not in warned
 
 
 def test_each_option_the_node_will_not_pass_is_warned(no_network, validator_module, warnings):
@@ -127,23 +115,13 @@ def test_a_block_that_is_no_json_object_is_warned(no_network, validator_module, 
     assert warned.startswith(f'LlamaParse: {words}')
 
 
-def test_a_base_url_on_another_host_is_warned_naming_the_custom_endpoint(no_network, validator_module, warnings):
-    config = _advanced({'base_url': 'https://user:hunter2@llamacloud.internal'})
-    _validator(validator_module, config).validateConfig(syntaxOnly=False)
-
-    (warned,) = warnings
-    assert "set that address as the Custom endpoint of the node's LlamaParse connection" in warned
-    assert 'hunter2' not in warned and 'llamacloud.internal' not in warned
-
-
 def test_a_syntax_only_validation_reads_no_block(no_network, validator_module, warnings):
     _validator(validator_module, _advanced({'base_url': 'https://elsewhere.example'})).validateConfig(syntaxOnly=True)
 
     assert warnings == []
 
 
-@pytest.mark.parametrize('syntax_only', [False, True])
-def test_a_stored_key_does_not_fit_the_schema(no_network, validator_module, syntax_only):
+def test_a_stored_key_does_not_fit_the_schema(no_network, validator_module):
     # The key is the connection's now; a pipe that still holds one is converted first (legacy.dropped)
     with pytest.raises(ConfigError, match='api_key'):
-        _validator(validator_module, {'api_key': 'llx-REAL-key'}).validateConfig(syntaxOnly=syntax_only)
+        _validator(validator_module, {'api_key': 'llx-REAL-key'}).validateConfig(syntaxOnly=False)

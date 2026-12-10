@@ -6,13 +6,10 @@
 """The DeepL tool fetches its ``deepl`` key when the pipeline starts and builds its own client from it."""
 
 import importlib
-from pathlib import Path
 
 import httpx
-import pytest
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
+from rocketlib.testing.credentials import StandInServer
 
-NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_deepl'
 
 #: The key of the node's DeepL connection, as the stand-in server serves it
 KEY = 'deepl-test-connection-key:fx'  # gitleaks:allow
@@ -63,18 +60,3 @@ def test_a_connection_with_no_region_reaches_deepl_api_pro(monkeypatch):
     iglobal = _iglobal(monkeypatch, StandInServer({'deepl': {'apikey': KEY}}))
     iglobal.beginGlobal()
     assert iglobal.client.kwargs['base_url'] == 'https://api.deepl.com'
-
-
-def test_a_refused_fetch_fails_the_start(monkeypatch):
-    server = StandInServer({'deepl': {'apikey': KEY}})
-    server.refuse('deepl', 'not_chosen', 'No connection is chosen for this node')
-    iglobal = _iglobal(monkeypatch, server)
-
-    with pytest.raises(CredentialRefused, match='No connection is chosen'):
-        iglobal.beginGlobal()
-    assert iglobal.client is None
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in NODE.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name

@@ -7,17 +7,16 @@
 
 These tests load ``store.py`` in isolation by stubbing its heavy imports
 (``rocketlib``, ``ai.common.schema``) so the module can be exercised without
-the server runtime. They cover:
+the server runtime. They cover what packages/ai/tests/ai/common/store does not:
 
-* ``_normalize_vectordb_tool_input`` — dict / JSON / pydantic / nested /
-  malformed / security-context stripping.
-* Tool name collection — bare method names (no server-name prefix).
-* Dispatch — ``search``, ``upsert``, ``delete`` call through to a fake store
-  and propagate errors when the store is missing.
-* Semantic search — when ``IGlobal.embed_query`` is present the mixin
-  populates ``question.embedding``; when absent returns an error envelope.
-* Auto-embed on upsert — mixin computes embeddings via IGlobal.embed_query
-  and sets both Doc.embedding and Doc.embedding_model before addChunks.
+* ``_normalize_vectordb_tool_input`` — every payload shape, and security-context
+  stripping.
+* Tool names are bare method names (no server-name prefix), and the advertised
+  filter/metadata schemas list only the keys the tools read.
+* Search falls back to keyword search when semantic search fails, and refuses an
+  empty query.
+* Upsert embeds through IGlobal.embed_query or takes the caller's vector and model,
+  and returns an error envelope when the store refuses the batch.
 """
 
 from __future__ import annotations
@@ -325,65 +324,36 @@ def _fresh_warnings() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_normalize_none_returns_empty_dict() -> None:
-    assert _normalize_vectordb_tool_input(None) == {}
-
-
-def test_normalize_plain_dict_passes_through() -> None:
-    result = _normalize_vectordb_tool_input({'query': 'hello', 'top_k': 5})
-    assert result == {'query': 'hello', 'top_k': 5}
-
-
-def test_normalize_json_string() -> None:
-    result = _normalize_vectordb_tool_input('{"query": "hello"}')
-    assert result == {'query': 'hello'}
-
-
-def test_normalize_malformed_json_returns_empty() -> None:
-    _fresh_warnings()
-    result = _normalize_vectordb_tool_input('{not json')
-    assert result == {}
-    assert any('malformed JSON' in w for w in _WARNINGS)
-
-
-def test_normalize_pydantic_v2_model() -> None:
-    class FakeModel:
+def test_normalize_reads_every_payload_shape_the_host_sends() -> None:
+    class ModelV2:
         def model_dump(self) -> Dict[str, Any]:
             return {'query': 'hello', 'top_k': 3}
 
-    result = _normalize_vectordb_tool_input(FakeModel())
-    assert result == {'query': 'hello', 'top_k': 3}
-
-
-def test_normalize_pydantic_v1_model() -> None:
-    class FakeV1:
+    class ModelV1:
         def dict(self) -> Dict[str, Any]:
             return {'query': 'legacy'}
 
-    result = _normalize_vectordb_tool_input(FakeV1())
-    assert result == {'query': 'legacy'}
-
-
-def test_normalize_nested_input_wrapper_dict() -> None:
-    result = _normalize_vectordb_tool_input({'input': {'query': 'hi'}, 'top_k': 7})
-    assert result == {'query': 'hi', 'top_k': 7}
-
-
-def test_normalize_nested_input_wrapper_json_string() -> None:
-    result = _normalize_vectordb_tool_input({'input': '{"query": "hi"}'})
-    assert result == {'query': 'hi'}
+    cases = [
+        (None, {}),
+        ({'query': 'hello', 'top_k': 5}, {'query': 'hello', 'top_k': 5}),
+        ('{"query": "hello"}', {'query': 'hello'}),
+        ('{not json', {}),
+        ('"just a string"', {}),
+        (ModelV2(), {'query': 'hello', 'top_k': 3}),
+        (ModelV1(), {'query': 'legacy'}),
+        ({'input': {'query': 'hi'}, 'top_k': 7}, {'query': 'hi', 'top_k': 7}),
+        ({'input': '{"query": "hi"}'}, {'query': 'hi'}),
+    ]
+    for payload, expected in cases:
+        assert _normalize_vectordb_tool_input(payload) == expected, payload
 
 
 def test_normalize_strips_security_context() -> None:
-    result = _normalize_vectordb_tool_input({'query': 'x', 'security_context': {'user': 'root'}})
-    assert 'security_context' not in result
-    assert result == {'query': 'x'}
-
-
-def test_normalize_non_dict_json_returns_empty() -> None:
-    _fresh_warnings()
-    result = _normalize_vectordb_tool_input('"just a string"')
-    assert result == {}
+    for payload in (
+        {'query': 'x', 'security_context': {'user': 'root'}},
+        {'input': {'query': 'x', 'security_context': {'user': 'root'}}},
+    ):
+        assert _normalize_vectordb_tool_input(payload) == {'query': 'x'}
 
 
 # ---------------------------------------------------------------------------
@@ -404,36 +374,6 @@ def test_collect_tool_methods_returns_bare_names() -> None:
     # Each value is a callable bound to the fake instance
     for bound in methods.values():
         assert callable(bound)
-
-
-def test_collect_tool_methods_bare_names_regardless_of_provider() -> None:
-    """Bare names must be identical regardless of the provider / serverName."""
-    instance = FakeIInstance(FakeIGlobal(store=FakeStore(), logical_type='chroma'))
-    methods = instance._collect_tool_methods()
-    assert set(methods.keys()) == _EXPECTED_TOOLS
-
-
-def test_collect_tool_methods_bare_names_when_no_globals() -> None:
-    class Orphan(VectorStoreToolMixin, _StubIInstanceBase):
-        pass
-
-    orphan = Orphan()
-    orphan.IGlobal = None
-    methods = orphan._collect_tool_methods()
-    assert set(methods.keys()) == _EXPECTED_TOOLS
-
-
-def test_two_instances_share_bare_names() -> None:
-    """Two vector store instances expose the same bare tool names.
-
-    The agent framework disambiguates via node-ID prefixes at discovery time.
-    """
-    a = FakeIInstance(FakeIGlobal(store=FakeStore(), server_name='primary', logical_type='pinecone'))
-    b = FakeIInstance(FakeIGlobal(store=FakeStore(), server_name='secondary', logical_type='pinecone'))
-
-    names_a = set(a._collect_tool_methods().keys())
-    names_b = set(b._collect_tool_methods().keys())
-    assert names_a == names_b == _EXPECTED_TOOLS
 
 
 # ---------------------------------------------------------------------------
@@ -464,87 +404,6 @@ def test_upsert_metadata_schema_enumerates_only_honored_keys() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_search_returns_error_envelope_when_no_embedder() -> None:
-    """No embed_query on IGlobal → search must return a failure envelope, not fall back to keyword."""
-    _fresh_warnings()
-    store = FakeStore(keyword_docs=[_StubDoc(page_content='cat', score=0.9, metadata=_StubDocMetadata(objectId='d1'))])
-    instance = FakeIInstance(FakeIGlobal(store=store, server_name='vdb'))
-
-    result = instance.search({'query': 'cat'})
-
-    assert result.get('success') is False
-    assert 'error' in result
-    assert 'embed' in result['error'].lower() or 'embedding' in result['error'].lower()
-    # Must NOT have called keyword search — this is a hard failure, not a silent fallback
-    assert store.keyword_calls == []
-    assert store.semantic_calls == []
-
-
-def test_search_warns_only_once_across_calls() -> None:
-    """The no-embedder warning (if any) must fire at most once across repeated calls."""
-    _fresh_warnings()
-    store = FakeStore()
-    instance = FakeIInstance(FakeIGlobal(store=store, server_name='vdb'))
-
-    instance.search({'query': 'a'})
-    instance.search({'query': 'b'})
-    instance.search({'query': 'c'})
-
-    # At most one warning mentioning the missing embedder
-    embedder_warnings = [w for w in _WARNINGS if 'embed' in w.lower()]
-    assert len(embedder_warnings) <= 1
-
-
-def test_search_uses_semantic_when_embed_query_present() -> None:
-    embed_calls: List[str] = []
-
-    def embed_query(text: str) -> list:
-        embed_calls.append(text)
-        return [0.1, 0.2, 0.3]
-
-    store = FakeStore(semantic_docs=[_StubDoc(page_content='dog', score=0.8, metadata=_StubDocMetadata(objectId='d2'))])
-    instance = FakeIInstance(
-        FakeIGlobal(store=store, server_name='vdb', embed_query=embed_query, embed_model_name='test-model')
-    )
-
-    result = instance.search({'query': 'dog'})
-
-    assert embed_calls == ['dog']
-    assert len(store.semantic_calls) == 1
-    assert store.keyword_calls == []
-    # The question passed to searchSemantic must have embedding populated
-    question, _ = store.semantic_calls[0]
-    assert question.embedding == [0.1, 0.2, 0.3]
-    assert question.embedding_model == 'test-model'
-    assert result['total'] == 1
-
-
-def test_search_uses_iglobal_embed_query_when_bound() -> None:
-    """embed_query result AND embed_model_name must flow into QuestionText before searchSemantic."""
-    embedded_vector = [0.5, 0.6, 0.7]
-    embed_calls: List[str] = []
-
-    def embed_query(text: str) -> list:
-        embed_calls.append(text)
-        return embedded_vector
-
-    store = FakeStore(
-        semantic_docs=[_StubDoc(page_content='result', score=0.9, metadata=_StubDocMetadata(objectId='r1'))]
-    )
-    instance = FakeIInstance(
-        FakeIGlobal(store=store, server_name='vdb', embed_query=embed_query, embed_model_name='ada-002')
-    )
-
-    result = instance.search({'query': 'find me'})
-
-    assert result.get('success') is not False, f'Expected success but got: {result}'
-    assert len(store.semantic_calls) == 1
-    question, _ = store.semantic_calls[0]
-    assert question.embedding == embedded_vector
-    assert question.embedding_model == 'ada-002'
-    assert embed_calls == ['find me']
-
-
 def test_search_empty_query_returns_error_envelope() -> None:
     instance = FakeIInstance(FakeIGlobal(store=FakeStore(), server_name='vdb'))
     result = instance.search({'query': ''})
@@ -566,69 +425,6 @@ def test_search_falls_back_to_keyword_on_semantic_exception() -> None:
     assert len(store.keyword_calls) == 1
     assert result['total'] == 1
     assert any('semantic search failed' in w for w in _WARNINGS)
-
-
-def test_search_raises_when_store_missing() -> None:
-    instance = FakeIInstance(FakeIGlobal(store=None, server_name='vdb'))
-    try:
-        instance.search({'query': 'x'})
-    except RuntimeError as e:
-        assert 'store not initialized' in str(e)
-    else:
-        raise AssertionError('Expected RuntimeError when store is None')
-
-
-def test_upsert_adds_chunks() -> None:
-    store = FakeStore()
-
-    def embed_query(text: str) -> list:
-        return [0.1, 0.2, 0.3]
-
-    instance = FakeIInstance(
-        FakeIGlobal(store=store, server_name='vdb', embed_query=embed_query, embed_model_name='test-model')
-    )
-
-    result = instance.upsert(
-        {
-            'documents': [
-                {'content': 'doc one text', 'object_id': 'obj-1'},
-                {'content': 'doc two', 'object_id': 'obj-2', 'metadata': {'nodeId': 'foo', 'parent': '/p'}},
-            ]
-        }
-    )
-
-    assert result == {'success': True, 'count': 2, 'skipped': 0}
-    assert len(store.added_chunks) == 1
-    chunks = store.added_chunks[0]
-    assert len(chunks) == 2
-    assert chunks[0].metadata.objectId == 'obj-1'
-    assert chunks[1].metadata.nodeId == 'foo'
-    assert chunks[1].metadata.parent == '/p'
-
-
-def test_upsert_skips_invalid_entries() -> None:
-    store = FakeStore()
-
-    def embed_query(text: str) -> list:
-        return [0.1, 0.2, 0.3]
-
-    instance = FakeIInstance(
-        FakeIGlobal(store=store, server_name='vdb', embed_query=embed_query, embed_model_name='test-model')
-    )
-
-    result = instance.upsert(
-        {
-            'documents': [
-                {'content': 'valid', 'object_id': 'obj-1'},
-                {'content': '', 'object_id': 'obj-2'},  # missing content
-                {'content': 'text', 'object_id': ''},  # missing id
-                'not a dict',
-            ]
-        }
-    )
-    assert result['success'] is True
-    assert result['count'] == 1
-    assert result['skipped'] == 3
 
 
 def test_upsert_auto_embeds_when_iglobal_has_embedder() -> None:
@@ -695,19 +491,6 @@ def test_upsert_uses_caller_supplied_embedding_and_model() -> None:
     assert doc.embedding_model == 'caller-model'
 
 
-def test_upsert_returns_error_envelope_when_no_embedder_and_no_caller_vector() -> None:
-    """No IGlobal.embed_query and no per-doc embedding → error envelope, no addChunks call."""
-    store = FakeStore()
-    instance = FakeIInstance(FakeIGlobal(store=store, server_name='vdb'))
-
-    result = instance.upsert({'documents': [{'content': 'some text', 'object_id': 'doc-3'}]})
-
-    assert result.get('success') is False
-    assert 'error' in result
-    assert 'embed' in result['error'].lower() or 'embedding' in result['error'].lower()
-    assert store.added_chunks == [], 'addChunks must not be called when embedder is missing'
-
-
 def test_upsert_returns_error_envelope_when_caller_supplies_only_embedding_no_model() -> None:
     """Caller provides embedding but omits embedding_model → error envelope."""
     store = FakeStore()
@@ -739,33 +522,6 @@ def test_upsert_requires_documents() -> None:
     assert 'error' in result
 
 
-def test_delete_calls_store_remove() -> None:
-    store = FakeStore()
-    instance = FakeIInstance(FakeIGlobal(store=store, server_name='vdb'))
-
-    result = instance.delete({'object_ids': ['a', 'b', 'c']})
-
-    assert result == {'success': True, 'deleted_count': 3, 'object_ids': ['a', 'b', 'c']}
-    assert store.removed_ids == [['a', 'b', 'c']]
-
-
-def test_delete_strips_whitespace_and_drops_empty() -> None:
-    store = FakeStore()
-    instance = FakeIInstance(FakeIGlobal(store=store, server_name='vdb'))
-
-    result = instance.delete({'object_ids': ['  id-1 ', '', '   ', 'id-2']})
-    assert result == {'success': True, 'deleted_count': 2, 'object_ids': ['id-1', 'id-2']}
-    assert store.removed_ids == [['id-1', 'id-2']]
-
-
-def test_delete_requires_object_ids() -> None:
-    instance = FakeIInstance(FakeIGlobal(store=FakeStore(), server_name='vdb'))
-    result = instance.delete({'object_ids': []})
-    # Must be an error envelope (success=False) rather than raising ValueError
-    assert result.get('success') is False
-    assert 'error' in result
-
-
 def test_upsert_returns_envelope_on_store_addchunks_exception() -> None:
     """If addChunks raises (e.g. model-mismatch), upsert must catch it and return an error envelope."""
 
@@ -786,30 +542,3 @@ def test_upsert_returns_envelope_on_store_addchunks_exception() -> None:
 
     assert result.get('success') is False
     assert 'error' in result
-
-
-def test_dispatch_via_bare_name() -> None:
-    """End-to-end: _collect_tool_methods -> lookup -> invoke via bare key."""
-    embed_calls: List[str] = []
-
-    def embed_query(text: str) -> list:
-        embed_calls.append(text)
-        return [1.0, 0.0]
-
-    store = FakeStore(semantic_docs=[_StubDoc(page_content='hit', score=1.0, metadata=_StubDocMetadata(objectId='o1'))])
-    instance = FakeIInstance(
-        FakeIGlobal(store=store, server_name='pinecone', embed_query=embed_query, embed_model_name='test')
-    )
-
-    methods = instance._collect_tool_methods()
-    assert 'search' in methods
-
-    # Simulate engine dispatch: methods[tool_name](input_obj)
-    result = methods['search']({'query': 'hit'})
-    assert result['total'] == 1
-    assert result['results'][0]['content'] == 'hit'
-
-
-def test_normalize_handles_nested_input_with_security_context() -> None:
-    result = _normalize_vectordb_tool_input({'input': {'query': 'x', 'security_context': {'user': 'root'}}})
-    assert result == {'query': 'x'}

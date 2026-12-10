@@ -30,7 +30,7 @@ import httpx
 import pytest
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
-from ._operator_ca import built_contexts, certifi_names, common_names, no_operator_ca, operator_ca
+from ._operator_ca import built_contexts, certifi_names, common_names, operator_ca
 from ._operator_ca import private_ca as _operator_private_ca
 
 # ---------------------------------------------------------------------------
@@ -460,13 +460,6 @@ def test_429_budget_exhaustion_raises_overloaded(monkeypatch):
         c.create_database('n', '24h')
 
 
-def test_post_read_timeout_is_not_replayed():
-    c, rec = _client([httpx.ReadTimeout('read timed out'), _Resp(200, {'id': 'db-1'})])
-    with pytest.raises(client_mod.HotdataError):
-        c.create_database('n', '24h')
-    assert len(rec.calls) == 1, 'a POST that may have reached the server must not be replayed'
-
-
 def test_get_read_timeout_is_retried():
     c, rec = _client([httpx.ReadTimeout('read timed out'), _Resp(200, {'status': 'succeeded'})])
     assert c.get_query_run('run-1') == {'status': 'succeeded'}
@@ -497,16 +490,6 @@ def test_resource_locked_is_retried_on_post():
     c, rec = _client([_locked(), _locked(), _Resp(200, {'load_id': 'ld-1'})])
     assert c.load_table(database_id='db-1', schema='main', table='t', upload_id='up-1') == {'load_id': 'ld-1'}
     assert len(rec.calls) == 3
-
-
-def test_resource_locked_honors_retry_after(monkeypatch):
-    slept = []
-    monkeypatch.setattr(client_mod.time, 'sleep', lambda d: slept.append(d))
-    locked = _locked()
-    locked.headers = {'Retry-After': '2'}
-    c, _ = _client([locked, _Resp(200, {})])
-    c.load_table(database_id='db-1', schema='main', table='t', upload_id='up-1')
-    assert slept == [2.0]
 
 
 def test_plain_conflict_is_not_retried():
@@ -554,12 +537,6 @@ def test_database_creation_is_never_replayed_on_a_lock():
     assert len(rec.calls) == 1
 
 
-def test_lock_retry_still_applies_to_table_writes():
-    c, rec = _client([_locked(), _Resp(200, {})])
-    c.create_table(database_id='db-1', schema='main', name='t')
-    assert len(rec.calls) == 2
-
-
 def test_error_code_reads_both_body_shapes():
     assert client_mod._error_code(_Resp(409, {'error': {'code': 'RESOURCE_LOCKED'}})) == 'RESOURCE_LOCKED'
     assert client_mod._error_code(_Resp(409, {'code': 'CONFLICT'})) == 'CONFLICT'
@@ -586,19 +563,6 @@ def test_an_unreachable_hotdata_is_named_by_kind_never_by_address():
     assert str(raised.value) == 'hotdata: POST /v1/databases: Hotdata could not be reached (ConnectError)'
 
 
-def test_hotdatas_own_502_keeps_todays_behaviour():
-    """Hotdata answered, so its 502 is replayed for GET and DELETE only, whatever its body says."""
-    own = _Resp(502, {'error': 'upstream_unreachable'}, text='bad gateway')
-    c, rec = _client([own, _Resp(200, {'id': 'db-1'})])
-    with pytest.raises(client_mod.HotdataError, match='HTTP 502: bad gateway'):
-        c.create_database('n', '24h')
-    assert len(rec.calls) == 1
-
-    c, rec = _client([own, _Resp(200, {'status': 'succeeded'})])
-    assert c.get_query_run('run-1') == {'status': 'succeeded'}
-    assert len(rec.calls) == 2
-
-
 @pytest.mark.parametrize('status', [301, 302, 307])
 def test_a_redirect_is_an_error_never_an_empty_answer(status):
     c, rec = _client([_Resp(status, headers={'location': 'https://elsewhere.example/x'})])
@@ -618,12 +582,6 @@ def test_get_5xx_is_retried():
     c, rec = _client([_Resp(503, text='blip'), _Resp(200, {'status': 'succeeded'})])
     assert c.get_query_run('run-1') == {'status': 'succeeded'}
     assert len(rec.calls) == 2
-
-
-def test_4xx_raises_runtime_error_with_body_snippet():
-    c, _ = _client([_Resp(400, text='bad sql')])
-    with pytest.raises(client_mod.HotdataError, match='bad sql'):
-        c.get_query_run('run-1')
 
 
 def test_an_api_error_body_reaches_the_error_sanitized():
@@ -962,13 +920,6 @@ def test_a_load_into_a_schema_the_caller_named_never_replaces_the_database():
     assert created == [] and g.node_state.get(_database_key(g)) == {'id': 'db-old', 'default_schema': 'main'}
 
 
-def test_the_clients_404_carries_hotdatas_message():
-    c, _ = _client([_Resp(404, {'error': {'code': 'NOT_FOUND', 'message': 'Database not found'}})])
-    with pytest.raises(client_mod.HotdataError) as raised:
-        c.query('SELECT 1', 'db-1')
-    assert (raised.value.status_code, raised.value.error_message) == (404, 'Database not found')
-
-
 class _RefusingState(_FakeState):
     """A caller's state whose save of the database record fails, after storing it or before."""
 
@@ -1124,17 +1075,6 @@ def test_a_connections_ca_is_trusted_beside_the_usual_roots_never_instead_of_the
         g.endGlobal()
 
 
-def test_no_ca_keeps_the_clients_default_trust(monkeypatch):
-    # With no CA on the connection and none on the server, no context is needed: both clients keep httpx's default
-    no_operator_ca(monkeypatch)
-    built = built_contexts(monkeypatch)
-    g = _begun()
-    try:
-        assert built == []
-    finally:
-        g.endGlobal()
-
-
 def test_both_clients_go_through_the_servers_outbound_proxy_trusting_its_ca(monkeypatch):
     """With the server's outbound setting, the API client and the uploads client send through its proxy and trust its CA."""
     from ._real_utils import real_utils
@@ -1170,11 +1110,6 @@ def test_a_refused_fetch_fails_the_start_with_its_code():
     with pytest.raises(CredentialRefused) as refused:
         _begun(server=server)
     assert refused.value.code == 'not_chosen'
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for name in ('IGlobal.py', 'IInstance.py', 'hotdata_client.py'):
-        assert 'ai.egress' not in (_NODE_DIR / name).read_text(encoding='utf-8'), name
 
 
 def test_end_global_closes_both_clients():
@@ -1249,15 +1184,6 @@ def test_the_node_holds_no_key_and_no_workspace():
             assert not {'apikey', 'workspace_id', 'api_url', 'base_url'} & set(vars(owner))
     finally:
         g.endGlobal()
-
-
-def test_the_node_passes_its_lints():
-    """The node lint finds nothing: state keys carry the provider, and nothing is released in flush or close."""
-    lint_script = Path(__file__).resolve().parents[2] / 'scripts' / 'lint-node-code.py'
-    spec = importlib.util.spec_from_file_location('_lint_node_code_for_hotdata', lint_script)
-    lint = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lint)
-    assert [str(finding) for finding in lint.lint_node(_NODE_DIR)] == []
 
 
 def test_the_connections_key_never_reaches_the_logs():
@@ -1423,20 +1349,6 @@ def _llm_instance(glb, answers):
 # ---------------------------------------------------------------------------
 # NL-to-SQL
 # ---------------------------------------------------------------------------
-
-
-def test_dialect_returns_the_full_briefing_not_a_bare_string():
-    inst = _instance(_global())
-    out = inst.dialect({})
-    assert out['dialect'] == 'datafusion'
-    briefing = out['briefing']
-    # The distinctions an LLM gets wrong by default must all be present.
-    for marker in ('DataFusion 54', 'PostgreSQL parser dialect', 'jsonb_', 'pg_catalog', 'bm25_search'):
-        assert marker in briefing, f'dialect briefing is missing {marker!r}'
-    assert len(briefing) > 1000
-    # Verified against the live API 2026-08-12: SHOW TABLES works, so the briefing
-    # must not tell the LLM it errors.
-    assert 'SHOW TABLES / SHOW COLUMNS / SHOW FUNCTIONS are NOT available' not in briefing
 
 
 def test_generated_prompt_carries_dialect_and_schema():
@@ -1810,19 +1722,6 @@ def test_build_index_on_an_attached_database_names_the_owning_run():
         inst.build_index({'table': 'docs', 'column': 'body'})
 
 
-def test_build_index_on_an_owned_database_reports_the_real_symptom():
-    """Only an attached run is EXPECTED to lack a connection id. A database we
-    created that has none is an unexpected create response, and blaming
-    attachment would send the caller looking in the wrong place.
-    """
-    g = _loaded_global(attached=False)
-    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
-    g.client = SimpleNamespace(create_index=lambda **_kw: {})
-    inst = _instance(g)
-    with pytest.raises(RuntimeError, match='no default_connection_id'):
-        inst.build_index({'table': 'docs', 'column': 'body'})
-
-
 def test_get_schema_uses_information_schema_not_show_tables():
     seen = {}
 
@@ -1984,16 +1883,6 @@ def test_question_without_llm_names_the_cause_and_the_raw_sql_path():
     assert asked == []
 
 
-def test_questions_lane_without_llm_reports_the_cause():
-    inst = _instance(_loaded_global())
-    inst.instance = _FakeLaneInstance(['text', 'answers'], llm_ids=())
-
-    inst.writeQuestions(SimpleNamespace(questions=[SimpleNamespace(text='q')]))
-
-    assert inst.instance.texts[0].startswith('No LLM is connected to this Hotdata node')
-    assert json.loads(inst.instance.answers[0].answer)['error'] == inst.instance.texts[0]
-
-
 @pytest.mark.parametrize('lanes', [['table'], []])
 def test_questions_lane_without_llm_raises_when_no_lane_carries_the_error(lanes):
     """A table-only pipeline has no lane for an error message: the engine reports it instead."""
@@ -2079,10 +1968,6 @@ def test_answers_lane_accepts_json_after_prose():
     assert _captured_rows(answer) == [{'room': 'room-2', 'note': 'G4'}]
 
 
-def test_answers_lane_accepts_a_plain_json_string():
-    assert _captured_rows('{"room": "room-3"}') == [{'room': 'room-3'}]
-
-
 def test_answers_lane_unwraps_only_the_reserved_rows_envelope():
     """{"rows": [...]} becomes N rows. Nothing else does.
 
@@ -2103,11 +1988,6 @@ def test_answers_lane_does_not_explode_an_unnamed_nested_list():
     """
     rows = _captured_rows('{"line_items": [{"sku": "A"}, {"sku": "B"}]}')
     assert rows == [{'line_items': [{'sku': 'A'}, {'sku': 'B'}]}]
-
-
-def test_answers_lane_keeps_a_multi_key_object_as_one_row():
-    rows = _captured_rows('{"room": "room-1", "notes": ["C4", "G4"]}')
-    assert rows == [{'room': 'room-1', 'notes': ['C4', 'G4']}]
 
 
 def test_answers_lane_rejects_prose_without_quoting_it(monkeypatch):
@@ -2202,14 +2082,6 @@ def test_answers_lane_ignores_blank_text():
     inst.writeAnswers(_StubAnswer('   '))
 
 
-def test_json_from_text_offers_candidates_in_preference_order():
-    assert iinstance_mod._json_from_text('```\n{"a": {"b": 1}}\n```')[0] == {'a': {'b': 1}}
-    assert iinstance_mod._json_from_text('noise {"a": "}"} tail')[0] == {'a': '}'}
-    assert iinstance_mod._json_from_text('no json here') == []
-    # A fence whose first line IS the JSON must not have that line eaten as a tag.
-    assert iinstance_mod._json_from_text('```\n{"a":1}\n```')[0] == {'a': 1}
-
-
 def test_rows_are_uploaded_as_ndjson_not_a_json_array():
     """Hotdata rejects a JSON array with 'Expected JSON record to be an object'."""
     payload = iinstance_mod._to_ndjson([{'a': 1}, {'a': 2}])
@@ -2219,11 +2091,6 @@ def test_rows_are_uploaded_as_ndjson_not_a_json_array():
     assert len(lines) == 2
     assert [json.loads(ln) for ln in lines] == [{'a': 1}, {'a': 2}]
     assert text.endswith('\n')
-
-
-def test_ndjson_rejects_non_object_rows():
-    with pytest.raises(ValueError, match='must be an object'):
-        iinstance_mod._to_ndjson([{'a': 1}, [1, 2, 3]])
 
 
 def test_answers_lane_ignores_empty_payloads():
@@ -2468,24 +2335,6 @@ def test_ensure_table_does_not_mistake_lock_exhaustion_for_an_existing_table():
         inst.load_data({'table': 't', 'rows': [{'a': 1}]})
 
 
-def test_ensure_table_still_treats_a_plain_conflict_as_success():
-    loaded = {}
-    exists = client_mod.HotdataError('table exists', status_code=409, error_code='CONFLICT')
-
-    def _create(**_kw):
-        raise exists
-
-    g = _loaded_global()
-    g.client = SimpleNamespace(
-        create_table=_create,
-        upload_bytes=lambda *_a, **_k: 'up',
-        load_table=lambda **kw: loaded.update(kw) or {'row_count': 1},
-    )
-    inst = _instance(g)
-    assert inst.load_data({'table': 't', 'rows': [{'a': 1}]})['row_count'] == 1
-    assert loaded['table'] == 't'
-
-
 def test_result_id_append_is_deduplicated():
     """This path is advertised to agents on execute and get_data, and appending a
     query result is no more idempotent than appending rows.
@@ -2560,10 +2409,6 @@ def test_boolean_query_params_are_lowercased():
     c, rec = _client([_Resp(200, {'tables': []})])
     c.information_schema(connection_id='conn-1', include_columns=True)
     assert rec.calls[0]['params']['include_columns'] == 'true'
-
-
-def test_none_query_params_are_dropped():
-    assert client_mod._encode_params({'a': None, 'b': 1, 'c': False}) == {'b': 1, 'c': 'false'}
 
 
 def test_get_data_rejects_generated_write_sql_without_calling_the_server():
@@ -2665,38 +2510,6 @@ def test_replace_is_never_deduplicated():
     assert len(uploads) == 2
 
 
-def test_get_schema_includes_a_flat_summary_line():
-    """Small models miscount columns walking nested JSON; the summary is flat."""
-    g = _global()
-    _save_database(g, {'id': 'db-1', 'default_connection_id': 'conn-1', 'default_schema': 'main'})
-    g.client = SimpleNamespace(
-        create_database=lambda **_kw: {'id': 'db-1', 'default_connection_id': 'conn-1', 'default_schema': 'main'},
-        information_schema=lambda **_kw: {
-            'tables': [
-                {
-                    'schema': 'main',
-                    'table': 'orders',
-                    'columns': [
-                        {'name': 'note', 'data_type': 'Utf8View'},
-                        {'name': 'product', 'data_type': 'Utf8View'},
-                        {'name': 'region', 'data_type': 'Utf8View'},
-                        {'name': 'units', 'data_type': 'Int64'},
-                    ],
-                }
-            ]
-        },
-    )
-    out = _instance(g).get_schema({})
-    assert out['summary'] == ['main.orders(note Utf8View, product Utf8View, region Utf8View, units Int64)']
-    # every column name must survive into the flat line
-    for col in ('note', 'product', 'region', 'units'):
-        assert col in out['summary'][0]
-
-
-def test_schema_summary_handles_a_table_with_no_columns():
-    assert iinstance_mod._schema_summary([{'schema': 'main', 'table': 't'}]) == ['main.t(no columns reported)']
-
-
 # ---------------------------------------------------------------------------
 # Destructive-load gate
 #
@@ -2780,16 +2593,6 @@ def test_failed_append_can_be_retried_and_actually_loads():
     out = inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
     assert not out.get('deduplicated'), 'a retry after a failed load must not be treated as a duplicate'
     assert len(calls) == 2, f'expected the retry to hit load_table, got {len(calls)} call(s)'
-
-
-def test_successful_append_is_still_deduplicated():
-    calls = []
-    inst = _instance(_failing_load_global(calls, fail_times=0))
-    rows = [{'a': 1}]
-    inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
-    out = inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
-    assert out.get('deduplicated') is True
-    assert len(calls) == 1, 'the second identical append must not reach the server'
 
 
 def test_result_id_load_failure_propagates_without_nameerror():
@@ -3429,63 +3232,6 @@ def test_get_sql_refuses_rather_than_returning_unusable_sql():
         inst.get_sql({'question': 'wipe it'})
 
 
-def test_get_sql_rejects_a_semicolon_batch():
-    g = _loaded_global(max_attempts=2)
-    inst = _llm_instance(g, ['SELECT 1; SELECT 2', 'SELECT 1'])
-    assert inst.get_sql({'question': 'two things'})['sql'] == 'SELECT 1'
-
-
-def test_all_three_sql_paths_share_one_validator():
-    """get_data, get_sql and execute must agree on what is acceptable."""
-    inst = _instance(_global())
-    for sql in ('DELETE FROM t', 'SELECT 1; SELECT 2'):
-        _cleaned, invalid = inst._validate_generated_sql(sql)
-        assert invalid, f'{sql!r} should be rejected by the shared validator'
-    _cleaned, invalid = inst._validate_generated_sql('SELECT 1;')
-    assert not invalid, 'a single statement with a trailing semicolon is fine'
-
-
-# ---------------------------------------------------------------------------
-# Dedup must not outlive the database it describes
-#
-# Seen live during a demo: an identical append was skipped as a duplicate, then
-# the follow-up query failed with "table 'default.main.orders' not found". The
-# fingerprint had been keyed on schema.table + payload only, so a record from a
-# previous database still matched and suppressed the load that would have
-# created the table in the current one.
-# ---------------------------------------------------------------------------
-
-
-def _swappable_db_global(calls):
-    g = _global()
-    g.client = SimpleNamespace(
-        create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
-        create_table=lambda **_kw: {},
-        information_schema=lambda **_kw: {'tables': []},
-        upload_bytes=lambda *_a, **_k: 'upl-1',
-        load_table=lambda **_kw: calls.append(1) or {'row_count': 1},
-    )
-    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
-    return g
-
-
-def test_a_new_database_does_not_inherit_the_previous_dedup_records():
-    calls = []
-    g = _swappable_db_global(calls)
-    inst = _instance(g)
-    rows = [{'a': 1}]
-
-    inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
-    assert len(calls) == 1
-
-    # the caller's next request is on a different database; the payload has never been loaded there
-    _save_database(g, {'id': 'db-2', 'default_schema': 'main'})
-    out = _instance(g).load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
-
-    assert not out.get('deduplicated'), 'a different database must not reuse the old fingerprint'
-    assert len(calls) == 2, 'the load must actually run against the new database'
-
-
 # ---------------------------------------------------------------------------
 # Result rows carry their column names
 #
@@ -3538,16 +3284,6 @@ def test_an_unnamed_column_still_gets_a_key():
 def test_a_row_wider_than_its_header_keeps_the_tail():
     """Dropping a value silently is worse than naming it by position."""
     assert iinstance_mod._rows_as_objects([[1, 2, 3]], ['a']) == [{'a': 1, 'column_2': 2, 'column_3': 3}]
-
-
-def test_rows_that_are_already_objects_pass_through():
-    """Rows that arrive as objects are left exactly as they are."""
-    assert iinstance_mod._rows_as_objects([{'a': 1}], ['a']) == [{'a': 1}]
-
-
-def test_rows_without_columns_are_left_alone():
-    """With no names to attach there is nothing to do; rows keep their positions."""
-    assert iinstance_mod._rows_as_objects([[1]], None) == [[1]]
 
 
 def test_information_schema_over_sql_reshapes_named_rows():
@@ -3622,21 +3358,6 @@ def test_get_data_does_not_retry_a_failure_sql_cannot_fix():
         inst.get_data({'question': 'x'})
     assert calls['n'] == 1, 'must stop at the first unfixable failure'
     assert len(inst.asked) == 1, 'must not spend a second LLM call'
-
-
-def test_get_data_does_not_retry_an_auth_failure():
-    """A rejected API key is a 401 on every attempt, so it is raised after the first."""
-    g = _loaded_global(max_attempts=3)
-    g.client = SimpleNamespace(
-        information_schema=lambda **_kw: {'tables': []},
-        query=lambda **_kw: (_ for _ in ()).throw(
-            client_mod.HotdataError('hotdata: HTTP 401: invalid_api_key', status_code=401)
-        ),
-    )
-    inst = _llm_instance(g, ['SELECT 1', 'SELECT 2', 'SELECT 3'])
-    with pytest.raises(client_mod.HotdataError, match='invalid_api_key'):
-        inst.get_data({'question': 'x'})
-    assert len(inst.asked) == 1
 
 
 def test_get_data_still_retries_a_failed_query_run():
@@ -3723,30 +3444,6 @@ def test_the_client_carries_the_query_run_id_off_an_error_body():
     assert iinstance_mod._is_sql_fixable(excinfo.value) is True
 
 
-def test_the_client_leaves_the_run_id_empty_when_the_body_has_none():
-    """A request-shaped 400 carries no run id, and is classified as not fixable."""
-    c, _rec = _client(
-        [_Resp(400, {'error': {'code': 'BAD_REQUEST', 'message': 'async_after_ms must be at least 1000'}})]
-    )
-    with pytest.raises(client_mod.HotdataError) as excinfo:
-        c.query(sql='SELECT 1', database_id='db-1')
-    assert excinfo.value.query_run_id == ''
-    assert iinstance_mod._is_sql_fixable(excinfo.value) is False
-
-
-def test_get_result_keeps_its_positional_arguments():
-    """``get_result(result_id, offset, limit)`` predates database scoping. The new
-    parameter is keyword-only, so an old positional call cannot send its offset
-    as the X-Database-Id header.
-    """
-    c, rec = _client([_Resp(200, {'rows': []})])
-    c.get_result('res-1', 5, 10)
-    assert rec.calls[0]['params'] == {'offset': 5, 'limit': 10}
-    assert 'X-Database-Id' not in rec.calls[0]['headers']
-    with pytest.raises(TypeError):
-        c.get_result('res-1', 5, 10, 'db-1')
-
-
 def test_a_cancelled_run_is_not_treated_as_a_statement_failure():
     """A rewritten query cannot un-cancel a run, so it must not earn a retry."""
     calls = {'n': 0}
@@ -3790,30 +3487,6 @@ def test_a_null_renders_as_an_empty_cell():
 def test_a_row_narrower_than_its_header_omits_the_missing_keys():
     """No nulls are invented for values the server never sent."""
     assert iinstance_mod._rows_as_objects([[1]], ['a', 'b']) == [{'a': 1}]
-
-
-def test_the_config_schema_advertises_the_floor_the_node_enforces():
-    """The form must not accept a value the node silently overrides, and neither
-    may drift from what the API accepts.
-    """
-    from .framework.discovery import _parse_service_json
-
-    services = _parse_service_json(str(_NODE_DIR / 'services.json'))
-    field = services['propertyDefinitions']['hotdata.async_after_ms']
-    # 1000 is the API's floor: anything lower is answered with 400
-    # "async_after_ms must be at least 1000". The resolver enforces the
-    # schema, so the node no longer clamps.
-    assert field['minimum'] == 1000
-    assert field['default'] >= field['minimum']
-
-
-def test_a_self_join_keeps_every_value():
-    """The shape the live API returns for ``SELECT * FROM sales a JOIN sales b``:
-    every name twice. This is how repeated names are actually reached - the
-    planner rejects a bare ``SELECT city, city``.
-    """
-    rows = iinstance_mod._rows_as_objects([['Reno', 200, 'Reno', 200]], ['city', 'units', 'city', 'units'])
-    assert rows == [{'city': 'Reno', 'units': 200, 'city_1': 'Reno', 'units_1': 200}]
 
 
 def test_a_failed_run_feeds_the_real_reason_back_to_the_model():

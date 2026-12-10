@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Live regression tests for the vector-store write paths: store_postgres on PostgreSQL, rocketride_vector on its door.
+"""Live regression tests for store_postgres's write paths on PostgreSQL.
 
 store_postgres keeps its own pgvector SQL in the engine, so its driver runs
 here against a real database: the built engine and RR_TEST_PG_DSN pointing to
@@ -11,15 +11,12 @@ a pgvector database. Each test uses a unique table; no existing data is
 modified. The Doc models and DocumentStoreBase are real, including their
 schema row.
 
-rocketride_vector has no SQL in the engine any more (R7): its Store calls the
-instance's vector door, and the server's vector backend runs the statements.
-Its write-path regressions (an object's chunk 0 starts it over and nothing
-else does, #1986; the tools page past their caps) therefore run end to end
-through a running server, with the rig of test_rocketride_vector_tools_live.py,
-opt-in as that file is (ROCKETRIDE_URI named and RR_TEST_LIVE_SERVER=1). Nothing there holds a DSN.
+rocketride_vector has no SQL in the engine any more (R7): its write paths
+(#1986, the tool page caps) are the server's vector backend, tested in
+packages/ai/tests/ai/egress/doors/test_vector.py.
 
-Set RR_REQUIRE_DB_TESTS=1 to fail instead of skip when dependencies, the
-database or the server are unavailable.
+Set RR_REQUIRE_DB_TESTS=1 to fail instead of skip when dependencies or the
+database are unavailable.
 """
 
 import importlib.util
@@ -27,14 +24,10 @@ import os
 import sys
 import types
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
 from uuid import uuid4
 
 import pytest
 
-from .test_rocketride_vector_tools_live import _ENABLED as _DOOR_ENABLED
-from .test_rocketride_vector_tools_live import _unit_vec
-from .test_rocketride_vector_tools_live import rig  # noqa: F401 - the door tests' fixture
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -80,17 +73,13 @@ class _DirectLogin:
         return connection
 
 
-# One xdist worker runs every module that creates tables in the RR_TEST_PG_DSN
-# database or writes the shared door collections.
+# One xdist worker runs every module that creates tables in the RR_TEST_PG_DSN database.
 pytestmark = pytest.mark.xdist_group('rocketride_pg_live')
 
 
 @pytest.fixture(params=['store_postgres'])
 def store_env(monkeypatch):
-    """Load store_postgres's driver and real schema against an isolated table.
-
-    rocketride_vector has no engine-side driver to load: its cases are the door tests below.
-    """
+    """Load store_postgres's driver and real schema against an isolated table."""
     if _REQUIRED:
         import rocketlib  # noqa: F401
         import psycopg2
@@ -164,14 +153,9 @@ def _rows(conn, table):
         return cur.fetchall()
 
 
-@pytest.mark.parametrize(
-    'metadata',
-    [{}, {'signature': 'test-signature', 'extraField': 'ignored'}],
-    ids=['default-signature', 'signature-and-extra'],
-)
-def test_real_metadata_and_schema_row_can_be_written(store_env, metadata):
+def test_real_metadata_and_schema_row_can_be_written(store_env):
     store, raw, table = store_env
-    doc = _doc(**metadata)
+    doc = _doc(signature='test-signature', extraField='ignored')
     assert 'signature' in doc.metadata.model_dump()
     store.addChunks([doc])
     assert _rows(raw, table) == [('a', 0, 'original')]
@@ -225,22 +209,6 @@ def test_empty_batch_does_not_create_a_collection(store_env):
     with raw.cursor() as cur:
         cur.execute('SELECT to_regclass(%s)', (table,))
         assert cur.fetchone()[0] is None
-
-
-def test_listing_skips_the_schema_row_and_deleted_documents(store_env):
-    """The listing holds documents only: not the store's schema row, not soft-deleted ones (#2587).
-
-    rocketride_vector's listing is the server's now; its round trip in
-    test_rocketride_vector_tools_live.py checks the same through the tools.
-    """
-    store, _, _ = store_env
-    other = _doc('b')
-    other.metadata.parent = '/other'
-    store.addChunks([_doc(), other])
-    store.markDeleted(['b'])
-
-    # No None key for the schema row, and the soft-deleted document is gone.
-    assert store.getPaths() == {'/test': 'a'}
 
 
 def _tool(store):
@@ -299,121 +267,6 @@ def test_objdir_tool_pages_past_one_thousand_paths(store_env):
     paths = []
     for offset, expected_size in [(0, 1000), (1000, 5), (1005, 0)]:
         result = tool.objdir({'offset': offset, 'limit': 1000000})
-        assert result['success'] is True
-        assert len(result['paths']) == expected_size
-        paths.extend(result['paths'].items())
-
-    assert paths == [(f'/path-{i:04d}', f'obj-{i:04d}') for i in range(1005)]
-
-
-# ==== rocketride_vector: the same regressions through the vector door =================
-
-#: The collection the door tests write, apart from the tools file's.
-DOOR_TABLE = 'rr_vec_writes_e2e'
-
-
-def _door(test):
-    """Mark a door test: async, and opt-in as test_rocketride_vector_tools_live.py is (it writes the server's databases)."""
-    skip = pytest.mark.skipif(
-        not _DOOR_ENABLED,
-        reason='set ROCKETRIDE_URI to a test server and RR_TEST_LIVE_SERVER=1 to run (the nodes:test bracket sets both)',
-    )
-    return skip(pytest.mark.asyncio(test))
-
-
-def _door_chunks(object_id: str, chunk_ids, content: str = 'original', parent: str = '/test') -> List[Dict[str, Any]]:
-    """Upsert documents for one object: one per chunk id, each numbered explicitly, one embedding for all."""
-    return [
-        {
-            'content': f'{content} {chunk_id}',
-            'object_id': object_id,
-            'metadata': {'parent': parent, 'chunkId': chunk_id},
-            'embedding': _unit_vec(1),
-            'embedding_model': 'test-model',
-        }
-        for chunk_id in chunk_ids
-    ]
-
-
-async def _door_rows(call, object_id: str) -> List[Tuple[int, str]]:
-    """Every chunk of one object as ``(chunkId, content)``, read page by page through the get tool."""
-    rows: List[Tuple[int, str]] = []
-    offset = 0
-    while True:
-        page = await call('get', object_id=object_id, offset=offset)
-        if not page.get('success'):
-            return rows
-        rows.extend((chunk['chunkId'], chunk['content']) for chunk in page['chunks'])
-        if not page['has_more']:
-            return rows
-        offset += len(page['chunks'])
-
-
-async def _door_call(door_rig, **options):
-    """An emptied DOOR_TABLE and the tool caller of a pipeline that may write it."""
-    start, empty = door_rig
-    await empty(collection=DOOR_TABLE, **options)
-    return await start(allow_write=True, collection=DOOR_TABLE, **options)
-
-
-@_door
-async def test_door_replacement_preserves_other_documents(rig):  # noqa: F811 - rig is the imported fixture
-    call = await _door_call(rig)
-    await call('upsert', documents=_door_chunks('a', [0, 1]) + _door_chunks('b', [0]))
-
-    await call('upsert', documents=_door_chunks('a', [0], content='replacement'))
-
-    assert await _door_rows(call, 'a') == [(0, 'replacement 0')]
-    assert await _door_rows(call, 'b') == [(0, 'original 0')]
-
-
-@_door
-async def test_door_keeps_every_flush_of_one_object(rig):  # noqa: F811 - rig is the imported fixture
-    """An object written in flushes of 64 chunks keeps all of them; only chunk 0 starts it over (#1986).
-
-    The door's upsert replaces only the objects whose chunk 0 the batch holds,
-    as the engine-side driver did: a later flush adds to the object.
-    """
-    call = await _door_call(rig)
-    for flush in (range(0, 64), range(64, 128), range(128, 153)):
-        assert (await call('upsert', documents=_door_chunks('big', flush)))['success'] is True
-
-    assert [chunk_id for chunk_id, _ in await _door_rows(call, 'big')] == list(range(153))
-
-    await call('upsert', documents=_door_chunks('big', [0, 1], content='again'))
-    assert await _door_rows(call, 'big') == [(0, 'again 0'), (1, 'again 1')]
-
-
-@_door
-async def test_door_get_tool_pages_past_one_hundred_chunks(rig):  # noqa: F811 - rig is the imported fixture
-    """The tool cap leaves later chunks accessible. Repeated chunk ids are not sent: the upsert tool refuses them in one call."""
-    call = await _door_call(rig)
-    await call('upsert', documents=_door_chunks('a', list(reversed(range(205))), content='chunk'))
-
-    chunks = []
-    for offset, expected_size in [(0, 100), (100, 100), (200, 5), (205, 0)]:
-        result = await call('get', object_id='a', offset=offset, limit=1000000)
-        assert result['success'] is True
-        assert len(result['chunks']) == expected_size
-        assert (result['total'], result['offset'], result['has_more']) == (205, offset, offset + 100 < 205)
-        chunks.extend(result['chunks'])
-
-    assert [chunk['chunkId'] for chunk in chunks] == list(range(205))
-    assert [chunk['content'] for chunk in chunks] == [f'chunk {i}' for i in range(205)]
-
-
-@_door
-async def test_door_objdir_tool_pages_past_one_thousand_paths(rig):  # noqa: F811 - rig is the imported fixture
-    """Capped path listings have stable pages independent of insertion order."""
-    call = await _door_call(rig)
-    docs = []
-    for i in reversed(range(1005)):
-        docs.extend(_door_chunks(f'obj-{i:04d}', [0], parent=f'/path-{i:04d}'))
-    assert (await call('upsert', documents=docs))['count'] == 1005
-
-    paths = []
-    for offset, expected_size in [(0, 1000), (1000, 5), (1005, 0)]:
-        result = await call('objdir', offset=offset, limit=1000000)
         assert result['success'] is True
         assert len(result['paths']) == expected_size
         paths.extend(result['paths'].items())

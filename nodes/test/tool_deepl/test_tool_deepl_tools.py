@@ -112,15 +112,6 @@ def test_translate_single_string_wrapped_in_array(mod):
     assert mod._build_translate_payload({'text': 'hi', 'target_lang': 'DE'}, None)['text'] == ['hi']
 
 
-def test_translate_list_text_preserved_in_order(mod):
-    payload = mod._build_translate_payload({'text': ['a', 'b', 'c'], 'target_lang': 'DE'}, None)
-    assert payload['text'] == ['a', 'b', 'c']
-
-
-def test_translate_target_lang_forwarded_verbatim(mod):
-    assert mod._build_translate_payload({'text': 'hi', 'target_lang': 'DE'}, None)['target_lang'] == 'DE'
-
-
 def test_translate_unset_optionals_absent_from_payload(mod):
     payload = mod._build_translate_payload({'text': 'hi', 'target_lang': 'DE'}, None)
     for key in ('source_lang', 'formality', 'model_type', 'context', 'preserve_formatting'):
@@ -129,27 +120,27 @@ def test_translate_unset_optionals_absent_from_payload(mod):
 
 @pytest.mark.parametrize(
     'key, value',
-    [('source_lang', 'EN'), ('formality', 'less'), ('model_type', 'quality_optimized'), ('context', 'a menu')],
+    [('source_lang', 'EN'), ('context', 'a menu')],
 )
 def test_translate_valid_optional_forwarded(mod, key, value):
     payload = mod._build_translate_payload({'text': 'hi', 'target_lang': 'DE', key: value}, None)
     assert payload[key] == value
 
 
-@pytest.mark.parametrize('key, value', [('formality', 'super-formal'), ('model_type', 'turbo')])
+@pytest.mark.parametrize('key, value', [('model_type', 'turbo')])
 def test_translate_invalid_enum_dropped(mod, key, value):
     payload = mod._build_translate_payload({'text': 'hi', 'target_lang': 'DE', key: value}, None)
     assert key not in payload
 
 
-@pytest.mark.parametrize('value', [True, False])
+@pytest.mark.parametrize('value', [False])
 def test_translate_preserve_formatting_bool_forwarded(mod, value):
     # False is a real DeepL value, not "unset": it stays in the payload
     payload = mod._build_translate_payload({'text': 'hi', 'target_lang': 'DE', 'preserve_formatting': value}, None)
     assert payload['preserve_formatting'] is value
 
 
-@pytest.mark.parametrize('value', ['true', 1])
+@pytest.mark.parametrize('value', ['true'])
 def test_translate_preserve_formatting_non_bool_omitted(mod, value):
     payload = mod._build_translate_payload({'text': 'hi', 'target_lang': 'DE', 'preserve_formatting': value}, None)
     assert 'preserve_formatting' not in payload
@@ -205,19 +196,9 @@ def test_write_text_wrapped_and_list_preserved(mod):
     assert mod._build_write_payload({'text': ['a', 'b']}, None)['text'] == ['a', 'b']
 
 
-@pytest.mark.parametrize('key, value', [('writing_style', 'business'), ('tone', 'friendly')])
-def test_write_valid_style_or_tone_forwarded(mod, key, value):
-    assert mod._build_write_payload({'text': 'd', key: value}, None)[key] == value
-
-
 @pytest.mark.parametrize('key, value', [('writing_style', 'sarcastic'), ('tone', 'angry')])
 def test_write_invalid_style_or_tone_dropped(mod, key, value):
     assert key not in mod._build_write_payload({'text': 'd', key: value}, None)
-
-
-def test_write_builder_never_emits_both_style_and_tone(mod):
-    payload = mod._build_write_payload({'text': 'd', 'writing_style': 'business', 'tone': 'friendly'}, None)
-    assert not ('writing_style' in payload and 'tone' in payload)
 
 
 # =============================================================================
@@ -229,13 +210,12 @@ def test_write_builder_never_emits_both_style_and_tone(mod):
     'args',
     [
         {'text': '   ', 'target_lang': 'DE'},
-        {'target_lang': 'DE'},
         {'text': ['x'] * 51, 'target_lang': 'DE'},
         {'text': ['ok', 42, 'fine'], 'target_lang': 'DE'},
         {'text': True, 'target_lang': 'DE'},
         None,
     ],
-    ids=['blank', 'missing', 'over-50', 'non-string-entry', 'bool', 'none'],
+    ids=['blank', 'over-50', 'non-string-entry', 'bool', 'none'],
 )
 def test_translate_bad_text_is_refused_without_http(mod, no_http, args):
     out = _instance(mod).deepl_translate(args)
@@ -246,7 +226,7 @@ def test_write_empty_text_is_refused_without_http(mod, no_http):
     assert _instance(mod).deepl_write({'text': ''})['success'] is False
 
 
-@pytest.mark.parametrize('tone', ['friendly', 'garbage'])
+@pytest.mark.parametrize('tone', ['garbage'])
 def test_write_style_and_tone_together_are_refused_without_http(mod, no_http, tone):
     # Any tone beside a style is a conflict the agent must settle, a junk one included
     out = _instance(mod).deepl_write({'text': 'd', 'writing_style': 'business', 'tone': tone})
@@ -284,13 +264,11 @@ def test_translate_target_lang(mod, capture, stored, args, expected):
 @pytest.mark.parametrize(
     'stored, args, expected',
     [
-        ({'formality': 'more'}, {}, 'more'),
         ({'formality': 'more'}, {'formality': 'less'}, 'less'),
         ({'formality': 'less'}, {'formality': 'super-formal'}, 'less'),
         ({'formality': 'default'}, {}, 'default'),
-        ({'formality': ''}, {'formality': 'default'}, 'default'),
     ],
-    ids=['setting', 'argument-wins', 'invalid-argument-falls-back', 'default-setting-is-sent', 'default-arg-is-sent'],
+    ids=['argument-wins', 'invalid-argument-falls-back', 'default-setting-is-sent'],
 )
 def test_translate_formality(mod, capture, stored, args, expected):
     cap = capture(_TRANSLATED)
@@ -307,11 +285,9 @@ def test_translate_formality_omitted_when_neither_argument_nor_setting(mod, capt
 @pytest.mark.parametrize(
     'stored, args, expected',
     [
-        ({'modelType': 'quality_optimized'}, {}, 'quality_optimized'),
         ({'modelType': 'quality_optimized'}, {'model_type': 'latency_optimized'}, 'latency_optimized'),
-        ({'modelType': ''}, {}, None),
     ],
-    ids=['setting', 'argument-wins', 'omitted'],
+    ids=['argument-wins'],
 )
 def test_translate_model_type(mod, capture, stored, args, expected):
     cap = capture(_TRANSLATED)

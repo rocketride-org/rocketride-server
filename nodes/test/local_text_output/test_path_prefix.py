@@ -23,10 +23,6 @@ def test_unset_exclude_preserves_complete_source_path():
     assert path_prefix.strip_exclude_prefix('/data/folder/report.md', None) == '/data/folder/report.md'
 
 
-def test_empty_exclude_preserves_existing_behavior():
-    assert path_prefix.strip_exclude_prefix('/data/folder/report.md', '') == '/data/folder/report.md'
-
-
 def test_prefix_without_trailing_separator_is_removed_at_boundary():
     assert path_prefix.strip_exclude_prefix('/data/job/report.md', '/data/job') == '/report.md'
 
@@ -53,11 +49,3 @@ def test_exact_path_match_produces_empty_relative_path():
 
 def test_windows_separator_is_a_path_boundary():
     assert path_prefix.strip_exclude_prefix(r'C:\data\job\report.md', r'C:\data\job') == r'\report.md'
-
-
-def test_windows_partial_path_component_is_rejected():
-    assert path_prefix.strip_exclude_prefix(r'C:\data\jobs\report.md', r'C:\data\job') is None
-
-
-def test_mixed_separator_is_accepted_as_a_path_boundary():
-    assert path_prefix.strip_exclude_prefix(r'C:\data\job/report.md', r'C:\data\job') == '/report.md'

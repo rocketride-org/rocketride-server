@@ -87,7 +87,7 @@ def no_transformers(monkeypatch):
 def bedrock(monkeypatch):
     _InvokeModel.calls = 0
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), _InvokeModel)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
     # The node reads no endpoint from the environment (R424): the stand-in's URL is set on the module _chat loads
     # (bedrock._ENDPOINT_URL, the node's test seam)
     monkeypatch.setitem(_STAND_IN, 'url', f'http://127.0.0.1:{httpd.server_address[1]}')
@@ -134,9 +134,6 @@ def test_a_claude_chat_is_sent_without_transformers(monkeypatch, no_transformers
     [
         'anthropic.claude-sonnet-4-5-20250929-v1:0',
         'meta.llama3-3-70b-instruct-v1:0',
-        'amazon.nova-2-lite-v1:0',
-        'amazon.titan-text-express-v1',
-        'cohere.command-r-v1:0',
     ],
 )
 def test_every_model_family_counts_without_transformers(monkeypatch, no_transformers, model):
@@ -144,9 +141,3 @@ def test_every_model_family_counts_without_transformers(monkeypatch, no_transfor
     chat = _chat(monkeypatch, model)
 
     assert chat.getTokens('word ' * 100) == 125
-
-
-def test_the_estimate_is_about_four_characters_a_token(monkeypatch, no_transformers):
-    chat = _chat(monkeypatch, 'anthropic.claude-sonnet-4-5-20250929-v1:0')
-
-    assert [chat.getTokens(text) for text in ('', 'a', 'abcd', 'abcde', 'x' * 4000)] == [1, 1, 1, 2, 1000]

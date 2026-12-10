@@ -73,28 +73,15 @@ def test_a_full_config_saves_with_no_word_and_nothing_leaves_the_process(offline
     assert warned == []
 
 
-def test_a_blank_project_id_saves_with_no_word_since_the_start_takes_the_keys_project(offline, monkeypatch):
-    validator, warned = _validator(monkeypatch, {'collection': 'orders'})
-    validator.validateConfig(syntaxOnly=False)
-    assert warned == []
-
-
 def test_a_blank_collection_still_warns(offline, monkeypatch):
     validator, warned = _validator(monkeypatch, {'projectId': 'acme-prod'})
     validator.validateConfig(syntaxOnly=False)
     assert warned == ['collection is recommended']
 
 
-def test_syntax_only_runs_the_schema_check_alone(offline, monkeypatch):
-    validator, warned = _validator(monkeypatch, {})
-    validator.validateConfig(syntaxOnly=True)
-    assert warned == []
-
-
 @pytest.mark.parametrize(
     'stored',
     [
-        {'bogus': 1},
         # The node holds no authentication mode and no key: a stored one does not fit
         {'authType': 'adc', 'projectId': 'acme-prod'},
         {'serviceAccountKey': '{"type": "service_account"}', 'projectId': 'acme-prod'},

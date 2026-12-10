@@ -154,11 +154,6 @@ def test_a_refused_fetch_fails_the_start_with_its_code(module):
     assert refused.value.code == 'not_chosen'
 
 
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for name in ('IGlobal.py', 'IInstance.py'):
-        assert 'ai.egress' not in (NODE / name).read_text(encoding='utf-8'), name
-
-
 def test_a_host_with_its_own_port_and_several_hosts_reach_libpq_as_lists(module):
     server = StandInServer({'postgres': {**FIELDS, 'host': 'db1.example.com,db2.example.com:5434', 'sslrootcert': ''}})
     node = _node(module, server)

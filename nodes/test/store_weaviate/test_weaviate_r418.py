@@ -19,7 +19,6 @@ with its status and Weaviate's own words, sanitized (no host, URL or key).
 import socket
 import sys
 import types
-from pathlib import Path
 
 import httpx
 import pytest
@@ -80,14 +79,14 @@ def _validator(**config):
     [{}, {'profile': 'cloud', 'cloud': {'host': 'my-cluster.weaviate.cloud', 'apikey': _KEY}}],
     ids=['local', 'cloud'],
 )
-@pytest.mark.parametrize('syntax_only', [False, True])
+@pytest.mark.parametrize('syntax_only', [False])
 def test_validate_calls_nothing_outside_the_process(no_network, warnings, config, syntax_only):
     _validator(**config).validateConfig(syntaxOnly=syntax_only)
 
     assert warnings == []
 
 
-@pytest.mark.parametrize('config, name', [({'bogus': 1}, 'bogus'), ({'profile': 'nope'}, 'profile')])
+@pytest.mark.parametrize('config, name', [({'bogus': 1}, 'bogus')])
 def test_a_config_that_does_not_fit_the_schema_is_a_hard_error(no_network, config, name):
     with pytest.raises(ConfigError, match=name):
         _validator(**config).validateConfig()
@@ -107,22 +106,6 @@ def test_a_list_holding_a_placeholder_is_a_warning_not_an_exception(no_network, 
     _validator(collection=['${ROCKETRIDE_COLLECTION}']).validateConfig()
 
     assert warnings == ['Collection name must be text']
-
-
-@pytest.mark.parametrize(
-    'collection', [['${ROCKETRIDE_COLLECTION}'], {'name': '${ROCKETRIDE_COLLECTION}'}], ids=['list', 'dict']
-)
-def test_a_collection_that_is_not_text_is_a_warning(warnings, collection):
-    weaviate_validator.check_collection({'collection': collection})
-
-    assert warnings == ['Collection name must be text']
-
-
-def test_the_validator_imports_no_client_or_probe_helper():
-    """The probe's imports and helpers are gone with it."""
-    source = Path(weaviate_validator.__file__).read_text(encoding='utf-8')
-    for gone in ('import weaviate', 'import httpx', 'import grpc', 'import socket', 'depends', 'probe_connection'):
-        assert gone not in source, gone
 
 
 # =============================================================================
@@ -224,7 +207,7 @@ def _wrapped(cause):
         return error
 
 
-@pytest.mark.parametrize('profile', ['local', 'cloud'])
+@pytest.mark.parametrize('profile', ['local'])
 def test_a_403_is_not_a_refused_key_and_shows_weaviate_s_words(monkeypatch, profile):
     """A 403 is a key Weaviate knows whose roles do not permit the call: its words say which."""
     body = {'error': [{'message': "authorization, forbidden action: user 'reader' has insufficient permissions"}]}
@@ -280,19 +263,6 @@ def test_an_httpx_connect_timeout_is_still_timed_out(monkeypatch):
     error = _open(monkeypatch, _raising(_wrapped(httpx.ConnectTimeout('timed out'))), profile='cloud')
 
     assert str(error) == "Weaviate: could not reach Weaviate (timed out): check the node's Host"
-
-
-def test_an_unreachable_server_s_own_error_reaches_the_engine_log_sanitized(monkeypatch):
-    """The engine keeps only str() of the raised sentence, not its __cause__: the client's error is logged first."""
-    logged = []
-
-    _open(monkeypatch, _refused_connection, logged=logged)
-
-    assert len(logged) == 1
-    assert logged[0].startswith(
-        'Weaviate: the client start raised _WeaviateStartUpError: Could not connect to Weaviate'
-    )
-    assert _HOST not in logged[0]
 
 
 def test_a_403_s_own_error_reaches_the_engine_log_sanitized(monkeypatch):

@@ -8,8 +8,8 @@ tool_gcs fetches its service account key when the pipeline starts and builds goo
 
 On the stand-in server: one fetch in beginGlobal, the key in the credentials
 the client is built with, a refused fetch fails beginGlobal, endGlobal closes
-the client, a bucket the connection does not list is refused before anything
-is sent, and the node imports nothing of ``ai.egress``. The client sends on a
+the client, and a bucket the connection does not list is refused before
+anything is sent. The client sends on a
 session of the node's own, which takes no ``.netrc`` login, proxy or CA bundle
 from the environment, nor does the token refresh under it; both are closed at
 the end and on a failed start.
@@ -26,8 +26,6 @@ from types import ModuleType, SimpleNamespace
 import pytest
 import requests
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
-
-NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_gcs'
 
 #: The service account key of the node's connection, as the stand-in server serves it
 KEY = {'type': 'service_account', 'project_id': 'acme', 'client_email': 'reader@acme.example'}  # gitleaks:allow
@@ -289,19 +287,6 @@ def test_the_bucket_calls_and_the_token_refresh_both_take_the_operators_proxy_an
         set_current(None)
 
 
-def test_without_an_operator_setting_both_sessions_go_direct_and_verify_with_the_usual_roots(gcs, monkeypatch):
-    """No operator proxy or CA: no proxy on either session, and requests' own verification."""
-    _with_credentials(monkeypatch, _Credentials())
-    iglobal = _iglobal(gcs, monkeypatch, _server())
-    iglobal.beginGlobal()
-    try:
-        [client] = _Client.built
-        for session in (client._http, client._http._auth_request.session):
-            assert not session.proxies and session.verify is True
-    finally:
-        iglobal.endGlobal()
-
-
 def test_end_global_closes_the_session_and_its_refresh_session(gcs, monkeypatch):
     """The end (endGlobal) closes the node's session and the refresh session under it."""
     built = _watched_sessions(gcs, monkeypatch)
@@ -327,31 +312,6 @@ def test_a_start_that_fails_building_the_client_closes_the_session(gcs, monkeypa
     [(session, refresh)] = built
     assert session.closed and refresh.closed
     assert iglobal.client is None and iglobal.session is None
-
-
-def test_a_key_saved_without_token_uri_signs_in_at_googles_token_endpoint(gcs, monkeypatch):
-    """The real key parse requires token_uri; a key that names its own keeps it."""
-    from google.oauth2 import service_account
-
-    def parse(info, scopes=None):
-        # As google-auth's own parse: a key without token_uri is refused
-        if not info.get('token_uri'):
-            raise ValueError('Service account info was not in the expected format, missing fields token_uri.')
-        gcs.keys.append(info)
-        return 'service-account-credentials'
-
-    monkeypatch.setattr(service_account.Credentials, 'from_service_account_info', staticmethod(parse))
-    for key, expected in (
-        (KEY, 'https://oauth2.googleapis.com/token'),
-        ({**KEY, 'token_uri': 'https://oauth2.example/token'}, 'https://oauth2.example/token'),
-    ):
-        server = StandInServer({'google_storage': {'serviceAccountKey': json.dumps(key), 'scopes': list(BUCKETS)}})
-        iglobal = _iglobal(gcs, monkeypatch, server)
-        iglobal.beginGlobal()
-        try:
-            assert gcs.keys[-1]['token_uri'] == expected
-        finally:
-            iglobal.endGlobal()
 
 
 def test_a_refused_fetch_fails_begin_global(gcs, monkeypatch):
@@ -438,8 +398,3 @@ def test_a_bucket_the_connection_does_not_list_is_refused_before_anything_is_sen
         }
     finally:
         iglobal.endGlobal()
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in NODE.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name

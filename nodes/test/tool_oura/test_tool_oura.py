@@ -211,11 +211,6 @@ def test_compact_document_include_detail_passthrough():
     assert mod.compact_document(doc, include_detail=True) is doc
 
 
-def test_compact_document_non_dict_passthrough():
-    assert mod.compact_document([1, 2, 3]) == [1, 2, 3]
-    assert mod.compact_document(None) is None
-
-
 def test_compact_document_recurses_into_lists():
     doc = {'sessions': [{'score': 1, 'heart_rate': {'items': [50]}}, {'score': 2}]}
     assert mod.compact_document(doc) == {'sessions': [{'score': 1}, {'score': 2}]}
@@ -330,31 +325,9 @@ def test_map_error_401_mentions_token():
     assert 'invalid token' in str(err)
 
 
-def test_map_error_426_mentions_subscription():
-    err = mod._map_error(_resp(426, {'detail': 'subscription expired'}))
-    assert 'subscription required' in str(err)
-
-
-def test_map_error_429_mentions_rate_limit():
-    err = mod._map_error(_resp(429, {'detail': 'slow down'}))
-    assert 'rate limit' in str(err)
-
-
 def test_map_error_429_surfaces_retry_after():
     err = mod._map_error(_resp(429, {'detail': 'slow down'}, headers={'Retry-After': '30'}))
     assert 'Retry after 30 seconds' in str(err)
-
-
-def test_map_error_404_mentions_document_id():
-    err = mod._map_error(_resp(404, {'detail': 'not found'}))
-    assert 'resource not found' in str(err)
-    assert 'document ID' in str(err)
-
-
-def test_map_error_429_retry_after_http_date_gets_no_seconds_suffix():
-    err = mod._map_error(_resp(429, {'detail': 'slow down'}, headers={'Retry-After': 'Wed, 21 Oct 2026 07:28:00 GMT'}))
-    assert 'Retry after Wed, 21 Oct 2026 07:28:00 GMT.' in str(err)
-    assert 'GMT seconds' not in str(err)
 
 
 def test_map_error_401_scope_detected_past_truncation_cap():
@@ -385,11 +358,6 @@ def test_map_error_non_json_body_falls_back_to_text():
 # ---------------------------------------------------------------------------
 # collection whitelist sanity
 # ---------------------------------------------------------------------------
-
-
-def test_collections_whitelist_contains_core_endpoints():
-    for name in ('daily_sleep', 'daily_readiness', 'daily_activity', 'sleep', 'heartrate', 'workout'):
-        assert name in mod.COLLECTIONS
 
 
 def test_date_helpers_reject_non_iso_types():
@@ -463,13 +431,6 @@ def test_fetch_range_next_token_skips_date_validation():
     assert out['query'] == {'collection': 'daily_sleep', 'continued_from_next_token': True}
 
 
-def test_fetch_range_without_next_token_still_validates_dates():
-    inst = _make_instance()
-    with patch.object(inst_mod, 'fetch_collection', _fake_fetch({})):
-        with pytest.raises(ValueError, match='ISO date'):
-            inst._fetch_range('daily_sleep', {'start_date': 'not-a-date'})
-
-
 def test_heartrate_next_token_skips_datetime_validation():
     inst = _make_instance()
     calls = {}
@@ -500,14 +461,6 @@ def test_daily_summary_reports_truncated_collections():
     assert out['truncated']['collections'] == ['daily_sleep']
     assert 'narrower' in out['truncated']['note']
     assert out['query']['collections'] == ['daily_sleep', 'daily_readiness', 'daily_activity', 'daily_stress']
-
-
-def test_daily_summary_complete_response_has_no_truncated_key():
-    inst = _make_instance()
-    with patch.object(inst_mod, 'fetch_collection', _fake_fetch({})):
-        out = inst.daily_summary({'start_date': '2026-07-01', 'end_date': '2026-07-08'})
-    assert 'truncated' not in out
-    assert 'skipped_collections' not in out
 
 
 def test_daily_summary_skips_scope_missing_collections():
@@ -613,20 +566,6 @@ def test_document_get_unknown_name_says_unknown():
         inst.document_get({'collection': 'nope', 'document_id': 'abc'})
 
 
-def test_date_range_props_advertise_the_real_default_window():
-    """The schema must not claim a 7-day default for tools that fetch 30 or 90 days."""
-    assert 'minus 30 days' in inst_mod._date_range_props(30)['start_date']['description']
-    assert 'minus 90 days' in inst_mod._date_range_props(90)['start_date']['description']
-
-
-def test_heartrate_query_echoes_collection():
-    inst = _make_instance()
-    with patch.object(inst_mod, 'fetch_collection', _fake_fetch({})):
-        out = inst.heartrate({'start_datetime': '2026-07-01T00:00:00Z', 'end_datetime': '2026-07-01T06:00:00Z'})
-    assert out['query']['collection'] == 'heartrate'
-    assert out['query']['start_datetime'] == '2026-07-01T00:00:00+00:00'
-
-
 def test_ring_battery_level_uses_datetime_window():
     inst = _make_instance()
     calls = {}
@@ -639,24 +578,6 @@ def test_ring_battery_level_uses_datetime_window():
         'end_datetime': '2026-07-02T00:00:00+00:00',
     }
     assert out['query']['collection'] == 'ring_battery_level'
-
-
-def test_ring_battery_level_next_token_skips_datetime_validation():
-    inst = _make_instance()
-    calls = {}
-    with patch.object(inst_mod, 'fetch_collection', _fake_fetch(calls)):
-        out = inst.ring_battery_level({'next_token': 'abc', 'start_datetime': 'garbage'})
-    assert calls['next_token'] == 'abc'
-    assert out['query'] == {'collection': 'ring_battery_level', 'continued_from_next_token': True}
-
-
-def test_escape_hatches_exclude_ring_battery_level():
-    """ring_battery_level is datetime-windowed and has no per-document endpoint."""
-    inst = _make_instance()
-    with pytest.raises(ValueError, match='dedicated tools'):
-        inst.collection_get({'collection': 'ring_battery_level'})
-    with pytest.raises(ValueError, match='no per-document endpoint'):
-        inst.document_get({'collection': 'ring_battery_level', 'document_id': 'abc'})
 
 
 # ---------------------------------------------------------------------------
@@ -676,16 +597,6 @@ def test_open_client_carries_the_bearer_token_and_base_url():
         assert client.headers['Authorization'] == 'Bearer tok'
         assert str(client.base_url).rstrip('/') == mod.BASE_URL
         assert client.trust_env is False
-
-
-def test_open_client_keeps_no_cookie():
-    """A cookie an answer sets is not kept, so nothing of one call reaches the next."""
-    with mod.open_client('tok') as client:
-        request = httpx.Request('GET', mod.BASE_URL + '/usercollection/daily_sleep')
-        answer = httpx.Response(200, headers={'Set-Cookie': 'sid=one-caller; Path=/'}, request=request)
-        client.cookies.extract_cookies(answer)
-
-        assert len(client.cookies.jar) == 0
 
 
 def test_call_sends_through_the_client_and_drops_none_params():

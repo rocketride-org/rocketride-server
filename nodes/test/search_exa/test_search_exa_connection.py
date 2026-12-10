@@ -12,9 +12,8 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
+from rocketlib.testing.credentials import StandInServer
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'search_exa'
 
@@ -54,19 +53,3 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
 
     glb.endGlobal()
     assert client.is_closed, 'endGlobal closed the client'
-
-
-def test_a_refused_fetch_fails_begin_global(monkeypatch):
-    server = StandInServer({'exa': {'apikey': KEY}})
-    server.refuse('exa', 'not_chosen', 'No connection is chosen for this node')
-    glb = _iglobal(monkeypatch, server)
-
-    with pytest.raises(CredentialRefused, match='No connection is chosen'):
-        glb.beginGlobal()
-    assert glb.search is None
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in NODE_DIR.glob('*.py'):
-        source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name

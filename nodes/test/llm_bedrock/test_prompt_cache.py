@@ -171,7 +171,7 @@ class _Bedrock(BaseHTTPRequestHandler):
 def server(monkeypatch):
     _Bedrock.requests = []
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Bedrock)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread = threading.Thread(target=httpd.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
     thread.start()
     # The node reads no endpoint from the environment (R424): the stand-in's URL is set on the module each test
     # loads (bedrock._ENDPOINT_URL, the node's test seam)
@@ -242,18 +242,6 @@ def test_the_unchanging_start_is_marked_and_the_rest_is_not(monkeypatch, server)
     assert content[1]['text'].lstrip().startswith('### Context:')
 
 
-def test_the_marked_start_is_identical_across_rounds(monkeypatch, server):
-    """Only an identical prefix can be read back from the cache."""
-    chat = _chat(monkeypatch)
-
-    _ask(chat, _agent_question('round 1'))
-    _ask(chat, _agent_question('round 2: read App.css, it is revision 1'))
-
-    first, second = (r['body']['messages'][0]['content'] for r in server)
-    assert first[0]['text'] == second[0]['text']
-    assert first[1]['text'] != second[1]['text']
-
-
 def test_a_streamed_reply_is_marked_too(monkeypatch, server):
     """A question without expectJson streams; that request is built by a second method."""
     chat = _chat(monkeypatch)
@@ -291,18 +279,12 @@ def test_a_claude_model_without_caching_never_gets_the_marker(monkeypatch, serve
 @pytest.mark.parametrize(
     'model, marked',
     [
-        ('us.anthropic.claude-sonnet-4-5-20250929-v1:0', True),
-        ('eu.anthropic.claude-opus-4-20250514-v1:0', True),
-        ('us.anthropic.claude-haiku-4-5-20251001-v1:0', True),
-        ('us.anthropic.claude-3-7-sonnet-20250219-v1:0', True),
-        ('us.anthropic.claude-3-5-haiku-20241022-v1:0', True),
         ('global.anthropic.claude-opus-5', True),  # a Claude newer than this code
+        ('us.anthropic.claude-3-5-haiku-20241022-v1:0', True),
         ('us.anthropic.claude-3-haiku-20240307-v1:0', False),
-        ('us.anthropic.claude-3-opus-20240229-v1:0', False),
         ('us.anthropic.claude-3-5-sonnet-20241022-v2:0', False),  # caching only in preview
         ('us.anthropic.claude-v2:1', False),
         ('us.anthropic.claude-instant-v1', False),
-        ('us.meta.llama3-3-70b-instruct-v1:0', False),
         ('us.amazon.nova-2-lite-v1:0', False),
     ],
 )

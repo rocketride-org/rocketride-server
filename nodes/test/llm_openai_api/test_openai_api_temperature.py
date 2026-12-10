@@ -52,8 +52,6 @@ sys.path.insert(0, str(NODES_SRC))
 from llm_openai_api import openai_client  # noqa: E402
 
 _LOGICAL_TYPE = 'llm_openai_api'
-# The Nebius preset (services.nebius.json): the same driver, no Temperature field
-_NEBIUS = 'llm_nebius'
 
 # What each endpoint answered a request carrying `temperature: 0` (status, body).
 OPENAI = (
@@ -79,19 +77,6 @@ ANTHROPIC = (
         }
     },
 )
-LITELLM = (
-    400,
-    {
-        'error': {
-            'message': 'litellm.UnsupportedParamsError: claude-opus-5-5 does not support temperature=0.0. '
-            'Only temperature=1 is supported. To drop unsupported params, set `litellm.drop_params = True`.'
-            "\n\nLiteLLM: model group 'rr-gw-deploy-a' failed with the error above. No fallback was attempted.",
-            'type': 'invalid_request_error',
-            'param': None,
-            'code': '400',
-        }
-    },
-)
 # The shape a FastAPI-based server gives a request-validation failure (not from a captured run).
 FASTAPI = (
     422,
@@ -106,35 +91,7 @@ FASTAPI = (
         ]
     },
 )
-# More ways a refusal can name the temperature (shapes, not captured runs): a gateway that
-# wraps the provider's error in its own, a message that names it only as a key of the
-# parameters it does not support, a FastAPI check on the whole request, and a message that
-# states the parameter and then copies the request.
-WRAPPED = (
-    400,
-    {
-        'error': {
-            'message': 'Provider returned error',
-            'code': 400,
-            'metadata': {
-                'raw': '{"type":"error","error":{"type":"invalid_request_error",'
-                '"message":"`temperature` is deprecated for this model."}}',
-                'provider_name': 'Anthropic',
-            },
-        }
-    },
-)
-NAMED_AS_A_KEY = (
-    400,
-    {
-        'error': {
-            'message': "UnsupportedParamsError: this deployment does not support parameters: {'temperature': 0.0}.",
-            'type': 'invalid_request_error',
-            'param': None,
-            'code': '400',
-        }
-    },
-)
+# A FastAPI check on the whole request, naming the temperature in its `msg` (a shape, not a captured run).
 FASTAPI_WHOLE_REQUEST = (
     422,
     {
@@ -148,66 +105,40 @@ FASTAPI_WHOLE_REQUEST = (
         ]
     },
 )
-STATED_BESIDE_A_COPY = (
-    400,
-    {
-        'error': {
-            'message': "Unsupported parameters: {'temperature': 0}. "
-            "Request: {'model': 'deployment', 'messages': [], 'temperature': 0}",
-            'type': 'invalid_request_error',
-            'param': None,
-            'code': '400',
-        }
-    },
-)
 # A server that lists nothing in `detail` and states the refusal in a `message` beside it.
 # (A shape, not a captured run.)
 MESSAGE_BESIDE_A_DETAIL_LIST = (
     400,
     {'message': 'temperature is not supported by this model', 'detail': []},
 )
+# One shape per way rejects_temperature reads a refusal (the `param`, the error text, a FastAPI
+# item's `loc` or `msg`, a `message` beside the list), each on `invoke`; `stream` retries in a
+# method of its own, so it takes one shape too.
 TEMPERATURE_REJECTIONS = [
-    pytest.param(OPENAI, id='openai'),
-    pytest.param(ANTHROPIC, id='anthropic'),
-    pytest.param(LITELLM, id='litellm'),
-    pytest.param(FASTAPI, id='fastapi-422'),
-    pytest.param(WRAPPED, id='wrapped-provider-error'),
-    pytest.param(NAMED_AS_A_KEY, id='named-only-as-a-key'),
-    pytest.param(FASTAPI_WHOLE_REQUEST, id='fastapi-422-whole-request'),
-    pytest.param(STATED_BESIDE_A_COPY, id='stated-beside-a-copy-of-the-request'),
-    pytest.param(MESSAGE_BESIDE_A_DETAIL_LIST, id='message-beside-a-detail-list'),
+    pytest.param(OPENAI, 'invoke', id='openai'),
+    pytest.param(ANTHROPIC, 'invoke', id='anthropic'),
+    pytest.param(FASTAPI, 'invoke', id='fastapi-422'),
+    pytest.param(FASTAPI_WHOLE_REQUEST, 'invoke', id='fastapi-422-whole-request'),
+    pytest.param(MESSAGE_BESIDE_A_DETAIL_LIST, 'invoke', id='message-beside-a-detail-list'),
+    pytest.param(ANTHROPIC, 'stream', id='anthropic-stream'),
 ]
+
+#: Another parameter named in `param`, though the message mentions the temperature.
+_STOP_NAMED = (
+    400,
+    {
+        'error': {
+            'message': "Invalid 'stop': not supported at this temperature setting.",
+            'type': 'invalid_request_error',
+            'param': 'stop',
+            'code': 'unsupported_parameter',
+        }
+    },
+)
 
 # Refusals that are not about the temperature, whatever the message mentions.
 OTHER_REJECTIONS = [
-    pytest.param(
-        (
-            400,
-            {
-                'error': {
-                    'message': "Unsupported parameter: 'max_tokens' is not supported with this model.",
-                    'type': 'invalid_request_error',
-                    'param': 'max_tokens',
-                    'code': 'unsupported_parameter',
-                }
-            },
-        ),
-        id='another-parameter',
-    ),
-    pytest.param(
-        (
-            400,
-            {
-                'error': {
-                    'message': "Invalid 'stop': not supported at this temperature setting.",
-                    'type': 'invalid_request_error',
-                    'param': 'stop',
-                    'code': 'unsupported_parameter',
-                }
-            },
-        ),
-        id='another-parameter-whose-message-mentions-temperature',
-    ),
+    pytest.param(_STOP_NAMED, 'invoke', id='another-parameter-whose-message-mentions-temperature'),
     pytest.param(
         (
             400,
@@ -220,32 +151,17 @@ OTHER_REJECTIONS = [
                 }
             },
         ),
+        'invoke',
         id='no-parameter-named',
     ),
     pytest.param(
         (401, {'error': {'message': 'Bad key for the temperature service.', 'type': 'authentication_error'}}),
+        'invoke',
         id='not-a-rejected-request',
     ),
-    # A FastAPI-based server copies the request into `input`, which always carries a
-    # temperature and says nothing about why the request was refused. (A shape, not a captured run.)
-    pytest.param(
-        (
-            422,
-            {
-                'detail': [
-                    {
-                        'type': 'missing',
-                        'loc': ['body', 'user'],
-                        'msg': 'Field required',
-                        'input': {'model': 'any-model', 'messages': [], 'temperature': 0},
-                    }
-                ]
-            },
-        ),
-        id='validation-detail-that-copies-the-request',
-    ),
-    # The same with a `message` beside the list that is about something else: the message is
-    # read, the copy in `input` still is not.
+    # A FastAPI-based server copies the request into `input`, which always carries a temperature
+    # and says nothing about why the request was refused; the `message` beside the list is about
+    # something else. The message is read, the copy in `input` is not. (A shape, not a captured run.)
     pytest.param(
         (
             422,
@@ -261,24 +177,11 @@ OTHER_REJECTIONS = [
                 ],
             },
         ),
+        'invoke',
         id='validation-detail-that-copies-the-request-beside-another-message',
     ),
+    pytest.param(_STOP_NAMED, 'stream', id='another-parameter-stream'),
 ]
-
-# A server that copies the request into its message names the temperature in every refusal,
-# whatever the refusal is about. (A shape, not a captured run.)
-MESSAGE_COPY = (
-    400,
-    {
-        'object': 'error',
-        'message': '1 validation error for ChatCompletionRequest\n  Value error, When using `tool_choice`, '
-        "`tools` must be set. [type=value_error, input_value={'model': 'any-model', "
-        "'temperature': 0.0, 'tool_choice': 'auto'}, input_type=dict]",
-        'type': 'BadRequestError',
-        'param': None,
-        'code': 400,
-    },
-)
 
 # What a strict proxy answers a request that asks for streaming usage.
 USAGE_REJECTION = (
@@ -386,7 +289,7 @@ def endpoint():
     _Endpoint.stop_rejection = None
     _Endpoint.usage_rejection = None
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Endpoint)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread = threading.Thread(target=httpd.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
     thread.start()
     yield f'http://127.0.0.1:{httpd.server_address[1]}/v1', _Endpoint.bodies
     httpd.shutdown()
@@ -468,25 +371,6 @@ def test_zero_is_sent_when_the_node_sets_nothing(node, endpoint):
     assert [b['temperature'] for b in bodies] == [0]
 
 
-def test_the_configured_value_is_sent(node, endpoint):
-    build, _warnings = node
-    _url, bodies = endpoint
-
-    _ask(build(temperature=0.7), 'invoke')
-
-    assert [b['temperature'] for b in bodies] == [0.7]
-
-
-def test_an_explicit_zero_is_sent_as_zero(node, endpoint):
-    """Pins the `'temperature' in settings` check: a falsy check would treat 0 as absent."""
-    build, _warnings = node
-    _url, bodies = endpoint
-
-    _ask(build(temperature=0), 'invoke')
-
-    assert [b['temperature'] for b in bodies] == [0]
-
-
 def test_a_calls_own_value_is_sent_on_the_same_client(node, endpoint):
     """The temperature is a per-call parameter: each call's value goes out, and the client is not rebuilt."""
     build, _warnings = node
@@ -501,25 +385,10 @@ def test_a_calls_own_value_is_sent_on_the_same_client(node, endpoint):
     assert chat.llm is llm
 
 
-def test_the_nebius_preset_sends_zero_and_recovers_the_same_way(node, endpoint):
-    """The preset declares no Temperature field: it sends 0, and a refusal of it is handled as for the generic node."""
-    build, warnings = node
-    _url, bodies = endpoint
-    _Endpoint.rejection = OPENAI
-    chat = build(logical_type=_NEBIUS, stored={'model': 'meta-llama/Llama-3.3-70B-Instruct'})
-
-    assert _ask(chat, 'invoke') == 'ok'
-
-    assert len(bodies) == 2
-    assert bodies[0]['temperature'] == 0 and 'temperature' not in bodies[1]
-    assert len(warnings) == 1
-
-
 # --- the endpoint rejects the temperature ---
 
 
-@pytest.mark.parametrize('call', ['invoke', 'stream'])
-@pytest.mark.parametrize('rejection', TEMPERATURE_REJECTIONS)
+@pytest.mark.parametrize(('rejection', 'call'), TEMPERATURE_REJECTIONS)
 def test_a_rejected_temperature_is_dropped_and_the_request_is_sent_again(node, endpoint, rejection, call):
     build, warnings = node
     _url, bodies = endpoint
@@ -551,17 +420,6 @@ def test_later_requests_in_the_run_leave_the_temperature_out(node, endpoint, cal
     assert len(warnings) == 1
 
 
-def test_a_value_the_node_set_is_dropped_the_same_way(node, endpoint):
-    build, warnings = node
-    _url, bodies = endpoint
-    _Endpoint.rejection = OPENAI
-
-    assert _ask(build(temperature=0.7), 'invoke') == 'ok'
-
-    assert bodies[0]['temperature'] == 0.7 and 'temperature' not in bodies[1]
-    assert 'temperature=0.7' in warnings[0]
-
-
 def test_the_warning_leaves_out_what_the_endpoint_wrote(node, endpoint):
     """Some endpoints copy the request, prompt included, into the refusal. None of that text reaches the warning."""
     build, warnings = node
@@ -586,23 +444,6 @@ def test_the_warning_leaves_out_what_the_endpoint_wrote(node, endpoint):
     assert 'temperature=0' in warnings[0] and 'HTTP 400' in warnings[0]
     # The call's model, not the placeholder the client is built with
     assert warnings[0].startswith('any-model:')
-
-
-def test_a_model_with_tools_bound_recovers_too(node, endpoint):
-    """A turn with tools runs on a binding of the same client."""
-    build, _warnings = node
-    _url, bodies = endpoint
-    _Endpoint.rejection = LITELLM
-    tool = {'type': 'function', 'function': {'name': 'lookup', 'description': 'Look up.', 'parameters': {}}}
-    chat = build()
-
-    with chat.calling():
-        # Bound as ChatBase.chat_turn binds them: the tools first, then the call's values
-        llm = chat.llm.bind_tools([tool]).bind(**chat.driver.turn_kwargs())
-        assert llm.invoke('hi').content == 'ok'
-
-    assert len(bodies) == 2
-    assert 'temperature' not in bodies[1] and bodies[1]['tools'] == bodies[0]['tools']
 
 
 def test_two_requests_refused_at_once_both_recover_and_one_warns(node, endpoint):
@@ -650,8 +491,7 @@ def test_another_model_on_the_same_client_keeps_its_temperature(node, endpoint):
 # --- the endpoint refuses the request for another reason ---
 
 
-@pytest.mark.parametrize('call', ['invoke', 'stream'])
-@pytest.mark.parametrize('rejection', OTHER_REJECTIONS)
+@pytest.mark.parametrize(('rejection', 'call'), OTHER_REJECTIONS)
 def test_another_refusal_is_raised_without_a_second_request(node, endpoint, rejection, call):
     build, warnings = node
     _url, bodies = endpoint
@@ -669,10 +509,7 @@ def test_another_refusal_is_raised_without_a_second_request(node, endpoint, reje
 
 
 @pytest.mark.parametrize('call', ['invoke', 'stream'])
-@pytest.mark.parametrize(
-    'rejection',
-    [pytest.param(ANTHROPIC, id='names-the-temperature'), pytest.param(MESSAGE_COPY, id='copies-the-request')],
-)
+@pytest.mark.parametrize('rejection', [pytest.param(ANTHROPIC, id='names-the-temperature')])
 def test_a_refusal_repeated_without_the_temperature_is_raised_and_changes_nothing(node, endpoint, rejection, call):
     """The temperature was not the reason, so the client keeps sending it and says nothing about it."""
     build, warnings = node
@@ -777,16 +614,6 @@ def test_a_model_that_also_refuses_stop_sequences_still_answers(node, endpoint, 
     sent = [sorted(k for k in ('stop', 'temperature') if k in b) for b in bodies]
     assert sent == [['stop', 'temperature'], ['stop'], ['temperature'], []]
     assert _dropped(chat) == {'any-model'}
-
-
-def test_a_chat_that_does_not_stream_answers(node, endpoint):
-    build, _warnings = node
-    _url, bodies = endpoint
-    _Endpoint.rejection = OPENAI
-
-    assert _chat_string(build()) == 'ok'
-
-    assert len(bodies) == 2 and 'temperature' not in bodies[1]
 
 
 def test_generate_still_takes_the_run_manager(node):

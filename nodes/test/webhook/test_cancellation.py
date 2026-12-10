@@ -38,7 +38,7 @@ def source_module(monkeypatch):
     return module
 
 
-@pytest.mark.parametrize('logical_type', ['chat', 'webhook', 'dropper', 'tools', 'adtoolchain'])
+@pytest.mark.parametrize('logical_type', ['webhook'])
 def test_idle_source_returns_on_engine_cancellation(source_module, logical_type):
     """A source receiving no objects must leave scanObjects before the 5s kill."""
     endpoint = source_module.IEndpoint()

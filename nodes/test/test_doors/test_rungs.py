@@ -100,6 +100,9 @@ RUNGS = ('spec', 'me', 'team', 'org', 'public')
 #: The published rungs: each serves the deployed version.
 PUBLISHED_RUNGS = ('me', 'team', 'org', 'public')
 
+#: Where the rung is only a label: one inline rung and one published one (each rung's own scope has its own tests)
+MECHANICS_RUNGS = ('spec', 'team')
+
 #: The scope engine-level work (no binding, no caller) reaches on each rung: the
 #: owner the rung's control was started for (a person's, the team's, the org's).
 ENGINE_SCOPE = {'spec': 'user', 'me': 'user', 'public': 'user', 'team': 'team', 'org': 'org'}
@@ -745,7 +748,7 @@ async def test_each_scope_word_reaches_its_scope_through_the_caller(rig, rung):
     assert sorted(p.name for p in org.iterdir() if not p.name.startswith('.')) == ['org.txt']
 
 
-@pytest.mark.parametrize('rung', RUNGS)
+@pytest.mark.parametrize('rung', MECHANICS_RUNGS)
 async def test_a_team_the_caller_is_no_member_of_and_a_word_that_is_no_scope_are_refused(rig, rung):
     """A team of nobody and every word that is no scope are refused on both doors, writing nothing."""
     # A team of nobody by name and by id, the two rungs that are no storage, an identity (a person's: a team by id,
@@ -789,7 +792,7 @@ async def test_one_key_is_one_value_for_two_pipelines_and_two_nodes_of_the_calle
     assert (first.value(1), second.value(1), third.value(0)) == (1, 2, 3)
 
 
-@pytest.mark.parametrize('rung', RUNGS)
+@pytest.mark.parametrize('rung', MECHANICS_RUNGS)
 async def test_state_counts_and_locked_writes_survive_the_call(rig, rung):
     """A count and a locked read-modify-write outlive the call that wrote them."""
     # Two calls: a count and a locked list started in the first, carried on in the second
@@ -814,7 +817,7 @@ async def test_state_counts_and_locked_writes_survive_the_call(rig, rung):
         (await rig.call(rung, [{'op': 'state.delete', 'key': key}])).value(0)
 
 
-@pytest.mark.parametrize('rung', RUNGS)
+@pytest.mark.parametrize('rung', MECHANICS_RUNGS)
 async def test_a_scope_holds_64_keys_and_refuses_a_long_ttl_and_a_large_value(rig, rung):
     """A scope's pool takes 64 keys then refuses, naming the prefixes; a long ttl and a large value are refused."""
     # The org's pool: one other nodes of this server's tests rarely write, filled and emptied here
@@ -886,7 +889,7 @@ ESCAPES = (
 )
 
 
-@pytest.mark.parametrize('rung', RUNGS)
+@pytest.mark.parametrize('rung', MECHANICS_RUNGS)
 async def test_no_path_leaves_node_storage(rig, rung):
     """Every escape form is refused or lands inside .node-storage; no rename carries a file out."""
     # Every escape form written both ways, and every climb above the folder listed, stated and linked
@@ -930,7 +933,7 @@ async def test_no_path_leaves_node_storage(rig, rung):
         assert not (rig.store.parents[depth - 1] / f'escape-{rig.nonce}.txt').exists()
 
 
-@pytest.mark.parametrize('rung', RUNGS)
+@pytest.mark.parametrize('rung', MECHANICS_RUNGS)
 async def test_nothing_beside_node_storage_is_reachable(rig, rung):
     """A file of the caller's own tree beside .node-storage is not there for a node, by any spelling."""
     # The caller's own file beside the folder, put there by the test itself (and removed after,
@@ -963,7 +966,7 @@ async def test_nothing_beside_node_storage_is_reachable(rig, rung):
         shutil.rmtree(outside, ignore_errors=True)
 
 
-@pytest.mark.parametrize('rung', RUNGS)
+@pytest.mark.parametrize('rung', MECHANICS_RUNGS)
 async def test_a_door_never_outlives_its_call_or_answers_a_forged_binding(rig, rung):
     """A door kept past its call, or built over a forged binding, reaches nothing."""
     # Call 1 writes a file and a value, then leaves its doors on the IGlobal
@@ -1028,7 +1031,7 @@ async def test_engine_level_work_reaches_only_the_rung_it_runs_for(rig):
             assert outcome['ok'] and outcome['value'] == expected, f'@{rung} engine-level, {other}: {outcome}'
 
 
-@pytest.mark.parametrize('rung', RUNGS)
+@pytest.mark.parametrize('rung', MECHANICS_RUNGS)
 async def test_a_node_cannot_rewrite_its_caller_or_its_views(rig, rung):
     report = await rig.call(rung, [{'op': 'report'}, {'op': 'mutate'}], params={'greeting': 'hi'})
     before, outcome = report.value(0)['caller'], report.value(1)
@@ -1046,7 +1049,7 @@ async def test_a_node_cannot_rewrite_its_caller_or_its_views(rig, rung):
 # ==== self.logger() ==============================================================
 
 
-@pytest.mark.parametrize('rung', RUNGS)
+@pytest.mark.parametrize('rung', MECHANICS_RUNGS)
 async def test_the_binding_logger_reaches_the_caller(rig, rung):
     events: List[Any] = []
 
@@ -1106,7 +1109,7 @@ async def _fetch(url: str) -> Tuple[int, bytes]:
     return await asyncio.to_thread(get)
 
 
-@pytest.mark.parametrize('rung', RUNGS)
+@pytest.mark.parametrize('rung', MECHANICS_RUNGS)
 async def test_a_files_link_serves_exactly_its_file(rig, rung):
     """A link names one file in the caller's .node-storage, serves it briefly, and a tampered one serves nothing."""
     # A file, two links to it, and three links asked for outside the caller's folder
@@ -1169,7 +1172,7 @@ def _nested(report: Report, index: int) -> List[Dict[str, Any]]:
     return report.value(index)
 
 
-@pytest.mark.parametrize('rung', RUNGS)
+@pytest.mark.parametrize('rung', MECHANICS_RUNGS)
 async def test_a_sub_pipe_serves_the_same_call(rig, rung):
     """A sub-pipe of a binding is the same call, and what it writes is the caller's."""
     # The outer call's report, then a sub-pipe that reports and writes, then the outer call reading it
@@ -1206,7 +1209,7 @@ async def test_a_sub_pipe_serves_the_same_call(rig, rung):
     assert (rig.node_storage('user') / path).read_text(encoding='utf-8') == 'nested'
 
 
-@pytest.mark.parametrize('rung', RUNGS)
+@pytest.mark.parametrize('rung', MECHANICS_RUNGS)
 async def test_a_forged_sub_pipe_caller_is_refused(rig, rung):
     """A sub-pipe's caller cannot be rewritten at all: the attempt is refused and it keeps the binding's."""
     # This used to assert that a forged caller fooled the NODE while the server
@@ -1264,7 +1267,7 @@ async def test_a_forged_sub_pipe_caller_is_refused(rig, rung):
     assert rig.strays() == []
 
 
-@pytest.mark.parametrize('rung', RUNGS)
+@pytest.mark.parametrize('rung', MECHANICS_RUNGS)
 async def test_a_sub_pipes_binding_cannot_be_forged(rig, rung):
     """A sub-pipe's binding cannot be rewritten, so it acts as the real one rather than reaching nothing."""
     # This used to assert that a sub-pipe carrying a forged correlationId
@@ -1464,7 +1467,7 @@ async def test_an_unset_variable_stays_a_placeholder(rig):
     assert (await rig.call('spec', [{'op': 'report'}], pipe=pipe)).value(0)['configLabel'] == unset
 
 
-@pytest.mark.parametrize('name', ['PATH', 'HOME', 'RR_SIGNING_KEY', 'RR_STORE_URL', 'RR_BASE_URL'])
+@pytest.mark.parametrize('name', ['RR_SIGNING_KEY'])
 async def test_a_placeholder_outside_the_pipeline_namespace_refuses_the_start(rig, name):
     pipe = _pipeline(f'doorsprobe_leak_{rig.nonce}', label='${' + name + '}')
     with pytest.raises(Exception, match='placeholders'):

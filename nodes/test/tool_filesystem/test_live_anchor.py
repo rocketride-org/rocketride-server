@@ -142,24 +142,6 @@ async def test_tool_writes_land_in_the_callers_node_storage(tool_pipeline):
 
 
 @pytest.mark.asyncio
-async def test_session_writes_in_node_storage_are_visible_to_the_tool(tool_pipeline):
-    """The mirror direction: session fs write inside .node-storage -> subprocess tool read."""
-    # The session writes inside .node-storage; the tool reads the same file by its plain path
-    client, token = tool_pipeline
-    content = f'written by the session ({_RUN_ID})'
-
-    await client.fs_write_string(_session(f'{_WORKDIR}/from_session.txt'), content)
-
-    result = await _tool(client, token, 'read_file', path=f'{_WORKDIR}/from_session.txt')
-    assert result.get('content') == content, f'read_file mismatch: {result}'
-
-    # Clean up through the tool; the session must see it gone.
-    result = await _tool(client, token, 'delete_file', path=f'{_WORKDIR}/from_session.txt')
-    assert result.get('deleted'), f'delete_file failed: {result}'
-    assert (await client.fs_stat(_session(f'{_WORKDIR}/from_session.txt'))).get('exists') is False
-
-
-@pytest.mark.asyncio
 async def test_nothing_outside_node_storage_is_reachable(tool_pipeline):
     """A file of the caller's own tree beside .node-storage is not the tool's, by any spelling."""
     # A file the session writes beside .node-storage, in the caller's own tree

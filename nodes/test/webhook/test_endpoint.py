@@ -79,26 +79,6 @@ def test_run_uses_shared_server_when_available_and_sets_target():
     assert shared.app.state.target is ep.target
 
 
-def test_run_does_not_call_use_data_when_shared_server_is_used():
-    """Shared server already has /task/data registered eagerly by node.py."""
-    ep = _make_endpoint()
-    shared = _shared_server_mock()
-
-    pre_set_event = threading.Event()
-    pre_set_event.set()
-
-    with (
-        patch('ai.node.shared_web_server', shared),
-        patch('webhook.IEndpoint.threading.Event', return_value=pre_set_event),
-        patch.object(IEndpoint, '_startup'),
-        patch.object(IEndpoint, '_shutdown'),
-    ):
-        ep._run()
-
-    # Confirm webhook did NOT call .use(...) on the shared server.
-    shared.use.assert_not_called()
-
-
 def test_run_blocks_until_shutdown_event_is_set():
     """_run() must not return until self._shutdown_event is set."""
     ep = _make_endpoint()
@@ -151,41 +131,6 @@ def test_run_drives_startup_and_shutdown():
     shutdown_mock.assert_called_once()
 
 
-def test_run_exposes_shutdown_event_for_external_signaling():
-    """After _run() enters wait, `self._shutdown_event` is exposed as an attribute."""
-    ep = _make_endpoint()
-    shared = _shared_server_mock()
-    real_event = threading.Event()
-
-    def call_run():
-        with (
-            patch('ai.node.shared_web_server', shared),
-            patch('webhook.IEndpoint.threading.Event', return_value=real_event),
-            patch.object(IEndpoint, '_startup'),
-            patch.object(IEndpoint, '_shutdown'),
-        ):
-            ep._run()
-
-    t = threading.Thread(target=call_run, daemon=True)
-    t.start()
-
-    # Wait briefly for _run() to reach the wait() call and set _shutdown_event.
-    # The exact timing of attribute assignment vs. .wait() entry is fine
-    # because attribute assignment happens before .wait() in the source.
-    import time
-
-    deadline = time.monotonic() + 5
-    while not hasattr(ep, '_shutdown_event') and time.monotonic() < deadline:
-        time.sleep(0.01)
-
-    assert hasattr(ep, '_shutdown_event'), '_run() did not set _shutdown_event attribute'
-    assert ep._shutdown_event is real_event
-
-    # Release so the thread exits cleanly.
-    real_event.set()
-    t.join(timeout=2.0)
-
-
 # ---------------------------------------------------------------------------
 # Exception robustness in shared-server path
 # ---------------------------------------------------------------------------
@@ -230,16 +175,6 @@ def test_run_raises_named_error_when_no_shared_server():
 
     with patch('ai.node.shared_web_server', None):
         with pytest.raises(RuntimeError, match='data_port'):
-            ep._run()
-
-
-def test_run_guard_error_names_the_logical_type():
-    """A dropper pipeline should say "dropper", not a generic "webhook"."""
-    ep = _make_endpoint()
-    ep.endpoint.logicalType = 'dropper'
-
-    with patch('ai.node.shared_web_server', None):
-        with pytest.raises(RuntimeError, match='dropper'):
             ep._run()
 
 

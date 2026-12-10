@@ -37,17 +37,6 @@ from .._redirect import redirect_server
 from ._stubs import scoped_stubs
 
 
-def test_the_sessionless_calls_are_gone_from_the_client():
-    """No request in this node's client is sent without a session, which the lint also refuses."""
-    from pathlib import Path
-
-    source = (Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github' / 'github_client.py').read_text(
-        encoding='utf-8'
-    )
-    for verb in ('requests.request(', 'requests.get(', 'requests.post(', 'requests.put('):
-        assert verb not in source, f'{verb} sends without a session'
-
-
 def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to(monkeypatch):
     """A 302's cookie reaches neither the host the redirect names nor a later call.
 

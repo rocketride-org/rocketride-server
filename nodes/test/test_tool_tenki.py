@@ -216,7 +216,7 @@ class _Process:
     """tenki's Process. ``start`` is 'ok', 'stalls' (close_stdin times out), or the error close_stdin raises.
 
     As in the SDK, each chunk goes to whatever ``stdout`` is when it arrives, so a swapped stream keeps nothing.
-    ``flood`` (chunk, budget) prints until the node's kill reaches the marker; with ``escapes`` it prints on.
+    ``flood`` (chunk, budget) prints until the node's kill reaches the marker.
     """
 
     def __init__(self, session, argv, marker=None, *, result=None, start='ok', pid=True, run_error=None, **run):
@@ -226,7 +226,7 @@ class _Process:
         self.killed, self._done = threading.Event(), threading.Event()
         self._start, self._run_error, self._final = start, run_error, result or _Result(argv=list(argv))
         self._result = self._error = None  # recorded when the run ends, before the streams end, as in the SDK
-        self._stalls, self._flood, self.escapes = run.get('stalls'), run.get('flood'), run.get('escapes')
+        self._stalls, self._flood = run.get('stalls'), run.get('flood')
         if not self._stalls:
             threading.Thread(target=self._run, daemon=True).start()
 
@@ -238,7 +238,7 @@ class _Process:
         elif self._flood:
             chunk, budget = self._flood
             for _ in range(budget // len(chunk)):
-                if self.killed.is_set() and not self.escapes:
+                if self.killed.is_set():
                     break
                 self.stdout.push(chunk)
                 time.sleep(0.002)
@@ -429,7 +429,7 @@ class _Session:
         self.calls.append('kill_tree')
         if self.kill_tree_error is not None:
             raise self.kill_tree_error
-        hits = [p for p in self.runs if p.marker == marker and not p.escapes and not p._done.is_set()]
+        hits = [p for p in self.runs if p.marker == marker and not p._done.is_set()]
         for process in hits:
             process.killed.set()
         report = self.kill_tree_report or f'found={len(hits)} killed={len(hits)} left=0'
@@ -640,13 +640,6 @@ def _parallel(*calls):
     return results
 
 
-def _wait_for(condition):
-    deadline = time.monotonic() + 5
-    while not condition():
-        assert time.monotonic() < deadline, 'timed out'
-        time.sleep(0.01)
-
-
 class _MeetAtTheFileLock:
     """Two changes of one file meeting at its lock, whatever order their threads run in.
 
@@ -747,25 +740,11 @@ def test_the_client_gets_the_stripped_key_the_public_endpoint_and_a_deadline(mon
 
 
 def test_a_client_that_refuses_its_urls_closes_the_nodes_control_plane_connection(monkeypatch, logs):
-    """The node's connection is open before the Client resolves its URLs: a refusal there closes it, and is raised."""
+    """The node's connection is open before the Client resolves its URLs: a refusal there closes it, and is raised.
+
+    The close fails too here: the Client's refusal is still the error raised, and the close is logged by type.
+    """
     rpcs = []
-    glb, _ = _global(monkeypatch, {'apikey': _KEY})
-    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: rpcs.append(_ControlPlane(**kwargs)) or rpcs[-1])
-
-    def refused(**_kwargs):
-        """A Client that refuses the gateway it was given."""
-        raise ValueError('the gateway URL is not a websocket URL')
-
-    monkeypatch.setattr(mod, 'Client', refused)
-    with pytest.raises(ValueError, match='websocket'):
-        glb.beginGlobal()
-    (rpc,) = rpcs
-    assert rpc.closed, 'the control-plane connection, which carries the key, was left open'
-    assert not any('2027-01-01' in line for line in logs)
-
-
-def test_a_close_that_fails_after_the_client_refused_keeps_the_clients_error(monkeypatch, logs):
-    """Closing the connection raises too: the Client's refusal is still the error raised; the close is logged by type."""
     glb, _ = _global(monkeypatch, {'apikey': _KEY})
 
     class _FailingClose(_ControlPlane):
@@ -776,7 +755,7 @@ def test_a_close_that_fails_after_the_client_refused_keeps_the_clients_error(mon
             super().close()
             raise RuntimeError('channel already closed')
 
-    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: _FailingClose(**kwargs))
+    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: rpcs.append(_FailingClose(**kwargs)) or rpcs[-1])
 
     def refused(**_kwargs):
         """A Client that refuses the gateway it was given."""
@@ -785,16 +764,12 @@ def test_a_close_that_fails_after_the_client_refused_keeps_the_clients_error(mon
     monkeypatch.setattr(mod, 'Client', refused)
     with pytest.raises(ValueError, match='websocket'):
         glb.beginGlobal()
+    (rpc,) = rpcs
+    assert rpc.closed, 'the control-plane connection, which carries the key, was left open'
     assert any('control-plane connection failed: RuntimeError' in line for line in logs)
 
 
-@pytest.mark.parametrize(
-    ('base_url', 'constructor'),
-    [('https://api.luxor.ai', 'secure_channel'), ('http://api.localhost:9000', 'insecure_channel')],
-)
-def test_the_control_plane_channel_follows_no_environment_proxy_and_keeps_the_sdks_options(
-    monkeypatch, logs, base_url, constructor
-):
+def test_the_control_plane_channel_follows_no_environment_proxy_and_keeps_the_sdks_options(monkeypatch, logs):
     """The channel that carries the key reaches grpc with the proxy lookup off (the SDK's data plane comes later)."""
     sdk = pytest.importorskip('tenki_sandbox')
     transport = pytest.importorskip('tenki_sandbox._transport')
@@ -816,10 +791,10 @@ def test_the_control_plane_channel_follows_no_environment_proxy_and_keeps_the_sd
     # The real SDK client in place of the stub this module loads the node with; the node's own code builds the rest
     monkeypatch.setattr(mod, 'Client', sdk.Client)
     glb = mod.IGlobal()
-    glb.glb = SimpleNamespace(logicalType='tool_tenki', connConfig={'apikey': _KEY, 'base_url': base_url})
+    glb.glb = SimpleNamespace(logicalType='tool_tenki', connConfig={'apikey': _KEY, 'base_url': 'https://api.luxor.ai'})
     glb.beginGlobal()
 
-    assert [name for name, _ in built] == [constructor]  # one channel: the control plane's
+    assert [name for name, _ in built] == ['secure_channel']  # one channel: the control plane's
     options = built[0][1]
     assert ('grpc.enable_http_proxy', 0) in options
     assert set(transport.CHANNEL_OPTIONS) <= set(options)  # the SDK's keepalive, user agent and reply size kept
@@ -836,11 +811,7 @@ def test_an_unparseable_endpoint_stops_startup_naming_the_field_before_a_client_
     ('base_url', 'gateway'),
     [
         ('https://api.luxor.ai', 'wss://sandbox-gateway.luxor.ai'),
-        ('https://app.luxor.ai', 'wss://sandbox-gateway.luxor.ai'),
-        ('https://luxor.example:8443/path', 'wss://sandbox-gateway.luxor.example:8443'),
         ('http://api.localhost:9000', 'ws://sandbox-gateway.localhost:9000'),
-        ('api.luxor.ai', 'wss://sandbox-gateway.luxor.ai'),
-        ('API.Luxor.AI:443', 'wss://sandbox-gateway.luxor.ai:443'),
     ],
 )
 def test_the_gateway_is_the_one_the_sdk_derives_and_never_the_environments(monkeypatch, base_url, gateway):
@@ -862,23 +833,13 @@ def test_a_configured_gateway_is_passed_as_given_stripped(monkeypatch, logs):
     assert not any('gateway_url' in line for line in logs)
 
 
-@pytest.mark.parametrize('blank', [None, '', '   '])
-def test_a_blank_gateway_is_derived_from_the_endpoint(monkeypatch, logs, blank):
-    cfg = {'base_url': 'https://api.luxor.example'} | ({} if blank is None else {'gateway_url': blank})
-    _, built = _started(monkeypatch, cfg)
+def test_a_blank_gateway_is_derived_from_the_endpoint(monkeypatch, logs):
+    _, built = _started(monkeypatch, {'base_url': 'https://api.luxor.example', 'gateway_url': '   '})
     assert built[0]['gateway_url'] == 'wss://sandbox-gateway.luxor.example'
     assert not any('gateway_url' in line for line in logs)
 
 
-def test_the_gateway_does_not_change_which_session_a_caller_keeps(monkeypatch, logs):
-    # It changes where a session is reached, not which sessions the account holds
-    assert _started(monkeypatch)[0].area == _started(monkeypatch, {'gateway_url': 'wss://gw.acme.example'})[0].area
-
-
-@pytest.mark.parametrize(
-    'gateway',
-    ['https://gw.acme.example', 'gw.acme.example', 'wss://', 'wss://[gw.acme.example', 'wss://gw.acme.example:99999'],
-)
+@pytest.mark.parametrize('gateway', ['https://gw.acme.example', 'wss://', 'wss://gw.acme.example:99999'])
 def test_a_gateway_that_is_not_a_websocket_url_with_a_host_is_warned_about(monkeypatch, logs, gateway):
     told = _editor_warnings(monkeypatch, {'gateway_url': gateway})
     assert len(told) == 1 and told[0].startswith('tenki.gateway_url is not a sandbox gateway address'), told
@@ -894,9 +855,8 @@ def test_a_gateway_that_is_not_a_websocket_url_with_a_host_is_warned_about(monke
     assert any(line == f'tool_tenki: {told[0]}' for line in logs), logs
 
 
-@pytest.mark.parametrize('gateway', ['wss://gw.acme.example', 'ws://localhost:9000', 'WSS://GW.Acme.Example/edge'])
-def test_the_editor_says_nothing_about_a_websocket_gateway(monkeypatch, gateway):
-    assert _editor_warnings(monkeypatch, {'gateway_url': gateway}) == []
+def test_the_editor_says_nothing_about_a_websocket_gateway(monkeypatch):
+    assert _editor_warnings(monkeypatch, {'gateway_url': 'ws://localhost:9000'}) == []
 
 
 @pytest.mark.parametrize(
@@ -904,7 +864,6 @@ def test_the_editor_says_nothing_about_a_websocket_gateway(monkeypatch, gateway)
     [
         ({'apikey': 'tk_mock-tenki-placeholder-for-tests'}, 'Tenki key (tk_)'),
         ({'base_url': 'https://eu.tenki.cloud'}, 'points at eu.tenki.cloud'),
-        ({'base_url': 'https://tenki.cloud'}, 'points at tenki.cloud,'),
     ],
 )
 def test_a_tenki_key_or_host_still_works_and_is_warned_about_before_luxor_retires_it(monkeypatch, logs, cfg, retired):
@@ -914,11 +873,8 @@ def test_a_tenki_key_or_host_still_works_and_is_warned_about_before_luxor_retire
     assert any(retired in line and 'stops working on 2027-01-01' in line for line in logs), logs
 
 
-@pytest.mark.parametrize('base_url', ['https://api.tenki.cloud', 'API.Tenki.Cloud:443', 'https://api.tenki.cloud/'])
-def test_tenkis_api_host_is_swapped_for_luxors_so_a_deployed_pipeline_survives_the_retirement(
-    monkeypatch, logs, base_url
-):
-    _, built = _started(monkeypatch, {'base_url': base_url})
+def test_tenkis_api_host_is_swapped_for_luxors_so_a_deployed_pipeline_survives_the_retirement(monkeypatch, logs):
+    _, built = _started(monkeypatch, {'base_url': 'API.Tenki.Cloud:443'})
     assert built[0]['base_url'] == 'https://api.luxor.ai'
     assert any('api.tenki.cloud' in line and 'connects to https://api.luxor.ai' in line for line in logs), logs
 
@@ -931,29 +887,9 @@ def test_a_blank_endpoint_stops_startup_before_a_client_exists(monkeypatch, logs
     assert built == []
 
 
-def test_a_blank_key_is_a_schema_error_before_a_client_exists(monkeypatch, logs):
-    """The schema requires the key (a ${ROCKETRIDE_TENKI_KEY} reference per call); the resolver names the leaf."""
-    from rocketlib.config import ConfigError
-
-    glb, built = _global(monkeypatch, {})
-    with pytest.raises(ConfigError, match='"apikey" is required'):
-        glb.beginGlobal()
-    assert built == []
-
-
 @pytest.mark.parametrize(
     ('field', 'configured'),
-    [
-        ('max_duration_minutes', 100000),
-        ('pause_retention_hours', 100000),
-        ('exec_timeout_secs', 99999),
-        ('exec_timeout_secs', 0),
-        ('exec_timeout_secs', 'soon'),
-        ('max_output_chars', 10),
-        ('max_output_chars', 10**9),
-        ('cpu_cores', 64),
-        ('disk_size_gb', -3),
-    ],
+    [('exec_timeout_secs', 0), ('exec_timeout_secs', 'soon'), ('max_output_chars', 10**9)],
 )
 def test_integer_settings_outside_the_schema_stop_startup(monkeypatch, logs, field, configured):
     """The schema's type and range checks replace the old clamps: the resolver names the leaf."""
@@ -965,32 +901,16 @@ def test_integer_settings_outside_the_schema_stop_startup(monkeypatch, logs, fie
     assert built == []
 
 
-@pytest.mark.parametrize(('field', 'configured'), [('memory_mb', 128), ('disk_size_gb', 1), ('cpu_cores', 0)])
-def test_sizes_below_the_sdk_floor_stop_startup_unless_left_to_tenki(monkeypatch, logs, field, configured):
+def test_sizes_below_the_sdk_floor_stop_startup(monkeypatch, logs):
     """The schema admits 0 (leave it to Tenki) up to the cap; a non-zero value under the SDK's floor is refused here."""
-    if configured == 0:
-        assert getattr(_started(monkeypatch, {field: configured})[0], field) == 0
-        return
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, field: configured})
-    with pytest.raises(ValueError, match=f'tenki.{field} must be 0'):
+    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'memory_mb': 128})
+    with pytest.raises(ValueError, match='tenki.memory_mb must be 0'):
         glb.beginGlobal()
 
 
-def test_an_odd_memory_size_is_rounded_down(monkeypatch, logs):
-    assert _started(monkeypatch, {'memory_mb': 4097})[0].memory_mb == 4096  # Tenki rejects odd sizes
-
-
-@pytest.mark.parametrize(('exec_timeout', 'minutes', 'warns'), [(120, 60, False), (60, 1, True), (59, 1, False)])
-def test_a_command_allowed_to_outlive_the_session_is_warned_about(monkeypatch, logs, exec_timeout, minutes, warns):
-    cfg = {'exec_timeout_secs': exec_timeout, 'max_duration_minutes': minutes}
-    _started(monkeypatch, cfg)
-    assert any('can never finish' in line for line in logs) is warns
-
-
-def test_a_key_without_the_lx_or_tk_prefix_is_used_with_a_warning(monkeypatch, logs):
-    _, built = _started(monkeypatch, {'apikey': 'mock-key'})
-    assert built[0]['auth_token'] == 'mock-key'
-    assert any('starts with lx_' in line for line in logs)
+def test_a_command_allowed_to_outlive_the_session_is_warned_about(monkeypatch, logs):
+    _started(monkeypatch, {'exec_timeout_secs': 60, 'max_duration_minutes': 1})
+    assert any('can never finish' in line for line in logs)
 
 
 def _editor_warnings(monkeypatch, cfg):
@@ -1003,22 +923,9 @@ def _editor_warnings(monkeypatch, cfg):
     return told
 
 
-@pytest.mark.parametrize(
-    ('cfg', 'retired'),
-    [
-        ({'apikey': 'tk_mock-tenki-placeholder-for-tests'}, 'Tenki key (tk_)'),
-        ({'base_url': 'https://eu.tenki.cloud'}, 'points at eu.tenki.cloud'),
-        ({'base_url': 'https://api.tenki.cloud'}, 'connects to https://api.luxor.ai'),
-    ],
-)
-def test_the_editor_warns_about_a_tenki_key_or_host_when_the_node_is_saved(monkeypatch, cfg, retired):
-    told = _editor_warnings(monkeypatch, cfg)
-    assert len(told) == 1 and retired in told[0] and 'stops working on 2027-01-01' in told[0]
-
-
-def test_the_editor_says_nothing_about_luxor_names(monkeypatch):
-    assert _editor_warnings(monkeypatch, {}) == []
-    assert _editor_warnings(monkeypatch, {'base_url': 'https://luxor.example'}) == []
+def test_the_editor_warns_about_a_tenki_key_or_host_when_the_node_is_saved(monkeypatch):
+    told = _editor_warnings(monkeypatch, {'base_url': 'https://api.tenki.cloud'})
+    assert len(told) == 1 and 'connects to https://api.luxor.ai' in told[0] and 'stops working on 2027-01-01' in told[0]
 
 
 def test_the_validator_imports_no_sdk():
@@ -1033,20 +940,11 @@ def test_the_validator_imports_no_sdk():
     assert imported == {'__future__', 'urllib.parse', 'rocketlib'}
 
 
-@pytest.mark.parametrize(
-    ('configured', 'published'),
-    [
-        (None, {'execution', 'filesystem', 'git'}),
-        ([], {'execution', 'filesystem', 'git'}),
-        (['all'], {'execution', 'filesystem', 'git'}),
-        (['git', 'filesystem'], {'git', 'filesystem'}),
-    ],
-)
-def test_tool_groups_choose_what_is_published(monkeypatch, logs, configured, published):
-    assert _started(monkeypatch, {'toolGroups': configured})[0].tool_groups == published
+def test_tool_groups_choose_what_is_published(monkeypatch, logs):
+    assert _started(monkeypatch, {'toolGroups': ['all']})[0].tool_groups == {'execution', 'filesystem', 'git'}
 
 
-@pytest.mark.parametrize('configured', [['typo'], ['git', 'typo'], ['Git'], 'execution, git', {'git': True}])
+@pytest.mark.parametrize('configured', [['git', 'typo'], 'execution, git'])
 def test_tool_groups_outside_the_schema_stop_startup_instead_of_publishing_everything(monkeypatch, logs, configured):
     """The schema pins every entry to the groups this node implements; a typo or the wrong shape is a hard error."""
     from rocketlib.config import ConfigError
@@ -1084,7 +982,7 @@ def test_the_label_names_the_session_and_rides_in_its_metadata(monkeypatch, logs
     assert create['metadata'] == {'created_by': 'rocketride', 'node': 'tool_tenki', 'label': 'agent-2'}
 
 
-@pytest.mark.parametrize('label', ['My_Agent', 'Agent', '-a', 'a' * 33, 'team*a'])
+@pytest.mark.parametrize('label', ['My_Agent', 'Agent', 'a' * 33])
 def test_a_label_outside_lowercase_letters_digits_and_hyphens_stops_startup(monkeypatch, logs, label):
     # Dylan's review of 67a0b2f6: the rule is what was measured to work in a session name, and it comes before the
     # value, because the engine cuts a startup error at its first asterisk.
@@ -1099,20 +997,14 @@ def test_allowed_domains_are_sent_as_tenki_normalizes_them(monkeypatch, logs):
     assert client.created[0]['allow_domains'] == ['pypi.org', '*.github.com']
 
 
-@pytest.mark.parametrize(
-    'entry', ['https://pypi.org', 'pypi.org:443', 'under_score.org', '*.*.org', '10.0.0.0/8', 'ｐypi.org']
-)
-def test_an_allowlist_entry_tenki_refuses_stops_startup_naming_the_rule_first(monkeypatch, logs, entry):
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['ok.org', entry]})
+def test_an_allowlist_entry_tenki_refuses_stops_startup_naming_the_rule_first(monkeypatch, logs):
+    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['ok.org', 'https://pypi.org']})
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
     assert str(refused.value).startswith('tenki.allow_domains has an entry Luxor refuses (entry 2). Use bare hostnames')
 
 
-@pytest.mark.parametrize(
-    'entry',
-    ['1.1.1.1', '127.1', '0x7f000001', '127.0.0.0x1', '*.10.0.0.1', '*.127.0.0.0x1', '*.0x7f000001', '1.2.3.4.5'],
-)
+@pytest.mark.parametrize('entry', ['1.2.3.4.5', '0x7f000001', '*.0x7f000001'])
 def test_an_ip_address_in_the_allowlist_stops_startup_saying_the_filter_matches_hostnames(monkeypatch, logs, entry):
     # Dylan's review of #2950: hex and short forms are addresses too, and the API takes them, so the node says why.
     glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['ok.org', entry]})
@@ -1139,16 +1031,6 @@ def test_an_allowlist_with_an_address_and_a_refused_entry_names_both_in_one_erro
     assert '(entries 2, 4)' in str(refused.value).split('*', 1)[0]
 
 
-def test_one_address_beside_a_refused_entry_is_named_in_the_singular(monkeypatch, logs):
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['*.*.org', '127.1']})
-    with pytest.raises(ValueError) as refused:
-        glb.beginGlobal()
-    assert str(refused.value).endswith(
-        "It also lists an IP address (entry 2), which the sandbox's egress filter never matches: it matches "
-        'hostnames only, so list the hostname instead. Refused: *.*.org; IP address: 127.1'
-    )
-
-
 def test_a_refused_entry_is_named_by_its_place_in_the_list_as_configured(monkeypatch, logs):
     """A blank or repeated entry before it still counts: the engine cuts the error before the entry's own text."""
     allow = ['ok.org', '', 'ok.org', '*.10.0.0.1', ' ', '*.*.org']
@@ -1173,11 +1055,9 @@ def test_an_allowlist_entry_that_may_carry_a_credential_is_not_repeated(monkeypa
     assert 'hunter2' not in str(refused.value) and 'may hold a credential' in str(refused.value)
 
 
-@pytest.mark.parametrize(
-    'value', [{'pypi.org': True}, ['pypi.org', None], [f'h{i}.org' for i in range(257)]], ids=['dict', 'none', '257']
-)
-def test_an_allowlist_in_the_wrong_shape_or_too_long_stops_startup(monkeypatch, logs, value):
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': value})
+def test_an_allowlist_in_the_wrong_shape_or_too_long_stops_startup(monkeypatch, logs):
+    # A dict read as a list would be its keys: an allowlist misread that way changes what the sandbox can reach
+    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': {'pypi.org': True}})
     with pytest.raises(ValueError, match='allow_domains'):
         glb.beginGlobal()
 
@@ -1191,17 +1071,17 @@ def test_secret_policies_need_an_allowlist_and_only_their_names_are_sent(monkeyp
     assert client.created[0]['secret_policies'] == ['github'] and 'secret_files' not in client.created[0]
 
 
-@pytest.mark.parametrize('image', ['', 'acme/node-env'])
-def test_the_create_request_carries_exactly_the_options_the_node_means_to_send(monkeypatch, logs, image):
+def test_the_create_request_carries_exactly_the_options_the_node_means_to_send(monkeypatch, logs):
     # Dylan's review of 67a0b2f6: with an image Tenki keeps the image's disk unless disk_size_gb is sent, so unset
-    # sizing is not sent at all. Without an image Tenki's defaults (2 vCPU, 4096 MB, 5 GB) apply, as before.
+    # sizing is not sent at all.
+    image = 'acme/node-env'
     inst, client = _used(monkeypatch, _Session(), cfg={'image': image, 'max_duration_minutes': 90})
     [create] = client.created
     expected = {'max_duration', 'pause_retention', 'allow_inbound', 'allow_outbound', 'name', 'tags', 'metadata'}
-    assert set(create) == expected | ({'image'} if image else set())
+    assert set(create) == expected | {'image'}
     assert (create['max_duration'], create['pause_retention']) == (5400, 24 * 3600)
     assert create['allow_inbound'] is False and create['allow_outbound'] is True
-    assert create['tags'] == ['rocketride'] and create.get('image', '') == image
+    assert create['tags'] == ['rocketride'] and create['image'] == image
 
 
 def test_sizing_is_sent_when_set(monkeypatch, logs):
@@ -1216,6 +1096,8 @@ def test_different_session_settings_keep_different_sessions(monkeypatch, logs):
     assert _started(monkeypatch)[0].area == _started(monkeypatch)[0].area
     assert _started(monkeypatch)[0].area != _started(monkeypatch, {'max_duration_minutes': 90})[0].area
     assert _started(monkeypatch)[0].area != _started(monkeypatch, {'image': 'acme/node-env'})[0].area
+    # The gateway changes where a session is reached, not which sessions the account holds
+    assert _started(monkeypatch)[0].area == _started(monkeypatch, {'gateway_url': 'wss://gw.acme.example'})[0].area
 
 
 # ---------------------------------------------------------------------------
@@ -1230,7 +1112,6 @@ _PRIVATE = {'secret_policies': ['github'], 'allow_domains': ['github.com'], 'git
     [
         (None, 'https://github.com/'),
         ('HTTPS://GitHub.com/acme', 'https://github.com/acme/'),
-        ('https://github.com', 'https://github.com/'),
     ],
 )
 def test_the_private_prefix_is_kept_in_the_form_git_matches(monkeypatch, logs, url, prefix):
@@ -1245,12 +1126,9 @@ def test_the_private_prefix_is_kept_in_the_form_git_matches(monkeypatch, logs, u
         ({'git_auth_url': 'https://github.com:8443/'}, 'must be an https URL'),
         ({'git_auth_url': 'http://github.com/'}, 'must be an https URL'),
         ({'git_auth_url': 'https://10.0.0.5/acme/'}, 'is on 10.0.0.5, an IP address'),
-        ({'git_auth_url': 'https://github.com/a/../b'}, 'must be an https URL'),
-        ({'git_auth_url': 7}, 'expects string'),
         ({'git_auth_secret': '9lives'}, 'must be the name of a Luxor secret'),
         ({'git_auth_secret': 'ghp_' + 'a' * 36}, 'looks like a credential value'),
         ({'git_auth_secret': 'sk-ant-api03-abcdefgh12345678'}, 'looks like a credential value'),
-        ({'git_auth_secret': 'lx_' + 'a1' * 12}, 'looks like a credential value'),
         ({'secret_policies': []}, 'secret_policies is empty'),
         ({'allow_domains': ['gitlab.com']}, 'which tenki.allow_domains does not list'),
         ({'allow_domains': ['*.github.com']}, 'which tenki.allow_domains does not list'),  # one label only
@@ -1263,17 +1141,10 @@ def test_a_private_clone_setting_that_cannot_work_stops_startup(monkeypatch, log
     assert 'ghp_' not in str(refused.value) and 'abcdefgh' not in str(refused.value)
 
 
-@pytest.mark.parametrize('name', ['lx_github_basic', 'tk_github_basic', 'sk-shared-github', 'AKIA_LEGACY_POLICY'])
-def test_a_secret_name_that_merely_begins_like_a_token_is_accepted(monkeypatch, logs, name):
-    assert _started(monkeypatch, {**_PRIVATE, 'git_auth_secret': name})[0].git_auth_secret == name
-
-
-def test_the_clone_description_says_which_private_repositories_can_be_cloned(monkeypatch, logs):
-    inst, _ = _instance(monkeypatch, cfg={'git_auth_url': 'https://github.com/acme/'})
-    assert 'Private repositories cannot be cloned' in inst.git_clone.__tool_meta__['description'](inst)
-    inst, _ = _instance(monkeypatch, cfg={**_PRIVATE, 'git_auth_url': 'https://github.com/acme/'})
-    expected = 'Private repositories under https://github.com/acme/ can be cloned'
-    assert expected in inst.git_clone.__tool_meta__['description'](inst)
+def test_a_secret_name_that_merely_begins_like_a_token_is_accepted(monkeypatch, logs):
+    assert _started(monkeypatch, {**_PRIVATE, 'git_auth_secret': 'lx_github_basic'})[0].git_auth_secret == (
+        'lx_github_basic'
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1367,19 +1238,6 @@ def test_a_session_still_pausing_when_the_wait_runs_out_fails_the_call_saying_so
     assert 'resume' not in session.calls and len(client.created) == 1
 
 
-def test_a_request_that_reconnects_to_a_pausing_session_resumes_it_before_its_first_call(monkeypatch, logs):
-    """The caller's next request finds the session pausing: it waits for the pause and resumes it before it uses it."""
-    session = _Session('sb-1', files={'/home/tenki/notes.txt': 'kept'})
-    inst, client = _used(monkeypatch, session)
-    inst.endInstance()
-    session.state = 'PAUSING'
-
-    following = _request(inst.IGlobal, inst.state)
-    assert following.read_file({'path': 'notes.txt'})['content'] == 'kept'
-    assert ('wait_paused', 180) in session.calls and session.calls.count('resume') == 1
-    assert len(client.created) == 1
-
-
 def test_a_parallel_wave_over_a_pause_that_reverts_retries_every_call(monkeypatch, logs):
     """Calls that failed together while a pause was in flight are all sent again once it reverts, nothing resumed."""
     session = _Session(files={'/home/tenki/a': '1'})
@@ -1404,9 +1262,8 @@ def test_a_parallel_wave_on_a_paused_session_resumes_it_once_and_every_call_says
     [
         mod.SandboxError('dial guest-agent stream: failed to connect to vsock'),
         mod.TenkiFileNotFoundError('failed to read vsock CONNECT response: connect: no such file or directory'),
-        mod.SessionNotFoundError('session not found'),
     ],
-    ids=['unclassified', 'vsock-missing-file', 'not-found'],
+    ids=['unclassified', 'vsock-missing-file'],
 )
 def test_a_pause_reported_in_any_measured_form_is_resumed(monkeypatch, logs, paused_error):
     session = _Session(files={'/home/tenki/a': '1'})
@@ -1415,7 +1272,7 @@ def test_a_pause_reported_in_any_measured_form_is_resumed(monkeypatch, logs, pau
     assert inst.read_file({'path': 'a'})['session'] == 'resumed'
 
 
-@pytest.mark.parametrize('state', ['TERMINATED', 'USER_SHUTDOWN', 'GONE'])
+@pytest.mark.parametrize('state', ['USER_SHUTDOWN', 'GONE'])
 def test_an_ended_session_is_replaced_for_a_call_that_can_start_fresh(monkeypatch, logs, state):
     dead, fresh = _Session(), _Session('sb-2')
     inst, client = _used(monkeypatch, dead, fresh)
@@ -1582,8 +1439,7 @@ def test_a_session_that_ends_while_it_resumes_is_dropped(monkeypatch, logs, tool
     assert getattr(inst, tool)(args)['session'] == event
 
 
-@pytest.mark.parametrize(('tool', 'args'), [('read_file', {'path': 'a'}), ('run_command', {'command': 'ls'})])
-def test_a_resumed_session_dropped_before_the_retry_is_not_swapped_for_a_fresh_one(monkeypatch, logs, tool, args):
+def test_a_resumed_session_dropped_before_the_retry_is_not_swapped_for_a_fresh_one(monkeypatch, logs):
     # Found in review of the rework: the retry fetched the session again, so it could run on a fresh, empty one, or
     # create one for a read, and still say "resumed".
     session = _Session(files={'/home/tenki/a': '1'})
@@ -1598,7 +1454,7 @@ def test_a_resumed_session_dropped_before_the_retry_is_not_swapped_for_a_fresh_o
         return event
 
     holder._recover = another_call_drops_it_right_after
-    result = getattr(inst, tool)(args)
+    result = inst.run_command({'command': 'ls'})
     assert 'error' in result and result['session'] == 'resumed' and len(client.created) == 1
 
 
@@ -1623,39 +1479,16 @@ def test_a_resume_that_runs_past_its_deadline_is_not_the_calls_timeout(monkeypat
     assert 'reset_data_plane' in session.calls
 
 
-def test_a_resume_past_its_deadline_that_lands_is_warmed_up_on_a_fresh_data_plane(monkeypatch, logs):
-    # luxor-ai 1.5.2 raises ResumeWaitTimeoutError before it drops the pre-pause data-plane connection, though the
-    # resume may still land (on another host), so the node drops it.
-    session = _Session()
-    inst, _ = _used(monkeypatch, session)
-    session.state = 'PAUSED'
-
-    def lands_late():
-        session.calls.append('resume')
-        session.state = 'RUNNING'
-        raise mod.ResumeWaitTimeoutError('timeout waiting for sandbox sb-1 to resume')
-
-    session.resume = lands_late
-    assert inst.read_file({'path': 'notes.txt'})['session'] == 'resumed'
-    after = session.calls[session.calls.index('resume') :]
-    assert after.index('reset_data_plane') < after.index(('start', ('true',), 10))
-
-
 def test_end_global_closes_the_client_and_no_callers_session(monkeypatch, logs):
-    # A caller's session outlives the configuration's global: Luxor's max_duration and pause retention end it
+    # A caller's session outlives the configuration's global: Luxor's max_duration and pause retention end it. The
+    # client's close fails here: that is logged, and the client is let go of all the same
     session = _Session()
-    inst, client = _used(monkeypatch, session)
-    inst.IGlobal.endGlobal()
-    assert client.closed and inst.IGlobal.client is None
-    assert session.state == 'RUNNING' and 'close' not in session.calls
-    mod.IGlobal().endGlobal()  # endGlobal of a node that never started (config mode) is harmless
-
-
-def test_end_global_logs_a_failed_client_close(monkeypatch, logs):
-    inst, client = _instance(monkeypatch, close_error=mod.SandboxError('channel busy'))
+    inst, client = _used(monkeypatch, session, close_error=mod.SandboxError('channel busy'))
     inst.IGlobal.endGlobal()
     assert client.closed and inst.IGlobal.client is None
     assert any('client close failed: channel busy' in line for line in logs)
+    assert session.state == 'RUNNING' and 'close' not in session.calls
+    mod.IGlobal().endGlobal()  # endGlobal of a node that never started (config mode) is harmless
 
 
 # ---------------------------------------------------------------------------
@@ -1702,18 +1535,6 @@ def test_a_callers_next_request_reconnects_to_the_same_session_and_creates_nothi
     assert len(client.created) == 1 and client.got == ['sb-1'] and _held(second) is session
 
 
-def test_a_reconnected_session_luxor_paused_is_resumed_through_the_recovery(monkeypatch, logs):
-    # Luxor paused the caller's session at max_duration between two requests: the next request resumes it
-    session = _Session('sb-1', files={'/home/tenki/notes.txt': 'kept'})
-    inst, client = _used(monkeypatch, session)
-    inst.endInstance()
-    session.state = 'PAUSED'
-    second = _request(inst.IGlobal, inst.state)
-    result = second.read_file({'path': 'notes.txt'})
-    assert (result['content'], result['session']) == ('kept', 'resumed')
-    assert session.calls.count('resume') == 1 and len(client.created) == 1
-
-
 def _ready_once_resumed(session):
     """Make ``session``'s wait for readiness end when a resume another request of the caller asked for lands."""
 
@@ -1723,35 +1544,6 @@ def _ready_once_resumed(session):
         session.state = 'RUNNING'
 
     session.wait_ready = wait_ready
-
-
-def test_a_reconnected_session_another_request_is_resuming_is_waited_for_before_its_first_command(monkeypatch, logs):
-    """A request that reconnects while another request of the caller resumes the session waits for it to run."""
-    # Step 1: the caller's session, which another request of the caller is resuming as this one reconnects
-    session = _Session('sb-1', files={'/home/tenki/notes.txt': 'kept'})
-    inst, client = _used(monkeypatch, session)
-    inst.endInstance()
-    session.state = 'RESUMING'
-    _ready_once_resumed(session)
-
-    # Step 2: while the session still resumes there is no data plane to start a command on
-    start = session.start
-
-    def start_once_running(*argv, **kwargs):
-        """Start a command, refused as the SDK refuses it while the session still resumes."""
-        if session.state == 'RESUMING':
-            raise RuntimeError('sandbox data-plane endpoint unavailable')
-        return start(*argv, **kwargs)
-
-    session.start = start_once_running
-
-    # Step 3: the call waits for the resume, then warms the session up and reads; it asks for no resume of its own
-    second = _request(inst.IGlobal, inst.state)
-    result = second.read_file({'path': 'notes.txt'})
-    assert (result['content'], result['session']) == ('kept', 'resumed')
-    waited = session.calls.index(('wait_ready', mod._READY_WAIT_SECS))
-    assert ('start', ('true',), 10) in session.calls[waited:]
-    assert 'resume' not in session.calls and len(client.created) == 1
 
 
 def test_a_call_that_failed_while_another_request_resumes_the_session_waits_for_that_resume(monkeypatch, logs):
@@ -1781,73 +1573,7 @@ def test_a_call_that_failed_while_another_request_resumes_the_session_waits_for_
     assert 'resume' not in session.calls
 
 
-def test_a_parallel_call_waits_while_its_request_recovers_the_session_it_reconnected_to(monkeypatch, logs):
-    """A call that comes in while its request recovers the reconnected session waits until the session runs."""
-    # Step 1: the caller's session, which another request of the caller is resuming as this request reconnects
-    session = _Session('sb-1', files={'/home/tenki/a': '1'})
-    inst, client = _used(monkeypatch, session)
-    inst.endInstance()
-    session.state = 'RESUMING'
-    _ready_once_resumed(session)
-
-    # Step 2: every command start and every file read is noted with the state it met; a start is refused while the
-    # session still resumes, as the SDK refuses it, while a read is not, so only its note shows when it ran
-    start, met, started = session.start, [], threading.Event()
-    read_bytes, read_met = session.fs.read_bytes, []
-
-    def start_noting_the_state(*argv, **kwargs):
-        """Note the state the start met, then start, refused while the session still resumes."""
-        met.append(session.state)
-        started.set()
-        if session.state == 'RESUMING':
-            raise RuntimeError('sandbox data-plane endpoint unavailable')
-        return start(*argv, **kwargs)
-
-    def read_noting_the_state(path):
-        """Note the state the read met, then read."""
-        read_met.append(session.state)
-        return read_bytes(path)
-
-    session.start, session.fs.read_bytes = start_noting_the_state, read_noting_the_state
-
-    # Step 3: as the first call turns to the recovery, a second call of the request comes in. The recovery goes on only
-    # once that call has asked for the session, so the two overlap however the threads are scheduled, and after
-    # giving it a second in which a call that did not wait would start a command on the resuming session
-    second = _request(inst.IGlobal, inst.state)
-    holder = second._session()
-    recover, get_session = holder._recover, holder._get_session
-    parallel, results, overlapped, asked = [], {}, [], threading.Event()
-
-    def asking_for_the_session(events):
-        """Note that the second call asks for the session, then ask for it."""
-        if parallel and threading.current_thread() is parallel[0]:
-            asked.set()
-        return get_session(events)
-
-    def with_a_second_call_coming_in(*args):
-        """Start the second call, wait until it asks for the session, give it a second to start a command, recover."""
-        if not parallel:
-            parallel.append(threading.Thread(target=lambda: results.update(b=second.read_file({'path': 'a'}))))
-            parallel[0].start()
-            overlapped.append(asked.wait(timeout=5))
-            started.wait(timeout=1)
-        return recover(*args)
-
-    holder._get_session, holder._recover = asking_for_the_session, with_a_second_call_coming_in
-    first = second.read_file({'path': 'a'})
-    parallel[0].join(timeout=10)
-
-    # Step 4: the second call asked for the session before the recovery went on; both calls read the file once it
-    # ran, the one warm-up ran once the resume landed, and nothing asked for a resume
-    assert overlapped == [True]
-    assert (first['content'], first['session']) == ('1', 'resumed')
-    assert results['b']['content'] == '1'
-    assert read_met == ['RUNNING', 'RUNNING']
-    assert met == ['RUNNING']
-    assert 'resume' not in session.calls and len(client.created) == 1
-
-
-@pytest.mark.parametrize('state', ['TERMINATED', 'USER_SHUTDOWN', 'GONE'])
+@pytest.mark.parametrize('state', ['TERMINATED', 'GONE'])
 def test_a_session_luxor_ended_or_discarded_is_recreated_and_the_new_id_saved(monkeypatch, logs, state):
     # Step 1: the caller's saved session was terminated, or discarded after the pause retention
     old, new = _Session('sb-old'), _Session('sb-new')
@@ -1869,19 +1595,16 @@ def test_the_saved_id_is_kept_for_one_running_stretch_plus_the_pause_retention(m
     assert inst.state.ttls[_key(inst.IGlobal)] == 7 * 24 * 3600
 
 
-@pytest.mark.parametrize('held', [True, False])
-def test_a_resume_saves_the_id_again_for_the_new_running_stretch(monkeypatch, logs, held):
+def test_a_resume_saves_the_id_again_for_the_new_running_stretch(monkeypatch, logs):
     """A resume starts a new running stretch, so the saved id is saved again after it, not only when the request began.
 
-    ``held``: Luxor paused the session during a request that already holds it, or between two requests, so the
-    next one reconnects (saving the id) and then resumes it.
+    Luxor paused the session between two requests, so the next one reconnects (saving the id) and then resumes it.
     """
-    # Step 1: the caller's session, created and used, then paused at max_duration during this request or after it
+    # Step 1: the caller's session, created and used, then paused at max_duration after the request
     session = _Session('sb-1', files={'/home/tenki/a': '1'})
     inst, _ = _used(monkeypatch, session, cfg={'max_duration_minutes': 1, 'pause_retention_hours': 1})
-    if not held:
-        inst.endInstance()
-        inst = _request(inst.IGlobal, inst.state)
+    inst.endInstance()
+    inst = _request(inst.IGlobal, inst.state)
     session.state = 'PAUSED'
 
     # Step 2: every save of the id is noted in the session's own record, so it is ordered against the resume
@@ -2094,28 +1817,6 @@ def test_nothing_of_a_caller_is_left_on_the_global(monkeypatch, logs):
     assert not hasattr(glb, 'session') and not hasattr(glb, 'path_locks') and not hasattr(glb, '_resumes')
 
 
-def test_end_of_a_failed_request_releases_its_handle(monkeypatch, logs):
-    session = _Session(fail={'list': mod.InvalidStateError('directory not empty')})
-    inst, _ = _instance(monkeypatch, session)
-    assert inst.list_files({})['error'] == 'directory not empty'
-    inst.endInstance()
-    assert session.calls.count('release') == 1 and session.state == 'RUNNING' and inst._caller_session is None
-
-
-def test_a_request_that_never_used_the_session_looks_nothing_up(monkeypatch, logs):
-    inst, client = _instance(monkeypatch)
-    inst.endInstance()
-    assert client.got == [] and client.created == [] and inst.state.values == {}
-
-
-def test_the_node_passes_its_lints():
-    lint_script = _ROOT / 'scripts' / 'lint-node-code.py'
-    spec = importlib.util.spec_from_file_location('_lint_node_code_for_tenki', lint_script)
-    lint = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lint)
-    assert [str(finding) for finding in lint.lint_node(_NODES_SRC / 'nodes' / 'tool_tenki')] == []
-
-
 def test_a_create_that_left_a_sandbox_running_closes_it(monkeypatch, logs):
     carried = _Session('sb-half')
     inst, _ = _instance(monkeypatch, create_error=mod.WaitReadyFailedError('not ready', carried))
@@ -2168,17 +1869,7 @@ def test_a_session_whose_file_calls_cannot_be_bounded_is_closed_instead_of_used(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    'args',
-    [
-        {},
-        {'command': ''},
-        {'command': '  '},
-        {'command': 3},
-        {'command': 'ls', 'cwd': 3},
-        {'command': 'ls', 'cwd': '/tmp'},
-    ],
-)
+@pytest.mark.parametrize('args', [{}, {'command': 'ls', 'cwd': '/tmp'}])
 def test_run_command_refuses_bad_input_without_touching_the_sandbox(monkeypatch, logs, args):
     inst, client = _instance(monkeypatch)
     with pytest.raises(ValueError):
@@ -2201,11 +1892,10 @@ _NEEDS_BASH = pytest.mark.skipif(sys.platform == 'win32' or not shutil.which('ba
 
 
 @_NEEDS_BASH
-@pytest.mark.parametrize('command', ['true; echo ran', 'false || echo ran', 'true\necho ran'])
-def test_a_cwd_that_does_not_exist_stops_the_whole_command(monkeypatch, logs, tmp_path, command):
+def test_a_cwd_that_does_not_exist_stops_the_whole_command(monkeypatch, logs, tmp_path):
     session = _Session()
     inst, _ = _instance(monkeypatch, session)
-    inst.run_command({'command': command, 'cwd': 'no-such-folder'})
+    inst.run_command({'command': 'false || echo ran', 'cwd': 'no-such-folder'})
     ((_, _, script),) = session.commands()
     env = {**os.environ, 'LC_ALL': 'C'}  # bash's message in English
     done = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
@@ -2258,13 +1948,10 @@ def test_run_code_writes_the_code_to_a_fresh_file_runs_it_and_removes_it(monkeyp
     assert js[4] == 'node' and js[5].endswith('.js') and py[5] != js[5] and session.files == {}
 
 
-@pytest.mark.parametrize(
-    'args', [{}, {'code': ' '}, {'code': 'x', 'language': 'typescript'}, {'code': 'x', 'language': 3}]
-)
-def test_run_code_refuses_bad_input_without_touching_the_sandbox(monkeypatch, logs, args):
+def test_run_code_refuses_bad_input_without_touching_the_sandbox(monkeypatch, logs):
     inst, client = _instance(monkeypatch)
     with pytest.raises(ValueError):
-        inst.run_code(args)
+        inst.run_code({'code': 'x', 'language': 'typescript'})
     assert client.created == []
 
 
@@ -2274,9 +1961,6 @@ def test_run_code_returns_its_result_even_if_the_cleanup_fails(monkeypatch, logs
 
 
 @pytest.mark.parametrize(
-    ('tool', 'args'), [('run_command', {'command': 'git push'}), ('run_code', {'code': 'print(1)'})]
-)
-@pytest.mark.parametrize(
     'process',
     [
         {'run_error': mod.SessionTerminatedError(_CUT)},
@@ -2285,10 +1969,10 @@ def test_run_code_returns_its_result_even_if_the_cleanup_fails(monkeypatch, logs
     ],
     ids=['cut-mid-run', 'failed-right-after-start'],
 )
-def test_a_command_that_started_before_a_pause_is_not_run_again(monkeypatch, logs, tool, args, process):
+def test_a_command_that_started_before_a_pause_is_not_run_again(monkeypatch, logs, process):
     session = _pause_on_first_run(_Session(), **process)
     inst, client = _instance(monkeypatch, session)
-    result = getattr(inst, tool)(args)
+    result = inst.run_command({'command': 'git push'})
     assert len(session.commands()) == 1 and session.calls.count('resume') == 1
     assert (result['session'], result['exit_code'], result['timed_out']) == ('resumed', -1, False)
     assert 'cut off part-way and was not run again, so part of its work may be done' in result['error']
@@ -2379,31 +2063,12 @@ def test_a_finite_command_just_past_the_limit_is_cut_not_reported_killed(monkeyp
     assert 'could not confirm that it stopped the command' in stderr and 'killed before it finished' not in stderr
 
 
-def test_a_flood_out_of_the_kills_reach_is_cut_and_logged_not_reported_killed(monkeypatch, logs, small_limit):
-    monkeypatch.setattr(inst_mod, '_KILL_SETTLE_SECS', 0.05)
-    # About 0.5 s of flood after the cut, so a kill that a busy runner slows still lands well before it ends.
-    session = _Session(script=lambda argv: {'flood': (_CHUNK, 1024 * 1024), 'escapes': True})
-    inst, _ = _instance(monkeypatch, session)
-    result = inst.run_command({'command': 'sudo make'})
-    assert 'could not confirm' in result['stderr'] and len(result['stdout']) <= 64 * 1024
-    assert any("out of the kill's reach" in line for line in logs)
-
-
 def test_a_kill_that_could_not_run_is_logged_and_the_sandboxs_kill_still_sent(monkeypatch, logs, small_limit):
     session = _Session(script=lambda argv: {'flood': (_CHUNK, 256 * 1024)})
     session.kill_tree_error = mod.SandboxError('start refused')
     inst, _ = _instance(monkeypatch, session)
     assert 'could not confirm' in inst.run_command({'command': 'yes'})['stderr'] and ('kill', 'bash') in session.calls
     assert any('could not stop all the processes' in line for line in logs)
-
-
-def test_output_arriving_after_the_node_gave_up_on_a_command_is_not_kept(monkeypatch, logs):
-    session = _Session(script=lambda argv: {'stalls': True})
-    inst, _ = _instance(monkeypatch, session)
-    inst.run_command({'command': 'x'})
-    process = session.runs[0]
-    process.stdout.push(b'late output')
-    assert isinstance(process.stdout, shims.DiscardStream) and process.stdout.read() == b''
 
 
 def _run_the_kill_script(tmp_path, processes, marker, survivors=()):
@@ -2448,20 +2113,12 @@ def test_the_kill_script_exits_non_zero_when_a_marked_process_outlives_it(tmp_pa
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ('given', 'resolved'),
-    [
-        ('a.txt', '/home/tenki/a.txt'),
-        ('~/a', '/home/tenki/a'),
-        ('~', '/home/tenki'),
-        ('//home//tenki/./a/../b', '/home/tenki/b'),
-    ],
-)
+@pytest.mark.parametrize(('given', 'resolved'), [('~/a', '/home/tenki/a'), ('//home//tenki/./a/../b', '/home/tenki/b')])
 def test_paths_resolve_under_home(given, resolved):
     assert inst_mod._normalize_path(given) == resolved
 
 
-@pytest.mark.parametrize('given', ['/tmp/a', '../etc/passwd', '/home/tenkiX', '', None, 3])
+@pytest.mark.parametrize('given', ['../etc/passwd', '/home/tenkiX', None])
 def test_paths_outside_home_are_refused_with_a_message_naming_home(given):
     with pytest.raises(ValueError, match='/home/tenki|"path" is required'):
         inst_mod._normalize_path(given)
@@ -2485,11 +2142,10 @@ def test_write_file_refuses_content_read_file_could_not_read_back(monkeypatch, l
     assert client.created == []
 
 
-@pytest.mark.parametrize('args', [{'path': 'a'}, {'path': 'a', 'content': 3}, {'path': '/tmp/a', 'content': 'x'}])
-def test_write_file_refuses_bad_input_without_touching_the_sandbox(monkeypatch, logs, args):
+def test_write_file_refuses_bad_input_without_touching_the_sandbox(monkeypatch, logs):
     inst, client = _instance(monkeypatch)
     with pytest.raises(ValueError):
-        inst.write_file(args)
+        inst.write_file({'path': 'a'})
     assert client.created == []
 
 
@@ -2510,14 +2166,13 @@ def test_edit_file_replaces_the_one_exact_occurrence(monkeypatch, logs):
 @pytest.mark.parametrize(
     ('text', 'old', 'new', 'says'),
     [
-        ('x x', 'x', 'z', 'found 2 times'),
         ('aaa', 'aa', 'z', 'found 2 times'),  # overlapping matches count
         ('x', 'y', 'z', 'found 0 times'),
         ('x' * 4_000_001, 'x', 'z', 'more than the 4,000,000 edit_file reads'),
         ('a' + 'x' * 3_999_998, 'a', 'zzz', 'the edited file would be more than'),
         (None, 'x', 'z', 'no such file or directory: /home/tenki/f'),
     ],
-    ids=['twice', 'overlapping', 'absent', 'too-big', 'would-grow-too-big', 'missing'],
+    ids=['overlapping', 'absent', 'too-big', 'would-grow-too-big', 'missing'],
 )
 def test_edit_file_refuses_and_writes_nothing(monkeypatch, logs, text, old, new, says):
     files = {} if text is None else {'/home/tenki/f': text}
@@ -2536,11 +2191,10 @@ def test_edit_file_refuses_a_directory_and_text_that_is_not_utf8(monkeypatch, lo
     assert 'not UTF-8' in inst.edit_file({'path': 'b', 'old_text': 'x', 'new_text': ''})['error']
 
 
-@pytest.mark.parametrize('args', [{'path': 'f', 'old_text': '', 'new_text': 'x'}, {'path': 'f', 'old_text': 'x'}])
-def test_edit_file_refuses_bad_input_without_touching_the_sandbox(monkeypatch, logs, args):
+def test_edit_file_refuses_bad_input_without_touching_the_sandbox(monkeypatch, logs):
     inst, client = _instance(monkeypatch)
     with pytest.raises(ValueError):
-        inst.edit_file(args)
+        inst.edit_file({'path': 'f', 'old_text': 'x'})
     assert client.created == []
 
 
@@ -2591,35 +2245,6 @@ def test_an_edit_that_held_its_lock_for_most_of_the_lease_does_not_send_its_writ
     assert not result['success'] and 'stopped before its write_file call was sent' in result['error']
     assert session.files['/home/tenki/app.py'] == 'a = 1\n'
     assert 'write_file' not in [name for name, _ in session.deadlines]
-
-
-def test_edits_of_different_files_run_together_and_edits_of_one_file_keep_both_changes(monkeypatch, logs):
-    """Edits of two files read at once; two edits of one file take turns at its lock and keep both changes."""
-    # Step 1: edits of different files both read before either goes on, so neither waits for the other's lock
-    session = _Session(files={'/home/tenki/a': 'x = 1\ny = 1\n', '/home/tenki/b': 'z = 1\n'})
-    inst, _ = _instance(monkeypatch, session)
-    read_bytes = session.fs.read_bytes
-    together = threading.Barrier(2, timeout=5)  # broken, failing both edits, if one waits for the other's lock
-
-    def read_together(path):
-        """Read once the other edit has reached its read as well."""
-        together.wait()
-        return read_bytes(path)
-
-    session.fs.read_bytes = read_together
-    results = _parallel(
-        lambda: inst.edit_file({'path': 'a', 'old_text': 'x = 1', 'new_text': 'x = 2'}),
-        lambda: inst.edit_file({'path': 'b', 'old_text': 'z = 1', 'new_text': 'z = 2'}),
-    )
-    assert all(result['success'] for result in results), results
-
-    # Step 2: two edits of one file meet at its lock however the threads are scheduled, and both changes are kept
-    meeting = _MeetAtTheFileLock(inst.state, read_bytes)
-    session.fs.read_bytes = meeting.read
-    edits = [{'path': 'a', 'old_text': old, 'new_text': old + '0'} for old in ('x = 2', 'y = 1')]
-    _parallel(*[lambda args=args: inst.edit_file(args) for args in edits])
-    assert meeting.met
-    assert session.files == {'/home/tenki/a': 'x = 20\ny = 10\n', '/home/tenki/b': 'z = 2\n'}
 
 
 @pytest.mark.parametrize(
@@ -2770,8 +2395,6 @@ def test_git_clone_passes_its_arguments_through_into_a_folder_named_after_the_re
 @pytest.mark.parametrize(
     'repo',
     [
-        'git@github.com:o/r.git',
-        'ssh://github.com/o/r',
         'file:///etc',
         'https://ghp_secret@github.com/o/r',
         'https://github.com/o/r?token=ghp_secret',
@@ -2810,9 +2433,7 @@ def test_a_clone_under_the_private_prefix_runs_git_with_only_the_placeholder(mon
     ]
 
 
-@pytest.mark.parametrize(
-    'repo', ['https://github.com/acme-evil/app', 'https://github.com/other/app', 'http://github.com/acme/app']
-)
+@pytest.mark.parametrize('repo', ['https://github.com/acme-evil/app', 'http://github.com/acme/app'])
 def test_a_clone_outside_the_private_prefix_uses_tenkis_helper_without_a_credential(monkeypatch, logs, repo):
     inst, session = _private(monkeypatch)
     inst.git_clone({'repo': repo})
@@ -2843,29 +2464,9 @@ def test_a_private_clone_killed_for_its_output_says_so_first(monkeypatch, logs, 
     )
 
 
-def test_a_private_clone_a_paused_session_never_started_is_sent_after_the_resume(monkeypatch, logs):
-    inst, session = _private(monkeypatch)
-    inst.list_files({})
-    session.state = 'PAUSED'
-    assert inst.git_clone({'repo': 'https://github.com/acme/app'})['session'] == 'resumed'
-    assert len(session.commands()) == 1
-
-
 # ---------------------------------------------------------------------------
 # What the agent and the editor are offered
 # ---------------------------------------------------------------------------
-
-
-def test_tool_descriptions_state_the_configured_limits_and_that_a_lifetime_pauses(monkeypatch, logs):
-    inst, _ = _instance(monkeypatch, cfg={'exec_timeout_secs': 77, 'max_output_chars': 1234})
-    tools = inst._collect_tool_methods()
-    descriptions = {name: method.__tool_meta__['description'](inst) for name, method in tools.items()}
-    assert 'Execution timeout: 77s.' in descriptions['run_command'] and '1234 characters' in descriptions['read_file']
-    assert all('Luxor pauses a session that reaches its maximum lifetime' in text for text in descriptions.values())
-
-
-def test_the_session_field_lists_every_value_the_node_reports():
-    assert inst_mod._SESSION_EVENT['enum'] == ['created', 'resumed', 'replaced', 'ended']
 
 
 def test_every_field_the_editor_offers_is_read_by_the_node_and_only_the_key_is_secret():

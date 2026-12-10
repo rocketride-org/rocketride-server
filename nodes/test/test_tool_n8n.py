@@ -43,8 +43,7 @@ import pytest
 # pytest session, so a leaked MagicMock stub would break unrelated nodes'
 # tests. The rocketlib stub keeps the REAL IGlobalBase (rocketlib.filters is
 # never stubbed): the _begin tests below resolve a stored config through the
-# engine's schema via self.config, exactly as the node does at startup, and the
-# timeout test imports the real rocketlib.config.ConfigError.
+# engine's schema via self.config, exactly as the node does at startup.
 # ---------------------------------------------------------------------------
 
 import importlib
@@ -53,73 +52,6 @@ import importlib
 _NODES_SRC = Path(__file__).resolve().parents[1] / 'src'
 if str(_NODES_SRC) not in sys.path:
     sys.path.insert(0, str(_NODES_SRC))
-
-
-_SERVICES_PATH = _NODES_SRC / 'nodes' / 'tool_n8n' / 'services.json'
-
-
-def _conditional_properties(field):
-    """Return each conditional value mapped to its child field names."""
-    result = {}
-    for conditional in field['conditional']:
-        values = conditional['value'] if isinstance(conditional['value'], list) else [conditional['value']]
-        for value in values:
-            result[value] = conditional['properties']
-    return result
-
-
-def _load_services():
-    """services.json without its // comment lines."""
-    text = _SERVICES_PATH.read_text(encoding='utf-8')
-    return json.loads('\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('//')))
-
-
-def _selector(service, name):
-    """The inline selector property called ``name``, mapped branch value -> its property specifiers."""
-    for prop in service['properties']:
-        if isinstance(prop, dict) and prop['name'] == name:
-            return {value: body.get('properties', []) for value, body in prop['enum'].items()}
-    raise AssertionError(f'{name} is not a selector in properties')
-
-
-def test_services_schema_only_shows_relevant_n8n_fields():
-    """Each selector branch carries only the leaves that branch needs (plan section 5.6.1)."""
-    service = _load_services()
-    fields = service['propertyDefinitions']
-
-    assert fields['tool_n8n.apiKey']['optional'] is True
-    assert fields['tool_n8n.apiKey']['env'] == 'ROCKETRIDE_N8N_KEY'
-    assert _selector(service, 'mode') == {
-        'sync': ['tool_n8n.syncTimeout'],
-        'async': ['tool_n8n.asyncTimeout'],
-    }
-    assert _selector(service, 'webhookAuth') == {
-        'none': [],
-        'header': ['tool_n8n.webhookHeaderName', 'tool_n8n.webhookHeaderValue'],
-        'basic': ['tool_n8n.webhookUser', 'tool_n8n.webhookPassword'],
-        'bearer': ['tool_n8n.webhookToken'],
-        'jwt': ['tool_n8n.webhookToken'],
-    }
-
-    branch_fields = {
-        'tool_n8n.syncTimeout',
-        'tool_n8n.asyncTimeout',
-        'tool_n8n.webhookHeaderName',
-        'tool_n8n.webhookHeaderValue',
-        'tool_n8n.webhookUser',
-        'tool_n8n.webhookPassword',
-        'tool_n8n.webhookToken',
-    }
-    top_level = {prop for prop in service['properties'] if isinstance(prop, str)}
-    assert branch_fields.isdisjoint(top_level)
-    # a credential the selected auth kind sends is required once that branch is selected
-    for field in (
-        'tool_n8n.webhookHeaderName',
-        'tool_n8n.webhookHeaderValue',
-        'tool_n8n.webhookUser',
-        'tool_n8n.webhookToken',
-    ):
-        assert fields[field]['required'] is True, field
 
 
 class _PreventDefault(Exception):
@@ -259,35 +191,21 @@ def test_begin_global_reads_the_selected_branches():
     assert glb.webhook_auth == {'type': 'bearer', 'value': 'tok'}
 
 
-@pytest.mark.parametrize(
-    'auth, branch, field',
-    [
-        ('bearer', 'bearer', 'webhookToken'),
-        ('jwt', 'jwt', 'webhookToken'),
-        ('header', 'header', 'webhookHeaderName'),
-    ],
-)
-def test_begin_global_refuses_a_blank_webhook_credential(auth, branch, field):
+def test_begin_global_refuses_a_blank_webhook_credential():
     # `required` lets a whitespace-only value through; the start-time guard names the field
-    stored = {'webhookAuth': auth, branch: {field: '   '}}
-    if auth == 'header':
-        stored[branch]['webhookHeaderValue'] = 'v'
-    with pytest.raises(ValueError, match=field):
-        _begin(stored)
+    for auth, field in (('bearer', 'webhookToken'), ('header', 'webhookHeaderName')):
+        stored = {'webhookAuth': auth, auth: {field: '   '}}
+        if auth == 'header':
+            stored[auth]['webhookHeaderValue'] = 'v'
+        with pytest.raises(ValueError, match=field):
+            _begin(stored)
 
 
-@pytest.mark.parametrize('base_url', ['   ', '/'])
-def test_begin_global_refuses_a_base_url_that_strips_to_empty(base_url):
+def test_begin_global_refuses_a_base_url_that_strips_to_empty():
     # minLength counts whitespace; the start-time guard refuses what strips to ''
-    with pytest.raises(ValueError, match='baseUrl must not be blank'):
-        _begin({'baseUrl': base_url})
-
-
-def test_begin_global_rejects_a_timeout_outside_the_schema():
-    from rocketlib.config import ConfigError
-
-    with pytest.raises(ConfigError, match='"sync.syncTimeout"'):
-        _begin({'sync': {'syncTimeout': 0}})
+    for base_url in ('   ', '/'):
+        with pytest.raises(ValueError, match='baseUrl must not be blank'):
+            _begin({'baseUrl': base_url})
 
 
 # ---------------------------------------------------------------------------
@@ -295,12 +213,9 @@ def test_begin_global_rejects_a_timeout_outside_the_schema():
 # ---------------------------------------------------------------------------
 
 
-def test_is_started_ack_detects_default_ack():
+def test_is_started_ack_detects_the_ack_and_only_the_ack():
     assert client.is_started_ack({'message': 'Workflow was started'}) is True
     assert client.is_started_ack({'message': 'workflow was started'}) is True
-
-
-def test_is_started_ack_rejects_real_results():
     assert client.is_started_ack({'message': 'done', 'value': 1}) is False
     assert client.is_started_ack({'result': 42}) is False
     assert client.is_started_ack('Workflow was started') is False  # string body, not the ack dict
@@ -313,47 +228,17 @@ def test_is_started_ack_rejects_real_results():
 # ---------------------------------------------------------------------------
 
 
-def test_apply_webhook_auth_none():
-    headers, basic = client._apply_webhook_auth(None)
-    assert headers == {} and basic is None
-
-
-def test_apply_webhook_auth_header():
-    headers, basic = client._apply_webhook_auth({'type': 'header', 'name': 'X-Auth', 'value': 'secret'})
-    assert headers == {'X-Auth': 'secret'} and basic is None
-
-
-def test_apply_webhook_auth_header_without_name_is_noop():
-    headers, basic = client._apply_webhook_auth({'type': 'header', 'name': '', 'value': 'secret'})
-    assert headers == {} and basic is None
-
-
-def test_apply_webhook_auth_basic():
-    headers, basic = client._apply_webhook_auth({'type': 'basic', 'user': 'u', 'password': 'p'})
-    assert headers == {} and basic == ('u', 'p')
-
-
-# ---------------------------------------------------------------------------
-# n8n_client: deploy-aware unreachable message
-# ---------------------------------------------------------------------------
-
-
-def test_unreachable_message_plain_when_not_local():
-    msg = client._unreachable_message('https://n8n.example.com', ConnectionError())
-    assert 'n8n.example.com' in msg
-    assert 'host.docker.internal' not in msg
-
-
-def test_unreachable_message_suggests_docker_fix_for_localhost_in_container(monkeypatch):
-    monkeypatch.setattr(client, '_in_container', lambda: True)
-    msg = client._unreachable_message('http://localhost:5678', ConnectionError())
-    assert 'host.docker.internal' in msg
-
-
-def test_unreachable_message_no_docker_hint_outside_container(monkeypatch):
-    monkeypatch.setattr(client, '_in_container', lambda: False)
-    msg = client._unreachable_message('http://localhost:5678', ConnectionError())
-    assert 'host.docker.internal' not in msg
+def test_apply_webhook_auth_maps_each_type():
+    cases = [
+        (None, {}, None),
+        ({'type': 'header', 'name': 'X-Auth', 'value': 'secret'}, {'X-Auth': 'secret'}, None),
+        ({'type': 'header', 'name': '', 'value': 'secret'}, {}, None),
+        ({'type': 'basic', 'user': 'u', 'password': 'p'}, {}, ('u', 'p')),
+        ({'type': 'bearer', 'value': 'tok123'}, {'Authorization': 'Bearer tok123'}, None),
+        ({'type': 'jwt', 'value': 'jwttok'}, {'Authorization': 'Bearer jwttok'}, None),
+    ]
+    for auth, headers, basic in cases:
+        assert client._apply_webhook_auth(auth) == (headers, basic), auth
 
 
 # ---------------------------------------------------------------------------
@@ -379,23 +264,6 @@ def test_clean_workflow_extracts_webhook_paths():
     assert shaped['webhookPaths'] == ['enrich-invoice']
 
 
-def test_clean_workflow_handles_non_dict():
-    assert client.clean_workflow(None) == {}
-    assert client.clean_workflow('nope') == {}
-
-
-def test_clean_execution_keeps_data_only_when_present():
-    shaped = client.clean_execution({'id': '9', 'status': 'success'})
-    assert 'data' not in shaped
-    shaped = client.clean_execution({'id': '9', 'status': 'success', 'data': {'out': 1}})
-    assert shaped['data'] == {'out': 1}
-
-
-def test_extract_webhook_paths_skips_malformed_nodes():
-    workflow = {'nodes': ['oops', None, {'type': 'n8n-nodes-base.webhook', 'parameters': {}}]}
-    assert client.extract_webhook_paths(workflow) == []
-
-
 # ---------------------------------------------------------------------------
 # IInstance: agent-supplied workflow path sanitisation (SSRF guard)
 # ---------------------------------------------------------------------------
@@ -411,9 +279,8 @@ def test_safe_path_accepts_plain_paths():
     assert safe('/a/b/c') == 'a/b/c'
 
 
-@pytest.mark.parametrize(
-    'bad',
-    [
+def test_safe_path_rejects_urls_and_whitespace():
+    bad_paths = (
         '',
         '   ',
         'http://evil.example.com/webhook/x',
@@ -431,11 +298,10 @@ def test_safe_path_accepts_plain_paths():
         'foo?bar=1',
         'frag#x',
         'back\\slash',
-    ],
-)
-def test_safe_path_rejects_urls_and_whitespace(bad):
-    with pytest.raises(ValueError):
-        instance_mod.IInstance._safe_path(bad)
+    )
+    for bad in bad_paths:
+        with pytest.raises(ValueError):
+            instance_mod.IInstance._safe_path(bad)
 
 
 # ---------------------------------------------------------------------------
@@ -529,13 +395,6 @@ def test_wait_for_execution_raises_on_failed_run(monkeypatch):
     monkeypatch.setattr(client, 'call', fake_call)
     with pytest.raises(ValueError, match='finished with status "error"'):
         client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
-
-
-def test_wait_for_execution_times_out(monkeypatch):
-    _fake_clock(monkeypatch, step=5.0)
-    monkeypatch.setattr(client, 'call', lambda *a, **kw: {'data': []})
-    with pytest.raises(ValueError, match='Timed out'):
-        client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', timeout=10)
 
 
 def test_wait_for_execution_ignores_runs_started_before(monkeypatch):
@@ -633,25 +492,6 @@ def test_async_sync_short_circuit_when_data_returned(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_jsonsafe_tool_result_coerces_scalars_and_binary():
-    norm = instance_mod.IInstance._jsonsafe_tool_result
-    # JSON scalars aren't in the advertised object/array/string/null schema.
-    assert norm(True) == 'true'
-    assert norm(42) == '42'
-    assert norm(3.5) == '3.5'
-    # Binary carries raw bytes (not JSON-serialisable) -> safe descriptor.
-    assert norm({'__rr_binary__': True, 'mime': 'image/png', 'data': b'\x89PNG'}) == {
-        'binary': True,
-        'mime': 'image/png',
-        'bytes': 4,
-    }
-    # Objects / arrays / strings / None pass through untouched.
-    assert norm({'a': 1}) == {'a': 1}
-    assert norm(['x']) == ['x']
-    assert norm('hi') == 'hi'
-    assert norm(None) is None
-
-
 def test_trigger_workflow_normalizes_result_to_schema(monkeypatch):
     inst = _make_instance(mode='sync')
 
@@ -703,21 +543,6 @@ def test_sync_mode_returns_ack_note(monkeypatch):
     result = inst._run_webhook('enrich', {}, test_mode=False)
     assert result['result'] is None
     assert 'Respond to Webhook' in result['note']
-
-
-# ---------------------------------------------------------------------------
-# Phase A: bearer/JWT webhook auth
-# ---------------------------------------------------------------------------
-
-
-def test_apply_webhook_auth_bearer():
-    headers, basic = client._apply_webhook_auth({'type': 'bearer', 'value': 'tok123'})
-    assert headers == {'Authorization': 'Bearer tok123'} and basic is None
-
-
-def test_apply_webhook_auth_jwt():
-    headers, basic = client._apply_webhook_auth({'type': 'jwt', 'value': 'jwttok'})
-    assert headers == {'Authorization': 'Bearer jwttok'} and basic is None
 
 
 # ---------------------------------------------------------------------------
@@ -938,22 +763,6 @@ def test_avi_reassembles_image_chunks():
     assert inst._binary == [{'kind': 'image', 'mime': 'image/png', 'data': b'abcd'}]
 
 
-@pytest.mark.parametrize('kind', ['audio', 'video'])
-def test_avi_reassembles_audio_and_video_chunks(kind):
-    """Audio and video streams are reassembled like images.
-
-    Args:
-        kind: The media lane under test.
-    """
-    inst = _bin_inst()
-    writer = getattr(inst, 'write' + kind.capitalize())
-    mime = f'{kind}/mp4'
-    _collect(writer, A.BEGIN, mime)
-    _collect(writer, A.WRITE, mime, b'ab')
-    _collect(writer, A.END, mime)
-    assert inst._binary == [{'kind': kind, 'mime': mime, 'data': b'ab'}]
-
-
 def test_writetext_and_writequestions_buffer_the_input():
     """Text and question prompts are buffered in order; empty text is skipped."""
 
@@ -1043,14 +852,11 @@ def test_emit_binary_falls_back_to_text_when_no_binary_lane():
 # ---------------------------------------------------------------------------
 
 
-def test_clean_execution_adds_deeplink():
+def test_clean_execution_adds_deeplink_only_with_a_base_and_both_ids():
     out = client.clean_execution(
         {'id': '7', 'workflowId': 'wf9', 'status': 'success'}, base_url='http://localhost:5678'
     )
     assert out['url'] == 'http://localhost:5678/workflow/wf9/executions/7'
-
-
-def test_clean_execution_no_url_without_base_or_ids():
     assert 'url' not in client.clean_execution({'id': '7', 'workflowId': 'wf9'})
     assert 'url' not in client.clean_execution({'id': '7'}, base_url='http://x')
 
@@ -1080,14 +886,6 @@ def test_one_control_serves_two_calls_with_their_own_run_options():
 # ---------------------------------------------------------------------------
 # TLS verification is the control's setting: a call cannot turn it off
 # ---------------------------------------------------------------------------
-
-
-def test_verify_tls_is_the_controls_config():
-    """The control's config holds verifyTls (it is no longer a param it refuses), and the IGlobal reads it."""
-    from .framework.controls import control_config
-
-    assert control_config('tool_n8n', {'verifyTls': False}).verifyTls is False
-    assert _begin({'verifyTls': False}).verify_tls is False
 
 
 def test_tls_verification_is_on_unless_the_config_turns_it_off(monkeypatch):

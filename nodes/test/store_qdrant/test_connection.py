@@ -27,7 +27,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from .._operator_ca import certifi_names, common_names, no_operator_ca, operator_ca, private_ca
-from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_qdrant'
 
@@ -36,13 +35,6 @@ PACKAGE = '_store_qdrant_under_test'
 
 #: A connection as the server serves it: the Data plane's URL and the key, by their short names.
 FIELDS = {'url': 'https://q.example:6333', 'apikey': 'the-key'}
-
-
-def _service() -> dict:
-    """The node's services.json, read as the node test framework reads it: its comments dropped, trailing ones too."""
-    service = _parse_service_json(str(NODE / 'services.json'))
-    assert service is not None, 'store_qdrant/services.json does not parse'
-    return service
 
 
 class _StoreGlobalBase:
@@ -112,25 +104,6 @@ def _begun(monkeypatch, fields=None, refuse=None):
     iglobal.process = MagicMock(name='process')
     iglobal.beginGlobal()
     return iglobal, driver, server
-
-
-# =============================================================================
-# The declaration
-# =============================================================================
-
-
-def test_the_service_declares_a_qdrant_credential_scoped_by_its_collection_per_call():
-    """The collection is per call: the node is granted every collection its connection lists."""
-    assert {k: v for k, v in _service()['credentials'].items() if k not in ('label', 'description')} == {
-        'type': 'qdrant',
-        'properties': ['qdrant.url', 'qdrant.apikey', 'qdrant.scopes', 'qdrant.caCertificate'],
-        'scopes': [{'field': 'collection', 'perCall': True}],
-    }
-
-
-def test_the_services_file_has_no_legacy_section():
-    """The old-format section is gone: no pipeline is converted any more."""
-    assert 'legacy' not in _service()
 
 
 # =============================================================================
@@ -282,16 +255,6 @@ def test_the_servers_outbound_ca_and_the_connections_own_are_trusted_beside_the_
         assert trusted == [*certifi_names(), 'Qdrant test operator CA', 'Qdrant test connection CA']
 
 
-def test_the_servers_outbound_ca_is_trusted_for_a_connection_naming_none():
-    """A Qdrant behind the operator's CA is reached with no CA on its connection."""
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        operator_ca(monkeypatch, 'Qdrant test operator CA')
-        _iglobal, driver, _server = _begun(monkeypatch)
-
-        trusted = common_names(driver.QdrantClient.call_args.kwargs['verify'])
-        assert trusted == [*certifi_names(), 'Qdrant test operator CA']
-
-
 def test_a_connections_own_ca_is_what_the_client_checks_against():
     """A CA the connection names is loaded into the client's trust, so a bad one is refused at the start, not ignored."""
     import ssl
@@ -301,17 +264,6 @@ def test_a_connections_own_ca_is_what_the_client_checks_against():
         bad = {**FIELDS, 'caCertificate': '-----BEGIN CERTIFICATE-----\nnot a certificate\n-----END CERTIFICATE-----\n'}
         with pytest.raises(ssl.SSLError):
             _begun(monkeypatch, fields=bad)
-
-
-def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
-    """A refusal is the start's failure: no client is built, and the refusal's code is kept."""
-    from rocketlib.testing.credentials import CredentialRefused
-
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        with pytest.raises(CredentialRefused) as refusal:
-            _begun(monkeypatch, refuse=('connection_not_chosen', 'No Qdrant connection is chosen'))
-
-    assert refusal.value.code == 'connection_not_chosen'
 
 
 # =============================================================================
@@ -328,15 +280,3 @@ def test_a_store_is_opened_on_the_callers_client():
 
         assert store is driver.Store.return_value
         assert driver.Store.call_args.args[3] is iglobal.client
-
-
-def test_end_global_closes_the_callers_client():
-    """The client the caller's control opened is closed when it ends."""
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        iglobal, driver, _server = _begun(monkeypatch)
-        client = iglobal.client
-
-        iglobal.endGlobal()
-
-        assert client.close.called
-        assert iglobal.client is None

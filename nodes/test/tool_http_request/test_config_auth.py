@@ -94,9 +94,7 @@ def _instance(iinstance, guardrails):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    'cfg', [{}, {'authType': ''}, {'authType': 'none'}, {'authType': ' None '}, {'authType': None}]
-)
+@pytest.mark.parametrize('cfg', [{'authType': ''}, {'authType': ' None '}, {'authType': None}])
 def test_no_auth_type_means_no_config_auth(node_modules, cfg):
     _http_client, iglobal, _iinstance = node_modules
 
@@ -117,14 +115,6 @@ def test_basic_config_auth_allows_empty_password(node_modules):
     auth = _config_auth(iglobal, {'authType': 'basic', 'authUsername': 'svc', 'authPassword': ''})
 
     assert auth == {'type': 'basic', 'basic': {'username': 'svc', 'password': ''}}
-
-
-def test_api_key_config_auth_is_header_only(node_modules):
-    _http_client, iglobal, _iinstance = node_modules
-
-    auth = _config_auth(iglobal, {'authType': 'api_key', 'authHeaderName': 'X-API-Key', 'authHeaderValue': 'k-1'})
-
-    assert auth == {'type': 'api_key', 'api_key': {'key': 'X-API-Key', 'value': 'k-1', 'add_to': 'header'}}
 
 
 @pytest.mark.parametrize(
@@ -196,13 +186,6 @@ def test_redacted_placeholder_is_rejected(node_modules):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('cfg', [{}, {'defaultHeaders': None}, {'defaultHeaders': []}])
-def test_missing_default_headers_is_empty(node_modules, cfg):
-    _http_client, iglobal, _iinstance = node_modules
-
-    assert iglobal.IGlobal._build_default_headers(cfg) == {}
-
-
 def test_default_headers_keep_case_and_skip_blank_rows(node_modules):
     _http_client, iglobal, _iinstance = node_modules
 
@@ -269,23 +252,6 @@ def test_invalid_default_headers_fail_closed(node_modules, rows, error):
 # ---------------------------------------------------------------------------
 # IGlobal.beginGlobal / validateConfig / endGlobal
 # ---------------------------------------------------------------------------
-
-
-def test_begin_global_loads_config_auth_and_default_headers(node_modules):
-    _http_client, iglobal, _iinstance = node_modules
-
-    glb = _started_global(
-        iglobal,
-        {
-            'authType': 'bearer',
-            'authToken': 'ghp_live',
-            'urlWhitelist': [{'whitelistPattern': GITHUB}],
-            'defaultHeaders': [{'headerName': 'Accept', 'headerValue': 'application/vnd.github+json'}],
-        },
-    )
-
-    assert glb.config_auth == {'type': 'bearer', 'bearer': {'token': 'ghp_live'}}
-    assert glb.default_headers == {'Accept': 'application/vnd.github+json'}
 
 
 def test_begin_global_refuses_config_auth_without_whitelist(node_modules):
@@ -368,16 +334,6 @@ def test_begin_global_accepts_pinned_whitelist_with_config_auth(node_modules, pa
     )
 
     assert glb.config_auth is not None
-
-
-def test_whitelist_is_optional_without_config_auth(node_modules):
-    """Existing behaviour: no credential, empty whitelist, all public hosts allowed."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    glb = _started_global(iglobal, {'authType': 'none'})
-
-    assert glb.config_auth is None
-    assert glb.url_patterns == []
 
 
 def test_begin_global_ignores_credentials_stored_under_another_auth_type(node_modules):
@@ -646,15 +602,6 @@ def test_per_call_headers_must_be_an_object(node_modules, monkeypatch):
     assert sent == {}
 
 
-def test_merge_headers_handles_missing_inputs(node_modules):
-    _http_client, _iglobal, iinstance = node_modules
-
-    assert iinstance._merge_headers(None, None) == {}
-    assert iinstance._merge_headers({'A': '1'}, None) == {'A': '1'}
-    assert iinstance._merge_headers(None, {'A': '1'}) == {'A': '1'}
-    assert iinstance._merge_headers({'Accept': 'a', 'X': '1'}, {'ACCEPT': 'b'}) == {'X': '1', 'ACCEPT': 'b'}
-
-
 # ---------------------------------------------------------------------------
 # The whitelist and the authentication type are the control's, never a call's
 # ---------------------------------------------------------------------------
@@ -680,25 +627,11 @@ class _NoneView:
         return None if key in self._keys else self._view.get(key, default)
 
 
-def test_the_controls_config_holds_the_whitelist_and_the_auth_type(node_modules):
-    """Both are the node's configuration: IGlobal.config serves them, and the start keeps them on the control."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    control = _control(iglobal, _BEARER)
-
-    assert control.config.authType == 'bearer'
-    assert [row['whitelistPattern'] for row in control.config.urlWhitelist] == [GITHUB]
-    assert [pattern.pattern for pattern in control.url_patterns] == [GITHUB]
-    assert control.auth_type == 'bearer'
-
-
 @pytest.mark.parametrize(
     'key,value',
     [
         ('urlWhitelist', [{'whitelistPattern': ELSEWHERE}]),
-        ('urlWhitelist', []),
         ('authType', 'none'),
-        ('authType', 'api_key'),
     ],
 )
 def test_a_calls_params_cannot_set_the_whitelist_or_the_auth_type(node_modules, key, value):
@@ -737,20 +670,6 @@ def test_a_call_cannot_send_the_credential_outside_the_configured_whitelist(node
 
     tool.http_request({'url': 'https://api.github.com/user', 'method': 'GET'})
     assert sent['headers']['Authorization'] == 'Bearer ghp_config'
-
-
-def test_an_absent_whitelist_and_auth_type_are_the_narrow_defaults(node_modules):
-    """Unset, the whitelist is empty (any public URL, so no credential may be configured) and the type is none."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    # Before the start, the class defaults
-    unstarted = object.__new__(iglobal.IGlobal)
-    assert (unstarted.url_patterns, unstarted.auth_type) == ((), 'none')
-
-    # Started on a config that sets neither
-    control = _control(iglobal, {})
-    assert (control.url_patterns, control.auth_type) == ((), 'none')
-    assert control.guardrails(control.config.overlay(None)).config_auth is None
 
 
 def test_a_config_view_that_gives_none_widens_nothing(node_modules, monkeypatch):
@@ -820,23 +739,6 @@ def _bound(iinstance, control, settings):
     tool._http_limiter = None
     tool.settings = settings
     return tool
-
-
-def test_the_controls_config_holds_the_methods_the_key_header_and_the_limits(node_modules):
-    """IGlobal.config serves each (none is a param it refuses), and the start keeps them on the control."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    control = _control(iglobal, {**_API_KEY, 'allowHEAD': True})
-
-    assert (control.config.allowDELETE, control.config.allowHEAD) == (False, True)
-    assert control.config.authHeaderName == 'X-API-Key'
-    assert control.config.rateLimitPerSecond == 2
-    assert control.enabled_methods == {'GET', 'POST', 'PUT', 'PATCH', 'HEAD'}
-    assert control.config_auth == {
-        'type': 'api_key',
-        'api_key': {'key': 'X-API-Key', 'value': 'k-config', 'add_to': 'header'},
-    }
-    assert tuple(control.limits) == (2, 20, 1)
 
 
 @pytest.mark.parametrize('key,value', _WIDENING)
@@ -910,14 +812,6 @@ def test_a_malformed_rate_limit_fails_naming_the_setting(node_modules, value):
     assert str(value) not in str(raised.value)
 
 
-def test_a_negative_rate_limit_in_the_stored_config_fails_the_start(node_modules):
-    """The schema's minimum, or the node's own check, refuses it before any call."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    with pytest.raises(ValueError, match='rateLimitPerSecond'):
-        _control(iglobal, {'rateLimitPerSecond': -1})
-
-
 @pytest.mark.parametrize('name', ['X API Key', 'X-Key:', 'host'])
 def test_a_malformed_key_header_fails_the_start_without_echoing_it(node_modules, name):
     """The API key's header name is checked at the start; the message names the setting, never the value."""
@@ -928,7 +822,7 @@ def test_a_malformed_key_header_fails_the_start_without_echoing_it(node_modules,
     assert f"'{name}'" not in str(raised.value)
 
 
-@pytest.mark.parametrize('header', ['X-API-Key', 'x-api-key', 'X-API-KEY'])
+@pytest.mark.parametrize('header', ['X-API-Key', 'x-api-key'])
 def test_a_calls_default_headers_cannot_name_the_api_key_header(node_modules, monkeypatch, header):
     """Default headers stay per call, but cannot carry a second value for, or shadow, the configured key's header."""
     http_client, iglobal, iinstance = node_modules

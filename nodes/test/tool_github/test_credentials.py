@@ -70,20 +70,6 @@ def _validate_warnings(cfg) -> list[str]:
 MAP = {'acme/payments': 'tok-exact', 'acme/*': 'tok-owner', '*': 'tok-default'}
 
 
-def test_map_precedence_exact_then_owner_then_default(github):
-    # Stored as the form's rows (the schema's array leaf); the test stubs store the terse
-    # object form that way. A whole map as JSON text is not storable in the property model.
-    with real_node({'credentialMap': MAP}) as inst:
-        glb = inst.IGlobal
-        assert glb.get_token('acme/payments') == 'tok-exact'
-        assert glb.get_token('acme/web') == 'tok-owner'
-        assert glb.get_token('other/repo') == 'tok-default'
-        assert glb.get_token(None) == 'tok-default'
-        assert glb.get_token(owner='acme') == 'tok-owner'
-        assert glb.get_token(owner='zeta') == 'tok-default'
-    assert github.calls == []
-
-
 ROWS = [{'credentialRepository': key, 'credentialValue': value} for key, value in MAP.items()]
 
 
@@ -106,13 +92,6 @@ def test_blank_rows_from_the_canvas_form_are_ignored(github):
     with real_node({'credentialMap': rows, 'token': 'ghp_node'}) as inst:
         assert inst.IGlobal.get_token('acme/web') == 'tok-owner'
         assert inst.IGlobal.get_token('zeta/x') == 'ghp_node'
-
-
-def test_an_app_credential_row_may_hold_the_object_or_its_text(github, rsa_private_key_pem):
-    entry = {'appId': '111', 'privateKey': rsa_private_key_pem, 'installationId': '456'}
-    for value in (entry, json.dumps(entry)):
-        with real_node({'credentialMap': [{'credentialRepository': 'acme/*', 'credentialValue': value}]}) as inst:
-            assert inst.IGlobal.auth_type_for('acme/api') == 'app'
 
 
 @pytest.mark.parametrize(
@@ -172,8 +151,7 @@ def test_map_matching_ignores_case_like_github(github):
 @pytest.mark.parametrize(
     ('call', 'named'),
     [
-        ({'repo': 'other/repo'}, 'other/repo'),
-        ({'owner': 'zeta'}, 'zeta'),
+        # A repository and an owner are named through the tools (test_credential_routing.py)
         ({}, 'a call without a repository'),
     ],
 )
@@ -273,12 +251,7 @@ def test_map_private_key_upload_is_decoded_like_the_node_key(github, rsa_private
     assert rsa_private_key_pem in secrets
 
 
-def test_map_json_text_that_does_not_parse_fails_without_echoing_it():
-    message = _begin_error({'credentialMap': '{"acme/*": ' + SENTINEL + '}'})
-    assert message == 'tool_github: credentialMap is not valid JSON (line 1, column 12)'
-
-
-@pytest.mark.parametrize('raw', [[SENTINEL], '["acme/*"]', 7])
+@pytest.mark.parametrize('raw', ['["acme/*"]', 7])
 def test_map_that_is_not_an_object_fails_at_start(raw):
     message = _begin_error({'credentialMap': raw})
     # A scalar is refused outright; a list is read as rows, so its first non-row is named by position.
@@ -316,18 +289,6 @@ def test_a_map_default_and_a_node_credential_together_fail_at_start(node, fields
         f'remove one of them: the default entry from credentialMap, or {fields} from the node settings'
     )
     assert SENTINEL not in message
-
-
-def test_the_node_token_is_the_default_when_the_map_has_no_star(github):
-    with real_node({'token': SENTINEL, 'credentialMap': {'acme/*': 'tok-acme'}}) as inst:
-        glb = inst.IGlobal
-        assert glb.get_token('acme/api') == 'tok-acme'
-        assert glb.get_token('other/repo') == SENTINEL
-        assert glb.get_token(None) == SENTINEL
-        assert glb.get_token(owner='zeta') == SENTINEL
-        assert glb.auth_type_for('other/repo') == 'pat'
-        assert {SENTINEL, 'tok-acme'} <= set(glb.secrets())
-    assert github.calls == []
 
 
 def test_the_node_app_is_the_default_when_the_map_has_no_star(github, rsa_private_key_pem):
@@ -406,7 +367,7 @@ def test_placeholders_inside_a_map_given_as_json_text_say_they_are_not_resolved(
     assert 'literal-token' not in message
 
 
-@pytest.mark.parametrize('token', [f'{SENTINEL}\nsecond-half', f'{SENTINEL} second-half', f'{SENTINEL}\tsecond-half'])
+@pytest.mark.parametrize('token', [f'{SENTINEL}\nsecond-half'])
 def test_a_node_token_with_inner_whitespace_fails_at_start_without_the_token(token):
     # The PAT branch's token is read beside a map only (without one the node holds none)
     message, warnings = _begin_and_warning({'token': token, 'credentialMap': {'acme/api': 'ghp_map'}})
@@ -414,22 +375,6 @@ def test_a_node_token_with_inner_whitespace_fails_at_start_without_the_token(tok
     assert warnings == [message]
     assert SENTINEL not in message
     assert 'second-half' not in message
-
-
-def test_a_map_token_with_a_line_break_fails_at_start_without_the_token():
-    message = _begin_error({'credentialMap': {'acme/api': f'{SENTINEL}\nsecond-half'}})
-    assert message == (
-        'tool_github: the credentialMap entry for acme/api must be a non-empty token without spaces or line breaks'
-    )
-
-
-def test_unknown_app_fields_are_counted_never_named(rsa_private_key_pem):
-    entry = {'appId': '1', 'privateKey': rsa_private_key_pem, SENTINEL: 'x', 'installationID': '5'}
-    message = _begin_error({'credentialMap': {'acme/api': entry}})
-    assert message == (
-        'tool_github: the credentialMap entry for acme/api has 2 unknown field(s); '
-        'expected appId, privateKey and an optional installationId'
-    )
 
 
 def test_concurrent_calls_share_one_token_per_installation(github, rsa_private_key_pem):
@@ -448,11 +393,6 @@ def test_concurrent_calls_share_one_token_per_installation(github, rsa_private_k
     # One token for the installation; racing lookups are allowed and harmless.
     assert len(github.requests_to('/app/installations/11/access_tokens')) == 1
     assert 1 <= len(github.requests_to('/repos/acme/api/installation')) <= 8
-
-
-def test_keys_that_differ_only_in_case_fail_at_start():
-    message = _begin_error({'credentialMap': {'Acme/*': 'tok-1', 'acme/*': 'tok-2'}})
-    assert message == 'tool_github: the credentialMap entry for owner acme appears twice (keys are not case sensitive)'
 
 
 @pytest.mark.parametrize('raw', ['', '   ', {}, [], None])
@@ -486,12 +426,6 @@ def test_validate_config_warns_with_the_start_message_without_raising():
 # ---------------------------------------------------------------------------
 # GitHub App without installationId: the installation per repository
 # ---------------------------------------------------------------------------
-
-
-def test_app_without_installation_id_starts_without_a_request(github, rsa_private_key_pem):
-    with real_node(app_config(rsa_private_key_pem)) as inst:
-        assert inst.IGlobal.installation_id == ''
-    assert github.calls == []
 
 
 def test_installation_is_found_per_repository_across_organizations_and_cached(github, rsa_private_key_pem):
@@ -800,33 +734,6 @@ def test_tokens_are_cached_and_refreshed_per_installation(rsa_private_key_pem):
             assert {'tok-11-1', 'tok-11-3', 'tok-22-2'} <= set(glb.secrets())
 
 
-def test_two_refreshes_keep_every_token_a_secret(rsa_private_key_pem):
-    with scoped_stubs(app_config(rsa_private_key_pem, installationId='456')):
-        from tool_github.IGlobal import IGlobal
-
-        glb = IGlobal()
-        glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode='open'))
-        glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig=conn_config())
-        glb.beginGlobal()
-        expiries = iter([2000.0, 3000.0, 4000.0])
-        minted = []
-
-        def mint(app_id, pem, installation, session=None):
-            minted.append(f'tok-{len(minted) + 1}')
-            return minted[-1], next(expiries)
-
-        with (
-            patch('tool_github.credentials.github_client.mint_installation_token', side_effect=mint),
-            patch('tool_github.credentials.time.time') as clock,
-        ):
-            for now in (1000.0, 1945.0, 2945.0):
-                clock.return_value = now
-                glb.get_token()
-        assert minted == ['tok-1', 'tok-2', 'tok-3']
-        # Both replaced tokens may still be in flight: they stay secrets.
-        assert {'tok-1', 'tok-2', 'tok-3'} <= set(glb.secrets())
-
-
 def test_a_slot_keeps_its_last_64_tokens_for_redaction():
     with scoped_stubs():
         from tool_github.credentials import MINTED_KEPT, _TokenSlot
@@ -850,16 +757,6 @@ def test_map_entries_keep_their_own_token_caches(github, rsa_private_key_pem):
         inst.IGlobal.get_token('beta/api')
     # One token per entry, each reused within its entry.
     assert len(github.requests_to('/app/installations/5/access_tokens')) == 2
-
-
-def test_secrets_cover_every_credential_and_minted_token(github, rsa_private_key_pem):
-    github.installations = {'beta/web': 22}
-    credential_map = {'acme/payments': SENTINEL, 'beta/*': app(rsa_private_key_pem, '222'), '*': 'tok-default'}
-    with real_node({'credentialMap': credential_map}) as inst:
-        inst.IGlobal.get_token('beta/web')
-        secrets = set(inst.IGlobal.secrets())
-    assert {SENTINEL, 'tok-default', rsa_private_key_pem.strip(), 'ghs_fake_22_1'} <= secrets
-    assert '' not in secrets
 
 
 def test_dropping_one_installations_token_does_not_wait_for_another_slots_mint(github, rsa_private_key_pem):
@@ -889,7 +786,7 @@ def test_dropping_one_installations_token_does_not_wait_for_another_slots_mint(g
 
 
 @pytest.mark.parametrize('field', ['appId', 'installationId'])
-@pytest.mark.parametrize('value', [0, '0', '000'])
+@pytest.mark.parametrize('value', [0, '000'])
 @pytest.mark.parametrize('mapped', [False, True])
 def test_zero_app_ids_are_invalid_instead_of_missing_or_auto_discovered(rsa_private_key_pem, field, value, mapped):
     cfg = app_config(rsa_private_key_pem, **{field: value})

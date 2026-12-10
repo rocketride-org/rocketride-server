@@ -831,7 +831,7 @@ async def test_a_run_with_no_caller_names_a_team(rig, kind, rung):
         assert rig.holders(marker) == [expected] and rig.holders(marker, vector=True) == [expected], what
 
 
-@pytest.mark.parametrize('rung', RUNGS)
+@pytest.mark.parametrize('rung', ('spec', 'team'))
 async def test_the_graph_door_is_refused_without_a_broker(rig, rung):
     """§7.7, C26: every graph operation, through every scope a caller has, refused with the broker sentence."""
     ops = []

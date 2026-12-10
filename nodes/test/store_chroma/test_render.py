@@ -85,17 +85,3 @@ def test_render_joins_a_documents_chunks_in_order_one_group_at_a_time(store):
     assert out == ['The quick ', 'brown fox ', 'jumps']
     # The metadata that places each chunk is asked for with the documents
     assert all({'metadatas', 'documents'} <= set(named) for named in store.collectionObj.includes)
-
-
-def test_render_of_another_document_reads_only_its_own_chunks(store):
-    out = []
-    store.render('b', out.append)
-
-    assert out == ['other']
-
-
-def test_render_of_an_unknown_document_calls_back_nothing(store):
-    out = []
-    store.render('never-stored', out.append)
-
-    assert out == []

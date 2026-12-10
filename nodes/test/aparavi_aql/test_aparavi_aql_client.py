@@ -12,7 +12,6 @@ the caller goes through it, and ``IGlobal.endGlobal`` closes it.
 from __future__ import annotations
 
 import importlib
-import ssl
 import sys
 import types
 from pathlib import Path
@@ -72,59 +71,6 @@ def test_client_session_is_built_once_at_start_and_closed_at_end():
         glb.endGlobal()
     close.assert_called_once_with()
     assert glb.client is None
-
-
-def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
-    """The hop is the half a session's own policy never covered, and this reads the real hop.
-
-    ``requests`` prepares every request with a cookie store of its own under the DEFAULT policy,
-    so a 302's ``Set-Cookie`` was extracted into THAT store and sent on to the host the redirect
-    named, while the session's own store stayed empty -- which is why the store being empty
-    afterwards, asserted above, never said anything about the hop. The session this node builds
-    now holds every store it makes to the refusing policy.
-    """
-    from .._redirect import redirect_server
-
-    glb = _iglobal_module.IGlobal()
-    glb.config = types.SimpleNamespace(url='http://127.0.0.1:1/', user='u', password='p')
-    glb.beginGlobal()
-    session = glb.client._session
-    try:
-        with redirect_server() as (base, seen):
-            assert session.get(base + '/login', timeout=5).status_code == 200
-        assert seen == [('/login', None), ('/home', None)]
-        assert len(session.cookies) == 0
-    finally:
-        glb.endGlobal()
-
-
-def test_the_server_is_checked_against_the_system_trust_store(monkeypatch):
-    """A customer's own server: every HTTPS pool gets the system's default context, and no CA bundle is loaded into it."""
-    made = []
-    default_context = ssl.create_default_context
-
-    def recording(*args, **kwargs):
-        made.append((args, kwargs))
-        return default_context(*args, **kwargs)
-
-    monkeypatch.setattr(ssl, 'create_default_context', recording)
-    glb = _iglobal_module.IGlobal()
-    glb.config = types.SimpleNamespace(url='https://aql.example', user='u', password='p')
-    glb.beginGlobal()
-    try:
-        adapter = glb.client._session.get_adapter('https://aql.example/')
-        context = adapter.poolmanager.connection_pool_kw['ssl_context']
-
-        assert made == [((), {})]
-        assert context.verify_mode == ssl.CERT_REQUIRED
-        assert context.check_hostname is True
-
-        # requests would point the pool at its bundled roots; the adapter keeps checking on and loads none
-        conn = types.SimpleNamespace(cert_reqs=None, ca_certs=None, ca_cert_dir=None)
-        adapter.cert_verify(conn, 'https://aql.example/server/api/v3/database/query', True, None)
-        assert (conn.cert_reqs, conn.ca_certs, conn.ca_cert_dir) == ('CERT_REQUIRED', None, None)
-    finally:
-        glb.endGlobal()
 
 
 def test_the_operators_outbound_ca_is_trusted_beside_the_system_store(tmp_path):

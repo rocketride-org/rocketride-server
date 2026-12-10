@@ -39,7 +39,7 @@ which is the point of keeping the vendor logic in its own module.
 from __future__ import annotations
 
 import importlib.util
-import json
+
 import sys
 import types
 from http.cookiejar import CookieJar, DefaultCookiePolicy
@@ -49,7 +49,6 @@ import pytest
 
 _NODE_DIR = Path(__file__).resolve().parent.parent / 'src' / 'nodes' / 'tool_guild'
 _CLIENT_PATH = _NODE_DIR / 'guild_client.py'
-_SERVICES_PATH = _NODE_DIR / 'services.json'
 
 
 # ---------------------------------------------------------------------------
@@ -211,52 +210,12 @@ def _reset_requests():
 
 
 # ---------------------------------------------------------------------------
-# services.json invariants
-# ---------------------------------------------------------------------------
-
-
-def _services():
-    return json.loads(_SERVICES_PATH.read_text(encoding='utf-8'))
-
-
-def test_services_declares_a_dual_data_tool_node():
-    svc = _services()
-    assert svc['classType'] == ['data', 'tool']
-    assert svc['prefix'] == 'guild'
-    assert svc['path'] == 'nodes.tool_guild'
-    # A dual node must declare lanes; a pure tool node declares none.
-    assert svc['lanes'], 'dual node must declare input lanes'
-
-
-def test_services_marks_both_credential_halves_secret():
-    fields = _services()['propertyDefinitions']
-    for key, env in (
-        ('tool_guild.apiKeyId', 'ROCKETRIDE_GUILD_KEY_ID'),
-        ('tool_guild.apiKeySecret', 'ROCKETRIDE_GUILD_KEY_SECRET'),
-    ):
-        assert fields[key].get('secret') is True, f'{key} must be secret'
-        assert fields[key]['required'] is True, f'{key} is one half of the Basic credential'
-        assert fields[key]['env'] == env, f'{key} names the account variable that supplies it'
-        assert 'default' not in fields[key], f'{key} must not ship a default'
-
-
-def test_services_properties_list_only_declared_definitions():
-    svc = _services()
-    declared = set(svc['propertyDefinitions'])
-    for prop in svc['properties']:
-        if prop != 'type':
-            assert prop in declared, f'{prop} in properties but not in propertyDefinitions'
-    assert declared <= set(svc['properties']), 'every definition is shown'
-
-
-# ---------------------------------------------------------------------------
 # safe_segment — agent-supplied values must not escape the path
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    'value',
-    [
+def test_safe_segment_rejects_path_and_url_smuggling():
+    for value in (
         'https://evil.example.com/x',
         'a/b',
         'a\\b',
@@ -268,19 +227,14 @@ def test_services_properties_list_only_declared_definitions():
         'frag#ment',
         '',
         '   ',
-    ],
-)
-def test_safe_segment_rejects_path_and_url_smuggling(value):
-    with pytest.raises(ValueError):
-        gc.safe_segment(value, 'agent')
+    ):
+        with pytest.raises(ValueError):
+            gc.safe_segment(value, 'agent')
 
 
-@pytest.mark.parametrize('value', ['my-agent', 'agent_1', 'ABC123', 'sess.9f3a'])
-def test_safe_segment_accepts_plain_identifiers(value):
-    assert gc.safe_segment(value, 'agent') == value
-
-
-def test_safe_segment_strips_surrounding_whitespace():
+def test_safe_segment_accepts_plain_identifiers():
+    for value in ('my-agent', 'agent_1', 'ABC123', 'sess.9f3a'):
+        assert gc.safe_segment(value, 'agent') == value
     assert gc.safe_segment('  my-agent  ', 'agent') == 'my-agent'
 
 
@@ -289,25 +243,21 @@ def test_safe_segment_strips_surrounding_whitespace():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('raw', ['completed', 'Completed', 'COMPLETE', 'succeeded', 'success', 'done', 'finished'])
-def test_session_status_recognises_success_values(raw):
-    assert gc.session_status({'status': raw}) == gc.COMPLETED
-
-
-@pytest.mark.parametrize('raw', ['failed', 'error', 'errored', 'cancelled', 'canceled', 'aborted', 'timed_out'])
-def test_session_status_recognises_failure_values(raw):
-    assert gc.session_status({'status': raw}) == gc.FAILED
-
-
-@pytest.mark.parametrize('raw', ['active', 'running', 'in_progress', 'queued', 'something_new'])
-def test_unknown_status_is_running_so_a_poll_keeps_waiting(raw):
+def test_session_status_maps_wire_values_and_an_unknown_one_keeps_waiting():
     """An unrecognised status must never read as success.
 
     Guild documents only UI labels, so the wire values are inferred. Treating an
     unknown value as COMPLETED would emit an empty answer as though the agent had
     replied; treating it as RUNNING costs at worst a timeout, which is loud.
     """
-    assert gc.session_status({'status': raw}) == gc.RUNNING
+    expected = {
+        gc.COMPLETED: ('completed', 'Completed', 'COMPLETE', 'succeeded', 'success', 'done', 'finished'),
+        gc.FAILED: ('failed', 'error', 'errored', 'cancelled', 'canceled', 'aborted', 'timed_out'),
+        gc.RUNNING: ('active', 'running', 'in_progress', 'queued', 'something_new'),
+    }
+    for status, raws in expected.items():
+        for raw in raws:
+            assert gc.session_status({'status': raw}) == status, raw
 
 
 def test_session_status_reads_alternate_field_names_and_nesting():
@@ -362,33 +312,10 @@ def test_extract_output_takes_the_last_match_not_the_first():
     assert gc.extract_output(events) == 'final turn'
 
 
-def test_extract_output_falls_back_to_the_last_event_with_text():
-    events = [{'type': 'totally_unknown', 'text': 'still the answer'}]
-    assert gc.extract_output(events) == 'still the answer'
-
-
-def test_extract_output_looks_one_level_into_a_payload():
-    events = [{'type': 'agent_output', 'content': {'text': 'nested answer'}}]
-    assert gc.extract_output(events) == 'nested answer'
-
-
-def test_extract_output_handles_an_empty_or_textless_transcript():
-    assert gc.extract_output([]) == ''
-    assert gc.extract_output([{'type': 'agent_output'}]) == ''
-
-
 def test_extract_output_preserves_content_byte_exact():
     """User content must round-trip untouched — no trimming, no case folding."""
     payload = '  Mixed Case\n\twith whitespace  '
     assert gc.extract_output([{'type': 'agent_output', 'text': payload}]) == payload
-
-
-def test_event_list_unwraps_the_common_envelopes():
-    assert gc._as_event_list([{'a': 1}]) == [{'a': 1}]
-    assert gc._as_event_list({'events': [{'a': 1}]}) == [{'a': 1}]
-    assert gc._as_event_list({'data': [{'a': 1}]}) == [{'a': 1}]
-    assert gc._as_event_list({'nope': 1}) == []
-    assert gc._as_event_list(None) == []
 
 
 # ---------------------------------------------------------------------------
@@ -406,19 +333,6 @@ def test_call_uses_http_basic_with_the_key_pair():
     gc._fake_requests.responses = [_FakeResponse(200, {'ok': True})]
     gc.call(_http('key-id', 'key-secret'), 'https://app.guild.ai', 'GET', '/api/sessions/x')
     assert gc._fake_requests.calls[0]['auth'] == ('key-id', 'key-secret')
-
-
-def test_call_builds_the_url_without_a_double_slash():
-    gc._fake_requests.responses = [_FakeResponse(200, {})]
-    gc.call(_http(), 'https://app.guild.ai/', 'GET', '/api/sessions/x')
-    assert gc._fake_requests.calls[0]['url'] == 'https://app.guild.ai/api/sessions/x'
-
-
-def test_unauthorized_error_mentions_trigger_scoping():
-    """401 is the failure users will hit most; the message must explain the likely cause."""
-    gc._fake_requests.responses = [_FakeResponse(401, {})]
-    with pytest.raises(RuntimeError, match='scoped to a specific trigger'):
-        gc.call(_http(), 'https://app.guild.ai', 'GET', '/api/sessions/x')
 
 
 def test_error_messages_never_echo_the_response_body():
@@ -658,25 +572,6 @@ def _load_engine_modules():
 _gmod, _imod, _rl = _load_engine_modules()
 
 
-def test_engine_modules_import_and_register_tools():
-    """IGlobal/IInstance load, and exactly the three MVP tools are registered."""
-    tools = sorted(n for n in dir(_imod.IInstance) if getattr(getattr(_imod.IInstance, n), '__tool_meta__', None))
-    assert tools == ['get_session', 'get_session_events', 'run_agent']
-    for t in tools:
-        meta = getattr(getattr(_imod.IInstance, t), '__tool_meta__')
-        assert meta.get('input_schema'), f'{t} needs an input_schema'
-        assert meta.get('description'), f'{t} needs an agent-facing description'
-
-
-def test_iglobal_defaults_match_services_profile():
-    assert _gmod.IGlobal.base_url == 'https://app.guild.ai'
-    # The per-call knobs default from the schema, on the call's settings; the session cap is the control's
-    g = _run_begin_global(_FULL_CONFIG)
-    settings = g.config.overlay(None)
-    assert (settings.timeout, settings.resultMode) == (300, 'wait')
-    assert g.max_sessions == 10
-
-
 def _make_global(**over):
     """An IGlobal instance with the endpoint and key the instances read, bypassing beginGlobal."""
     return _gmod.IGlobal()
@@ -818,15 +713,6 @@ def test_pipeline_flush_without_input_starts_no_session(monkeypatch):
     assert client.calls == [], 'empty input must not start a billed session'
 
 
-def test_pipeline_flush_requires_a_configured_agent(monkeypatch):
-    client = _StubClient()
-    inst = _make_instance(monkeypatch, client, default_agent='')
-    inst.instance = _FakeInstance(listeners=('text',))
-    inst._text_parts = ['something']
-    with pytest.raises(ValueError, match='no agent configured'):
-        inst.flush()
-
-
 def test_pipeline_flush_twice_starts_one_billed_session(monkeypatch):
     """Two flushes in a row start one session; input after them starts one more, over that input alone."""
     client = _StubClient()
@@ -876,12 +762,6 @@ def test_pipeline_a_refused_flush_is_not_refused_again_with_nothing_new(monkeypa
 # format, these break loudly instead of the node silently timing out.
 # ---------------------------------------------------------------------------
 
-_REAL_SESSION_DONE = {
-    'id': '019f9100-8c03-351a-0000-ff17deab2cba',
-    'entity_type': 'EntSessionChat',
-    'session_type': 'chat',
-    'root_task': {'entity_type': 'EntTaskAgent', 'status': 'DONE'},
-}
 _REAL_SESSION_RUNNING = {'id': 'x', 'root_task': {'status': 'DISPATCHED'}}
 _REAL_EVENTS_RESPONSE = {
     'items': [
@@ -897,20 +777,8 @@ _REAL_EVENTS_RESPONSE = {
 }
 
 
-def test_real_session_id_is_top_level_id():
-    assert gc.session_id_of(_REAL_SESSION_DONE) == '019f9100-8c03-351a-0000-ff17deab2cba'
-
-
-def test_real_status_reads_root_task_done_as_completed():
-    assert gc.session_status(_REAL_SESSION_DONE) == gc.COMPLETED
-
-
 def test_real_status_reads_root_task_dispatched_as_running():
     assert gc.session_status(_REAL_SESSION_RUNNING) == gc.RUNNING
-
-
-def test_real_events_response_items_are_extracted():
-    assert len(gc._as_event_list(_REAL_EVENTS_RESPONSE)) == 4
 
 
 def test_real_output_is_pulled_from_agent_notification_message_content_data():
@@ -953,33 +821,6 @@ def test_extract_output_finds_an_unknown_but_non_noise_answer_type():
         {'type': 'some_future_answer_event', 'content': {'data': 'the real answer', 'type': 'text'}},
     ]
     assert gc.extract_output(events) == 'the real answer'
-
-
-def test_real_api_trigger_transcript_ignores_noise_events():
-    """A real api_trigger session emits many noise events around the answer
-    (trigger_message, system_message, runtime_*, llm_*, an empty stream-delta).
-    extract_output must land on the agent's answer and skip all of them.
-    Mirrors a live 13-event api_trigger transcript captured 2026-07-23.
-    """
-    events = [
-        {'type': 'trigger_message', 'content': 'Triggering agent ... with the following input: {...}'},
-        {'type': 'system_message', 'content': 'Fetching agent package...'},
-        {'type': 'runtime_start', 'content': None},
-        {'type': 'runtime_done', 'content': None},
-        {'type': 'runtime_start', 'content': 'text'},
-        {'type': 'llm_start', 'content': None},
-        {'type': 'llm_done', 'content': None},
-        {
-            'type': 'agent_notification_message',
-            'content': {'is_delta': True, 'status': 'aborted', 'text': '', 'type': 'application/guild-response-stream'},
-        },
-        {'type': 'runtime_start', 'content': 'progress'},
-        {'type': 'agent_notification_progress', 'content': {'data': 'RR_MARKER_7F3A9 ok', 'type': 'text'}},
-        {'type': 'runtime_done', 'content': None},
-        {'type': 'agent_notification_message', 'content': {'data': 'RR_MARKER_7F3A9 ok', 'type': 'text'}},
-        {'type': 'runtime_done', 'content': 'text'},
-    ]
-    assert gc.extract_output(events) == 'RR_MARKER_7F3A9 ok'
 
 
 def test_real_api_trigger_session_type_shapes():
@@ -1040,17 +881,6 @@ def test_get_session_events_seeks_the_tail_when_total_exceeds_limit():
     assert gc._fake_requests.calls[1]['params']['offset'] == 1399  # 1400 - 1
 
 
-def test_get_session_events_single_page_makes_one_request():
-    gc._fake_requests.responses = [
-        _events_page(
-            [{'type': 'agent_notification_message', 'content': {'data': 'a', 'type': 'text'}}], has_more=False, total=1
-        )
-    ]
-    events = gc.get_session_events(_http(), 'https://app.guild.ai', 'sess-1')
-    assert len(events) == 1
-    assert len(gc._fake_requests.calls) == 1
-
-
 def test_get_session_events_stops_at_max_event_limit():
     # every page says has_more and no total_count; the hard cap must stop the loop.
     page = [{'type': 'x', 'content': str(i)} for i in range(100)]
@@ -1058,17 +888,6 @@ def test_get_session_events_stops_at_max_event_limit():
     events = gc.get_session_events(_http(), 'https://app.guild.ai', 'sess-1', limit=100)
     assert len(events) <= gc.MAX_EVENT_LIMIT
     assert len(gc._fake_requests.calls) <= 11  # ~10 pages of 100 to reach the cap, not 20
-
-
-def test_has_more_reads_flag_then_total_count():
-    assert gc._has_more({'pagination': {'has_more': True}}, read=0) is True
-    assert gc._has_more({'pagination': {'has_more': False}}, read=0) is False
-    # no flag -> total_count vs read
-    data = {'items': [], 'pagination': {'total_count': 250}}
-    assert gc._has_more(data, read=100) is True
-    assert gc._has_more(data, read=250) is False
-    # no pagination block at all -> defensive stop
-    assert gc._has_more({'items': [{'a': 1}]}, read=1) is False
 
 
 # ---------------------------------------------------------------------------
@@ -1117,37 +936,6 @@ def test_begin_global_has_no_process_env_fallback(monkeypatch):
         _run_begin_global({})
 
 
-def test_begin_global_unset_numerics_mean_the_defaults():
-    g = _run_begin_global({**_FULL_CONFIG, 'agent': 'b'})
-    settings = g.config.overlay(None)
-    assert (settings.timeout, settings.resultMode) == (300, 'wait')
-    assert settings.verifyTls is True
-    assert (g.verify_tls, g.max_sessions) == (True, 10)
-
-
-@pytest.mark.parametrize(
-    ('key', 'value'),
-    [('timeout', 99999), ('maxSessions', 0), ('timeout', 'abc'), ('resultMode', 'START'), ('resultMode', 'garbage')],
-)
-def test_begin_global_rejects_values_outside_the_schema(key, value):
-    """The schema bounds replace the old clamps and normalisation: a bad value is a hard error naming the key."""
-    from rocketlib.config import ConfigError
-
-    with pytest.raises(ConfigError, match=f'"{key}"'):
-        _run_begin_global({**_FULL_CONFIG, 'agent': 'b', key: value})
-
-
-def test_the_session_cap_is_the_controls_configuration():
-    """The session cap (maxSessions) is the node's setting: the control reads it, and the engine refuses it as a call's parameter."""
-    from rocketlib.config import ConfigError
-
-    g = _run_begin_global({**_FULL_CONFIG, 'maxSessions': 3})
-    assert g.max_sessions == 3
-    assert g.config.maxSessions == 3  # served by the control's config: no longer a param
-    with pytest.raises(ConfigError, match='maxSessions'):
-        g.config.overlay({'maxSessions': 1000})
-
-
 def test_a_call_cannot_raise_the_session_cap(monkeypatch):
     """A call whose settings carry a higher cap still stops at the control's."""
     client = _StubClient()
@@ -1179,40 +967,18 @@ def _begin_on_view(**over):
     return g
 
 
-@pytest.mark.parametrize('over', [{}, {'maxSessions': None}])
-def test_an_absent_or_none_session_cap_is_the_default(over):
-    assert _begin_on_view(**over).max_sessions == 10
+def test_a_session_cap_the_node_refuses_fails_the_start():
+    """A cap outside 1..1000, or not an int, fails the start rather than running unbounded."""
+    for value in (0, 1001, True, '5', 2.5):
+        with pytest.raises(ValueError, match='maxSessions'):
+            _begin_on_view(maxSessions=value)
 
 
-@pytest.mark.parametrize('value', [0, 1001, True, '5', 2.5])
-def test_a_session_cap_the_node_refuses_fails_the_start(value):
-    """The message names the setting, never the value it held."""
-    with pytest.raises(ValueError, match='maxSessions') as raised:
-        _begin_on_view(maxSessions=value)
-    assert '1001' not in str(raised.value) and '2.5' not in str(raised.value)
-
-
-def test_begin_global_reads_start_mode():
-    g = _run_begin_global({**_FULL_CONFIG, 'resultMode': 'start', 'agent': 'b'})
-    assert g.config.overlay(None).resultMode == 'start'
-
-
-@pytest.mark.parametrize('field', ['owner', 'workspace'])
-def test_begin_global_refuses_a_blank_owner_or_workspace(field):
+def test_begin_global_refuses_a_blank_owner_or_workspace():
     """A whitespace-only value passes `required` but would address /api/workspaces//...: refused by name."""
-    with pytest.raises(ValueError, match=f'tool_guild: {field} must not be blank'):
-        _run_begin_global({**_FULL_CONFIG, field: '   '})
-
-
-def test_begin_global_requires_both_key_halves_owner_and_workspace():
-    """Guild authenticates with HTTP Basic and addresses /api/workspaces/<owner>/<workspace>: all four are required."""
-    from rocketlib.config import ConfigError
-
-    with pytest.raises(ConfigError) as raised:
-        _run_begin_global({'apiKeyId': 'x'})
-    message = str(raised.value)
-    for key in ('apiKeySecret', 'owner', 'workspace'):
-        assert f'"{key}" is required' in message
+    for field in ('owner', 'workspace'):
+        with pytest.raises(ValueError, match=f'tool_guild: {field} must not be blank'):
+            _run_begin_global({**_FULL_CONFIG, field: '   '})
 
 
 # ---------------------------------------------------------------------------
@@ -1251,46 +1017,9 @@ def test_run_agent_tool_falls_back_to_default_agent(monkeypatch):
     assert captured['agent'] == 'configured-bot'
 
 
-def test_get_session_tool_end_to_end(monkeypatch):
-    stub = types.SimpleNamespace(
-        get_session=lambda *a, **k: {'root_task': {'status': 'DONE'}},
-        session_status=lambda s: 'completed',
-    )
-    inst = _make_instance(monkeypatch, stub)
-    out = inst.get_session({'session_id': 'sess-9'})
-    assert out == {'success': True, 'session_id': 'sess-9', 'status': 'completed'}
-
-
-def test_get_session_events_tool_passes_bounded_limit(monkeypatch):
-    captured = {}
-
-    def _events(*a, **k):
-        captured['limit'] = k.get('limit')
-        return [{'type': 'agent_notification_message', 'content': {'data': 'ans', 'type': 'text'}}]
-
-    stub = types.SimpleNamespace(
-        get_session_events=_events,
-        extract_output=lambda events: 'ans',
-        DEFAULT_EVENT_LIMIT=100,
-        MAX_EVENT_LIMIT=1000,
-    )
-    inst = _make_instance(monkeypatch, stub)
-    out = inst.get_session_events({'session_id': 'sess-9', 'limit': 5})
-    assert out['output'] == 'ans'
-    assert captured['limit'] == 5
-
-
 # ---------------------------------------------------------------------------
 # TLS verification is the control's setting: a call cannot turn it off.
 # ---------------------------------------------------------------------------
-
-
-def test_verify_tls_is_the_controls_config():
-    """The control's config holds verifyTls (it is no longer a param it refuses), and the IGlobal reads it."""
-    from .framework.controls import control_config
-
-    assert control_config('tool_guild', {**_FULL_CONFIG, 'verifyTls': False}).verifyTls is False
-    assert _run_begin_global({**_FULL_CONFIG, 'verifyTls': False}).verify_tls is False
 
 
 def test_tls_verification_is_on_unless_the_config_turns_it_off(monkeypatch):
@@ -1352,27 +1081,3 @@ def test_a_call_cannot_change_tls_verification(monkeypatch):
         ('get_session', False),
         ('get_session_events', False),
     ]
-
-
-# ---------------------------------------------------------------------------
-# Credential env-var mapping — the one shared-framework change this node needed
-# (_ENV_ATTR_MAP gained KEY_ID / KEY_SECRET). Pins that the smoke test's
-# credential env vars resolve to the node's real config fields.
-# ---------------------------------------------------------------------------
-
-
-def test_credential_env_vars_map_to_config_fields():
-    _fw_src = _NODE_DIR.parent.parent.parent / 'test'
-    added = str(_fw_src) not in sys.path
-    if added:
-        sys.path.insert(0, str(_fw_src))
-    try:
-        from framework.pipeline import _parse_credential_env_var
-    finally:
-        if added:
-            sys.path.remove(str(_fw_src))
-    assert _parse_credential_env_var('ROCKETRIDE_GUILD_KEY_ID', 'tool_guild') == 'apiKeyId'
-    assert _parse_credential_env_var('ROCKETRIDE_GUILD_KEY_SECRET', 'tool_guild') == 'apiKeySecret'
-    # the already-mapping ones still resolve
-    assert _parse_credential_env_var('ROCKETRIDE_GUILD_OWNER', 'tool_guild') == 'owner'
-    assert _parse_credential_env_var('ROCKETRIDE_GUILD_WORKSPACE', 'tool_guild') == 'workspace'

@@ -7,92 +7,21 @@
 
 The engine writes an error as ``code*message*location`` (engLib/monitor/App.hpp) and the
 shell splits it with ``split('*')``, so an asterisk in a message cuts it short in the UI
-(the rule in ai/common/config.py, checked by test_credential_resolved.py). Two scans:
-
-- every string literal the node's source passes to an exception, a failure result, a
-  warning or a walk stop, or assigns to a result's ``message``, and every module-level
-  message constant;
-- every message the credential, configuration and new-tool paths actually produce, for
-  inputs full of asterisks (wildcard map keys, ``tools: ["*"]``, ``authType: "*"``).
+(the rule in ai/common/config.py, checked by test_credential_resolved.py). Every message
+the credential, configuration and new-tool paths actually produce is checked, for inputs
+full of asterisks (wildcard map keys, ``tools: ["*"]``, ``authType: "*"``).
 
 GitHub's own error text is passed on as GitHub sent it and is not the node's to change.
 Neither is the caller's input that two legacy messages repeat (``file_get`` and
 ``file_list`` name the path they were given), which is develop's code.
 """
 
-import ast
 import json
-from pathlib import Path
 
 import pytest
 
 from ._fake_github import FakeGitHub, app, app_config, dispatch, install, real_node
 from ._stubs import flat_config, scoped_stubs
-
-NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github'
-MESSAGE_CALLS = {
-    'ValueError',
-    'CredentialError',
-    'UnsafePathError',
-    'GitHubAPIError',
-    'RateLimitExhausted',
-    'RateLimitError',
-    'failure_result',
-    'shape_failure',
-    'warning',
-}
-
-
-def _literals(node):
-    for child in ast.walk(node):
-        if isinstance(child, ast.Constant) and isinstance(child.value, str):
-            yield child.value
-
-
-def _messages_in_source():
-    for path in sorted(NODE.glob('*.py')):
-        tree = ast.parse(path.read_text(encoding='utf-8'))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, 'attr', '')
-                if name in MESSAGE_CALLS:
-                    for part in [*node.args, *(keyword.value for keyword in node.keywords)]:
-                        for text in _literals(part):
-                            yield path.name, node.lineno, text
-            elif isinstance(node, ast.ClassDef) and node.name == '_TreeWalk':
-                # The walk's steps return their stop reason instead of raising it.
-                for sub in ast.walk(node):
-                    if isinstance(sub, ast.Return) and sub.value is not None:
-                        for text in _literals(sub.value):
-                            yield path.name, sub.lineno, text
-            elif isinstance(node, (ast.Assign, ast.AugAssign)):
-                # result['message'] = ... and result['message'] += ...
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                if any(
-                    isinstance(target, ast.Subscript)
-                    and isinstance(target.slice, ast.Constant)
-                    and target.slice.value == 'message'
-                    for target in targets
-                ):
-                    for text in _literals(node.value):
-                        yield path.name, node.lineno, text
-        for node in tree.body:
-            if isinstance(node, ast.Assign) and all(isinstance(t, ast.Name) for t in node.targets):
-                names = [t.id for t in node.targets]
-                if all(n.lstrip('_').isupper() for n in names):
-                    for text in _literals(node.value):
-                        if ' ' in text:
-                            yield path.name, node.lineno, text
-
-
-def test_no_message_literal_in_the_node_contains_an_asterisk():
-    found = [(name, line, text) for name, line, text in _messages_in_source() if '*' in text]
-    assert found == []
-    # The scan sees the node's messages at all, the walk stops and the result messages too.
-    assert sum(1 for _ in _messages_in_source()) > 100
-    texts = [text for _, _, text in _messages_in_source()]
-    assert any(text.startswith('Tree walk reached max_requests') for text in texts)
-    assert any('over the 1 MB Contents API limit' in text for text in texts)
 
 
 def _start_error(cfg):

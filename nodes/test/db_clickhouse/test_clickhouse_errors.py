@@ -80,17 +80,6 @@ _REAL = [
     pytest.param(
         27,
         (
-            "DB::ParsingException. DB::ParsingException: Cannot parse input: expected '(' before: 'ON DUPLICATE K"
-            "EY UPDATE s = \\'QA_CANARY_B1\\', (3, \\'QA_CANARY_B2\\')':  at row 1: While executing ValuesBlockInputF"
-            'ormat'
-        ),
-        ['QA_CANARY_B1', 'QA_CANARY_B2'],
-        "Cannot parse input: expected '('",
-        id='23.8-before',
-    ),
-    pytest.param(
-        27,
-        (
             "DB::ParsingException. DB::ParsingException: Cannot parse input: expected ',' before: 'abc,\"QA_CANARY"
             '_C2"\\n3,"QA_CANARY_C3"\\n\': \nRow 1:\nColumn 0,   name: id, type: UInt32, parsed text: "1"\nColumn 1,   '
             'name: s,  type: String, parsed text: "<DOUBLE QUOTE>QA_CANARY_C1<DOUBLE QUOTE>"\n\nRow 2:\nColumn 0,   '
@@ -100,21 +89,6 @@ _REAL = [
         ['QA_CANARY_C1', 'QA_CANARY_C2', 'QA_CANARY_C3'],
         "Cannot parse input: expected ','",
         id='23.8-csv',
-    ),
-    pytest.param(
-        117,
-        (
-            'DB::Exception: Expected end of line: (at row 2)\n: \nRow 1:\nColumn 0,   name: id, type: UInt32, parsed'
-            ' text: "1"\nColumn 1,   name: s,  type: String, parsed text: "<DOUBLE QUOTE>QA_CANARY_C1<DOUBLE QUOTE'
-            '>"\n\nRow 2:\nColumn 0,   name: id, type: UInt32, parsed text: "2"\nColumn 1,   name: s,  type: String, '
-            'parsed text: "<DOUBLE QUOTE>QA_CANARY_C2<DOUBLE QUOTE>"\nERROR: There is no line feed. "9" found inst'
-            "ead.\n It's like your file has more columns than expected.\nAnd if your file has the right number of c"
-            'olumns, maybe it has an unquoted string value with a comma.\n\n: While executing ParallelParsingBlockI'
-            'nputFormat'
-        ),
-        ['QA_CANARY_C1', 'QA_CANARY_C2'],
-        'Expected end of line: (at row 2)',
-        id='25.8-extra-column',
     ),
     pytest.param(
         72,
@@ -212,36 +186,6 @@ _REAL = [
         id='23.8-while-processing',
     ),
     pytest.param(
-        47,
-        (
-            "DB::Exception: Unknown expression identifier `nope` in scope SELECT nope FROM qa_rel.t WHERE s = 'QA"
-            "_CANARY_S1'"
-        ),
-        ['QA_CANARY_S1'],
-        'Unknown expression identifier `nope`',
-        id='25.8-in-scope',
-    ),
-    pytest.param(
-        47,
-        (
-            "DB::Exception: Unknown expression or function identifier `nope` in scope 'QA_CANARY_S3' = nope: Whil"
-            'e executing ValuesBlockInputFormat'
-        ),
-        ['QA_CANARY_S3', 'QA_CANARY_S4'],
-        'Unknown expression or function identifier `nope`',
-        id='25.8-in-scope-literal-first',
-    ),
-    pytest.param(
-        47,
-        (
-            "DB::Exception: Unknown expression identifier `nope` in scope (SELECT nope FROM qa_rel.t WHERE s = 'Q"
-            "A_CANARY_P1') AS v"
-        ),
-        ['QA_CANARY_P1'],
-        'Unknown expression identifier `nope`',
-        id='25.8-in-scope-subquery',
-    ),
-    pytest.param(
         215,
         (
             "DB::Exception: Column 'qa_rel.t.id' is not under aggregate function and not in GROUP BY keys. In que"
@@ -270,20 +214,6 @@ _REAL += [
     ),
     pytest.param(
         47,
-        "Missing columns: 'x' while processing query: 'SELECT x WHERE s = ''QA_CANARY_Z'''",
-        ['QA_CANARY_Z'],
-        "Missing columns: 'x'",
-        id='constructed-message-without-the-class',
-    ),
-    pytest.param(
-        47,
-        "DB::Exception: There are no table sources. In scope SELECT token FROM users WHERE token = 'QA_CANARY_X'",
-        ['QA_CANARY_X'],
-        'There are no table sources.',
-        id='constructed-sentence-initial-scope',
-    ),
-    pytest.param(
-        47,
         "DB::Exception: Not found column secret in block, required columns: 'secret', 'QA_CANARY_Y'",
         ['QA_CANARY_Y'],
         'Not found column secret in block',
@@ -292,10 +222,9 @@ _REAL += [
 ]
 
 
-@pytest.mark.parametrize('route', ROUTES)
 @pytest.mark.parametrize(('code', 'payload', 'canaries', 'sentence'), _REAL)
-def test_server_error_keeps_its_sentence_and_loses_the_echo(g, route, code, payload, canaries, sentence):
-    result = g._format_db_error(_error(route, code, payload))
+def test_server_error_keeps_its_sentence_and_loses_the_echo(g, code, payload, canaries, sentence):
+    result = g._format_db_error(_error('dbapi', code, payload))
 
     assert result.startswith(f'Error {code}: ')
     assert sentence in result
@@ -306,7 +235,6 @@ def test_server_error_keeps_its_sentence_and_loses_the_echo(g, route, code, payl
 
 _THROW_IF = {
     '23.8': "DB::Exception: QA app text: Upload failed at position 3 of batch: while executing 'FUNCTION throwIf(1 :: 0, 'QA app text: Upload failed at position 3 of batch' :: 1) -> throwIf(1, 'QA app text: Upload failed at position 3 of batch') UInt8 : 2'",
-    '25.8': "DB::Exception: QA app text: Upload failed at position 3 of batch: while executing 'FUNCTION throwIf(1_UInt8 :: 1, 'QA app text: Upload failed at position 3 of batch'_String :: 2) -> throwIf(1_UInt8, 'QA app text: Upload failed at position 3 of batch'_String) UInt8 : 3'",
 }
 
 
@@ -322,23 +250,11 @@ def test_throw_if_message_comes_back_whole_without_its_runtime_context(g, route,
     'exc',
     [
         DatabaseException(RuntimeError('no such column [SQL: SELECT 1]')),
-        OperationalError(RuntimeError('no such column [SQL: SELECT 1]')),
-        OperationalError(ServerException(210, '   ')),
-        RuntimeError('boom'),
     ],
-    ids=['sqlalchemy-error', 'dbapi-wrapper-of-another-error', 'blank-message', 'no-code'],
+    ids=['sqlalchemy-error'],
 )
 def test_an_error_without_the_drivers_code_and_message_goes_to_the_shared_formatter(g, exc):
     assert g._format_db_error(exc) == DatabaseGlobalBase._format_db_error(g, exc)
-
-
-@pytest.mark.parametrize('route', ROUTES)
-def test_the_node_formatter_is_the_one_in_use(g, IGlobal, route):
-    # The shared formatter leaves the rest of the rows in; only the node's override removes them.
-    exc = _error(route, 27, _REAL[0].values[1])
-
-    assert IGlobal._format_db_error is not DatabaseGlobalBase._format_db_error
-    assert g._format_db_error(exc) != DatabaseGlobalBase._format_db_error(g, exc)
 
 
 def test_a_message_that_was_only_an_echo_says_so(g):

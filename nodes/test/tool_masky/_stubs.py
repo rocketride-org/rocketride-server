@@ -299,7 +299,7 @@ def scoped_stubs(*, real_tools_base: bool = False, stub_network: bool = True) ->
     """Install the stubs for the duration of the block, then restore ``sys.modules`` exactly.
 
     ``real_tools_base=True`` binds ``ai.common.tools.ToolsBase`` to the engine's real class.
-    ``stub_network=False`` leaves ``requests`` and ``depends`` untouched (the live tests use
+    ``stub_network=False`` leaves ``requests`` and ``depends`` untouched (the redirect test uses
     the real library; import it before entering). Yields a namespace with ``descriptor``
     (the ``ai.common.avi.descriptor`` stub, for tests that re-install it per test) and ``tools_base``.
     """

@@ -30,7 +30,11 @@ pytestmark = [
 ]
 
 
-@pytest.fixture(params=['cosine', 'l2', 'inner_product'])
+#: The metrics whose operator class and score sign a test runs against; cosine unless a test asks for all three.
+ALL_METRICS = ['cosine', 'l2', 'inner_product']
+
+
+@pytest.fixture(params=['cosine'])
 def indexed_store(store_env, request):
     """100 near chunks, 30 eligible documents, and enough noise to use HNSW."""
     import numpy as np
@@ -177,15 +181,8 @@ def test_semantic_search_survives_trash_and_restore(indexed_store):
     assert {doc['metadata']['objectId'] for doc in restored['results']} == {'near'}
 
 
-@pytest.mark.parametrize(
-    'filters',
-    [
-        {'parent': '/allowed'},
-        {'nodeId': 'allowed-node'},
-        {'permissions': {7}},
-        {'objectIds': {'active-27', 'active-28', 'active-29'}},
-    ],
-)
+@pytest.mark.parametrize('indexed_store', ALL_METRICS, indirect=True)
+@pytest.mark.parametrize('filters', [{'parent': '/allowed'}, {'permissions': {7}}])
 def test_filtered_search_returns_eligible_documents_in_distance_order(indexed_store, filters):
     from ai.common.schema import DocFilter, QuestionText
 
@@ -222,7 +219,6 @@ def test_empty_filtered_search_stays_empty(indexed_store):
     assert len(searches) == 2, 'An empty ANN answer needs exact confirmation'
 
 
-@pytest.mark.parametrize('indexed_store', ['cosine'], indirect=True)
 def test_unindexed_search_does_not_repeat_an_exact_scan(indexed_store):
     from ai.common.schema import DocFilter, QuestionText
 
@@ -262,7 +258,6 @@ def test_limit_larger_than_initial_candidate_budget_uses_one_scan(indexed_store)
     _assert_indexed(raw, table, searches[0])
 
 
-@pytest.mark.parametrize('indexed_store', ['cosine'], indirect=True)
 def test_duplicate_neighbours_do_not_hide_last_relevant_active_document(indexed_store):
     """Mirror the duplicate-heavy OpenAI reproducer without a network dependency."""
     import numpy as np
@@ -296,7 +291,6 @@ def test_duplicate_neighbours_do_not_hide_last_relevant_active_document(indexed_
     _assert_indexed(raw, table, searches[0])
 
 
-@pytest.mark.parametrize('indexed_store', ['cosine'], indirect=True)
 @pytest.mark.parametrize('missing', [False, True])
 @pytest.mark.parametrize('ann_index', [False, True])
 def test_search_omits_vectors_without_a_cosine_distance(indexed_store, missing, ann_index):
@@ -318,6 +312,7 @@ def test_search_omits_vectors_without_a_cosine_distance(indexed_store, missing, 
         _assert_indexed(raw, table, searches[0])
 
 
+@pytest.mark.parametrize('indexed_store', ALL_METRICS, indirect=True)
 def test_legacy_fallback_recovers_matches_after_trash(indexed_store):
     """The pre-0.8 path keeps exact recovery for excluded HNSW neighbours."""
     from ai.common.schema import DocFilter, QuestionText

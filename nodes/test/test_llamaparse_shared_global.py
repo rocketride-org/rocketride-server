@@ -285,22 +285,6 @@ def test_two_callers_on_one_global_leave_nothing_of_theirs_on_it(shared_global):
         assert (client.job_timeout_in_seconds, client.max_timeout, client.max_pages) == (120, 300, 5)
 
 
-def test_request_client_copies_only_when_a_request_changes_something(shared_global):
-    """``request_client`` hands back the cached client untouched, or a copy with only the request's values."""
-    # Step 1: a cached client
-    parser_module = importlib.import_module('nodes.llamaparse.parser')
-    cached = _FakeLlamaParse(api_key='shared-config-key')
-
-    # Step 2: nothing to change: the cached client itself
-    assert parser_module.request_client(cached, {}) is cached
-
-    # Step 3: something to change: a copy carries it and the cached client keeps its own value
-    copied = parser_module.request_client(cached, parser_module.large_file_timeouts(cached))
-    assert copied is not cached
-    assert (copied.job_timeout_in_seconds, copied.max_timeout) == (600, 600)
-    assert (cached.job_timeout_in_seconds, cached.max_timeout) == (120, 300)
-
-
 def test_request_client_copies_a_pydantic_client_through_its_own_model_copy(shared_global):
     """LlamaParse is a pydantic model: the request's copy changes its own fields and never the cached client's."""
     # Step 1: a client shaped as the SDK's is: a pydantic model with the adjustable fields

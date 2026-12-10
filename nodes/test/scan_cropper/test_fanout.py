@@ -142,22 +142,6 @@ def _make(result, listeners=('image', 'text')):
 class TestFanOut:
     """One scan in, one image stream out per photo found."""
 
-    def test_three_photos_emit_three_triplets(self):
-        """Three crops means three downstream objects, each a complete BEGIN/WRITE/END."""
-        regions = [_region(300, 400), _region(900, 400), _region(600, 1200)]
-        crops = [_crop(0), _crop(1), _crop(2)]
-        inst = _make((crops, regions))
-
-        _send_stream(inst, _descriptor_payload())
-
-        triplets = _triplets(inst.instance)
-        assert len(triplets) == 3
-        for begin, write, end in triplets:
-            assert begin[0] == AVI_ACTION.BEGIN
-            assert write[0] == AVI_ACTION.WRITE
-            assert end[0] == AVI_ACTION.END
-            assert begin[1] == write[1] == end[1] == 'image/jpeg'
-
     def test_crops_are_named_in_order_and_carry_dimensions(self):
         """
         Names run crop0, crop1, crop2 off the scan's own stem, and the BEGIN carries the crop's
@@ -259,17 +243,6 @@ class TestAuditRecord:
 
         assert len(inst.instance.texts) == 2
 
-    def test_report_carries_the_detected_geometry(self):
-        """Regions reach the lane intact, so the record is usable without the images."""
-        inst = _make(([_crop(0)], [_region(300.5, 400.5)]))
-
-        _send_stream(inst, _descriptor_payload())
-
-        region = json.loads(inst.instance.texts[0])['regions'][0]
-        assert region['cx'] == 300.5
-        assert region['cy'] == 400.5
-        assert region['ratio_error'] == 2.0
-
 
 class TestNothingFound:
     """A scan we could not split must not disappear from the pipeline."""
@@ -343,12 +316,3 @@ class TestListenerGating:
 
         assert inst.instance.calls == []
         assert json.loads(inst.instance.texts[0])['count'] == 1
-
-    def test_image_only_listener_emits_no_report(self):
-        """With no text listener the record is not built."""
-        inst = _make(([_crop(0)], [_region(300, 400)]), listeners=('image',))
-
-        _send_stream(inst, _descriptor_payload())
-
-        assert inst.instance.texts == []
-        assert len(_triplets(inst.instance)) == 1

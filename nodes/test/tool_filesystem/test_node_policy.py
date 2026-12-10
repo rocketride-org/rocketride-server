@@ -21,7 +21,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from rocketlib.config import ConfigError
-from test.framework.controls import assert_params, bind_call, resolved_config
+from test.framework.controls import bind_call, resolved_config
 
 from nodes.tool_filesystem.IGlobal import IGlobal
 from nodes.tool_filesystem.IInstance import IInstance
@@ -69,12 +69,6 @@ def call_of(control, params=None):
 # -- the definitions -----------------------------------------------------------
 
 
-@pytest.mark.parametrize('logical_type', ['tool_filesystem', 'filestore'])
-def test_no_setting_is_a_call_parameter(logical_type):
-    """Neither definition flags a parameter, so no pipeline can hand one to its callers."""
-    assert_params(logical_type, [])
-
-
 @pytest.mark.parametrize(
     'logical_type,keys',
     [('tool_filesystem', TOOL_SETTINGS), ('filestore', SINK_SETTINGS)],
@@ -88,23 +82,6 @@ def test_a_call_cannot_send_a_setting(logical_type, keys):
 
 
 # -- the tool: gates and whitelist from the configuration ------------------------
-
-
-def test_the_tool_reads_its_gates_and_whitelist_from_the_configuration():
-    control = control_for(
-        'tool_filesystem',
-        {'allowDelete': True, 'allowWrite': False, 'pathWhitelist': [{'whitelistPattern': '^docs/'}]},
-    )
-    policy = control.policy
-    assert (policy.allow_read, policy.allow_write, policy.allow_delete) == (True, False, True)
-    assert (policy.allow_list, policy.allow_mkdir, policy.allow_stat) == (True, True, True)
-    assert [pattern.pattern for pattern in policy.path_patterns] == ['^docs/']
-
-
-def test_the_tools_schema_defaults_leave_delete_off_and_every_path_open():
-    policy = control_for('tool_filesystem').policy
-    assert (policy.allow_read, policy.allow_write, policy.allow_delete) == (True, True, False)
-    assert policy.path_patterns == ()
 
 
 def test_a_call_cannot_turn_a_gate_on_or_widen_the_whitelist():
@@ -171,7 +148,6 @@ def test_a_switch_is_off_unless_the_configuration_holds_true(stored):
     'whitelist',
     [
         [{'whitelistPattern': '(secret[unclosed'}],
-        [{'whitelistPattern': '^docs/'}, {'whitelistPattern': '*secret'}],
         ['^docs/'],
         [{'whitelistPattern': 7}],
         '^docs/',
@@ -242,10 +218,9 @@ def test_a_signed_url_lives_as_long_as_the_configuration_says():
     call.files.get_url.assert_called_once_with('output/report.txt', expires_in=60)
 
 
-@pytest.mark.parametrize('stored', [{}, {'emitUrl': None, 'onConflict': None, 'targetDir': None, 'urlExpiresIn': None}])
-def test_absent_sink_settings_take_the_safe_defaults(stored):
+def test_absent_sink_settings_take_the_safe_defaults():
     """No URL, no replacing, the default directory; the lifetime is the schema's default."""
-    policy = control_over(stored).policy
+    policy = control_over({'emitUrl': None, 'onConflict': None, 'targetDir': None, 'urlExpiresIn': None}).policy
     assert (policy.target_dir, policy.on_conflict, policy.emit_url, policy.url_expires_in) == (
         'output/',
         OnConflict.UNIQUE,

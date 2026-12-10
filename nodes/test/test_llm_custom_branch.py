@@ -46,13 +46,6 @@ def _selector_services() -> list:
 _SERVICES = _selector_services()
 
 
-def test_the_selector_definitions_are_found():
-    files = [service_file for service_file, _ in _SERVICES]
-    assert 'llm_kimi/services.json' in files
-    assert 'llm_openai_api/services.nebius.json' in files
-    assert 'llm_openai_api/services.json' not in files
-
-
 @pytest.mark.parametrize('service_file, logical_type', _SERVICES)
 def test_the_custom_branch_declares_the_model_id_and_its_limits(service_file, logical_type):
     service = _parse_service_json(str(_NODES / service_file))

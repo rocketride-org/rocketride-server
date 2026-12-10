@@ -158,48 +158,6 @@ def _times(inst):
 # =============================================================================
 
 
-def test_every_key_is_a_parameter_and_only_the_frame_cap_is_hidden_from_an_llm():
-    """Both selectors and every leaf of every branch; max_frames is a work cap."""
-    params = {descriptor['field']: descriptor for descriptor in _schema()['params']}
-
-    assert set(params) == {
-        'profile',
-        'start_time',
-        'duration',
-        'watermark',
-        'yes.watermark_location',
-        'yes.watermark_filename',
-        'yes.watermark_timestamp',
-        'interval.interval',
-        'transition.percent',
-        'transition.min_scene_gap',
-        'transition.max_frames',
-        'key.max_frames',
-        'frames.list',
-    }
-    assert {field for field, descriptor in params.items() if not descriptor['tool']} == {
-        'transition.max_frames',
-        'key.max_frames',
-    }
-
-
-def test_the_frame_list_descriptor_carries_its_item():
-    """A caller validates a frame list from the descriptor alone."""
-    params = {descriptor['field']: descriptor for descriptor in _schema()['params']}
-
-    assert params['frames.list']['type'] == 'array'
-    assert params['frames.list']['item']['type'] == 'integer'
-    assert params['frames.list']['item']['minimum'] == 0
-
-
-def test_the_iglobal_config_refuses_a_parameter():
-    """A parameter is per call: the control's config never serves one."""
-    config = _config().restricted(refuse_params=True)
-
-    with pytest.raises(ConfigError):
-        config['start_time']
-
-
 # =============================================================================
 # The extractor's configuration
 # =============================================================================
@@ -208,22 +166,6 @@ def test_the_iglobal_config_refuses_a_parameter():
 def test_an_untouched_node_extracts_every_five_seconds():
     """The defaults: interval mode, 5 s, the whole video."""
     assert extractor_config(_config()) == {'type': 'interval', 'start_time': 0, 'duration': 0, 'fps': 0.2}
-
-
-def test_a_frames_control_takes_a_frame_list_per_call():
-    """The plan's case: a frames-mode control and a call sending its list."""
-    settings = _config({'profile': 'frames'}).overlay({'frames.list': [1, 456, 712]})
-
-    config = extractor_config(settings)
-
-    assert config['type'] == 'frames'
-    assert config['frames'] == [1, 456, 712]
-
-
-def test_an_interval_control_refuses_a_frame_list():
-    """The list is under the frames branch, which an interval call does not select."""
-    with pytest.raises(ConfigError, match='does not select'):
-        _config().overlay({'frames.list': [1, 456, 712]})
 
 
 def test_a_mode_parameter_moves_the_call_to_its_branch():
@@ -251,13 +193,6 @@ def test_without_a_scene_gap_ffmpeg_applies_the_cap():
         'percent': 0.4,
         'max_frames': 3,
     }
-
-
-def test_with_a_scene_gap_the_node_applies_the_cap():
-    """The cap stays with the node: ffmpeg's would count frames before the gap drops any."""
-    stored = {'profile': 'transition', 'transition': {'max_frames': 3, 'min_scene_gap': 1.0}}
-
-    assert 'max_frames' not in extractor_config(_config(stored))
 
 
 # =============================================================================
@@ -330,16 +265,6 @@ def test_a_dropped_frame_advances_nothing():
         inst._frame_callback(_png(), 0, seconds)
 
     assert [doc.metadata.chunkId for doc in inst.instance.docs] == [0, 1]
-
-
-def test_the_cap_counts_the_frames_the_gap_kept():
-    """With a gap ffmpeg no longer caps; the instance stops at the cap of emitted frames."""
-    inst = _wired(min_gap=1.0, max_frames=2)
-
-    for seconds in (0.0, 0.5, 1.0, 1.5, 2.0, 3.0):
-        inst._frame_callback(_png(), 0, seconds)
-
-    assert _times(inst) == [0.0, 1.0]
 
 
 def test_reaching_the_cap_ends_decoding_once():

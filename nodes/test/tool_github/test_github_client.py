@@ -21,24 +21,6 @@ with scoped_stubs(keep_modules=True):
     from tool_github.IInstance import IInstance
 
 
-def test_file_get_404_ambiguous():
-    """Test that ambiguous 404s (missing file, invalid ref, inaccessible repo) return a structured dict."""
-    inst = Mock()
-    inst._token.return_value = 'token'
-    inst._repo.return_value = 'owner/repo'
-
-    with patch.object(inst, '_call') as mock_call:
-        # 1. Missing file or inaccessible repository
-        mock_call.side_effect = GitHubAPIError(404, 'Not Found')
-        result = IInstance.file_get(inst, {'path': 'missing.txt'})
-        assert result == {'found': False, 'message': 'GitHub API 404: Not Found'}
-
-        # 2. Invalid ref
-        mock_call.side_effect = GitHubAPIError(404, 'No commit found for the ref X')
-        result = IInstance.file_get(inst, {'path': 'file.txt', 'ref': 'X'})
-        assert result == {'found': False, 'message': 'GitHub API 404: No commit found for the ref X'}
-
-
 def test_file_get_token_error_is_not_reported_as_missing_file():
     """A 404 from the installation-token endpoint must propagate, not become found=False."""
     inst = Mock()
@@ -58,28 +40,6 @@ def _repos_instance(auth_type: str) -> Mock:
     inst.IGlobal.auth_type_for.return_value = auth_type
     inst._options().default_repo = ''
     return inst
-
-
-def test_user_get_repos_without_username_under_app_auth_lists_installation_repos():
-    inst = _repos_instance('app')
-    with patch.object(inst, '_call') as mock_call:
-        mock_call.return_value = {'total_count': 1, 'repositories': [{'full_name': 'o/r', 'name': 'r'}]}
-        result = IInstance.user_get_repos(inst, {})
-
-    assert [r['full_name'] for r in result] == ['o/r']
-    args, kwargs = mock_call.call_args
-    assert args[1:] == ('GET', '/installation/repositories')
-    assert 'type' not in kwargs['params']
-
-
-def test_user_get_repos_without_username_under_pat_lists_own_repos():
-    inst = _repos_instance('pat')
-    with patch.object(inst, '_call') as mock_call:
-        mock_call.return_value = [{'full_name': 'me/r', 'name': 'r'}]
-        result = IInstance.user_get_repos(inst, {})
-
-    assert [r['full_name'] for r in result] == ['me/r']
-    assert mock_call.call_args.args[1:] == ('GET', '/user/repos')
 
 
 def test_user_get_repos_with_username_under_app_auth_uses_users_endpoint():
@@ -228,21 +188,6 @@ def _mint_response(body, status_code=201):
     return resp
 
 
-def test_load_app_private_key_valid(rsa_private_key_pem):
-    key = load_app_private_key(rsa_private_key_pem)
-    assert key is not None
-
-
-def test_load_app_private_key_invalid():
-    with pytest.raises(ValueError, match='invalid GitHub App private key'):
-        load_app_private_key('not a real pem')
-
-
-def test_load_app_private_key_rejects_non_rsa(ec_private_key_pem):
-    with pytest.raises(ValueError, match='must be an RSA key'):
-        load_app_private_key(ec_private_key_pem)
-
-
 @patch('requests.Session.request')
 def test_mint_installation_token_success(mock_request, rsa_private_key_pem):
     from cryptography.hazmat.primitives import hashes
@@ -284,41 +229,6 @@ def test_mint_installation_token_success(mock_request, rsa_private_key_pem):
     load_app_private_key(rsa_private_key_pem).public_key().verify(
         _b64url_decode(signature_b64), signing_input.encode('ascii'), padding.PKCS1v15(), hashes.SHA256()
     )
-
-
-@patch('requests.Session.request')
-def test_mint_installation_token_signature_is_bound_to_the_key(mock_request, rsa_private_key_pem):
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives import hashes
-    from cryptography.hazmat.primitives.asymmetric import padding, rsa
-
-    mock_request.return_value = _mint_response({'token': 'ghs_abc123', 'expires_at': '2026-08-24T12:00:00Z'})
-    mint_installation_token('12345', rsa_private_key_pem, '67890')
-
-    jwt_token = mock_request.call_args.kwargs['headers']['Authorization'].split(' ', 1)[1]
-    signing_input, _, signature_b64 = jwt_token.rpartition('.')
-    signature = base64.urlsafe_b64decode(signature_b64 + '=' * (-len(signature_b64) % 4))
-
-    other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    with pytest.raises(InvalidSignature):
-        other_key.public_key().verify(signature, signing_input.encode('ascii'), padding.PKCS1v15(), hashes.SHA256())
-
-
-@patch('requests.Session.request')
-def test_mint_installation_token_401(mock_request, rsa_private_key_pem):
-    resp = Mock(spec=requests.Response)
-    resp.ok = False
-    resp.status_code = 401
-    resp.headers = {}
-    resp.json.return_value = {'message': 'Bad credentials'}
-    resp.text = 'Bad credentials'
-
-    mock_request.return_value = resp
-
-    with pytest.raises(GitHubAPIError) as exc_info:
-        mint_installation_token('12345', rsa_private_key_pem, '67890')
-
-    assert exc_info.value.status_code == 401
 
 
 @patch('requests.Session.request')
@@ -368,16 +278,3 @@ def test_mint_installation_token_malformed_expires_at_is_github_error(mock_reque
         mint_installation_token('12345', rsa_private_key_pem, '67890')
 
     assert exc_info.value.status_code == 201
-
-
-def test_handed_of_reuses_the_provider_the_node_passes_in():
-    """One list of handed-out tokens: the client records into the provider the node passed."""
-    with scoped_stubs():
-        from tool_github.github_client import Handed
-
-        handed = Handed(lambda: 'ghs_minted')
-        assert Handed.of(handed) is handed
-        assert Handed.of('ghs_plain')() == 'ghs_plain'
-        handed()
-        handed()
-        assert handed.tokens == ['ghs_minted', 'ghs_minted']

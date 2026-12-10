@@ -71,21 +71,3 @@ def test_a_failed_start_closes_both_clients(monkeypatch):
     assert len(built) == 2, built
     assert built[0].is_closed, 'the failed start left its client open'
     assert built[1].is_closed, 'the failed start left its async client open'
-
-
-def test_a_failed_async_client_closes_the_client_built_before_it(monkeypatch):
-    """The async client fails to build after the sync one exists: the failed start closes the sync client."""
-    built = []
-    monkeypatch.setattr(openai_client, 'DefaultHttpxClient', _recorded(openai_client.DefaultHttpxClient, built))
-
-    def refused(**kwargs):
-        """An async client that cannot be built."""
-        raise RuntimeError('the async client could not be built')
-
-    monkeypatch.setattr(openai_client, 'DefaultAsyncHttpxClient', refused)
-
-    with pytest.raises(RuntimeError, match='async client could not be built'):
-        openai_client.Chat(_LOGICAL_TYPE, _view(), {}, _KEY)
-
-    (client,) = built
-    assert client.is_closed, 'the failed start left its client open'

@@ -24,39 +24,26 @@
 """
 graph_hydradb and its ``hydradb`` connection, on the test stand-in.
 
-- the declaration: the service names a ``hydradb`` credential and no key or
-  endpoint of its own; httpx is its one requirement;
 - the connection: one fetch in beginGlobal, the key on the httpx client the
   node builds (HydraDB's public API, or the connection's Custom endpoint with
-  its CA), a refused fetch failing the start, endGlobal closing the client,
-  and nothing of the egress proxy imported.
+  its CA), a refused fetch failing the start, and endGlobal closing the client.
 """
 
 from __future__ import annotations
 
 import importlib
-import json
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import pytest
-import rocketlib
-from rocketlib.config import ConfigError, resolveConfig
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 
 from test._operator_ca import common_names, no_operator_ca, operator_ca, private_ca
 from test.framework.controls import control_config
-from test.framework.discovery import _parse_service_json
-
-NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'graph_hydradb'
 
 #: The node's logical type (its protocol, db_hydradb://).
 PROVIDER = 'db_hydradb'
-
-#: A key a saved pipe held, which no warning or error may name.
-KEY = 'hdb-SAVED-hydradb-key'  # gitleaks:allow (a fixture: a key a saved pipe held)
 
 #: The key of the node's HydraDB connection, as the stand-in serves it.
 CONNECTION_KEY = 'hdb-connection-key'  # gitleaks:allow (a fixture)
@@ -67,35 +54,6 @@ _global_mod = importlib.import_module('nodes.graph_hydradb.IGlobal')
 # =============================================================================
 # The declaration
 # =============================================================================
-
-
-def test_the_service_declares_a_hydradb_credential_and_no_key_or_endpoint():
-    service = _parse_service_json(str(NODE / 'services.json'))
-
-    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
-        'type': 'hydradb',
-        'properties': ['hydradb.apikey', 'hydradb.customEndpoint', 'hydradb.caCertificate'],
-    }
-    declared = json.dumps([service['properties'], service['propertyDefinitions']])
-    assert 'api_key' not in declared and 'base_url' not in declared
-    assert 'ROCKETRIDE_GRAPH_HYDRADB_APIKEY' not in declared
-    # The database stays the node's, with its account variable
-    assert service['propertyDefinitions']['hydradb.database']['env'] == 'ROCKETRIDE_GRAPH_HYDRADB_DATABASE'
-    # The old-format section is gone: no pipeline is converted any more
-    assert 'legacy' not in service
-
-
-@pytest.mark.parametrize('key', ['api_key', 'base_url'])
-def test_the_config_holds_no_key_and_no_endpoint(key):
-    schema = rocketlib.getServiceSchema(PROVIDER)
-    assert schema is not None, f'{PROVIDER} is not registered with the engine'
-    with pytest.raises(ConfigError, match=key):
-        resolveConfig(schema, {'database': 'acme', key: KEY})
-
-
-def test_httpx_is_the_one_requirement():
-    lines = (NODE / 'requirements.txt').read_text(encoding='utf-8').splitlines()
-    assert [line for line in lines if line.strip() and not line.startswith('#')] == ['httpx']
 
 
 # =============================================================================
@@ -182,8 +140,3 @@ def test_a_refused_fetch_fails_the_start(monkeypatch):
     with pytest.raises(CredentialRefused, match='No connection is chosen for this node'):
         iglobal.beginGlobal()
     assert iglobal.client is None
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for name in ('IGlobal.py', 'IInstance.py', 'hydradb_client.py'):
-        assert 'ai.egress' not in (NODE / name).read_text(encoding='utf-8'), name

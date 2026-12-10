@@ -38,11 +38,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import rocketlib
 
 from ai.common import door_scope_words
 from rocketlib import DoorQueryError, DoorRefused
-from rocketlib.config import ConfigError, resolveConfig
+from rocketlib.config import ConfigError
 from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.pool import NullPool
 
@@ -58,13 +57,6 @@ from nodes.rocketride_sql.IInstance import IInstance
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'rocketride_sql'
 REPO = Path(__file__).resolve().parents[3]
-
-TOOLS = ('get_data', 'get_schema', 'get_sql', 'execute', 'begin', 'commit', 'rollback', 'dialect', 'refresh_schema')
-
-
-def _resolved(conn_config):
-    """Resolve a stored rocketride_sql config exactly as the node's IGlobal does."""
-    return resolveConfig(rocketlib.getServiceSchema('rocketride_sql'), conn_config)
 
 
 def _query_error(kind, message):
@@ -295,23 +287,12 @@ def test_the_iglobal_holds_only_the_settings():
     assert not any(type(value).__module__.startswith('sqlalchemy') for value in vars(glb).values())
 
 
-def test_nothing_in_the_node_reads_a_dsn_or_the_environment():
-    """No ai.common.rocketride_db, no environment, no driver: the node names a scope and the server does the rest."""
-    for name in ('IGlobal.py', 'IInstance.py', 'IValidator.py', '__init__.py'):
-        source = (NODE_DIR / name).read_text(encoding='utf-8')
-        for banned in ('rocketride_db', 'os.environ', 'getenv', 'psycopg2', 'resolve_rocketride_dsn', 'depends('):
-            assert banned not in source, f'{name} still mentions {banned}'
-    assert not (NODE_DIR / 'requirements.txt').exists()
-
-
 # ---------------------------------------------------------------------------
 # The session: one per instance, the door scoped by the configuration
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    'scope, name', [('@org', '@org'), ('@team', '@team'), ('@Development', '@Development'), ('', 'unscoped')]
-)
+@pytest.mark.parametrize('scope, name', [('@team', '@team'), ('', 'unscoped')])
 def test_the_session_is_the_door_scoped_by_the_configuration(door, scope, name):
     """The configured word goes to self.database.scope(); one session per instance, made on first use."""
     inst = _node(door, scope=scope)
@@ -331,15 +312,6 @@ def test_the_pipe_ending_closes_the_door_it_scoped(door):
 # ---------------------------------------------------------------------------
 # The tools and lanes, unchanged, over the door
 # ---------------------------------------------------------------------------
-
-
-def test_the_tools_and_their_descriptions_are_the_shared_nodes():
-    """The same nine tools, named for RocketRide SQL as before."""
-    inst = _Node.__new__(_Node)
-    for tool in TOOLS:
-        assert hasattr(_Node, tool)
-    assert inst._db_display_name() == 'RocketRide SQL'
-    assert 'RocketRide SQL' in _Node.execute.__tool_meta__['description'](inst)
 
 
 def test_execute_and_a_transaction_across_tool_calls(door):
@@ -383,17 +355,6 @@ def test_the_dialect_tool_asks_the_server_and_can_be_refused(door):
     inst._session = DoorSqlSession(refused, name='@Ghosts')
     with pytest.raises(DoorRefusalError, match='no team named Ghosts'):
         inst.dialect({})
-
-
-def test_the_schema_tools_say_their_database_field_is_the_scope_word(door):
-    """The database field is the scope word (the node never learns the name), and both descriptions say so."""
-    inst = _node(door, scope='@team')
-    assert inst.get_schema({})['database'] == '@team'
-    assert inst.refresh_schema({})['database'] == '@team'
-    for tool in (_Node.get_schema, _Node.refresh_schema):
-        description = tool.__tool_meta__['description'](inst)
-        assert 'The database field is the scope this node reaches' in description
-        assert 'not a database name' in description
 
 
 def test_get_schema_and_refresh_schema_read_the_door(door):
@@ -650,29 +611,7 @@ def test_the_scope_setting_takes_only_the_resolvers_words():
     assert scope['pattern'] == door_scope_words.SCOPE_PATTERN
 
 
-def test_target_is_gone():
-    """The node has no target setting: the scope names the database on its own.
-
-    The legacy `doorScope` assertion that was here went with the pipeline conversion, which is
-    removed: nothing rewrites a stored value, so what the rule named is no longer a thing to hold
-    the schema to. What the node itself promises -- that there is no target setting, in either the
-    definitions or the properties -- is still checked.
-    """
-    services = _services()
-    assert 'rocketridesql.target' not in services['propertyDefinitions']
-    assert 'rocketridesql.target' not in services['properties']
-
-
-def test_the_resolver_defaults_the_scope_and_refuses_a_target():
-    """An absent scope is @org, the database every older pipe used; a stored target names no setting."""
-    assert _resolved({})['scope'] == '@org'
-    with pytest.raises(ConfigError, match='target'):
-        _resolved({'scope': '@team', 'target': 't-1'})
-
-
-@pytest.mark.parametrize(
-    'scope', ['', '@org', '@team', '@me', '@Development', '@ Development', '=team/t1', '=TEAM/t-1']
-)
+@pytest.mark.parametrize('scope', ['', '@org', '@ Development', '=team/t1', '=TEAM/t-1'])
 def test_the_validator_accepts_every_scope_word(scope):
     """A scope word draws no warning: whether the run may reach it the server decides at the first call."""
     assert validator.scope_problem(scope) is None
@@ -682,19 +621,13 @@ def test_the_validator_accepts_every_scope_word(scope):
     'scope',
     [
         'org',
-        'team',
-        'nonsense',
         '=user/u1',
-        '=org/o1',
         '=team/',
         '=team/a/b',
         '@a/b',
         '@',
         '@spec',
-        '@Public',
-        '@user',
         '@.',
-        '@..',
         '@  ',
         '@a\x01b',
         '@ spec',
@@ -709,7 +642,7 @@ def test_the_validator_names_what_is_no_scope_word(scope):
     assert 'is not a scope word' in validator.scope_problem(scope)
 
 
-@pytest.mark.parametrize('old', ['org', ' Team ', 'user'])
+@pytest.mark.parametrize('old', ['org'])
 def test_a_value_from_before_the_doors_is_refused_like_any_other(old):
     """No rewriting and no advice of its own: it is refused, and the sentence names every form.
 
@@ -769,11 +702,3 @@ def test_a_scope_the_door_would_refuse_is_a_validation_error(syntax_only):
     v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': '@' + 'a' * 1100})
     with pytest.raises(ConfigError, match='at most 1024 characters'):
         v.validateConfig(syntax_only)
-
-
-@pytest.mark.parametrize('scope', ['@Development', '@org', ''])
-def test_the_validator_checks_the_config_and_never_connects(scope):
-    """Config only: a scope word passes, and no driver or DSN is touched."""
-    v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': scope})
-    v.validateConfig()

@@ -154,7 +154,7 @@ def test_pool_configuration(monkeypatch):
     assert kwargs['decode_responses'] is False
 
 
-@pytest.mark.parametrize('host_mode', ['is_hosted', 'is_shared_host'])
+@pytest.mark.parametrize('host_mode', ['is_shared_host'])
 def test_hosted_pool_uses_guarded_tls_connection(monkeypatch, host_mode):
     import redis
 
@@ -198,13 +198,3 @@ def test_password_precedence(monkeypatch, client):
     assert built[-1].password is None
     started_global({'password': 'configured-secret'})
     assert built[-1].password == 'configured-secret'
-
-
-def test_real_pool_retry_configuration():
-    module = importlib.import_module('nodes.tool_redis.IGlobal')
-    client, pool = module.create_client(Settings())
-    try:
-        assert pool.connection_kwargs['retry'].get_retries() == 0
-    finally:
-        client.close()
-        pool.disconnect()

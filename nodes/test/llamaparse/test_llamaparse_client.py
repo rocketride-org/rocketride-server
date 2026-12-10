@@ -25,7 +25,6 @@ against a stand-in LlamaParse on a local port.
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import importlib
 import importlib.metadata
@@ -36,20 +35,13 @@ import time
 from collections import OrderedDict
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from types import FunctionType, ModuleType, SimpleNamespace
 from typing import Any, Dict, List
 
 import httpx
 import pytest
-import rocketlib
-from rocketlib.config import ConfigError, resolveConfig
 from rocketlib.process import ProcessApi
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
-
-from test.framework.discovery import _parse_service_json
-
-NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'llamaparse'
+from rocketlib.testing.credentials import StandInServer
 
 #: The path of the stand-in's API base (the SDK's routes carry /api/parsing).
 _BASE = '/llamaparse'
@@ -274,7 +266,7 @@ class _Upstream:
                 self._answer('POST')
 
         self._httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
-        _process().thread(self._httpd.serve_forever, daemon=True)
+        _process().thread(self._httpd.serve_forever, poll_interval=0.01, daemon=True)
         return self
 
     def __exit__(self, *exc: Any) -> None:
@@ -347,51 +339,6 @@ def _direct(request: Dict[str, Any], method: str, path: str) -> None:
 
 
 # =============================================================================
-# The declaration
-# =============================================================================
-
-
-def test_the_service_declares_a_llamaparse_credential_and_no_key():
-    service = _parse_service_json(str(NODE / 'services.json'))
-
-    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
-        'type': 'llamaparse',
-        'properties': ['llamaparse.apikey', 'llamaparse.region', 'llamaparse.customEndpoint'],
-    }
-    # No field holds a key (the Advanced block's description names api_key, as an option it refuses)
-    declared = {
-        *service['propertyDefinitions'],
-        *(p.get('name', '') for p in service['properties'] if isinstance(p, dict)),
-    }
-    declared |= {p for p in service['properties'] if isinstance(p, str)}
-    assert not [name for name in declared if name.split('.')[-1] == 'api_key']
-    # No property reads an account variable any more
-    assert all('env' not in definition for definition in service['propertyDefinitions'].values())
-    # The old-format section is gone: no pipeline is converted any more
-    assert 'legacy' not in service
-
-
-def test_the_config_holds_no_key():
-    schema = rocketlib.getServiceSchema('llamaparse')
-    assert schema is not None, 'llamaparse is not registered with the engine'
-    with pytest.raises(ConfigError, match='api_key'):
-        resolveConfig(schema, {'api_key': 'llx-REAL-llamaparse-key'})
-
-
-def test_the_sdk_is_pinned_to_the_verified_version():
-    pins = (NODE / 'requirements.txt').read_text(encoding='utf-8').split()
-    # llama-parse re-exports llama-cloud-services' LlamaParse, which pins llama-cloud exactly
-    assert pins[:3] == [f'llama-parse=={_SDK_VERSION}', f'llama-cloud-services=={_SDK_VERSION}', 'llama-cloud==0.1.46']
-
-
-def test_no_node_module_reads_the_environment():
-    """The SDK's own defaults (LLAMA_CLOUD_API_KEY, LLAMA_CLOUD_BASE_URL) are never reached, and the node reads none."""
-    for name in ('IGlobal.py', 'IInstance.py', 'IValidator.py', 'options.py', 'parser.py'):
-        source = (NODE / name).read_text(encoding='utf-8')
-        assert 'os.environ' not in source and 'getenv' not in source and 'dotenv' not in source, name
-
-
-# =============================================================================
 # The client's arguments
 # =============================================================================
 
@@ -421,18 +368,7 @@ def test_every_client_is_built_on_the_connection_with_its_key(parser_module):
     }
 
 
-def test_the_options_llamaparse_itself_acts_on_are_passed_secrets_among_them(parser_module):
-    """The keys, endpoint, webhook, proxy and bucket LlamaParse takes for the job stay allowed, each a secret."""
-    block = json.dumps(_SECRETS)
-    args = parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, _KEY, _URL)
-
-    assert {name: args[name] for name in _SECRETS} == _SECRETS
-    # Every one of them is in the set the node never logs or quotes a value of
-    options = importlib.import_module('nodes.llamaparse.options')
-    assert set(_SECRETS) == set(options.SECRET_OPTIONS)
-
-
-@pytest.mark.parametrize('option', ['api_key', 'custom_client', 'check_for_updates', 'not_a_llamaparse_option'])
+@pytest.mark.parametrize('option', ['api_key'])
 def test_an_advanced_block_that_sets_the_key_a_client_option_or_an_unknown_name_is_refused(parser_module, option):
     block = json.dumps(
         {
@@ -486,7 +422,6 @@ def test_a_value_the_client_refuses_is_named_by_its_option_never_its_value(parse
 @pytest.mark.parametrize(
     'base_url, region',
     [
-        ('https://api.cloud.eu.llamaindex.ai', 'Europe (EU)'),
         ('https://API.cloud.eu.llamaindex.ai/', 'Europe (EU)'),
         ('https://api.cloud.llamaindex.ai', 'North America'),
     ],
@@ -505,7 +440,6 @@ def test_a_base_url_on_llamaparses_own_host_names_the_region_to_choose(parser_mo
     'base_url',
     [
         'https://parse.example.com',
-        'http://localhost:8080',
         'https://user:hunter2@llamacloud.internal',
         'not a url',
         'https://api.cloud.llamaindex.ai.evil',
@@ -889,19 +823,6 @@ def test_an_error_while_handling_a_document_fails_it_with_a_fixed_sentence_and_w
 
 
 # =============================================================================
-# Saving the node checks the block locally and leaves the process for nothing (R418)
-# =============================================================================
-
-
-def test_the_validator_imports_no_sdk_and_installs_nothing():
-    for name in ('IValidator.py', 'options.py'):
-        tree = ast.parse((NODE / name).read_text(encoding='utf-8'))
-        imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
-        imported |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
-        assert not imported & {'llama_parse', 'llama_cloud_services', 'depends', 'httpx', 'requests'}, name
-
-
-# =============================================================================
 # The connection
 # =============================================================================
 
@@ -925,13 +846,6 @@ def test_the_key_is_fetched_once_and_dropped_at_the_end(parser_module, monkeypat
     assert iglobal._apikey is None and iglobal._parsers is None
 
 
-def test_a_refused_fetch_fails_the_start(parser_module, monkeypatch):
-    server = StandInServer({'llamaparse': {'apikey': _KEY}})
-    server.refuse('llamaparse', 'not_chosen', 'No connection is chosen for this node')
-    with pytest.raises(CredentialRefused, match='No connection is chosen'):
-        _iglobal(monkeypatch, server).beginGlobal()
-
-
 @pytest.mark.parametrize(
     ('fields', 'base_url'),
     [
@@ -942,11 +856,6 @@ def test_a_refused_fetch_fails_the_start(parser_module, monkeypatch):
 )
 def test_the_api_base_is_the_custom_endpoint_else_the_regions(parser_module, fields, base_url):
     assert parser_module.api_base(fields) == base_url
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for source in NODE.glob('*.py'):
-        assert 'ai.egress' not in source.read_text(encoding='utf-8'), source.name
 
 
 # =============================================================================

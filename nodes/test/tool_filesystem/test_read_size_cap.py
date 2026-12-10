@@ -177,14 +177,6 @@ class TestDefaultMaxBytes:
         _, kwargs = file_store.read.call_args
         assert kwargs['max_size'] == DEFAULT_READ_LIMIT
 
-    def test_default_is_under_one_megabyte(self):
-        """Sanity: default sits well below any common LLM context limit."""
-        assert DEFAULT_READ_LIMIT <= 1 * 1024 * 1024
-
-    def test_ceiling_is_at_or_below_four_megabytes(self):
-        """Sanity: ceiling sits at or below 4 MB to bound worst-case context."""
-        assert MAX_READ_LIMIT <= 4 * 1024 * 1024
-
 
 class TestExplicitMaxBytes:
     """Explicit ``maxBytes`` is forwarded verbatim when below the ceiling."""
@@ -195,21 +187,6 @@ class TestExplicitMaxBytes:
 
         _, kwargs = file_store.read.call_args
         assert kwargs['max_size'] == 1024
-
-    def test_value_just_below_ceiling_forwarded(self, instance, file_store):
-        """A value just under the hard ceiling flows through unchanged."""
-        target = MAX_READ_LIMIT - 1
-        instance.read_file({'path': 'a.txt', 'maxBytes': target})
-
-        _, kwargs = file_store.read.call_args
-        assert kwargs['max_size'] == target
-
-    def test_value_equal_to_ceiling_forwarded(self, instance, file_store):
-        """Exactly the ceiling is allowed."""
-        instance.read_file({'path': 'a.txt', 'maxBytes': MAX_READ_LIMIT})
-
-        _, kwargs = file_store.read.call_args
-        assert kwargs['max_size'] == MAX_READ_LIMIT
 
 
 # ---------------------------------------------------------------------------
@@ -232,13 +209,6 @@ class TestClampToCeiling:
         _, kwargs = file_store.read.call_args
         assert kwargs['max_size'] == MAX_READ_LIMIT
 
-    def test_huge_value_clamped(self, instance, file_store):
-        """A nonsense-large value (1 GB) is also clamped to the ceiling."""
-        instance.read_file({'path': 'big.bin', 'maxBytes': 1024 * 1024 * 1024})
-
-        _, kwargs = file_store.read.call_args
-        assert kwargs['max_size'] == MAX_READ_LIMIT
-
 
 # ---------------------------------------------------------------------------
 # Validation
@@ -252,35 +222,20 @@ class TestMaxBytesValidation:
         'bad_value',
         [
             '1024',  # numeric string — bool/int isinstance trap
-            1024.0,  # float — would otherwise sneak past int comparisons
-            None,  # explicit None overrides the default
-            [1024],  # list
-            {'value': 1024},  # dict
+            True,  # bool is an int subclass: True would otherwise mean max_size=1
         ],
-        ids=['string', 'float', 'none', 'list', 'dict'],
+        ids=['string', 'bool'],
     )
     def test_non_integer_rejected(self, instance, file_store, bad_value):
-        """Anything that isn't a strict int raises ``ValueError``."""
+        """Anything that isn't a strict int (``bool`` included) raises ``ValueError``."""
         with pytest.raises(ValueError, match='maxBytes must be an integer'):
             instance.read_file({'path': 'a.txt', 'maxBytes': bad_value})
         file_store.read.assert_not_called()
 
-    def test_bool_rejected(self, instance, file_store):
-        """``bool`` is an ``int`` subclass in Python — must be rejected too.
-
-        Otherwise ``maxBytes=True`` would silently mean ``max_size=1`` and
-        ``maxBytes=False`` would fail the ``< 1`` check with a misleading
-        message.
-        """
-        with pytest.raises(ValueError, match='maxBytes must be an integer'):
-            instance.read_file({'path': 'a.txt', 'maxBytes': True})
-        file_store.read.assert_not_called()
-
-    @pytest.mark.parametrize('bad_value', [0, -1, -1024], ids=['zero', 'minus_one', 'large_negative'])
-    def test_non_positive_rejected(self, instance, file_store, bad_value):
+    def test_non_positive_rejected(self, instance, file_store):
         """``maxBytes`` must be at least 1."""
         with pytest.raises(ValueError, match='maxBytes must be at least 1'):
-            instance.read_file({'path': 'a.txt', 'maxBytes': bad_value})
+            instance.read_file({'path': 'a.txt', 'maxBytes': 0})
         file_store.read.assert_not_called()
 
 

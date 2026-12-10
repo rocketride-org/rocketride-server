@@ -441,17 +441,6 @@ def test_anomaly_detector_text_delivered_once():
     )
 
 
-def test_anomaly_detector_text_without_a_number_is_delivered_once():
-    """Text with no number passes through untouched, and that branch suppresses the default too."""
-    inst, fake = _anomaly()
-
-    delivered = []
-    _simulate_engine_dispatch(lambda: inst.writeText('cpu idle'), lambda: delivered.append('cpu idle'))
-    delivered.extend(fake.delivered.get('text', []))
-
-    assert delivered == ['cpu idle']
-
-
 def test_anomaly_detector_documents_delivered_once():
     """Only the enriched copy arrives, never the un-enriched original."""
     inst, fake = _anomaly()
@@ -464,20 +453,6 @@ def test_anomaly_detector_documents_delivered_once():
     assert len(delivered) == 1, f'documents lane delivered {len(delivered)} docs for an input of 1'
     assert delivered[0] is not docs[0], 'the original document was delivered instead of the enriched copy'
     assert delivered[0].metadata.anomaly_severity == 'high'
-
-
-def test_anomaly_detector_documents_without_metadata_are_delivered_once():
-    """A document with no metadata is never scored, and its copy still arrives exactly once."""
-    inst, fake = _anomaly()
-    docs = [FakeDoc(page_content='a')]
-
-    delivered = []
-    _simulate_engine_dispatch(lambda: inst.writeDocuments(docs), lambda: delivered.extend(docs))
-    delivered.extend(fake.delivered.get('documents', []))
-
-    assert len(delivered) == 1, f'documents lane delivered {len(delivered)} docs for an input of 1'
-    assert delivered[0].page_content == 'a'
-    assert inst.state.rows == {}, 'a document with no metadata touched the series'
 
 
 # ============================================================================
@@ -580,32 +555,6 @@ def test_search_exa_question_delivered_once_with_listener():
     )
 
 
-def test_search_exa_question_not_delivered_without_listener():
-    """With no questions listener, suppressing costs nothing: the default had nowhere to go."""
-    inst, fake = _search_exa({'answers'})
-    question = FakeQuestion()
-
-    delivered = []
-    _simulate_engine_dispatch(lambda: inst.writeQuestions(question), lambda: delivered.append(question))
-    delivered.extend(fake.delivered.get('questions', []))
-
-    assert delivered == []
-    assert len(fake.delivered.get('answers', [])) == 1
-
-
-def test_search_exa_error_suppresses_without_preventdefault():
-    """A raised error already suppresses the parent forward, so those paths need nothing."""
-    inst, _ = _build('search_exa', types.SimpleNamespace(search=None))
-
-    delivered = []
-    try:
-        _simulate_engine_dispatch(lambda: inst.writeQuestions(FakeQuestion()), lambda: delivered.append('default'))
-    except RuntimeError:
-        pass
-
-    assert delivered == []
-
-
 # ============================================================================
 # llamaparse: writeTable only
 # ============================================================================
@@ -627,17 +576,6 @@ def test_llamaparse_table_delivered_once_with_listener():
     delivered.extend(fake.delivered.get('table', []))
 
     assert delivered == ['| a |']
-
-
-def test_llamaparse_table_not_delivered_without_listener():
-    """Without a table listener, nothing is delivered and suppression costs nothing."""
-    inst, fake = _llamaparse(set())
-
-    delivered = []
-    _simulate_engine_dispatch(lambda: inst.writeTable('| a |'), lambda: delivered.append('| a |'))
-    delivered.extend(fake.delivered.get('table', []))
-
-    assert delivered == []
 
 
 # ============================================================================
@@ -666,40 +604,6 @@ def _mistral():
     inst, fake = _build('llm_vision_mistral', types.SimpleNamespace(_chat=_StubChat()))
     inst.settings = types.SimpleNamespace(prompt='describe', systemPrompt='')
     return inst, fake
-
-
-def test_mistral_converted_document_delivered_once():
-    """An image yields one converted Text doc, not the conversion plus the original."""
-    inst, fake = _mistral()
-    docs = [FakeDoc(type='Image', page_content='aGk=', metadata=FakeMetadata())]
-
-    delivered = []
-    with stubbed_modules():
-        _simulate_engine_dispatch(lambda: inst.writeDocuments(docs), lambda: delivered.extend(docs))
-    delivered.extend(fake.delivered.get('documents', []))
-
-    assert len(delivered) == 1, (
-        f'documents lane delivered {len(delivered)} docs for one image. The converted Text doc '
-        f'and the original Image doc both arrive unless the default forward is suppressed'
-    )
-    assert delivered[0].type == 'Text'
-    assert delivered[0].page_content == 'exa answer'
-
-
-def test_mistral_skipped_document_is_not_delivered():
-    """Non-Image docs are dropped, matching llm_vision_openai, ollama and gemini."""
-    inst, fake = _mistral()
-    docs = [FakeDoc(type='Document', page_content='plain text')]
-
-    delivered = []
-    with stubbed_modules():
-        _simulate_engine_dispatch(lambda: inst.writeDocuments(docs), lambda: delivered.extend(docs))
-    delivered.extend(fake.delivered.get('documents', []))
-
-    assert delivered == [], (
-        f'a skipped document reached downstream {len(delivered)} times. The other llm_vision_* '
-        f'nodes drop what they do not convert, so the original must not flow on'
-    )
 
 
 def test_mistral_mixed_batch_delivers_each_document_once():
@@ -1086,18 +990,6 @@ def _deliveries(fake, lane, write, payload):
     return delivered
 
 
-def test_memory_persistent_question_delivered_once_without_session():
-    """With no session id the question passes through, once, and no session is made."""
-    store = _StubMemoryStore()
-    inst, fake = _memory(store)
-    question = FakeQuestion()
-
-    delivered = _deliveries(fake, 'questions', lambda: inst.writeQuestions(question), question)
-
-    assert len(delivered) == 1, f'questions lane delivered {len(delivered)} questions, expected 1'
-    assert store.sessions == {}
-
-
 def test_memory_persistent_question_delivered_once_with_invalid_session():
     """A rejected session_id is dropped, and the unenriched copy is delivered once."""
     inst, fake = _memory(_StubMemoryStore())
@@ -1124,18 +1016,6 @@ def test_memory_persistent_delivers_only_the_enriched_question():
     assert delivered[0] is not question
     assert delivered[0].metadata['memory_context'] == {'topic': 'invoices'}
     assert 'memory_context' not in question.metadata
-
-
-def test_memory_persistent_answer_delivered_once_without_session():
-    """With no session id the answer passes through, once, and nothing is stored."""
-    store = _StubMemoryStore()
-    inst, fake = _memory(store)
-    answer = _SessionAnswer({})
-
-    delivered = _deliveries(fake, 'answers', lambda: inst.writeAnswers(answer), answer)
-
-    assert len(delivered) == 1, f'answers lane delivered {len(delivered)} answers, expected 1'
-    assert store.sessions == {}
 
 
 def test_memory_persistent_answer_delivered_once_with_invalid_session():

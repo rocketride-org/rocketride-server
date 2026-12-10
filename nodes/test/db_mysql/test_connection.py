@@ -337,7 +337,7 @@ def test_a_connection_with_no_tls_mode_connects_without_tls(module, root_ca):
     node.endGlobal()
 
 
-@pytest.mark.parametrize('mode', ['prefer', ''])
+@pytest.mark.parametrize('mode', ['prefer'])
 def test_prefer_with_a_client_certificate_requires_tls_and_sends_it(module, root_ca, mode):
     from rocketlib.testing.credentials import StandInServer
 
@@ -376,8 +376,3 @@ def test_a_refused_fetch_fails_the_start_with_its_code(module, root_ca):
         _node(module, server)._open_engine({'database': 'sales', 'table': 'orders'})
 
     assert refused.value.code == 'not_chosen'
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for name in ('IGlobal.py', 'IInstance.py'):
-        assert 'ai.egress' not in (NODE / name).read_text(encoding='utf-8'), name

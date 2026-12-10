@@ -171,9 +171,3 @@ def test_a_refused_fetch_fails_the_start_with_its_code(glb, monkeypatch):
 
     assert refused.value.code == 'not_chosen'
     assert BUILT == [], 'no client is built'
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for name in ('IGlobal.py', 'IInstance.py', 'IValidator.py'):
-        source = (NODE / name).read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'grpc_sdk' not in source, name

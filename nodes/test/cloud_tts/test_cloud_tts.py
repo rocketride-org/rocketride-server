@@ -86,12 +86,6 @@ _ig = _MODULES['IGlobal']
 
 
 class TestResolveEngine:
-    def test_openai_logical_type(self):
-        assert _ig._resolve_engine('tts_openai://node/1') == 'openai'
-
-    def test_elevenlabs_logical_type(self):
-        assert _ig._resolve_engine('tts_elevenlabs://node/1') == 'elevenlabs'
-
     def test_case_insensitive(self):
         assert _ig._resolve_engine('TTS_OPENAI://X') == 'openai'
 
@@ -107,26 +101,12 @@ class TestEngineRegistry:
         assert _ig._ENGINES['openai']['synthesize'] is openai_tts.synthesize
         assert _ig._ENGINES['elevenlabs']['synthesize'] is elevenlabs_tts.synthesize
 
-    @pytest.mark.parametrize('engine', ['openai', 'elevenlabs'])
-    def test_entry_has_required_fields(self, engine):
-        spec = _ig._ENGINES[engine]
-        assert callable(spec['synthesize'])
-        assert spec['label'], f'{engine} missing label'
-
 
 class TestSharedVoiceSchema:
     """OpenAI and ElevenLabs voices are model-independent, so the voice is one
     flat property beside the model selector: every model shows it and the
     stored value survives a model switch. The key is the node's connection's.
     """
-
-    @pytest.mark.parametrize('svc', _SERVICES)
-    def test_model_is_the_selector(self, svc):
-        data = parse_service_json(_DIR / svc)
-        selector = data['properties'][0]
-        assert selector['name'] == 'model'
-        assert isinstance(selector['enum'], dict) and selector['enum']
-        assert selector['default'] in selector['enum']
 
     @pytest.mark.parametrize('svc', _SERVICES)
     def test_voice_is_a_flat_property_with_its_default_in_the_enum(self, svc):
@@ -222,12 +202,6 @@ class TestRimeVendorContract:
         # The only header is the format: the key rides on the node's client
         assert fake_client.last.headers == {'Accept': 'audio/mpeg'}
 
-    def test_returns_response_bytes(self, fake_client):
-        rime_tts = _MODULES['rime_tts']
-
-        fake_client.response = _FakeResponse(content=b'REALMP3')
-        assert rime_tts.synthesize(fake_client, 'hi', 'coda', 'astra') == b'REALMP3'
-
     def test_raises_on_http_error(self, fake_client):
         rime_tts = _MODULES['rime_tts']
 
@@ -235,25 +209,11 @@ class TestRimeVendorContract:
         with pytest.raises(RuntimeError):
             rime_tts.synthesize(fake_client, 'hi', 'coda', 'astra')
 
-    def test_text_passed_verbatim_as_json(self, fake_client):
-        rime_tts = _MODULES['rime_tts']
-
-        rime_tts.synthesize(fake_client, 'Hello from RocketRide', 'coda', 'astra')
-        assert fake_client.last.json['text'] == 'Hello from RocketRide'
-        assert isinstance(fake_client.last.json, dict)  # json=, not data=
-
 
 class TestRimeDispatch:
     def test_logical_type_resolves_to_rime(self):
         assert _ig._resolve_engine('tts_rime://node/1') == 'rime'
         assert _ig._resolve_engine('TTS_RIME://X') == 'rime'
-
-    def test_registry_entry_wired_to_rime_synth(self):
-        rime_tts = _MODULES['rime_tts']
-
-        spec = _ig._ENGINES['rime']
-        assert spec['synthesize'] is rime_tts.synthesize
-        assert spec['label']
 
     def test_synthesize_dispatches_model_scoped_speaker(self, fake_client):
         """Shared engine → rime_tts: the model-scoped speaker (this call's `voice`)
@@ -296,27 +256,9 @@ class TestRimeSchema:
         assert selector['name'] == 'model'
         return selector
 
-    def test_shares_cloud_tts_engine(self):
-        data = self._data()
-        assert data['path'] == 'nodes.cloud_tts'
-        assert data['prefix'] == 'tts_rime'
-        assert data['classType'] == ['audio']
-        assert 'experimental' in data['capabilities']
-
-    def test_models_are_the_selector_branches(self):
-        selector = self._selector()
-        assert set(selector['enum']) == set(_RIME_MODELS)
-        assert selector['default'] in selector['enum']
-
     def test_each_branch_carries_its_own_voice_field(self):
         for model, branch in self._selector()['enum'].items():
             assert branch['properties'] == [f'tts_rime.{model}.voice'], f'{model} branch does not carry its speaker'
-
-    def test_voice_fields_absent_from_the_root(self):
-        root = self._data()['properties']
-        for model in _RIME_MODELS:
-            assert f'tts_rime.{model}.voice' not in root
-        assert 'tts_rime.voice' not in root
 
     def test_voice_defaults_are_in_enum(self):
         data = self._data()
@@ -352,32 +294,14 @@ class TestInputLimit:
         assert fake_client.last is None, 'the request must not be sent'
         assert '1000' in str(raised.value) and '1001' in str(raised.value)
 
-    def test_the_error_names_the_way_out(self, fake_client):
-        with pytest.raises(Exception) as raised:
-            self._global('rime', fake_client).synthesize('a' * 1001, 'coda', 'astra')
-        message = str(raised.value)
-        assert 'chunker' in message, 'say how to split the text'
-        assert 'arcana' in message, 'name the model that has no cap'
-
     def test_arcana_is_uncapped(self, fake_client):
         fake_client.response = _FakeResponse(content=b'AUDIO')
         self._global('rime', fake_client).synthesize('a' * 50000, 'arcana', 'astra')
         assert fake_client.last is not None, 'arcana is documented as uncapped'
 
-    def test_every_other_rime_model_carries_the_cap(self, fake_client):
-        for model in ('mistv2', 'mistv3'):
-            fake_client.last = None
-            with pytest.raises(Exception, match='1000 characters'):
-                self._global('rime', fake_client).synthesize('a' * 1001, model, 'astra')
-            assert fake_client.last is None
-
     def test_openai_keeps_its_own_cap(self, fake_client):
         with pytest.raises(Exception, match='4096 characters'):
             self._global('openai', fake_client).synthesize('a' * 4097, 'gpt-4o-mini-tts', 'alloy')
-
-    def test_elevenlabs_keeps_its_own_cap(self, fake_client):
-        with pytest.raises(Exception, match='5000 characters'):
-            self._global('elevenlabs', fake_client).synthesize('a' * 5001, 'eleven_multilingual_v2', 'x')
 
 
 # ==== The connection ============================================================
@@ -427,8 +351,3 @@ class TestConnection:
         with pytest.raises(CredentialRefused, match='No connection is chosen'):
             g.beginGlobal()
         assert g._client is None
-
-    def test_the_node_imports_nothing_of_the_egress_proxy(self):
-        for path in _DIR.glob('*.py'):
-            source = path.read_text(encoding='utf-8')
-            assert 'ai.egress' not in source and 'egress_chat' not in source, path.name

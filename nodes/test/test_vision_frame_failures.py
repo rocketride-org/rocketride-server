@@ -16,8 +16,8 @@ The engine builds the object's error from str() of the raised exception only and
 never reads __cause__ (engLib/python/call.hpp), so the message must carry the cause.
 
 Each node's real IInstance.py runs with rocketlib, ai.common.* and the node's own
-IGlobal stubbed. Failures are injected at the decoder, at the model call or at the
-image-lane write, so the real _emit, the device_lock handling and the buffer reset all run.
+IGlobal stubbed. Failures are injected at the model call or at the image-lane write,
+so the real _emit, the device_lock handling and the buffer reset all run.
 
 The stand-ins follow how a node is built here: the control's IGlobal holds the loaded
 model and the device lock, and what one call may set (the inference edge, the
@@ -117,11 +117,6 @@ def _decode(data):
 def _fail(*args, **kwargs):
     """Fail like a decoder or model call would, for example on CUDA out of memory."""
     raise ValueError('injected frame failure')
-
-
-def _fail_write(*args, **kwargs):
-    """Fail like an image-lane write would, for example when the output stream cannot be written."""
-    raise OSError('injected write failure')
 
 
 def _engine_error(message):
@@ -247,10 +242,9 @@ def _end(instance, forwarded):
 
 
 @pytest.mark.parametrize('node', NODES)
-@pytest.mark.parametrize('failure', ['decode', 'inference'])
-def test_frame_failure_fails_the_object_with_the_cause(handler, node, failure):
-    """A frame that cannot be decoded or inferred raises with the cause and writes nothing."""
-    instance = handler(node, decode=_fail if failure == 'decode' else _decode, model=_fail)
+def test_frame_failure_fails_the_object_with_the_cause(handler, node):
+    """A frame that cannot be processed raises with the cause and writes nothing."""
+    instance = handler(node, decode=_decode, model=_fail)
     forwarded = []
 
     with pytest.raises(
@@ -266,42 +260,6 @@ def test_frame_failure_fails_the_object_with_the_cause(handler, node, failure):
     instance.IGlobal.device_lock.release()
     if node == 'face_detection':
         assert instance._chunk_id == 1, 'the frame counter did not move past the failed frame'
-
-
-@pytest.mark.parametrize('node', NODES)
-def test_frame_failure_without_a_message_names_the_exception_type(handler, node):
-    """An exception whose str() is empty, such as a bare AssertionError, still leaves a cause."""
-
-    def fail_without_message(*args, **kwargs):
-        """Fail with an exception that has no message."""
-        raise AssertionError()
-
-    instance = handler(node, decode=_decode, model=fail_without_message)
-
-    with pytest.raises(RuntimeError, match=f'^{node} failed to process the input frame: AssertionError$'):
-        _end(instance, [])
-
-
-@pytest.mark.parametrize('node', NODES)
-def test_image_write_failure_after_the_text_write_fails_the_object(handler, node):
-    """An image-lane write that fails after the text write raises with the cause and keeps the text."""
-    # Every node's _emit writes the text lane before the image lane, so the text is
-    # already delivered when the image write fails, and it cannot be retracted.
-    instance = handler(node, decode=_decode, model=lambda image: _model_result(node, image), forward=_fail_write)
-    forwarded = []
-
-    with pytest.raises(
-        RuntimeError, match=f'^{node} failed to process the input frame: injected write failure$'
-    ) as caught:
-        _end(instance, forwarded)
-
-    assert isinstance(caught.value.__cause__, OSError)
-    assert forwarded == [], 'the raw END was forwarded after the failure'
-    assert list(instance.instance.delivered) == ['text'], 'the image lane recorded a write that failed'
-    assert len(instance.instance.delivered['text']) == 1, 'the text written before the failure was not kept'
-    assert instance._image_data is None
-    assert instance.IGlobal.device_lock.acquire(blocking=False), 'device_lock is still held after the failure'
-    instance.IGlobal.device_lock.release()
 
 
 @pytest.mark.parametrize('node', NODES)

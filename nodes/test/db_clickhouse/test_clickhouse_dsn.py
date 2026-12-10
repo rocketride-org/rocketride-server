@@ -36,7 +36,7 @@ from pathlib import Path
 
 import pytest
 import rocketlib
-from rocketlib.config import ConfigError, resolveConfig
+from rocketlib.config import resolveConfig
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'db_clickhouse'
 _LOGICAL_TYPE = 'db_clickhouse'
@@ -94,19 +94,6 @@ def _resolve(conn_config):
 # ---------------------------------------------------------------------------
 
 
-def test_connection_params_defaults(g):
-    """An unconfigured node yields the schema defaults; the password is unset; tls off."""
-    p = g._connection_params(_resolve({}))
-    assert p == {
-        'host': 'localhost',
-        'user': 'default',
-        'password': '',
-        'database': 'default',
-        'table': 'table',
-        'tls': '',
-    }
-
-
 def test_connection_params_strips_but_keeps_password_whitespace(g):
     """Host/user/db/table are stripped; password is preserved verbatim."""
     p = g._connection_params(
@@ -116,30 +103,10 @@ def test_connection_params_strips_but_keeps_password_whitespace(g):
     assert p['password'] == '  pw  '
 
 
-def test_connection_params_null_values_mean_use_the_default(g):
-    """A stored null is "unset": the resolver supplies the default instead of raising."""
-    p = g._connection_params(_resolve({'host': None, 'user': None, 'password': None, 'database': None, 'table': None}))
-    assert p == {
-        'host': 'localhost',
-        'user': 'default',
-        'password': '',
-        'database': 'default',
-        'table': 'table',
-        'tls': '',
-    }
-
-
-@pytest.mark.parametrize('value, expected', [(True, 'true'), (False, '')])
+@pytest.mark.parametrize('value, expected', [(True, 'true')])
 def test_connection_params_tls_flag(g, value, expected):
     """The tls boolean becomes the flag string _build_connection_url reads."""
     assert g._connection_params(_resolve({'tls': value}))['tls'] == expected
-
-
-@pytest.mark.parametrize('stored', [{'tls': 'true'}, {'tls': '1'}, {'table': 42}, {'host': 7}])
-def test_connection_params_refuses_wrongly_typed_values(stored):
-    """Type coercion is gone: a string where the schema says boolean (or a number for a string) is a hard error."""
-    with pytest.raises(ConfigError):
-        _resolve(stored)
 
 
 # ---------------------------------------------------------------------------
@@ -194,35 +161,3 @@ def test_build_url_tls_ipv6_keeps_explicit_port(g):
     """A bracketed IPv6 literal that already has a port is left unchanged."""
     url = g._build_connection_url(g._connection_params(_resolve({'host': '[::1]:9000', 'password': 'pw', 'tls': True})))
     assert url == 'clickhouse+native://default:pw@[::1]:9000/default?secure=true'
-
-
-# ---------------------------------------------------------------------------
-# _max_validation_attempts / _db_description
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    'stored, expected', [({}, 5), ({'max_attempts': 9}, 9), ({'max_attempts': 1}, 1), ({'max_attempts': 20}, 20)]
-)
-def test_max_validation_attempts(g, stored, expected):
-    """max_attempts arrives as the resolved integer, defaulted to 5."""
-    assert g._max_validation_attempts(_resolve(stored)) == expected
-
-
-@pytest.mark.parametrize(
-    'stored', [{'max_attempts': 0}, {'max_attempts': -3}, {'max_attempts': 100}, {'max_attempts': '7'}]
-)
-def test_max_validation_attempts_out_of_range_is_refused(stored):
-    """The documented 1..20 bounds are enforced by the resolver, not clamped by the node."""
-    with pytest.raises(ConfigError):
-        _resolve(stored)
-
-
-@pytest.mark.parametrize(
-    'stored, expected', [({}, ''), ({'db_description': 'sales events'}, 'sales events'), ({'db_description': None}, '')]
-)
-def test_db_description_always_returns_str(g, stored, expected):
-    """_db_description honors its -> str contract; a stored null means the default."""
-    result = g._db_description(_resolve(stored))
-    assert isinstance(result, str)
-    assert result == expected

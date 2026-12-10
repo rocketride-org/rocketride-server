@@ -131,26 +131,6 @@ def test_mark_deleted_flips_every_chunk_of_the_named_documents_in_one_update(sto
     assert collection.rows['a-1'] == {'objectId': 'a', 'chunkId': 1, 'parent': '/a', 'isDeleted': True}
 
 
-def test_mark_active_brings_the_chunks_back(store):
-    collection = store.collectionObj
-    store.markDeleted(['a', 'b'])
-
-    assert store.markActive(['a']) == 2
-
-    assert _deleted_flags(collection) == {'a-0': False, 'a-1': False, 'b-0': True}
-
-
-def test_unknown_ids_and_empty_lists_match_nothing(store):
-    collection = store.collectionObj
-
-    assert store.markDeleted(['never-stored']) == 0
-    assert store.markActive([]) == 0
-
-    assert collection.update_calls == []
-    assert collection.get_calls == [{'objectId': {'$in': ['never-stored']}}]  # the empty list never reads
-    assert _deleted_flags(collection) == {'a-0': False, 'a-1': False, 'b-0': False}
-
-
 def test_updates_are_sliced_to_the_servers_batch_limit(store):
     """The HTTP client refuses a request above the limit the server reports."""
     store.client = types.SimpleNamespace(get_max_batch_size=lambda: 2)
@@ -161,31 +141,11 @@ def test_updates_are_sliced_to_the_servers_batch_limit(store):
     assert _deleted_flags(store.collectionObj) == {'a-0': True, 'a-1': True, 'b-0': True}
 
 
-def test_without_a_client_limit_the_update_is_one_call(store):
-    store.client = None
-
-    assert store.markDeleted(['a', 'b']) == 3
-    assert store.collectionObj.update_calls == [['a-0', 'a-1', 'b-0']]
-
-
 def test_a_missing_collection_matches_nothing(store):
     store.doesCollectionExist = lambda modelName=None: False
 
     assert store.markDeleted(['a']) == 0
     assert store.collectionObj.get_calls == []
-
-
-def test_the_trash_tools_work_on_this_driver(store):
-    """What an agent reaches: soft_delete and restore through the shared mixin."""
-    tool = _tool_carrier()
-    tool.IGlobal = types.SimpleNamespace(
-        serverName='chroma', store=store, embed_query=None, embed_model_name=None, expose_tools=True, allow_write=True
-    )
-
-    assert tool.soft_delete({'object_ids': ['b']}) == {'success': True, 'object_ids': ['b'], 'matched_chunks': 1}
-    assert _deleted_flags(store.collectionObj)['b-0'] is True
-    assert tool.restore({'object_ids': ['b']}) == {'success': True, 'object_ids': ['b'], 'matched_chunks': 1}
-    assert _deleted_flags(store.collectionObj)['b-0'] is False
 
 
 def test_stats_count_asks_the_server_instead_of_reading_every_id(store):

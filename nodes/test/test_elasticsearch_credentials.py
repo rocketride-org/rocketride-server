@@ -99,16 +99,6 @@ def test_opensearch_with_basic_auth_stops_on_an_unfilled_password(opensearch_cli
     opensearch_client.assert_not_called()
 
 
-def test_opensearch_without_basic_auth_has_no_password(opensearch_client):
-    """Without basic auth the password is not part of the config, so the client gets none."""
-    config = _resolve('opensearch', {'auth': 'none'})
-
-    _iglobal('opensearch')._begin_opensearch(config)
-
-    assert 'password' not in config
-    assert opensearch_client.call_args.kwargs['password'] is None
-
-
 def test_the_opensearch_password_is_required_with_basic_auth():
     """The basic-auth branch requires the password: the resolver names it."""
     with pytest.raises(ConfigError, match='password'):

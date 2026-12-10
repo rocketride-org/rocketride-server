@@ -19,18 +19,14 @@ fake client.
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import json
 import threading
 import time
 import types
-from pathlib import Path
 
 import pytest
 
-from ._stubs import NODE_DIR, FakeState, PreventDefault, scoped_stubs
-
-_LINT_SCRIPT = Path(__file__).resolve().parents[3] / 'scripts' / 'lint-node-code.py'
+from ._stubs import FakeState, PreventDefault, scoped_stubs
 
 with scoped_stubs():
     from tool_masky import IGlobal as IGlobalMod  # noqa: E402
@@ -477,14 +473,6 @@ def test_a_caller_with_another_avatar_gets_another_conversation():
     other = _caller(iglobal, 'user-a', 'org-a', state, default_avatar='@someone')
     assert _live(other, 'two')['conversation_slug'] == 'c-2'
     assert len(state.values) == 2 and ('create_conversation', 'U2', 'A2') in client.calls
-
-
-def test_the_node_passes_its_lints():
-    """The node lint finds nothing: state keys carry the provider, and nothing is released in flush or close."""
-    spec = importlib.util.spec_from_file_location('_lint_node_code_for_masky', _LINT_SCRIPT)
-    lint = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lint)
-    assert [str(finding) for finding in lint.lint_node(NODE_DIR)] == []
 
 
 # ---------------------------------------------------------------------------

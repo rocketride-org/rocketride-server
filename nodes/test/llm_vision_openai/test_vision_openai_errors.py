@@ -123,19 +123,15 @@ def _refused_call(monkeypatch):
     return raised.value
 
 
-def test_a_provider_error_reaches_the_caller_sanitized(monkeypatch):
-    """The 403's own words reach the error, with no masked key, URL or token in them."""
-    said = str(_refused_call(monkeypatch))
+def test_a_provider_error_reaches_the_caller_sanitized_and_unchained(monkeypatch):
+    """The 403's own words reach the error with no masked key, URL or token; no traceback shows the raw one."""
+    error = _refused_call(monkeypatch)
+    said = str(error)
 
     # The fallback sentence, carrying the provider's own words: no fixed sentence took this one
     assert said.startswith('OpenAI error: ') and 'may not use this model' in said, said
     assert _shown(said) == [], said
-
-
-def test_a_provider_error_is_raised_unchained_so_no_traceback_shows_the_raw_one(monkeypatch):
-    """The SDK's raw error is not the node error's cause or context: its traceback names no key, URL or token."""
-    error = _refused_call(monkeypatch)
-
+    # The SDK's raw error is not the node error's cause or context
     assert error.__cause__ is None and error.__suppress_context__ is True
     assert _shown(_traceback(error)) == [], _traceback(error)
 

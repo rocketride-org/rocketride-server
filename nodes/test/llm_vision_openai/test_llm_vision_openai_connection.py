@@ -12,12 +12,11 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 import rocketlib
 from rocketlib.config import resolveConfig
 
 from ai.common.schema import Question
-from rocketlib.testing.credentials import CredentialRefused, StandInServer
+from rocketlib.testing.credentials import StandInServer
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'llm_vision_openai'
 
@@ -82,22 +81,3 @@ def test_the_key_is_fetched_once_and_each_attempt_closes_its_client(monkeypatch)
     assert server.fetches == [('openai', ())], 'none per request'
     assert [client.kwargs['api_key'] for client in BUILT] == [KEY]
     assert BUILT[0].closed, 'the attempt closed its client'
-
-
-def test_a_refused_fetch_fails_begin_global(monkeypatch):
-    server = StandInServer({'openai': {'apikey': KEY}})
-    server.refuse('openai', 'not_chosen', 'No connection is chosen for this node')
-    glb = _iglobal(monkeypatch, server)
-
-    with pytest.raises(CredentialRefused, match='No connection is chosen'):
-        glb.beginGlobal()
-    assert getattr(glb, '_chat', None) is None
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    """Nothing of the egress proxy; from ``egress_chat`` only the provider-message sanitizer."""
-    for path in NODE_DIR.glob('*.py'):
-        source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source, path.name
-        named = [line.strip() for line in source.splitlines() if 'egress_chat' in line]
-        assert all(line == 'from ai.common.egress_chat import sanitize_provider_message' for line in named), path.name

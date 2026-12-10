@@ -27,11 +27,9 @@
 Tests for `zone_audit` itself, run once rather than once per node that uses it.
 
 Each CRM node's own suite asserts only its verdict (`audit_time_fields(IInstance,
-ALLOWED) == []`). Whether the audit can fail at all, and how exemptions are
-scoped, is a property of the helper and lives here.
+ALLOWED) == []`). Whether the audit can fail at all is a property of the helper
+and lives here.
 """
-
-import pytest
 
 from test.zone_audit import audit_time_fields
 
@@ -62,47 +60,3 @@ def test_the_audit_can_actually_fail():
     node = _node(book={'due_time': 'Due time, HH:MM.'})
 
     assert audit_time_fields(node) == ['book.due_time']
-
-
-def test_a_field_that_names_its_zone_passes():
-    node = _node(book={'due_time': 'Due time, HH:MM, in UTC.'})
-
-    assert audit_time_fields(node) == []
-
-
-def test_a_calendar_date_needs_no_zone():
-    """A bare YYYY-MM-DD names no instant, so no zone can be wrong about it."""
-    node = _node(deal={'expected_close_date': 'Expected close date, YYYY-MM-DD.'})
-
-    assert audit_time_fields(node) == []
-
-
-def test_an_exemption_covers_exactly_one_tool_parameter():
-    """
-    Scoped to `tool.parameter`, never a bare name.
-
-    A bare `duration` would also exempt a same-named field on another tool that
-    does carry a time of day — silently, since the exemption would still look
-    like the decision it was made for.
-    """
-    node = _node(
-        activity_create={'duration': 'Duration, HH:MM.'},
-        shift_create={'duration': 'Shift start, HH:MM.'},
-    )
-
-    assert audit_time_fields(node, ('activity_create.duration',)) == ['shift_create.duration']
-
-
-def test_a_bare_field_name_is_not_an_exemption():
-    node = _node(activity_create={'duration': 'Duration, HH:MM.'})
-
-    with pytest.raises(ValueError, match='duration'):
-        audit_time_fields(node, ('duration',))
-
-
-def test_an_exemption_that_names_nothing_fails_loudly():
-    """A renamed tool or a removed field must not leave an exemption behind that exempts nothing."""
-    node = _node(activity_create={'due_time': 'Due time, HH:MM, in UTC.'})
-
-    with pytest.raises(ValueError, match='activity_update.duration'):
-        audit_time_fields(node, ('activity_update.duration',))

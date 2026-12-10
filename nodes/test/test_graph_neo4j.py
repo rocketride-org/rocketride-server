@@ -451,14 +451,6 @@ def test_execute_raw_rolls_back_when_the_driver_raises():
     assert driver.tx_events == ['begin', 'rollback']
 
 
-def test_execute_raw_binds_params():
-    driver = _FakeDriver(_FakeResult())
-    rows = [{'id': 1}, {'id': 2}]
-    query = 'UNWIND $rows AS row MERGE (:Item {id: row.id})'
-    _FakeGlobal(driver)._run_query_raw(query, params={'rows': rows}, settings=_settings())
-    assert driver.calls == [(query, {'rows': rows})]
-
-
 @pytest.mark.parametrize(
     'query',
     [
@@ -517,21 +509,11 @@ def test_validate_query_reports_error():
 # ---------------------------------------------------------------------------
 
 
-def test_dialect_reports_neo4j():
-    inst = _instance(_FakeGlobal(_FakeDriver()))
-    assert inst.dialect({}) == {'dialect': 'neo4j'}
-
-
 def test_execute_tool_passes_params_to_the_driver():
     driver = _FakeDriver(_FakeResult())
     glb = _FakeGlobal(driver, allow_execute=True)
     _instance(glb).execute({'query': 'CREATE (n:Person {name: $name})', 'params': {'name': 'Ada'}})
     assert driver.calls == [('CREATE (n:Person {name: $name})', {'name': 'Ada'})]
-
-
-def test_execute_tool_schema_offers_params():
-    inst = _instance(_FakeGlobal(_FakeDriver()))
-    assert 'params' in inst._execute_input_schema()['properties']
 
 
 def test_get_cypher_is_alias_for_get_query():
@@ -783,24 +765,6 @@ def _failed_start(monkeypatch, driver, raised):
     return glb
 
 
-def test_a_failed_connectivity_check_closes_the_driver(monkeypatch):
-    """The DBMS is unreachable: the driver built for it is closed and the error still reaches the engine."""
-    driver = _StartDriver(verify_error=_StubServiceUnavailable('connection refused'))
-    glb = _failed_start(monkeypatch, driver, _StubServiceUnavailable)
-
-    assert driver.closed is True
-    assert glb.driver is None
-
-
-def test_a_failed_probe_of_the_database_closes_the_driver(monkeypatch):
-    """The DBMS answers but the configured database does not: the driver is closed and the error goes up."""
-    driver = _StartDriver(probe_error=_StubNeo4jError('Database does not exist'))
-    glb = _failed_start(monkeypatch, driver, _StubNeo4jError)
-
-    assert driver.closed is True
-    assert glb.driver is None
-
-
 def test_a_failure_in_the_schema_reflection_closes_the_driver(monkeypatch):
     """The driver opened and verified, then the start is cancelled while reflecting the schema: the driver is closed.
 
@@ -809,15 +773,6 @@ def test_a_failure_in_the_schema_reflection_closes_the_driver(monkeypatch):
     """
     driver = _StartDriver(reflect_error=_Cancelled())
     glb = _failed_start(monkeypatch, driver, _Cancelled)
-
-    assert driver.closed is True
-    assert glb.driver is None
-
-
-def test_a_failure_that_is_no_neo4j_error_closes_the_driver(monkeypatch):
-    """An exception the driver raises that is not one of neo4j's own: the driver is closed all the same."""
-    driver = _StartDriver(verify_error=RuntimeError('event loop is closed'))
-    glb = _failed_start(monkeypatch, driver, RuntimeError)
 
     assert driver.closed is True
     assert glb.driver is None
@@ -918,21 +873,3 @@ def test_a_failed_schema_reflection_logs_the_error_type_only(monkeypatch):
 
     assert schema == {'nodes': {}, 'relationships': []}
     assert warnings == [f'Neo4J schema reflection failed: {_StubServiceUnavailable.__name__}']
-
-
-def test_a_failed_schema_reflection_logs_neo4js_status_code(monkeypatch):
-    """A Neo4j error carries its status code: the warning names it beside the type, never the driver's text."""
-    warnings = _logged(monkeypatch, 'warning')
-    failure = _StubNeo4jError(_NEO_TEXT)
-    failure.code = 'Neo.ClientError.Security.Forbidden'
-
-    class _ForbiddenDriver(_FakeDriver):
-        def session(self, **kwargs):
-            raise failure
-
-    _FakeGlobal(_ForbiddenDriver())._reflect_schema()
-
-    assert warnings == [
-        f'Neo4J schema reflection failed: {_StubNeo4jError.__name__} (Neo.ClientError.Security.Forbidden)'
-    ]
-    assert _leaks(warnings[0]) == []

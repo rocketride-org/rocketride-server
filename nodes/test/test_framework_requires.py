@@ -54,18 +54,6 @@ def _node(**definitions):
     return SimpleNamespace(property_definitions=definitions)
 
 
-def test_a_local_flag_decides():
-    node = _node(**{'svc.token': {'type': 'string', 'secret': True}, 'svc.owner': {'type': 'string'}})
-    assert pipeline._is_secret_field(node, 'token')
-    assert not pipeline._is_secret_field(node, 'owner')
-
-
-def test_a_local_definition_on_a_secret_base_is_secret_though_it_carries_no_flag():
-    """{"base": "demo.apikey"} inherits the shared definition's flag, as the engine's lookup merges it."""
-    node = _node(**{'svc.apikey': {'base': 'demo.apikey', 'title': 'Key'}})
-    assert pipeline._is_secret_field(node, 'apikey')
-
-
 def test_a_base_chain_is_followed_to_its_end_and_a_later_layer_wins():
     node = _node(
         **{

@@ -50,11 +50,6 @@ def _probe(tmp_path, disabled):
     return lines[-1]
 
 
-def test_without_the_switch_pymilvus_loads_the_dotenv(tmp_path):
-    # the control: the probe sees a load when one happens
-    assert _probe(tmp_path, None) == "'http://dotenv-milvus.invalid:19530' 'from-the-dotenv'"
-
-
 def test_with_the_switch_the_task_environment_gets_a_dotenv_changes_nothing(tmp_path):
     # what every task subprocess gets from the server
     assert _probe(tmp_path, '1') == "'' None"

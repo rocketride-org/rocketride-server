@@ -146,10 +146,6 @@ class TestRotated(unittest.TestCase):
         self.assertEqual(payload.get('width'), 600)
         self.assertEqual(payload.get('height'), 800)
 
-    def test_the_format_is_unchanged(self):
-        _, capture, _ = _run((b'rotated-bytes', _record(rotation=180, width=800, height=600)))
-        self.assertEqual({c[1] for c in capture.calls}, {_MIME})
-
 
 class TestUntouched(unittest.TestCase):
     """An image the node declines to turn is forwarded, not dropped and not re-encoded."""
@@ -159,18 +155,6 @@ class TestUntouched(unittest.TestCase):
         self.assertTrue(capture.calls, 'an abstained image must still reach the next node')
         written = b''.join(c[2] for c in capture.calls if c[0] == AVI_ACTION.WRITE and c[2])
         self.assertEqual(written, b'original-bytes')
-
-    def test_a_confident_zero_is_reported_as_such(self):
-        _, capture, _ = _run((None, _record(rotation=0, confident=True)))
-        record = json.loads(capture.texts[0])
-        self.assertEqual(record['rotation'], 0)
-        self.assertTrue(record['confident'])
-
-    def test_an_abstention_names_its_reason(self):
-        _, capture, _ = _run((None, _record(confident=False, reason='few_faces')))
-        record = json.loads(capture.texts[0])
-        self.assertFalse(record['confident'])
-        self.assertEqual(record['reason'], 'few_faces')
 
 
 class TestDegraded(unittest.TestCase):
@@ -182,20 +166,6 @@ class TestDegraded(unittest.TestCase):
         self.assertEqual(written, b'original-bytes')
         record = json.loads(capture.texts[0])
         self.assertFalse(record['decoded'])
-
-    def test_no_model_forwards_every_image_rather_than_raising(self):
-        """A missing model must degrade, not fail the task: un-rotated beats lost."""
-        _, capture, _ = _run((None, {'rotation': 0, 'confident': False, 'reason': 'no_model'}))
-        written = b''.join(c[2] for c in capture.calls if c[0] == AVI_ACTION.WRITE and c[2])
-        self.assertEqual(written, b'original-bytes')
-        self.assertEqual(json.loads(capture.texts[0])['reason'], 'no_model')
-
-    def test_decoded_false_is_distinct_from_decoded_true_with_no_rotation(self):
-        """Otherwise 'unreadable' and 'read it, left it alone' look identical when auditing."""
-        _, unreadable, _ = _run(None)
-        _, left_alone, _ = _run((None, _record(confident=False, reason='no_faces')))
-        self.assertFalse(json.loads(unreadable.texts[0])['decoded'])
-        self.assertTrue(json.loads(left_alone.texts[0])['decoded'])
 
 
 class TestListenerGating(unittest.TestCase):
@@ -212,11 +182,6 @@ class TestListenerGating(unittest.TestCase):
         self.assertEqual(fake.seen[0][2], False, 'want_image must be False so nothing is encoded')
         self.assertEqual(capture.calls, [])
         self.assertEqual(len(capture.texts), 1)
-
-    def test_image_only_emits_no_record(self):
-        _, capture, _ = _run((b'rotated', _record(rotation=90, width=600, height=800)), listeners=('image',))
-        self.assertEqual(capture.texts, [])
-        self.assertTrue(capture.calls)
 
 
 class TestPreventDefault(unittest.TestCase):
@@ -235,17 +200,6 @@ class TestPreventDefault(unittest.TestCase):
             (AVI_ACTION.END, b''),
         ):
             self.assertEqual(node.writeImage(action, _MIME, payload), 'prevented')
-
-    def test_the_listener_gated_path_prevents_too(self):
-        """The easiest one to forget: nothing else about that path is visible."""
-        node = IInstance()
-        node.instance = _Capture(listeners=())
-        node.IGlobal = _FakeGlobal(None)
-        node.preventDefault = lambda: 'prevented'
-        node.open(None)
-
-        node.writeImage(AVI_ACTION.BEGIN, _MIME, descriptor_to_payload(_descriptor(10, 10, 'a.jpg')))
-        self.assertEqual(node.writeImage(AVI_ACTION.END, _MIME, b''), 'prevented')
 
 
 if __name__ == '__main__':

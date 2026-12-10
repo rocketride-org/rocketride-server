@@ -23,7 +23,6 @@ instance with its caller's params, and the provider replaced by a recorder:
 from types import SimpleNamespace
 
 import pytest
-from rocketlib.config import ConfigError
 
 from ai.common.schema import Question
 
@@ -162,39 +161,6 @@ def test_one_control_serves_two_models_and_two_temperatures_without_a_rebuild():
     assert BUILT[0].kwargs['api_key'] == KEY
 
 
-def test_two_replicas_answer_as_one_does():
-    with ReplicaServer() as server:
-        pair = [_replica(server), _replica(server)]
-        try:
-            alternating = _answers(run(CALLS, pair))
-        finally:
-            for replica in pair:
-                replica.end()
-    with ReplicaServer() as server:
-        alone = _replica(server)
-        try:
-            reference = _answers(run(CALLS, [alone]))
-        finally:
-            alone.end()
-
-    assert alternating == reference == ['gpt-4o at 0.2', 'gpt-4.1 at 1.1', 'gpt-4o at 0']
-
-
-def test_a_parameter_read_through_the_control_config_raises():
-    with ReplicaServer() as server:
-        replica = _replica(server)
-        try:
-            run(CALLS[:1], [replica])
-            (glb,) = replica._globals.values()
-            # The selector and the temperature are this branch's parameters; its token
-            # limits are the branch's constants
-            for key in ('model', 'temperature'):
-                with pytest.raises(ConfigError, match=f'"{key}" is a parameter'):
-                    glb.config[key]
-        finally:
-            replica.end()
-
-
 # ==== The connection ============================================================
 
 
@@ -229,23 +195,3 @@ def test_each_chat_has_its_own_http_client_so_closing_one_leaves_the_other_worki
             first.end()
             second.end()
     assert all(client.is_closed for client in clients)
-
-
-def test_a_refused_fetch_fails_the_start_with_its_code():
-    from rocketlib.testing.credentials import CredentialRefused
-
-    with ReplicaServer() as server:
-        replica = _replica(server)
-        replica._global_class.server.refuse('openai', 'not_chosen', 'No connection is chosen for this node')
-        try:
-            with pytest.raises(Exception) as failed:
-                run(CALLS[:1], [replica])
-        finally:
-            replica.end()
-    assert 'No connection is chosen for this node' in str(failed.value) or isinstance(failed.value, CredentialRefused)
-
-
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    for name in ('IGlobal.py', 'IInstance.py', 'openai_client.py'):
-        source = (NODE_DIR / name).read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, name

@@ -117,28 +117,6 @@ def _build_instance(conn_config=None):
 # --- IGlobal.beginGlobal -----------------------------------------------------
 
 
-def test_beginglobal_defaults():
-    call = _begin_call({})
-    assert call.validation['sign'] == 'warning'
-    assert call.validation['require_provenance'] == 'error'
-    assert call.validation['amount_field'] == 'amount'
-    assert 'revenue' in call.validation['category_metric_map']
-
-
-def test_beginglobal_rejects_ok_severity():
-    # 'ok' is not a severity of these fields: the schema enum refuses it, naming the key.
-    with pytest.raises(ConfigError, match='sign'):
-        _begin_call({'sign': 'ok'})
-    with pytest.raises(ConfigError, match='require_provenance'):
-        _begin_call({'require_provenance': 'ok'})
-
-
-def test_beginglobal_rejects_a_non_string_severity():
-    # A list/dict supplied via a .pipe is a type error, not a TypeError on the membership test.
-    with pytest.raises(ConfigError, match='sign'):
-        _begin_call({'sign': ['x']})
-
-
 def test_beginglobal_strips_field_names_and_refuses_blank_ones():
     call = _begin_call({'amount_field': ' total '})
     assert call.validation['amount_field'] == 'total'

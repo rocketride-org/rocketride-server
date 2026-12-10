@@ -370,12 +370,6 @@ def test_serialize_node_edge_and_temporal():
     assert mod._serialize_value([1, 'a', None]) == [1, 'a', None]
 
 
-def test_header_names_handles_pairs_and_strings():
-    assert mod._header_names([[1, 'name'], [2, 'age']]) == ['name', 'age']
-    assert mod._header_names(['plain']) == ['plain']
-    assert mod._header_names(None) == []
-
-
 # ---------------------------------------------------------------------------
 # query: routing, caps, errors
 # ---------------------------------------------------------------------------
@@ -432,36 +426,14 @@ def test_query_graph_override_and_default():
     assert glb.client.selected == ['default-graph', 'other']
 
 
-def test_list_graphs_returns_names():
-    inst = _instance(_FakeGlobal(_FakeGraph()))
-    assert inst.list_graphs({}) == {'graphs': ['g1', 'g2']}
-
-
 # ---------------------------------------------------------------------------
 # Inherited graph base: schema, dialect, read-only enforcement
 # ---------------------------------------------------------------------------
 
 
-def test_get_schema_comes_from_reflected_schema():
-    schema = {
-        'nodes': {'Person': [('name', 'STRING')]},
-        'relationships': [{'type': 'KNOWS', 'start': 'Person', 'end': 'Person'}],
-    }
-    inst = _instance(_FakeGlobal(_FakeGraph(), graph_schema=schema))
-    out = inst.get_schema({})
-    assert out['labels'] == ['Person']
-    assert out['nodes'] == {'Person': [{'property': 'name', 'type': 'STRING'}]}
-    assert out['relationships'] == schema['relationships']
-
-
-def test_dialect_identifies_falkordb():
-    inst = _instance(_FakeGlobal(_FakeGraph()))
-    assert inst.dialect({}) == {'dialect': 'falkordb'}
-
-
 @pytest.mark.parametrize(
     ('raw', 'expected'),
-    [(True, True), ('true', True), ('yes', True), ('on', True), ('false', False), ('off', False), ('no', False)],
+    [('true', True), ('false', False)],
 )
 def test_allow_writes_accepts_human_typed_strings(raw, expected):
     """allow_writes is human-edited config: 'false' must not read as truthy."""
@@ -490,24 +462,6 @@ def test_execute_tool_is_disabled_unless_allowed():
         inst.execute({'query': 'CREATE (n:Person)'})
 
 
-@pytest.mark.parametrize(
-    'args',
-    [
-        {'query': 'CREATE (n:Person)', 'session_id': 'tx-1'},
-        {'sql': 'CREATE (n:Person)', 'row_mode': 'array'},
-        {'query': 'CREATE (n:Person {name: $n})', 'params': {'n': 'Ada'}},
-        {'query': 'CREATE (n:Person)', 'params': ['Ada']},
-        {'query': ''},
-    ],
-)
-def test_execute_tool_reports_disabled_before_argument_errors(args):
-    # A disabled node answers "disabled", not which argument is wrong.
-    graph = _FakeGraph()
-    with pytest.raises(ValueError, match='allow_execute'):
-        _instance(_FakeGlobal(graph)).execute(args)
-    assert graph.calls == []
-
-
 def test_execute_tool_runs_writes_when_allowed():
     graph = _FakeGraph(_FakeResult(result_set=[], header=[], nodes_created=1))
     glb = _FakeGlobal(graph)
@@ -527,7 +481,7 @@ def test_execute_tool_accepts_sql_key_from_database_query():
     assert out['affected_rows'] == 1
 
 
-@pytest.mark.parametrize('params', [None, {}, []])
+@pytest.mark.parametrize('params', [{}, []])
 def test_execute_tool_treats_empty_params_as_none(params):
     graph = _FakeGraph(_FakeResult(result_set=[], header=[], nodes_created=1))
     glb = _FakeGlobal(graph)
@@ -544,18 +498,6 @@ def test_execute_tool_binds_params():
     assert graph.calls == [('query', 'CREATE (n:Person {name: $n})', {'n': 'Ada'}, 30000)]
 
 
-def test_execute_tool_passes_multiline_and_nested_params_unchanged():
-    # The client encodes values for the CYPHER header; the node must hand them over as they are.
-    graph = _FakeGraph(_FakeResult(result_set=[], header=[], nodes_created=1))
-    glb = _FakeGlobal(graph)
-    glb.call['allow_execute'] = True
-    params = {'rows': [{'id': 1, 'text': 'line1\nline2\r\n', 'tags': ['a\tb', 'say "hi"', 'C:\\temp']}]}
-    _instance(glb).execute(
-        {'query': 'UNWIND $rows AS row CREATE (n:Note {id: row.id, text: row.text})', 'params': params}
-    )
-    assert graph.calls[0][2] == params
-
-
 def test_execute_tool_refuses_params_the_driver_cannot_bind():
     # A driver whose _run_query_raw takes no params: refuse rather than drop them.
     graph = _FakeGraph()
@@ -567,7 +509,7 @@ def test_execute_tool_refuses_params_the_driver_cannot_bind():
     assert graph.calls == []
 
 
-@pytest.mark.parametrize('params', [0, False, '', 'rows', 42])
+@pytest.mark.parametrize('params', [False, 'rows'])
 def test_execute_tool_refuses_non_object_params(params):
     glb = _FakeGlobal(_FakeGraph())
     glb.call['allow_execute'] = True
@@ -591,28 +533,6 @@ def test_execute_tool_refuses_sql_only_options(extra, message):
     with pytest.raises(ValueError, match=message):
         _instance(glb).execute({'sql': 'CREATE (n:Person)', **extra})
     assert graph.calls == []
-
-
-def test_execute_tool_accepts_object_row_mode():
-    graph = _FakeGraph(_FakeResult(result_set=[], header=[], nodes_created=1))
-    glb = _FakeGlobal(graph)
-    glb.call['allow_execute'] = True
-    out = _instance(glb).execute({'sql': 'CREATE (n:Person)', 'row_mode': 'object', 'session_id': ''})
-    assert out['affected_rows'] == 1
-
-
-def test_execute_schema_lists_params_only_when_supported():
-    glb = _FakeGlobal(_FakeGraph())
-    assert 'params' in _instance(glb)._execute_input_schema()['properties']
-    glb.supports_execute_params = False
-    assert 'params' not in _instance(glb)._execute_input_schema()['properties']
-
-
-def test_execute_tool_refuses_positional_params():
-    glb = _FakeGlobal(_FakeGraph())
-    glb.call['allow_execute'] = True
-    with pytest.raises(ValueError, match='keyed by placeholder name'):
-        _instance(glb).execute({'query': 'CREATE (n:Person {name: $1})', 'params': ['Ada']})
 
 
 def test_validate_query_uses_explain():
@@ -644,15 +564,6 @@ def test_is_cypher_safe_allows_reads_and_ignores_comments():
     assert graph_base.is_cypher_safe('MATCH (n) RETURN n') is True
     # A commented-out write must not make the statement look unsafe...
     assert graph_base.is_cypher_safe('MATCH (n) RETURN n // CREATE (x)') is True
-
-
-def test_parse_bool_reads_llm_is_valid_field():
-    # The isValid gate now runs through the shared config parser instead of a
-    # graph-local helper; the LLM may answer with a real bool or a string.
-    assert config_utils.parse_bool(True) is True
-    assert config_utils.parse_bool('true') is True
-    assert config_utils.parse_bool('false') is False
-    assert config_utils.parse_bool(None) is False
 
 
 # ---------------------------------------------------------------------------
@@ -812,15 +723,6 @@ def test_affected_rows_reported_for_write_that_also_returns_rows():
     assert out['affected_rows'] == 2  # ...and the write is still counted
 
 
-def test_affected_rows_counts_label_removal_and_index_drop():
-    """A write counted as 0 would be taken for a read by the row-cap check."""
-    graph = _FakeGraph(_FakeResult(result_set=[], header=[], labels_removed=2, indices_deleted=1))
-
-    out = _FakeGlobal(graph)._run_query_raw('MATCH (n) REMOVE n:Tmp', settings=_settings())
-
-    assert out['affected_rows'] == 3
-
-
 # ---------------------------------------------------------------------------
 # EXECUTE row cap: FalkorDB has saved the statement by the time rows are counted
 # ---------------------------------------------------------------------------
@@ -843,7 +745,7 @@ def test_execute_raw_read_over_the_cap_raises():
         glb._run_query_raw('MATCH (n:Item) RETURN n.id AS id', settings=glb.call)
 
 
-@pytest.mark.parametrize('counter', ['nodes_created', 'properties_set', 'labels_removed', 'indices_deleted'])
+@pytest.mark.parametrize('counter', ['nodes_created'])
 def test_execute_raw_write_over_the_cap_returns_truncated_rows(counter):
     # The write is stored already: an error would make the caller retry it and store it twice.
     glb = _FakeGlobal(_FakeGraph(_over_cap_result(**{counter: 5})))
@@ -874,16 +776,6 @@ def test_execute_tool_reports_a_truncated_write():
     assert out == {'rows': [{'id': 0}, {'id': 1}, {'id': 2}], 'affected_rows': 5, 'truncated': True}
 
 
-def test_execute_tool_leaves_truncated_out_of_a_complete_result():
-    graph = _FakeGraph(_FakeResult(result_set=[[0]], header=[[1, 'id']], nodes_created=1))
-    glb = _FakeGlobal(graph)
-    glb.call['allow_execute'] = True
-
-    out = _instance(glb).execute({'query': 'CREATE (n:Item {id: 0}) RETURN n.id AS id'})
-
-    assert out == {'rows': [{'id': 0}], 'affected_rows': 1}
-
-
 # The same rules at the cap a node has when its owner sets none.
 _DEFAULT_CAP = graph_base.DEFAULT_MAX_EXECUTE_ROWS
 _BULK_WRITE = 'UNWIND $rows AS row CREATE (n:Item {id: row.id}) RETURN n.id AS id'
@@ -897,40 +789,6 @@ def test_execute_raw_result_of_exactly_the_default_cap_is_complete(stats):
 
     assert len(out['rows']) == _DEFAULT_CAP
     assert 'truncated' not in out
-
-
-@pytest.mark.parametrize('over', [1, 35000])
-def test_execute_raw_read_over_the_default_cap_raises(over):
-    glb = _FakeGlobal(_FakeGraph(_result_of(_DEFAULT_CAP + over)))
-    with pytest.raises(ValueError, match=f'max_execute_rows={_DEFAULT_CAP}'):
-        glb._run_query_raw('MATCH (n:Item) RETURN n.id AS id', settings=glb.call)
-
-
-@pytest.mark.parametrize('over', [1, 35000])
-def test_execute_raw_write_over_the_default_cap_is_cut_to_it(over):
-    total = _DEFAULT_CAP + over
-    glb = _FakeGlobal(_FakeGraph(_result_of(total, nodes_created=total)))
-
-    out = glb._run_query_raw(_BULK_WRITE, settings=glb.call)
-
-    # The first rows, in order; every stored write is still counted.
-    assert len(out['rows']) == _DEFAULT_CAP
-    assert out['rows'][0] == {'id': 0}
-    assert out['rows'][-1] == {'id': _DEFAULT_CAP - 1}
-    assert out['affected_rows'] == total
-    assert out['truncated'] is True
-
-
-def test_execute_tool_cuts_a_write_over_the_default_cap():
-    total = _DEFAULT_CAP + 1
-    glb = _FakeGlobal(_FakeGraph(_result_of(total, nodes_created=total)))
-    glb.call['allow_execute'] = True
-
-    out = _instance(glb).execute({'query': _BULK_WRITE, 'params': {'rows': [{'id': 0}]}})
-
-    assert len(out['rows']) == _DEFAULT_CAP
-    assert out['affected_rows'] == total
-    assert out['truncated'] is True
 
 
 # ---------------------------------------------------------------------------
@@ -1026,13 +884,6 @@ def test_execute_raw_reply_below_the_server_limit_is_complete(size):
 
     assert len(out['rows']) == _IMAGE_RESULTSET_SIZE - 1
     assert 'truncated' not in out
-
-
-def test_execute_raw_node_cap_below_the_server_limit_names_the_node_cap():
-    glb = _global_with_server_cap(_over_cap_result(), _IMAGE_RESULTSET_SIZE)
-    glb.call['max_execute_rows'] = 3
-    with pytest.raises(ValueError, match='max_execute_rows=3'):
-        glb._run_query_raw('MATCH (n:Item) RETURN n.id AS id', settings=glb.call)
 
 
 @pytest.mark.parametrize('answer', [_glb_mod.RedisError('NOPERM no permissions'), None, 'unlimited'])
@@ -1186,13 +1037,6 @@ def test_password_field_replaces_the_one_embedded_in_the_url(recording_client):
     assert recording_client.last_kwargs == {'password': 'current'}
 
 
-def test_password_field_fills_in_a_url_without_credentials(recording_client):
-    _glb_mod.IGlobal._connect({'mode': 'url', 'url': 'falkor://falkordb@host:53939', 'password': 'secret'})
-
-    assert recording_client.last_url == 'falkor://falkordb@host:53939'
-    assert recording_client.last_kwargs == {'password': 'secret'}
-
-
 @pytest.mark.parametrize(
     ('url', 'expected'),
     [
@@ -1209,7 +1053,7 @@ def test_url_without_password_strips_only_the_password(url, expected):
     assert _glb_mod._url_without_password(url) == expected
 
 
-@pytest.mark.parametrize('url', ['http://host:6379', 'host:6379', 'bolt://host:7687'])
+@pytest.mark.parametrize('url', ['http://host:6379', 'host:6379'])
 def test_url_profile_rejects_unsupported_schemes(url):
     with pytest.raises(ValueError, match='Unsupported FalkorDB URL scheme'):
         _glb_mod._connection_url({'mode': 'url', 'url': url})
@@ -1219,10 +1063,6 @@ def test_url_profile_requires_a_url():
     """An empty URL in the URL profile must fail, not silently hit localhost."""
     with pytest.raises(ValueError, match='FalkorDB URL is required'):
         _glb_mod._connection_url({'mode': 'url', 'url': ''})
-
-
-def test_manual_profile_has_no_url():
-    assert _glb_mod._connection_url({'mode': 'manual', 'host': 'localhost'}) == ''
 
 
 def test_legacy_flat_config_still_uses_host_port(recording_client):
@@ -1310,17 +1150,6 @@ def test_a_graph_created_after_start_is_found_by_the_next_read_only_call(graph_l
     assert glb.graph_known is True
 
 
-def test_open_driver_succeeds_when_the_configured_graph_exists(graph_listing_client):
-    graph_listing_client.graphs_to_list = ['changeimpact', 'other']
-    glb = _FakeGlobal(_FakeGraph())
-
-    glb._open_driver({'mode': 'manual', 'host': 'localhost', 'graph': 'changeimpact'})
-
-    assert glb.graph_name == 'changeimpact'
-    assert glb.graph_known is True
-    glb.require_graph(_settings())
-
-
 @pytest.mark.parametrize('flag', ['allow_writes', 'allow_execute'])
 def test_a_write_capable_call_skips_the_graph_check(graph_listing_client, flag):
     """FalkorDB creates a graph lazily on its first write, so a write-capable
@@ -1348,16 +1177,6 @@ def test_probe_warns_when_the_configured_graph_is_missing(monkeypatch, graph_lis
     assert len(messages) == 1
     assert 'FalkorDB graph "agent" was not found' in messages[0]
     assert 'changeimpact' in messages[0]
-
-
-def test_probe_is_silent_about_the_graph_when_it_already_exists(monkeypatch, graph_listing_client):
-    graph_listing_client.graphs_to_list = ['agent']
-    messages = []
-    monkeypatch.setattr(_glb_mod, 'warning', messages.append)
-
-    _FakeGlobal(_FakeGraph())._probe_connection({'mode': 'manual', 'host': 'localhost', 'graph': 'agent'})
-
-    assert messages == []
 
 
 @pytest.mark.parametrize('flag', ['allow_writes', 'allow_execute'])

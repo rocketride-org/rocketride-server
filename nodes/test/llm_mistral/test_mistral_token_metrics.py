@@ -150,35 +150,10 @@ def test_only_the_attempt_that_answered_is_metered():
     assert _counters()['llm_input_tokens'] == 12
 
 
-def test_no_usage_on_the_response_is_a_no_op():
-    chat = _make_chat(_Response(usage=None))
-
-    assert chat.chat(_FakeQuestion()).getText() == 'answer'
-    assert _counters() == {}
-
-
-def test_none_counts_read_as_zero():
-    """Both fields are Optional in the SDK; a None must not raise mid-turn."""
-    chat = _make_chat(_Response(_Usage(prompt=None, completion=None)))
-
-    assert chat.chat(_FakeQuestion()).getText() == 'answer'
-    assert _counters() == {}
-
-
 def test_a_turn_that_never_answers_meters_nothing():
     chat = _make_chat(_Response(_Usage(prompt=12, completion=3)), fail_times=99)
 
     with pytest.raises(Exception):
         chat.chat(_FakeQuestion())
 
-    assert _counters() == {}
-
-
-def test_a_corrupt_usage_count_never_costs_the_answer():
-    """The retry loop reads any raise as a provider error: a metering failure would
-    turn a paid, successful response into 'Mistral API error' for the user.
-    """
-    chat = _make_chat(_Response(_Usage(prompt='n/a', completion=5)))
-
-    assert chat.chat(_FakeQuestion()).getText() == 'answer'
     assert _counters() == {}

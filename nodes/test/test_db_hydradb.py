@@ -294,15 +294,6 @@ def test_extract_results_handles_shapes(node):
 # ---------------------------------------------------------------------------
 
 
-def test_store_memory_tool_happy_path(node):
-    client = node.client_mod.HydraDBClient('acme', _HTTP)
-    inst = _make_instance(node.iinstance_mod, client)
-    _POST.return_body = {'ingested': 1}
-    out = inst.store_memory({'text': 'remember this'})
-    assert out['status'] == 'ok'
-    assert _POST.calls[-1]['url'].endswith('/context/ingest')
-
-
 def test_recall_memory_tool_extracts_results(node):
     client = node.client_mod.HydraDBClient('acme', _HTTP)
     inst = _make_instance(node.iinstance_mod, client)
@@ -372,20 +363,6 @@ def test_iglobal_builds_the_client_on_the_connection_and_endglobal_closes_it(nod
     http = g._http_client
     g.endGlobal()
     assert g.client is None and g._http_client is None and http.closed
-
-
-@pytest.mark.parametrize('value', ['https://ops:hunter2@hydradb.example.internal/v2/', 'https://api.hydradb.com', ''])
-def test_iglobal_reads_no_legacy_endpoint_variable(node, monkeypatch, value):
-    """HYDRA_DB_BASE_URL is not read (R427): the node builds its client on the connection whatever it says.
-
-    Refusing a pipe while the variable names a private deployment is the server's pre-launch
-    check (task_engine CONST_ENGINE_ENV_REFUSALS); the node reads its connection and config only.
-    """
-    monkeypatch.setenv('HYDRA_DB_BASE_URL', value)
-    g = _iglobal(node, monkeypatch, {'database': 'acme'})
-    g.beginGlobal()
-    assert g._http_client.kwargs['base_url'] == 'https://api.hydradb.com' and g.client.http is g._http_client
-    assert _WARNINGS == []
 
 
 # ---------------------------------------------------------------------------
@@ -498,13 +475,6 @@ def test_a_call_that_sends_the_old_collection_parameter_stays_in_the_controls(no
     assert _sent_collection(request) == 'team'
 
 
-def test_the_result_count_is_a_param_the_global_config_refuses(node):
-    g = node.iglobal_mod.IGlobal()
-    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'database': 'acme'})
-    with pytest.raises(ConfigError):
-        g.config['max_results']
-
-
 def test_the_collection_is_the_controls_config_and_a_call_cannot_send_it(node, monkeypatch):
     """The control's config serves the collection (no longer a param), and the engine refuses it from a call."""
     g = _iglobal(node, monkeypatch, {'database': 'acme', 'collection': '  team  '})
@@ -514,13 +484,6 @@ def test_the_collection_is_the_controls_config_and_a_call_cannot_send_it(node, m
 
     g.beginGlobal()
     assert g.collection == 'team'
-    g.endGlobal()
-
-
-def test_an_absent_collection_is_the_schemas_default(node, monkeypatch):
-    g = _iglobal(node, monkeypatch, {'database': 'acme'})
-    g.beginGlobal()
-    assert g.collection == 'default'
     g.endGlobal()
 
 

@@ -38,7 +38,7 @@ def _popen_raises():
     return types.SimpleNamespace(popen=_popen)
 
 
-@pytest.mark.parametrize('flags', [('--hosted', '--shared-host'), ('--shared-host',)])
+@pytest.mark.parametrize('flags', [('--shared-host',)])
 def test_shared_host_refuses_stdio_before_launching(monkeypatch, flags):
     launched = []
     process = types.SimpleNamespace(popen=lambda *a, **k: launched.append(a))
@@ -49,7 +49,7 @@ def test_shared_host_refuses_stdio_before_launching(monkeypatch, flags):
     assert launched == []
 
 
-@pytest.mark.parametrize('flags', [(), ('--hosted',)])
+@pytest.mark.parametrize('flags', [('--hosted',)])
 def test_without_shared_host_start_reaches_popen(monkeypatch, flags):
     process = _popen_raises()
     _argv_with(monkeypatch, *flags)

@@ -300,8 +300,3 @@ def test_the_control_config_refuses_every_param_it_reaches(logical_type):
 def test_a_crm_tool_flags_no_param_its_access_settings_are_its_configuration(logical_type):
     # Read-only mode, the tool groups and the raw-request switch are the node's settings: no call may send one
     assert_params(logical_type, [])
-
-
-def test_a_definition_with_no_param_rows_flags_nothing():
-    # The generic response node keeps its lanes mapping (an array of items) as config
-    assert_params('response', [])

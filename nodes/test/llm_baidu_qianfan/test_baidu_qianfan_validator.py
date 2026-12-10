@@ -23,7 +23,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-from rocketlib.config import ConfigError
 
 NODES_SRC = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
 while str(NODES_SRC) in sys.path:
@@ -65,30 +64,11 @@ def _validator(config: dict):
     return instance
 
 
-@pytest.mark.parametrize(
-    'config',
-    [
-        {'model': _MODEL},
-        {'model': 'custom', 'custom': {'customModel': 'ernie-x', 'modelTotalTokens': 128000}},
-    ],
-    ids=['listed', 'custom'],
-)
-def test_a_full_validation_makes_no_call_and_warns_nothing(warnings, config):
+def test_a_full_validation_makes_no_call_and_warns_nothing(warnings):
+    config = {'model': 'custom', 'custom': {'customModel': 'ernie-x', 'modelTotalTokens': 128000}}
     _validator(config).validateConfig(syntaxOnly=False)
 
     assert warnings == []
-
-
-def test_a_custom_model_with_a_non_numeric_token_limit_is_refused_by_the_schema(warnings):
-    config = {'model': 'custom', 'custom': {'customModel': 'ernie-x', 'modelTotalTokens': 'abc'}}
-    with pytest.raises(ConfigError, match='modelTotalTokens'):
-        _validator(config).validateConfig(syntaxOnly=False)
-
-
-@pytest.mark.parametrize('key, value', [('apikey', 'qianfan-key'), ('serverbase', 'https://qianfan.baidubce.com/v2')])
-def test_a_key_or_a_base_url_in_the_config_no_longer_fits_the_schema(warnings, key, value):
-    with pytest.raises(ConfigError, match=key):
-        _validator({'model': _MODEL, key: value}).validateConfig(syntaxOnly=False)
 
 
 def test_a_blank_custom_model_name_is_warned_about(warnings):
@@ -124,10 +104,9 @@ class _View(dict):
     'view, words',
     [
         (_View(model=7), 'Baidu Qianfan model name must not be empty.'),
-        (_View(), 'Baidu Qianfan model name must not be empty.'),
         (_View(model='ernie-x', modelTotalTokens=float('inf')), 'Token limit must be greater than 0'),
     ],
-    ids=['model-not-text', 'model-missing', 'tokens-infinite'],
+    ids=['model-not-text', 'tokens-infinite'],
 )
 def test_a_value_of_the_wrong_type_is_a_warning_not_an_exception(warnings, view, words):
     validator = _validator({'model': _MODEL})

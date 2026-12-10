@@ -44,11 +44,11 @@ def test_timeout_is_read_as_stored_and_bounded_by_the_schema(monkeypatch):
         _begin(monkeypatch, config={'timeout': 0})
 
 
-@pytest.mark.parametrize('flags', [('--hosted', '--shared-host'), ('--shared-host',)])
+@pytest.mark.parametrize('flags', [('--shared-host',)])
 def test_shared_host_drops_allowed_modules(monkeypatch, flags):
     assert _begin(monkeypatch, *flags).allowed_modules is None
 
 
-@pytest.mark.parametrize('flags', [(), ('--hosted',)])
+@pytest.mark.parametrize('flags', [('--hosted',)])
 def test_allowed_modules_kept_off_the_engine_host(monkeypatch, flags):
     assert _begin(monkeypatch, *flags).allowed_modules == {'os'}

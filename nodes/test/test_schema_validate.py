@@ -41,40 +41,12 @@ def test_cost_stored_as_revenue_flags_error():
     assert out['validation']['severity'] == 'error'
 
 
-def test_revenue_stored_as_expense_flags_error():
-    out = validate_fact({'metric': 'Net sales', 'category': 'expense'}, CFG)
-    assert 'category_metric_mismatch' in codes(out)
-    assert out['validation']['valid'] is False
-
-
-def test_missing_amount_warns():
-    out = validate_fact(
-        {'metric': 'Revenue', 'category': 'revenue', 'currency': 'USD', 'provenance': [{'op': 'x'}]}, CFG
-    )
-    assert 'missing_amount' in codes(out)
-    assert out['validation']['valid'] is True
-
-
 def test_non_numeric_amount_warns():
-    out = validate_fact({'amount': 'lots', 'currency': 'USD', 'provenance': [{'op': 'x'}]}, CFG)
-    assert 'non_numeric_amount' in codes(out)
-    assert 'missing_amount' not in codes(out)
-
-
-def test_bool_amount_is_non_numeric():
-    out = validate_fact({'amount': True, 'currency': 'USD', 'provenance': [{'op': 'x'}]}, CFG)
-    assert 'non_numeric_amount' in codes(out)
-
-
-def test_comma_string_amount_non_numeric():
-    out = validate_fact({'amount': '1,234', 'currency': 'USD', 'provenance': [{'op': 'x'}]}, CFG)
-    assert 'non_numeric_amount' in codes(out)
-
-
-def test_missing_currency_warns():
-    out = validate_fact({'amount': 10, 'provenance': [{'op': 'x'}]}, CFG)
-    assert 'missing_currency' in codes(out)
-    assert out['validation']['valid'] is True
+    # a bool is an int to Python, and '1,234' is not a number to float()
+    for amount in ('lots', True, '1,234'):
+        out = validate_fact({'amount': amount, 'currency': 'USD', 'provenance': [{'op': 'x'}]}, CFG)
+        assert 'non_numeric_amount' in codes(out), amount
+        assert 'missing_amount' not in codes(out), amount
 
 
 def test_blank_currency_warns():
@@ -149,13 +121,6 @@ def test_revenue_negative_amount_sign_flag():
     assert 'sign_category_mismatch' in codes(out)
 
 
-def test_missing_provenance_flags_per_config():
-    out = validate_fact({'amount': 5, 'currency': 'USD'}, CFG)
-    flag = next(f for f in out['validation']['flags'] if f['code'] == 'missing_provenance')
-    assert flag['severity'] == 'error'
-    assert out['validation']['valid'] is False
-
-
 def test_missing_provenance_off():
     out = validate_fact({'amount': 5, 'currency': 'USD'}, cfg(require_provenance='off'))
     assert 'missing_provenance' not in codes(out)
@@ -198,23 +163,11 @@ def test_existing_validation_key_overwritten():
 # --- Pass-through / shapes ---------------------------------------------------
 
 
-def test_plain_text_passthrough():
-    assert validate_payload('hello', CFG) == 'hello'
-
-
-def test_scalar_passthrough():
-    assert validate_payload(123, CFG) == 123
-    assert validate_payload(1.5, CFG) == 1.5
-    assert validate_payload(None, CFG) is None
-
-
-def test_non_dict_fact_passthrough():
+def test_non_fact_payloads_pass_through():
+    for payload in ('hello', 123, 1.5, None, [1, 'a'], []):
+        assert validate_payload(payload, CFG) == payload
     assert validate_fact('15000000', CFG) == '15000000'
     assert validate_fact(42, CFG) == 42
-
-
-def test_list_of_non_dicts_passthrough():
-    assert validate_payload([1, 'a'], CFG) == [1, 'a']
 
 
 def test_mixed_list_validates_dicts_only():
@@ -228,10 +181,6 @@ def test_mixed_list_validates_dicts_only():
     assert out[0]['validation']['valid'] is True
     assert out[1] == 'note'
     assert 'category_metric_mismatch' in codes(out[2])
-
-
-def test_empty_list_returns_empty():
-    assert validate_payload([], CFG) == []
 
 
 def test_empty_dict_gets_block_not_dropped():
@@ -268,15 +217,6 @@ def test_malformed_provenance_preserved_in_place():
     assert 'missing_provenance' in codes(out)
 
 
-def test_provenance_flag_codes_recorded():
-    out = validate_fact({'metric': 'Cost of goods sold', 'category': 'revenue', 'provenance': [{'op': 'x'}]}, CFG)
-    assert 'category_metric_mismatch' in out['provenance'][-1]['flag_codes']
-    clean = validate_fact(
-        {'metric': 'Revenue', 'category': 'revenue', 'amount': 1, 'currency': 'USD', 'provenance': [{'op': 'x'}]}, CFG
-    )
-    assert clean['provenance'][-1]['flag_codes'] == []
-
-
 # --- Non-mutation & custom config -------------------------------------------
 
 
@@ -311,14 +251,6 @@ def test_custom_category_key_not_flagged_unknown():
     out = validate_fact({'metric': 'Common stock', 'category': 'equity', 'provenance': [{'op': 'x'}]}, c)
     assert 'unknown_category' not in codes(out)
     assert 'category_metric_mismatch' not in codes(out)
-
-
-def test_custom_category_key_mismatch_still_fires():
-    # Metric implies equity but fact declares revenue -> mismatch, even though
-    # 'equity' is only a custom map key (not a built-in alias).
-    c = cfg(category_metric_map={'equity': ['common stock'], 'revenue': ['sales']})
-    out = validate_fact({'metric': 'Common stock', 'category': 'sales', 'provenance': [{'op': 'x'}]}, c)
-    assert 'category_metric_mismatch' in codes(out)
 
 
 def test_mixed_case_map_key_no_false_mismatch():

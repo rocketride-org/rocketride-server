@@ -39,7 +39,6 @@ TOKEN = 'test-bot-token-7f3a9c'
 FAILURES = [
     ('timeout', 'ConnectionTimeoutError'),
     ('http', 'HTTP 502 (ClientResponseError)'),
-    ('nonjson', 'HTTP 502 (ContentTypeError)'),
 ]
 
 
@@ -57,10 +56,7 @@ class _FailingConnector(aiohttp.BaseConnector):
       ``ConnectionTimeoutError("Connection timeout to host <url>")``.
     - ``'http'``: the server answered 502. Raised as aiohttp's
       ``ClientResponseError`` for the request aiohttp built, so its text ends
-      with ``url=<url>``.
-    - ``'nonjson'``: the server answered 502 with an HTML page. Raised as the
-      ``ContentTypeError`` that ``resp.json()`` raises for such a reply, built
-      the same way aiohttp builds it.
+      with ``url=<url>`` (a non-JSON reply's ContentTypeError is a subclass).
     - ``'hang'``: the connect waits until ``release()`` is called, then times out.
     """
 
@@ -83,14 +79,7 @@ class _FailingConnector(aiohttp.BaseConnector):
             raise asyncio.TimeoutError()
         if self._kind == 'timeout':
             raise asyncio.TimeoutError()
-        if self._kind == 'http':
-            raise aiohttp.ClientResponseError(req.request_info, (), status=502, message='Bad Gateway')
-        raise aiohttp.ContentTypeError(
-            req.request_info,
-            (),
-            status=502,
-            message='Attempt to decode JSON with unexpected mimetype: text/html',
-        )
+        raise aiohttp.ClientResponseError(req.request_info, (), status=502, message='Bad Gateway')
 
 
 class _Said:

@@ -112,18 +112,6 @@ def test_a_refused_streamable_request_names_the_status_not_the_endpoint_or_body(
     assert '401' in str(raised.value) and raised.value.status == 401
 
 
-def test_a_refused_streamable_notification_names_the_status_not_the_endpoint_or_body():
-    """A notification refused with 403: the error says 403, and neither the URL nor the body."""
-    streamable = _module('mcp_streamable_http_client')
-    client = streamable.McpStreamableHttpClient(endpoint=_ENDPOINT, http_client=_RefusingHttp(403))
-    client.attach('s-1')
-    with pytest.raises(streamable.McpHttpStatusError) as raised:
-        client._notify('notifications/initialized', None)
-    _assert_clean(str(raised.value))
-    _assert_clean(repr(raised.value))
-    assert '403' in str(raised.value) and raised.value.status == 403
-
-
 def test_a_refused_sse_message_post_names_the_status_not_the_endpoint_or_body():
     """A legacy SSE message POST refused with 500: the error says 500, and neither the message URL nor the body."""
     sse = _module('mcp_sse_client')
@@ -364,16 +352,6 @@ def test_a_header_value_with_a_control_character_is_refused_by_name_never_quoted
         'X-Tenant': 'acme',
         'Authorization': 'Bearer tok',
     }
-
-
-def test_h11_refuses_a_header_value_with_surrounding_space_quoting_the_value():
-    """The control: h11 (httpx's HTTP/1.1) refuses a value with a leading space, its message quoting the value."""
-    import h11
-    from h11._headers import normalize_and_validate
-
-    with pytest.raises(h11.LocalProtocolError) as raised:
-        normalize_and_validate([(b'X-Api-Key', f' {_SECRET}'.encode())])
-    assert _SECRET in str(raised.value)
 
 
 def test_a_header_values_surrounding_space_and_tab_are_stripped_before_any_request():

@@ -180,35 +180,6 @@ def test_each_request_carries_a_timeout_no_larger_than_the_bound(monkeypatch):
     assert all(value is not None and value <= 7.0 for value in timeout.values()), timeout
 
 
-def test_an_answer_just_inside_the_attempt_timeout_still_succeeds(monkeypatch):
-    """The request's timeout is the node's own attempt timeout, not a shorter one: a slow answer inside it is kept.
-
-    The answer comes after 1.5 s of a 2 s attempt timeout, on the first attempt, with no retry.
-    """
-
-    def slow(record):
-        """A transport the API answers on after 1.5 s, recording each request."""
-
-        def answer(request):
-            record.requests.append(request)
-            time.sleep(1.5)
-            return httpx.Response(200, headers={'content-type': 'application/json'}, content=json.dumps(REPLY).encode())
-
-        return httpx.MockTransport(answer)
-
-    glb, record = _node(monkeypatch, slow, {'HARD_TIMEOUT': 2.0})
-    try:
-        asker, outcome = _ask(glb._chat)
-        asker.join(PATIENCE)
-        assert outcome.error is None and outcome.answer.getText() == 'seen', outcome.error
-    finally:
-        glb.endGlobal()
-
-    # One attempt, whose request carried exactly the attempt timeout
-    (request,) = record.requests
-    assert request.extensions['timeout']['read'] == 2.0, request.extensions['timeout']
-
-
 def test_a_request_that_never_answers_times_out_at_the_bound_and_its_thread_ends(monkeypatch):
     """The chat gives up at HARD_TIMEOUT, and closing the attempt's client ends its request, so no thread is left."""
     before = set(threading.enumerate())

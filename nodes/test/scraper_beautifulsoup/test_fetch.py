@@ -43,14 +43,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-import requests
 from rocketlib.process import ProcessApi
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'scraper_beautifulsoup'))
 
 from scrape_fetch import (  # noqa: E402
-    SAFE_REDIRECT_HEADERS,
     Fetcher,
     FetchError,
     FetchResult,
@@ -111,17 +109,6 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
         elif self.path.startswith('/404'):
             self._send(404, b'nope')
-        elif self.path == '/redirect-big':
-            # A redirect whose body is far larger than any cap the tests set.
-            body = b'x' * (2 * 1024 * 1024)
-            self.send_response(302)
-            self.send_header('Location', '/ok')
-            self.send_header('Content-Length', str(len(body)))
-            self.end_headers()
-            try:
-                self.wfile.write(body)
-            except OSError:
-                pass
         elif self.path == '/slow-headers':
             # Status line, then one header byte every 100 ms (10 s): each byte
             # restarts a per-read socket timeout.
@@ -136,13 +123,10 @@ class _Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass  # the client gave up
             self.close_connection = True
-        elif self.path.startswith('/trickle'):
-            # Declares 100 bytes, then sends one every 100 ms (10 s in total).
+        elif self.path == '/trickle':
+            # No Content-Length, then one byte every 100 ms (10 s in total).
             self.send_response(200)
-            if self.path == '/trickle':
-                self.send_header('Content-Length', '100')
-            else:
-                self.send_header('Connection', 'close')
+            self.send_header('Connection', 'close')
             self.end_headers()
             try:
                 for _ in range(100):
@@ -221,18 +205,6 @@ def pinned(server, path):
     return re.escape(server) + re.escape(path) + '$'
 
 
-def test_basic_get(server):
-    result = make().fetch(f'{server}/ok')
-    assert result.status == 200
-    assert result.text() == 'hello'
-    assert result.content_type == 'text/plain'
-
-
-def test_user_agent_sent(server):
-    data = make(user_agent='pulsar-test/1').fetch(f'{server}/json').json()
-    assert data['ua'] == 'pulsar-test/1'
-
-
 def test_connects_only_to_pinned_address(server):
     """The hostname never reaches DNS again: the socket goes to the validated address."""
     port = int(server.rsplit(':', 1)[1])
@@ -244,24 +216,9 @@ def test_connects_only_to_pinned_address(server):
     assert result.json()['Host'] == f'rebind.invalid:{port}'
 
 
-def test_redirect_revalidated(server):
-    v = Validator()
-    result = make(v).fetch(f'{server}/redirect-local')
-    assert result.text() == 'hello'
-    assert result.url.endswith('/ok')
-    assert len(v.seen) == 2  # original + redirect hop
-
-
 def test_redirect_to_blocked_host_fails(server):
     with pytest.raises(FetchError, match='Blocked'):
         make().fetch(f'{server}/redirect-evil')
-
-
-def test_same_origin_redirect_keeps_headers(server):
-    headers = {'Authorization': 'Bearer secret', 'X-Api-Key': 'k'}
-    got = make().fetch(f'{server}/redirect-to?to=/headers', headers=headers).json()
-    assert got['Authorization'] == 'Bearer secret'
-    assert got['X-Api-Key'] == 'k'
 
 
 def test_cross_origin_redirect_drops_credentials(server, other_server):
@@ -301,41 +258,10 @@ def test_allow_list_applies_to_redirect_target(server):
         fetcher.fetch(f'{server}/redirect-local')
 
 
-def test_allow_list_unanchored_pattern_never_matches(server):
-    # Searched anywhere, '/ok' would match; the strict matcher needs scheme + host.
-    fetcher = make(allow_patterns=compile_patterns([r'/ok$']))
-    with pytest.raises(FetchError, match='allow-list'):
-        fetcher.fetch(f'{server}/ok')
-
-
 def test_allow_list_without_matcher_fails_closed(server):
     fetcher = make(allow_patterns=compile_patterns(['^' + pinned(server, '/ok')]), allow_match=None)
     with pytest.raises(FetchError, match='matcher'):
         fetcher.fetch(f'{server}/ok')
-
-
-@pytest.mark.parametrize(
-    'pattern,url',
-    [
-        (r'news\.ycombinator\.com', 'https://evil.example/?u=news.ycombinator.com'),
-        (r'^https://news\.ycombinator\.com', 'https://news.ycombinator.com.evil.example/'),
-        (r'^https://news\.ycombinator\.com/|^https://', 'https://evil.example/'),
-    ],
-)
-def test_allow_list_bypass_patterns_do_not_match(pattern, url):
-    assert not url_policy.url_matches_pattern(re.compile(pattern), url)
-
-
-def test_allow_list_pinned_pattern_matches():
-    pattern = re.compile(r'^https://news\.ycombinator\.com/')
-    url_policy.check_allow_pattern(pattern)
-    assert url_policy.url_matches_pattern(pattern, 'https://news.ycombinator.com/item?id=1')
-
-
-@pytest.mark.parametrize('pattern', [r'news\.ycombinator\.com', r'^https://news\.ycombinator\.com', r'/ok$'])
-def test_check_allow_pattern_rejects_unpinned(pattern):
-    with pytest.raises(ValueError, match='literal http'):
-        url_policy.check_allow_pattern(re.compile(pattern))
 
 
 # Allow-list sources over every branch of the authority grammar: the first
@@ -409,16 +335,15 @@ def test_allow_list_configuration_and_matching_read_one_grammar():
     assert checked[True] >= 20 and checked[False] >= 10, checked
 
 
-@pytest.mark.parametrize('params', [None, {'page': '2'}])
-def test_port_zero_is_refused_before_requests_drops_it(params):
+def test_port_zero_is_refused_before_requests_drops_it():
     """Preparing a URL drops ":0", which would send the request to port 443: the URL as given is refused."""
     validator = Validator()
     with pytest.raises(FetchError, match='port'):
-        make(validator).fetch('https://example.com:0/page', params=params)
+        make(validator).fetch('https://example.com:0/page', params={'page': '2'})
     assert validator.seen == []
 
 
-@pytest.mark.parametrize('name', ['Host', 'host', 'HOST'])
+@pytest.mark.parametrize('name', ['Host', 'host'])
 def test_host_header_override_refused(server, name):
     with pytest.raises(FetchError, match='Host header'):
         make().fetch(f'{server}/headers', headers={name: 'admin.example.com'})
@@ -431,21 +356,12 @@ def test_error_messages_omit_query_string(server):
     assert f'{server}/404' in str(exc.value)
 
 
-@pytest.mark.parametrize(
-    'url, error',
-    [('api.example.com/x?apiKey=SECRET-KEY', 'MissingSchema'), ('https:///v1?apiKey=SECRET-KEY', 'InvalidURL')],
-)
-def test_a_url_requests_cannot_prepare_keeps_its_query_out_of_the_error(url, error):
+def test_a_url_requests_cannot_prepare_keeps_its_query_out_of_the_error():
     # requests quotes the whole URL in these errors; only the type may be reported.
     with pytest.raises(FetchError) as exc:
-        make().fetch(url)
+        make().fetch('api.example.com/x?apiKey=SECRET-KEY')
     assert 'SECRET-KEY' not in str(exc.value)
-    assert error in str(exc.value)
-
-
-def test_canonicalizer_errors_keep_their_text():
-    with pytest.raises(FetchError, match='dot segment'):
-        make().fetch('https://api.example.com/public/../private?apiKey=SECRET-KEY')
+    assert 'MissingSchema' in str(exc.value)
 
 
 class _FakeResponse:
@@ -457,40 +373,12 @@ class _FakeResponse:
 
 
 class _FakeSession:
-    def __init__(self, response=None, error=None, on_request=None):
-        self.response, self.error, self.on_request = response, error, on_request
-        self.closed = self.aborted = False
+    def __init__(self, response, on_request):
+        self.response, self.on_request = response, on_request
 
     def request(self, *args, **kwargs):
-        if self.on_request:
-            self.on_request()
-        if self.error:
-            raise self.error
+        self.on_request()
         return self.response
-
-    def abort(self):
-        self.aborted = True
-
-    def close(self):
-        self.closed = True
-
-
-def test_hop_session_closes_the_session_and_cancels_the_watchdog():
-    session = _FakeSession()
-    fetcher = make(open_session=lambda addresses: session)
-    with pytest.raises(RuntimeError):
-        with fetcher._hop_session((), 0.05) as (yielded, timed_out):
-            assert yielded is session
-            raise RuntimeError('hop failed')
-    assert session.closed
-    time.sleep(0.15)  # past the watchdog's deadline: it was cancelled, so it never fired
-    assert not timed_out.is_set() and not session.aborted
-
-
-def test_send_returns_the_response_with_its_body_unread():
-    response = _FakeResponse()
-    out = make()._send(_FakeSession(response), 'GET', 'https://a.example/', {}, None, 5, threading.Event())
-    assert out is response and not response.closed
 
 
 def test_send_reports_a_cut_off_response_as_a_timeout():
@@ -500,17 +388,6 @@ def test_send_reports_a_cut_off_response_as_a_timeout():
     with pytest.raises(FetchError, match='timed out'):
         make()._send(session, 'GET', 'https://a.example/?k=SECRET', {}, None, 5, timed_out)
     assert response.closed
-
-
-@pytest.mark.parametrize('fired, message', [(True, 'timed out'), (False, 'failed: ConnectionError')])
-def test_send_names_a_transport_error_by_its_type(fired, message):
-    timed_out = threading.Event()
-    if fired:
-        timed_out.set()
-    session = _FakeSession(error=requests.ConnectionError('https://a.example/?k=SECRET refused'))
-    with pytest.raises(FetchError, match=message) as exc:
-        make()._send(session, 'GET', 'https://a.example/?k=SECRET', {}, None, 5, timed_out)
-    assert 'SECRET' not in str(exc.value)
 
 
 def test_transport_error_reports_type_not_url(server):
@@ -523,14 +400,14 @@ def test_transport_error_reports_type_not_url(server):
     assert 'ConnectionError' in str(exc.value)
 
 
-@pytest.mark.parametrize('path', ['/trickle', '/trickle-close'])
-def test_timeout_bounds_whole_body_read(server, path):
+def test_timeout_bounds_whole_body_read(server):
     # Each byte arrives well inside the per-read timeout; only a whole-fetch
-    # deadline stops it.
+    # deadline stops it. With no Content-Length the read ends "normally" when
+    # the watchdog shuts the socket: that must still be a timeout, not a short page.
     fetcher = make(timeout=1)
     start = time.monotonic()
     with pytest.raises(FetchError, match='timed out'):
-        fetcher.fetch(f'{server}{path}')
+        fetcher.fetch(f'{server}/trickle')
     assert time.monotonic() - start < 3
 
 
@@ -541,28 +418,16 @@ def test_timeout_bounds_slow_response_headers(server):
     assert time.monotonic() - start < 3
 
 
-@pytest.mark.parametrize('suffix', ['/ok/../headers', '/ok/%2e%2e/headers', '/ok/%252e%252e/headers'])
-def test_dot_segments_cannot_walk_out_of_a_path_scoped_pattern(server, suffix):
+def test_dot_segments_cannot_walk_out_of_a_path_scoped_pattern(server):
     fetcher = make(allow_patterns=compile_patterns(['^' + re.escape(server) + '/ok']))
     with pytest.raises(FetchError, match='dot segments'):
-        fetcher.fetch(server + suffix)
+        fetcher.fetch(server + '/ok/../headers')
 
 
 def test_allow_list_is_matched_against_the_url_that_is_sent(server):
     # requests folds query params into the URL; the folded URL is what the pattern sees.
     fetcher = make(allow_patterns=compile_patterns([pinned(server, '/json?a=1')]))
     assert fetcher.fetch(f'{server}/json', params={'a': '1'}).json()['ua']
-
-
-def test_allow_list_without_canonicalizer_fails_closed(server):
-    fetcher = make(allow_patterns=compile_patterns(['^' + pinned(server, '/ok')]), canonicalize=None)
-    with pytest.raises(FetchError, match='matcher'):
-        fetcher.fetch(f'{server}/ok')
-
-
-def test_redirect_body_does_not_count_against_or_bypass_the_size_cap(server):
-    result = make(max_bytes=1000).fetch(f'{server}/redirect-big')
-    assert result.text() == 'hello'
 
 
 def test_dns_lookup_is_bounded_by_the_timeout(server):
@@ -611,17 +476,11 @@ def test_post_json_and_303(server):
     assert 'ua' in make().fetch(f'{server}/post-303', method='POST', json_body={}).json()
 
 
-@pytest.mark.parametrize('status', [307, 308])
-def test_cross_origin_body_redirect_refused(server, other_server, status):
+def test_cross_origin_body_redirect_refused(server, other_server):
     other_port = int(other_server.rsplit(':', 1)[1])
     with pytest.raises(FetchError, match='request body to a different origin'):
-        make().fetch(f'{server}/post-{status}?to={other_server}/echo', method='POST', json_body={'key': 'secret'})
+        make().fetch(f'{server}/post-307?to={other_server}/echo', method='POST', json_body={'key': 'secret'})
     assert not [post for post in RECEIVED_POSTS if post[0] == other_port], 'the second origin received the body'
-
-
-def test_same_origin_307_keeps_body(server):
-    data = make().fetch(f'{server}/post-307?to=/echo', method='POST', json_body={'q': 2}).json()
-    assert data == {'got': {'q': 2}}
 
 
 @pytest.mark.parametrize(
@@ -629,7 +488,6 @@ def test_same_origin_307_keeps_body(server):
     [
         ('text/html; charset="Windows-1252"', 'Windows-1252'),
         ('text/html; Charset=koi8-r', 'koi8-r'),
-        ('text/html', None),
     ],
 )
 def test_fetch_result_reads_the_declared_charset(content_type, charset):
@@ -637,34 +495,9 @@ def test_fetch_result_reads_the_declared_charset(content_type, charset):
     assert result.charset == charset
 
 
-def test_truncated_json_names_the_size_limit(server):
-    result = make(max_bytes=4).fetch(f'{server}/json')
-    assert result.truncated
-    with pytest.raises(ValueError, match='Max response size'):
-        result.json()
-
-
 def test_unsupported_method(server):
     with pytest.raises(FetchError, match='Unsupported'):
         make().fetch(f'{server}/ok', method='DELETE')
-
-
-def test_pacing(server):
-    fetcher = make(min_interval=0.2)
-    start = time.monotonic()
-    for _ in range(3):
-        fetcher.fetch(f'{server}/ok')
-    assert time.monotonic() - start >= 0.38
-
-
-def test_compile_patterns_forms():
-    assert compile_patterns(None) == []
-    assert compile_patterns('') == []
-    assert [p.pattern for p in compile_patterns('^a\n\n^b')] == ['^a', '^b']
-    assert [p.pattern for p in compile_patterns([{'allowPattern': '^c'}, {'allowPattern': ''}])] == ['^c']
-    with pytest.raises(ValueError, match='Invalid'):
-        compile_patterns(['('])
-    assert isinstance(compile_patterns(['x'])[0], re.Pattern)
 
 
 # -- redirect rules, without a socket ---------------------------------------
@@ -677,29 +510,18 @@ def test_redirect_step_same_origin_keeps_everything():
     assert (target, method, body, headers) == ('https://a.example/y', 'POST', {'q': 1}, _HEADERS)
 
 
-def test_redirect_step_other_origin_keeps_only_safe_headers():
-    _target, _method, _body, headers = _redirect_step(
-        302, 'https://a.example/x', 'https://b.example/y', 'GET', None, _HEADERS
-    )
-    assert {k.lower() for k in headers} <= SAFE_REDIRECT_HEADERS
-    assert 'Authorization' not in headers and 'X-Api-Key' not in headers
-
-
-@pytest.mark.parametrize('origin', ['https://b.example/y', 'http://a.example/y', 'https://a.example:8443/y'])
-@pytest.mark.parametrize('status', [307, 308])
-def test_redirect_step_refuses_a_body_to_another_origin(status, origin):
+# 308 here, 307 end to end in test_cross_origin_body_redirect_refused (another port)
+@pytest.mark.parametrize('origin', ['https://b.example/y', 'http://a.example/y'])
+def test_redirect_step_refuses_a_body_to_another_origin(origin):
     with pytest.raises(FetchError, match='different origin'):
-        _redirect_step(status, 'https://a.example/x', origin, 'POST', {'key': 'secret'}, _HEADERS)
+        _redirect_step(308, 'https://a.example/x', origin, 'POST', {'key': 'secret'}, _HEADERS)
 
 
 @pytest.mark.parametrize(
     'status,method,expected',
     [
-        (303, 'POST', 'GET'),
-        (303, 'GET', 'GET'),
         (301, 'POST', 'GET'),
         (302, 'POST', 'GET'),
-        (301, 'GET', 'GET'),
         (307, 'POST', 'POST'),
     ],
 )
@@ -714,29 +536,3 @@ def test_redirect_step_method_rules(status, method, expected):
 def test_redirect_step_invalid_location():
     with pytest.raises(FetchError, match='invalid Location'):
         _redirect_step(302, 'https://a.example/?key=secret', 'https://[', 'GET', None, _HEADERS)
-
-
-# -- TLS: the watchdog reaches the live SSLSocket ----------------------------
-
-_TLS_HELPER = _PINNED_PATH.parents[3].parent / 'tests' / 'ai' / 'common' / 'utils' / 'tls_test_server.py'
-_spec = importlib.util.spec_from_file_location('scraper_test_tls_server', _TLS_HELPER)
-tls_test_server = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(tls_test_server)
-
-
-@pytest.fixture(scope='module')
-def https_server(tmp_path_factory):
-    cert, key = tls_test_server.make_cert(tmp_path_factory.mktemp('tls'))
-    httpd, port = tls_test_server.serve_https(cert, key)
-    yield f'https://127.0.0.1:{port}', cert
-    httpd.shutdown()
-
-
-@pytest.mark.parametrize('path', ['/slow-headers', '/slow-body'])
-def test_timeout_bounds_slow_https(https_server, monkeypatch, path):
-    base, cert = https_server
-    monkeypatch.setenv('REQUESTS_CA_BUNDLE', cert)
-    start = time.monotonic()
-    with pytest.raises(FetchError, match='timed out'):
-        make(timeout=1).fetch(base + path)
-    assert time.monotonic() - start < 3

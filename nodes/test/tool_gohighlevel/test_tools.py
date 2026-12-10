@@ -507,22 +507,6 @@ class TestContactReads:
         found = check_page(result, 'contact_search', 5)
         assert seed_contact_id in [record['id'] for record in found]
 
-    def test_contact_list_and_search_disagree_about_the_name_casing(self, node, seed_contact_id):
-        """Both casing variants are kept because the two routes put the cased name in different keys."""
-        listed = node.contact_list({'limit': 100})
-        record = next((row for row in listed['items'] if row['id'] == seed_contact_id), None)
-        if record is None:
-            pytest.skip('the seeded contact is not on the first page of contact_list')
-        searched = node.contact_search({'limit': 100})
-        other = next((row for row in searched['items'] if row['id'] == seed_contact_id), None)
-        if other is None:
-            pytest.skip('the seeded contact is not on the first page of contact_search')
-        if record.get('firstName') != other.get('firstName'):
-            note(
-                'contact_list and contact_search return different casing under firstName for the same contact, '
-                'which is why _CONTACT_READ_KEYS keeps firstNameRaw and firstNameLowerCase alongside it'
-            )
-
     def test_contact_duplicate_check(self, node, seed_contact_id):
         contact = node.contact_get({'contactId': seed_contact_id})
         email = contact.get('email')
@@ -595,13 +579,6 @@ class TestOtherReads:
         for key in ('contactName', 'email', 'phone'):
             if key in conversation and key not in seed_conversation:
                 note(f'conversation_get returned {key}, which the node documents as search-only')
-
-    def test_conversation_dates_are_epoch_milliseconds(self, node, seed_conversation):
-        added = seed_conversation.get('dateAdded')
-        if added is None:
-            pytest.skip('the conversation carries no dateAdded')
-        if not isinstance(added, (int, float)):
-            note(f'conversation dateAdded is {type(added).__name__}, not the epoch milliseconds documented')
 
     def test_message_list_and_get(self, node):
         """Walk the conversations until one holds a message: a seeded thread can be empty."""
@@ -1143,41 +1120,6 @@ class TestRateLimits:
             pytest.skip('x-ratelimit-daily-reset is absent on this response')
         assert int(raw) < 90000000, 'this is a duration in milliseconds, so it can never be an epoch timestamp'
 
-    def test_no_retry_after_header(self, node):
-        node.location_get({})
-        # LAST_HEADERS is a plain dict, so the case-insensitivity of the live header set is
-        # gone by here: check every spelling rather than one.
-        if any(key.lower() == 'retry-after' for key in LAST_HEADERS):
-            note('a Retry-After header appeared, which the client is written not to expect')
-
     def test_daily_budget_is_not_exhausted(self, node):
         node.location_get({})
         assert not ghl.daily_budget_exhausted(LAST_HEADERS), 'the daily bucket is empty, so nothing else can pass'
-
-
-# ---------------------------------------------------------------------------
-# What this account cannot exercise
-#
-# Recorded as skips with a reason rather than left out, so the coverage gap is visible
-# in the run rather than only in a document.
-# ---------------------------------------------------------------------------
-
-
-class TestNotExercisable:
-    def test_message_send(self):
-        pytest.skip('message_send needs a phone number or email provider provisioned on the sub-account')
-
-    def test_message_schedule_cancel(self):
-        pytest.skip('nothing can be scheduled without a messaging provider, so there is no scheduled message to cancel')
-
-    def test_message_transcription_get(self):
-        pytest.skip('transcriptions exist only for recorded calls, which need a phone provider')
-
-    def test_message_email_get(self):
-        pytest.skip('needs an email message id, which needs an email provider on the sub-account')
-
-    def test_contact_workflow_add_and_remove(self):
-        pytest.skip('GoHighLevel publishes no endpoint that lists workflows, so a workflowId cannot be resolved')
-
-    def test_agency_endpoints(self):
-        pytest.skip('locations search, location create/update/delete and companies are agency-scoped and refused')

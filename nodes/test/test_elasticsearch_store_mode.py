@@ -71,12 +71,9 @@ def _begin_elasticsearch(monkeypatch, conn_config):
     return glb
 
 
-def test_the_default_mode_is_the_vector_store(monkeypatch):
-    glb = _begin_elasticsearch(monkeypatch, {})
-    assert glb.mode == MODE_VSTORE
-
-
 def test_the_mode_is_shared_by_every_deployment_type(monkeypatch):
+    # The default is the vector store
+    assert _begin_elasticsearch(monkeypatch, {}).mode == MODE_VSTORE
     glb = _begin_elasticsearch(monkeypatch, {'mode': 'index'})
     assert glb.mode == MODE_INDEX
     # An Elastic Cloud type holds no host, port or key (its cluster is the connection's)
@@ -108,10 +105,3 @@ def test_search_options_apply_only_while_the_switch_is_on(monkeypatch):
 def test_slop_counts_only_for_exact_phrase_matching(monkeypatch):
     glb = _begin_elasticsearch(monkeypatch, {'search': True, 'matchOperator': 'and', 'slop': 3})
     assert (glb.search_match_operator, glb.search_exact_slop) == ('and', 0)
-
-
-def test_the_options_are_validated_by_the_schema():
-    with pytest.raises(ConfigError, match='matchOperator'):
-        _resolve({'matchOperator': 'fuzzy'})
-    with pytest.raises(ConfigError, match='slop'):
-        _resolve({'slop': -1})

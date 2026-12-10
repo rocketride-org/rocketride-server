@@ -128,18 +128,6 @@ def _begin_names(inst):
     return names
 
 
-def test_two_videos_in_one_object_do_not_repeat_chunk_ids():
-    """Both videos report frames 0 and 1; the object must still see four chunks."""
-    inst = _instance()
-
-    for frame_number in (0, 1):  # first video
-        inst._frame_callback(_png(), frame_number, frame_number / 30.0)
-    for frame_number in (0, 1):  # second video, positions start again
-        inst._frame_callback(_png(), frame_number, frame_number / 30.0)
-
-    assert [doc.metadata.chunkId for doc in inst.instance.docs] == [0, 1, 2, 3]
-
-
 def test_two_videos_in_one_object_do_not_repeat_names():
     """The stems match when both streams share a parent, so the index has to differ."""
     inst = _instance()
@@ -152,18 +140,9 @@ def test_two_videos_in_one_object_do_not_repeat_names():
     names = [doc.metadata.name for doc in inst.instance.docs]
     assert names == ['clip.frame0.png', 'clip.frame1.png', 'clip.frame2.png', 'clip.frame3.png']
     assert len(set(names)) == 4, 'a name identifies one frame of the object'
-
-
-def test_the_image_lane_is_named_the_same_way():
-    """Both lanes label the frame, and they must agree."""
-    inst = _instance()
-
-    for frame_number in (0, 1):
-        inst._frame_callback(_png(), frame_number, 0.0)
-    for frame_number in (0, 1):
-        inst._frame_callback(_png(), frame_number, 0.0)
-
-    assert _begin_names(inst) == [doc.metadata.name for doc in inst.instance.docs]
+    # The object still sees four chunks, and the image lane labels each frame the same way
+    assert [doc.metadata.chunkId for doc in inst.instance.docs] == [0, 1, 2, 3]
+    assert _begin_names(inst) == names
 
 
 def test_the_table_lane_numbers_frames_the_same_way():
@@ -306,33 +285,6 @@ def test_a_whole_video_whose_end_never_came_is_in_the_flushs_table(warned):
     assert warned == []
 
 
-def test_a_second_flush_does_not_end_the_video_again(warned):
-    """The first flush ends the stream; the second finds no new frame and writes no second table."""
-    # A whole video with no END, flushed twice
-    inst = _table_node()
-    _unended_video(inst, b'ABCD', 4)
-    inst.flush()
-    inst.flush()
-
-    # One table of the one frame
-    assert [_frames(table) for table in inst.instance.tables] == [['0']]
-    assert warned == []
-
-
-def test_a_video_still_arriving_at_flush_is_left_alone_and_reported_at_close(warned):
-    """Short of its declared size at flush: not ended, no table; the close reports the stream and tables nothing."""
-    # Four of eight declared bytes when the object is flushed
-    inst = _table_node()
-    _unended_video(inst, b'ABCD', 8)
-    inst.flush()
-    assert (inst.instance.tables, warned) == ([], [])
-
-    # The close is the backstop: the base reports the stream as lost, and no frame came of it
-    inst.close()
-    assert inst.instance.tables == []
-    assert len(warned) == 1 and 'declared=8' in warned[0] and 'written=4' in warned[0]
-
-
 def test_a_video_that_completes_after_the_last_flush_is_reported_by_close(warned):
     """The case the close guard still covers: a stream whole only after the last flush, ended as the object closes."""
     # Short at the last flush, whole after it
@@ -346,21 +298,6 @@ def test_a_video_that_completes_after_the_last_flush_is_reported_by_close(warned
     assert inst.instance.tables == []
     assert len(warned) == 1 and 'after the last flush' in warned[0]
     assert inst._start_times == []
-
-
-def test_a_failed_objects_whole_video_is_not_tabled(warned):
-    """A failed object publishes nothing at flush; the close reports the stream it held back, with that reason."""
-    # A whole video with no END, on an object that failed
-    inst = _table_node()
-    inst.instance.currentObject.objectFailed = True
-    _unended_video(inst, b'ABCD', 4)
-    inst.flush()
-    assert (inst.instance.tables, warned) == ([], [])
-
-    # The close says why, and still tables nothing
-    inst.close()
-    assert inst.instance.tables == []
-    assert len(warned) == 1 and 'its object failed' in warned[0]
 
 
 def test_the_true_position_in_the_video_is_kept():

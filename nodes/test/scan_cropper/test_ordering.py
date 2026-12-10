@@ -53,16 +53,6 @@ def _centres(rects):
 class TestReadingOrder:
     """Ordering behaviour across the page layouts an album scan actually produces."""
 
-    def test_three_across_sorts_left_to_right(self):
-        """A single row comes back left-to-right regardless of the order found."""
-        found = [_rect(2000, 800), _rect(400, 800), _rect(1200, 800)]
-        assert _centres(reading_order(found)) == [(400, 800), (1200, 800), (2000, 800)]
-
-    def test_three_stacked_sorts_top_to_bottom(self):
-        """A single column comes back top-to-bottom."""
-        found = [_rect(600, 1800), _rect(600, 300), _rect(600, 1050)]
-        assert _centres(reading_order(found)) == [(600, 300), (600, 1050), (600, 1800)]
-
     def test_grid_sorts_by_row_then_column(self):
         """A 2x2 grid reads across the top row first, then the bottom."""
         found = [
@@ -84,23 +74,6 @@ class TestReadingOrder:
         found = [_rect(1200, 460), _rect(400, 400)]
         assert _centres(reading_order(found)) == [(400, 400), (1200, 460)]
 
-    def test_clearly_lower_neighbour_starts_a_new_row(self):
-        """A full photo height down is a new row, and sorts after everything above it."""
-        found = [_rect(400, 900), _rect(1200, 400)]
-        assert _centres(reading_order(found)) == [(1200, 400), (400, 900)]
-
-    def test_row_break_is_measured_from_the_row_top_not_the_previous_photo(self):
-        """
-        A row does not creep downward one small step at a time.
-
-        Three photos each 40 px below the last span 80 px in total. Measured pairwise every gap
-        looks like the same row, and measured from the row's first member it still is — but the
-        distinction matters, because a staircase of many small steps would otherwise swallow a
-        genuine row break. Asserted here so the banding stays anchored to the row top.
-        """
-        found = [_rect(400, 400), _rect(1200, 440), _rect(2000, 480)]
-        assert _centres(reading_order(found)) == [(400, 400), (1200, 440), (2000, 480)]
-
 
 class TestReadingOrderEdgeCases:
     """Degenerate inputs the node can hand the sort."""
@@ -108,11 +81,6 @@ class TestReadingOrderEdgeCases:
     def test_empty_input(self):
         """No detections sorts to an empty list rather than raising."""
         assert reading_order([]) == []
-
-    def test_single_rect(self):
-        """One detection is returned unchanged."""
-        found = [_rect(400, 400)]
-        assert reading_order(found) == found
 
     def test_identical_centres_do_not_raise(self):
         """

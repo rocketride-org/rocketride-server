@@ -102,7 +102,7 @@
 	//		the shared default aliases the shared definition with its own
 	//		default, so each scan type keeps its own stored values; everything
 	//		referenced identically by every scan type is shared and stored
-	//		flat. nodes/test/scan_cropper/test_presets.py checks the aliases.
+	//		flat.
 	//
 	"propertyDefinitions": {
 		"scan_cropper.deskew": {

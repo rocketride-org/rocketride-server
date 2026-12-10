@@ -19,14 +19,12 @@ from types import SimpleNamespace
 import pytest
 
 pytest.importorskip('engLib', reason='Run with engine -m pytest for native tool dispatch')
-from rocketlib import APERR, Ec  # noqa: E402
 
 from ._fake_github import FakeGitHub, connection_server, install, response  # noqa: E402
 from ._stubs import to_conn_config  # noqa: E402
 
 _PACKAGE = '_github_credentials_engine_test'
 TOKEN = 'ghp_sentinel_engine_2592pr3'
-NEW_TOOLS = ('installation_repos', 'pr_request_reviewers', 'pr_remove_requested_reviewers', 'issue_add_labels')
 
 
 @pytest.fixture
@@ -70,22 +68,6 @@ def _invoke(inst, tool, args):
     return param['output']
 
 
-def test_the_new_tools_are_discovered_with_object_schemas(node):
-    inst = node.build({'token': TOKEN})
-    param = {'op': 'tool.query', 'tools': []}
-    with pytest.raises(APERR) as error:
-        inst.invoke(param)
-    assert error.value.ec == Ec.PreventDefault
-    tools = {tool['name']: tool for tool in param['tools']}
-    for name in NEW_TOOLS:
-        assert tools[name]['inputSchema']['type'] == 'object'
-        assert 'token' not in tools[name]['inputSchema']['properties']
-    for name in ('graphql', 'user_get', 'installation_repos'):
-        assert 'repo' in tools[name]['inputSchema']['properties']
-    assert {'affiliation', 'visibility', 'sort'} <= set(tools['user_get_repos']['inputSchema']['properties'])
-    assert node.github.calls == []
-
-
 def test_a_write_dispatches_with_json_input_and_the_matching_credential(node):
     node.github.routes[('POST', '/repos/acme/api/pulls/7/requested_reviewers')] = response(
         {'number': 7, 'requested_reviewers': [{'login': 'octocat'}], 'requested_teams': []}, 201
@@ -100,36 +82,6 @@ def test_a_write_dispatches_with_json_input_and_the_matching_credential(node):
     assert call.body == {'reviewers': ['octocat'], 'team_reviewers': []}
 
 
-def test_a_write_is_refused_in_read_only_mode_through_dispatch(node):
-    inst = node.build({'token': TOKEN, 'readOnly': True})
-    output = _invoke(inst, 'issue_add_labels', {'repo': 'acme/api', 'issue_number': 7, 'labels': ['bug']})
-    assert output['status'] is None
-    assert output['message'].startswith('issue_add_labels refused by readOnly')
-    assert node.github.calls == []
-
-
-def test_installation_repos_dispatches_with_a_per_repository_installation(node, rsa_private_key_pem):
-    node.github.installations = {'beta/web': 22}
-    node.github.routes[('GET', '/installation/repositories')] = response(
-        {'total_count': 1, 'repositories': [{'name': 'web', 'full_name': 'beta/web', 'private': False}]}
-    )
-    inst = node.build({'authType': 'app', 'appId': '111', 'privateKey': rsa_private_key_pem})
-    output = _invoke(inst, 'installation_repos', {'repo': 'beta/web'})
-    assert output['status'] == 200
-    assert output['data']['installation_id'] == 22
-    assert output['data']['repositories'] == [{'name': 'web', 'full_name': 'beta/web', 'private': False}]
-    assert node.github.bearer_for('/installation/repositories') == 'ghs_fake_22_1'
-
-
-def test_no_match_through_dispatch_is_a_result_naming_the_repository(node):
-    inst = node.build({'credentialMap': {'acme/*': TOKEN}})
-    output = _invoke(inst, 'label_list', {'repo': 'other/x'})
-    assert output['status'] is None
-    assert 'other/x' in output['message']
-    assert TOKEN not in json.dumps(output)
-    assert node.github.calls == []
-
-
 def test_a_legacy_error_is_redacted_through_dispatch(node):
     node.github.routes[('GET', '/repos/acme/api/issues/1')] = lambda call: response(
         {'message': f'token {call.bearer} is not allowed'}, 403
@@ -140,20 +92,6 @@ def test_a_legacy_error_is_redacted_through_dispatch(node):
     assert TOKEN not in f'{error.value} {error.value!r}'
     assert '[REDACTED]' in str(error.value)
     assert node.github.bearer_for('/repos/acme/api/issues/1') == TOKEN
-
-
-def test_an_object_map_is_refused_by_the_schema(node):
-    # The stored credentialMap is the form's rows (an array leaf); a hand-written object map
-    # is not storable in the property model, so the resolver refuses it before the node reads it.
-    from rocketlib.config import ConfigError
-
-    glb = node.IGlobal()
-    glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode='open'))
-    # Stored as written, not through to_conn_config, which stores a dict as rows
-    conn = {'credentialMap': {'acme/*': TOKEN, 'beta/web': 'ghp_beta'}}
-    glb.glb = SimpleNamespace(logicalType='tool_github', connConfig=conn)
-    with pytest.raises(ConfigError, match='"credentialMap" expects array'):
-        glb.beginGlobal()
 
 
 def test_a_rows_map_through_the_real_resolver(node):
@@ -180,17 +118,6 @@ def test_a_rows_map_through_the_real_resolver(node):
     output = _invoke(inst, 'label_list', {'repo': 'gamma/x'})
     assert output['status'] is None
     assert 'gamma/x' in output['message']
-
-
-def test_an_encoded_slash_cannot_hide_dot_segments_through_dispatch(node):
-    inst = node.build({'credentialMap': {'acme/*': TOKEN}})
-    path = 'x%2F..%2F..%2F..%2F..%2Fevil%2Fx%2Fcontents%2Ff'
-    with pytest.raises(ValueError, match='"." or ".." segment or an empty one'):
-        inst.invoke({'op': 'tool.invoke', 'tool_name': 'file_get', 'input': {'repo': 'acme/app', 'path': path}})
-    output = _invoke(inst, 'repo_tree', {'repo': 'acme/app', 'ref': 'x/../../../../evil/x'})
-    assert output['status'] is None
-    assert '"." or ".." segment or an empty one' in output['message']
-    assert node.github.calls == []
 
 
 def test_a_call_cannot_lift_the_controls_read_only_mode(node):

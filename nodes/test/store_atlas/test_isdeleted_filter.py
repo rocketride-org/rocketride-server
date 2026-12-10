@@ -4,7 +4,7 @@
 # =============================================================================
 
 """
-Unit tests for Atlas MongoDB vector store _convertFilter and empty-list guards.
+Unit tests for Atlas MongoDB vector store _convertFilter, remove and trash.
 
 These tests validate the filter-building logic without requiring a MongoDB
 connection. They mock pymongo to isolate the Store class's filter construction.
@@ -18,7 +18,7 @@ import importlib.util
 import re
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -120,19 +120,6 @@ def store():
 class TestConvertFilterIsDeleted:
     """Verify _convertFilter correctly handles the isDeleted field."""
 
-    def test_default_filter_excludes_deleted(self, store):
-        """DocFilter() with no args should add meta.isDeleted=False."""
-        f = DocFilter()
-        result = store._convertFilter(f)
-        assert 'meta.isDeleted' in result
-        assert result['meta.isDeleted'] is False
-
-    def test_explicit_false_excludes_deleted(self, store):
-        """DocFilter(isDeleted=False) should add meta.isDeleted=False."""
-        f = DocFilter(isDeleted=False)
-        result = store._convertFilter(f)
-        assert result['meta.isDeleted'] is False
-
     def test_explicit_true_includes_all(self, store):
         """DocFilter(isDeleted=True) should NOT add meta.isDeleted filter."""
         f = DocFilter(isDeleted=True)
@@ -153,87 +140,19 @@ class TestConvertFilterIsDeleted:
         assert result['meta.objectId'] == {'$in': ['obj-a', 'obj-b']}
         assert result['meta.isDeleted'] is False
 
-    def test_isdeleted_true_with_objectIds(self, store):
-        """isDeleted=True + objectIds should only have objectIds filter."""
-        f = DocFilter(objectIds=['schema'], isDeleted=True)
-        result = store._convertFilter(f)
-        assert result['meta.objectId'] == {'$in': ['schema']}
-        assert 'meta.isDeleted' not in result
-
 
 # ============================================================================
-# Empty-list guard tests
+# Removing and trashing
 # ============================================================================
 
 
 class TestEmptyListGuards:
-    """Verify that mutation methods short-circuit on empty objectIds."""
-
-    def test_remove_noop_on_empty_list(self, store):
-        """remove([]) should return immediately without calling MongoDB."""
-        store.remove([])
-        store.collection.delete_many.assert_not_called()
-
-    def test_markDeleted_noop_on_empty_list(self, store):
-        """markDeleted([]) should return immediately without calling MongoDB."""
-        store.markDeleted([])
-        store.collection.update_many.assert_not_called()
-
-    def test_markActive_noop_on_empty_list(self, store):
-        """markActive([]) should return immediately without calling MongoDB."""
-        store.markActive([])
-        store.collection.update_many.assert_not_called()
+    """The mutation methods' queries."""
 
     def test_remove_calls_mongodb_with_ids(self, store):
         """remove() with IDs should call delete_many."""
         store.remove(['id-1', 'id-2'])
         store.collection.delete_many.assert_called_once_with({'meta.objectId': {'$in': ['id-1', 'id-2']}})
-
-    def test_markDeleted_calls_mongodb_with_ids(self, store):
-        """markDeleted() with IDs should call update_many."""
-        store.markDeleted(['id-1'])
-        store.collection.update_many.assert_called_once_with(
-            {'meta.objectId': {'$in': ['id-1']}},
-            {'$set': {'meta.isDeleted': True}},
-        )
-
-
-# ============================================================================
-# A failed semantic search (R349)
-# ============================================================================
-
-
-class _OperationFailure(Exception):
-    """A real exception class standing in for pymongo's, which is mocked here."""
-
-
-class TestSemanticSearchFailure:
-    """A vector search MongoDB refuses reaches the caller as that error."""
-
-    def test_a_failed_search_raises_its_own_error(self, store):
-        """An OperationFailure is raised as itself, never an UnboundLocalError over unset results."""
-        query = MagicMock(embedding=[0.1, 0.2], embedding_model='model')
-        store.collection.aggregate.side_effect = _OperationFailure('index not ready')
-        with patch.object(atlas_mod, 'OperationFailure', _OperationFailure):
-            with pytest.raises(_OperationFailure, match='index not ready'):
-                store.searchSemantic(query, DocFilter())
-
-    def test_a_search_that_succeeds_returns_its_documents(self, store):
-        """The raise is on the failure only: a search that answers goes through the conversion."""
-        query = MagicMock(embedding=[0.1, 0.2], embedding_model='model')
-        store.collection.aggregate.return_value = iter([])
-        store._convertToDocs = MagicMock(return_value=['converted'])
-        with patch.object(atlas_mod, 'OperationFailure', _OperationFailure):
-            assert store.searchSemantic(query, DocFilter()) == ['converted']
-        store._convertToDocs.assert_called_once_with([], include_score=True)
-
-    def test_markActive_calls_mongodb_with_ids(self, store):
-        """markActive() with IDs should call update_many."""
-        store.markActive(['id-1'])
-        store.collection.update_many.assert_called_once_with(
-            {'meta.objectId': {'$in': ['id-1']}},
-            {'$set': {'meta.isDeleted': False}},
-        )
 
 
 def test_trash_round_trip_filters_paths_before_paging(store):

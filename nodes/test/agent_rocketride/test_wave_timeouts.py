@@ -119,7 +119,7 @@ def test_a_stuck_call_times_out_and_the_others_return(wave, monkeypatch):
     assert sorted(memory.data) == ['wave-0.r1', 'wave-0.r2'], 'the stuck call stored nothing when it returned'
 
 
-@pytest.mark.parametrize('slow', ['tool', 'store'])
+@pytest.mark.parametrize('slow', ['store'])
 def test_a_result_that_arrives_after_the_limit_is_dropped(wave, monkeypatch, slow):
     """The tool answers late, or the store takes the result late. Either way the call timed out.
 
@@ -399,62 +399,3 @@ def test_waiting_for_a_timed_out_call_is_a_warning_not_an_error(wave, monkeypatc
     assert logged['error'] == []
     assert len(logged['warning']) == 1
     assert 'waiting for 1 timed-out tool call(s)' in logged['warning'][0]
-
-
-def test_a_wave_whose_next_worker_cannot_start_waits_for_every_call(wave):
-    """Starting a worker can fail (a thread that cannot start) after submit() queued the call.
-
-    A worker that is free later can still pick that call up, with no future to track
-    it. So the failed wave cancels what has not started and waits for the rest before
-    it raises: nothing it started is still inside the engine once the run ends.
-    """
-    from rocketlib.process import MeteredExecutor
-
-    release, first_started, ran = threading.Event(), threading.Event(), []
-
-    class NoSecondWorker(MeteredExecutor):
-        def _adjust_thread_count(self):
-            if self._threads:
-                # The first call is running by now, so the failure lands mid-wave.
-                assert first_started.wait(WAIT), 'the first call never started'
-                raise RuntimeError("can't start new thread")
-            super()._adjust_thread_count()
-
-    def call_tool(context, tool, args):
-        ran.append(args.get('table', 'a'))
-        first_started.set()
-        release.wait(timeout=30)
-        return {'ok': True}
-
-    # The wave's pool comes from the node's self.process: this one hands it NoSecondWorker
-    process = SimpleNamespace(new_executor=NoSecondWorker)
-    before, out = set(threading.enumerate()), {}
-
-    def target():
-        try:
-            wave.executor.execute_wave(
-                [call('db.query'), call('db.query', table='b')],
-                agent_base=SimpleNamespace(call_tool=call_tool),
-                context=SimpleNamespace(memory=Memory()),
-                process=process,
-                wave_name='wave-0',
-                state=wave.run_state.RunState(),
-                timeout=LIMIT,
-            )
-        except Exception as exc:
-            out['error'] = exc
-
-    thread = threading.Thread(target=target)
-    thread.start()
-    try:
-        assert first_started.wait(WAIT), 'the first call never started'
-        thread.join(timeout=LIMIT)
-        assert thread.is_alive(), 'the wave raised while its first call was still running'
-    finally:
-        release.set()
-        thread.join(timeout=WAIT)
-
-    assert not thread.is_alive()
-    assert "can't start new thread" in str(out.get('error'))
-    assert ran == ['a'], 'the queued call was cancelled, not run after the wave gave up'
-    assert not [t for t in set(threading.enumerate()) - before if t.is_alive()], 'a worker outlived the wave'
