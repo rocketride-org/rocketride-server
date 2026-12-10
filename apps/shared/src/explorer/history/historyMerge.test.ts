@@ -87,7 +87,8 @@ describe('history store — two realms, one key', () => {
 	});
 
 	it('keeps a removal and a switch-off the other realm made', () => {
-		values['sql.history'] = { conn: [run('old', 1)] };
+		// A switch-off stops new records; it does not erase saved ones.
+		values['sql.history'] = { conn: [run('old', 1)], private: [run('kept', 0)] };
 		const [a, b] = [realm(), realm()];
 		a.store.removeEntry('conn', 'old');
 		a.store.setRecording('private', false);
@@ -96,11 +97,11 @@ describe('history store — two realms, one key', () => {
 		b.emitRun('private', run('secret', 3));
 		settle();
 		assert.deepEqual(stored('conn'), ['new']);
-		assert.deepEqual(stored('private'), []);
+		assert.deepEqual(stored('private'), ['kept']);
 		assert.deepEqual(values['sql.historyRecording'], { private: false });
 		b.emitRun('private', run('later', 4));
 		settle();
-		assert.deepEqual(stored('private'), []);
+		assert.deepEqual(stored('private'), ['kept']);
 	});
 
 	it('does not write back the switches when this realm flipped none', () => {
