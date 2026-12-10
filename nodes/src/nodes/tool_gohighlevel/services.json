@@ -119,36 +119,5 @@
 				"text": "test query"
 			}
 		]
-	},
-	//
-	// Optional:
-	//		A pipe saved with a token converts: the token is dropped with a
-	//		warning (a person chooses a connection for the node); the location
-	//		id and the node's settings are kept. GoHighLevel has one API host, so
-	//		there is no stored region or endpoint to name.
-	//
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "GoHighLevel",
-				"locationId": "",
-				"readOnly": false,
-				"toolGroups": [],
-				"allowRawRequest": true
-			}
-		},
-		"dropped": ["privateIntegrationToken"],
-		"warn": [
-			// The token is never named, but its loss is: a secret rule (no {value})
-			// tells every pipe that stored one, an old profile included, whose
-			// dropped keys otherwise go without a word
-			{
-				"key": "privateIntegrationToken",
-				"secret": true,
-				"message": "tool_gohighlevel no longer holds a Private Integration Token: the token this pipe stored, its own or a variable's, is not read. Create a GoHighLevel connection with that token and choose it for this node (Settings > Agent Connections)"
-			}
-		]
 	}
 }

@@ -1185,6 +1185,9 @@ class ConfigView(Mapping[str, Any]):
         ...
 
 def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None) -> ConfigView: ...
+def reserved_problems(view: ConfigView) -> List[str]:
+    """The values a node's ``reserved`` declarations forbid in a resolved configuration, one sentence per declaration."""
+    ...
 
 class IGlobalBase:
     """Base class for all Python global driver implementations: one object PER CALLER per node (its control, org and user, and its configuration)."""

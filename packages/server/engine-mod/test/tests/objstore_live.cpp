@@ -391,15 +391,16 @@ TEST_CASE("objstore-live: the connection's TLS settings decide what is "
 
     //-----------------------------------------------------------------
     /// The connection as the server serves it, over the harness's TLS
-    /// endpoint: its keys, and the CA and switch under test
+    /// endpoint: its keys, and the CA under test. There is no switch to
+    /// pass any more - a connection cannot turn the certificate check
+    /// off, so every section here is a verifying one
     //-----------------------------------------------------------------
-    const auto tlsConnection = [&](TextView where, TextView ca, bool verify) {
+    const auto tlsConnection = [&](TextView where, TextView ca) {
         json::Value fields = json::ValueType::objectValue;
         fields["endpoint"] = Text{where};
         fields["region"] = "us-east-1";
         fields["accessKeyId"] = key;
         fields["secretAccessKey"] = secret;
-        fields["verifyCertificate"] = verify;
         if (!ca.empty()) fields["caCertificate"] = Text{ca};
         return fields;
     };
@@ -423,26 +424,20 @@ TEST_CASE("objstore-live: the connection's TLS settings decide what is "
         return Error{};
     };
 
-    SECTION("the connection's CA, verification on: the store is reached") {
+    SECTION("the connection's CA: the store is reached") {
         // THE PROOF that caFile is applied: the engine's roots alone do
         // not know this issuer, and the handshake succeeds only because
         // the connection's certificate was added beside them
-        REQUIRE_NO_ERROR(read(tlsConnection(endpoint, certificate, true)));
+        REQUIRE_NO_ERROR(read(tlsConnection(endpoint, certificate)));
     }
 
-    SECTION("no CA, verification on: refused, and the field is named") {
-        const auto refused = read(tlsConnection(endpoint, "", true));
+    SECTION("no CA: refused, and the field is named") {
+        const auto refused = read(tlsConnection(endpoint, ""));
         REQUIRE(refused);
         INFO(refused.message());
         REQUIRE(refused.code() == Ec::RequestFailed);
         REQUIRE(refused.message().find("could not be reached") != Text::npos);
         REQUIRE(refused.message().find("private CA") != Text::npos);
-    }
-
-    SECTION("verification off, no CA: the store is reached") {
-        // Off is the stronger instruction: no certificate check at all, so
-        // the same endpoint answers without the connection naming its CA
-        REQUIRE_NO_ERROR(read(tlsConnection(endpoint, "", false)));
     }
 
     SECTION("an expired certificate is refused, CA or no CA") {
@@ -453,18 +448,24 @@ TEST_CASE("objstore-live: the connection's TLS settings decide what is "
 
         // The CA that issued it IS trusted, and the certificate is still
         // refused: the dates are checked too
-        const auto refused = read(tlsConnection(expired, certificate, true));
+        const auto refused = read(tlsConnection(expired, certificate));
         REQUIRE(refused);
         INFO(refused.message());
         REQUIRE(refused.code() == Ec::RequestFailed);
 
-        // THE CONTROL, in the same section, because a transport failure
-        // reads the same whether the certificate was refused or the port
-        // was dead: the SAME endpoint with verification OFF connects. The
-        // SDK's certificate-error text is not available portably here -
-        // what comes back is "could not be reached" either way - so the
-        // pair is what tells them apart
-        REQUIRE_NO_ERROR(read(tlsConnection(expired, "", false)));
+        // WHAT THIS SECTION CAN NO LONGER TELL APART, said rather than
+        // left to be assumed. A transport failure reads the same whether
+        // the certificate was refused or the port was dead - the SDK's
+        // certificate-error text is not available portably here, so what
+        // comes back is "could not be reached" either way - and the
+        // control that told them apart reached this same endpoint with
+        // verification OFF, which no connection can ask for now.
+        //
+        // What is left is the harness: the first section of this case
+        // reaches its GOOD endpoint over TLS, so the harness is known to
+        // be alive and reachable. An EXPIRED endpoint that was simply
+        // down would still pass here, and that is the cost of removing
+        // the switch rather than a weakness this case can fix
     }
 
     SECTION("a certificate naming another host is refused") {
@@ -475,15 +476,16 @@ TEST_CASE("objstore-live: the connection's TLS settings decide what is "
 
         // Again the issuer is trusted: what fails is the NAME, which is
         // the check a connection's CA must not be able to turn off
-        const auto refused = read(tlsConnection(wrong, certificate, true));
+        const auto refused = read(tlsConnection(wrong, certificate));
         REQUIRE(refused);
         INFO(refused.message());
         REQUIRE(refused.code() == Ec::RequestFailed);
 
-        // THE SAME CONTROL: with verification off the same endpoint
-        // connects, so the refusal above was the certificate's name and
-        // not a dead port
-        REQUIRE_NO_ERROR(read(tlsConnection(wrong, "", false)));
+        // THE SAME LIMIT as the section above: the control that told a
+        // refused name from a dead port reached this endpoint with
+        // verification off, and that is no longer something a connection
+        // can ask for. The good endpoint in the first section is what
+        // says the harness answers at all
     }
 }
 

@@ -222,32 +222,5 @@
 				}
 			]
 		}
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "coda",
-		"profiles": {
-			"coda": {
-				"title": "Coda    - Flagship, best quality",
-				"model": "coda",
-				"voice": "astra"
-			},
-			"arcana": {
-				"title": "Arcana  - Expressive, multilingual",
-				"model": "arcana",
-				"voice": "astra"
-			},
-			"mistv3": {
-				"title": "Mist v3 - Lowest latency",
-				"model": "mistv3",
-				"voice": "astra"
-			},
-			"mistv2": {
-				"title": "Mist v2 - Pronunciation control",
-				"model": "mistv2",
-				"voice": "astra"
-			}
-		},
-		"dropped": ["apikey"]
-	}
+	]
 }
