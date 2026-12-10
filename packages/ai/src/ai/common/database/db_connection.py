@@ -48,6 +48,8 @@ from sqlalchemy.exc import DBAPIError
 
 from rocketlib import error, warning
 
+from ai.common.utils.json_numbers import json_number
+
 from . import statements
 from . import statements_mysql_clickhouse as client_side
 from .statements import StatementError
@@ -821,8 +823,8 @@ def sanitize_value(val: Any) -> Any:
         # tuples); repr() is not JSON and silently corrupts ORM clients
         # that JSON.parse driver values.
         return json.dumps(val, default=str)
-    if hasattr(val, '__float__'):
-        return float(val)
+    if hasattr(val, '__float__') or hasattr(val, '__index__'):
+        return json_number(val)
     if hasattr(val, 'isoformat'):
         return val.isoformat()
     if isinstance(val, (bytes, bytearray, memoryview)):

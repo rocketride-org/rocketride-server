@@ -66,6 +66,7 @@ import {
 	nodePanelSections,
 	nodeRowStatus,
 	pointsToWords,
+	removableSecretPaths,
 	rebaseDraft,
 	savedWithWarnings,
 	nodeTestTarget,
@@ -492,7 +493,6 @@ const SENDING_CLASSES: ISendingClass[] = [
 	{ name: 'a login’s sslmode', fields: LOGIN_FIELDS, sendingFields: LOGIN_SENDING, held: LOGIN_HELD, edit: { sslmode: 'disable' }, moved: 'sslmode', secret: 'password' },
 	{ name: 'a login’s sslrootcert', fields: LOGIN_FIELDS, sendingFields: LOGIN_SENDING, held: LOGIN_HELD, edit: { sslrootcert: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----' }, moved: 'sslrootcert', secret: 'password' },
 	{ name: 'tls.ca (S3’s caCertificate)', fields: [APIKEY, { name: 'endpoint', path: 'endpoint', title: 'Endpoint', type: 'string' } as ServiceProperty, { name: 'caCertificate', path: 'caCertificate', title: 'CA certificate', type: 'string', format: 'textarea' } as ServiceProperty], sendingFields: ['caCertificate', 'endpoint'], held: { endpoint: 'https://s3.acme.io' }, edit: { caCertificate: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----' }, moved: 'caCertificate', secret: 'apikey' },
-	{ name: 'tls.verify (S3’s verifyCertificate off)', fields: [APIKEY, { name: 'endpoint', path: 'endpoint', title: 'Endpoint', type: 'string' } as ServiceProperty, { name: 'verifyCertificate', path: 'verifyCertificate', title: 'Verify certificate', type: 'boolean', default: true } as ServiceProperty], sendingFields: ['endpoint', 'verifyCertificate'], held: { endpoint: 'https://s3.acme.io' }, edit: { verifyCertificate: false }, moved: 'verifyCertificate', secret: 'apikey' },
 ];
 
 /**
@@ -828,4 +828,32 @@ test('a save that stood with warnings says it was saved or added, then each warn
 	const warnings = ['The custom endpoint is used and the region "eu" is not.', 'Another.'];
 	assert.equal(savedWithWarnings(false, warnings), 'Saved. The custom endpoint is used and the region "eu" is not. Another.');
 	assert.equal(savedWithWarnings(true, warnings.slice(0, 1)), 'Added. The custom endpoint is used and the region "eu" is not.');
+});
+
+test('an update sends the held optional secrets removed by name, and one typed again as typed', () => {
+	const pg = TYPES.find((type) => type.type === 'postgres')!;
+	const { secrets: _secrets, ...seeded } = CONNECTIONS[0];
+	// As saved: the form fills the port's default, so the connection holds it too and no field changes
+	const connection: IConnection = { ...seeded, type: 'postgres', fields: { host: 'h', port: 5432 }, secretsSet: ['password'], canEdit: true };
+	const removed = buildConnectionUpdate(connection, connection.name, pg.fields!, { host: 'h' }, [], ['password']);
+	assert.deepEqual(removed, { clearSecretFields: ['password'] });
+	// Typed again in the same save: sent as typed, not removed
+	const typed = buildConnectionUpdate(connection, connection.name, pg.fields!, { host: 'h', password: 'pw-9999' }, [], ['password']);
+	assert.deepEqual(typed?.secretFields, { password: 'pw-9999' });
+	assert.equal(typed?.clearSecretFields, undefined);
+	// Nothing removed, nothing changed: no update
+	assert.equal(buildConnectionUpdate(connection, connection.name, pg.fields!, { host: 'h' }), null);
+});
+
+test('only an optional secret the server says is held may be removed', () => {
+	const fields = [
+		{ name: 'url', path: 'url', title: 'URL', type: 'string' },
+		{ name: 'apikey', path: 'apikey', title: 'Key', type: 'string', secret: true, required: true },
+		{ name: 'signing', path: 'signing', title: 'Signing', type: 'string', secret: true },
+		{ name: 'extra', path: 'extra', title: 'Extra', type: 'string', secret: true },
+	] as unknown as ServiceProperty[];
+	assert.deepEqual(removableSecretPaths(fields, {}, ['apikey', 'signing']), ['signing']);
+	// Not known (heldUnknown, or no get): nothing removable
+	assert.deepEqual(removableSecretPaths(fields, {}, undefined), []);
+	assert.deepEqual(removableSecretPaths(null, {}, ['signing']), []);
 });

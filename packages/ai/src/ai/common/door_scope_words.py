@@ -121,10 +121,35 @@ def scope_problem(scope: Any) -> Optional[str]:
     return f'scope {scope!r} is not a scope word: write {SCOPE_WORDS}'
 
 
+#: The word an empty or missing scope stands for on the managed database nodes
+EMPTY_SCOPE_WORD = '@org'
+
+
+def door_scope_word(scope: Any) -> str:
+    """The word a managed database node hands its door: the configured scope, or ``@org`` when it is empty.
+
+    The door reads an empty word as the CALLER'S OWN database (the bare door). The managed database nodes (SQL,
+    vector, graph) are documented, and say in their own setting's description, that an empty scope is read as
+    ``@org``, the organization's database every older pipeline used. A missing scope already resolves to the
+    schema's default ``@org``; this makes an explicit empty one (``""``, or None) read the same, before the door
+    is called. Any other word is handed over as written.
+
+    Args:
+        scope: The configured ``scope`` setting.
+
+    Returns:
+        The scope word for the door.
+    """
+    word = '' if scope is None else str(scope)
+    return word if word else EMPTY_SCOPE_WORD
+
+
 __all__ = [
+    'EMPTY_SCOPE_WORD',
     'SCOPE_NAME_MAX_LENGTH',
     'SCOPE_PATTERN',
     'SCOPE_WORD',
     'SCOPE_WORDS',
+    'door_scope_word',
     'scope_problem',
 ]
