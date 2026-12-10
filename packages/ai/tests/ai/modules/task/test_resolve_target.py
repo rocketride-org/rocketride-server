@@ -700,6 +700,47 @@ async def test_a_source_that_drives_itself_is_not_repointed_and_the_refusal_says
     assert listener.version == 1 and _instructions(listener) == ['v1']
 
 
+async def test_a_call_naming_the_version_it_read_keeps_the_run_on_it(monkeypatch, catalog, engines, deployments):
+    """A ``:1`` call that read version 1 as published, the rung promoted before it walked: the run stays on 1."""
+    from ai.modules.task import task_server as task_server_module
+
+    deployments.deploy('=user/user-a', version=1, pipeline=_pipeline(instructions=['v1']))
+    ts = _server()
+    control = await _resolve(ts, f'@me/{ADDRESS}', _caller(), 'task.data')
+    assert control.version == 1
+
+    read = task_server_module.resolve_pins
+    reads = []
+
+    async def promoted_after_the_first_read(*args, **kwargs):
+        pins = await read(*args, **kwargs)
+        reads.append(pins.first.version if pins.first else None)
+        if len(reads) == 1:
+            deployments.deploy('=user/user-a', version=2, pipeline=_pipeline(instructions=['v2']))
+        return pins
+
+    monkeypatch.setattr(task_server_module, 'resolve_pins', promoted_after_the_first_read)
+    answered = await _resolve(ts, f'@me/{ADDRESS}:1', _caller(), 'task.data')
+
+    assert reads[0] == 1
+    assert answered is control and control.version == 1 and _instructions(control) == ['v1']
+
+
+async def test_a_read_describes_the_version_a_start_would_move_the_run_to(catalog, engines, deployments):
+    """Interface discovery reads what the next start runs: the promoted publication, the run itself not moved."""
+    _promote(deployments, 1, 'v1')
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    control = await _resolve(ts, ADDRESS, reader, 'task.data')
+    _promote(deployments, 2, 'v2')
+
+    resolution = await ts.resolve_target(reader, ADDRESS, 'task.data', mode=RESOLVE_READ)
+
+    assert resolution.control is None and resolution.pin.version == 2
+    assert resolution.artifact['components'][1]['config'] == {'instructions': ['v2']}
+    assert control.version == 1 and _instructions(control) == ['v1']
+
+
 @pytest.mark.parametrize(
     ('deployment', 'pinned', 'version', 'reads'),
     [

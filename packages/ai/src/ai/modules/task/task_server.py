@@ -2256,7 +2256,13 @@ class TaskServer(DAPBase):
                 if isinstance(candidate, TaskError):
                     raise candidate
                 if isinstance(candidate, TaskControl):
-                    return Resolution(target, candidate, None, False)
+                    # The publication a start would move this run to is the one described; the run is not moved
+                    promoted = None
+                    if expect_version is None:
+                        promoted = await self._promoted_pin(candidate, candidates, account_info)
+                    if promoted is None:
+                        return Resolution(target, candidate, None, False)
+                    candidate = promoted
                 artifact = await self._read_pin(candidate, target.address)
                 if artifact is not None:
                     return Resolution(target, None, candidate, False, artifact)
@@ -2273,8 +2279,11 @@ class TaskServer(DAPBase):
                 raise candidate
             if isinstance(candidate, TaskControl):
                 # The caller's run of a publication whose rung now publishes another version is moved to it here
-                # (plan 7.2's lazy repoint, _start_from_pin): its own rung's publication is read as it is now
-                promoted = await self._promoted_pin(candidate, candidates, account_info)
+                # (plan 7.2's lazy repoint, _start_from_pin): its own rung's publication is read as it is now. A
+                # call held to a version (expect_version) keeps the run on it
+                promoted = None
+                if expect_version is None:
+                    promoted = await self._promoted_pin(candidate, candidates, account_info)
                 if promoted is not None:
                     control, started = await self._start_from_pin(
                         promoted, target.address, account_info, require, state_epoch=state_epoch
