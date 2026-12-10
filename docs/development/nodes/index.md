@@ -825,8 +825,13 @@ standalone catalog nodes.
    mapping, never on the session: a session built with them is refused too,
    since `ClientSession` takes no `ssl` keyword and would raise once the
    operator names a CA. A session bound to a variable is judged by every
-   request the file makes on it. A session built in one file and used in
-   another is not followed, so keep a session and its requests together.
+   request the file makes through that same name (`self.session.get(...)`
+   for a session bound to `self.session`). A request made through another
+   name for it (`session = self.session`, then `session.get(...)`) is not
+   counted, so make each request through the name the session is bound to;
+   a session none of whose requests use its name passes when the file
+   spreads the helper on any request. A session built in one file and used
+   in another is not followed, so keep a session and its requests together.
 
    **Named exceptions.** Some sites are not a client's own trust or
    environment, and for those the rule has a named exception:
