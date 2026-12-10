@@ -24,27 +24,32 @@
 The NER node's model loader, with the real transformers library: a model whose config names classes of its own
 (``auto_map``) is refused with its repository code off, in words naming the model and the settings.
 
-The library comes the way the node gets it when it loads a model: the loader's own ``depends()`` (transformers) and
-``ai.common.torch`` (torch). The model is a local folder holding only a config, so nothing is downloaded and no code
-of its own exists to run. The case is skipped, naming why, only when the libraries cannot be installed here.
+The case installs nothing: it runs only where transformers and torch are already importable (an environment a node
+already loaded them into), and is skipped otherwise, naming the library that is absent. Neither the loader's
+``depends()`` nor ``ai.common.torch`` (whose import installs torch) is reached from here: the loader's torch import is
+handed the torch already present. The model is a local folder holding only a config, so nothing is downloaded and
+no code of its own exists to run.
 """
 
 import json
+import sys
+import types
 
 import pytest
 
 from ai.common.models.transformers.transformers import TransformersLoader
 
 
-@pytest.fixture(scope='module')
-def real_library():
-    """The loader's transformers and torch, installed as it installs them; a skip naming why when they cannot be."""
-    try:
-        TransformersLoader._ensure_dependencies()
-        import transformers  # noqa: F401
-        from ai.common.torch import torch  # noqa: F401
-    except Exception as e:  # noqa: BLE001 - the reason is the skip's text
-        pytest.skip(f'transformers or torch could not be installed or imported here: {e}')
+@pytest.fixture
+def real_library(monkeypatch):
+    """Transformers and torch only when already importable, never installed; the loader's torch import gets that torch."""
+    pytest.importorskip(
+        'transformers', reason='transformers is not installed in this environment (nothing installs it here)'
+    )
+    torch = pytest.importorskip('torch', reason='torch is not installed in this environment (nothing installs it here)')
+    present = types.ModuleType('ai.common.torch')
+    present.torch = torch
+    monkeypatch.setitem(sys.modules, 'ai.common.torch', present)
 
 
 def test_a_local_model_whose_config_names_its_own_classes_is_refused_by_the_real_library(
