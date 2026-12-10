@@ -32,9 +32,11 @@ The rule, for the connection's URL and for every request URL alike:
 
 - **https only.** A key is never sent in clear.
 - **No user information** (``user:password@``): the connection's fields carry the credential, a URL never does.
-- **The same host, exactly.** Compared as DNS names: lower-cased, each label IDNA-encoded (so a look-alike in another
-  script, ``аpi.example.com`` with a Cyrillic ``а``, is ``xn--pi-...`` and a different host), and one trailing dot
-  removed (``api.example.com.`` is the same DNS name as ``api.example.com``). A subdomain is another host. A host
+- **The same host, exactly.** Compared as DNS names: lower-cased, a non-ASCII name IDNA-encoded the way the HTTP
+  clients encode it (IDNA 2008 with the UTS 46 mapping, so ``faß.de`` is ``xn--fa-hia.de``, never ``fass.de``, and a
+  look-alike in another script, ``аpi.example.com`` with a Cyrillic ``а``, is ``xn--pi-...`` and a different host),
+  and one trailing dot removed (``api.example.com.`` is the same DNS name as ``api.example.com``). A subdomain is
+  another host. A host
   with a ``%`` (an IPv6 zone, or a percent-encoded name) is refused; an IP literal is compared as an address.
 - **The same port**, 443 when none is written.
 - **Under the connection's path**, segment by segment: the connection ``https://api.example.com/v2`` takes
@@ -63,6 +65,9 @@ from __future__ import annotations
 import ipaddress
 from typing import Tuple
 from urllib.parse import SplitResult, urlsplit
+
+# Not declared on its own: requests and httpx (both in ai's requirements) depend on it, and it is their encoder
+import idna
 
 __all__ = ['ConnectionOrigin', 'ConnectionOriginError']
 
@@ -94,7 +99,7 @@ def _parts(url: object, what: str) -> SplitResult:
 
 
 def _host(parts: SplitResult, what: str) -> str:
-    """The host as one DNS name: lower-cased, IDNA-encoded, one trailing dot removed; an IP literal as its address."""
+    """The host as the HTTP clients send it: lower-cased, IDNA-encoded, one trailing dot removed; an IP as its address."""
     host = parts.hostname or ''
     if '%' in host:
         raise ConnectionOriginError(f'{what} has a host this check cannot compare')
@@ -106,9 +111,16 @@ def _host(parts: SplitResult, what: str) -> str:
         host = host[:-1]
     if not host or '..' in host or host.startswith('.') or host.endswith('.'):
         raise ConnectionOriginError(f'{what} has an empty host label')
+    # The name compared must be the name the HTTP client puts on the wire. requests, urllib3 and httpx all send an
+    # ASCII host as written, lower-cased, and encode any other host with the idna package (IDNA 2008 with the UTS 46
+    # mapping: requests calls idna.encode(host, uts46=True)). Python's own 'idna' codec is IDNA 2003, which maps 'ß'
+    # to 'ss': it would make faß.de the host fass.de, so the check would admit another server and refuse the
+    # connection's own. A host the idna package cannot encode is one no client sends to, and is refused.
+    if host.isascii():
+        return host.lower()
     try:
-        return host.encode('idna').decode('ascii').lower()
-    except UnicodeError:
+        return idna.encode(host, uts46=True).decode('ascii').lower()
+    except (idna.IDNAError, UnicodeError):
         raise ConnectionOriginError(f'{what} has a host that is not a valid DNS name') from None
 
 

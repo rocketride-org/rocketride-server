@@ -88,6 +88,41 @@ def test_an_idna_host_matches_its_own_punycode_spelling():
     origin.require('https://BÜCHER.example/books')
 
 
+# The HTTP clients encode a non-ASCII host with IDNA 2008 (UTS 46), where 'ß' is its own letter: faß.de is
+# xn--fa-hia.de on the wire. Python's 'idna' codec (IDNA 2003) maps it to 'ss', which is another host, fass.de.
+FASS = ConnectionOrigin.of('https://faß.de/v2')
+
+
+def test_a_sharp_s_host_is_never_the_ss_host():
+    # The codec made this fass.de and admitted it: the key went to another server
+    with pytest.raises(ConnectionOriginError, match="connection's server"):
+        FASS.require('https://fass.de/v2')
+    assert not FASS.admits('https://fass.de/v2')
+
+
+def test_a_sharp_s_host_admits_its_own_punycode_spelling():
+    # The codec refused this one: the connection's own server, as the client sends it
+    assert FASS.host == 'xn--fa-hia.de'
+    FASS.require('https://xn--fa-hia.de/v2/users')
+    FASS.require('https://faß.de/v2/users')
+
+
+@pytest.mark.parametrize(
+    'url',
+    ['https://xn--fa-hia.de/v2', 'https://FAß.De/v2', 'https://XN--FA-HIA.DE/v2', 'https://faß.de./v2'],
+)
+def test_every_spelling_of_a_sharp_s_host_builds_the_same_origin(url):
+    assert ConnectionOrigin.of(url) == FASS
+
+
+def test_a_host_the_clients_cannot_encode_is_refused():
+    # Each label is at most 63 characters once encoded; no client sends to this name
+    with pytest.raises(ConnectionOriginError, match='not a valid DNS name'):
+        ConnectionOrigin.of('https://' + 'ü' * 64 + '.example/v2')
+    with pytest.raises(ConnectionOriginError, match='not a valid DNS name'):
+        FASS.require('https://' + 'ü' * 64 + '.de/v2')
+
+
 def test_an_origin_with_no_path_takes_every_path_on_its_server():
     origin = ConnectionOrigin.of('https://api.example.com')
     origin.require('https://api.example.com/')
