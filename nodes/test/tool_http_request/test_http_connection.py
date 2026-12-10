@@ -305,6 +305,8 @@ def _outbound_stand_in(monkeypatch):
         return f'PINNED ROOTS\n{ca_pem}'
 
     outbound.connection_roots_pem = connection_roots_pem
+    # As the real helper writes a call's keywords: the file to verify against, or nothing without one
+    outbound.connection_requests_kwargs = lambda ca_file: {'verify': ca_file} if ca_file else {}
     outbound.pinned_refusal = lambda error, ca_pem: 'NOT SIGNED BY THE CONNECTION CA' if ca_pem.strip() else None
     monkeypatch.setitem(__import__('sys').modules, 'ai.common.utils.outbound', outbound)
     return outbound
