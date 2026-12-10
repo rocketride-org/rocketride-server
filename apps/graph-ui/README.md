@@ -185,7 +185,8 @@ stored than a drawer shows, the refusal says how many to delete or clear.
 
 **History** next to Styles opens a drawer listing the queries run on the
 connection, newest first, with when each ran and how it ended (rows and the
-node's row limit, the node's error, or stopped waiting). **Open in editor**
+node's row limit, the node's error, or an answer dropped by Stop waiting, a
+newer run or a connection change). **Open in editor**
 puts one back in the query box (asking first over text that has not been
 run); nothing runs until you press Run. **Recording** turns keeping runs on
 or off for the connection, and **Clear…** forgets them all.

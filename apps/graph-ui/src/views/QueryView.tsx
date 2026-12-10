@@ -300,7 +300,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 						// Ask's Cypher is shown here too, so cancelling does not drop it unseen.
 						<>
 							The editor holds text that has not been run. Loading the Cypher Ask wrote replaces it. Nothing runs either way.
-							<pre style={styles.verbatim}>{pendingLoad.cypher}</pre>
+							<pre style={{ ...styles.verbatim, maxHeight: 240, overflow: 'auto' }}>{pendingLoad.cypher}</pre>
 						</>
 					)}
 					confirmLabel="Replace"
