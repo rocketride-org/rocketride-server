@@ -2844,7 +2844,9 @@ class FileLint:
     def is_aiohttp_kwargs(self, value: ast.AST, imports: Dict[str, str]) -> bool:
         """
         Whether a spread (``**value``) is aiohttp_kwargs's answer: the call itself, or a name or attribute this
-        file binds from that call (``self._outbound = aiohttp_kwargs(...)``, then ``**self._outbound``).
+        file binds from that call (``self._outbound = aiohttp_kwargs(...)``, then ``**self._outbound``) and binds
+        from nothing else: a name the file also binds to any other value (rebound, augmented, unpacked into, a
+        loop or ``with`` target) is not the helper's answer, whichever binding a request sees.
 
         Args:
             value: The spread's value.
@@ -2860,13 +2862,40 @@ class FileLint:
             return False
         bound = getattr(self, '_aiohttp_bound', None)
         if bound is None:
-            bound = set()
+            helper: Set[str] = set()
+            other: Set[str] = set()
+
+            def names(target: ast.AST) -> List[str]:
+                # A target's dotted names; an unpacking binds each of its elements
+                if isinstance(target, (ast.Tuple, ast.List)):
+                    return [name for elt in target.elts for name in names(elt)]
+                if isinstance(target, ast.Starred):
+                    return names(target.value)
+                spelled = dotted_name(target)
+                return [spelled] if spelled else []
+
+            def is_helper_call(value: Optional[ast.AST]) -> bool:
+                return isinstance(value, ast.Call) and (
+                    resolve_imported(dotted_name(value.func), imports) == f'{OUTBOUND_MODULE}.aiohttp_kwargs'
+                )
+
             for node in ast.walk(self.tree):
-                if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
-                    called = resolve_imported(dotted_name(node.value.func), imports)
-                    if called == f'{OUTBOUND_MODULE}.aiohttp_kwargs':
-                        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                        bound.update(filter(None, (dotted_name(target) for target in targets)))
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        # Only a plain name or attribute takes the helper's answer whole; an unpacking does not
+                        whole = not isinstance(target, (ast.Tuple, ast.List)) and is_helper_call(node.value)
+                        (helper if whole else other).update(names(target))
+                elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                    (helper if is_helper_call(node.value) else other).update(names(node.target))
+                elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor)):
+                    other.update(names(node.target))
+                elif isinstance(node, ast.NamedExpr):
+                    (helper if is_helper_call(node.value) else other).update(names(node.target))
+                elif isinstance(node, (ast.With, ast.AsyncWith)):
+                    for item in node.items:
+                        if item.optional_vars is not None:
+                            other.update(names(item.optional_vars))
+            bound = helper - other
             self._aiohttp_bound = bound
         return name in bound
 

@@ -5188,3 +5188,79 @@ def test_an_unpacked_store_is_judged_target_by_target(tmp_path):
     )
     # The instance goes to the shared holder on the first line only; the second keeps it in a local
     assert _instance_shared(node) == ['IInstance.py:4']
+
+
+def test_a_saved_mapping_counts_only_while_every_binding_is_the_helpers_answer(tmp_path):
+    # Failing first: a name bound once to aiohttp_kwargs() counted as the helper's answer though the file rebound it
+    # to something else (here an empty mapping), so the session's request was taken as taking the operator's proxy
+    rebound = """
+import aiohttp
+
+from ai.common.utils.outbound import aiohttp_kwargs
+
+
+class Client:
+    def start(self):
+        self._outbound = aiohttp_kwargs()
+        self.session = aiohttp.ClientSession()
+
+    def reset(self):
+        self._outbound = {}
+
+    async def fetch(self, url):
+        return await self.session.get(url, **self._outbound)
+"""
+    found = outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': rebound}))
+    assert _lines(found) == [10]
+
+
+def test_a_saved_mapping_bound_only_from_the_helper_still_passes(tmp_path):
+    # Bound twice, both times the helper's answer: still the helper's answer
+    source = """
+import aiohttp
+
+from ai.common.utils.outbound import aiohttp_kwargs
+
+
+class Client:
+    def start(self):
+        self._outbound = aiohttp_kwargs()
+        self.session = aiohttp.ClientSession()
+
+    def renew(self):
+        self._outbound = aiohttp_kwargs()
+
+    async def fetch(self, url):
+        return await self.session.get(url, **self._outbound)
+"""
+    assert outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source})) == []
+
+
+@pytest.mark.parametrize(
+    'rebinding',
+    [
+        'outbound |= {}',
+        'outbound, other = {}, {}',
+        'for outbound in ({},):\n        pass',
+        'with open(__file__) as outbound:\n        pass',
+    ],
+    ids=['augmented', 'unpacked', 'loop', 'with'],
+)
+def test_any_other_binding_of_a_saved_mapping_takes_it_off_the_helpers_answer(tmp_path, rebinding):
+    source = f"""
+import aiohttp
+
+from ai.common.utils.outbound import aiohttp_kwargs
+
+outbound = aiohttp_kwargs()
+
+
+def other():
+    {rebinding}
+
+
+async def fetch(url):
+    async with aiohttp.ClientSession() as session:
+        return await session.get(url, **outbound)
+"""
+    assert outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source})) != []
