@@ -69,7 +69,11 @@ describe('read_query', () => {
 		createGraphEnv(other.client).getSession(ENDPOINT);
 		const session = createGraphEnv(frame.client).getSession(ENDPOINT);
 		assert.deepEqual(await session.readQuery('MATCH (n) RETURN n', { limit: 50 }), reply);
-		assert.deepEqual(frame.calls, [{ address: 'acme.movies.chat_1', nodeId: 'neo4j_1', tool: 'read_query', input: { query: 'MATCH (n) RETURN n', limit: 50 } }]);
+		await session.readQuery('RETURN 1');
+		assert.deepEqual(frame.calls, [
+			{ address: 'acme.movies.chat_1', nodeId: 'neo4j_1', tool: 'read_query', input: { query: 'MATCH (n) RETURN n', limit: 50 } },
+			{ address: 'acme.movies.chat_1', nodeId: 'neo4j_1', tool: 'read_query', input: { query: 'RETURN 1' } },
+		]);
 		assert.deepEqual(other.calls, []);
 	});
 
