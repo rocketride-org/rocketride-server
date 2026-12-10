@@ -490,6 +490,35 @@ async def test_a_wildcard_subscription_receives_exactly_the_runs_its_person_sees
         assert await _delivered(person, control, EVENT_TYPE.SUMMARY) is seen, name
 
 
+@pytest.mark.asyncio
+async def test_a_task_data_member_hears_no_other_callers_run_of_the_team_sse_included():
+    """A member whose role is task.data alone receives neither the flow nor the SSE of a teammate's run."""
+    member = _member_of(('team-1', ['task.data']))
+    for event_type in (EVENT_TYPE.FLOW, EVENT_TYPE.SSE):
+        assert not await _delivered(member, _team_run(caller_id='user-2'), event_type, verify=_deny_monitor)
+    # The team view (task.monitor) receives the same run's SSE
+    watcher = _member_of(('team-1', ['task.monitor', 'task.data']), user_id='user-3')
+    assert await _delivered(watcher, _team_run(caller_id='user-2'), EVENT_TYPE.SSE)
+
+
+@pytest.mark.asyncio
+async def test_a_task_data_member_receives_the_flow_and_sse_of_their_own_team_run():
+    """The same member, whose credential holds no task.monitor, receives every event of the run that runs for them."""
+    member = _member_of(('team-1', ['task.data']))
+    for event_type in (EVENT_TYPE.FLOW, EVENT_TYPE.SSE):
+        assert await _delivered(member, _team_run(caller_id='user-1'), event_type, verify=_deny_monitor)
+
+
+@pytest.mark.asyncio
+async def test_a_team_run_with_no_caller_reaches_the_team_view_only():
+    """A schedule's or run-now's run runs for nobody: a task.data member hears none of it, the team view all of it."""
+    member = _member_of(('team-1', ['task.data']))
+    for event_type in (EVENT_TYPE.FLOW, EVENT_TYPE.SSE):
+        assert not await _delivered(member, _team_run(caller_id=''), event_type, verify=_deny_monitor)
+    watcher = _member_of(('team-1', ['task.monitor']), user_id='user-3')
+    assert await _delivered(watcher, _team_run(caller_id=''))
+
+
 # ---------------------------------------------------------------------------
 # _send_updates — catch-up SUMMARY / TASK branches
 # ---------------------------------------------------------------------------
