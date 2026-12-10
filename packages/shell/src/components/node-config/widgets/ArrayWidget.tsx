@@ -133,8 +133,6 @@ export interface IArrayWidgetProps {
 	ghost?: boolean;
 	/** Stores the whole list. */
 	onChange: (value: unknown[]) => void;
-	/** Env keys for the `${}` autocomplete inside string items. */
-	envKeys?: string[];
 	/** Disabled state. */
 	disabled?: boolean;
 	/** Ids of the message / help elements the control is described by. */
@@ -153,7 +151,7 @@ export interface IArrayWidgetProps {
  * @param props - {@link IArrayWidgetProps}.
  * @returns The control.
  */
-export default function ArrayWidget({ id, property, value, ghost, onChange, envKeys, disabled, describedBy, required }: IArrayWidgetProps): ReactElement {
+export default function ArrayWidget({ id, property, value, ghost, onChange, disabled, describedBy, required }: IArrayWidgetProps): ReactElement {
 	const item = arrayItem(property);
 	const title = String(property.title ?? property.name ?? 'Item');
 	// The frame's label names the group; items are named by title and position.
@@ -234,13 +232,13 @@ export default function ArrayWidget({ id, property, value, ghost, onChange, envK
 											{String(child.title ?? name)}
 											{isFlagged(child, 'required') && <span style={fieldStyles.required}> *</span>}
 										</label>
-										{renderScalar(childId, child, record[name], set, envKeys, disabled || isFlagged(child, 'readonly'))}
+										{renderScalar(childId, child, record[name], set, disabled || isFlagged(child, 'readonly'))}
 									</div>
 								);
 							})}
 						</div>
 					) : (
-						<div style={styles.rowControl}>{renderScalar(`${id}-${index}`, item ?? { name: 'item', type: 'string' }, element, (next) => update(index, next ?? ''), envKeys, disabled || (item ? isFlagged(item, 'readonly') : false), `${title} ${index + 1}`)}</div>
+						<div style={styles.rowControl}>{renderScalar(`${id}-${index}`, item ?? { name: 'item', type: 'string' }, element, (next) => update(index, next ?? ''), disabled || (item ? isFlagged(item, 'readonly') : false), `${title} ${index + 1}`)}</div>
 					)}
 					{!disabled && (
 						<Button variant="ghost" small onClick={() => remove(index)} title="Remove">
@@ -270,7 +268,7 @@ export default function ArrayWidget({ id, property, value, ghost, onChange, envK
  * absent child key still MEANS the child's default, so a choice control shows
  * that default without writing it into the item.
  */
-function renderScalar(id: string, descriptor: ServiceProperty, value: unknown, onChange: (next: unknown) => void, envKeys: string[] | undefined, disabled: boolean | undefined, label?: string): ReactElement {
+function renderScalar(id: string, descriptor: ServiceProperty, value: unknown, onChange: (next: unknown) => void, disabled: boolean | undefined, label?: string): ReactElement {
 	const type = typeof descriptor.type === 'string' ? descriptor.type : 'string';
 	const absent = value === undefined || value === null;
 	const shown = absent ? descriptor.default : value;
@@ -282,5 +280,5 @@ function renderScalar(id: string, descriptor: ServiceProperty, value: unknown, o
 		return <BooleanWidget id={id} value={shown === true} ghost={absent} onChange={onChange} disabled={disabled} required={required} label={label} />;
 	}
 	const numeric = type === 'number' || type === 'integer';
-	return <TextWidget id={id} type={numeric ? type : 'string'} stored={value} defaultValue={descriptor.default} onChange={onChange} multiline={descriptor.format === 'textarea'} secret={isFlagged(descriptor, 'secret')} envKeys={envKeys} disabled={disabled} required={required} label={label} placeholder={typeof descriptor.placeholder === 'string' ? descriptor.placeholder : undefined} />;
+	return <TextWidget id={id} type={numeric ? type : 'string'} stored={value} defaultValue={descriptor.default} onChange={onChange} multiline={descriptor.format === 'textarea'} secret={isFlagged(descriptor, 'secret')} disabled={disabled} required={required} label={label} placeholder={typeof descriptor.placeholder === 'string' ? descriptor.placeholder : undefined} />;
 }

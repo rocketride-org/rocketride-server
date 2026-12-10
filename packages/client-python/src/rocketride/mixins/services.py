@@ -127,10 +127,9 @@ class ServicesMixin(DAPClient):
             config: The component's config block. Defaults to empty.
 
         Returns:
-            ``{'provider', 'resolved', 'paths', 'params', 'paramKeys', 'envKeys'}``:
+            ``{'provider', 'resolved', 'paths', 'params', 'paramKeys'}``:
             the resolved values by key, each key's stored path, the node's
-            parameter descriptors, the keys that are per-call parameters and
-            the keys the caller's environment fills at run time.
+            parameter descriptors and the keys that are per-call parameters.
 
         Raises:
             ValueError: If provider is empty.

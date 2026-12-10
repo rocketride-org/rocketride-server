@@ -335,10 +335,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 						settingsOps.setOpenArgs({
 							focus: typeof args[0] === 'string' ? args[0] : undefined,
 							authError: typeof args[1] === 'string' ? args[1] : undefined,
-							// The pre-run env gate's missing keys (focus 'environment').
-							// setOpenArgs replaces WHOLE args each open, so a plain
-							// open clears a previous gate by construction.
-							envPrefill: Array.isArray(args[2]) ? (args[2] as string[]) : undefined,
 						});
 						settingsOps.pageOpened('settings');
 					},
@@ -415,8 +411,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					})
 				);
 				// (The standalone Environment page is gone — Environment Variables
-				// is a Settings section; the pre-run env gate's keys ride the
-				// Settings open args, replaced on every open.)
+				// is a Settings section.)
 				// Dev tools: the tool panels (MF host webviews) + the modules
 				// flow's details page (README + Install/Remove — Remove also
 				// closes the tool's open panel). Each registers its own command.

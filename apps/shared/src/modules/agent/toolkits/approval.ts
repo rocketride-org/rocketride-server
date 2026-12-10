@@ -427,7 +427,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'account.getProfile': never(ACCOUNT_DETAILS),
 	'account.getEnv': never('use account.getEnvironmentKeys for the names; credentials come from Agent Connections (a node with a credentials block takes no key)'),
 	'account.createKey': never('ask the user to create API keys in their settings'),
-	'account.setDevTeam': ask(async ([teamId], n) => ({ title: `Make team ${await n.team(teamId)} your home team`, detail: 'It moves to the front of your team order: dev runs bill to it and use its environment, and the workspace reloads.' })),
+	'account.setDevTeam': ask(async ([teamId], n) => ({ title: `Make team ${await n.team(teamId)} your home team`, detail: 'It moves to the front of your team order: dev runs bill to it, and the workspace reloads.' })),
 	'account.updateProfile': never(ACCOUNT),
 	'account.setDefaultOrg': never(ACCOUNT),
 	'account.deleteAccount': never(ACCOUNT),

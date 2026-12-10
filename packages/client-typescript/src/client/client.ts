@@ -766,9 +766,11 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * `config.env` is copied as the configured environment map when provided;
 	 * otherwise Node.js values are copied from `process.env`. The two maps are not merged.
-	 * `config.uri` overrides `ROCKETRIDE_URI`; `config.auth` supplies the fallback
-	 * credential used when `login()` receives no credential and the configured environment
-	 * has no `ROCKETRIDE_APIKEY`.
+	 * The map is read only for the client's own connection (`ROCKETRIDE_URI`,
+	 * `ROCKETRIDE_APIKEY`); nothing from it is sent to a run. `config.uri` overrides
+	 * `ROCKETRIDE_URI`; `config.auth` supplies the fallback credential used when
+	 * `login()` receives no credential and the configured environment has no
+	 * `ROCKETRIDE_APIKEY`.
 	 *
 	 * The client does not load `.env` files; load them into `process.env` before construction
 	 * (for example, start Node with `--env-file=.env`).
@@ -777,7 +779,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param config.auth - Optional initial API key; `login()` can also use
 	 *   `ROCKETRIDE_APIKEY` from the configured environment
 	 * @param config.uri - Server URI (default: CONST_DEFAULT_WEB_CLOUD)
-	 * @param config.env - Environment variables dictionary for configuration and substitution
+	 * @param config.env - Environment variables dictionary for the client's own connection
 	 * @param config.onEvent - Callback for server events
 	 * @param config.onConnected - Callback when connection is established
 	 * @param config.onDisconnected - Callback when connection is lost
@@ -800,8 +802,7 @@ export class RocketRideClient extends DAPClient {
 	 * const client = new RocketRideClient({
 	 *   env: {
 	 *     ROCKETRIDE_APIKEY: 'your-api-key',
-	 *     ROCKETRIDE_URI: 'wss://your-server.com',
-	 *     ROCKETRIDE_PROJECT_ID: 'my-project'
+	 *     ROCKETRIDE_URI: 'wss://your-server.com'
 	 *   }
 	 * });
 	 * ```
@@ -1663,13 +1664,13 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
-	 * Update the environment variables used for pipeline substitution.
+	 * Update the environment variables the client reads for its own connection.
 	 *
 	 * Replaces the client's env dictionary (seeded from `config.env` or, in
-	 * Node, from `process.env`) with a copy of the given map. {@link use} reads
-	 * it to build the `ROCKETRIDE_*` substitution env sent with the pipeline.
-	 * `login()` also consults `ROCKETRIDE_APIKEY` from it when no explicit
-	 * credential is supplied. Mirrors the Python SDK's `set_env`.
+	 * Node, from `process.env`) with a copy of the given map. `login()`
+	 * consults `ROCKETRIDE_APIKEY` from it when no explicit credential is
+	 * supplied. Nothing from it is sent to a run. Mirrors the Python SDK's
+	 * `set_env`.
 	 *
 	 * @param env - The new environment map; copied, so later caller-side
 	 *   mutations have no effect.
@@ -1735,29 +1736,6 @@ export class RocketRideClient extends DAPClient {
 			readFile: (path: string, encoding: string) => Promise<string>;
 			stat: (path: string) => Promise<{ size: number }>;
 		};
-	}
-
-	/**
-	 * The environment a spec call sends: the client's `ROCKETRIDE_*` values
-	 * with the per-call values laid over them. `use()`, a spec `submit()`
-	 * and `restart()` all send it. A restart keeps the client's own values
-	 * only: a one-off value passed to an earlier `use()` or `submit()` is
-	 * not kept, so pass it to `restart({ env })` again.
-	 *
-	 * @param env - Unfiltered per-call values merged over the filtered client environment.
-	 * @returns The environment map to send (empty when there is nothing to send).
-	 */
-	private _rocketEnv(env?: Record<string, string>): Record<string, string> {
-		// Only the ROCKETRIDE_* entries of _env (seeded by config.env/process.env
-		// or replaced by setEnv) go: the rest of the process environment is not the server's
-		const rocketEnv: Record<string, string> = {};
-		for (const [k, v] of Object.entries(this._env)) {
-			if (k.startsWith('ROCKETRIDE_')) rocketEnv[k] = v;
-		}
-
-		// The per-call values win over the client's own
-		if (env) Object.assign(rocketEnv, env);
-		return rocketEnv;
 	}
 
 	// ============================================================================
@@ -1842,8 +1820,9 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Start an RocketRide pipeline for processing data.
 	 *
-	 * This method loads a pipeline configuration and sends the client's configured
-	 * `ROCKETRIDE_*` values plus any per-use overrides to the server for substitution.
+	 * This method loads a pipeline configuration and sends it to the server. No
+	 * environment values go with it: no pipeline takes a `${...}` placeholder
+	 * (validate and every start refuse one).
 	 *
 	 * When loading from a file via `filepath`, the client automatically unwraps `.pipe` files
 	 * that use the `{ "pipeline": { ... } }` wrapper format. If the file contains a top-level
@@ -1935,15 +1914,13 @@ export class RocketRideClient extends DAPClient {
 			pipelineTraceLevel?: PipelineTraceLevel;
 			/** Optional display name for the task (e.g. shown in dashboard). */
 			name?: string;
-			/** Unfiltered per-use values merged over the filtered `ROCKETRIDE_*` client environment. */
-			env?: Record<string, string>;
 			/** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
 			appId?: string;
 			/** An app's own pipe, by reference, in place of `pipeline`/`filepath`: the server loads it from a version of the app it serves you. */
 			app?: AppPipeRef;
 		} = {}
 	): Promise<Record<string, unknown> & { token: string }> {
-		const { token, filepath, pipeline, source, threads, useExisting, args, ttl, pipelineTraceLevel, name, env, appId, app } = options;
+		const { token, filepath, pipeline, source, threads, useExisting, args, ttl, pipelineTraceLevel, name, appId, app } = options;
 
 		// Validate required parameters
 		if (app !== undefined) {
@@ -2015,12 +1992,6 @@ export class RocketRideClient extends DAPClient {
 		if (appId !== undefined) {
 			arguments_.appId = appId;
 		}
-		// The client's ROCKETRIDE_* values with the per-use overrides on top
-		// (the same map restart() sends, so a restart keeps them)
-		const rocketEnv = this._rocketEnv(env);
-		if (Object.keys(rocketEnv).length > 0) {
-			arguments_.env = rocketEnv;
-		}
 		// Derive display name from filepath if not explicitly provided
 		const nameSource = filepath ?? app?.pipe;
 		const effectiveName = name ?? (nameSource ? nameSource.replace(/^.*[\\/]/, '').replace(/\.pipe(?:\.json)?$/, '') : undefined);
@@ -2067,7 +2038,7 @@ export class RocketRideClient extends DAPClient {
 	 * is REQUIRED on a spec call (`invalid_argument` naming the field).
 	 *
 	 * The pipeline stays up after the call and expires on its idle ttl.
-	 * `threads`/`args`/`env`/`ttl`/`appId` apply to spec calls only; a name call
+	 * `threads`/`args`/`ttl`/`appId` apply to spec calls only; a name call
 	 * ignores them and lists them in `ignored`. `appId` names the app a spec is
 	 * run for, exactly as on `use()`: attribution only, the server runs the
 	 * spec in the app's namespace and stamps the usage with it; a named
@@ -2096,7 +2067,6 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.threads - Engine threads (spec calls only)
 	 * @param options.args - Engine arguments (spec calls only)
 	 * @param options.ttl - Idle ttl in seconds (spec calls only)
-	 * @param options.env - `ROCKETRIDE_*` overrides (spec calls only)
 	 * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
 	 * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
@@ -2123,7 +2093,6 @@ export class RocketRideClient extends DAPClient {
 			threads?: number;
 			args?: string[];
 			ttl?: number;
-			env?: Record<string, string>;
 			pipelineTraceLevel?: PipelineTraceLevel;
 			/** The app the spec is run for (`developerId.slug`); spec calls only, a name call lists it in `ignored`. */
 			appId?: string;
@@ -2133,7 +2102,7 @@ export class RocketRideClient extends DAPClient {
 	): Promise<SUBMIT_RESULT> {
 		// Step 0: the retired team option, from an untyped caller, is refused before any request
 		refuseTeamOption((options as Record<string, unknown>).team);
-		const { name, pipeline, filepath, source, params, objinfo, mimetype, onSSE, threads, args, ttl, env, pipelineTraceLevel, appId, app } = options;
+		const { name, pipeline, filepath, source, params, objinfo, mimetype, onSSE, threads, args, ttl, pipelineTraceLevel, appId, app } = options;
 
 		// Step 1: exactly one of name / pipeline / filepath / app
 		if ([name, pipeline, filepath, app].filter((value) => value !== undefined).length !== 1) {
@@ -2167,13 +2136,6 @@ export class RocketRideClient extends DAPClient {
 		const optional: Record<string, unknown> = { source, params, objinfo, mimetype, threads, args, ttl, pipelineTraceLevel, appId };
 		for (const [key, value] of Object.entries(optional)) {
 			if (value !== undefined) arguments_[key] = value;
-		}
-		// A spec call sends the map use() and restart() send (the client's
-		// ROCKETRIDE_* values, the per-call ones on top); a name call sends
-		// only an explicit env, which the server lists in `ignored`
-		const rocketEnv = name === undefined ? this._rocketEnv(env) : { ...(env ?? {}) };
-		if (Object.keys(rocketEnv).length > 0) {
-			arguments_.env = rocketEnv;
 		}
 
 		// Step 3: inline in one request, unless the SDK must stream
@@ -2255,23 +2217,17 @@ export class RocketRideClient extends DAPClient {
 	 * open finish on what they opened on. The IDEs' Restart action is this
 	 * call (Play is `use()`).
 	 *
-	 * Your own dev run restarts with the environment `use()` sends: the
-	 * client's `ROCKETRIDE_*` values with `options.env` laid over them, the
-	 * top layer of its environment chain. A one-off value passed to an
-	 * earlier `use()` or `submit()` is not kept: pass it in `options.env`
-	 * again, where it keeps its precedence. A team's DEPLOYED run (`teamId`)
-	 * takes no caller environment: the client's values are not sent for it,
-	 * and an `env` passed is forwarded as given and not applied.
+	 * No environment values go with a restart: the pipeline carries its own
+	 * settings, and the client's environment is read only for its own connection.
 	 *
 	 * @param options.token - The existing control id. Optional in the type, as it was in SDK 1.x, where the server looked the run up; a restart now needs it, so a call without one throws before anything is sent. Resolve it with `getTaskToken()` first when you hold only project/source.
 	 * @param options.projectId - The project identifier.
 	 * @param options.source - The source component identifier.
 	 * @param options.pipeline - The pipeline configuration to restart with.
 	 * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
-	 * @param options.env - `ROCKETRIDE_*` overrides laid over the client's own values, as `use()` takes them (your own dev run only).
 	 * @throws Error when `options.token` is missing or empty.
 	 */
-	async restart(options: { token?: string; projectId: string; source: string; pipeline: Record<string, unknown>; teamId?: string; env?: Record<string, string> }): Promise<void> {
+	async restart(options: { token?: string; projectId: string; source: string; pipeline: Record<string, unknown>; teamId?: string }): Promise<void> {
 		// Step 1: the type keeps `token` optional so code written for SDK 1.x
 		// compiles; the server no longer resolves the run from project/source,
 		// so a missing id is refused here with the way to get one
@@ -2279,14 +2235,7 @@ export class RocketRideClient extends DAPClient {
 			throw new Error('restart() needs the control id in options.token: read it with getTaskToken({ projectId, source }) first');
 		}
 
-		// Step 2: the environment use() sends: the client's own values, with
-		// this call's env over them (a one-off value an earlier use() carried
-		// is not kept unless passed again here). A team's deployed run is not
-		// a spec control: the server keeps no caller environment for it, so
-		// only an explicit env goes, as submit() sends for a name
-		const rocketEnv = options.teamId ? { ...(options.env ?? {}) } : this._rocketEnv(options.env);
-
-		// Step 3: one round-trip; the server puts the pipeline on the same
+		// Step 2: one round-trip; the server puts the pipeline on the same
 		// control, so there is nothing to return
 		try {
 			await this.call('restart', {
@@ -2295,7 +2244,6 @@ export class RocketRideClient extends DAPClient {
 				source: options.source,
 				pipeline: options.pipeline,
 				...(options.teamId ? { teamId: options.teamId } : {}),
-				...(Object.keys(rocketEnv).length > 0 ? { env: rocketEnv } : {}),
 			});
 		} catch (err) {
 			const errorMsg = err instanceof Error ? err.message : String(err);
@@ -2366,8 +2314,7 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Returns the unresolved pipeline for a running task.
 	 *
-	 * The pipeline is returned exactly as stored — ${ROCKETRIDE_*} placeholders are
-	 * NOT substituted, so no secrets are included in the response.
+	 * The pipeline is returned exactly as stored.
 	 *
 	 * @param token - The control id returned by {@link getTaskToken} or a `use()` result.
 	 * A run of another organization's published pipeline is refused: only the

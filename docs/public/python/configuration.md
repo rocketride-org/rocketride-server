@@ -24,7 +24,7 @@ client = RocketRideClient(
 | --- | --- | --- | --- |
 | `uri` | `str` | RocketRide Cloud (`https://api.rocketride.ai`) | Server URI. Falls back to `ROCKETRIDE_URI` from the environment, then to the Cloud endpoint. See [URI scheme](/clients/python/connection#uri-scheme). |
 | `auth` | `str` | `None` | API key. Falls back to `ROCKETRIDE_APIKEY`. Omitting it leaves the client unauthenticated until [`connect(credential)`](/clients/python/connection) or `login()` supplies one. |
-| `env` | `dict` | — | Override the environment map used for `${ROCKETRIDE_*}` substitution and credential lookup. If omitted, the client copies `os.environ` and then merges `.env` underneath it — **process environment wins** over `.env` values. |
+| `env` | `dict` | — | Override the environment map the client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from, for its own connection only; nothing from it is sent to a run. If omitted, the client copies `os.environ` and then merges `.env` underneath it — **process environment wins** over `.env` values. |
 | `module` | `str` | `CLIENT-0`, `CLIENT-1`, … | Client name for logging. |
 | `request_timeout` | `float` | — | Default timeout in **ms** for DAP requests. Prevents a single call from hanging. |
 | `max_retry_time` | `float` | — | Deprecated: accepted but **ignored** — reconnection never gives up. See [Reconnection](#reconnection). |
@@ -89,8 +89,11 @@ stops retrying so the app can fix credentials and call `connect()` again.
 | `ROCKETRIDE_APIKEY` | API key for authentication |
 | `ROCKETRIDE_TOKEN` | User token, accepted by the [CLI](/connect/cli) as an alternative credential |
 
-The same map drives `${ROCKETRIDE_*}` substitution inside pipeline configs: the raw
-pipeline is sent to the server, which resolves variables from its merged environment.
+The client reads these (and `.env`) only for its own connection; nothing from them is
+sent to a run. No pipeline takes a `${...}` placeholder: validate and every start refuse
+one. A secret is the node's connection (Settings > Agent Connections), any other value
+is written in the node's setting, and a per-request value is a
+[pipeline parameter](/clients/python/pipelines).
 
 ## Timeouts
 

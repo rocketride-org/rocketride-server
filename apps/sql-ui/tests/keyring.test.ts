@@ -803,7 +803,7 @@ describe('the temp pipeline\'s connection choice', () => {
 
 	it('refuses a start that attaches to the previous settings again, running nothing against them', async () => {
 		const conn: DirectConnection = { id: 'c16', name: 'Stuck', mode: 'direct', provider: 'db_postgres', config: { database: 'new' }, connectionId: 'conn-k1' };
-		const { client, calls } = recordingClient([['pipeline'], ['env']]);
+		const { client, calls } = recordingClient([['pipeline'], ['pipeline']]);
 		await assert.rejects(resolveEndpoint(client, conn), /Stuck is still running with its previous settings and could not be restarted with the new ones: close every query tab using it and open it again/);
 
 		// One restart, never a second; the second control is stopped too, and no endpoint holds either

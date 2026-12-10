@@ -91,8 +91,8 @@ test('validateLeafValue mirrors the server rules', () => {
 	assert.equal(validateLeafValue({ type: 'string', enum: [['a', 'A'], ['b', 'B']] }, 'c'), 'must be one of a, b');
 	assert.equal(validateLeafValue({ type: 'array', minItems: 1 }, []), 'must have at least 1 items');
 	assert.equal(validateLeafValue({ type: 'array', item: { type: 'integer', minimum: 0 } }, [1, -1]), 'item 2 must be >= 0');
-	// A placeholder is typed only once expanded; unchecked types pass
-	assert.equal(validateLeafValue({ type: 'integer' }, '${ROCKETRIDE_PORT}'), null);
+	// A ${...} value is checked as written, like any other (no pipeline takes a placeholder); unchecked types pass
+	assert.notEqual(validateLeafValue({ type: 'integer' }, '${ROCKETRIDE_PORT}'), null);
 	assert.equal(validateLeafValue({ type: 'oauth2', required: true }, undefined), null);
 });
 
@@ -144,9 +144,9 @@ test('a value its pattern refuses is refused, in the words the engine refuses it
 	// while a secret pasted into the wrong field must not be
 	assert.equal(validateLeafValue(leaf, 'no-colon-at-the-end'), 'must have the form ^[A-Za-z0-9:_-]{0,127}:$');
 	assert.equal(validateLeafValue(leaf, 'tenant:'), null);
-	// Empty is absence, and a placeholder is typed only once expanded: neither is a form problem
+	// Empty is absence, not a form problem; a ${...} value is checked as written, like any other
 	assert.equal(validateLeafValue(leaf, ''), null);
-	assert.equal(validateLeafValue(leaf, '${ROCKETRIDE_PREFIX}'), null);
+	assert.equal(validateLeafValue(leaf, '${ROCKETRIDE_PREFIX}'), 'must have the form ^[A-Za-z0-9:_-]{0,127}:$');
 });
 
 test('the pattern is read with the u flag, so a character beyond the BMP is one character', () => {

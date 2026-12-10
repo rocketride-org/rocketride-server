@@ -121,16 +121,20 @@ def test_over_the_inline_limit_streams(monkeypatch):
     assert 'data' not in client.calls[0][1] and len(client.sent) == 1
 
 
-def test_a_spec_call_sends_the_rocketride_env_and_no_change_policy():
-    """A spec call carries the spec and the env; there is no on_change (a changed spec is a new control)."""
+def test_a_spec_call_sends_no_env_and_no_change_policy():
+    """A spec call carries the spec and no env; there is no on_change (a changed spec is a new control)."""
     client = _Client()
     _run(client.submit(pipeline={'schema': 2, 'components': [], 'project_id': 'docBrain'}, pipeline_trace_level='full'))
     arguments = client.calls[0][1]
     assert arguments['pipelineTraceLevel'] == 'full' and 'onChange' not in arguments
-    assert arguments['env'] == {'ROCKETRIDE_TONE': 'dry'}
+    assert 'env' not in arguments  # the client's env is for its own connection only
 
     with pytest.raises(TypeError):
         _run(client.submit(pipeline={'schema': 2, 'components': [], 'project_id': 'docBrain'}, on_change='auto'))
+    with pytest.raises(TypeError):
+        _run(
+            client.submit(pipeline={'schema': 2, 'components': [], 'project_id': 'docBrain'}, env={'ROCKETRIDE_A': 'a'})
+        )
 
 
 def test_a_streamed_payload_is_sent_on_the_control_id_the_server_answered():

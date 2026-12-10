@@ -177,8 +177,9 @@ class RocketRideClientConfig(TypedDict, total=False):
     auth: str  # API authentication key or token
     uri: str  # Server URI (will be converted to WebSocket URI automatically)
 
-    # Environment variables for pipeline config substitution.
-    # If not provided, loads values from `.env`.
+    # Environment variables for the client's own connection (ROCKETRIDE_URI,
+    # ROCKETRIDE_APIKEY); nothing from it is sent to a run.
+    # If not provided, uses os.environ and loads values from `.env`.
     env: dict[str, str]
 
     # Callbacks

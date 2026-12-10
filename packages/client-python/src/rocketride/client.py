@@ -149,7 +149,9 @@ class RocketRideClient(
                 Optional; uses ROCKETRIDE_URI from env or .env if empty.
             auth: Your API key or access token. Optional; uses ROCKETRIDE_APIKEY from env or .env if empty.
             **kwargs: Additional options:
-                - env: Dictionary of environment variables to use instead of os.environ
+                - env: Dictionary of environment variables to use instead of os.environ and
+                    .env, read only for the client's own connection (ROCKETRIDE_URI,
+                    ROCKETRIDE_APIKEY); nothing from it is sent to a run
                 - module: Custom module name for client identification
                 - ws_path: Custom WebSocket path override (default: '/task/service').
                     Use '/models' for the model server.
@@ -505,9 +507,7 @@ class RocketRideClient(
         """
         Retrieve the unresolved pipeline for a running task.
 
-        The pipeline is returned exactly as stored on the task —
-        ``${ROCKETRIDE_*}`` placeholders are NOT substituted, so no secrets
-        are included in the response.
+        The pipeline is returned exactly as stored on the task.
 
         Args:
             token: The control id returned by :meth:`get_task_token`.
