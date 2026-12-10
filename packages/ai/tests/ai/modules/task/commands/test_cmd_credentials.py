@@ -4559,7 +4559,8 @@ class _LiveServer:
         self.fail = fail
         self.changes: List[Dict[str, Any]] = []
 
-    def connection_changed(self, row_id, *, revoked, may_see):
+    def connection_changed(self, row_id, *_, revoked, may_see):
+        # Any positional after the row is taken and not read, so these cases run on a server of either call shape
         self.changes.append(
             {
                 'row_id': row_id,
