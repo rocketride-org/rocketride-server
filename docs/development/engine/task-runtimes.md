@@ -256,8 +256,11 @@ Under `docker` and `k8s` the builder does three more things:
   refused. That checks what the daemon says it runs, not which machine it
   is on: another machine's Docker Desktop passes, and its image is not the
   one the local cluster runs, so keep the CLI's context on this machine's
-  Docker Desktop (`docker context ls`). Each stops at the first missing
-  piece and says how to add it. `container:test` also stops when the
+  Docker Desktop (`docker context ls`). The check ignores `DOCKER_HOST` and
+  `DOCKER_CONTEXT`, from the shell or the project `.env`: an image built
+  while one of them names another daemon is not the one checked, so build
+  with them unset. Each stops at the first missing piece and says how to
+  add it. `container:test` also stops when the
   engine would run the tasks in another image or on another daemon than the
   ones it built with:
   a `RR_DOCKER_IMAGE` of another image, or a `DOCKER_HOST` or
