@@ -125,6 +125,11 @@ class TestMediaDescriptorPayload {
         assertTrue(sent.get(4).contains("\"stream_index\":1"), sent.get(4));
     }
 
+    /**
+     * A green-only pin on the sharing: see ``nestedOf``. The red for the defect this fixes is
+     * in test_embedded_media_join.py, which parses a document whose media sits inside an
+     * embedded package and reads the lane's numbers at the receiving end.
+     */
     @Test
     void a_document_inside_the_one_being_parsed_keeps_counting_rather_than_restarting() throws Exception {
         // ONE engine object, two processors: the one TikaApi makes for the document, and
@@ -169,27 +174,21 @@ class TestMediaDescriptorPayload {
     /**
      * A processor for a document found inside another, built as ``processStream`` builds it.
      *
-     * The constructor is DISCOVERED, not demanded: asking for one by signature would throw
-     * NoSuchMethodException on a version that has none, and a case that cannot run on the old
-     * code has not tested anything. So the case asserts that a constructor taking a counting
-     * map EXISTS - that is the mechanism - and fails on its own assertion when it does not.
+     * This case is a GREEN-ONLY PIN, deliberately. It asks for the sharing constructor by
+     * signature, so on a version that has none it errors rather than failing an assertion -
+     * and that is the honest state of it: what a unit case can reach here is the mechanism,
+     * not the defect. Reaching around the missing constructor would only test the reach-around.
+     * The defect's own red comes from the integration case, where a document with media
+     * inside an embedded package is parsed for real and the lane's numbers are read at the
+     * far end (test_embedded_media_join.py).
      */
     private static EmbeddedContentExtractor.EmbeddedContentProcessor nestedOf(
             EmbeddedContentExtractor.EmbeddedContentProcessor parent, String containerMime) throws Exception {
-        java.lang.reflect.Constructor<?> made = null;
-        for (java.lang.reflect.Constructor<?> candidate
-                : EmbeddedContentExtractor.EmbeddedContentProcessor.class.getDeclaredConstructors()) {
-            Class<?>[] types = candidate.getParameterTypes();
-            if (types.length == 4 && types[3].isAssignableFrom(java.util.HashMap.class))
-                made = candidate;
-        }
-        assertNotNull(made,
-                "EmbeddedContentProcessor has no constructor that shares a counting map, so a document "
-                + "found inside the one being parsed counts its media from 0 again and the object's "
-                + "second picture arrives as another first");
+        java.lang.reflect.Constructor<EmbeddedContentExtractor.EmbeddedContentProcessor> made =
+                EmbeddedContentExtractor.EmbeddedContentProcessor.class.getDeclaredConstructor(
+                        long.class, String.class, long.class, java.util.Map.class);
         made.setAccessible(true);
-        return (EmbeddedContentExtractor.EmbeddedContentProcessor)
-                made.newInstance(0L, containerMime, 0L, countsOf(parent));
+        return made.newInstance(0L, containerMime, 0L, countsOf(parent));
     }
 
     /** The processor's own counter, which is private: reached as the funnel reaches it. */
