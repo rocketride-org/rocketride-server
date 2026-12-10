@@ -122,8 +122,8 @@ whatever `RR_SUBPROCESS_ENV` says:
   the folder, and the folder stays until a later server start removes it
   (once it is a day unchanged and its server is gone). Until then, what the
   task wrote there stays on disk. A task in a container or a pod keeps the
-  image's own home, new with each one, and gets none of the cache paths
-  below (see [Tasks in containers](/operate/self-hosting/task-containers)).
+  image's own home and `/tmp`, new with each one, and gets none of the cache
+  paths below (see [Tasks in containers](/operate/self-hosting/task-containers)).
   The model and package caches keep the engine's locations, so a task
   finds the models and wheels earlier launches downloaded: `HF_HOME`,
   `TORCH_HOME`, `NLTK_DATA`, `EASYOCR_MODULE_PATH`, `DOCTR_CACHE_DIR`,
