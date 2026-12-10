@@ -65,11 +65,7 @@ Error IBaseInstance::mapId(TextView idStr, std::unordered_set<Text> &mappedIds) 
     }
 
     const auto &granteeType = grantee->second.granteeType;
-#if ROCKETRIDE_PLAT_WIN
-    auto granteeName = _tr<Utf16>(grantee->second.granteeName);
-#else
-    auto granteeName = grantee->second.granteeName;
-#endif
+    const auto &granteeName = grantee->second.granteeName;
 
     switch (granteeType) {
         case Aws::S3::Model::Type::CanonicalUser:

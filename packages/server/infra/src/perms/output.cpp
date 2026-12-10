@@ -60,13 +60,8 @@ ErrorOr<Text> outputPermission(
                               json::Value value;
                               value["groupId"] = group.id;
                               value["local"] = group.local ? true : false;
-#if ROCKETRIDE_PLAT_WIN
-                              value["authority"] = _tr<Text>(group.authority);
-                              value["name"] = _tr<Text>(group.name);
-#else
                               value["authority"] = group.authority;
                               value["name"] = group.name;
-#endif
                               value["memberIds"] = json::Value(json::arrayValue);
                               for (auto groupId : group.memberIds) {
                                   value["memberIds"].append(_tr<Text>(groupId));
@@ -80,14 +75,8 @@ ErrorOr<Text> outputPermission(
                               json::Value value;
                               value["userId"] = user.id;
                               value["local"] = user.local ? true : false;
-#if ROCKETRIDE_PLAT_WIN
-                              value["authority"] = _tr<Text>(user.authority);
-                              value["name"] = _tr<Text>(user.name);
-#else
-
                               value["authority"] = user.authority;
                               value["name"] = user.name;
-#endif
                               _tsbo(line, {Format::NOFAIL | Format::APPEND | Format::DOUBLE_DELIMOK, 0, '*'}, 'U',
                                     value.stringify(false), '\n');
                           }},

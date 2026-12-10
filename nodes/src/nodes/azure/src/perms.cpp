@@ -56,12 +56,7 @@ Error IFilterInstance::mapId(TextView idStr, std::unordered_set<Text> &mappedIds
                 MONERR(error, uid.ccode(), "Failed to parse UID", idStr);
                 return {};
             }
-#if ROCKETRIDE_PLAT_WIN
-            auto name = _tr<Utf16>(Text(uid.value()));
-#else
-            auto name = uid.value();
-#endif
-            UserRecord userRecord{.id = idStr, .local = true, .authority = {}, .name = name};
+            UserRecord userRecord{.id = idStr, .local = true, .authority = {}, .name = Text(uid.value())};
             endpoint.permissionInfo.add(userRecord);
             return {};
         }
@@ -72,12 +67,7 @@ Error IFilterInstance::mapId(TextView idStr, std::unordered_set<Text> &mappedIds
                 MONERR(error, gid.ccode(), "Failed to parse GID", idStr);
                 return {};
             }
-#if ROCKETRIDE_PLAT_WIN
-            auto name = _tr<Utf16>(Text(gid.value()));
-#else
-            auto name = gid.value();
-#endif
-            GroupRecord group{.id = idStr, .local = true, .authority = {}, .name = name};
+            GroupRecord group{.id = idStr, .local = true, .authority = {}, .name = Text(gid.value())};
 
             endpoint.permissionInfo.add(group);
             return {};

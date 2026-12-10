@@ -461,12 +461,7 @@ bool FilterCallbacks::addUserGroupInfo(Self &self, bool isUser, py::object &id, 
             return true;
         };
 
-        Text idValue;
-#if ROCKETRIDE_PLAT_WIN
-        Utf16 authorityValue, nameValue;
-#else
-        Text authorityValue, nameValue;
-#endif
+        Text idValue, authorityValue, nameValue;
         if (!convertToString("Id", id, idValue) || !convertToString("Authority", authority, authorityValue) ||
             !convertToString("Name", name, nameValue))
             break;

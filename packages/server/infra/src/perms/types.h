@@ -90,22 +90,6 @@ struct Rights {
 };
 
 // Instance permissions objects
-#if ROCKETRIDE_PLAT_WIN
-struct UserRecord {
-    Text id;
-    bool local{};
-    Utf16 authority;
-    Utf16 name;
-};
-
-struct GroupRecord {
-    Text id;
-    bool local{};
-    Utf16 authority;
-    Utf16 name;
-    std::vector<Text> memberIds;
-};
-#else
 struct UserRecord {
     Text id;
     bool local{};
@@ -120,6 +104,5 @@ struct GroupRecord {
     Text name;
     std::vector<Text> memberIds;
 };
-#endif
 
 }  // namespace rocketride::perms

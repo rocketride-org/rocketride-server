@@ -66,8 +66,8 @@ Error permissions::mapId(TextView sidStr, std::unordered_set<Text> &mappedSids,
         // Create a group record
         perms::GroupRecord group{.id = sidStr,
                                  .local = identity->type == perms::WindowsIdentity::Type::typeLocal,
-                                 .authority = identity->domain,
-                                 .name = identity->username};
+                                 .authority = _tr<Text>(identity->domain),
+                                 .name = _tr<Text>(identity->username)};
 
         // Expand the group - Note that the "Domain Users" group will always be
         // empty (see
@@ -90,8 +90,8 @@ Error permissions::mapId(TextView sidStr, std::unordered_set<Text> &mappedSids,
     } else {
         perms::UserRecord userRecord{.id = sidStr,
                                      .local = identity->type == perms::WindowsIdentity::Type::typeLocal,
-                                     .authority = identity->domain,
-                                     .name = identity->username};
+                                     .authority = _tr<Text>(identity->domain),
+                                     .name = _tr<Text>(identity->username)};
         permissionInfo.add(userRecord);
     }
 

@@ -93,15 +93,10 @@ Error IFilterInstance::mapId(TextView id, std::unordered_set<Text> &mappedIds) n
     auto userMail = m_msEmailNode->getUserMailAddress(id);
     if (!userMail) return userMail.ccode();
 
-#if ROCKETRIDE_PLAT_WIN
-    auto name = _tr<Utf16>(Text(userMail.value()));
-#else
-    auto name = userMail.value();
-#endif
     UserRecord userRecord{.id = id,
                           .local = false,
                           .authority = _fmt("microsoft:{}", m_msEmailNode->m_msConfig->m_tenantId),
-                          .name = name};
+                          .name = Text(userMail.value())};
 
     endpoint.permissionInfo.add(userRecord);
     return {};
