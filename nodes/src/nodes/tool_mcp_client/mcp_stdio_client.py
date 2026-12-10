@@ -64,13 +64,12 @@ except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
 #: shows no more than this of any text either, so a longer tail would only be cut again.
 STDERR_LIMIT = 300
 
-#: Characters of stderr kept before the quote is cut: the quote's own and as many again, so a credential label
-#: (``password:``) the final cut would separate from its value is still beside it when the sanitizer reads it
+#: The quote's own characters and as many again: the read of a server's stderr is sized from it
 _STDERR_WINDOW = 2 * STDERR_LIMIT
 
-#: What the error says of stderr whose last :data:`_STDERR_WINDOW` characters hold no line break: the line's start,
+#: What the error says of a read of stderr that began inside a line and holds no line break: the line's start,
 #: and any label in it, is lost, so none of it is quoted
-_STDERR_ONE_LONG_LINE = f'(the end of a line over {_STDERR_WINDOW} characters, not quoted)'
+_STDERR_ONE_LONG_LINE = f'(the end of a line over {4 * _STDERR_WINDOW} bytes, not quoted)'
 
 #: What an exited server's error says of its environment: it inherits none of the engine's variables (no
 #: ROCKETRIDE_* either), so a variable it needs, a RocketRide server's ROCKETRIDE_URI and key included, is set
@@ -118,12 +117,15 @@ def _stderr_file_tail(path: Optional[str], alive: bool) -> str:
 
     The server writes its stderr to a file the client owns (``McpStdioClient.start``), so reading it never waits:
     not on a server that lives on, not on a process it started that holds the file, not on bytes that do not decode.
-    The last :data:`_STDERR_FILE_READ` bytes are read through a handle of their own and decoded with replacement.
-    While the server runs, its last line may be unfinished, stopping inside a token whose head the sanitizer would
-    not recognise alone, so that line is left out. A read that began inside the file, or a tail longer than
-    :data:`_STDERR_WINDOW`, began inside a line, a label perhaps lost with its start: that line is dropped whole,
-    and with no line break left none of it is quoted. What remains goes through the shared provider-message
-    sanitizer whole, once, so a label and its value stay together across a line break, and its end is kept.
+    The last :data:`_STDERR_FILE_READ` bytes are read through a handle of their own and decoded with replacement,
+    and their line ends read as a text pipe gave them (``\\r\\n`` and a bare ``\\r`` as ``\\n``). While the server
+    runs, its last line may be unfinished, stopping inside a token whose head the sanitizer would not recognise
+    alone, so that line is left out. A read that began inside the file began inside a line, whose label may lie
+    before the read: that line is dropped whole, and with no line break left none of it is quoted. Then the whole
+    read goes through the shared provider-message sanitizer, once, before anything is cut, so no cut can part a
+    label from the value it marks; the sanitizer's own bound (:data:`STDERR_LIMIT` characters, the end kept, a word
+    it splits dropped) is the cut. A value whose label lay before the read is over 2,000 characters before the
+    read's end, so the quote never reaches it.
 
     Args:
         path: The server's stderr file, or None when it has none.
@@ -143,20 +145,20 @@ def _stderr_file_tail(path: Optional[str], alive: bool) -> str:
     except OSError:
         return ''
 
+    # Line ends as a text pipe gave them, so a line is no longer here than it reads
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+
     # A running server's unfinished last line is left out
     if alive and not text.endswith('\n'):
         text = text[: text.rfind('\n') + 1]
 
-    # A tail that does not start at the file's start, or is longer than the window, begins inside a line
-    cut = start > 0
-    if len(text) > _STDERR_WINDOW:
-        cut = True
-        text = text[-_STDERR_WINDOW:]
-    if cut:
+    # A read that began inside the file begins inside a line, its label perhaps before the read: dropped whole
+    if start > 0:
         if '\n' not in text:
             return _STDERR_ONE_LONG_LINE
         text = text.split('\n', 1)[1]
 
+    # Masked whole, then cut: the sanitizer's bound is the cut, so no cut comes between a label and its value
     return sanitize_provider_message(text, keep_end=True)
 
 

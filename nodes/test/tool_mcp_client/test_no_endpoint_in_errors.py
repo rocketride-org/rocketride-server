@@ -289,14 +289,44 @@ def test_a_password_in_stderr_stays_masked_wherever_the_quote_starts(stderr):
     assert len(message.split('stderr: ', 1)[1]) <= stdio.STDERR_LIMIT
 
 
-def test_one_line_longer_than_the_window_is_not_quoted():
-    """A window of one line's middle (a quoted secret's tail, say) is not quoted, not even less its first word."""
+def test_one_long_line_is_masked_whole_before_it_is_cut():
+    """A line longer than the quote (a quoted secret, say) is masked with its label in view, then its end quoted."""
     stdio = _module('mcp_stdio_client')
     stderr = 'password: "' + 'hunter2 ' * 100 + '" done'
     message = _exited_with(stderr)
 
     assert 'hunter2' not in message
+    assert len(message.split('stderr: ', 1)[1]) <= stdio.STDERR_LIMIT
+
+
+def test_a_read_that_began_inside_a_line_with_no_line_break_is_not_quoted():
+    """A file whose last bytes read are one line's middle: the line's start, a label perhaps, is lost, so none of it."""
+    stdio = _module('mcp_stdio_client')
+    stderr = 'password: "' + 'hunter2 ' * 400 + '" done'
+    message = _exited_with(stderr)
+
+    assert 'hunter2' not in message
     assert message.split('stderr: ', 1)[1] == stdio._STDERR_ONE_LONG_LINE
+
+
+@pytest.mark.parametrize(
+    'stderr',
+    [
+        # Windows line ends: decoded as they are, they doubled the text's length and pushed the label out
+        b'password:\r\nhunter2\r\n' + b'\r\n' * 290 + b'done',
+        # Bare carriage returns, as some old tools end a line
+        b'password:\rhunter2\r' + b'\r' * 590 + b'done',
+        # Plain line ends, the label just outside the 600 characters a cut once kept: masked first, it stays beside
+        # its value whatever is cut after
+        b'password:\nhunter2\n' + b'\n' * 590 + b'done',
+    ],
+    ids=['crlf', 'bare-cr', 'label-outside-the-old-window'],
+)
+def test_a_label_and_its_value_are_masked_together_however_lines_end_and_wherever_a_cut_falls(stderr):
+    """A label on one line and its value on the next stay together for the sanitizer: no line end or cut parts them."""
+    message = _exited_with(stderr)
+
+    assert 'hunter2' not in message
 
 
 def test_a_server_that_stops_for_a_missing_variable_is_told_where_the_variable_goes():
