@@ -888,6 +888,58 @@ def test_an_asset_under_a_baseline_exclude_is_refused(key, tmp_path):
 
 
 @pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_an_include_entry_with_a_doubled_slash_names_the_clean_path(key, tmp_path):
+    """``apps//clock/dist/icon.png`` names the same file as ``apps/clock/dist/icon.png``.
+
+    The validator accepted the doubled slash, and the explicit-file branch of the selection used the
+    entry's own TEXT as the zip name -- so the zip carried ``apps//clock/dist/icon.png`` while the
+    asset check compared the clean path and reported the icon missing from an app that deploys
+    correctly (the deploy extracts the entry to the canonical path). Read as the clean path, both
+    halves agree: the zip name is canonical and the comparison matches.
+    """
+    folder = _write_app(
+        str(tmp_path),
+        {
+            'id': 'clock',
+            'name': 'Clock',
+            key: 'dist/icon.png',
+            'include': ['apps//clock/dist/icon.png'],
+        },
+    )
+    os.makedirs(os.path.join(folder, 'dist'), exist_ok=True)
+    with open(os.path.join(folder, 'dist', 'icon.png'), 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    packed = _app_pack.pack_app_source(str(tmp_path), 'apps/clock')
+    with zipfile.ZipFile(io.BytesIO(packed.data)) as archive:
+        names = archive.namelist()
+    assert 'apps/clock/dist/icon.png' in names, names
+    assert not any('//' in name for name in names), names
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == key)
+    assert check.ok is True, check.note
+
+
+def test_an_include_entry_that_is_only_slashes_or_absolute_is_still_refused(tmp_path):
+    """Dropping the empty segments must not turn an unusable entry into a usable one.
+
+    ``//`` holds no segment at all and ``/apps/clock`` is an absolute path: the first is refused as
+    empty, the second as absolute, which is why the segments are dropped AFTER those two checks and
+    not before them.
+    """
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', 'include': ['//']})
+    with pytest.raises(ValueError, match='empty entry'):
+        _app_pack.read_include_entries(folder, str(tmp_path))
+
+    other = tmp_path / 'other'
+    other.mkdir()
+    folder = _write_app(str(other), {'id': 'clock', 'name': 'Clock', 'include': ['/apps/clock']})
+    with pytest.raises(ValueError, match='plain workspace-relative path'):
+        _app_pack.read_include_entries(folder, str(other))
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
 def test_an_asset_an_include_entry_brings_into_the_pack_passes(key, tmp_path):
     """An ignored folder that an include entry NAMES is packed, so an asset inside it is not left out.
 

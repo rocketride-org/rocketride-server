@@ -993,6 +993,49 @@ describe('a declared asset is one of the files the pack will carry', () => {
 		expect(check.note).toContain('exists but the pack leaves it out');
 	});
 
+	it.each(['icon', 'readme'] as const)('reads an include entry with a doubled slash as the clean path, for a %s', (key) => {
+		// The validator accepted `apps//clock/...` and the explicit-file branch used the entry's own
+		// TEXT as the zip name, so the zip carried the doubled slash while the asset check compared
+		// the clean path: an asset reported missing from an app that deploys correctly.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', [key]: 'dist/icon.png', include: ['apps//clock/dist/icon.png'] });
+		fs.mkdirSync(path.join(folder, 'dist'), { recursive: true });
+		fs.writeFileSync(path.join(folder, 'dist', 'icon.png'), 'x');
+
+		const names = new AdmZip(Buffer.from(packAppSource(ws, 'apps/clock').data)).getEntries().map((entry) => entry.entryName);
+		expect(names).toContain('apps/clock/dist/icon.png');
+		expect(names.filter((name) => name.includes('//'))).toEqual([]);
+
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === key)!;
+		expect(check.ok).toBe(true);
+	});
+
+	it('still refuses an include entry that is only slashes, or absolute', () => {
+		// Dropping the empty segments must not turn an unusable entry into a usable one: `//` holds
+		// no segment and `/apps/clock` is absolute, which is why they are dropped AFTER those checks.
+		writeApp('apps/clock', { id: 'clock', name: 'Clock', include: ['//'] });
+		expect(verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'include')!.note).toContain('empty entry');
+		writeApp('apps/clock', { id: 'clock', name: 'Clock', include: ['/apps/clock'] });
+		expect(verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'include')!.note).toContain('plain workspace-relative path');
+	});
+
+	it.each([32768, 200000])('verifies a declaration with %i interior spaces without rescanning it', (run) => {
+		// The strip set used to be a regex whose trailing alternative had no start anchor, so it was
+		// retried from every interior space: the review measured 2 s at 32,768. The endpoint scan
+		// reads each end once. The bound is 1 s, which the scan beats by orders of magnitude and the
+		// regex missed at the smaller size alone.
+		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', icon: `  a${' '.repeat(run)}b  ` });
+		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
+
+		const began = Date.now();
+		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'icon')!;
+		const took = Date.now() - began;
+
+		// The declared name is not a file, which is not what this case is about: the time is
+		expect(check.ok).toBe(false);
+		expect(check.note).toContain('does not exist in the app folder');
+		expect(took).toBeLessThan(1000);
+	});
+
 	it.each(['icon', 'readme'] as const)('still passes a %s an include entry brings into the pack', (key) => {
 		// A named pack root wins over a rule that would exclude it, so the pack carries
 		// apps/clock/assets/icon.png even though the app folder's own walk drops it. Asking the app
