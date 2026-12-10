@@ -329,6 +329,30 @@ def test_a_connection_with_its_own_ca_verifies_every_call_against_it_and_the_ope
     assert not bundle.exists() and control.ca_bundle is None and control.ca_pem == ''
 
 
+def test_a_ca_file_that_cannot_be_written_fails_the_start_and_is_not_left_behind(node_modules, monkeypatch, tmp_path):
+    _http_client, iglobal, _iinstance = node_modules
+    _outbound_stand_in(monkeypatch)
+    real = iglobal.tempfile.NamedTemporaryFile
+    created: list = []
+
+    def full_disk(*args, **kwargs):
+        """A real file on disk whose write fails, as on a full disk."""
+        out = real(*args, dir=tmp_path, **kwargs)
+        created.append(Path(out.name))
+
+        def write(text):
+            raise OSError(28, 'No space left on device')
+
+        out.write = write
+        return out
+
+    monkeypatch.setattr(iglobal.tempfile, 'NamedTemporaryFile', full_disk)
+    with pytest.raises(OSError, match='No space left on device'):
+        _connected(monkeypatch, iglobal, {**CONNECTION, 'caCertificate': CA_PEM})
+    # The start failed, so no endGlobal runs: the node removed the file it created itself
+    assert len(created) == 1 and not created[0].exists()
+
+
 def test_a_connection_with_no_ca_and_every_other_mode_verify_as_before(node_modules, monkeypatch):
     http_client, iglobal, iinstance = node_modules
     outbound = _outbound_stand_in(monkeypatch)
