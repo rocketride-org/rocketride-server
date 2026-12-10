@@ -207,6 +207,7 @@ class TASK_METRICS(BaseModel):
     - CPU Utilization: Percentage (0-100%, normalized per-process)
     - CPU Memory: Megabytes (MB, process RAM usage)
     - GPU Memory: Megabytes (MB, process VRAM usage)
+    - GPU Utilization: Percentage (0-100%, the device's own, absent when there is no reading)
     """
 
     # Current snapshot
@@ -215,6 +216,13 @@ class TASK_METRICS(BaseModel):
     )
     cpu_memory_mb: float = Field(default=0.0, description='Current CPU memory (RAM) usage in megabytes (per-process)')
     gpu_memory_mb: float = Field(default=0.0, description='Current GPU memory (VRAM) usage in megabytes (per-process)')
+    gpu_percent: Optional[float] = Field(
+        default=None,
+        description='Current GPU utilization percentage (0-100), or absent. It is the utilization of the '
+        'GPU the task was found running on, which is what NVML reports: a percentage belongs to the '
+        'device, not to one process. Absent when the host has no GPU, when nothing of this task is on a '
+        'GPU, or when the driver reports no utilization -- never 0, which would read as an idle GPU',
+    )
 
     # Peak values
     peak_cpu_percent: float = Field(default=0.0, description='Peak CPU utilization percentage during task execution')
