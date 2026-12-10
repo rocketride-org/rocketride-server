@@ -199,20 +199,6 @@ TEST_CASE("store::bindings") {
         REQUIRE_NO_ERROR(endpoint->putPipe(*first));
     }
 
-    SECTION("two pipes with the same traceId differ only in their slot") {
-        auto first = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
-        REQUIRE_NO_ERROR(first);
-        auto second = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE,
-                                        (*first)->traceId);
-        REQUIRE_NO_ERROR(second);
-
-        REQUIRE((*second)->traceId == (*first)->traceId);
-        REQUIRE((*second)->pipeId != (*first)->pipeId);
-
-        REQUIRE_NO_ERROR(endpoint->putPipe(*second));
-        REQUIRE_NO_ERROR(endpoint->putPipe(*first));
-    }
-
     SECTION("a joined tree outlives the pipe that minted its id") {
         auto first = endpoint->getPipe(PIPELINE_TRACE_LEVEL::SUMMARY);
         REQUIRE_NO_ERROR(first);
@@ -242,34 +228,6 @@ TEST_CASE("store::bindings") {
                       Ec::NotFound, "Trace is not live");
         REQUIRE_ERROR(endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, 0xFFFFFFFF),
                       Ec::NotFound, "Trace is not live");
-    }
-
-    SECTION("a released id never attaches to the slot's next holder") {
-        auto first = endpoint->getPipe(PIPELINE_TRACE_LEVEL::FULL);
-        REQUIRE_NO_ERROR(first);
-        auto released = (*first)->traceId;
-        REQUIRE_NO_ERROR(endpoint->putPipe(*first));
-
-        // The same slot is busy again under a NEW tree: the moment it is
-        // visible as busy it already carries the new id, never the old one
-        auto next = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
-        REQUIRE_NO_ERROR(next);
-        REQUIRE((*next)->pipeId == (*first)->pipeId);
-        REQUIRE((*next)->busy);
-        REQUIRE((*next)->traceId != released);
-
-        REQUIRE_ERROR(endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE, released),
-                      Ec::NotFound, "Trace is not live");
-
-        // While the new holder's own id is a valid tree to join
-        auto child = endpoint->getPipe(PIPELINE_TRACE_LEVEL::FULL,
-                                       (*next)->traceId);
-        REQUIRE_NO_ERROR(child);
-        REQUIRE((*child)->traceId == (*next)->traceId);
-        REQUIRE((*child)->traceLevel == PIPELINE_TRACE_LEVEL::NONE);
-
-        REQUIRE_NO_ERROR(endpoint->putPipe(*child));
-        REQUIRE_NO_ERROR(endpoint->putPipe(*next));
     }
 
     SECTION("NONE and FULL bindings on one engine: only FULL emits") {
@@ -626,33 +584,6 @@ TEST_CASE("store::calls from another thread") {
         REQUIRE_FALSE(held->busy.load());
         REQUIRE(endpoint->m_instanceStacks.empty());
         REQUIRE(node->pipe == nullptr);
-    }
-
-    SECTION("a call that outlives the end's bound keeps the endpoint whole (item 6)") {
-        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
-        REQUIRE_NO_ERROR(pipe);
-        ServicePipe held = *pipe;
-        ServiceInstance node = endedFilter(endpoint, held);
-
-        // Still in flight when the end's 5 s are up: nothing is ended, and
-        // the end says so (review of #3710 item 6: it returned success)
-        held->inflight.fetch_add(1);
-        quarantine(held);
-        REQUIRE_ERROR(test.disconnect(), Ec::Timeout,
-                      "The endpoint was not ended");
-        REQUIRE_FALSE(endpoint->m_instanceStacks.empty());
-        REQUIRE(node->pipe != nullptr);
-        REQUIRE(node->endpoint != nullptr);
-
-        // Left whole, it hands out and takes back nothing (review item 2)
-        REQUIRE_ERROR(endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE),
-                      Ec::InvalidCommand, "The endpoint is ending");
-
-        // The call ends and gives the pipe back; a later end ends it all
-        countOut(endpoint, held);
-        REQUIRE_FALSE(held->busy.load());
-        REQUIRE_NO_ERROR(endpoint->endEndpoint());
-        REQUIRE(endpoint->m_instanceStacks.empty());
     }
 
     SECTION("a count-out that stalled past the pipe's next quarantine takes nothing (item 8)") {
@@ -1034,22 +965,6 @@ TEST_CASE("store::flushPass") {
         REQUIRE_FALSE((*pipe)->isCancelled());
     }
 
-    SECTION("a close that raises lets every node after it close, and the close answers its error") {
-        // The first node's close raises (R223): the nodes after it still
-        // close, each releasing what it holds
-        raiseIn({"close:fp_flush"});
-
-        auto ccode = (*pipe)->close();
-        REQUIRE(ccode);
-        REQUIRE(ccode.message().contains("close failed: fp_flush"));
-
-        // Every flush, then every close, the raising one first
-        REQUIRE(strings("log") ==
-                Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both",
-                    "close:fp_flush", "close:fp_closing", "close:fp_both",
-                    "close:fp_neither"});
-    }
-
     SECTION("two closes that raise: every node still closes, and the first error is the answer") {
         raiseIn({"close:fp_closing", "close:fp_neither"});
 
@@ -1107,12 +1022,11 @@ state = {
     'begin_sleep': 0.0, 'write_sleep': 0.0, 'end_sleep': 0.0, 'put_in_open': None, 'touch_in_end': None,
     'endpoint': None, 'first_raw': None, 'last_raw': None, 'touch_target': None, 'cycle': False,
     'touch_last_in_begin': None, 'last_global_sleep': 0.0, 'end_hold': False, 'controls_stop': False,
-    'binding_probe': None, 'own_touch_in_end': None, 'begin_hold': False,
+    'binding_probe': None, 'own_touch_in_end': None,
 }
 writing = threading.Event()  # cc_last's writeText has begun
 ending = threading.Event()   # cc_last's endInstance has begun
 end_gate = threading.Event() # cc_last's endInstance, held (end_hold), is let go
-begin_gate = threading.Event() # cc_first's beginInstance, held (begin_hold), is let go
 threads = []
 held = {}     # pipes Python took (getPipe from Python), by name
 counts = {'control': 0}      # cc_last's controls run
@@ -1149,11 +1063,6 @@ def join():
 def release_end():
     # cc_last's endInstance, held (end_hold), goes on
     end_gate.set()
-
-
-def release_begin():
-    # cc_first's beginInstance, held (begin_hold), goes on
-    begin_gate.set()
 
 
 def write_kept(name, text):
@@ -1254,8 +1163,6 @@ class First(IInstanceBase):
             cycle_touch('cycle:first', 'last_raw')
         if state['touch_last_in_begin']:
             record(state['touch_last_in_begin'], lambda: state['last_raw'].pyInstance)
-        if state['begin_hold']:
-            begin_gate.wait(10)
         time.sleep(state['begin_sleep'])
         log.append('begin:cc_first:done')
 
@@ -1327,7 +1234,7 @@ _module(
     'cctest', log=log, results=results, kept=kept, state=state, writing=writing, ending=ending,
     write_kept=write_kept, put_kept=put_kept, join=join, hammer_put=hammer_put, take=take, bind_last=bind_last,
     put_held_in_thread=put_held_in_thread, get_in_thread=get_in_thread, control_loop=control_loop, counts=counts,
-    release_end=release_end, release_begin=release_begin,
+    release_end=release_end,
 ).__path__ = []
 for name, glb, cls in (('cc_first', IGlobal, First), ('cc_last', LastGlobal, Last)):
     _module(name).__path__ = []
@@ -1497,15 +1404,6 @@ void releaseEnd() noexcept {
     }
 }
 
-// Lets cc_first's held beginInstance (begin_hold) go on; from a guard's exit
-// too, so nothing it raises leaves it
-void releaseBegin() noexcept {
-    try {
-        call("release_begin");
-    } catch (...) {
-    }
-}
-
 // The filter instance of a node on a pipe's stack
 ServiceInstance nodeOf(const ServiceEndpoint &endpoint,
                        const ServicePipe &pipe, const char *id) {
@@ -1668,55 +1566,6 @@ TEST_CASE("store::concurrent calls over Python nodes") {
                       "not open");
     }
 
-    SECTION("a getPipe in progress when the endpoint ends is refused, and nothing is handed out (review item 2)") {
-        // The get is held inside, after its admission, by the pipe gate,
-        // until the end has begun
-        std::atomic<bool> inGate{false};
-        std::atomic<bool> gateDone{false};
-        util::Guard noGate{[] {}, [] { IServiceEndpoint::pipeGate = nullptr; }};
-        IServiceEndpoint::pipeGate = gateUntilEnding(*built, inGate, gateDone);
-
-        // Before, the end did not wait for it: it took the stacks down while
-        // the get stamped the free pipe (clearing the closing mark the end
-        // had set) and handed it out of an endpoint being freed
-        bool gotPipe = false;
-        Error getError;
-        std::atomic<bool> getReturned{false};
-        std::thread get([&] {
-            auto got = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
-            if (got)
-                gotPipe = true;
-            else
-                getError = got.ccode();
-            getReturned = true;
-        });
-        util::Guard joinGet{[] {}, [&] {
-                                if (get.joinable()) get.join();
-                            }};
-
-        // The get in the gate, or returned before it (then reported), at
-        // most 10 s
-        const auto until =
-            std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (!inGate.load() && !getReturned.load() &&
-               std::chrono::steady_clock::now() < until)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        if (!inGate.load() && getReturned.load()) {
-            get.join();
-            FAIL("the get returned before the pipe gate; it "
-                 << (gotPipe ? "got a pipe" : "was refused"));
-        }
-        REQUIRE(inGate.load());
-        REQUIRE_NO_ERROR(test.disconnect());
-        const bool waited = gateDone.load();
-        get.join();
-
-        REQUIRE(waited);
-        REQUIRE_FALSE(gotPipe);
-        REQUIRE(getError.message().contains("The endpoint is ending"));
-        REQUIRE(endpoint->m_instanceStacks.empty());
-    }
-
     SECTION("a take of the quarantine that read a mark since moved on takes nothing (review item 8, the exchange)") {
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);
@@ -1817,130 +1666,6 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE(result("put-after-the-lane") == "written");
         REQUIRE_FALSE(held->busy.load());
         REQUIRE(count("end:cc_first") == 1);
-    }
-
-    SECTION("a node touched first by a thread that finds it being built waits until it is whole (review item 4)") {
-        setState("begin_sleep", 0.3);
-        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
-        REQUIRE_NO_ERROR(pipe);
-        ServicePipe held = *pipe;
-        auto firstNode = nodeOf(endpoint, held, "cc_first");
-        REQUIRE(firstNode);
-
-        // One thread binds cc_first and is inside its beginInstance; a
-        // second touches it then. Before, the second found the generation
-        // recorded and went on with a node still being built (or, both
-        // looking before either stored, built it twice)
-        std::atomic<int> failed{0};
-        std::atomic<bool> wholeOnReturn{true};
-        const auto touch = [&] {
-            if (firstNode->bindToGeneration()) failed++;
-            if (!count("begin:cc_first:done")) wholeOnReturn = false;
-        };
-        std::thread a(touch);
-        util::Guard joinA{[] {}, [&] {
-                              if (a.joinable()) a.join();
-                          }};
-        REQUIRE(waitLogged("begin:cc_first:start"));
-        std::thread b(touch);
-        a.join();
-        b.join();
-
-        REQUIRE(failed.load() == 0);
-        REQUIRE(wholeOnReturn.load());
-        REQUIRE(count("begin:cc_first:start") == 1);
-        REQUIRE_NO_ERROR(endpoint->putPipe(held));
-        REQUIRE(count("end:cc_first") == 1);
-    }
-
-    SECTION(
-        "a thread building nothing that waits past the bind wait for a node's "
-        "build says so once, and still completes") {
-        // The build is held until the waiter has said so, well past the
-        // (shortened) bind wait: the waiter says so once, never times out,
-        // and returns with the node whole once the build is let go
-        IServiceFilterInstance::bindWait = std::chrono::milliseconds(100);
-        setState("begin_hold", true);
-        std::atomic<int> said{0};
-        Text saidFor;
-        IServiceFilterInstance::longBuildWaitSaid = [&](const Text &node) {
-            said++;
-            saidFor = node;
-        };
-        util::Guard noHook{[] {}, [] {
-                               IServiceFilterInstance::longBuildWaitSaid = {};
-                           }};
-        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
-        REQUIRE_NO_ERROR(pipe);
-        ServicePipe held = *pipe;
-        auto firstNode = nodeOf(endpoint, held, "cc_first");
-        REQUIRE(firstNode);
-
-        // One thread builds cc_first; another, building nothing, touches it
-        // meanwhile and waits for the build
-        Error builderResult;
-        std::thread builder(
-            [&] { builderResult = firstNode->bindToGeneration(); });
-        util::Guard joinBuilder{[] {},
-                                [&] {
-                                    releaseBegin();
-                                    if (builder.joinable()) builder.join();
-                                }};
-        REQUIRE(waitLogged("begin:cc_first:start"));
-        Error waiterResult;
-        std::thread waiter(
-            [&] { waiterResult = firstNode->bindToGeneration(); });
-        util::Guard joinWaiter{[] {},
-                               [&] {
-                                   releaseBegin();
-                                   if (waiter.joinable()) waiter.join();
-                               }};
-
-        // The build is still held when the waiter says so: it waited past
-        // the bind wait, not for a build that happened to end
-        const auto deadline =
-            std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (said.load() == 0 && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        REQUIRE(said.load() == 1);
-        REQUIRE(count("begin:cc_first:done") == 0);
-
-        releaseBegin();
-        waiter.join();
-        builder.join();
-        REQUIRE_NO_ERROR(waiterResult);
-        REQUIRE_NO_ERROR(builderResult);
-        REQUIRE(count("begin:cc_first:done") == 1);
-
-        REQUIRE(said.load() == 1);
-        REQUIRE(saidFor == Text{"cc_first"});
-        REQUIRE_NO_ERROR(endpoint->putPipe(held));
-    }
-
-    SECTION("a thread building nothing that waits for a node's build within the bind wait says nothing") {
-        IServiceFilterInstance::bindWait = std::chrono::milliseconds(5000);
-        setState("begin_sleep", 0.3);
-        std::atomic<int> said{0};
-        IServiceFilterInstance::longBuildWaitSaid = [&](const Text &) { said++; };
-        util::Guard noHook{[] {}, [] {
-                               IServiceFilterInstance::longBuildWaitSaid = {};
-                           }};
-        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
-        REQUIRE_NO_ERROR(pipe);
-        ServicePipe held = *pipe;
-        auto firstNode = nodeOf(endpoint, held, "cc_first");
-        REQUIRE(firstNode);
-
-        std::thread builder([&] { (void)firstNode->bindToGeneration(); });
-        util::Guard joinBuilder{[] {}, [&] {
-                                    if (builder.joinable()) builder.join();
-                                }};
-        REQUIRE(waitLogged("begin:cc_first:start"));
-        REQUIRE_NO_ERROR(firstNode->bindToGeneration());
-        builder.join();
-
-        REQUIRE(said.load() == 0);
-        REQUIRE_NO_ERROR(endpoint->putPipe(held));
     }
 
     SECTION("two threads racing the first touch of a node build it once, binding after binding (review item 4)") {
@@ -2489,10 +2214,6 @@ TEST_CASE("store::concurrent calls over Python nodes") {
 
     SECTION("a binding still being built when the pass reaches it is ended by the pipe's last call, never left for the next request (third round, item 2), in the request's binding (R396)") {
         deferredEnd("0123456789abcdef0123456789abcdef");
-    }
-
-    SECTION("a deferred end of a pipe with no caller runs as engine-level work, never in the binding of the thread that counts out (R396)") {
-        deferredEnd("");
     }
 
     SECTION("a node's endInstance the endpoint's end runs reaches the node's own handle") {

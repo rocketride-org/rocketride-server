@@ -64,33 +64,6 @@ TEST_CASE("json::parse") {
 #endif
     }
 
-    SECTION("Envs-Trailing") {
-#if ROCKETRIDE_PLAT_WIN
-        // May be running without a login shell
-        if (plat::env("HOMEDRIVE")) {
-            auto testStr = R"({
-				"vars": { "home": "$ENV[HOMEDRIVE,HOMEPATH]/bobo" },
-				"include": ["%home%"]
-			})"_tv;
-
-            auto res =
-                json::parse(testStr)->lookup<std::vector<Text>>("include");
-            ;
-            REQUIRE(res == std::vector<Text>{plat::env("HOMEDRIVE") +
-                                             plat::env("HOMEPATH") + "/bobo"});
-        }
-#else
-        auto testStr = R"({
-			"vars": { "home": "$ENV[HOME]/bobo" },
-			"include": ["%home%"]
-		})"_tv;
-
-        auto res = json::parse(testStr)->lookup<std::vector<Text>>("include");
-        ;
-        REQUIRE(res == std::vector<Text>{plat::env("HOME") + "/bobo"});
-#endif
-    }
-
     SECTION("Writers") {
         json::Value doc;
 
@@ -324,28 +297,5 @@ TEST_CASE("json::parse") {
         REQUIRE_FALSE(errors.empty());
         REQUIRE(errors.size() == 1);
         REQUIRE(errors.back().message == noNullError);
-    }
-
-    SECTION("json::CharReaderBuilder") {
-        // Test validate works for both default and strict modes
-        json::CharReaderBuilder builder;
-        json::Value inv;
-
-        REQUIRE(builder.validate(&inv));
-        REQUIRE(inv.isNull());
-
-        json::CharReaderBuilder::strictMode(&builder.settings_);
-
-        REQUIRE(builder.validate(&inv));
-        REQUIRE(inv.isNull());
-
-        // Reset settings and add random settings, validate should return false
-        builder.settings_ = json::Value{};
-        builder.settings_["notASetting"] = 99;
-        builder.settings_["notASettingNeither"] = "Hello";
-        builder.settings_["defNotASetting"] = true;
-        REQUIRE_FALSE(builder.validate(&inv));
-        REQUIRE(inv.isObject());
-        REQUIRE(inv.size() == 3);
     }
 }

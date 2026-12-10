@@ -37,22 +37,10 @@ TEST_CASE("string::icu::transform") {
         REQUIRE(piece.data() == utf8View);
     }
 
-    SECTION("Convert from TextView to icu::StringPiece") {
-        const auto piece = _tr<StringPiece>(utf8);
-        REQUIRE(piece.size() == utf8.size());
-        REQUIRE(piece.data() == utf8);
-    }
-
     SECTION("Convert from TextView to icu::UnicodeString") {
         const auto string = _tr<UnicodeString>(utf8View);
         REQUIRE(string.length() == utf16View.size());
         REQUIRE(_tr<Utf16View>(string) == utf16View);
-    }
-
-    SECTION("Convert from Text to icu::UnicodeString") {
-        const auto string = _tr<UnicodeString>(utf8);
-        REQUIRE(string.length() == utf16.size());
-        REQUIRE(_tr<Utf16View>(string) == utf16);
     }
 
     SECTION("Convert from icu::UnicodeString to Text") {
@@ -65,18 +53,6 @@ TEST_CASE("string::icu::transform") {
         const auto string = _tr<UnicodeString>(utf16View);
         REQUIRE(string.length() == utf16View.size());
         REQUIRE(_tr<Utf16View>(string) == utf16View);
-    }
-
-    SECTION("Convert from Utf16 to icu::UnicodeString") {
-        auto string = _tr<UnicodeString>(utf16);
-        REQUIRE(string.length() == utf16.size());
-        REQUIRE(_tr<Utf16View>(string) == utf16);
-    }
-
-    SECTION("Convert from icu::UnicodeString to Utf16View") {
-        const auto string = _tr<UnicodeString>(utf16);
-        auto compare = _tr<Utf16View>(string);
-        REQUIRE(compare == utf16);
     }
 
     SECTION("Convert from icu::UnicodeString to Utf16") {

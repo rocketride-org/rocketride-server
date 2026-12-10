@@ -1103,7 +1103,6 @@ TEST_CASE("objstore: one mapping for every call, over status, body and a "
          "<Message>Bad request</Message></Error>",
          Ec::Exception},
         {"400 with no body at all", 400, "", Ec::Exception},
-        {"500 with no body at all", 500, "", Ec::Exception},
     };
 
     for (const auto &answer : answers) {

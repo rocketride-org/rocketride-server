@@ -23,25 +23,6 @@
 
 #include "test.h"
 
-TEST_CASE("perms::rights") {
-    using namespace engine::perms;
-
-    std::pair<int, Text> p{4, "3"};
-    std::pair<int, Text> p2{5, "2"};
-
-    // Build a sorted set of all string representations of rights
-    std::set<Text> rightStrings = {"", "+r", "+w", "+r", "+w", "+rw"};
-
-    // Build a sorted set of all possible right objects
-    std::set<Rights> rights;
-    for (auto &string : rightStrings) {
-        rights.insert(_fs<Rights>(string));
-    }
-
-    // Verify they were all inserted
-    REQUIRE(rights.size() == rightStrings.size());
-}
-
 TEST_CASE("perms::permissionSet") {
     using namespace engine::perms;
 

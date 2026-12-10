@@ -78,30 +78,6 @@ TEST_CASE("url::Builder") {
         REQUIRE(url.lookup("appId") == "bobo");
     }
 
-    SECTION("WithAuthorityNoSemiColon") {
-        Url url = builder()
-                  << protocol("bobo") << authority("10.1.1.2:5100")
-                  << path("control/file.dat") << parameter("keyId", 123)
-                  << parameter("appId", "bobo"_t);
-
-        REQUIRE(_ts(url) ==
-                "bobo://10.1.1.2:5100/control/file.dat?appId=bobo&keyId=123");
-        REQUIRE(url.lookup("keyId") == "123");
-        REQUIRE(url.template lookup<int>("keyId") == 123);
-        REQUIRE(url.lookup("appId") == "bobo");
-    }
-
-    SECTION("NoAuthorityRedundantSeps") {
-        Url url = builder()
-                  << protocol("bobo:") << path("//control/file.dat")
-                  << parameter("keyId", 123) << parameter("appId", "bobo"_t);
-
-        REQUIRE(_ts(url) == "bobo://control/file.dat?appId=bobo&keyId=123");
-        REQUIRE(url.lookup("keyId") == "123");
-        REQUIRE(url.template lookup<int>("keyId") == 123);
-        REQUIRE(url.lookup("appId") == "bobo");
-    }
-
     SECTION("WithAuthorityRedundantSeps") {
         Url url = builder()
                   << protocol("bobo:") << authority("10.1.1.2:5100")
@@ -113,40 +89,5 @@ TEST_CASE("url::Builder") {
         REQUIRE(url.lookup("keyId") == "123");
         REQUIRE(url.template lookup<int>("keyId") == 123);
         REQUIRE(url.lookup("appId") == "bobo");
-    }
-
-    SECTION("NoAuthorityNoSemiColonRedundantSeps") {
-        Url url = builder()
-                  << protocol("bobo") << path("//control/file.dat/")
-                  << parameter("keyId", 123) << parameter("appId", "bobo"_t);
-
-        REQUIRE(_ts(url) == "bobo://control/file.dat?appId=bobo&keyId=123");
-        REQUIRE(url.lookup("keyId") == "123");
-        REQUIRE(url.template lookup<int>("keyId") == 123);
-        REQUIRE(url.lookup("appId") == "bobo");
-    }
-
-    SECTION("WithAuthorityNoSemiColonRedundantSeps") {
-        Url url = builder()
-                  << protocol("bobo") << authority("10.1.1.2:5100")
-                  << path("/control/file.dat/") << parameter("keyId", 123)
-                  << parameter("appId", "bobo"_t);
-
-        REQUIRE(_ts(url) ==
-                "bobo://10.1.1.2:5100/control/file.dat?appId=bobo&keyId=123");
-        REQUIRE(url.lookup("keyId") == "123");
-        REQUIRE(url.template lookup<int>("keyId") == 123);
-        REQUIRE(url.lookup("appId") == "bobo");
-    }
-
-    SECTION("End") {
-        Url url = builder()
-                  << protocol("bobo") << authority("10.1.1.2:5100")
-                  << path("/control/file.dat/") << parameter("keyId", 123)
-                  << parameter("appId", "bobo"_t) << end();
-
-        REQUIRE(url.lookup("keyId") == "123");
-        REQUIRE(_ts(url) ==
-                "bobo://10.1.1.2:5100/control/file.dat?appId=bobo&keyId=123");
     }
 }

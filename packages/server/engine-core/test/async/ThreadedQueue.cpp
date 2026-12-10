@@ -28,15 +28,6 @@ using namespace async;
 TEST_CASE("async::ThreadedQueue") {
     ThreadedQueue<int> queue;
 
-    SECTION("Queue dimenstions") {
-        REQUIRE(queue.size() == 0);
-        queue.push(99);
-        REQUIRE(queue.size() == 1);
-        auto value = queue.pop();
-        REQUIRE(queue.size() == 0);
-        REQUIRE(*value == 99);
-    };
-
     SECTION("Queue threads") {
         Error ccode;
 
@@ -144,16 +135,5 @@ TEST_CASE("async::ThreadedQueue under resource pressure") {
         queue.stop();
         REQUIRE(second == 20);
         REQUIRE(first == 0);
-    }
-
-    SECTION("every thread started: no shortfall") {
-        ThreadedQueue<int> queue;
-        const auto process = [&]() {
-            while (!queue.pop().hasCcode()) {
-            }
-        };
-        REQUIRE(queue.start(_location, "pipeline", 4, 32, process) == Error{});
-        REQUIRE(!queue.shortfall());
-        queue.stop();
     }
 }

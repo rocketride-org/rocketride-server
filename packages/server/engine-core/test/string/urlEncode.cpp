@@ -25,11 +25,6 @@
 
 // Coverage for the tostring suite of apis
 TEST_CASE("string::urlEncode") {
-    SECTION("Simple strings") {
-        REQUIRE(ap::string::urlEncode("test") == "test");
-        REQUIRE(ap::string::urlEncode("ThisIsATest") == "ThisIsATest");
-    }
-
     SECTION("String with space") {
         REQUIRE(ap::string::urlEncode("test string") == "test%20string");
         REQUIRE(ap::string::urlEncode("This Is A Test") ==

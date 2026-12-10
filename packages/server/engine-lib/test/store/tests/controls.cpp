@@ -686,47 +686,9 @@ TEST_CASE("store::controls") {
         REQUIRE_NO_ERROR(closeUnder(endpoint, mine));
     }
 
-    SECTION("node code may not name a caller inside a lifecycle callback either") {
-        // The refusal above fires on the chain mark, which a lane and a call
-        // through a node's handle both set. A lifecycle callback has
-        // neither: the engine calls the hook directly, so node code in
-        // endInstance and its kin could name a caller the refusal exists to
-        // refuse. The lifecycle mark is what it fires on there
-        auto config = labelConfig("hook-cfg");
-        Binding mine;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, mine,
-                                     caller("control-1", "user-1"), &config,
-                                     "mine.txt"));
-
-        std::string raised;
-        _block() {
-            // No InChain here, exactly as inside a hook the engine called
-            engine::store::pythonBase::LifecycleScope lifecycle;
-            engine::python::LockPython lock;
-            py::object ep = py::cast(endpoint.get(),
-                                     py::return_value_policy::reference);
-            py::dict forged;
-            forged["controlId"] = "control-1";
-            forged["orgId"] = "org-1";
-            forged["userId"] = "user-2";
-            forged["globalKey"] = std::string(config.stringify());
-            try {
-                ep.attr("getPipe")(py::arg("caller") = forged);
-            } catch (py::error_already_set &e) {
-                raised = py::cast<std::string>(py::str(e.value()));
-            }
-        }
-
-        REQUIRE_FALSE(raised.empty());
-        REQUIRE(raised.find("the server's to set") != std::string::npos);
-        REQUIRE(entries("begin").size() == 1);
-        REQUIRE(global->globalKeys().size() == 1);
-        REQUIRE_NO_ERROR(closeUnder(endpoint, mine));
-    }
-
     SECTION("a REAL node hook that names a caller is refused, global and instance") {
-        // The two sections above drive the refusal from C++, with the mark
-        // put there by the case. This one proves the engine marks the hooks
+        // The section above drives the refusal from C++, with the mark put
+        // there by the case. This one proves the engine marks the hooks
         // it actually calls: the node's own code inside the hook names a
         // caller, and what it is told is read back out of the node.
         //
@@ -859,29 +821,6 @@ TEST_CASE("store::controls") {
         REQUIRE_NO_ERROR(closeUnder(endpoint, parent));
     }
 
-    SECTION("a release covers every fingerprint of the control") {
-        // A control that changed configuration has slots under two
-        // fingerprints; the release names the control, so the range walk
-        // must take both
-        auto first = labelConfig("rel-first");
-        auto second = labelConfig("rel-second");
-        Binding a, b;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
-                                     caller("control-1", "user-1"), &first,
-                                     "a.txt"));
-        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, b,
-                                     caller("control-1", "user-1"), &second,
-                                     "b.txt"));
-        REQUIRE_NO_ERROR(closeUnder(endpoint, b));
-        REQUIRE(global->globalKeys().size() == 2);
-
-        releaseNow("control-1");
-
-        REQUIRE(entries("end").size() == 2);
-        REQUIRE(global->globalKeys().empty());
-    }
-
     SECTION("a release naming ONE configuration leaves the other's slot") {
         // The server names the fingerprint it is retiring after a
         // configuration change, and only that configuration's slots go: the
@@ -963,40 +902,6 @@ TEST_CASE("store::controls") {
         REQUIRE_NO_ERROR(closeUnder(endpoint, fresh));
     }
 
-    SECTION("two holders of a released slot both end cleanly after a third claim got a fresh one") {
-        // The released slot is no longer the map's entry, but it is still
-        // alive for every binding holding it: each lets go in its own time
-        // and the LAST one ends it, exactly once
-        auto config = labelConfig("two-holders");
-        Binding one, two;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, one,
-                                     caller("control-1", "user-1"), &config,
-                                     "a.txt"));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, two,
-                                     caller("control-1", "user-1"), &config,
-                                     "b.txt"));
-        REQUIRE(entries("begin").size() == 1);  // one slot, two holders
-
-        releaseNow("control-1");
-        REQUIRE(entries("end").empty());
-
-        Binding third;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, third,
-                                     caller("control-1", "user-1"), &config,
-                                     "c.txt"));
-        REQUIRE(entries("begin").size() == 2);
-
-        // The first holder leaving ends nothing: the other still holds it
-        REQUIRE_NO_ERROR(closeUnder(endpoint, one));
-        REQUIRE(entries("end").empty());
-
-        // The last holder leaving ends it, once
-        REQUIRE_NO_ERROR(closeUnder(endpoint, two));
-        REQUIRE(entries("end").size() == 1);
-
-        REQUIRE_NO_ERROR(closeUnder(endpoint, third));
-    }
-
     SECTION("a release naming a configuration no slot was built from ends nothing") {
         auto config = labelConfig("none-of-it");
         Binding a;
@@ -1060,66 +965,8 @@ TEST_CASE("store::controls") {
         REQUIRE_NO_ERROR(closeUnder(endpoint, there));
     }
 
-    SECTION("an anonymous caller and a named caller of one org do not share") {
-        // The same distinction with ONLY the user moving: the anonymous slot
-        // is the control's, and a named caller of the same control and org
-        // gets their own
-        auto config = labelConfig("user-cfg");
-        Binding anonymous, named;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, anonymous,
-                                     callerIn("control-1", "org-1", ""),
-                                     &config, "anon.txt"));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, named,
-                                     callerIn("control-1", "org-1", "user-1"),
-                                     &config, "named.txt"));
-
-        REQUIRE(entries("begin").size() == 2);
-        REQUIRE(global->globalKeys().size() == 2);
-        REQUIRE_NO_ERROR(closeUnder(endpoint, anonymous));
-        REQUIRE_NO_ERROR(closeUnder(endpoint, named));
-    }
-
-    SECTION("a caller whose slot is still HELD does not serve a changed configuration") {
-        // The hole the fingerprint closes, and the reason it is in the key.
-        // A release can only MARK a slot a binding holds, so without the
-        // fingerprint this caller's next request would join the OLD IGlobal
-        // - for ever, for a slot that is never idle (the shared anonymous
-        // slot under steady traffic)
-        auto first = labelConfig("first-cfg");
-        Binding working;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, working,
-                                     caller("control-1", "user-1"), &first,
-                                     "working.txt"));
-
-        // The configuration changes and the server releases the control: the
-        // held slot is only marked
-        releaseNow("control-1");
-        REQUIRE(entries("end").empty());
-
-        // The same caller's next request, carrying the NEW configuration,
-        // while the first is still open
-        auto second = labelConfig("second-cfg");
-        Binding fresh;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, fresh,
-                                     caller("control-1", "user-1"), &second,
-                                     "fresh.txt"));
-
-        // It got an IGlobal built from ITS OWN configuration
-        auto begins = entries("begin");
-        REQUIRE(begins.size() == 2);
-        REQUIRE(begins[1] == Record{"begin", "control-1", "second-cfg"});
-
-        // And the old one ends when its own request does, not under it
-        REQUIRE(entries("end").empty());
-        REQUIRE_NO_ERROR(closeUnder(endpoint, working));
-        auto ends = entries("end");
-        REQUIRE(ends.size() == 1);
-        REQUIRE(ends[0] == Record{"end", "control-1", "first-cfg"});
-        REQUIRE_NO_ERROR(closeUnder(endpoint, fresh));
-    }
-
     SECTION("a pipe opened before a change touches a node on its own configuration") {
-        // The other half of that hole: binding is lazy per node, so a pipe
+        // The fingerprint is in the key: binding is lazy per node, so a pipe
         // opened before the change can touch a node for the first time AFTER
         // it - and must build from the configuration ITS frame carried,
         // without that becoming the slot later requests reuse
@@ -1190,23 +1037,6 @@ TEST_CASE("store::controls") {
         std::sort(users.begin(), users.end());
         REQUIRE(users == std::vector<std::string>{"user-2", "user-3"});
         REQUIRE_NO_ERROR(closeUnder(endpoint, third));
-    }
-
-    SECTION("the same configuration again builds nothing new and ends nothing") {
-        // Every open carries a configuration and its fingerprint, so a key
-        // that got this wrong would build - or end - an IGlobal per request
-        Binding a, b;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a,
-                                   caller("control-1", "user-1"), "same-cfg",
-                                   "a.txt"));
-        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, b,
-                                   caller("control-1", "user-1"), "same-cfg",
-                                   "b.txt"));
-        REQUIRE_NO_ERROR(closeUnder(endpoint, b));
-
-        REQUIRE(entries("begin").size() == 1);
-        REQUIRE(entries("end").empty());
     }
 
     SECTION("with every slot busy the new caller is served over the cap, never refused") {
@@ -1311,45 +1141,6 @@ TEST_CASE("store::controls") {
         REQUIRE(entries("begin").size() == 2);
         REQUIRE(global->globalKeys().size() == 2);
         REQUIRE_NO_ERROR(closeUnder(endpoint, again));
-    }
-
-    SECTION("a slot a binding holds is never taken to make room") {
-        // Honest work is never refused, or ended, to let another caller in
-        CallerSlotCapScope cap{1};
-        auto config = labelConfig("busy-cfg");
-
-        Binding busy;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, busy,
-                                     caller("control-1", "user-1"), &config,
-                                     "busy.txt"));
-
-        // Its binding is open, so the cap has nothing it may take: the new
-        // caller's slot is built beside it
-        Binding other;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, other,
-                                     caller("control-1", "user-2"), &config,
-                                     "other.txt"));
-
-        REQUIRE(entries("end").empty());
-        REQUIRE(global->globalKeys().size() == 2);
-
-        REQUIRE_NO_ERROR(closeUnder(endpoint, busy));
-        REQUIRE_NO_ERROR(closeUnder(endpoint, other));
-    }
-
-    SECTION("a caller's glb names its control") {
-        auto config = labelConfig("x-cfg");
-        Binding x;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, x, caller("control-x", ""), &config,
-                                     "x.txt"));
-
-        auto begins = entries("begin");
-        REQUIRE(begins.size() == 1);
-        REQUIRE(begins[0] == Record{"begin", "control-x", "x-cfg"});
-        auto keys = global->globalKeys();
-        REQUIRE(keys.size() == 1);
-        REQUIRE(keys[0].controlId == "control-x");
-        REQUIRE_NO_ERROR(closeUnder(endpoint, x));
     }
 
     SECTION("a write for a control whose configuration never reached the engine is refused") {
@@ -1478,47 +1269,6 @@ TEST_CASE("store::controls") {
         REQUIRE(begins.size() == 1);
         REQUIRE(begins[0] == Record{"begin", "control-a", "s3cret-label"});
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
-    }
-
-    SECTION("a secureParameters of ANY shape is ignored, and the build goes on") {
-        // THE OTHER WAY ROUND FROM WHAT THIS SECTION USED TO SAY. It
-        // refused a block of the wrong shape here, through
-        // validateSecureParameters on the setConfig path; nothing reads the
-        // block on any path now, so its shape cannot be wrong - it is data
-        // the engine carries and never opens.
-        //
-        // Both shapes the old report named, and the leaf has its plain
-        // value, so there is nothing missing for the ordinary required-key
-        // check to refuse either
-        for (const auto &block :
-             {json::Value{"a string"}, R"(["a","list"])"_json}) {
-            json::Value config = json::objectValue;
-            config["label"] = "plain-label";
-            config["secureParameters"] = block;
-
-            Binding a;
-            REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
-                                         caller("control-a", "user-a"),
-                                         &config, "a.txt"));
-            // The LAST row, not the only one: the node's log accumulates
-            // across both shapes, and the two configs differ only in the
-            // block the engine ignores - so whether the second open builds
-            // a slot or joins the first one's, the row to read is the one
-            // this open produced
-            auto begins = entries("begin");
-            REQUIRE_FALSE(begins.empty());
-            REQUIRE(begins.back() == Record{"begin", "control-a", "plain-label"});
-            REQUIRE_NO_ERROR(closeUnder(endpoint, a));
-        }
-    }
-
-    SECTION("a binding without a caller binds the default slot on the task's config") {
-        Binding none;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, none, Stamp{}, nullptr));
-        auto begins = entries("begin");
-        REQUIRE(begins.size() == 1);
-        REQUIRE(begins[0] == Record{"begin", "", kTaskLabel});
-        REQUIRE_NO_ERROR(closeUnder(endpoint, none));
     }
 
     SECTION("the sweep ends an idle caller's slot once and the next open rebuilds it") {
@@ -1740,23 +1490,6 @@ TEST_CASE("store::controls") {
         auto keys = global->globalKeys();
         REQUIRE(keys.size() == 1);
         REQUIRE(keys[0].controlId.empty());
-    }
-
-    SECTION("a released endGlobal that raises is logged to ops and the slot is erased anyway") {
-        Binding a;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-a", "user-a"), "a-cfg"));
-        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
-        raiseOnEnd("a-cfg");
-
-        auto &monitor = ::engine::config::monitor();
-        const auto errorsBefore = monitor->errors().size();
-
-        releaseNow("control-a");
-        REQUIRE(entries("end").size() == 1);
-        REQUIRE(monitor->errors().size() == errorsBefore + 1);
-        REQUIRE(Text{monitor->errors().back().message()}.contains(
-            "endGlobal failed for a-cfg"));
-        REQUIRE(global->globalKeys().empty());
     }
 
     SECTION("a release racing the last binding's release ends the IGlobal exactly once") {

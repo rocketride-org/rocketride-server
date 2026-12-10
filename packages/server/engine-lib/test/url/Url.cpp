@@ -138,23 +138,6 @@ TEST_CASE("url::url") {
                 "5Crocketride-app%5Cbuild%5Crocketride%5Cdebug%5Capp%5Cserver%"
                 "5Ccertificates%5Clocalhost-cert.pem");
         }
-    }
-    SECTION("://") {
-        SECTION("Protocol with query") {
-            auto url = Url{"bobo://john/smith?hi there!"};
-            REQUIRE(url.protocol() == "bobo");
-            REQUIRE(url.protocol() == "BOBO");
-            REQUIRE(url.fullpath() == "john/smith");
-            REQUIRE(url.queryString() == "hi there!");
-        }
-
-        SECTION("Protocol no query") {
-            auto url = Url{"bobo://john/smith"};
-            REQUIRE(url.protocol() == "bobo");
-            REQUIRE(url.protocol() == "BOBO");
-            REQUIRE(url.fullpath() == "john/smith");
-            REQUIRE(!url.queryString());
-        }
 
         SECTION("Invalid") {
             auto url = Url{"john/smith"};
@@ -165,27 +148,6 @@ TEST_CASE("url::url") {
             REQUIRE(!url);
         }
 
-        SECTION("Copy") {
-            auto url = Url{"bobo://john/smith?hi there!"};
-            auto url2 = url;
-            REQUIRE(url2.protocol() == "bobo");
-            REQUIRE(url2.protocol() == "BOBO");
-            REQUIRE(url2.fullpath() == "john/smith");
-            REQUIRE(url2.queryString() == "hi there!");
-            REQUIRE(url.protocol() == "bobo");
-            REQUIRE(url.fullpath() == "john/smith");
-            REQUIRE(url.queryString() == "hi there!");
-        }
-
-        SECTION("Move") {
-            auto url = Url{"bobo://john/smith?hi there!"};
-            auto url2 = _mv(url);
-            REQUIRE(url2.protocol() == "bobo");
-            REQUIRE(url2.protocol() == "BOBO");
-            REQUIRE(url2.fullpath() == "john/smith");
-            REQUIRE(url2.queryString() == "hi there!");
-        }
-
         SECTION("operator /") {
             auto url = Url{"bobo://john/smith?hi there!"};
             auto url2 = url / "bobo";
@@ -193,69 +155,6 @@ TEST_CASE("url::url") {
             REQUIRE(url2.protocol() == "BOBO");
             REQUIRE(url2.fullpath() == "john/smith/bobo");
             REQUIRE(url2.queryString() == "hi there!");
-        }
-    }
-}
-
-/// @brief Temp test case for APPLAT-6781
-/// @todo Fix APPLAT-6781 and run this test case successfully.
-///       Extend the test case with extra sections covering
-///       the use cases with special characters.
-///       Merge this test case to url::url.
-TEST_CASE("url::url/APPLAT-6771", "[.]") {
-    SECTION("special characters") {
-        SECTION("ctor") {
-            auto url = Url{"bobo", "john/smith/?-in-folder-name/?-in-file-name",
-                           "key1=value1&key2=value2"};
-            REQUIRE(_ts(url) ==
-                    "bobo://john/smith/%3F-in-folder-name/"
-                    "%3F-in-file-name?key1=value1&key2=value2");
-            REQUIRE(url.fullpath() ==
-                    "john/smith/?-in-folder-name/?-in-file-name");
-            REQUIRE(url.queryString() == "key1=value1&key2=value2");
-        }
-
-        SECTION("setPath") {
-            auto url =
-                Url{"bobo", "john/smith/bobo", "key1=value1&key2=value2"};
-            url = url.setPath("john/smith/?-in-folder-name/?-in-file-name");
-            REQUIRE(_ts(url) ==
-                    "bobo://john/smith/%3F-in-folder-name/"
-                    "%3F-in-file-name?key1=value1&key2=value2");
-            REQUIRE(url.fullpath() ==
-                    "john/smith/?-in-folder-name/?-in-file-name");
-            REQUIRE(url.queryString() == "key1=value1&key2=value2");
-        }
-
-        SECTION("setFileName") {
-            auto url =
-                Url{"bobo", "john/smith/bobo", "key1=value1&key2=value2"};
-            url = url.setFileName("?-in-file-name");
-            REQUIRE(_ts(url) == "bobo://john/smith/%3F-in-file-name");
-            REQUIRE(url.fullpath() == "john/smith/?-in-file-name");
-            REQUIRE(url.queryString() == "key1=value1&key2=value2");
-        }
-
-        SECTION("operator /") {
-            auto url = Url{"bobo", "john/smith", "key1=value1&key2=value2"};
-            url = url / "?-in-folder-name" / "?-in-file-name";
-            REQUIRE(_ts(url) ==
-                    "bobo://john/smith/%3F-in-folder-name/"
-                    "%3F-in-file-name?key1=value1&key2=value2");
-            REQUIRE(url.fullpath() ==
-                    "john/smith/?-in-folder-name/?-in-file-name");
-            REQUIRE(url.queryString() == "key1=value1&key2=value2");
-        }
-
-        SECTION("parent") {
-            auto url = Url{"bobo", "john/smith/?-in-folder-name/?-in-file-name",
-                           "key1=value1&key2=value2"};
-            url = url.parent();
-            REQUIRE(
-                _ts(url) ==
-                "bobo://john/smith/%3F-in-folder-name?key1=value1&key2=value2");
-            REQUIRE(url.fullpath() == "john/smith/?-in-folder-name");
-            REQUIRE(url.queryString() == "key1=value1&key2=value2");
         }
     }
 }

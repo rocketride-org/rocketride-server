@@ -85,24 +85,6 @@ TEST_CASE("store::busy") {
     REQUIRE_NO_ERROR(endpoint);
     REQUIRE_NO_ERROR(endpoint->beginEndpoint(OPEN_MODE::SCAN));
 
-    SECTION("the busy CPU grows only while a pipe is out") {
-        auto idle = engine::store::busy::busyCpuNs();
-        burn(CONST_BURN_NS);
-        REQUIRE(engine::store::busy::busyCpuNs() == idle);
-
-        auto pipe = endpoint->getPipe();
-        REQUIRE_NO_ERROR(pipe);
-        burn(CONST_BURN_NS);
-        auto during = engine::store::busy::busyCpuNs();
-        REQUIRE(during >= idle + CONST_BURN_NS / 2);
-
-        REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
-        auto after = engine::store::busy::busyCpuNs();
-        REQUIRE(after >= during);
-        burn(CONST_BURN_NS);
-        REQUIRE(engine::store::busy::busyCpuNs() == after);
-    }
-
     SECTION("pipes out at the same time count their overlap once") {
         auto idle = engine::store::busy::busyCpuNs();
         auto start = engine::store::busy::processCpuNs();

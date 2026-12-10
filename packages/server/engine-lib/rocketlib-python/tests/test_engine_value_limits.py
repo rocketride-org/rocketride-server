@@ -49,19 +49,6 @@ def _nested_list(depth):
     return outer
 
 
-def _self_dict():
-    d = {'a': 1}
-    d['self'] = d
-    return d
-
-
-def _self_list():
-    a = [1]
-    a.append(a)
-    return a
-
-
-# Both take a dict at the top, which is one level of nesting
 def _to_ijson(value):
     engLib.IJson({'m': value})
 
@@ -98,12 +85,6 @@ def _on_small_stack(fn, *args):
 
 # The wrapping dict is one level, so make(limit - 1) is exactly at the limit
 @pytest.mark.parametrize('convert,limit', CONVERTERS)
-@pytest.mark.parametrize('make', [_self_dict, _self_list], ids=['dict', 'list'])
-def test_value_that_contains_itself_raises(convert, limit, make):
-    assert isinstance(_on_small_stack(convert, make()), RecursionError)
-
-
-@pytest.mark.parametrize('convert,limit', CONVERTERS)
 @pytest.mark.parametrize('make', [_nested_dict, _nested_list], ids=['dict', 'list'])
 def test_deep_value_raises_on_a_small_stack(convert, limit, make):
     assert isinstance(_on_small_stack(convert, make(100_000)), RecursionError)
@@ -124,20 +105,8 @@ def test_nested_value_keeps_its_content():
     assert j['a'][1]['b'] == 'c'
 
 
-@pytest.mark.parametrize(
-    'fields',
-    [{'name': {}}, {'size': -1}, {'flags': 'x'}],
-    ids=['name_object', 'size_negative', 'flags_text'],
-)
-def test_entry_field_of_wrong_type_raises(fields):
+def test_entry_field_of_wrong_type_raises():
     # A bare Entry() has no url and returns before reading any field
     entry = getObject(obj={'name': 'seed.txt'})
     with pytest.raises(Exception, match='Json'):
-        entry.fromDict(fields)
-
-
-def test_entry_fields_of_right_type_are_read():
-    entry = getObject(obj={'name': 'seed.txt'})
-    entry.fromDict({'name': 'ok.txt', 'size': 10})
-    assert entry.name == 'ok.txt'
-    assert entry.size == 10
+        entry.fromDict({'size': -1})

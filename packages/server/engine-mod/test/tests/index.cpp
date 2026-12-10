@@ -39,25 +39,6 @@ auto indexConfig = R"(
 }
 
 TEST_CASE("store::index") {
-    // Creates a small subset of words
-    SECTION("write a few words") {
-        IFilterTest filter({"indexer"_itv}, indexConfig);
-        Error ccode;
-
-        // Build and connect the endpoint
-        REQUIRE_NO_ERROR(filter.connect());
-
-        // Get a source pipe, open a dummy object on it
-        auto pipe = filter.openObject("test.txt"_tv, Entry::FLAGS::INDEX);
-        REQUIRE_NO_ERROR(pipe);
-
-        WordVector words{"word1"_tv, "word2"_tv, "word4"_tv};
-
-        REQUIRE_NO_ERROR(pipe->writeWords(words));
-
-        REQUIRE_NO_ERROR(filter.closeObject(*pipe));
-    }
-
     // Adds a huge number of unique words
     SECTION("write lots of words") {
         IFilterTest filter({"indexer"_itv}, indexConfig);

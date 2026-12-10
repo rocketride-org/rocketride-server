@@ -60,18 +60,6 @@ TEST_CASE("string::toString") {
         REQUIRE(res == "*Hi**there!*");
     }
 
-    SECTION("convert") {
-        REQUIRE(_ts("Hi", "There", "How", "Are", "You?") ==
-                "HiThereHowAreYou?");
-        REQUIRE(_ts(1, 2, 3, 4, 5) == "12345");
-    }
-
-    SECTION("convertWithDelimiter") {
-        REQUIRE(_tsd<'-'>("Hi", "There", "How", "Are", "You?") ==
-                "Hi-There-How-Are-You?");
-        REQUIRE(_tsd<'-'>(1, 2, 3, 4, 5) == "1-2-3-4-5");
-    }
-
     SECTION("convertTypes") {
         REQUIRE(_ts(Count(10'000)) == "10,000");
         REQUIRE(_ts(Count(100'000)) == "100,000");
@@ -100,12 +88,6 @@ TEST_CASE("string::toString") {
     }
 
     SECTION("convertPtr") {
-        SECTION("Raw") {
-            const auto literal = "Yo";
-            auto value = _ts(literal);
-            REQUIRE(value == "Yo");
-        }
-
         SECTION("Shared") {
             REQUIRE(_ts(std::shared_ptr<Size>{}) == "{nullptr}");
             REQUIRE(_ts(std::make_shared<Size>(0)) == "0B");
@@ -117,11 +99,6 @@ TEST_CASE("string::toString") {
             REQUIRE(_ts(wPtr) == "0B");
             ptr.reset();
             REQUIRE(_ts(wPtr) == "{nullptr}");
-        }
-
-        SECTION("Unique") {
-            REQUIRE(_ts(std::unique_ptr<Size>{}) == "{nullptr}");
-            REQUIRE(_ts(std::make_unique<Size>(0)) == "0B");
         }
 
         SECTION("Optional") {

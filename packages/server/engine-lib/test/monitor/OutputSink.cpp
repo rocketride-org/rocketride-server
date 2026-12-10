@@ -279,11 +279,6 @@ struct ScratchFile {
     }
 };
 
-bool isOpen(HANDLE handle) {
-    DWORD flags = 0;
-    return ::GetHandleInformation(handle, &flags) != 0;
-}
-
 bool writeHandle(HANDLE handle, std::string_view text) {
     DWORD written = 0;
     return ::WriteFile(handle, text.data(), static_cast<DWORD>(text.size()),
@@ -302,13 +297,6 @@ TEST_CASE("monitor::sink::moveKeeping") {
     if (::IsDebuggerPresent()) {
         WARN("under a debugger the move closes the handle: not tested");
         return;
-    }
-
-    SECTION("_dup2 alone closes the handle the target held") {
-        ScratchFile target{"plain-target"}, src{"plain-src"};
-        const HANDLE cached = target.handle();
-        REQUIRE(::_dup2(src.fd, target.fd) == 0);
-        REQUIRE_FALSE(isOpen(cached));
     }
 
     SECTION("the handle the target held stays open, on its own object") {

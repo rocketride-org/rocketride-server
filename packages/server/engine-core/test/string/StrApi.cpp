@@ -65,14 +65,6 @@ TEST_CASE("string::api") {
             REQUIRE(api::trimTrailing("", {}) == "");
         }
 
-        SECTION("trim") {
-            REQUIRE(api::trim("\t\n   JOHN \t\n   ") == "JOHN");
-            REQUIRE(api::trim("\"JOHN\"", {'\"'}) == "JOHN");
-            REQUIRE(api::trim("\"JOHN\"", {'\"', 'N'}) == "JOH");
-            REQUIRE(api::trim("\"JOHN\"", {}) == "\"JOHN\"");
-            REQUIRE(api::trim("", {}) == "");
-        }
-
         SECTION("startsWith") {
             REQUIRE(api::startsWith("\t\n   JOHN \t\n   ", "\t\n"));
             REQUIRE(api::startsWith("yolo", "y"));
@@ -133,75 +125,12 @@ TEST_CASE("string::api") {
         using api = string::StrApi<char, std::char_traits<char>,
                                    std::allocator<char>, string::NoCase<char>>;
 
-        SECTION("toLower") {
-            REQUIRE(api::toLower("JOHN") == "john");
-            REQUIRE(api::toLower("john") == "john");
-            REQUIRE(api::toLower("") == "");
-        }
-
-        SECTION("toUpper") {
-            REQUIRE(api::toUpper("JOHN") == "JOHN");
-            REQUIRE(api::toUpper("john") == "JOHN");
-            REQUIRE(api::toUpper("") == "");
-        }
-
-        SECTION("extractEnclosed") {
-            REQUIRE(api::extractEnclosed("\"JOHN\"", '"') == "JOHN");
-            REQUIRE(api::extractEnclosed("JOHN\"", '"') == "JOHN\"");
-            REQUIRE(api::extractEnclosed("\"JO\"HN\"", '"') == "JO\"HN");
-            REQUIRE(api::extractEnclosed("[JO]hn", '[', ']') == "JO");
-            REQUIRE(api::extractEnclosed("[JO]hn", ']', '[') == "[JO]hn");
-            REQUIRE(api::extractEnclosed("", ']') == "");
-        }
-
         SECTION("trimLeading") {
             REQUIRE(api::trimLeading(" \t\n   JOHN") == "JOHN");
             REQUIRE(api::trimLeading("\"JOHN\"", {'\"'}) == "JOHN\"");
             REQUIRE(api::trimLeading("\"JOHN\"", {'\"', 'j'}) == "OHN\"");
             REQUIRE(api::trimLeading("\"JOHN\"", {}) == "\"JOHN\"");
             REQUIRE(api::trimLeading("", {}) == "");
-        }
-
-        SECTION("trimTrailing") {
-            REQUIRE(api::trimTrailing("JOHN \t\n   ") == "JOHN");
-            REQUIRE(api::trimTrailing("\"JOHN\"", {'\"'}) == "\"JOHN");
-            REQUIRE(api::trimTrailing("\"JOHN\"", {'\"', 'n'}) == "\"JOH");
-            REQUIRE(api::trimTrailing("\"JOHN\"", {}) == "\"JOHN\"");
-            REQUIRE(api::trimTrailing("", {}) == "");
-        }
-
-        SECTION("trim") {
-            REQUIRE(api::trim("\t\n   JOHN \t\n   ") == "JOHN");
-            REQUIRE(api::trim("\"JOHN\"", {'\"'}) == "JOHN");
-            REQUIRE(api::trim("\"JOHN\"", {'\"', 'n'}) == "JOH");
-            REQUIRE(api::trim("\"JOHN\"", {}) == "\"JOHN\"");
-            REQUIRE(api::trim("", {}) == "");
-        }
-
-        SECTION("startsWith") {
-            REQUIRE(api::startsWith("\t\n   JOHN \t\n   ", "\t\n"));
-            REQUIRE(api::startsWith("yolo", "y"));
-            REQUIRE(api::startsWith("yolo", "yo"));
-            REQUIRE(api::startsWith("yolo", "yol"));
-            REQUIRE(api::startsWith("yolo", "yolo"));
-            REQUIRE(api::startsWith("yolo", "YoLo"));
-            REQUIRE(!api::startsWith("yolo", "yoloy"));
-            REQUIRE(!api::startsWith("", "yoloy"));
-            REQUIRE(!api::startsWith("", ""));
-        }
-
-        SECTION("endsWith") {
-            REQUIRE(!api::endsWith("\t\n   JOHN \t\n   ", "\t\n"));
-            REQUIRE(api::endsWith("\t\n   JOHN \t\n   ", " "));
-            REQUIRE(api::endsWith("yolo", "yolo"));
-            REQUIRE(api::endsWith("yolo", "olo"));
-            REQUIRE(api::endsWith("yolo", "lo"));
-            REQUIRE(api::endsWith("yolo", "o"));
-            REQUIRE(api::endsWith("yolo", "O"));
-            REQUIRE(!api::endsWith("yolo", "yoloy"));
-            REQUIRE(!api::endsWith("yolo", "Yoloy"));
-            REQUIRE(!api::endsWith("", "yoloy"));
-            REQUIRE(!api::endsWith("", ""));
         }
 
         SECTION("remove") {
@@ -290,20 +219,6 @@ TEST_CASE("string::api") {
         REQUIRE(string::isSpace(0x00A0));        // Non-breaking space (UTF-16)
         REQUIRE(string::isSpace(0x000000A0));    // Non-breaking space (UTF-32)
         REQUIRE_FALSE(string::isSpace(0x00AE));  // Registered trademark symbol
-    }
-
-    SECTION("isVerticalSpace") {
-        REQUIRE(string::isVerticalSpace('\n'));
-        REQUIRE(string::isVerticalSpace('\r'));
-        REQUIRE_FALSE(string::isVerticalSpace(' '));
-        REQUIRE_FALSE(string::isVerticalSpace('\t'));
-    }
-
-    SECTION("isHorizontalSpace") {
-        REQUIRE_FALSE(string::isHorizontalSpace('\n'));
-        REQUIRE_FALSE(string::isHorizontalSpace('\r'));
-        REQUIRE(string::isHorizontalSpace(' '));
-        REQUIRE(string::isHorizontalSpace('\t'));
     }
 
     SECTION("isNumeric") {

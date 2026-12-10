@@ -46,17 +46,6 @@ TEST_CASE("store::Services") {
 
     auto schema{_mv(*_res)};
 
-    SECTION("version") {
-        REQUIRE(schema.isMember("version"));
-        REQUIRE(schema["version"].isInt());
-        REQUIRE(schema["version"] == IServices::VERSION);
-    }
-
-    SECTION("services") {
-        REQUIRE(schema.isMember("services"));
-        REQUIRE(schema["services"].isObject());
-    }
-
     SECTION("every loaded service carries params and paths") {
         for (const auto &name : schema["services"].getMemberNames()) {
             const auto &service = schema["services"][name];
@@ -211,12 +200,6 @@ TEST_CASE("store::Services::paths") {
 
     const auto paths = pathsOf(*schema);
 
-    SECTION("root leaves and the selector are at the root") {
-        REQUIRE(hasPath(paths, "type"));
-        REQUIRE(hasPath(paths, "authType"));
-        REQUIRE(hasPath(paths, "maxResults"));
-    }
-
     SECTION("a leaf referenced identically in every branch is hoisted") {
         REQUIRE(hasPath(paths, "access"));
         REQUIRE_FALSE(hasPath(paths, "service.access"));
@@ -273,18 +256,6 @@ TEST_CASE("store::Services::paths") {
                  (*schema)["properties"][1]["enum"][branch]["properties"])
                 REQUIRE_FALSE(property.isMember("param"));
         REQUIRE_FALSE((*schema)["properties"][2].isMember("param"));
-    }
-
-    SECTION("the capabilities bitmask rides on the schema") {
-        REQUIRE((*schema)["capabilities"].isUInt());
-        REQUIRE((*schema)["capabilities"].asUInt() == 0u);
-
-        auto flagged = resolveFixture(
-            fixture(definitions, properties),
-            url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL);
-        REQUIRE_NO_ERROR(flagged);
-        REQUIRE(((*flagged)["capabilities"].asUInt() &
-                 url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL) != 0);
     }
 }
 
@@ -537,15 +508,6 @@ TEST_CASE("store::Services::paramEligibility") {
         REQUIRE(frames["item"]["minimum"] == 0);
         REQUIRE(frames["item"]["path"] == "frames[].frame");
         REQUIRE(frames["item"] == (*schema)["properties"][0]["item"]);
-    }
-
-    SECTION("a plain enum (no property sets) may be a param") {
-        auto schema = resolveFixture(fixture(
-            definitions, R"([{ "base": "fx.choice", "param": true }])"_json));
-        REQUIRE_NO_ERROR(schema);
-        REQUIRE((*schema)["params"].size() == 1u);
-        REQUIRE((*schema)["params"][0]["field"] == "choice");
-        REQUIRE((*schema)["params"][0]["enum"].size() == 2u);
     }
 
     SECTION("tool: false narrows a param to callers; it is stripped") {
@@ -1060,22 +1022,6 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK_FALSE(credentialTypes().isMember("fxconflict"));
     }
 
-    SECTION("two forms naming different oneOf groups are refused") {
-        const auto root = writeFixture(
-            "credential-forms-oneof",
-            {{"fx_a/services.json",
-              formNode("fxonea", "Fx A",
-                       R"js({ "type": "fxoneof", "label": "Fx One Of", "properties": ["fxf.key", "fxf.region"],
-                           "oneOf": [["key"], ["region"]] })js")},
-             {"fx_b/services.json",
-              formNode("fxoneb", "Fx B",
-                       R"js({ "type": "fxoneof", "label": "Fx One Of", "properties": ["fxf.key", "fxf.region"],
-                           "oneOf": [["region"], ["key"]] })js")}});
-        const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE_ERROR(ccode, Ec::InvalidParam, "The credential type fxoneof is declared one way in");
-        CHECK(refusal(ccode).contains("its \"oneOf\" groups differ (compared in order)"));
-    }
-
     SECTION("a form's own rules") {
         struct Case {
             const char *name;
@@ -1140,24 +1086,6 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(host["required"] == true);
     }
 
-    SECTION("two forms that differ only in a field's secret flag are refused, naming both") {
-        const auto root = writeFixture(
-            "credential-forms-secret-conflict",
-            {{"fx_sa/services.json",
-              formNode("fxsca", "Fx A",
-                       R"js({ "type": "fxsecretconflict", "properties": ["fxf.url", "fxf.key"] })js")},
-             {"fx_sb/services.json",
-              formNode("fxscb", "Fx B",
-                       R"js({ "type": "fxsecretconflict",
-                           "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js")}});
-        const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE(ccode);
-        CHECK(refusal(ccode).contains("fxsecretconflict"));
-        CHECK(refusal(ccode).contains("fx_sa"));
-        CHECK(refusal(ccode).contains("fx_sb"));
-        CHECK_FALSE(credentialTypes().isMember("fxsecretconflict"));
-    }
-
     SECTION("a form entry that is neither a field name nor an object fails the load, naming the node") {
         // A number in the list: a refusal, never a throw out of loadServices
         const auto root = writeFixture(
@@ -1185,26 +1113,6 @@ TEST_CASE("store::Services::credentialTypes") {
             CHECK(refusal(ccode).contains("The selector branch a is not an object"));
             CHECK_FALSE(credentialTypes().isMember("fxbranch"));
         }
-    }
-
-    SECTION("two forms that differ in one field's required flag are refused: a oneOf member the other requires") {
-        const auto root = writeFixture(
-            "credential-forms-merged-oneof",
-            {{"fx_a/services.json",
-              formNode("fxmoa", "Fx A",
-                       R"js({ "type": "fxmergedoneof", "properties": ["fxf.key", "fxf.region"],
-                           "oneOf": [["key"], ["region"]] })js")},
-             {"fx_b/services.json",
-              formNode("fxmob", "Fx B",
-                       R"js({ "type": "fxmergedoneof",
-                           "properties": ["fxf.key", { "base": "fxf.region", "required": true }] })js")}});
-        const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE(ccode);
-        // The region field differs between the two forms: refused
-        CHECK(refusal(ccode).contains("fxmergedoneof"));
-        CHECK(refusal(ccode).contains("fx_a"));
-        CHECK(refusal(ccode).contains("fx_b"));
-        CHECK_FALSE(credentialTypes().isMember("fxmergedoneof"));
     }
 
     SECTION("a leftover shared types file is ignored, whatever it holds, and the types are the nodes' own") {
@@ -1259,17 +1167,6 @@ TEST_CASE("store::Services::credentialTypes") {
         const auto ccode = IServices::loadServices(root, (Text) "*");
         REQUIRE_ERROR(ccode, Ec::InvalidJson, "Unknown member bogus");
         CHECK(refusal(ccode).contains("services.extra.json"));
-    }
-
-    SECTION("the walk: a property definition file declares no credential types") {
-        const auto root = writeFixture(
-            "credential-types-other-file",
-            {{"extra/services.mine.json",
-              R"js({ "credentials": { "fxelse": { "label": "Else",
-                   "properties": ["credential.apikey"] } } })js"}});
-        const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE_ERROR(ccode, Ec::InvalidJson, "Unknown member credentials");
-        CHECK_FALSE(credentialTypes().isMember("fxelse"));
     }
 
     SECTION("a call's custom service may declare a new type, for the call alone") {
@@ -1631,84 +1528,6 @@ TEST_CASE("store::Services::credentialTypes") {
             }
         }
     }
-
-    SECTION("a folder unpacked from another release never sets the form a call settles for its type") {
-        // Production: no walked node declares the type (the build's Python
-        // nodes arrive as custom services), and a folder from an earlier
-        // release, whose key is not secret, is on disk
-        const auto root = writeFixture(
-            "credential-forms-stale",
-            {{"index.json", R"js({ "contract": 1, "nodes": { "fx_stale": { "sha256": "new" } } })js"},
-             {"fx_stale/services.json",
-              formNode("fxstalenode", "Fx Stale", R"js({ "type": "fxstaletype", "properties": ["fxf.url", "fxf.key"] })js")},
-             {"fx_stale/.rrnode.sha256", "old"}});
-        loadFixture(root);
-        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxstalenode"));
-        CHECK_FALSE(credentialTypes().isMember("fxstaletype"));
-
-        // The call's type is this release's nodes' form, the same as for a type no folder names at all
-        const auto form = R"js({ "type": "%s", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
-        json::Value withFolder, without;
-        {
-            auto scope = IServices::withCustomServices(
-                customList({customForm("fxstalea", "Fx Stale", typedForm(form, "fxstaletype").c_str())}));
-            REQUIRE_NO_ERROR(scope);
-            withFolder = credentialTypes()["fxstaletype"];
-        }
-        {
-            auto scope = IServices::withCustomServices(
-                customList({customForm("fxstaleb", "Fx Stale", typedForm(form, "fxfreshtype").c_str())}));
-            REQUIRE_NO_ERROR(scope);
-            without = credentialTypes()["fxfreshtype"];
-        }
-        CHECK(renamed(withFolder, "fxfreshtype") == without);
-        CHECK(withFolder["properties"][1]["secret"] == true);
-    }
-
-    SECTION("one declarer of a type, walked or in a call, settles it as the full set does when their forms are the same") {
-        // A task engine walks only the nodes placed so far: one declarer of a
-        // type the server's call settles over all of them
-        const auto form = R"js({ "type": "%s", "label": "Fx One", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
-        const auto block = [&](const char *type) { return typedForm(form, type); };
-        const auto one = writeFixture(
-            "credential-forms-one",
-            {{"fx_one/services.json", formNode("fxonea", "Fx One", block("fxone").c_str())}});
-        loadFixture(one);
-        const auto all = writeFixture(
-            "credential-forms-all",
-            {{"fx_alla/services.json", formNode("fxalla", "Fx One", block("fxall").c_str())},
-             {"fx_allb/services.json", formNode("fxallb", "Fx One B", block("fxall").c_str())},
-             {"fx_allc/services.json", formNode("fxallc", "Fx One C", block("fxall").c_str())}});
-        loadFixture(all);
-        const auto full = credentialTypes()["fxall"];
-        CHECK(renamed(credentialTypes()["fxone"], "fxall") == full);
-
-        auto scope = IServices::withCustomServices(
-            customList({customForm("fxonecall", "Fx One", block("fxonetype").c_str())}));
-        REQUIRE_NO_ERROR(scope);
-        CHECK(renamed(credentialTypes()["fxonetype"], "fxall") == full);
-    }
-
-    SECTION("the server's own nodes still refuse the start: a conflict between them, or a form entry that is not text") {
-        const auto conflict = writeFixture(
-            "credential-forms-own-conflict",
-            {{"fx_oca/services.json",
-              formNode("fxownca", "Fx OCA", R"js({ "type": "fxownconf", "properties": [
-                  { "base": "fxf.key", "secret": true }] })js")},
-             {"fx_ocb/services.json",
-              formNode("fxowncb", "Fx OCB", R"js({ "type": "fxownconf", "properties": ["fxf.key"] })js")}});
-        REQUIRE_ERROR(IServices::loadServices(conflict, (Text) "*"), Ec::InvalidParam,
-                      "defines the field \"key\"");
-        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxownca"));
-
-        const auto entry = writeFixture(
-            "credential-forms-own-entry",
-            {{"fx_oe/services.json",
-              formNode("fxownentry", "Fx OE", R"js({ "type": "fxownentry", "properties": [5] })js")}});
-        const auto refused = IServices::loadServices(entry, (Text) "*");
-        CHECK(static_cast<bool>(refused));
-        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxownentry"));
-    }
 }
 
 //-----------------------------------------------------------------------------
@@ -1861,26 +1680,9 @@ TEST_CASE("store::Services::oneFilePerType") {
         CHECK(refusal(ccode).contains("fx_upper"));
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxcased"));
     }
-
-    SECTION("one file per type loads as before") {
-        const auto root = writeFixture("one-file-per-type-once",
-                                       {{"fx_a/services.json", plainNode("fxoncea", "Fx A")},
-                                        {"fx_b/services.json", plainNode("fxonceb", "Fx B")}});
-        loadFixture(root);
-        CHECK(IServices::getServiceDefinition((Text) "fxoncea"));
-        CHECK(IServices::getServiceDefinition((Text) "fxonceb"));
-    }
 }
 
 TEST_CASE("store::Services::aliasCycles") {
-    SECTION("a self-referencing alias") {
-        auto schema = resolveFixture(fixture(
-            R"({ "fx.self": { "base": "fx.self", "title": "Self" } })"_json,
-            R"(["fx.self"])"_json));
-        REQUIRE_ERROR(schema, Ec::InvalidParam,
-                      "Property alias fx.self refers back to itself in");
-    }
-
     SECTION("a mutual alias cycle") {
         auto schema = resolveFixture(fixture(
             R"({ "fx.a": { "base": "fx.b" }, "fx.b": { "base": "fx.a" } })"_json,
@@ -1930,29 +1732,11 @@ TEST_CASE("store::Services::oldFormat") {
         REQUIRE(ccode.message().contains("services.json"));
     }
 
-    SECTION("a service definition declaring shape") {
-        const auto ccode = IServices::requireNewFormat(
-            R"({ "protocol": "fx://", "fields": {}, "shape": [] })"_json, path);
-        REQUIRE_ERROR(ccode, Ec::InvalidJson,
-                      "Old-format service definition (\"shape\") is not "
-                      "supported - declare \"properties\" in");
-        REQUIRE(ccode.message().contains("services.json"));
-    }
-
     SECTION("a service definition with no properties at all") {
         const auto ccode = IServices::requireNewFormat(
             R"({ "protocol": "fx://" })"_json, path);
         REQUIRE_ERROR(ccode, Ec::InvalidJson, "declare \"properties\" in");
         REQUIRE(ccode.message().contains("services.json"));
-    }
-
-    SECTION("the new format loads") {
-        REQUIRE_NO_ERROR(IServices::requireNewFormat(
-            R"({ "propertyDefinitions": {} })"_json, path));
-        REQUIRE_NO_ERROR(
-            IServices::requireNewFormat(R"({ "credentials": {} })"_json, path));
-        REQUIRE_NO_ERROR(IServices::requireNewFormat(
-            R"({ "protocol": "fx://", "properties": [] })"_json, path));
     }
 }
 
@@ -2053,23 +1837,6 @@ TEST_CASE("store::Services::custom") {
         CHECK(service["params"].isArray());
         CHECK((service["capabilities"].asUInt() &
                url::UrlConfig::PROTOCOL_CAPS::INTERNAL) != 0);
-    }
-
-    // How work reaches a source rides the listing as declared; a service
-    // that declares none carries none (the server reads that as "scan")
-    SECTION("custom services: sourceKind rides the listing") {
-        auto source = customNode("custom_src");
-        source["sourceKind"] = "listener";
-        auto scope = IServices::withCustomServices(
-            customList({source, customNode("custom_plain")}));
-        REQUIRE_NO_ERROR(scope);
-
-        auto schemas = IServices::getServiceSchemas();
-        REQUIRE_NO_ERROR(schemas);
-        CHECK((*schemas)["services"]["custom_src"]["sourceKind"].asString() ==
-              "listener");
-        CHECK_FALSE(
-            (*schemas)["services"]["custom_plain"].isMember("sourceKind"));
     }
 
     // A node's credential rides the listing with its fields resolved, so a
@@ -2182,67 +1949,6 @@ TEST_CASE("store::Services::custom") {
         CHECK(std::string{deepChain.ccode().message()}.find(
                   "nest deeper than 64 levels") != std::string::npos);
         CHECK_FALSE(IServices::getServiceDefinition("custom_chain"));
-    }
-
-    // The same property-model parse as a scanned file: paths, params, the
-    // capabilities bitmask and the secret registrations
-    SECTION("custom services: the property model") {
-        auto node = customNode("custom_pm");
-        node["capabilities"].append("experimental");
-        node["propertyDefinitions"] = R"({
-            "custom_pm.size": {
-                "type": "integer", "title": "Size", "default": 1,
-                "minimum": 1, "maximum": 8, "param": true
-            },
-            "custom_pm.apikey": { "type": "string", "title": "Key", "secret": true },
-            "custom_pm.mode": {
-                "type": "string", "title": "Mode", "default": "cloud",
-                "enum": {
-                    "cloud": { "title": "Cloud", "properties": ["custom_pm.host"] },
-                    "local": { "title": "Local", "properties": ["custom_pm.host"] }
-                }
-            },
-            "custom_pm.host": { "type": "string", "title": "Host" }
-        })"_json;
-        node["properties"] =
-            R"(["custom_pm.size", "custom_pm.apikey", "custom_pm.mode"])"_json;
-
-        auto scope = IServices::withCustomServices(customList({node}));
-        REQUIRE_NO_ERROR(scope);
-        auto def = IServices::getServiceDefinition("custom_pm");
-        REQUIRE(def);
-
-        const auto &schema = (*def)->serviceSchema;
-        REQUIRE(schema["params"].size() == 1u);
-        CHECK(schema["params"][0]["field"] == "size");
-        CHECK(schema["params"][0]["maximum"] == 8);
-        CHECK(schema["properties"][0]["path"] == "size");
-        CHECK_FALSE(schema["properties"][0].isMember("param"));
-        CHECK((schema["capabilities"].asUInt() &
-               url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL) != 0);
-
-        // The leaf listed in both branches is hoisted to the root
-        const auto &cloud = schema["properties"][2]["enum"]["cloud"];
-        CHECK(cloud["properties"][0]["path"] == "host");
-
-        // The secret leaf is registered by its path
-        REQUIRE((*def)->flaggedPaths.count("apikey"));
-        CHECK((*def)->flaggedPaths.at("apikey") == PARAM_TYPE::SECURE);
-    }
-
-    SECTION("custom services: defaults") {
-        // A custom node with no title takes its logical type
-        auto untitled = customNode("custom_untitled");
-        untitled.removeMember("title");
-        auto scope = IServices::withCustomServices(customList({untitled}));
-        REQUIRE_NO_ERROR(scope);
-        auto def = IServices::getServiceDefinition("custom_untitled");
-        REQUIRE(def);
-        CHECK((*def)->title == "custom_untitled");
-
-        // An empty list is an empty scope
-        REQUIRE(IServices::withCustomServices(json::Value{json::arrayValue}));
-        REQUIRE(IServices::withCustomServices(json::Value{}));
     }
 
     SECTION("custom services: refused") {

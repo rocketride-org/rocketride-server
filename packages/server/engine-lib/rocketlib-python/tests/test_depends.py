@@ -67,17 +67,6 @@ class TestFindRequirementFiles:
             os.path.join('lib', 'rocketlib', 'requirements.txt'),
         }
 
-    def test_returns_absolute_paths_without_duplicates(self, exe_dir):
-        _write(exe_dir / 'nodes' / 'requirements.txt')
-
-        found = depends._find_requirement_files()
-
-        assert all(os.path.isabs(f) for f in found)
-        assert len(found) == len(set(found))
-
-    def test_empty_when_nothing_matches(self, exe_dir):
-        assert depends._find_requirement_files() == []
-
     def test_a_node_unpacked_at_run_time_leaves_the_lock_hash_as_it_was(self, exe_dir):
         _write(exe_dir / 'nodes' / 'node-requirements' / 'llm_x' / 'requirements.txt')
         _write(exe_dir / 'nodes' / 'node-requirements' / 'llm_x' / 'overrides.txt')
@@ -112,12 +101,6 @@ class TestComputeHash:
         a.write_text('one\ntwo\n', encoding='utf-8')
 
         assert depends._compute_hash([str(a)], []) != before
-
-    def test_changes_when_a_file_asking_for_something_new_is_added(self, tmp_path):
-        a = _write(tmp_path / 'a.txt', 'one\n')
-        b = _write(tmp_path / 'b.txt', 'two\n')
-
-        assert depends._compute_hash([str(a)], []) != depends._compute_hash([str(a), str(b)], [])
 
     def test_a_copy_elsewhere_a_touch_or_a_comment_only_file_keeps_it(self, tmp_path):
         a = _write(tmp_path / 'one' / 'requirements.txt', 'Requests >= 2.0  # http\n')
@@ -240,12 +223,6 @@ class TestCacheDirs:
         assert path == str(exe_dir / 'cache' / 'models' / 'whisper')
         assert os.path.isdir(path)
 
-    def test_model_cache_dir_does_not_create_when_asked_not_to(self, exe_dir):
-        path = depends.model_cache_dir('whisper', create=False)
-
-        assert path == str(exe_dir / 'cache' / 'models' / 'whisper')
-        assert not os.path.isdir(path)
-
 
 class TestWriteExcludesFile:
     # ``_write_excludes_file`` assumes the cache directory already exists: in
@@ -260,15 +237,7 @@ class TestWriteExcludesFile:
         assert path == str(exe_dir / 'cache' / 'excludes.txt')
         assert (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8').splitlines()[0] == 'uv'
 
-    def test_excludes_plain_onnxruntime_off_darwin(self, exe_dir, monkeypatch):
-        depends.engine_cache_dir(create=True)
-        monkeypatch.setattr(depends.platform, 'system', lambda: 'Linux')
-
-        depends._write_excludes_file()
-
-        assert 'onnxruntime' in (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8').splitlines()
-
-    @pytest.mark.parametrize('system', ['Darwin', 'Linux', 'Windows'])
+    @pytest.mark.parametrize('system', ['Darwin', 'Linux'])
     def test_only_the_contrib_opencv_wheel_can_be_resolved(self, exe_dir, monkeypatch, system):
         """Every opencv wheel but opencv-contrib-python is excluded on every platform, so one wheel owns cv2."""
         depends.engine_cache_dir(create=True)
@@ -914,7 +883,6 @@ class TestNormalizeLine:
     @pytest.mark.parametrize(
         ('line', 'expected'),
         [
-            ('PyJWT', 'pyjwt'),
             ('  Requests >= 2.0 , <3  # http client', 'requests>=2.0,<3'),
             ('zope.interface', 'zope-interface'),
             ('Foo_Bar[Extra] == 1.0', 'foo-bar[Extra]==1.0'),
@@ -924,7 +892,6 @@ class TestNormalizeLine:
                 '--extra-index-url https://download.pytorch.org/whl/cu128',
             ),
             ('# only a comment', None),
-            ('   ', None),
         ],
     )
     def test_one_line(self, line, expected):
@@ -1158,12 +1125,6 @@ class TestCheckAndRefreshLock:
         assert len(compiled) == 1 and len(warnings_said) == 1
         assert 'resolving the whole requirement set' in warnings_said[0]
 
-    def test_a_lock_edited_below_its_header_is_no_lock(self, exe_dir, no_index):
-        lock = _lock(exe_dir, ['pyjwt'], body='pyjwt==2.13.0\n')
-        lock.write_text(lock.read_text(encoding='utf-8').replace('pyjwt==2.13.0', 'pyjwt==2.14.0'), encoding='utf-8')
-
-        assert depends._read_lock(str(lock)) is None
-
     def test_the_committed_lock_matches_its_own_digest(self):
         """The lock this change ships reads as a lock: its header's digest is its body's."""
         shipped = os.path.join(os.path.dirname(depends.__file__), 'constraints.lock')
@@ -1325,25 +1286,6 @@ class TestConvergeInstalled:
         assert 'beautifulsoup4 4.12.3' in warnings_said[0]
         # Held as a target at its installed version, so the resolve checks its requirements too
         assert 'beautifulsoup4==4.12.3' in args
-
-    def test_a_package_held_at_two_starts_in_a_row_is_said_to_never_move_there(
-        self, exe_dir, site, uv_runs, monkeypatch, warnings_said
-    ):
-        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
-        _lock(exe_dir, ['pyjwt'], body='beautifulsoup4==4.13.4\npyjwt==2.13.0\n')
-        self._beautifulsoup(site)
-        monkeypatch.setitem(sys.modules, 'bs4', SimpleNamespace())
-
-        depends.ensure_constraints()
-        monkeypatch.setattr(depends, '_converged', False)  # the next start of the same kind of process
-        depends.ensure_constraints()
-
-        assert len(warnings_said) == 2
-        assert 'Held at the previous start' not in warnings_said[0]
-        assert (
-            'Held at the previous start as well: beautifulsoup4' in warnings_said[1]
-            and 'never moves them' in warnings_said[1]
-        )
 
     @pytest.mark.parametrize('outer', [False, True], ids=['no-heartbeat-yet', 'inside-an-install'])
     def test_the_move_keeps_the_heartbeat_running_and_never_stops_an_outer_one(

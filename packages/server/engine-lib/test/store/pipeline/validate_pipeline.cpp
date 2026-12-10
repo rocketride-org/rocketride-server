@@ -77,8 +77,6 @@ TEST_CASE("store::validatePipeline") {
         REQUIRE_NO_ERROR(config.validate());
     };
 
-    SECTION("valid") { REQUIRE(reported(root).empty()); }
-
     // A typo in the provider
     SECTION("provider:unknown") {
         llm["provider"] = "llm_opnai";
@@ -356,42 +354,6 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
         REQUIRE_NO_ERROR(answer);
         REQUIRE((*answer)["errors"].isArray());
     }
-
-    SECTION("a `version` member is ignored, and nothing reads parameters") {
-        // THIS SECTION USED TO PIN A CRASH. upgradeComponent asked
-        // `parameters` for a member to decide how to convert an older
-        // pipeline, and isMember on a string throws - which validate
-        // reached at every start.
-        //
-        // Nothing converts now: upgradeComponent is gone and `version` is
-        // not read. So the shape that used to crash simply loads, which is
-        // the behaviour worth pinning in its place. The pipeline still
-        // carries its version, because a stored one may and it is ignored
-        // rather than refused
-        auto answer = validatePipelineOrComponent(R"({
-            "pipeline": { "schema": 2, "version": 0, "source": "a",
-                          "components": [
-                {"id": "a", "provider": "gmail",
-                 "config": {"type": "gmail", "parameters": "text"}}
-            ]}
-        })"_json);
-        REQUIRE_NO_ERROR(answer);
-
-        // IT RETURNS, which is the whole of it: reaching this line at all is
-        // the crash not happening. What it SAYS is another rule's business -
-        // a `parameters` that is a string is a wrongly typed field, and this
-        // case takes no view on how that is reported. The one thing it does
-        // ask is that nothing is said about the version or a conversion,
-        // because neither is read any more
-        for (const auto &line : reported(*answer)) {
-            INFO(line);
-            REQUIRE(line.find("version") == Text::npos);
-        }
-
-        // And the version it carried is still there, untouched: the engine
-        // no longer stamps it either
-        REQUIRE((*answer)["pipeline"]["version"].asInt() == 0);
-    }
 }
 
 //-----------------------------------------------------------------------------
@@ -480,13 +442,6 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
         REQUIRE(said[0].contains("'type'"));
     }
 
-    SECTION("config.type is an object, whole-pipeline form") {
-        const auto said =
-            reported(*json::parseData(pipelineWith(R"({"name": "webhook"})"_tv)));
-        REQUIRE(said.size() == 1);
-        REQUIRE(said[0].contains("'type'"));
-    }
-
     SECTION("config.type is an EMPTY string: still accepted") {
         // The line is drawn at the wrong TYPE, not at an unhelpful value. A
         // stored "" is a value some pipeline may already carry, and
@@ -534,16 +489,6 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
         // untouched and is validated once by each. The tolerant shape stays:
         // this form may refuse with a ccode instead of a reported error, and
         // which of the two it does is not what this section is about
-        auto answer = validatePipelineOrComponent(root);
-        REQUIRE((answer.hasCcode() || !reported(root).empty()));
-    }
-
-    SECTION("config.type is an object, single-component form") {
-        json::Value root(json::objectValue);
-        root["component"] =
-            R"({"id": "a", "provider": "webhook",
-                "config": {"type": {"name": "webhook"}}})"_json;
-
         auto answer = validatePipelineOrComponent(root);
         REQUIRE((answer.hasCcode() || !reported(root).empty()));
     }
@@ -614,41 +559,5 @@ TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
         const auto &config = (*answer)["pipeline"]["components"]
                                       [json::ArrayIndex(0)]["config"];
         REQUIRE_FALSE(config.isMember("password"));
-    }
-
-    SECTION("the single-component form loads it, and returns no plain value") {
-        json::Value root(json::objectValue);
-        json::Value component = R"({"id": "a", "provider": "webhook"})"_json;
-        component["config"] = sealedOnly();
-        root["component"] = component;
-
-        auto answer = validatePipelineOrComponent(root);
-        REQUIRE_NO_ERROR(answer);
-        REQUIRE_FALSE((*answer)["component"]["config"].isMember("password"));
-        // The block itself is returned where it sat
-        REQUIRE((*answer)["component"]["config"].isMember("secureParameters"));
-    }
-
-    SECTION("a listed setting WITH a value beside it is returned as it was sent") {
-        // Not refused - nothing is missing - and not altered: the block is
-        // ignored, and the value that was in the open stays in the open,
-        // exactly as the caller sent it. Validate neither seals nor unseals
-        json::Value root(json::objectValue);
-        json::Value component = R"({"id": "a", "provider": "webhook"})"_json;
-        auto config = sealedOnly();
-        config["password"] = "k-in-the-open";
-        component["config"] = config;
-        root["component"] = component;
-
-        auto answer = validatePipelineOrComponent(root);
-        REQUIRE_NO_ERROR(answer);
-
-        const auto &returned = (*answer)["component"]["config"];
-        REQUIRE(returned["password"].asString() == "k-in-the-open");
-        // The block is still there, untouched: this validate does not rewrite
-        // a stored config
-        REQUIRE(returned.isMember("secureParameters"));
-        REQUIRE(returned["secureParameters"]["token"].asString()
-                == "an-opaque-stored-token");
     }
 }

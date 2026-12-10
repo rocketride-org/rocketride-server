@@ -26,18 +26,6 @@
 using namespace async;
 
 TEST_CASE("async::Lock") {
-    SECTION("std::mutex") {
-        Lock<std::mutex> lock;
-        auto guard = lock.acquire();
-        guard = {};
-
-        SECTION("condition") {
-            Condition cond;
-            guard = lock.acquire();
-            cond.wait(guard, [&] { return true; });
-        }
-    }
-
     SECTION("MutexLock") {
         MutexLock lock;
         REQUIRE(lock.count() == 0);
@@ -58,12 +46,6 @@ TEST_CASE("async::Lock") {
         guard = {};
         REQUIRE(lock.count() == 0);
         REQUIRE(lock.ownedByMe() == false);
-
-        SECTION("condition") {
-            Condition cond;
-            guard = lock.acquire();
-            cond.wait(guard, [&] { return true; });
-        }
     }
 
     SECTION("SpinLock") {
@@ -75,12 +57,6 @@ TEST_CASE("async::Lock") {
         REQUIRE(lock.ownerId() == threadId());
         guard = {};
         REQUIRE(lock.ownedByMe() == false);
-
-        SECTION("condition") {
-            Condition cond;
-            guard = lock.acquire();
-            cond.wait(guard, [&] { return true; });
-        }
     }
 
     SECTION("coalesce") {

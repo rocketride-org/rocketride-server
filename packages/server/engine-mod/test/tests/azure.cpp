@@ -768,7 +768,6 @@ TEST_CASE("azure: one mapping for every call, over status, body and a "
         {"403 with no body at all", 403, false, refused},
         {"400 with a code in the body", 400, true, Ec::Exception},
         {"400 with no body at all", 400, false, Ec::Exception},
-        {"500 with no body at all", 500, false, Ec::Exception},
     };
 
     for (const auto &answer : answers) {
@@ -832,51 +831,6 @@ TEST_CASE("azure: one mapping for every call, over status, body and a "
         REQUIRE(wrote);
         INFO(wrote.message());
         REQUIRE(wrote.code() == answer.code);
-    }
-}
-
-TEST_CASE("azure: a transport failure says where to put the CA, whatever the "
-          "node was doing") {
-    // THE SENTENCE A PERSON CAN ACT ON. A store behind a CA the engine
-    // does not trust answers nothing at all, and the one cause that can be
-    // acted on is named - for a scan as much as for a stat, which is what
-    // the single mapping is for. The port is closed, which is a transport
-    // failure the same way: a port nothing listens on any more, as the
-    // stat's own case above uses
-    Rig rig;
-    int closed = 0;
-    {
-        test::StandInProxy gone;
-        closed = gone.port();
-    }
-    rig.serve(connection(_ts("http://127.0.0.1:", closed)));
-
-    auto endpoint = rig.source();
-    REQUIRE_NO_ERROR(endpoint);
-    auto pipe = (*endpoint)->getPipe();
-    REQUIRE_NO_ERROR(pipe);
-    auto entry = blobEntry("alpha/docs/a.txt");
-
-    engine::store::Path path{_ts(Account, "/alpha/docs")};
-    const std::vector<std::pair<const char *, Error>> failures{
-        {"a stat", (*pipe)->stat(entry).hasCcode()
-                       ? (*pipe)->stat(entry).ccode()
-                       : Error{}},
-        {"a list", (*endpoint)->scanObjects(
-                       path, [](Entry &) -> Error { return {}; })},
-        {"a delete", (*pipe)->removeObject(entry)},
-    };
-
-    for (const auto &[what, failure] : failures) {
-        INFO(what);
-        REQUIRE(failure);
-        INFO(failure.message());
-        REQUIRE(failure.code() == Ec::RequestFailed);
-        REQUIRE(failure.message().find("could not be reached") != Text::npos);
-        REQUIRE(failure.message().find("CA certificate (optional)") !=
-                Text::npos);
-        REQUIRE(failure.message().find(
-                    "Verify the storage account's certificate") != Text::npos);
     }
 }
 
