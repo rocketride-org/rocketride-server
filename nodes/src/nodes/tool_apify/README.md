@@ -52,8 +52,7 @@ credential, so the token is the one held by an **Agent Connections** connection 
 Apify type: add one in Settings → Agent Connections with your Apify API token, then
 choose it for the node (for yourself, your team or the workspace). The node fetches its
 token when the pipeline starts. A pipeline started with no connection chosen for the node is refused
-with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
-connections existed still opens: the `apikey` it stored is dropped when it is converted.
+with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 
 ## Upstream docs
 

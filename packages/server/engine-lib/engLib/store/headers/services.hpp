@@ -128,11 +128,19 @@ public:
 
         //---------------------------------------------------------
         ///	@details
-        ///		Define the structure we use to keep track of the
-        ///		names and dispositions of values within parameters
-        ///		of the service.parameters.secureParameters section
+        ///		FOR EACH DECLARED PROPERTY'S CONFIG PATH, THE FLAG ITS
+        ///		DEFINITION CARRIES: `readonly` or `secret`. Written when
+        ///		the definition is registered, and read by the inventory
+        ///		that enumerates every secret a shipped node still
+        ///		declares.
+        ///
+        ///		Named for the flags, not for a section: it used to be
+        ///		described as the `service.parameters.secureParameters`
+        ///		section, which no longer exists - nothing seals a value
+        ///		and nothing opens one. The map was never that section;
+        ///		it is what the node DECLARES, which is still needed
         //---------------------------------------------------------
-        std::map<Text, PARAM_TYPE> secureParameters;
+        std::map<Text, PARAM_TYPE> flaggedPaths;
 
         //---------------------------------------------------------
         ///	@details

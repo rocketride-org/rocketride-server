@@ -30,6 +30,8 @@ from urllib.parse import urlparse
 from requests.status_codes import codes as status_codes
 from fastapi.responses import JSONResponse
 
+from ai.common.utils.outbound import aiohttp_kwargs
+
 from rocketlib import (
     IEndpointBase,
     monitorUser,
@@ -86,6 +88,9 @@ class IEndpoint(IEndpointBase):
     #: The running ``_startup`` (its task on the server loop), so a start the wait gave up on can be ended there
     _startup_task: asyncio.Task | None = None
     _http_session = None  # aiohttp.ClientSession
+    #: What each of the session's requests takes so the operator's outbound proxy and CA apply (aiohttp_kwargs):
+    #: ``ssl``, and ``proxy`` when the install names one. Read once, when the session opens
+    _outbound: Dict[str, Any] = {}
     _bot_token: str = ''
     _mode: str = 'polling'
     _webhook_url: str = ''
@@ -145,6 +150,9 @@ class IEndpoint(IEndpointBase):
         # cookie Telegram set and send it back on every later call, and nothing here needs one (the
         # bot token is in the URL). DummyCookieJar is aiohttp's own store that keeps nothing.
         self._http_session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+        # aiohttp takes its proxy and verification per request: every call below spreads these. The machine's
+        # store, as aiohttp's own default context trusts, with the operator's CA beside it when one is set
+        self._outbound = aiohttp_kwargs(system_store=True)
 
         failure = ''
         try:
@@ -293,7 +301,7 @@ class IEndpoint(IEndpointBase):
         await self._delete_webhook()
         url = f'https://api.telegram.org/bot{self._bot_token}/setWebhook'
         async with self._http_session.post(
-            url, json={'url': self._webhook_url, 'secret_token': self._webhook_secret}
+            url, json={'url': self._webhook_url, 'secret_token': self._webhook_secret}, **self._outbound
         ) as resp:
             data = await resp.json()
             if not data.get('ok'):
@@ -315,7 +323,7 @@ class IEndpoint(IEndpointBase):
         """
         try:
             url = f'https://api.telegram.org/bot{self._bot_token}/deleteWebhook'
-            async with self._http_session.post(url) as resp:
+            async with self._http_session.post(url, **self._outbound) as resp:
                 await resp.json()
         except Exception as e:
             debug(f'Telegram: deleteWebhook error: {_failure(e)}')
@@ -362,6 +370,7 @@ class IEndpoint(IEndpointBase):
                     url,
                     params=params,
                     timeout=aiohttp.ClientTimeout(total=35),
+                    **self._outbound,
                 ) as resp:
                     data = await resp.json()
 
@@ -653,7 +662,7 @@ class IEndpoint(IEndpointBase):
         """
         try:
             url = f'https://api.telegram.org/bot{self._bot_token}/getFile'
-            async with self._http_session.get(url, params={'file_id': file_id}) as resp:
+            async with self._http_session.get(url, params={'file_id': file_id}, **self._outbound) as resp:
                 data = await resp.json()
             if not data.get('ok'):
                 debug(f'Telegram: getFile failed: error {data.get("error_code")}')
@@ -665,7 +674,7 @@ class IEndpoint(IEndpointBase):
                 debug(f'Telegram: file {file_id} too large ({file_size} bytes), skipping')
                 return None
             download_url = f'https://api.telegram.org/file/bot{self._bot_token}/{file_path}'
-            async with self._http_session.get(download_url) as resp:
+            async with self._http_session.get(download_url, **self._outbound) as resp:
                 content = await resp.read()
                 if len(content) == 0:
                     debug(f'Telegram: WARNING — 0 bytes downloaded! headers={dict(resp.headers)}')
@@ -694,7 +703,7 @@ class IEndpoint(IEndpointBase):
             if len(text) > 4096:
                 text = text[:4093] + '...'
             url = f'https://api.telegram.org/bot{self._bot_token}/sendMessage'
-            async with self._http_session.post(url, json={'chat_id': chat_id, 'text': text}) as resp:
+            async with self._http_session.post(url, json={'chat_id': chat_id, 'text': text}, **self._outbound) as resp:
                 data = await resp.json()
                 if not data.get('ok'):
                     debug(f'Telegram: sendMessage failed: error {data.get("error_code")}')

@@ -165,7 +165,7 @@ from typing import (
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .keyring import AccountRef, RowCheck, ScopeEdit, connection_id_from, secret_fields
+from .keyring import AccountRef, RowCheck, ScopeEdit, SecretEdit, connection_id_from, secret_fields
 from ai.common.scopes import target_refusal, usable_target
 
 if TYPE_CHECKING:
@@ -1640,6 +1640,7 @@ class FileKeyringBackend:
         scope_edit: Optional[ScopeEdit] = None,
         key_guard: Optional[KeyGuard] = None,
         row_check: Optional[RowCheck] = None,
+        secret_edit: Optional[SecretEdit] = None,
     ) -> StoredAccount:
         """
         Change an account. Each argument left as None keeps its value.
@@ -1653,8 +1654,18 @@ class FileKeyringBackend:
             row_id: The account's id.
             org_id: The caller's org: an account of another org is not found.
             name: A new name.
-            secret: New secret fields (a rotation), as one JSON object's text
-                like ``create``'s.
+            secret: New secret fields replacing the held ones whole, as one
+                JSON object's text like ``create``'s: an update that moves
+                where the key goes. Never with ``secret_edit``.
+            secret_edit: Some secret fields, each replacing the one held, and
+                the ones its ``clear`` names removed, every other held field
+                kept (keyring.SecretEdit); a name both given and removed is
+                refused (``field`` ``clearSecretFields``). Applied
+                under the file's lock to the secret the file holds then and
+                sealed under a fresh nonce. The held secret must open and be
+                fields. With ``key_guard``, refused as ``KeyNotCarried`` when
+                the update moves a sending field on the account as the file
+                holds it then: the kept fields would reach the new place.
             origin: A new origin; ``''`` clears it.
             fields: New fields, replacing the old; ``{}`` clears them.
             scopes: New scopes, replacing the old; ``()`` clears them.
@@ -1711,6 +1722,18 @@ class FileKeyringBackend:
             changes['status'] = _check_status(status)
         if secret is not None:
             secret = _check_secret(secret)
+        # The given fields checked as a secret is, before the lock; never beside a whole secret
+        if secret_edit is not None:
+            if secret is not None:
+                raise CredentialsInvalid('secret', 'An update gives new secret fields whole or as an edit, not both')
+            if not isinstance(secret_edit, SecretEdit) or not (secret_edit.fields or secret_edit.clear):
+                raise CredentialsInvalid('secretFields', 'A secret edit gives or removes at least one secret field')
+            both = sorted(set(dict(secret_edit.fields)) & set(secret_edit.clear))
+            if both:
+                raise CredentialsInvalid(
+                    'clearSecretFields', f'{", ".join(both)} cannot be both given and removed in one update'
+                )
+            _check_secret(json.dumps(dict(secret_edit.fields)))
         # An edit's names checked as given scopes are, before the lock
         edit = _check_scope_edit(scope_edit, scopes)
         # The guard reads the saved origin: a new one beside it would move the key past the check
@@ -1718,8 +1741,8 @@ class FileKeyringBackend:
             raise CredentialsInvalid(
                 'origin', 'An update held to where its key goes keeps the origin it was saved with'
             )
-        # A guard carrying a key skips the old secret: only a write that replaces it may say so
-        if key_guard is not None and key_guard.carries_key and secret is None:
+        # A guard carrying a key skips the old secret: only a write that replaces it, or edits it, may say so
+        if key_guard is not None and key_guard.carries_key and secret is None and secret_edit is None:
             raise CredentialsInvalid('secret', 'An update held to carrying a key writes that key')
 
         def change(doc: _Doc) -> Tuple[_Doc, StoredAccount]:
@@ -1735,6 +1758,13 @@ class FileKeyringBackend:
                 if not key_guard.carries_key and key_guard.moved(stored):
                     holds_key = bool(secret_fields(self._open(self._master_key(doc, create=False), old)))
                 key_guard.check(stored, holds_key)
+                if secret_edit is not None:
+                    # An edit keeps the held fields: they would go where the update moves the key
+                    moved = key_guard.moved(stored)
+                    if moved:
+                        from .origins import KeyNotCarried
+
+                        raise KeyNotCarried(moved)
             row = copy.deepcopy(old)
             row.update(changes)
             if edit is not None:
@@ -1747,7 +1777,17 @@ class FileKeyringBackend:
             renamed = row['name'] != old['name']
             if renamed and _identity(row) in doc.by_identity:
                 raise AccountExists('name', f'This scope already has a {row["provider"]} account named {row["name"]!r}')
-            if secret is not None or renamed:
+            if secret_edit is not None:
+                # The held fields as the file holds them now, each given one replacing its own
+                key = self._master_key(doc, create=False)
+                held = secret_fields(self._open(key, old))
+                if held is None:
+                    raise CredentialsInvalid(
+                        'secretFields',
+                        "This connection's saved secret is not kept as fields: enter every secret field again",
+                    )
+                _seal(key, row, _check_secret(json.dumps(secret_edit.apply(held))))
+            elif secret is not None or renamed:
                 key = self._master_key(doc, create=False)
                 _seal(key, row, secret if secret is not None else self._open(key, old))
             if row_check is not None:
