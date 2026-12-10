@@ -31,7 +31,8 @@
 // --rr-bg-paper halo.
 // =============================================================================
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { isDarkMode, useThemeVersion } from 'shared/components/monaco';
 
 /** The focus and inspected ring. */
 export const ACCENT_TOKEN = '--rr-border-focus';
@@ -67,24 +68,16 @@ export function useReducedMotion(): boolean {
 }
 
 /**
- * The shell's current palette mode (`--rr-palette-mode`), tracking theme switches.
+ * The shell's current palette mode (`--rr-palette-mode`), tracking theme
+ * switches through the shared Monaco theme's observer.
  *
  * @returns `dark` or `light`.
  */
 export function useThemeMode(): 'dark' | 'light' {
-	const read = (): 'dark' | 'light' => {
-		if (typeof document === 'undefined') return 'light';
-		return getComputedStyle(document.documentElement).getPropertyValue('--rr-palette-mode').replace(/['"]/g, '').trim() === 'dark' ? 'dark' : 'light';
-	};
-	const [mode, setMode] = useState<'dark' | 'light'>(read);
-	useEffect(() => {
-		// The shell applies a theme by writing tokens onto the root element.
-		const observer = new MutationObserver(() => setMode(read()));
-		observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] });
-		setMode(read());
-		return () => observer.disconnect();
-	}, []);
-	return mode;
+	const version = useThemeVersion();
+	// Read once per theme switch, not on every canvas render.
+	// eslint-disable-next-line react-hooks/exhaustive-deps
+	return useMemo(() => (isDarkMode() ? 'dark' : 'light'), [version]);
 }
 
 /** Id of the injected stylesheet (one insertion per document). */

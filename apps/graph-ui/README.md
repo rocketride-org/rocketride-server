@@ -113,8 +113,9 @@ arrow points in its stored direction. The legend under the canvas lists
 each label drawn with how many nodes carry it.
 
 The view fits the graph once its nodes are drawn, and again after **Show
-more nodes**; dragging a node keeps it where it is dropped. The fit button
-at the bottom left fits it again.
+more nodes**; dragging a node keeps it where it is dropped while the Graph
+tab is open (switching to Table and back lays the result out again and
+closes the inspector). The fit button at the bottom left fits it again.
 
 Clicking a node, or pressing Enter on it, opens the inspector beside the
 canvas: the node's labels, its id, every property (text as it is, other
