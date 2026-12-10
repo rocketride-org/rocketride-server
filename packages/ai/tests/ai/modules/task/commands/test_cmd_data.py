@@ -792,8 +792,8 @@ async def test_params_are_admitted_by_name_and_by_descriptor_and_ride_the_stamp(
 async def test_the_node_schema_is_resolved_once_per_control(catalog, engines, engine_log, monkeypatch):
     """The resolved view is cached on the control for the pipeline's life and dropped with it.
 
-    The first open's params resolve each component's view once and cache it on the control; the params of every
-    later open read that view, so no later open resolves a schema again.
+    The first open's params resolve the view of each component a parameter reaches once and cache it on the
+    control; the params of every later open read that view, so no later open resolves a schema again.
     """
     from ai.common import node_config
 
@@ -805,7 +805,8 @@ async def test_the_node_schema_is_resolved_once_per_control(catalog, engines, en
     conn = _data_conn(ts, control)
 
     await _opened(ts, conn, params={'tone': 'first'})
-    assert set(control.param_views) == {'prompt_1', 'webhook_1'}
+    # The one component the exposed parameter reaches (EXPOSED: prompt_1.instructions)
+    assert set(control.param_views) == {'prompt_1'}
     before = len(calls)
 
     for value in ('a', 'b', 'c'):
