@@ -47,6 +47,7 @@ import { CloudAuthProvider } from '../../auth/CloudAuthProvider';
 import { ConfigManager } from '../../config';
 import { getLogger } from '../../shared/util/output';
 import { startPrefsMirror } from './prefsMirror';
+import { FIRST_CONNECT_BACKSTOP_MS, FirstConnectWatch } from '../../connection/firstConnect';
 import { createSignOutEdge, credentialPresent } from '../../shared/util/signOutEdge';
 import type { WorkspaceStore } from 'shell/src/workspace/workspaceStore';
 
@@ -63,6 +64,12 @@ export class BusHost {
 	private router: IBusRouter;
 	private logger = getLogger();
 	private disposables: vscode.Disposable[] = [];
+
+	/** Whether the first connect is still to come at window start, and the status to publish meanwhile (R526). */
+	private readonly firstConnect = new FirstConnectWatch();
+
+	/** Publishes the 'shell:status' snapshot again; set by startMirrors. */
+	private pushStatusNow?: () => void;
 
 	/** Cross-realm monitor refcounts: keyString -> type -> count. The engine
 	 *  sees the MERGED registration; realms never clobber each other. */
@@ -238,6 +245,11 @@ export class BusHost {
 			this.disposables.push({ dispose: () => this.connectionManager.off(event, pushAccount) });
 		}
 		const pushStatus = (): void => this.retained.publish('shell:status', this.statusTopic());
+		this.pushStatusNow = pushStatus;
+		// The first-connect window's backstop: whatever the startup does, a
+		// webview's gate never waits on it longer than this (R526)
+		const backstop = setTimeout(() => this.settleFirstConnect(), FIRST_CONNECT_BACKSTOP_MS);
+		this.disposables.push({ dispose: () => clearTimeout(backstop) });
 		for (const event of ['shell:statusChange', 'shell:connected', 'shell:disconnected'] as const) {
 			this.connectionManager.on(event, pushStatus);
 			this.disposables.push({ dispose: () => this.connectionManager.off(event, pushStatus) });
@@ -333,14 +345,27 @@ export class BusHost {
 		this.disposables.push({ dispose: () => this.connectionManager.off('shell:event', onEvent) });
 	}
 
+	/**
+	 * Ends the first-connect window (R526) and publishes the status again:
+	 * the startup decided no first connect will begin (the welcome page, no
+	 * credentials, the engine reconcile finished), or the backstop fired.
+	 * Calling it again does nothing.
+	 */
+	public settleFirstConnect(): void {
+		if (this.firstConnect.settle()) this.pushStatusNow?.();
+	}
+
 	/** The 'shell:status' snapshot (consumed by CM installMirrorSubscriptions;
 	 *  the sidebar also reads the RAW status off it — the realm normalize
 	 *  collapses transitional states the footer renders). `configMode` is the
-	 *  CONFIGURED dev mode (the active connection's mode can lag it). */
+	 *  CONFIGURED dev mode (the active connection's mode can lag it). While
+	 *  the first connect is still to come, the root's initial "disconnected"
+	 *  is published as `connecting`, so a webview's developer-id gate waits
+	 *  instead of passing (R526, FirstConnectWatch). */
 	private statusTopic(): Record<string, unknown> {
 		return {
 			connected: this.connectionManager.isConnected(),
-			status: this.connectionManager.getConnectionStatus(),
+			status: this.firstConnect.publishable(this.connectionManager.getConnectionStatus()),
 			engineHttpUrl: (this.connectionManager.getHttpUrl() || '').replace(/\/$/, ''),
 			configMode: ConfigManager.getInstance().getConfig().development.connectionMode,
 		};

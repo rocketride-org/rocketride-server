@@ -29,12 +29,14 @@
 // during concurrent runs.
 //
 // Pipeline structure:
-//   { components: [...], source: '<source node id>', project_id: '<unique>' }
+//   { schema: 2, components: [...], source: '<source node id>', project_id: '<unique>' }
 //
 // Node wiring:
 //   source (webhook/chat) -> processing nodes -> response
 //   Each node's `input` array declares which lane it reads from which node.
 // =============================================================================
+
+import { PIPELINE_FORMAT_SCHEMA } from 'rocketride';
 
 // =============================================================================
 // HELPERS
@@ -56,6 +58,7 @@ function uid(prefix: string): string {
  */
 export function getEchoPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
@@ -82,6 +85,7 @@ export function getEchoPipeline() {
  */
 export function getChainPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
@@ -115,6 +119,7 @@ export function getChainPipeline() {
  */
 export function getFanOutPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
@@ -166,6 +171,7 @@ export function getFanOutPipeline() {
  */
 export function getDeepPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
@@ -220,6 +226,7 @@ export function getDeepPipeline() {
  */
 export function getToolPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
@@ -253,6 +260,7 @@ export function getToolPipeline() {
  */
 export function getChatPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'chat_1',
@@ -283,11 +291,12 @@ export function getChatPipeline() {
  */
 export function getEmbeddingPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
 				provider: 'webhook',
-				config: { mode: 'Source', type: 'webhook', parameters: {} },
+				config: { mode: 'Source', type: 'webhook' },
 			},
 			{
 				id: 'preprocessor_1',
@@ -322,11 +331,12 @@ export function getEmbeddingPipeline() {
  */
 export function getNerPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
 				provider: 'webhook',
-				config: { mode: 'Source', type: 'webhook', parameters: {} },
+				config: { mode: 'Source', type: 'webhook' },
 			},
 			{
 				id: 'ner_1',
@@ -354,11 +364,12 @@ export function getNerPipeline() {
  */
 export function getCpuOnlyPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
 				provider: 'webhook',
-				config: { mode: 'Source', type: 'webhook', parameters: {} },
+				config: { mode: 'Source', type: 'webhook' },
 			},
 			{
 				id: 'parse_1',
@@ -386,11 +397,12 @@ export function getCpuOnlyPipeline() {
  */
 export function getFullDocumentPipeline() {
 	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
 		components: [
 			{
 				id: 'webhook_1',
 				provider: 'webhook',
-				config: { mode: 'Source', type: 'webhook', parameters: {} },
+				config: { mode: 'Source', type: 'webhook' },
 			},
 			{
 				id: 'parse_1',

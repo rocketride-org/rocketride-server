@@ -43,7 +43,7 @@ class IValidator(IValidatorBase):
 
         A config that does not fit raises ``ConfigError``. A refused key, an
         unknown model or an unreachable API is named by the first call
-        instead (``glm.Chat.map_exception``).
+        instead.
 
         Args:
             syntaxOnly: Run the schema check alone (it is the only check).

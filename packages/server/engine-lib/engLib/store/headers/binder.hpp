@@ -172,11 +172,85 @@ public:
     //-----------------------------------------------------------------
     static bool isInside(const IServiceFilterInstancePipe *pipe) noexcept;
 
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The innermost pipe whose chain the calling thread is inside,
+    ///		or none. A thread inside a chain is running NODE CODE of that
+    ///		pipe's binding: the engine's own openers are never inside one
+    //-----------------------------------------------------------------
+    static const IServiceFilterInstancePipe *innermost() noexcept;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The refusal of a driver that came in after a put claimed its
+    ///		binding. Python's putPipe claims the binding first and only
+    ///		then looks at the pipe's `driving` count, and a driver counts
+    ///		itself in first and only then looks here, so of a put and a
+    ///		driver racing, at least one sees the other: the put refuses
+    ///		(the driver is in the chain), or the driver does (the put
+    ///		owns the binding). Only the mark that counted the thread in
+    ///		looks: one nested in it was admitted with it. The thread
+    ///		ending the binding is never refused (EndingScope::endingHere):
+    ///		a node's endInstance writes on into the next node.
+    ///
+    ///		It judges the binding the driver entered, the generation read
+    ///		at its count-in: a put that claimed that binding refuses it,
+    ///		and so does a slot that already serves another binding by the
+    ///		time it looks (the put it missed has freed the slot, and a get
+    ///		has stamped it again), so it never runs node code in a binding
+    ///		it did not enter.
+    ///
+    ///		The pair (the driver's count-in, then its read of
+    ///		putGeneration; the put's claim, then its read of driving) MUST
+    ///		stay sequentially consistent, the atomics' default order. Any
+    ///		weaker order (acquire/release, relaxed) lets both sides miss
+    ///		each other, and the put frees the slot under the driver
+    ///	@returns
+    ///		Error, when the driver must not run; none otherwise
+    //-----------------------------------------------------------------
+    Error refused() const noexcept;
+
 private:
     const IServiceFilterInstancePipe *m_pipe;
     InChain *m_outer;
     // The pipe whose `driving` this mark counted in, none if it counted
     // nothing; held, so the count-out never reaches a pipe freed meanwhile
     ServicePipe m_driving;
+    // The binding generation that pipe held when this mark counted in (0 for
+    // none): refused() judges the binding the driver entered
+    uint64_t m_generation = 0;
+};
+
+//-------------------------------------------------------------------------
+/// @details
+///		The binding the calling thread is ending: putPipe() for as long as
+///		it runs, the endpoint's teardown running the end of a node still
+///		bound, or a deferred end (endUnended). While a scope lives, a call
+///		this thread makes through a handle of that binding is the end's
+///		own (a node's endInstance using its own handle) and is admitted,
+///		whatever the teardown has already marked on the pipe (closing, or
+///		no longer busy). Scopes of one thread nest, innermost first
+//-------------------------------------------------------------------------
+class EndingScope {
+public:
+    EndingScope(const IServiceFilterInstancePipe *pipe,
+                uint64_t generation) noexcept;
+    ~EndingScope() noexcept;
+    EndingScope(const EndingScope &) = delete;
+    EndingScope &operator=(const EndingScope &) = delete;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Whether the calling thread is ending the pipe's binding of
+    ///		that generation: inside a scope of it. Never read from the
+    ///		pipe's own ending marks, which outlive the put that set them
+    //-----------------------------------------------------------------
+    static bool endingHere(const IServiceFilterInstancePipe *pipe,
+                           uint64_t generation) noexcept;
+
+private:
+    const IServiceFilterInstancePipe *m_pipe;
+    uint64_t m_generation;
+    EndingScope *m_outer;
 };
 }  // namespace engine::store

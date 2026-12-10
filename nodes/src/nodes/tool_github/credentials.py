@@ -26,8 +26,8 @@
 """
 Which credential serves a tool call, and the installation tokens it mints.
 
-A call is served by the node credential (the node's GitHub connection at the
-egress proxy, a token, or a GitHub App) or, when
+A call is served by the node credential (a token, the node's GitHub connection's
+included, or a GitHub App) or, when
 ``credentialMap`` is set, by the entry that most specifically matches the call's
 repository: the exact ``owner/repo``, then ``owner/*``, then ``*``. A GitHub App
 without an installation ID finds the installation per repository with
@@ -200,32 +200,21 @@ class PatCredential:
         return (self._token,)
 
 
-class ConnectionCredential(PatCredential):
-    """The node's GitHub connection: a token the node never holds, written into each request by the egress proxy.
-
-    Serves a PAT node with no credentialMap (the service's credentials ``when``). Its
-    "token" is the connection's route (``github_client.ConnectionRoute``), empty as
-    text, which the client sends through the proxy's session with no Authorization
-    header; there is nothing to redact and nothing the node can replace after a 401.
-    """
-
-    def __init__(self, route: github_client.ConnectionRoute) -> None:
-        super().__init__(route)
-
-    def secrets(self) -> tuple[str, ...]:
-        # The token is the connection's, at the proxy: the node holds none
-        return ()
-
-
 class AppCredential:
     """A GitHub App: a fixed installation, or one found per repository, with a token cache per installation."""
 
     kind = 'app'
 
-    def __init__(self, app_id: str, private_key_pem: str, installation_id: str = '', raw_key: str = '') -> None:
+    def __init__(
+        self, app_id: str, private_key_pem: str, installation_id: str = '', raw_key: str = '', session=None
+    ) -> None:
         self.app_id = app_id
         self.private_key_pem = private_key_pem
         self.installation_id = installation_id
+        # The control's own session, for the two calls this makes with the App JWT on them. None
+        # where there is no control -- reading a connection's config -- and the client then builds
+        # one for the call through the shared helper rather than sending without a session at all.
+        self.session = session
         # The key as configured (a data URL upload, say) is a secret too.
         self._raw_key = raw_key
         self._installations: dict[str, str] = {}
@@ -251,7 +240,7 @@ class AppCredential:
             return found, True
         # Not under the lock: a slow lookup must not hold up calls for other repositories.
         # Two calls racing for one repository both look it up, which is harmless.
-        found = github_client.find_repo_installation(self.app_id, self.private_key_pem, repo)
+        found = github_client.find_repo_installation(self.app_id, self.private_key_pem, repo, self.session)
         with self._lock:
             self._installations[key] = found
         return found, False
@@ -287,7 +276,9 @@ class AppCredential:
             slot = self._slots.get(installation)
             if slot is None:
                 slot = self._slots[installation] = _TokenSlot()
-        return slot.get(lambda: github_client.mint_installation_token(self.app_id, self.private_key_pem, installation))
+        return slot.get(
+            lambda: github_client.mint_installation_token(self.app_id, self.private_key_pem, installation, self.session)
+        )
 
     def _forget(self, repo: str) -> None:
         with self._lock:
@@ -322,6 +313,18 @@ class CredentialMap:
 
     def __init__(self, entries: dict) -> None:
         self._entries = entries
+
+    def send_on(self, session) -> None:
+        """Hand the control's session to every entry that sends one of its own requests.
+
+        A map's App rows mint installation tokens and look up installations, each a request with
+        an App JWT on it. They are built while the node's configuration is read, where there is no
+        control and so no session, so the control hands its own over at start -- otherwise those
+        requests would go on a session built for the call, which reads the engine's proxy.
+        """
+        for entry in self._entries.values():
+            if hasattr(entry, 'session'):
+                entry.session = session
 
     @property
     def has_default(self) -> bool:

@@ -22,5 +22,5 @@
 # =============================================================================
 
 """
-Mock ChromaDB api package: only ``api.client``, which store_chroma's client builds on.
+Mock ChromaDB api package: ``api.client``, which store_chroma's client builds on, and ``api.fastapi``, whose httpx it holds.
 """

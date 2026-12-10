@@ -50,7 +50,22 @@ function makeClientShell(): { client: RocketRideClient; calls: Array<{ args?: un
 	) => {
 		calls.push({ args, opts });
 	};
+	// Monitor requests go out through _callMonitor; record them in the shape call() was given
+	(client as unknown as { _callMonitor: (args: unknown, token?: string) => Promise<void> })._callMonitor = async (args: unknown, token?: string) => {
+		calls.push({ args, opts: token === undefined ? undefined : { token } });
+	};
 	(client as unknown as { _monitorKeys: Map<string, Map<string, number>> })._monitorKeys = new Map();
+	(client as unknown as { _monitorAdds: Map<string, unknown>; _monitorAddId: number })._monitorAdds = new Map();
+	(client as unknown as { _monitorAddId: number })._monitorAddId = 0;
+	(client as unknown as { _monitorAddsLanded: Set<number> })._monitorAddsLanded = new Set();
+	// The restore-retry registry the constructor would make (R403)
+	(client as unknown as { _monitorRetries: Map<string, unknown>; _monitorRestoreGeneration: number })._monitorRetries = new Map();
+	(client as unknown as { _monitorRestoreGeneration: number })._monitorRestoreGeneration = 0;
+	(client as unknown as { _monitorSession: number })._monitorSession = 0;
+	(client as unknown as { _monitorSessionLive: boolean })._monitorSessionLive = true;
+	(client as unknown as { _monitorAcked: Map<string, string[]> })._monitorAcked = new Map();
+	(client as unknown as { _monitorInFlight: Map<string, number> })._monitorInFlight = new Map();
+	(client as unknown as { _monitorOverlapped: Set<string> })._monitorOverlapped = new Set();
 	return { client, calls };
 }
 

@@ -254,6 +254,7 @@ def call_envelope(
     method: str,
     path: str,
     *,
+    session: requests.Session,
     base_url: str = BASE_URL,
     params: dict | None = None,
     body: dict | None = None,
@@ -264,6 +265,8 @@ def call_envelope(
 ) -> Any:
     """Make an authenticated Pipedrive API call and return the full response envelope.
 
+    The request goes through session, the HTTP session the node's IGlobal
+    opened at start.
     Returns the parsed ``{"success": ..., "data": ..., "additional_data": ...}`` dict.
     With ``raw=True`` the undecoded response body is returned instead (file downloads).
     Raises :class:`PipedriveAPIError` with a human-readable message on HTTP errors.
@@ -278,7 +281,7 @@ def call_envelope(
 
     def _attempt() -> Any:
         try:
-            resp = requests.request(
+            resp = session.request(
                 method.upper(),
                 url,
                 headers=headers,

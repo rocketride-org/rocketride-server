@@ -42,20 +42,27 @@
 	//		Capabilities are flags that change the behavior of the underlying
 	//		engine
 	//
-	"capabilities": [
-		"internal",
-		"network"
-	],
+	"capabilities": ["internal", "network"],
+	//
+	// The identity of the node's stored scan state (services-schema.md, stateKeyRule): how an endpoint
+	// key pin in its stateKey setting is made from its settings, and which store it belongs to. The
+	// key is the one the node keyed by before it keyed by its connection, byte for byte (blob.cpp:102-109
+	// @ a4a7e1e2c2: the account name, "/", the endpoint suffix, its default when unset; a target adds
+	// "/<storePath>" in the node): it named every object URL, so a pin the rule makes holds while the
+	// run's connection is for that account. A pin set from a ${ROCKETRIDE_*} variable has no store: a run
+	// fills it as it fills every node's config, and the store comes from that key
+	//
+	"stateKeyRule": {
+		"requires": ["parameters.accountName"],
+		"key": "{parameters.accountName}/{parameters.endpointSuffix|blob.core.windows.net}",
+		"store": "{parameters.accountName}.{parameters.endpointSuffix|blob.core.windows.net}"
+	},
 	//
 	// Optional:
 	//		Supported actions - if not specified, no actions are supported
 	//		engine
 	//
-	"actions": [
-		"export",
-		"delete",
-		"download"
-	],
+	"actions": ["export", "delete", "download"],
 	//
 	// Required:
 	//		The prefix map when added/removed when convertting URLs <=> paths
@@ -65,14 +72,7 @@
 	// Optional:
 	//		Description to of this driver
 	//
-	"description": [
-		"A source component that reads data from Azure blobs. It enables ",
-		"ingestion of files and documents stored in Azure for further processing within ",
-		"the pipeline. It reaches the storage account through an Azure Blob Storage ",
-		"connection and the egress proxy, holding no key itself; the ",
-		"component supports secure and scalable access to cloud-hosted data across ",
-		"various formats."
-	],
+	"description": ["A source component that reads data from Azure blobs. It enables ", "ingestion of files and documents stored in Azure for further processing within ", "the pipeline. It fetches its Azure Blob Storage connection when the pipeline ", "starts and reaches the storage account directly; the ", "component supports secure and scalable access to cloud-hosted data across ", "various formats."],
 	//
 	//	Optional:
 	//		Displayed on the user interface
@@ -89,9 +89,7 @@
 	//		and what it produces
 	//
 	"lanes": {
-		"_source": [
-			"tags"
-		]
+		"_source": ["tags"]
 	},
 	"input": [
 		{
@@ -113,6 +111,45 @@
 	//		node reads it) and the containers it reaches, its credential scope.
 	//
 	"propertyDefinitions": {
+		"azure_blob.endpoint": {
+			"type": "string",
+			"title": "Blob endpoint",
+			"description": "The storage account's Blob service endpoint, such as https://<account>.blob.core.windows.net: the service's root, with no container or path after it, or the containers listed would be read as blob prefixes.",
+			"format": "url",
+			"required": true
+		},
+		"azure_blob.account": {
+			"type": "string",
+			"title": "Account name",
+			"description": "The storage account's name: 3 to 24 lower-case letters and digits.",
+			"required": true
+		},
+		"azure_blob.accountKey": {
+			"type": "string",
+			"title": "Account key",
+			"description": "One of the storage account's access keys, as the Azure portal shows it (base64).",
+			"secret": true,
+			"required": true
+		},
+		"azure_blob.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the storage account's own certificate, for a store behind a private CA (MinIO, Ceph, an internal gateway). It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
+			"format": "textarea"
+		},
+		"azure_blob.verifyCertificate": {
+			"type": "boolean",
+			"title": "Verify the storage account's certificate",
+			"description": "Leave on. Turned off, nothing checks who answers at the endpoint: anyone between the server and the storage account can pose as it and read and change the data both ways. The key itself is never sent (each request is signed), but the data is. Only for a self-signed storage account whose CA you cannot give above.",
+			"default": true
+		},
+		"azure_blob.scopes": {
+			"type": "array",
+			"title": "Containers",
+			"description": "The containers this connection may reach. With none listed it reaches none. A name may be a pattern: * for any run of characters, ? for one, [abc] or [a-z] for one of those, [!x] for one that is not; * alone is every container in the account.",
+			"item": { "name": "container", "type": "string", "title": "Container" },
+			"default": []
+		},
 		"azure.account": {
 			"type": "string",
 			"title": "Account label",
@@ -145,9 +182,7 @@
 		"source.mode",
 		{
 			"name": "parameters",
-			"properties": [
-				"azure.account"
-			]
+			"properties": ["azure.account"]
 		},
 		"azure.containers",
 		"azure.stateKey",
@@ -166,21 +201,16 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Azure Blob Storage with: a keyring
-	//		connection of the shared "azure_blob" type
-	//		(core/services.credentials.json), which holds the account's
-	//		endpoint, name and key and the containers it may reach. Every
-	//		request goes to the egress proxy, which signs it with the key
-	//		(Shared Key); the node holds no key. The containers are the node's
-	//		scope, so they are configuration, and the connection must list
-	//		each. The account label the node's paths start with must be the
-	//		connection's account: a start and a validation refuse a node whose
-	//		chosen connection is for another account, naming both (matches)
+	//     The fields of this node's own azure_blob connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('azure_blob')
 	//
 	"credentials": {
 		"type": "azure_blob",
-		"scopes": [{ "field": "containers" }],
-		"matches": { "account": "parameters.account" }
+		"label": "Azure Blob Storage",
+		"description": "An Azure storage account's Blob service: its endpoint, name and access key, and the containers the connection may reach. Each request is signed with the key (Shared Key); the key itself is never sent.",
+		"properties": ["azure_blob.endpoint", "azure_blob.account", "azure_blob.accountKey", "azure_blob.caCertificate", "azure_blob.verifyCertificate", "azure_blob.scopes"],
+		"matches": { "account": "parameters.account" },
+		"scopes": [{ "field": "containers" }]
 	},
 	"legacy": {
 		"profiles": {},
@@ -189,12 +219,7 @@
 		"renamed": {
 			"accountName": "parameters.account"
 		},
-		"dropped": [
-			"accountKey",
-			"endpointSuffix",
-			"exclude.path",
-			"include.path"
-		],
+		"dropped": ["accountKey", "endpointSuffix", "exclude.path", "include.path"],
 		// Where the pipe's requests went is named, so its connection is chosen for that account.
 		// accountName is renamed, not dropped, so its key is plain: read inside the parameters
 		// group, which the schema still declares; endpointSuffix is dropped, at its old path
@@ -213,17 +238,6 @@
 			"field": "containers",
 			"from": "include",
 			"message": "this pipe reads the containers {value}, the first segment of its include paths: its Azure Blob Storage connection must allow each"
-		},
-		// The old endpoint key, byte for byte (blob.cpp:102-109 @ a4a7e1e2c2: the account name, "/",
-		// the endpoint suffix, its default when unset; a target adds "/<storePath>" in the node): it
-		// named every object URL, so a converted node keeps it while its connection is for that account
-		// A value set from a ${ROCKETRIDE_*} variable stays a reference in the pin, with no store: a
-		// run fills it as it fills every node's config, and the store comes from that key (the old
-		// node keyed by the value the server filled in, so an unchanged value keeps the old key)
-		"stateKey": {
-			"requires": ["parameters.accountName"],
-			"key": "{parameters.accountName}/{parameters.endpointSuffix|blob.core.windows.net}",
-			"store": "{parameters.accountName}.{parameters.endpointSuffix|blob.core.windows.net}"
 		}
 	}
 }

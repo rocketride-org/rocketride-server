@@ -22,42 +22,33 @@
 # =============================================================================
 
 """
-The listeners the service writes into a task file are ones the C++ engine knows (R343).
+Every listener the service writes is one the gateway's reader knows.
 
-The engine's reader (``engine-lib/engLib/egress/egress.cpp``, ``Listeners``)
-mirrors ``ai.egress.client.LISTENERS``. When the service gained its grpc and
-mariadb listeners the C++ list did not, and the engine refused the whole
-section, so every C++ node ran with no proxy. The engine now skips a name it
-does not know, but a node can only reach a listener the engine has a name
-for, so the lists must still agree: this reads the C++ array from its source.
+This test used to read the C++ ``Listeners`` array out of
+``engine-lib/engLib/egress/egress.cpp`` and compare the two lists, because the
+engine parsed the task file's ``egress`` section itself and refused a section
+naming a listener its own array did not hold. That array, and the engine's
+parsing of the section, went with the proxy: the section is read now by the
+Python data server alone (``ProxyEndpoints.from_task_file``), so there is no
+second list to agree with and nothing to read out of C++ source.
+
+What still has to hold is the half that was always the point: the service must
+not write a listener name the reader will refuse. Both lists are Python now,
+so the comparison is direct.
 """
 
 from __future__ import annotations
 
-import re
-from pathlib import Path
-
 from ai.egress import client, service
 
-from .prerequisite import missing
 
-#: The engine's egress reader, beside these tests in the repository.
-ENGINE_SOURCE = Path(__file__).resolve().parents[4] / 'server' / 'engine-lib' / 'engLib' / 'egress' / 'egress.cpp'
-
-
-def _engine_listeners() -> list:
-    """The names in the C++ ``Listeners`` array, in order."""
-    if not ENGINE_SOURCE.is_file():
-        missing(f'the engine source is not beside these tests: no {ENGINE_SOURCE}')
-    text = ENGINE_SOURCE.read_text(encoding='utf-8')
-    found = re.search(r'Listeners\s*\{([^}]*)\}', text)
-    assert found, f'no Listeners array in {ENGINE_SOURCE}'
-    return re.findall(r'"([^"]+)"', found.group(1))
+def test_every_listener_the_service_writes_is_one_the_reader_knows():
+    assert set(service.LISTENERS) <= set(client.LISTENERS)
 
 
-def test_every_listener_the_service_writes_is_one_the_engine_knows():
-    assert set(service.LISTENERS) <= set(_engine_listeners())
-
-
-def test_the_engines_listeners_are_the_clients_in_its_order():
-    assert _engine_listeners() == list(client.LISTENERS)
+def test_doors_is_the_only_listener():
+    # The other eleven names were the proxy's, and the service never wrote
+    # one. A name added back here reaches `from_task_file`'s check, so it
+    # belongs with a listener the gateway can actually serve
+    assert client.LISTENERS == ('doors',)
+    assert service.LISTENERS == ('doors',)

@@ -57,15 +57,12 @@ describe('describeFailure', () => {
 	it('recognises the allow_execute refusal', () => {
 		const notice = describeFailure('execute tool is disabled for this node (set allow_execute=true)');
 		assert.equal(notice.allowExecuteOff, true);
+		assert.equal(describeFailure('db_hotdata: raw SQL execution is disabled; enable allow_execute on the node').allowExecuteOff, true);
 	});
 
 	it('does not claim allow_execute for an ordinary failure', () => {
 		assert.equal(describeFailure('deadlock found when trying to get lock').allowExecuteOff, false);
 		assert.equal(describeFailure('SQL execution failed: column "allow_execute" does not exist').allowExecuteOff, false);
-	});
-
-	it("recognises db_hotdata's refusal", () => {
-		assert.equal(describeFailure('db_hotdata: raw SQL execution is disabled; enable allow_execute on the node').allowExecuteOff, true);
 	});
 
 	it('reads the node row cap out of an overflow', () => {
@@ -849,6 +846,7 @@ describe('applyRowLimit — SELECT INTO and ClickHouse LIMIT BY, SETTINGS, FORMA
 			state: 'applied',
 		});
 		appended('SELECT * FROM events LIMIT 2, 1 BY user_id', 'unknown');
+		assert.equal(applyRowLimit('SELECT * FROM events LIMIT 1 OFFSET 2 BY user_id', '200', 'clickhouse').state, 'applied');
 		assert.equal(applyRowLimit('SELECT * FROM events LIMIT 1 BY user_id LIMIT 10', '200', 'clickhouse').state, 'in-statement');
 		assert.equal(applyRowLimit('SELECT * FROM events LIMIT 1 BY user_id', '200', 'postgres').state, 'in-statement');
 	});
@@ -857,11 +855,15 @@ describe('applyRowLimit — SELECT INTO and ClickHouse LIMIT BY, SETTINGS, FORMA
 		limitedAt('SELECT * FROM events SETTINGS max_threads = 4 FORMAT CSV', 'SETTINGS');
 		limitedAt("SELECT * FROM events WHERE kind = 'click' SETTINGS max_threads = 4", 'SETTINGS');
 		appended('SELECT * FROM t SETTINGS max_threads = 4', 'postgres');
+		appended('SELECT count() FROM (SELECT * FROM events SETTINGS max_threads = 1)');
 	});
 
 	it('ClickHouse FORMAT: the header limit goes in front of it, not of a name spelled format', () => {
 		limitedAt('SELECT * FROM events FORMAT JSON SETTINGS max_threads = 4', 'FORMAT');
 		limitedAt('SELECT * FROM t ORDER BY format DESC FORMAT CSV -- export', 'FORMAT CSV');
 		appended('SELECT * FROM t ORDER BY a, format DESC');
+		// On an unprobed dialect `#` may start a comment, so a FORMAT behind it is left alone
+		const hashed = 'SELECT * FROM events # format CSV';
+		assert.deepEqual(applyRowLimit(hashed, '200', 'unknown'), { sql: hashed, limit: null, state: 'none' });
 	});
 });

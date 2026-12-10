@@ -63,6 +63,22 @@ const char **argv() noexcept { return cmdline().argv(); }
 // Accesses our global command-line argument count
 const std::vector<Text> &args() noexcept { return cmdline().args(); }
 
+// The same test the Linux platform's init has long made, lifted here so there
+// is one of it: the server is started --saas, its tasks --hosted
+bool hosted() noexcept {
+    for (const auto &arg : args())
+        if (arg == "--saas" || arg == "--hosted") return true;
+    return false;
+}
+
+// One way, process wide, and read on every expansion. See api.h for why this
+// is a latch rather than a scope carried per thread
+static std::atomic<bool> s_envSealed{false};
+
+void sealEnvironment() noexcept { s_envSealed.store(true); }
+
+bool environmentSealed() noexcept { return s_envSealed.load(); }
+
 // Returns the absolute path to the application executable
 file::Path execPath(bool stripExec) noexcept {
     return cmdline().execPath(stripExec);

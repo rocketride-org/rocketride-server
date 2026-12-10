@@ -27,9 +27,6 @@ _NODE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..',
 #: Nothing a save may import: Google's libraries, gRPC, the egress helpers, the old auth helper.
 _OFF_LIMITS = ('google', 'grpc', 'ai.egress', 'nodes.core.gcp_auth')
 
-#: The start's refusal of a node with no project, warned at save.
-NO_PROJECT = "Firestore: no Google Cloud project: set the node's Project ID"
-
 
 def _refuse(what: str):
     """A stand-in that fails the test when anything reaches it."""
@@ -76,10 +73,10 @@ def test_a_full_config_saves_with_no_word_and_nothing_leaves_the_process(offline
     assert warned == []
 
 
-def test_a_node_with_no_project_is_warned_in_the_starts_words(offline, monkeypatch):
+def test_a_blank_project_id_saves_with_no_word_since_the_start_takes_the_keys_project(offline, monkeypatch):
     validator, warned = _validator(monkeypatch, {'collection': 'orders'})
     validator.validateConfig(syntaxOnly=False)
-    assert warned == [NO_PROJECT]
+    assert warned == []
 
 
 def test_a_blank_collection_still_warns(offline, monkeypatch):

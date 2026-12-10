@@ -237,6 +237,7 @@ export function connectionFromRecord(record: CredentialRecord, types: readonly I
 		grants: [...(record.scopes ?? [])],
 		status: record.status,
 		...problemOf(record),
+		...warningsOf(record),
 		...(record.usedBy !== undefined ? { usedBy: record.usedBy } : {}),
 		canEdit: record.canEdit,
 	};
@@ -254,6 +255,20 @@ export function connectionFromRecord(record: CredentialRecord, types: readonly I
 function problemOf(record: CredentialRecord): { problem?: string } {
 	const problem = record.problem;
 	return typeof problem === 'string' && problem.trim().length > 0 ? { problem } : {};
+}
+
+/**
+ * What a save's answer said its fields ask for that its node will not do,
+ * read as text only: an answer without them, or with anything else there,
+ * carries none.
+ *
+ * @param answer - The create or update answer.
+ * @returns The warnings, when there is one.
+ */
+function warningsOf(answer: { warnings?: unknown }): { warnings?: string[] } {
+	const given = answer.warnings;
+	const warnings = Array.isArray(given) ? given.filter((one): one is string => typeof one === 'string' && one.trim().length > 0) : [];
+	return warnings.length > 0 ? { warnings } : {};
 }
 
 /**
@@ -334,6 +349,7 @@ export function sdkAgentConnectionsApi(client: IAgentConnectionsClient): AgentCo
 				secretsSet: Object.keys(input.secretFields),
 				grants: scopesSent(input.fields),
 				status: summary.status,
+				...warningsOf(summary),
 				canEdit: true,
 			};
 		},

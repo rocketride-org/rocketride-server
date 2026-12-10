@@ -58,6 +58,7 @@ Usage:
 
     # Define a pipeline configuration
     config: PipelineConfig = {
+        'schema': 2,
         'project_id': 'my-project',
         'source': 'webhook_input',
         'components': [
@@ -166,6 +167,10 @@ class PipelineComponent(TypedDict, total=False):
     control: list[PipelineControlConnection]  # Invoke (control-flow) connections from other components
 
 
+#: The pipeline format marker every pipeline document carries in its root ``schema`` field; 2 is the current format.
+PIPELINE_FORMAT_SCHEMA = 2
+
+
 class PipelineConfig(TypedDict, total=False):
     """
     Pipeline configuration for RocketRide data processing workflows.
@@ -176,6 +181,7 @@ class PipelineConfig(TypedDict, total=False):
     """
 
     description: str  # Pipeline description
+    schema: int  # The pipeline format marker: PIPELINE_FORMAT_SCHEMA (2) for the current format
     version: int  # Pipeline version number
     components: list[PipelineComponent]  # Array of pipeline components - REQUIRED
     source: Optional[str]  # ID of the component that serves as the pipeline entry point
