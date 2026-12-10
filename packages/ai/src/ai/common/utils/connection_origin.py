@@ -42,6 +42,9 @@ The rule, for the connection's URL and for every request URL alike:
 - **Under the connection's path**, segment by segment: the connection ``https://api.example.com/v2`` takes
   ``/v2`` and ``/v2/users``, never ``/v20`` or ``/``. A path with a dot segment (``.``, ``..``), a percent-encoded
   ``/`` or ``\\``, or a backslash is refused on either side, so no path can climb out of the prefix after the check.
+  The path is compared as written, which is what the HTTP clients send (they neither collapse repeated slashes nor
+  decode ``%2F``): an empty segment counts, so ``/tenant//private`` is not under ``/tenant/private``, while
+  ``/tenant/private//data`` is (the server receives it under that prefix). One trailing slash names the same path.
 - The connection's own URL takes no query or fragment; a request's query is its own business.
 
 What this checks is the URL's name, not the address it resolves to. What a node actually connects to is the node's
@@ -129,7 +132,16 @@ def _segments(path: str, what: str) -> Tuple[str, ...]:
     lowered = path.lower()
     if '\\' in path or '%2f' in lowered or '%5c' in lowered:
         raise ConnectionOriginError(f'{what} has a path with an encoded slash or a backslash')
-    segments = tuple(segment for segment in path.split('/') if segment != '')
+    # The comparison is on the raw path, which is what requests and httpx send: neither collapses repeated slashes
+    # nor decodes %2F. So an empty segment inside the path is kept, because the server receives it and may route
+    # /tenant//private apart from /tenant/private. Only the leading empty segment (the path's opening '/') and one
+    # trailing empty segment (a trailing slash, which names the same prefix) are dropped.
+    pieces = path.split('/')
+    if pieces[0] == '':
+        pieces = pieces[1:]
+    if pieces and pieces[-1] == '':
+        pieces = pieces[:-1]
+    segments = tuple(pieces)
     if any(segment in ('.', '..') or segment.lower() in ('%2e', '%2e%2e', '.%2e', '%2e.') for segment in segments):
         raise ConnectionOriginError(f'{what} has a path with a dot segment')
     return segments
@@ -179,6 +191,9 @@ class ConnectionOrigin:
         host = f'[{self.host}]' if ':' in self.host else self.host
         port = '' if self.port == _HTTPS_PORT else f':{self.port}'
         path = ''.join(f'/{segment}' for segment in self.prefix)
+        if self.prefix and self.prefix[-1] == '':
+            # Parsing drops one trailing slash, so a prefix ending in an empty segment is written with one more
+            path += '/'
         return f'https://{host}{port}{path}'
 
     def admits(self, url: object) -> bool:

@@ -167,6 +167,49 @@ def test_a_url_off_the_connections_server_or_path_is_refused(url, why):
     assert not API.admits(url)
 
 
+# The path is compared as written: requests and httpx send it unchanged (no collapsing of repeated slashes, no
+# decoding of %2F), so the check holds the path the server receives to the connection's prefix.
+TENANT = ConnectionOrigin.of('https://api.example.com/tenant/private')
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://api.example.com/tenant/private',
+        'https://api.example.com/tenant/private/',
+        'https://api.example.com/tenant/private/data',
+        # An empty segment after the prefix stays under it: the server receives /tenant/private/ followed by more
+        # path, so the key never leaves the scope the connection named
+        'https://api.example.com/tenant/private//data',
+    ],
+)
+def test_a_path_under_the_prefix_carries_the_key_as_written(url):
+    TENANT.require(url)
+
+
+@pytest.mark.parametrize(
+    'url, why',
+    [
+        # An empty segment inside the prefix is another path to a server that routes it apart; dropping empty
+        # segments made this ('tenant', 'private', 'data') and admitted it
+        ('https://api.example.com/tenant//private/data', "connection's path"),
+        ('https://api.example.com//tenant/private', "connection's path"),
+        ('https://api.example.com/tenant/private%2Fx', 'encoded slash'),
+        ('https://api.example.com/tenant/private/../x', 'dot segment'),
+        ('https://api.example.com/tenant/private/%2e%2e/x', 'dot segment'),
+    ],
+)
+def test_a_path_that_only_looks_under_the_prefix_is_refused(url, why):
+    with pytest.raises(ConnectionOriginError, match=why):
+        TENANT.require(url)
+
+
+def test_an_origin_url_keeps_its_empty_segments():
+    for url in ('https://api.example.com/tenant//private', 'https://api.example.com/tenant//'):
+        origin = ConnectionOrigin.of(url)
+        assert ConnectionOrigin.of(origin.url) == origin
+
+
 def test_an_ip_literal_is_compared_as_an_address():
     origin = ConnectionOrigin.of('https://[2001:db8::1]/api')
     origin.require('https://[2001:0db8:0000::1]/api/x')
