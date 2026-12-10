@@ -56,7 +56,8 @@
 			"type": "string",
 			"description": "That user's password.",
 			"secret": true,
-			"required": true
+			"required": true,
+			"trim": false
 		},
 		"opensearch_connection.caCertificate": {
 			"title": "CA certificate (optional)",
