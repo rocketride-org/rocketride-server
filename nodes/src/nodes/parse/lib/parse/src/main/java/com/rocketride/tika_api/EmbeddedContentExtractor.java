@@ -52,13 +52,17 @@ public class EmbeddedContentExtractor {
         private final String mimeType;
         private final long flags;
 
-        // This object's media streams, counted per lane. One processor is made per
-        // parsed object (TikaApi makes it in both of its branches), so the count
-        // answers "which stream of THIS object on THIS lane" and starts at 0 for
-        // each. The engine used to number them, from three counters of its own that
-        // it reset per object; the number belongs to the producer, because only the
-        // producer knows what it is extracting.
-        private final Map<String, Integer> streamCounts = new HashMap<>();
+        // THE OBJECT'S media streams, counted per lane - and the object is the whole
+        // top-level parse tree, not one processor. TikaApi makes a processor per parsed
+        // object, and each of those starts its count at 0; a processor made for a
+        // document found INSIDE that one (processStream below) shares its parent's map,
+        // because its media goes to the same nativeHandle, reaching the same engine
+        // object on the same lane. Give a nested processor a map of its own and the
+        // outer document's first picture and the nested document's first picture both
+        // arrive as stream 0. The engine numbered them 0 and 1, from three counters it
+        // reset per object; the number belongs to the producer, because only the
+        // producer knows what it is extracting, but it must count the same thing.
+        private final Map<String, Integer> streamCounts;
 
         /** The number of the stream about to begin on the lane this mime belongs to. */
         private int nextStreamIndex(String mediaMimeType) {
@@ -73,13 +77,29 @@ public class EmbeddedContentExtractor {
         }
 
         /**
+         * A processor for one top-level object: its stream numbering starts at 0.
+         *
          * @param flags the flags the engine passed for the document; its SKIP_*
          *              bits name the embedded media nothing listens for
          */
         public EmbeddedContentProcessor(long nativeHandle, String mimeType, long flags) {
+            this(nativeHandle, mimeType, flags, new HashMap<>());
+        }
+
+        /**
+         * A processor for a document found inside the one being parsed, sharing the
+         * stream counts of the object it belongs to.
+         *
+         * @param streamCounts the counting map of the top-level object: shared, so a
+         *                     nested document's media keeps counting on from the outer
+         *                     document's rather than restarting at 0 on the same lane
+         */
+        private EmbeddedContentProcessor(long nativeHandle, String mimeType, long flags,
+                Map<String, Integer> streamCounts) {
             this.nativeHandle = nativeHandle;
             this.mimeType = mimeType;
             this.flags = flags;
+            this.streamCounts = streamCounts;
         }
 
         public void processEmbeddedMediaStream(InputStream stream, String mimeType) throws IOException {
@@ -182,8 +202,12 @@ public class EmbeddedContentExtractor {
                 context.set(Parser.class, parser);
                 context.set(PDFParserConfig.class, TikaApi.getPdfConfig(this.flags));
 
-                // if embedded doc exist, then process it
-                EmbeddedContentProcessor extractor = new EmbeddedContentProcessor(this.nativeHandle, currentMimeType, this.flags);
+                // If an embedded doc exists, process it - with THIS object's stream
+                // counts, not a new set: its media reaches the same engine object on the
+                // same lane, so the numbering has to continue. Its own container mime
+                // goes with it, because that describes where its streams came from
+                EmbeddedContentProcessor extractor = new EmbeddedContentProcessor(
+                        this.nativeHandle, currentMimeType, this.flags, this.streamCounts);
                 context.set(EmbeddedDocumentExtractor.class, extractor);
                 parser.parse(stream, filter, metadata, context);
 
