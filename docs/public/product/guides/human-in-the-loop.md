@@ -24,6 +24,7 @@ from rocketride import RocketRideClient
 from rocketride.schema import Answer, Question
 
 PIPELINE = {
+    'schema': 2,
     'project_id': 'review-example',
     'source': 'chat_1',
     'components': [
@@ -31,7 +32,7 @@ PIPELINE = {
         {
             'id': 'llm_1',
             'provider': 'llm_anthropic',
-            'config': {'profile': 'claude-haiku-4-5', 'claude-haiku-4-5': {}},
+            'config': {'model': 'claude-haiku-4-5'},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         },
         {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'llm_1'}]},
