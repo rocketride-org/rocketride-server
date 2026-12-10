@@ -24,8 +24,9 @@
 """
 Pipedrive tool node - global (shared) state.
 
-Reads the API token and the company domain from the resolved node config and
-opens the HTTP session every request goes through. The read-only gate, the
+Reads the API token and the company domain from the resolved node config (or,
+with no token of the node's own, from its Pipedrive connection, held on the
+instance) and opens the HTTP session every request goes through. The read-only gate, the
 published tool groups and the raw-request switch are the node's configuration
 too, read here once, so a call cannot widen what the token may do.
 """
@@ -37,11 +38,14 @@ from rocketlib import IGlobalBase, warning
 
 from ai.common.utils import no_cookie_session
 
-from .pipedrive_client import BASE_URL, BASE_URL_V2, base_url_for, base_url_v2_for
+from .pipedrive_client import BASE_URL, BASE_URL_V2, _company_host, base_url_for, base_url_v2_for
 from .tool_groups import ALL_GROUPS, normalize_groups, oversized_warning
 
 #: The one sentence a ``toolGroups`` value the node refuses fails the start with: it names the setting, never its value.
 TOOL_GROUPS_REFUSED = 'tool_pipedrive: toolGroups must list tool groups this node implements, or "all"'
+
+#: The credential type a node with no token of its own asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'pipedrive'
 
 
 class IGlobal(IGlobalBase):
@@ -83,8 +87,13 @@ class IGlobal(IGlobalBase):
         if oversized:
             warning(oversized)
 
-        self.token = str(cfg.apiToken or '').strip()
-        self.company_domain = str(cfg.companyDomain or '').strip()
+        token = str(cfg.apiToken or '').strip()
+        domain = str(cfg.companyDomain or '').strip()
+        if not token:
+            # No token of the node's own: it runs on its Pipedrive connection, held on this instance
+            token, domain = self._fetch_connection(domain)
+        self.token = token
+        self.company_domain = domain
         self.base_url = base_url_for(self.company_domain)
         self.base_url_v2 = base_url_v2_for(self.company_domain)
 
@@ -96,6 +105,44 @@ class IGlobal(IGlobalBase):
         # The session may serve several callers: it keeps no cookie, so nothing of one call reaches
         # the next, and nothing a redirect sets reaches the host it redirects to
         self.session = no_cookie_session()
+
+    def _fetch_connection(self, node_domain: str) -> tuple:
+        """
+        The Pipedrive connection's token and company domain, fetched from the server for this control.
+
+        The token goes only where the connection's company domain says (``base_url_for``). A company domain set on
+        the node beside a connection must be the connection's: a different one is refused rather than either one
+        silently deciding where the token goes.
+
+        Args:
+            node_domain: The node's own company domain, stripped (may be empty).
+
+        Returns:
+            ``(token, company_domain)``.
+
+        Raises:
+            Exception: No connection could be had (the server's words, and what to do), its token is empty, or the
+                node names another company. Never quotes the token.
+        """
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise Exception(
+                f'tool_pipedrive has no API token of its own, and no Pipedrive connection could be had ({e}); set '
+                'its API token, or choose a connection for this node in its settings, or add one under Settings > '
+                'Agent Connections'
+            ) from None
+        token = str(fields.get('apiToken') or '').strip()
+        domain = str(fields.get('companyDomain') or '').strip()
+        if not token:
+            raise Exception("tool_pipedrive: the Pipedrive connection's API token is empty")
+        # Compared as the company each one names (acme, acme.pipedrive.com and https://acme.pipedrive.com/ are one)
+        if node_domain and _company_host(node_domain) != _company_host(domain):
+            raise Exception(
+                'tool_pipedrive runs on a Pipedrive connection, so its company comes from the connection; clear the '
+                "node's Company Domain, or set it to the connection's"
+            )
+        return token, domain
 
     @staticmethod
     def _call_switches(config) -> tuple:

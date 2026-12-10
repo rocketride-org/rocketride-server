@@ -23,11 +23,15 @@ residue, the pinned-https whitelist a configured credential demands).
 from __future__ import annotations
 
 import copy
+import os
 import re
+import tempfile
 from collections.abc import Mapping
 from typing import NamedTuple, Optional
 
 from rocketlib import IGlobalBase
+
+from ai.common.utils import ConnectionOrigin, ConnectionOriginError
 
 from .rate_limiter import DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_PER_MINUTE, DEFAULT_MAX_PER_SECOND, RateLimits
 
@@ -53,7 +57,84 @@ _CREDENTIAL_HEADERS = frozenset({'authorization', 'proxy-authorization', 'cookie
 _BODY_HEADERS = frozenset({'content-type', 'content-length', 'transfer-encoding'})
 _RESERVED_DEFAULT_HEADERS = _CREDENTIAL_HEADERS | _BODY_HEADERS
 # The authentication types the schema offers; ``none`` sends no configured credential.
-_AUTH_TYPES = ('none', 'bearer', 'basic', 'api_key')
+_AUTH_TYPES = ('none', 'bearer', 'basic', 'api_key', 'connection')
+
+#: The credential type the connection mode asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'http'
+
+#: The ways an HTTP API connection sends its credential (its apiAuth field)
+_CONNECTION_AUTHS = ('bearer', 'basic', 'api_key')
+
+#: Headers a connection's API key may not travel in: Host (derived from the checked URL), the hop-by-hop headers
+#: (RFC 9110 7.6.1, and the Proxy-Connection some clients still send), and the body's framing. A connection names its
+#: header; none of these may be it
+_CONNECTION_REFUSED_HEADERS = frozenset(
+    {
+        'host',
+        'connection',
+        'keep-alive',
+        'proxy-connection',
+        'proxy-authenticate',
+        'proxy-authorization',
+        'te',
+        'trailer',
+        'transfer-encoding',
+        'upgrade',
+        'content-length',
+        'content-type',
+    }
+)
+
+
+def _connection_auth(fields: Mapping) -> dict:
+    """
+    An HTTP API connection's credential, in the per-call ``auth`` shape the sender takes.
+
+    Args:
+        fields: The connection's fields as the server handed them (``apiAuth``, ``apiToken``, ``apiUsername``,
+            ``apiPassword``, ``apiHeaderName``).
+
+    Returns:
+        The credential: bearer, basic or an API key header.
+
+    Raises:
+        ValueError: A field the connection's credential type needs is empty, or the API key header is Host, a
+            hop-by-hop header or a body header. Never quotes a secret.
+    """
+    auth = _config_text(fields, 'apiAuth') or 'bearer'
+    if auth not in _CONNECTION_AUTHS:
+        raise ValueError(f"The HTTP API connection's credential type must be one of {', '.join(_CONNECTION_AUTHS)}")
+    if auth == 'bearer':
+        token = _config_text(fields, 'apiToken')
+        if not token:
+            raise ValueError('The HTTP API connection sends a bearer token, but its token is empty')
+        _check_wire_value("The connection's token", token)
+        return {'type': 'bearer', 'bearer': {'token': token}}
+    if auth == 'basic':
+        username = _config_text(fields, 'apiUsername')
+        # As typed: the connection keeps a password's spaces ("trim": false), and so does what is sent
+        raw = fields.get('apiPassword')
+        password = raw if isinstance(raw, str) else ''
+        if not username:
+            raise ValueError('The HTTP API connection sends a user name and password, but its user name is empty')
+        _check_wire_value("The connection's user name", username)
+        _check_wire_value("The connection's password", password)
+        return {'type': 'basic', 'basic': {'username': username, 'password': password}}
+    name = _config_text(fields, 'apiHeaderName')
+    value = _config_text(fields, 'apiToken')
+    if not name:
+        raise ValueError('The HTTP API connection sends an API key header, but names no header')
+    if not _HEADER_NAME.match(name):
+        raise ValueError("The HTTP API connection's API key header is not a valid HTTP header name")
+    if name.lower() in _CONNECTION_REFUSED_HEADERS:
+        raise ValueError(
+            f"The HTTP API connection's API key header cannot be {name}: Host comes from the checked URL, and a "
+            'connection-level or body header is not a credential'
+        )
+    if not value:
+        raise ValueError('The HTTP API connection sends an API key header, but its key is empty')
+    _check_wire_value("The connection's API key", value)
+    return {'type': 'api_key', 'api_key': {'key': name, 'value': value, 'add_to': 'header'}}
 
 
 def _config_text(cfg: Mapping, key: str) -> str:
@@ -166,6 +247,13 @@ class Guardrails(NamedTuple):
     config_auth: Optional[dict]
     default_headers: dict
     limits: Optional[RateLimits]
+    #: The connection's origin in the connection mode: every call's final URL is held to it before the credential is
+    #: attached. None in every other mode
+    origin: Optional[ConnectionOrigin] = None
+    #: The file a connection that gives its own CA verifies against (that CA and the operator's only); None otherwise
+    ca_bundle: Optional[str] = None
+    #: That CA's text, for the sentence a public certificate meets; '' otherwise
+    ca_pem: str = ''
 
 
 class IGlobal(IGlobalBase):
@@ -181,6 +269,11 @@ class IGlobal(IGlobalBase):
     enabled_methods: frozenset = frozenset()
     #: The rate limits every call of the control is counted against (the node's setting); None when limiting is off
     limits: Optional[RateLimits] = RateLimits(DEFAULT_MAX_PER_SECOND, DEFAULT_MAX_PER_MINUTE, DEFAULT_MAX_CONCURRENT)
+    #: The connection's origin, in the connection mode only (set on the instance then); None in every other mode
+    origin: Optional[ConnectionOrigin] = None
+    #: A connection's own CA, pinned: the file requests verifies against, and its text (set on the instance then)
+    ca_bundle: Optional[str] = None
+    ca_pem: str = ''
 
     def beginGlobal(self) -> None:
         """Read the whitelist, the credential, the allowed methods and the rate limits from the control's configuration.
@@ -201,18 +294,110 @@ class IGlobal(IGlobalBase):
         self.auth_type = _auth_type(config.get('authType'))
 
         # The credential, the header an API key travels in included, is the node's setting too: a
-        # call cannot move the key into another header. An incomplete credential fails the start
-        self.config_auth = self._build_config_auth(config, self.auth_type)
+        # call cannot move the key into another header. An incomplete credential fails the start.
+        # In the connection mode it is the connection's, and so is the origin every call is held to
+        if self.auth_type == 'connection':
+            self.config_auth, self.origin = self._fetch_connection()
+        else:
+            self.config_auth = self._build_config_auth(config, self.auth_type)
 
-        # The allowed methods and the rate limits are the node's settings: a call cannot enable a
-        # method or raise, or turn off, the limits it is counted against. A switch the stored
-        # config leaves absent or None reads as the schema's default (GET, POST, PUT, PATCH and
-        # DELETE default to on; HEAD and OPTIONS to off), as does an absent or None limit
-        self.enabled_methods = frozenset(self._build_methods(config))
-        self.limits = self._build_rate_limits(config)
+        # A step below that fails ends the start: the engine then drops this global without calling endGlobal, so
+        # what the connection left on it (its credential, and the CA file a connection with a CA wrote) is let go
+        # here, or each failed start would leave another file behind
+        try:
+            # The allowed methods and the rate limits are the node's settings: a call cannot enable a
+            # method or raise, or turn off, the limits it is counted against. A switch the stored
+            # config leaves absent or None reads as the schema's default (GET, POST, PUT, PATCH and
+            # DELETE default to on; HEAD and OPTIONS to off), as does an absent or None limit
+            self.enabled_methods = frozenset(self._build_methods(config))
+            self.limits = self._build_rate_limits(config)
 
-        # A configured credential refuses the start without a pinned whitelist, before any call
-        self._require_pinned_whitelist(list(self.url_patterns), 'authType is set' if self.auth_type != 'none' else None)
+            # A configured credential refuses the start without a pinned whitelist, before any call. A connection's
+            # credential is pinned by the connection's origin instead (checked on every call), so a whitelist there
+            # is optional and only narrows it
+            if self.origin is None:
+                self._require_pinned_whitelist(
+                    list(self.url_patterns), 'authType is set' if self.auth_type != 'none' else None
+                )
+        except BaseException:
+            # The node's own part of endGlobal only: the base's teardown is for a start that finished
+            self._let_connection_go()
+            raise
+
+    def endGlobal(self) -> None:
+        """Let the connection's credential and origin go with the control (set on the instance in that mode only)."""
+        self._let_connection_go()
+        super().endGlobal()
+
+    def _let_connection_go(self) -> None:
+        """Drop the credential, the origin and the CA held on the instance, and remove the CA file a connection wrote."""
+        bundle = self.__dict__.get('ca_bundle')
+        for name in ('config_auth', 'origin', 'ca_pem', 'ca_bundle'):
+            self.__dict__.pop(name, None)
+        if bundle:
+            try:
+                os.remove(bundle)
+            except OSError:
+                pass
+
+    def _pin_connection_ca(self, ca_pem: str) -> None:
+        """
+        Hold a connection's own CA: its text for the refusal sentence, and the file requests verifies against.
+
+        The file holds that CA and the operator's certificates only (``connection_roots_pem(ca, pinned=True)``),
+        not the public roots: a connection that gives its server's CA trusts nothing else. Written once for this
+        control and removed in endGlobal. No CA: nothing is held, and calls verify as before. A file whose write or
+        close fails is removed here, since nothing else names it.
+
+        Raises:
+            OSError: The file could not be written or closed (it is gone by then).
+        """
+        if not ca_pem.strip():
+            return
+        # Deferred: an engine-path import (the unit suite stands in for ai.common.utils while the node loads)
+        from ai.common.utils.outbound import connection_roots_pem
+
+        # Built before the file exists, so a CA the helper refuses leaves nothing on disk
+        roots = connection_roots_pem(ca_pem, pinned=True)
+        out = tempfile.NamedTemporaryFile('w', suffix='.pem', delete=False, encoding='ascii')
+        try:
+            with out:
+                out.write(roots)
+        except BaseException:
+            # ca_bundle is not set yet, so endGlobal cannot remove the file, and a failed start gets no endGlobal
+            try:
+                os.remove(out.name)
+            except FileNotFoundError:
+                pass
+            raise
+        self.ca_pem = ca_pem
+        self.ca_bundle = out.name
+
+    def _fetch_connection(self) -> tuple[dict, ConnectionOrigin]:
+        """
+        The HTTP API connection's credential and origin, fetched from the server for this control.
+
+        Returns:
+            The credential in the per-call ``auth`` shape, and the origin every call is held to.
+
+        Raises:
+            ValueError: The node has no connection (the server's refusal, in its words, with what to do), or the
+                connection's URL or credential is unusable. Never quotes a secret.
+        """
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'Authentication is an HTTP API connection, but none could be had ({e}); choose a connection for this '
+                'node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        try:
+            origin = ConnectionOrigin.of(_config_text(fields, 'apiUrl'))
+        except ConnectionOriginError as e:
+            raise ValueError(f'The HTTP API connection cannot be used: {e}') from None
+        auth = _connection_auth(fields)
+        self._pin_connection_ca(str(fields.get('caCertificate') or ''))
+        return auth, origin
 
     def guardrails(self, cfg: Mapping) -> Guardrails:
         """
@@ -234,8 +419,20 @@ class IGlobal(IGlobalBase):
         config_auth = copy.deepcopy(self.config_auth)
         default_headers = self._build_default_headers(cfg)
         self._refuse_credential_default_header(default_headers, config_auth)
-        self._require_pinned_whitelist(url_patterns, self._whitelist_reason(config_auth, default_headers))
-        return Guardrails(set(self.enabled_methods), url_patterns, config_auth, default_headers, self.limits)
+        # The connection's origin pins where its credential and the default headers go; every other mode needs the
+        # pinned whitelist for them, as before
+        if self.origin is None:
+            self._require_pinned_whitelist(url_patterns, self._whitelist_reason(config_auth, default_headers))
+        return Guardrails(
+            set(self.enabled_methods),
+            url_patterns,
+            config_auth,
+            default_headers,
+            self.limits,
+            self.origin,
+            self.ca_bundle,
+            self.ca_pem,
+        )
 
     @staticmethod
     def _refuse_credential_default_header(default_headers: dict[str, str], config_auth: dict | None) -> None:

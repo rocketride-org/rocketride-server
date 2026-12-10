@@ -35,7 +35,7 @@ from typing import Callable, Mapping
 from rocketlib import IGlobalBase, debug
 
 from ai.common.config import check_credential_resolved
-from ai.common.utils.outbound import with_operator_roots
+from ai.common.utils.outbound import ssl_context, with_operator_roots
 
 from .backend import normalize_opensearch_host, resolve_backend
 from .constants import (
@@ -44,6 +44,7 @@ from .constants import (
     CONNECTION_PROFILES,
     DEFAULT_HIGHLIGHT_FRAGMENT_SIZE,
     MODE_VSTORE,
+    OPENSEARCH_CONNECTION_TYPE,
 )
 
 # The start check's own bound, in seconds: the save-time probe it replaces gave
@@ -199,18 +200,56 @@ class IGlobal(IGlobalBase):
         debug(f'Elasticsearch mode: {self.mode}')
         self._load_search_flags(config)
 
+    def _opensearch_connection(self) -> tuple:
+        """
+        The OpenSearch connection's server URL, user, password and CA, fetched from the server for this control.
+
+        Returns:
+            ``(url, username, password, ca_pem)``; the password as the connection holds it.
+
+        Raises:
+            ValueError: No connection could be had (the server's words, and what to do), or its URL or user is empty.
+                Never quotes the password.
+        """
+        try:
+            fields = self.server.credentials(OPENSEARCH_CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'OpenSearch signs in with an OpenSearch connection, but none could be had ({e}); choose a connection '
+                'for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        url = str(fields.get('url') or '').strip()
+        username = str(fields.get('username') or '').strip()
+        if not url:
+            raise ValueError("OpenSearch: the OpenSearch connection's URL is empty")
+        if not username:
+            raise ValueError("OpenSearch: the OpenSearch connection's username is empty")
+        return url, username, str(fields.get('password') or ''), str(fields.get('caCertificate') or '')
+
     def _begin_opensearch(self, config: Mapping) -> None:
         """Open the OpenSearch client and load the search options."""
         from .opensearch_client import OpenSearchClient
 
-        use_auth = config['auth'] == 'basic'
-        username = (config['username'] or '').strip() if use_auth else None
-        password = config['password'] if use_auth else None
-        if use_auth:
-            # An unfilled password names the missing variable instead of reaching the server.
-            check_credential_resolved(self.config.node.provider, 'password', password)
+        on_connection = config['auth'] == 'connection'
+        ca_pem = ''
+        setting = 'Host'
+        if on_connection:
+            # The node's OpenSearch connection: its server, user, password and CA. The node's Host is not used:
+            # the login goes only to the connection's server, reached over HTTPS as basic authentication is
+            use_auth = True
+            url, username, password, ca_pem = self._opensearch_connection()
+            host = url
+            setting = "OpenSearch connection's URL"
+        else:
+            use_auth = config['auth'] == 'basic'
+            username = (config['username'] or '').strip() if use_auth else None
+            password = config['password'] if use_auth else None
+            if use_auth:
+                # An unfilled password names the missing variable instead of reaching the server.
+                check_credential_resolved(self.config.node.provider, 'password', password)
+            host = config['host']
 
-        self.host = normalize_opensearch_host(config['host'], use_auth)
+        self.host = normalize_opensearch_host(host, use_auth, setting)
         self.collection = (config['collection'] or '').strip()
         self.mode = config['mode']
         # The vector-store branch carries the dimension and the score
@@ -223,7 +262,8 @@ class IGlobal(IGlobalBase):
         # below fails as TLS refused
         connect = {'host': self.host, 'username': username, 'password': password, 'verify_certs': True}
         if self.host.lower().startswith('https://'):
-            trust = with_operator_roots(True)
+            # A connection's own CA is trusted beside the usual roots and the operator's, never instead of them
+            trust = ssl_context(extra_pem=ca_pem) if ca_pem else with_operator_roots(True)
             if trust is not True:
                 # opensearch-py takes a context in place of verify_certs: it verifies the certificate and its name
                 connect = {'host': self.host, 'username': username, 'password': password, 'ssl_context': trust}
@@ -232,7 +272,10 @@ class IGlobal(IGlobalBase):
         # A start that fails from here on closes the client before the failure goes up
         try:
             # The save no longer pings the server: the start names what fails every call
-            field = 'Username and Password' if use_auth else 'Authentication'
+            if on_connection:
+                field = 'OpenSearch connection'
+            else:
+                field = 'Username and Password' if use_auth else 'Authentication'
             # opensearch-py's query_params wrapper moves request_timeout into the
             # call's params, which the transport reads as that request's timeout
             # (opensearch-py 3.2 client/utils.py:166, transport.py:512). The timeout
@@ -248,7 +291,8 @@ class IGlobal(IGlobalBase):
                 self._check_reachable(
                     lambda: client.info(request_timeout=START_CHECK_TIMEOUT),
                     "OpenSearch: OpenSearch refused the sign-in: check the node's " + field,
-                    "OpenSearch: could not reach OpenSearch ({reason}): check the node's Host",
+                    "OpenSearch: could not reach OpenSearch ({reason}): check the node's "
+                    + ('OpenSearch connection' if on_connection else 'Host'),
                 )
             finally:
                 probe.close()

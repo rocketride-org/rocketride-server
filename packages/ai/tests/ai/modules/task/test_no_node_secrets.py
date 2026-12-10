@@ -150,6 +150,21 @@ WHEN_EXCUSED = {
         'branch, which is what the rule looks for, because moving it under one would change the config path '
         'of every pipeline that already stores it'
     ),
+    'nodes/src/nodes/telegram/services.json: parameters.botToken': (
+        'the bot token of the settings mode; with Sign in with a connection (authMode: [connection]) the endpoint '
+        'reads it only to refuse a token set beside the connection at the start, so the connection never serves a '
+        'call that uses it (authMode is a root setting, the token sits in the bot group a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_mcp_client/services.json: sse.bearer': (
+        'the bearer token of the settings mode; with Sign in with a connection (authMode: [connection]) the global '
+        'reads it only to refuse a token set beside the connection at the start, so the connection never serves a '
+        'call that uses it (authMode is a root setting, the token sits in the transport branch a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_mcp_client/services.json: streamable-http.bearer': (
+        'the bearer token of the settings mode; with Sign in with a connection (authMode: [connection]) the global '
+        'reads it only to refuse a token set beside the connection at the start, so the connection never serves a '
+        'call that uses it (authMode is a root setting, the token sits in the transport branch a "when" cannot name)'
+    ),
 }
 
 
