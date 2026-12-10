@@ -1254,6 +1254,62 @@ class TestCheckAndRefreshLock:
         assert depends.check_lock(str(lock)) == 1
         assert 'requirement line not in the lock: -r missing.txt' in capsys.readouterr().out
 
+    def test_an_env_include_pointing_elsewhere_changes_the_verdict_key(self, exe_dir, site, monkeypatch):
+        """
+        A satisfied verdict cannot survive the variable moving to another file.
+
+        Reading an include through ``${VAR}`` makes a requirements file eligible for the
+        satisfied-verdict cache that was not eligible before: the unexpanded path is no
+        file, so the key could not be computed at all and every start resolved. Now that
+        it can be computed, the question a review asked is whether the key NOTICES the
+        variable moving - the key hashes file bytes, not the environment.
+
+        It does, and this case is why: the key is built over the include CLOSURE, which is
+        resolved with the variable in hand, so pointing it at a file with other contents
+        puts other bytes in the key. The two halves below are the two directions that
+        matter - a different file changes the key, and an unset variable refuses it
+        outright rather than keying over a file nobody can read.
+        """
+        node = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n-r ${EXTRA}.txt\n')
+        _write(exe_dir / 'ai' / 'one.txt', 'httpx==0.27\n')
+        _write(exe_dir / 'ai' / 'two.txt', 'httpx==0.28\n')
+        lock = _lock(exe_dir, ['pyjwt'])
+
+        monkeypatch.setenv('EXTRA', 'one')
+        first = depends._verdict_key(str(node), str(lock))
+        monkeypatch.setenv('EXTRA', 'two')
+        second = depends._verdict_key(str(node), str(lock))
+
+        assert first is not None and second is not None
+        assert first != second, 'the verdict key did not notice the include moving'
+
+        # And with nothing to expand it to, the key is refused rather than computed over
+        # a path that names no file - which is what keeps a missing include resolving
+        monkeypatch.delenv('EXTRA')
+        assert depends._verdict_key(str(node), str(lock)) is None
+
+    def test_only_the_upper_case_form_uv_expands_is_expanded(self, exe_dir, no_index, monkeypatch):
+        """
+        ``${VAR}`` is expanded for the names uv expands, and no others.
+
+        uv and pip expand a requirements file's ``${VAR}`` only where the name is upper
+        case, digits and underscores. A helper that also expanded a lower-case name would
+        read one file while the installer read another - the lock check would cover
+        ``extra.txt`` and the install would look for a file literally called
+        ``${extra}.txt`` - which is the one failure mode worse than not expanding at all.
+        """
+        node = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n-r ${extra}.txt\n')
+        _write(exe_dir / 'ai' / 'extra.txt', 'httpx\n')
+        monkeypatch.setenv('extra', 'extra')
+
+        # Left exactly as written, so it is the missing include it looks like to uv
+        assert depends._file_lines(str(node)) == ['pyjwt', '-r ${extra}.txt']
+
+        # The upper-case form, the same file, is expanded
+        upper = _write(exe_dir / 'ai' / 'upper.txt', 'pyjwt\n-r ${EXTRA}.txt\n')
+        monkeypatch.setenv('EXTRA', 'extra')
+        assert depends._file_lines(str(upper)) == ['pyjwt', 'httpx']
+
     def test_an_include_naming_an_environment_variable_is_read_when_it_is_set(self, exe_dir, no_index, monkeypatch):
         """Both pip and uv expand ``${VAR}`` in a requirements file, an include's path included, so
         ``-r ${EXTRA}.txt`` names a real sibling and ITS lines are what the lock must cover. Kept as a
