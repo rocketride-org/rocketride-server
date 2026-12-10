@@ -420,6 +420,10 @@ class FakeGate:
         if self.conn is not None:
             self.conn.cancel()
 
+    def sever(self):
+        # A cancel past its grace (graph.sever): ended, what it holds kept for the worker to give back
+        self.severed = True
+
     def close(self):
         self.closed = True
 
@@ -600,6 +604,11 @@ class PoolGate(FakeGate):
     def memory_limit(self):
         # As pg_gate.Gate's: the limit the pool recorded for the holder's latest refused reservation
         return self.holder.limit or LIMIT_POOL
+
+    def sever(self):
+        # As pg_gate.Gate.sever: the holder ended, what it holds kept counted (memory.end keep=True)
+        super().sever()
+        self.pool.end(self.holder, keep=True)
 
     def close(self):
         super().close()
@@ -2184,6 +2193,47 @@ def test_cancel_shuts_the_socket_when_the_drivers_cancel_does_not_end_the_call(c
     assert box['error'].kind == KIND_TIMEOUT
     backend.call('info', {}, None)
     assert len(made) == 2
+
+
+def test_a_cancels_sever_keeps_the_rows_reservation_until_the_worker_lets_the_row_go(monkeypatch):
+    # Failing first: the sever closed the gate, and the close gave the operation's whole reservation back after the
+    # grace while the worker still held the row it was shaping (the old path's copy, which no check stops)
+    monkeypatch.setattr(graph, 'CANCEL_GRACE', 0.05)
+    monkeypatch.setattr(graph, 'shut_socket', lambda conn: None)
+    pool = DoorMemory(256 * 1024 * 1024, 1.0)
+    _pooled(monkeypatch, pool, ('cypher(', [(_age_list(50_000),)]))
+
+    def old_path(*args, **kwargs):
+        raise agtype_json.Fallback('the old path, for the test')
+
+    entered, release = threading.Event(), threading.Event()
+    held = []
+    real = graph.encode_rows
+
+    def blocked(rows):
+        held.append(pool.used)
+        entered.set()
+        release.wait(10)
+        return real(rows)
+
+    monkeypatch.setattr(graph, 'row_json', old_path)
+    monkeypatch.setattr(graph, 'encode_rows', blocked)
+    backend = GraphBackend(TARGET)
+    thread, box = _in_thread(lambda: backend.call('query', dict(_READ), None))
+    try:
+        assert entered.wait(5)
+        bound = held[0]
+        assert bound > 0
+        # Returns after the grace and the sever: the worker is still in the row
+        backend.cancel()
+        assert pool.used >= bound
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert box['error'].kind == KIND_TIMEOUT
+    # The worker's own finally gave it all back
+    assert pool.used == 0
 
 
 def test_cancel_with_nothing_running_does_nothing_and_a_fast_call_is_untouched(connect):
