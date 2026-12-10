@@ -64,6 +64,9 @@ KEPT_FIELDS = frozenset({'password', 'readPassword'})
 #: types declare their PEM fields: each is kept exactly as given, never trimmed.
 MULTILINE_FIELDS = frozenset({'sslrootcert', 'sslcert', 'sslkey', 'caCertificate'})
 
+#: The fields that hold a connection's own CA, which the shipped types mark ``"role": "ca"``.
+CA_FIELDS = frozenset({'sslrootcert', 'caCertificate'})
+
 #: A login type's fields, as the shared database fields name them (its scopes field aside).
 LOGIN_FIELDS = ('host', 'port', 'user', 'password', 'readUser', 'readPassword', 'sslmode', 'sslrootcert')
 
@@ -93,6 +96,8 @@ def field(name: str, kind: str = 'string') -> Dict[str, Any]:
         expanded['trim'] = False
     if name in MULTILINE_FIELDS:
         expanded['format'] = 'textarea'
+    if name in CA_FIELDS:
+        expanded['role'] = 'ca'
     return expanded
 
 

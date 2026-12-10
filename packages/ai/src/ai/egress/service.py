@@ -212,11 +212,14 @@ class EgressService:
         with self._lifecycle:
             if self._core is not None:
                 raise ProxyCoreError('The egress service is already started')
-            # The operator's CA bundles, read and checked once, before anything starts: a bundle setting
-            # that names a path that does not load refuses the start (OperatorBundleError), and the
+            # The operator's CA certificates (RR_OUTBOUND_CA_FILE), read and checked once, before anything
+            # starts: a file the setting cannot use refuses the start (OperatorBundleError), and the
             # database doors' gate trusts this snapshot beside the system's roots
-            from .trust import operator_roots
+            from .trust import operator_roots, warn_retired_ca_variables
 
+            # A CA variable the doors read before RR_OUTBOUND_CA_FILE became their only one is named here, so a
+            # private CA that reached a database through it is not first heard of as a certificate failure
+            warn_retired_ca_variables()
             pg_gate._ROOTS = operator_roots()
             # The loop the server starts the service from: where the doors decide on bindings and the account
             try:

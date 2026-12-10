@@ -79,11 +79,13 @@ CONST_BILLING_API_TIMEOUT = 10.0  # seconds timeout for HTTP requests to billing
 # =============================================================================
 CONST_DEFAULT_MAX_THREADS = 64  # default thread pool size for task execution
 CONST_CANCEL_WAIT_TIMEOUT_SECONDS = 5  # seconds to wait for graceful task cancellation
+CONST_STOP_WAIT_TIMEOUT = 30.0  # seconds TaskEngine.stop_task waits after its signals; then it lets go of the task
 CONST_STATUS_UPDATE_FREQ = 1.0  # seconds between status broadcast updates
 CONST_MAX_READY_TIME = 5 * 60  # seconds to wait for task to become ready
 CONST_READY_POLL_INTERVAL = 0.250  # seconds between readiness checks
 CONST_SUBPROCESS_BUFFER_LIMIT = 16 * 1024 * 1024  # bytes for subprocess stdin/stdout/stderr buffers (16MB)
 CONST_STATUS_UPDATE_CANCEL_TIMEOUT = 2.0  # seconds to wait for status update task cancellation
+CONST_FAILURE_RECORD_TIMEOUT = 10.0  # seconds a shared engine's teardown waits for its deployment failure record
 CONST_STATUS_HISTORY_LIMIT = 1000  # max error/warning messages retained per task in memory (was 50; see #1414)
 CONST_DEFAULT_TTL = 15 * 60  # default time-to-live for idle tasks in seconds (15 minutes)
 CONST_ENGINE_IDLE_TTL = 15 * 60  # seconds an engine runs with no activity before it stops (policy default, 15 minutes)
@@ -165,7 +167,7 @@ CONST_LOG_KF_OPEN_CEILING = 4096
 # Task Server Configuration
 # =============================================================================
 CONST_CLEANUP_DELAY_TIME = 5 * 60  # seconds grace period to keep completed tasks (5 minutes)
-CONST_TEARDOWN_WAIT_TIMEOUT = 30.0  # seconds stop_task waits for a @spec run's teardown before leaving it to cleanup
+CONST_TEARDOWN_WAIT_TIMEOUT = 30.0  # seconds TaskServer.stop_task waits for a @spec run's teardown; then cleanup has it
 CONST_CLEANUP_SLEEP_TIME = 1 * 60  # seconds between cleanup scans (1 minute)
 
 # =============================================================================
@@ -280,6 +282,14 @@ CONST_EXIT_FRAME_WAIT_SECONDS = 5.0
 # reported at once, then at most one summary per window carrying the count
 # since the last report.
 CONST_FRAME_REFUSAL_REPORT_SECONDS = 60.0
+
+# The start of the line an engine writes on its stdout and its stderr once the
+# IGlobals a release of a control reached have printed all they will; the
+# rest of the line is the release's token, 32 hex digits the server minted
+# for that release (TaskEngine.release_globals, data_conn._ControlPipes). The
+# server unpins the control's values when it has read the line on both
+# streams, and never forwards it.
+CONST_RELEASE_MARK_PREFIX = 'rr-release-mark '
 
 # =============================================================================
 # Model Server Configuration

@@ -36,6 +36,7 @@
 from typing import Optional
 
 from ai.common.store import StoreInstanceBase
+from ai.common.door_scope_words import door_scope_word
 
 from .IGlobal import IGlobal
 
@@ -106,6 +107,10 @@ class IInstance(StoreInstanceBase):
 
             settings = self.settings
             # The table is the control's, never the call's settings
-            store = Store(self.vector.scope(settings['scope']), {**settings, 'collection': self.IGlobal.collection})
+            # An empty scope is read as @org (door_scope_word), as the setting says: never the caller's own database
+            store = Store(
+                self.vector.scope(door_scope_word(settings['scope'])),
+                {**settings, 'collection': self.IGlobal.collection},
+            )
             self._rrvector_store = store
         return store

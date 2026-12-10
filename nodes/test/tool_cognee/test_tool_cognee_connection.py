@@ -15,6 +15,8 @@ import httpx
 import pytest
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
+from .._operator_ca import client_context
+
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_cognee'
 
 #: The connection's server and key, as the stand-in server serves them
@@ -58,8 +60,8 @@ def test_the_connection_is_fetched_once_reaches_the_client_and_the_client_is_clo
     assert server.fetches == [('cognee', ())]
     assert client.kwargs['base_url'] == URL
     assert client.kwargs['headers'] == {'X-Api-Key': KEY}
-    # The private CA is trusted beside the usual roots
-    assert isinstance(client.kwargs['verify'], ssl.SSLContext)
+    # A connection naming its private CA is pinned to it: the client checks the server against a context of its own
+    assert isinstance(client_context(client.kwargs), ssl.SSLContext) and 'verify' not in client.kwargs
     assert client.closed and iglobal.client is None
 
 
@@ -86,3 +88,33 @@ def test_a_refused_fetch_fails_the_start(monkeypatch):
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for path in NODE.glob('*.py'):
         assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
+
+
+def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_sentence(monkeypatch, tmp_path):
+    """The client the node builds trusts only the connection's CA (and the operator's): a public one is refused, in words."""
+    from ai.common.utils import outbound
+
+    from .._operator_ca import private_ca, public_stand_in_server
+
+    real_client = httpx.Client
+    monkeypatch.setattr(outbound, '_current', None)
+    url, server = public_stand_in_server(monkeypatch, tmp_path)
+    try:
+        for ca, reached in ((private_ca('Cognee connection CA'), False), ('', True)):
+            fields = {'url': url, 'apikey': KEY, **({'caCertificate': ca} if ca else {})}
+            iglobal = _iglobal(monkeypatch, StandInServer({'cognee': fields}))
+            iglobal.beginGlobal()
+            sent = {
+                name: value
+                for name, value in iglobal.client.kwargs.items()
+                if name in ('trust_env', 'transport', 'verify')
+            }
+            with real_client(**sent) as client:
+                if reached:
+                    assert client.get(url).status_code == 200
+                else:
+                    with pytest.raises(httpx.ConnectError) as refused:
+                        client.get(url)
+                    assert str(refused.value) == outbound.PINNED_REFUSAL
+    finally:
+        server.shutdown()
