@@ -36,6 +36,7 @@ Transport is line-delimited JSON-RPC over stdin/stdout of a child process.
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import threading
@@ -138,6 +139,43 @@ def _stderr_tail(stream: Any) -> str:  # noqa: ANN401
 
     # Step 3: the whole window made safe at once, every label beside its value across line breaks; its end kept
     return sanitize_provider_message(window, keep_end=True)
+
+
+#: How long a failed send waits for the server's stderr: a server that closed its stdin may still hold stderr open
+#: (a process it started inherited it, say), and the request holds the client's lock meanwhile
+_SEND_FAILURE_STDERR_WAIT_S = 2.0
+
+
+def _stderr_tail_within(stream: Any, seconds: float, start_thread: Any) -> str:  # noqa: ANN401
+    """
+    :func:`_stderr_tail` of what the stream gives within ``seconds``, never waiting longer for its end.
+
+    The stream is read a line at a time on a daemon thread (a line is returned as it arrives; a sized read would
+    wait for that many characters or the end), keeping about :data:`_STDERR_WINDOW` characters of whole lines.
+    What has arrived when the time is up is quoted as :func:`_stderr_tail` quotes a stream's end; a reader still
+    waiting is left to end with the stream, when the process is stopped.
+
+    Args:
+        stream: The server's stderr.
+        seconds: The longest wait.
+        start_thread: Starts the reader and returns it: the node's ``process.thread``.
+    """
+    lines: List[str] = []
+
+    def read() -> None:
+        kept = 0
+        try:
+            while line := stream.readline(STDERR_LIMIT):
+                lines.append(line)
+                kept += len(line)
+                while len(lines) > 1 and kept - len(lines[0]) > _STDERR_WINDOW:
+                    kept -= len(lines.pop(0))
+        except Exception:
+            pass
+
+    reader = start_thread(read, name='mcp-stdio-stderr', daemon=True)
+    reader.join(seconds)
+    return _stderr_tail(io.StringIO(''.join(list(lines))))
 
 
 @dataclass(frozen=True)
@@ -329,8 +367,13 @@ class McpStdioClient:
             proc.stdin.flush()
         except OSError:
             # The server closed its stdin, as a server that stopped at start does (a missing variable, before the
-            # initialize request is written): the same error as an exit while waiting, its stderr's end and the hint
-            err = _stderr_tail(proc.stderr) if proc.stderr else ''
+            # initialize request is written): the same error as an exit while waiting, its stderr's end and the hint.
+            # A process that closed stdin may still hold stderr open, so stderr is read for a bounded time only
+            err = (
+                _stderr_tail_within(proc.stderr, _SEND_FAILURE_STDERR_WAIT_S, self._process.thread)
+                if proc.stderr
+                else ''
+            )
             raise RuntimeError(_exit_message(msg.get('id'), err, sending=True)) from None
 
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
