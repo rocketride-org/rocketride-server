@@ -39,6 +39,9 @@ export interface Point {
 /** Distance between neighbouring grid cells. */
 export const GRID_SPACING = 120;
 
+/** Radius of a size-M node: the force layout's default collision radius and the canvas's drawn circle. */
+export const NODE_RADIUS = 28;
+
 /**
  * Lay nodes out on a grid, in the order given. Nodes that already have a place
  * keep it, and new nodes take the first cells not already taken.

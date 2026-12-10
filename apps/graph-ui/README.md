@@ -1,7 +1,8 @@
 # Graph Explorer
 
 Run read-only Cypher against your graph databases (Neo4j, FalkorDB and
-Apache AGE) right inside RocketRide, and read the rows that come back.
+Apache AGE) right inside RocketRide, and read the rows that come back as a
+table or on a graph canvas.
 
 Every query travels through a RocketRide graph node in one of your
 pipelines, so it reaches exactly the graph that node is configured for, with
@@ -49,8 +50,9 @@ Opening a connection first asks the node for its `dialect`:
 
 - A Neo4j, FalkorDB or AGE node gets a Cypher editor. **Run** (or
   Ctrl/Cmd+Enter) sends the text to `read_query` on the client of the
-  document you are in, and the rows show as a plain table, with a count of
-  rows, nodes and relationships beside **Run**. A node cell shows its labels
+  document you are in, and the rows show under **Table**, with a count of
+  rows, nodes and relationships beside **Run**; **Graph** draws the same
+  result (see [The graph canvas](#the-graph-canvas)). A node cell shows its labels
   and id (`(Person 1)`), a relationship its type and id (`[KNOWS 10]`), and a
   path its nodes in the order walked, each arrow in the relationship's stored
   direction (`(Person 1)<-[KNOWS 10]-(Person 2)`), inside lists and maps too.
@@ -91,6 +93,44 @@ Opening a connection first asks the node for its `dialect`:
   node without the `dialect` tool whose `get_schema` then fails (its
   database is down) shows the `get_schema` error the same way.
 
+## The graph canvas
+
+**Graph**, beside **Table** above the result, draws the result's nodes and
+relationships. The first 300 distinct nodes are drawn, with every
+relationship whose two ends are drawn; when the result holds more, a line
+says how many of each are shown and **Show more nodes** draws up to 1,000
+(focus then moves to that line). If the canvas cannot load, the view says
+so and **Try again** loads it again; the Table tab still lists every row.
+Each node is a circle in its first label's colour, at its label's size, with
+its caption underneath and the label's initial inside, as set in **Styles**.
+Unstyled labels keep one colour from query to query; the caption is the
+first of `name`, `title`, `label`, `caption`, `fullname`, `username`,
+`email`, `id` or `key` the node has, else its first label, else its id. A
+node the reply did not list (the end of a returned relationship) has no
+label and is drawn in a neutral colour. Relationships between the same two
+nodes curve apart, a relationship from a node to itself loops, and each
+arrow points in its stored direction. The legend under the canvas lists
+each label drawn with how many nodes carry it.
+
+The view fits the graph once its nodes are drawn, and again after **Show
+more nodes**; dragging a node keeps it where it is dropped while the Graph
+tab is open (switching to Table and back lays the result out again and
+closes the inspector). The fit button at the bottom left fits it again.
+
+Clicking a node, or pressing Enter on it, opens the inspector beside the
+canvas: the node's labels, its id, every property (text as it is, other
+values as JSON) and the relationships drawn for it. Clicking another node
+while it is open shows that one. An id is a live handle, not a permanent
+key, and the inspector says so.
+
+The keyboard reaches every node (**Keys** lists them):
+
+- Tab moves into the canvas, onto one node, and out again.
+- The arrow keys move to the connected node in that direction.
+- Home, End, Page Up and Page Down move to the first, last, previous or next
+  node, connected or not.
+- Enter opens the inspector, Escape closes it, and `?` lists the keys.
+
 ## Saved queries and label styles
 
 **Saved** next to Run opens a drawer that saves the query box's Cypher under
@@ -98,8 +138,8 @@ a name, and opens, renames and deletes saved queries; opening one over text
 in the query box that has not been run asks first. **Styles** opens a
 drawer that lists the node's labels from `get_schema` and keeps a colour,
 size and caption (one of the label's properties) for each; **Reset styles**
-clears them all for the connection. The table view does not draw styles: they
-are kept for the graph canvas.
+clears them all for the connection. The graph canvas draws them; the table
+does not.
 
 Both are kept per connection in your workspace prefs on the server, under
 `graph.savedQueries` and `graph.styles`, so they are there after a reload,
@@ -125,5 +165,6 @@ stored than a drawer shows, the refusal says how many to delete or clear.
 
 ## Not here yet
 
-A graph canvas, query history, tabs, export and a write console are later
-work.
+Expanding, collapsing and dismissing nodes, finding a path, inspecting a
+relationship on its own, query history, tabs, export and a write console are
+later work.
