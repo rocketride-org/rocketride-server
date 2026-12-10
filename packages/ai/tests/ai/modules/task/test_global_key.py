@@ -906,3 +906,69 @@ async def test_a_control_the_caller_may_not_see_is_counted_and_never_named(catal
     result = ts.connection_changed('row-1', revoked=False, may_see=lambda c: False)
     await _drain(ts)
     assert result == {'released': 2, 'stillHeld': 1, 'ended': 0, 'controls': []}
+
+
+@pytest.mark.asyncio
+async def test_a_revocation_stops_a_self_driven_source_that_is_still_starting(catalog, engines, released, monkeypatch):
+    """A listener still starting may already hold what it fetched; no release reaches it before it runs: it is stopped."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    monkeypatch.setattr(control.task, 'self_driven', True)
+    monkeypatch.setattr(control.task, 'state', EngineState.STARTING)
+    stopped = _stops(ts, monkeypatch)
+
+    result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: True)
+    await _drain(ts)
+
+    # Held and stopped, never counted as released: nothing was sent to the engine
+    assert result == {'released': 0, 'stillHeld': 1, 'ended': 1, 'controls': [control.id]}
+    assert stopped == [(control.key, 'connection revoked')] and released == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', ['an edit of a starting source', 'a revocation of a starting request engine'])
+async def test_a_starting_engine_is_left_alone_but_for_a_revoked_self_driven_source(
+    catalog, engines, released, monkeypatch, how
+):
+    """An edit stops nothing, and an engine of request sources builds no IGlobal before it runs."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    monkeypatch.setattr(control.task, 'state', EngineState.STARTING)
+    revoked = how.startswith('a revocation')
+    if not revoked:
+        monkeypatch.setattr(control.task, 'self_driven', True)
+    stopped = _stops(ts, monkeypatch)
+
+    result = ts.connection_changed('row-1', revoked=revoked, may_see=lambda c: True)
+    await _drain(ts)
+
+    assert result == {'released': 0, 'stillHeld': 0, 'ended': 0, 'controls': []}
+    assert stopped == [] and released == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('revoked', [True, False], ids=['revocation', 'edit'])
+async def test_a_release_the_engine_was_not_told_stops_the_control_only_on_a_revocation(
+    catalog, engines, monkeypatch, revoked
+):
+    """The data channel failed: nothing else retires a revoked secret's slots, so the control goes; an edit waits."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    tried: List[str] = []
+
+    async def release_fails(self, control_id, global_key=None):
+        tried.append(control_id)
+        return False
+
+    monkeypatch.setattr(TaskEngine, 'release_globals', release_fails)
+    stopped = _stops(ts, monkeypatch)
+
+    result = ts.connection_changed('row-1', revoked=revoked, may_see=lambda c: True)
+    await _drain(ts)
+
+    assert tried == [control.key]
+    assert result['released'] == 1
+    assert stopped == ([(control.key, 'connection revoked')] if revoked else [])
