@@ -4321,6 +4321,28 @@ async def test_a_shared_engines_failure_without_its_starter_is_recorded_with_no_
 
 
 @pytest.mark.asyncio
+async def test_a_stop_asked_for_after_a_crash_does_not_turn_the_holders_sentence_into_a_stop(monkeypatch):
+    # Failing first: holder_exit_text read the live stop reason, so a stop asked for after the teardown had already
+    # classified the end as a crash made a waiting request (and any later reader) read "The shared engine stopped"
+    from ai.modules.task import deployment_failures
+
+    monkeypatch.setattr(deployment_failures, 'record_engine_end', AsyncMock(return_value=1))
+    t = _ending_task(1)
+    t.shared = True
+    t._server.broadcast_server_event = AsyncMock()
+    t._server.control_by_key = {}.__getitem__
+    t._holds = {}
+    t._first_holder = ''
+    t._run_logs = {}
+
+    await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await TaskEngine._terminated(t)
+    t._stop_reason = 'user'
+
+    assert TaskEngine.holder_exit_text(t) == SHARED_EXIT_CRASHED
+
+
+@pytest.mark.asyncio
 async def test_a_private_engines_end_records_nothing(monkeypatch):
     """A private engine's holder reads its own text in its run log: no failure record is written for it."""
     from ai.modules.task import deployment_failures

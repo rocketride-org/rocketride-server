@@ -1918,6 +1918,10 @@ class TaskEngine(DAPBase):
     # kept (_teardown): that line goes by it, not by a stop asked for since; None outside
     _settling_stop: Optional[Tuple[Optional[str]]] = None
 
+    # The stop the teardown settled for this launch's end, as a 1-tuple, from then until the next launch: how a
+    # holder reads the end (holder_exit_text) goes by it, not by a stop asked for after the end; None before an end
+    _ended_stop: Optional[Tuple[Optional[str]]] = None
+
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
 
@@ -3962,6 +3966,9 @@ class TaskEngine(DAPBase):
         exit_code = await self._process_exit_code()
         if stop_reason is None and not end_observed:
             stop_reason = self._stop_reason
+        # Settled: the holders' sentence (holder_exit_text) reads this from here to the next launch, as the failure
+        # record and the ops event do, so a stop asked for after the end does not turn it into an ordinary stop
+        self._ended_stop = (stop_reason,)
 
         self.debug_message(f'Subprocess for task exited with code {exit_code}')
 
@@ -5102,7 +5109,9 @@ class TaskEngine(DAPBase):
         """
         if not self.shared:
             return self._status.exitMessage or default
-        if self._stop_reason is not None:
+        # The teardown's settled reading once the end was torn down; the live stop before it
+        stop_reason = self._ended_stop[0] if self._ended_stop else self._stop_reason
+        if stop_reason is not None:
             return SHARED_EXIT_STOPPED
         if self._crash:
             return SHARED_EXIT_CRASHED
@@ -6217,6 +6226,7 @@ class TaskEngine(DAPBase):
             self._start_failed = False
             self._gave_up = False
             self._stop_reason = None
+            self._ended_stop = None
             self.dormant_reason = None
 
             # Every start is a new launch: a new engineId, so the trace ids
