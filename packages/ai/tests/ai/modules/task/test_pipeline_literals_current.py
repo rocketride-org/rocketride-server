@@ -186,7 +186,6 @@ def _unknown_keys(provider: str, config: Any) -> Optional[List[str]]:
 #: The whole-pipeline literals written without the marker on purpose, by file: each a test of the refusal itself
 UNMARKED_ON_PURPOSE = {
     'packages/ai/tests/ai/modules/task/commands/test_cmd_misc.py': 1,
-    'packages/ai/tests/ai/modules/task/test_component_checks.py': 1,
 }
 
 
