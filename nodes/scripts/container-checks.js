@@ -410,8 +410,9 @@ function withoutDockerTarget(env) {
 }
 
 /**
- * The daemon the docker CLI reaches must be Docker Desktop's, the one the
- * docker-desktop cluster takes its images from, whatever context the CLI has.
+ * The daemon the docker CLI reaches must say it is Docker Desktop, as the one the
+ * docker-desktop cluster takes its images from does, whatever context the CLI has.
+ * What it runs, not which machine: another machine's Docker Desktop passes.
  * @param {object} p - `docker info --format {{.OperatingSystem}}`, as capture() returns it
  * @param {number} p.code
  * @param {string} [p.stdout]

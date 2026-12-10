@@ -851,8 +851,9 @@ function makeDockerPreflightAction() {
 // and is not seen.
 // Docker Desktop's cluster takes its images from Desktop's own docker daemon, so there the node
 // image is checked on it, without a DOCKER_HOST or DOCKER_CONTEXT the project .env may give the
-// docker runtime, and a CLI whose own context reaches another daemon is refused; any other
-// cluster has to be given the image.
+// docker runtime, and a CLI whose own context reaches a daemon that does not say it is Docker
+// Desktop is refused (another machine's Docker Desktop is not told apart); any other cluster
+// has to be given the image.
 // The project .env is loaded here first too, as the docker preflight does.
 function makeK8sPreflightAction() {
 	return {
