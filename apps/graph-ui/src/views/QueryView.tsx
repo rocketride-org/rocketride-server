@@ -42,6 +42,7 @@
 // run the same way. Ask sends a question to `get_query` and loads the Cypher
 // it returns the same way (askForDraft), under a banner, without running it:
 // only Run sends it, as read_query.
+// Overview counts what the node's `get_schema` lists.
 // =============================================================================
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -54,6 +55,7 @@ import { CypherEditor } from '../components/CypherEditor';
 import type { CypherMark } from '../components/CypherEditor';
 import { GraphView } from '../components/GraphView';
 import { HistoryPanel } from '../components/HistoryPanel';
+import { OverviewPanel } from '../components/OverviewPanel';
 import { ResultTable } from '../components/ResultTable';
 import { SavedQueriesPanel } from '../components/SavedQueriesPanel';
 import { StylesPanel } from '../components/StylesPanel';
@@ -128,7 +130,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	// The editor text now, so a failure is marked only in the text it was found in.
 	const queryRef = useRef(DEFAULT_QUERY);
 	const [mark, setMark] = useState<CypherMark | null>(null);
-	const [drawer, setDrawer] = useState<'saved' | 'styles' | 'history' | null>(null);
+	const [drawer, setDrawer] = useState<'saved' | 'styles' | 'history' | 'overview' | null>(null);
 	// A load waiting on the replace prompt, with the question when it came from Ask.
 	const [pendingLoad, setPendingLoad] = useState<{ cypher: string; asked: string | null } | null>(null);
 	// The question whose Cypher the editor holds, unedited and not yet run.
@@ -259,6 +261,9 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 				<Button variant="ghost" pressed={drawer === 'history'} ariaExpanded={drawer === 'history'} title="Open a query run earlier on this connection" onClick={() => setDrawer(drawer === 'history' ? null : 'history')}>
 					History
 				</Button>
+				<Button variant="ghost" pressed={drawer === 'overview'} ariaExpanded={drawer === 'overview'} title="Labels, relationship types and property keys of this node" onClick={() => setDrawer(drawer === 'overview' ? null : 'overview')}>
+					Overview
+				</Button>
 				{resolved && <span style={styles.count}>{resolved.rows.length} rows · {resolved.entities.nodes.size} nodes · {resolved.entities.relationships.size} relationships</span>}
 			</div>
 			{failure && (
@@ -285,6 +290,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			<SavedQueriesPanel endpoint={endpoint} open={drawer === 'saved'} onClose={() => setDrawer(null)} editorCypher={query} onOpen={openSaved} />
 			<HistoryPanel endpoint={endpoint} open={drawer === 'history'} onClose={() => setDrawer(null)} onOpen={openSaved} />
 			<StylesPanel session={session} open={drawer === 'styles'} onClose={() => setDrawer(null)} />
+			<OverviewPanel session={session} open={drawer === 'overview'} onClose={() => setDrawer(null)} />
 			{pendingLoad !== null && (
 				<ConfirmDialog
 					title="Replace editor text?"

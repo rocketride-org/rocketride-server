@@ -205,7 +205,28 @@ load; only Run sends it, as `read_query`, like anything typed. Cypher the
 node refused, a prose answer, or a failed call (no LLM connected) is shown as
 the node's text and never loaded.
 
+## Overview and export
+
+**Overview** next to Run opens a drawer with what the node's `get_schema`
+lists, asked each time it opens: how many labels, relationship types,
+property keys and `(type, start, end)` patterns, then each label with its
+property keys and each relationship type with the label pairs it joins.
+`get_schema` reports no node or relationship counts, so the drawer shows
+none.
+
+**Export** on the Graph tab saves the canvas as SVG or PNG. The picture holds
+every node drawn (the first 300, or up to 1,000 after **Show more nodes**, as
+the line above the canvas says), not only the part in view, with its
+relationships, captions and type labels in the current theme's colours. A
+PNG is drawn at up to twice the SVG's size; when even a quarter would not fit
+in a browser canvas it is refused and the SVG is offered instead. In the VS
+Code panel, which refuses downloads, **Copy SVG** puts the SVG on the
+clipboard and PNG is off.
+
+The rows' CSV and JSON export from the results grid's gear menu stays off
+until the shell grid's CSV guards spreadsheet formulas.
+
 ## Not here yet
 
 Expanding, collapsing and dismissing nodes, finding a path, inspecting a
-relationship on its own, tabs, export and a write console are later work.
+relationship on its own, tabs and a write console are later work.

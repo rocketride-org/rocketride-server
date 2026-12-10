@@ -30,13 +30,15 @@
 // chunk loaded on first use, so this module (and the query view importing it)
 // never loads React Flow; if the chunk fails, the view says so and points at
 // the Table, and Try again (or a new result) loads it again. A new result
-// starts a new model, with nothing focused or open.
+// starts a new model, with nothing focused or open. Export saves the drawn
+// nodes as SVG or PNG (ExportMenu.tsx).
 // =============================================================================
 
 import React, { Component, Suspense, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { Button, EmptyState, Modal, usePrefs } from 'shell';
 import { announce } from 'shared/explorer';
+import type { ICanvasPicture } from '../canvas/exportImage';
 import { MAX_NODES } from '../graph/budgets';
 import { inspectNode } from '../graph/inspector';
 import { KEY_HELP } from '../graph/keynav';
@@ -46,6 +48,7 @@ import { captionOf, legendOf, styleOf } from '../graph/nodeStyle';
 import type { GraphId, IEntities } from '../graph/types';
 import { GraphIcon } from '../icons';
 import { STYLES_PREF, stylesFor } from '../userData/styles';
+import { ExportMenu } from './ExportMenu';
 import { InspectorPanel } from './InspectorPanel';
 import { retryableLazy } from './retryableLazy';
 
@@ -143,6 +146,8 @@ export const GraphView: React.FC<GraphViewProps> = ({ entities, endpointKey }) =
 	const [held, setState] = useState(() => freshState(entities));
 	// Show more goes away once pressed; focus moves to the count it changed.
 	const status = useRef<HTMLSpanElement | null>(null);
+	// The canvas fills this with what it draws; Export reads it on click.
+	const picture = useRef<(() => ICanvasPicture | null) | null>(null);
 	// A new result replaces the model: ids are live handles, never carried across runs.
 	const state = held.entities === entities ? held : freshState(entities);
 	if (state !== held) setState(state);
@@ -177,6 +182,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ entities, endpointKey }) =
 				<span ref={status} role="status" tabIndex={-1}>{budget ?? `${model.nodes.size} nodes · ${model.relationships.size} relationships`}</span>
 				{model.hiddenNodes > 0 && model.nodes.size < MAX_NODES && <Button variant="ghost" small onClick={showMore}>Show more nodes</Button>}
 				<span style={styles.spacer} />
+				<ExportMenu picture={picture} />
 				<Button variant="ghost" small ariaExpanded={helpOpen} title="Keyboard keys of the canvas (?)" onClick={() => setHelpOpen(true)}>Keys</Button>
 			</div>
 
@@ -195,6 +201,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ entities, endpointKey }) =
 									onInspect={(id) => setState((s) => ({ ...s, inspectedId: id }))}
 									onClear={() => setState((s) => ({ ...s, inspectedId: null }))}
 									onHelp={() => setHelpOpen(true)}
+									picture={picture}
 								/>
 							</Suspense>
 						);
