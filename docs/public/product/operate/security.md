@@ -46,12 +46,15 @@ inherit the engine's full environment, only an allowlist:
   in with `RR_SUBPROCESS_ENV`
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
   `RR_PROC_PRIVATE`, `RR_DUMPABLE`, `RR_STREAM_DESCRIPTOR` and `RR_MOCK`
-  (test servers only). A bare
+  (test servers only), and
+  the engine's crash-reporting overrides on Linux,
+  `ROCKETRIDE_CRASHPAD_HANDLER` and `ROCKETRIDE_CRASHDB_DIR`, which each
+  task's engine reads under those names. A bare
   provider variable (such as `OPENAI_API_KEY`) is not on the list: on a
   self-hosted engine it reaches a task only when the operator names it in
   `RR_SUBPROCESS_ENV`.
 
-No `ROCKETRIDE_` variable reaches a task, on any engine, whatever
+No other `ROCKETRIDE_` variable reaches a task, on any engine, whatever
 `RR_SUBPROCESS_ENV` names (a bare `*` included). `ROCKETRIDE_` is the clients'
 namespace: the address and key an SDK, the CLI or the extension reads, and
 values a client may write (a request's `env`, the account's environment). A

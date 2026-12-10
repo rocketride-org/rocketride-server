@@ -82,7 +82,6 @@ from .docker import (
     engine_version,
     is_host_only,
     rewrite_loopback,
-    rewrite_loopback_dsns,
     tar_member,
 )
 from .subprocess import write_launch_line
@@ -1429,8 +1428,8 @@ class K8sLauncher(Launcher):
         without the alias such an address is refused rather than guessed.
 
         Args:
-            address: A model server address or a database DSN.
-            setting: What holds it, for the error; a DSN carries a password and is never shown.
+            address: A model server address.
+            setting: What holds it, for the error; the address itself is never shown.
 
         Returns:
             The address a pod can use.
@@ -1452,8 +1451,8 @@ class K8sLauncher(Launcher):
         """
         The task's environment as the pod gets it, in the start stream and nowhere else.
 
-        Host-only variables stay out, a loopback DSN of ``ROCKETRIDE_DB_DSNS``
-        moves to the host alias, and the runtime's own values go on top.
+        Host-only variables stay out, and the runtime's own values go on top. No database DSN is in it: a task's
+        environment carries none (``TaskEngine._build_subprocess_env``).
 
         Args:
             spec: What to launch.
@@ -1461,15 +1460,8 @@ class K8sLauncher(Launcher):
 
         Returns:
             The pod's environment.
-
-        Raises:
-            K8sError: If a DSN is on this host and there is no host alias.
         """
         env = {name: value for name, value in spec.env.items() if not is_host_only(name)}
-        if env.get('ROCKETRIDE_DB_DSNS'):
-            env['ROCKETRIDE_DB_DSNS'] = rewrite_loopback_dsns(
-                env['ROCKETRIDE_DB_DSNS'], lambda dsn: self.host_address(dsn, 'ROCKETRIDE_DB_DSNS')
-            )
         env.update(overrides)
         return env
 
