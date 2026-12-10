@@ -1647,6 +1647,51 @@ def test_task_names_pass(name):
     assert not is_host_only(name)
 
 
+@pytest.mark.parametrize(
+    'name',
+    [
+        # A .env is loaded into the engine's environment and its names are often
+        # written in lower case. The task's environment filter matches a name
+        # upper-cased but keeps the spelling it was written in, so this is the
+        # spelling a launcher is handed
+        'hf_home',
+        'path',
+        'ssl_cert_file',
+        'cuda_home',
+        # And the prefixes, in a spelling that is neither upper nor lower
+        'Xdg_Cache_Home',
+        'xdg_data_home',
+        'Cuda_Path_V12_4',
+    ],
+)
+def test_a_host_only_name_describes_the_host_in_any_spelling(name):
+    """
+    A variable describes the engine's host whatever case it is written in.
+
+    The name is a host path either way: a container that is handed
+    ``hf_home=/home/eas/.cache/huggingface`` looks for that path inside the
+    image, where it does not exist, and the value wins over the image's own home
+    and over the models mount - which is what this list exists to prevent.
+    """
+    assert is_host_only(name)
+
+
+async def test_a_host_only_name_in_another_spelling_stays_out_of_the_container():
+    """The container's environment leaves it out, as it leaves out the upper-cased spelling."""
+    cli = FakeCli()
+    spec = _spec()
+    spec.env.update({'hf_home': '/home/eas/.cache/huggingface', 'Xdg_Cache_Home': '/home/eas/.cache'})
+
+    await _launcher(cli).start(spec)
+
+    create = cli.call('create')
+    names = [create.args[i + 1] for i, a in enumerate(create.args) if a == '-e']
+    assert 'hf_home' not in names
+    assert 'Xdg_Cache_Home' not in names
+    # The task's own variables still reach it, so the filter has not widened
+    assert 'LANG' in names
+
+
 async def test_stats_sampler_reads_cpu_and_memory():
     """One docker stats call gives the CPU percentage and the memory in bytes."""
     row = {'CPUPerc': '150.25%', 'MemUsage': '256MiB / 2GiB'}
