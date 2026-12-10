@@ -8,9 +8,11 @@ This guide walks you through setting up a local development environment for the 
 | ----------------- | ------------- | -------------------------------------------------------------- |
 | **Node.js**       | 18+           | Runtime for the build system and TypeScript clients            |
 | **pnpm**          | 8+            | Package manager (`npm install -g pnpm`)                        |
-| **Python**        | 3.10+         | Required for pipeline nodes, AI modules, and the Python SDK    |
+| **Python**        | 3.10+         | Required for the Python SDK and the MCP client                 |
 | **C++ toolchain** | C++17-capable | Required only when building the engine from source (see below) |
 | **Git**           | 2.x           | Source control                                                 |
+
+> Pipeline nodes and the AI modules run on the engine's own embedded Python 3.12, not on a Python you install.
 
 ### C++ toolchain details (engine builds only)
 

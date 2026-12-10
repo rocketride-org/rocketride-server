@@ -289,7 +289,7 @@ When extending the engine with Python (custom nodes, filter callbacks), Pydantic
 
 - **Boost** -- filesystem, threading
 - **OpenSSL** -- cryptography
-- **Python 3.10** -- optional, for Python integration
+- **Python 3.12** -- embedded (the vcpkg `python3` port); the interpreter that runs pipeline nodes and the AI modules
 - **Java** -- optional, for Tika document processing
 - **vcpkg packages** -- replxx, tinyxml2, crashpad, etc.
 
