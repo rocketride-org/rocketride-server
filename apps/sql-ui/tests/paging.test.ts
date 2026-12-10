@@ -95,7 +95,7 @@ describe('quoteIdent', () => {
 			}
 			return assert.fail(`never closed: ${quoted}`);
 		};
-		for (const name of ['orders', 'a\\', 'a\\`b', 'x\\y', 'we`ird', '\\`']) {
+		for (const name of ['orders', 'a\\', 'a\\b\\', 'a\\`b', 'x\\y', 'we`ird', '\\`']) {
 			assert.equal(decode(quoteIdent('clickhouse', name)), name);
 		}
 		assert.equal(quoteIdent('mysql', 'a\\'), '`a\\`');
