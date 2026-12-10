@@ -219,7 +219,7 @@ class LogCommands(DAPConn):
         run_org = ''
         if decoded.kind == KIND_TEAM:
             run_org = org_id if decoded.id in teams else ''
-        else:
+        elif decoded.kind == KIND_ORG:
             run_org = decoded.id
         tree_run = SimpleNamespace(
             owner_kind=decoded.kind,
