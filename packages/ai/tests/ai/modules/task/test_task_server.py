@@ -836,7 +836,7 @@ async def test_cleanup_tasks_skips_running_task(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=0.0, now=None):
+def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=None, now=None):
     """
     Register a real TaskControl idle for ``idle`` seconds and schedule its expiry.
 
@@ -846,7 +846,8 @@ def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=0.0, now=
         ttl: The control's idle ttl (0 = no idle limit).
         idle: Seconds since the control's last activity.
         run_kind: ``'dev'`` counts the engine's pipeline events as activity.
-        pipeline_event: The engine's last dev pipeline event (monotonic).
+        pipeline_event: The engine's last dev pipeline event (monotonic);
+            default: the last activity, never newer (#4235).
         now: Monotonic time of the registration (default: the machine's clock).
 
     Returns:
@@ -854,9 +855,9 @@ def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=0.0, now=
     """
     task = MagicMock()
     task.is_task_complete = MagicMock(return_value=False)
-    task.last_pipeline_event = pipeline_event
     control = TaskControl(id=key, key=key, run_kind=run_kind, ttl=ttl, task=task)
     control.last_activity = (time.monotonic() if now is None else now) - idle
+    task.last_pipeline_event = control.last_activity if pipeline_event is None else pipeline_event
     ts._task_control[key] = control
     ts._schedule_control(control)
     return control
@@ -1249,6 +1250,17 @@ async def test_monitor_ttl_reaps_a_task_that_stayed_silent(monkeypatch):
     await _one_ttl_cycle(monkeypatch, ts)
 
     ts.stop_task.assert_awaited_once_with('abandoned', reason='ttl')
+
+
+@pytest.mark.asyncio
+async def test_monitor_ttl_reaps_a_silent_task_while_the_clock_is_below_its_ttl():
+    """The helper's control idle for its ttl is released with the clock below the ttl: no test here depends on uptime (#4235)."""
+    ts = _make_server()
+    ts.stop_task = AsyncMock()
+    _ttl_control(ts, 'early', ttl=900, idle=900, now=100.0)
+
+    assert await ts._ttl_cycle(100.0) == 1
+    ts.stop_task.assert_awaited_once_with('early', reason='ttl')
 
 
 @pytest.mark.asyncio
