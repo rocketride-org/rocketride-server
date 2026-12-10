@@ -30,7 +30,7 @@ In **index mode**, use the `text` lane for raw text and queries run BM25-style m
 The directory registers two backends and each keeps its own default. The
 Elasticsearch service's profiles are its deployment types, and it defaults
 to **Self-managed Elasticsearch** (`self-managed`). The OpenSearch service
-has no deployment choice: its profiles are the two values of its
+has no deployment choice: its profiles are the three values of its
 **Authentication** selector, and it defaults to **Basic authentication**
 (`basic`). Both defaults are marked below; which one applies depends on the
 service you added to the pipeline. The Mode column is the store mode each
@@ -43,6 +43,7 @@ service starts in.
 | Elastic Cloud Serverless | Elasticsearch | Vector store |
 | Basic authentication **(default)** | OpenSearch | Index |
 | No authentication | OpenSearch | Index |
+| OpenSearch connection (Settings > Agent Connections) | OpenSearch | Index |
 
 ## Configuration
 
