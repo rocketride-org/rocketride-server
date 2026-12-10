@@ -3103,7 +3103,12 @@ def test_a_closed_pipe_counts_back_after_its_put_back_and_its_hold(monkeypatch):
     monkeypatch.setattr(
         data_conn,
         '_CONTROL_PIPES',
-        SimpleNamespace(returned=lambda caller: events.append(('returned', caller['controlId']))),
+        # `returned` takes the pipe's id and whether the put freed it (B73), so the
+        # stand-in takes them too: a double that does not match refuses the call
+        SimpleNamespace(
+            returned=lambda caller, pipe_id=None, freed=True: events.append(('returned', caller['controlId'])),
+            watch=lambda target: None,
+        ),
     )
     conn = _make_conn()
     conn._target.putPipe.side_effect = lambda pipe: events.append('put')
@@ -3128,7 +3133,8 @@ async def test_a_borrowed_pipe_is_counted_for_its_control_until_its_reply_is_sen
         '_CONTROL_PIPES',
         SimpleNamespace(
             taking=lambda caller: events.append(('taking', caller['controlId'])),
-            returned=lambda caller: events.append(('returned', caller['controlId'])),
+            returned=lambda caller, pipe_id=None, freed=True: events.append(('returned', caller['controlId'])),
+            watch=lambda target: None,
         ),
     )
     conn, _ = _tool_conn(events, lambda param: setattr(param, 'output', 'done'))

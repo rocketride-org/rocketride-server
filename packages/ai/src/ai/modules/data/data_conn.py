@@ -396,8 +396,13 @@ class _ControlPipes:
         Args:
             target: The engine endpoint this connection takes its pipes from.
         """
+        # Read without the lock: this is asked on every data operation, and the
+        # answer is a single reference comparison. The lock is taken only on the
+        # one call per endpoint that actually installs the report
+        if self._watching is target or target is None:
+            return
         with self._lock:
-            if self._watching is target or target is None:
+            if self._watching is target:
                 return
             self._watching = target
         try:
@@ -950,8 +955,17 @@ class DataConn(DAPConn):
             )
         # Once per endpoint: the report that says a kept-back pipe's teardown is
         # over, which a release mark waits for (B73). Installed here because
-        # this is the one funnel every pipe of a request goes through
-        _CONTROL_PIPES.watch(self._target)
+        # this is the one funnel every pipe of a request goes through - and
+        # GUARDED, because that also makes it the one funnel a failure here
+        # would break. Release-mark bookkeeping may cost a mark; it may never
+        # cost a request. Without the guard, anything the install raises (an
+        # engine with no such report, a stand-in that carries only the methods
+        # a caller needs) comes out of _cleanup_pipe's own except and the pipe
+        # is never put back
+        try:
+            _CONTROL_PIPES.watch(self._target)
+        except Exception:  # noqa: BLE001 - see above: bookkeeping, not the request
+            pass
         return self._target
 
     async def disconnect(self):
@@ -1582,6 +1596,12 @@ class DataConn(DAPConn):
             # node's endInstance raising) still ends the request: its hold
             # is booked, its pool items go back and its tree closes
             if conn_pipe.pipe:
+                # Not known to be free until a put says so: the finally below reads this
+                # whatever happens above, and a put that RAISED freed nothing, so the
+                # control stays un-clear and its marks wait. Read before the try, because
+                # a put-back that raises would otherwise leave it unbound and the finally
+                # would replace the real error with an UnboundLocalError (B73)
+                freed = False
                 try:
                     # Inside the try: a target already gone (the endpoint torn
                     # down) leaves no endpoint to put the pipe back into, but

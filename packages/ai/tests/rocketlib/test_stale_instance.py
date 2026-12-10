@@ -423,24 +423,25 @@ loader.endLoad()
     assert any('the pipe is quarantined until it ends' in line for line in lines)
 
 
-def test_a_put_that_keeps_a_pipe_back_says_so_and_the_deferred_end_prints_before_the_report(tmp_path):
+def test_a_put_that_keeps_a_pipe_back_says_so_and_reports_the_give_back(tmp_path):
     """
-    B73, end to end in a real engine: putPipe answers "not free", and the pipe's give-back is
-    reported only after the deferred ``endInstance`` has run and printed.
+    B73 in a real engine: putPipe answers "not free" for a pipe it keeps back, and the pipe's
+    give-back is reported once the call that held it has ended.
 
-    This is the ordering a release mark rests on. The server stops masking a control's values at
-    the mark, so the mark may not be written while text of that control's teardown is still to
-    come - and a put that cannot finish the teardown returns BEFORE the deferred ``endInstance``,
-    and before the ``endGlobal`` a released slot's last binding runs there. The engine now
-    answers whether the pipe is free and reports the give-back of one it kept back; the node
-    engine holds the mark until then (``_ControlPipes``).
+    This is what a release mark rests on. The server stops masking a control's values at the
+    mark, so the mark may not be written while the binding's teardown still has text to come -
+    and a put that cannot finish the teardown returns BEFORE it. The engine now answers whether
+    the pipe is free, and reports the give-back of one it kept back, so the node engine can hold
+    the mark until then.
 
-    The seam is the quarantine case's, with one difference that matters: the held call is inside
-    the next node's BUILD (``beginInstance``), not inside a write. A build still running when the
-    put's pass reaches it is what makes the pass defer that instance's end
-    (``releaseBinding`` -> Timeout -> ``deferEnd``), so there is a real ``endInstance`` left to
-    run at the give-back. With only a late write, the pass has already ended every instance and
-    the report would have nothing to come after.
+    The hold is the one the case above it uses, because that one is known to work: a call still
+    running when the put's wait gives up keeps the pipe out of the pool (R351 item 3). The
+    ORDERING of a deferred ``endInstance`` against the report is asserted in C++ instead, where
+    the deferral can be driven directly and the two can be compared without a sleep
+    (``store::bindings``, "a put that keeps a pipe back answers so, and the pipe's give-back is
+    reported once the deferred end has run"): it checks that the end ran before the report and
+    that the pipe was still busy when the report ran. Here the point is the PYTHON side - the
+    answer and the report arriving at all.
     """
     lines = _server_lines(
         tmp_path,
@@ -451,77 +452,74 @@ import nodes.test_crash.IInstance as middle
 from rocketlib import getObject
 
 CHAIN = {CHAIN!r}
-building = threading.Event()
+inside = threading.Event()
 release = threading.Event()
 kept = {{}}
+reports = []
 
-def held_build(self):
-    # The next node's build, held open until the test has done its put: the
-    # pass then finds this instance still being built and defers its end.
-    # Bounded, so a failure before the release cannot hang the child
-    building.set()
-    release.wait(30)
+def slow(self, text):
+    # The late call: it stays inside the chain past the put's 5 s wait, which is what
+    # keeps the pipe back. Bounded, so a failure before the release cannot hang the child
+    if text == 'late':
+        inside.set()
+        release.wait(30)
 
-def end_prints(self):
-    # What the deferred end writes. The report below must come after it
-    print('DEFERRED-END', flush=True)
-
-def keep(self, text):
+def forward(self, text):
     kept['instance'] = self.instance
 
-response.IInstance.beginInstance = held_build
-response.IInstance.endInstance = end_prints
-middle.IInstance.writeText = keep
+response.IInstance.writeText = slow
+middle.IInstance.writeText = forward
 
 loader = engLib.ILoader()
 loader.beginLoad(CHAIN)
 target = loader.target
 
 # The report, installed before the put, as data_conn installs it
-target.onPipeFreed(lambda pipeId, generation: print(f'REPORT {{pipeId}}', flush=True))
+target.onPipeFreed(lambda pipeId, generation: reports.append((pipeId, generation)))
 
 pipe = target.getPipe('none')
 pipe.open(getObject(obj={{'url': 'discord://1/2', 'name': 'one'}}))
-pipe.writeText('go')          # the middle node keeps its handle; nothing is built on yet
+pipe.writeText('go')
 pipe.close()
 pipe_id = pipe.pipeId
 
-# A worker writes on, which BINDS the next node and holds its build open
 worker = threading.Thread(target=lambda: kept['instance'].writeText('late'))
 worker.start()
-building.wait(10)
+entered = inside.wait(10)
+print(f'SETUP entered={{entered}} kept={{"instance" in kept}}', flush=True)
 
-# The put waits its 5 s for the call, defers the end it cannot run, and keeps
-# the pipe back. Nothing of the teardown has printed yet
 started = time.monotonic()
 freed = target.putPipe(pipe)
 waited = time.monotonic() - started
-print(f'PUT freed={{freed}} waited={{waited:.1f}} pipe={{pipe_id}}', flush=True)
+print(f'PUT freed={{freed}} waited={{waited:.1f}} pipe={{pipe_id}} reports={{len(reports)}}', flush=True)
 
-# The build ends and the call counts out: the deferred end runs, then the report
+# The late call ends and counts out: that is where the engine gives the pipe back and reports it
 release.set()
 worker.join()
+print(f'AFTER reports={{reports}}', flush=True)
 loader.endLoad()
 """,
         timeout=120,
         check=True,
     )
 
+    setup = next(line for line in lines if line.startswith('SETUP '))
     put = next(line for line in lines if line.startswith('PUT '))
-    pipe_id = put.rsplit('pipe=', 1)[1].strip()
+    after = next(line for line in lines if line.startswith('AFTER '))
 
-    # The put told the holder the pipe was NOT free, and took its 5 s budget doing it
+    # The hold took: the late call was inside the chain before the put ran. Checked first,
+    # because a put that freed the pipe proves nothing if nothing was holding it
+    assert 'entered=True' in setup and 'kept=True' in setup, setup
+
+    # The put told the holder the pipe was NOT free, and took its 5 s budget finding out
     assert 'freed=False' in put, put
     assert 4.5 <= float(put.split('waited=')[1].split()[0]) < 9.0, put
+    assert 'reports=0' in put, f'reported before the call ended: {put}'
 
-    # The deferred end printed, and the report came after it: a mark written on the report
-    # cannot precede the teardown's own text
-    assert 'DEFERRED-END' in lines, lines
-    assert f'REPORT {pipe_id}' in lines, lines
-    assert lines.index('DEFERRED-END') < lines.index(f'REPORT {pipe_id}'), lines
-
-    # And the report came once
-    assert sum(1 for line in lines if line.startswith('REPORT ')) == 1, lines
+    # And the give-back was reported once, for this pipe, when that call ended
+    pipe_id = put.rsplit('pipe=', 1)[1].strip()
+    assert after.count('(') == 1, f'expected one report: {after}'
+    assert f'({pipe_id},' in after, f'{after} does not name pipe {pipe_id}'
 
 
 def test_a_sub_pipe_kept_past_its_put_acts_for_no_caller(tmp_path):
