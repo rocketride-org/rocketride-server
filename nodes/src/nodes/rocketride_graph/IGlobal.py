@@ -265,9 +265,11 @@ class IGlobal(GraphGlobalBase):
         The gateway holds the only cache, so the refresh asks it to reflect
         again; the next ``schema_for`` reads that reflection. The gateway drops
         its entry first and reflects best-effort: a failed label listing comes
-        back as an empty schema (not cached), a failed sample as a label with no
-        properties (cached). Only a missing graph or a reflection past its time
-        raises, and the old entry is not kept.
+        back as an empty schema (not cached), a failed label sample as a label
+        with no properties and a failed edge sample as an edge with empty
+        endpoints (both cached). A missing graph, a failed existence check, or a
+        reflection past its time or cancelled raises, and the old entry is not
+        kept.
 
         Args:
             settings: The calling instance's ``self.settings``.
