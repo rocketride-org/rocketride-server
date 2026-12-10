@@ -64,6 +64,8 @@ const SPINE = [
 		label: 'Guides',
 		items: [
 			{ id: 'guides/error-handling', label: 'Error Handling' },
+			{ id: 'guides/testing-pipelines', label: 'Test Your Pipelines' },
+			{ id: 'guides/debugging', label: 'Debug a Pipeline' },
 			{ id: 'guides/performance', label: 'Performance' },
 			{ id: 'guides/advanced-agents', label: 'Advanced Agents' },
 			{ id: 'guides/best-practices', label: 'Best Practices' },
