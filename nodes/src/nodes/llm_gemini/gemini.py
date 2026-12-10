@@ -24,25 +24,50 @@
 """
 Gemini binding for the ChatLLM.
 
-The node reaches the Gemini API through the egress proxy, on the connection
-its caller's levels chose (its service declares a ``gemini`` credential): the
-google-genai client is aimed at the connection's proxy URL with a placeholder
-key, and the proxy writes the connection's own key into each request.
+The node's IGlobal fetches its ``gemini`` connection when the pipeline starts
+and hands the key to this chat, which talks to the Gemini API with google-genai.
 """
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase
-from ai.common.egress_chat import EgressChat
+from ai.common.utils import close_async_client
 from ai.common.llm_adapter import debug_usage_failure, report_llm_tokens
-from ai.egress.client import PLACEHOLDER_KEY, Credential
+
 from google import genai
 
+#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere.
+#: The client arguments here are added to the ones :func:`_http_options` builds from the outbound setting
+#: (a test adds its transport here); a node never reads a proxy, CA bundle or .netrc from the environment
+HTTP_OPTIONS = {
+    'base_url': 'https://generativelanguage.googleapis.com/',
+    'client_args': {},
+    'async_client_args': {},
+}
 
-def _report_gemini_usage(response: Any, model: str) -> None:
+
+def _http_options() -> dict:
+    """
+    The SDK's options for one client: the API by name, and both its clients' trust and proxy from the outbound setting.
+
+    The sync client is an httpx one: ``trust_env`` off and ``verify`` True, as before, with the operator's
+    CA as a context beside certifi's roots and the proxy when the install names them. The async path is the
+    SDK's aiohttp session when aiohttp is installed, else an httpx one: ``ssl`` is the CA context aiohttp
+    verifies with (certifi's roots, as before, with the operator's CA beside them; without one the SDK builds
+    it from SSL_CERT_FILE / SSL_CERT_DIR), and ``proxy`` the operator's proxy URL, a string both take.
+    """
+    # deferred: an engine-path import (a test may stand in for ai while the node loads)
+    from ai.common.utils.outbound import aiohttp_kwargs, httpx_kwargs
+
+    sync = {**httpx_kwargs(verify=True), **HTTP_OPTIONS['client_args']}
+    asynchronous = {**httpx_kwargs(verify=True), **aiohttp_kwargs(), **HTTP_OPTIONS['async_client_args']}
+    return {**HTTP_OPTIONS, 'client_args': sync, 'async_client_args': asynchronous}
+
+
+def _report_gemini_usage(response: Any, model: str, provider: str = 'gemini') -> None:
     """Report a ``generate_content`` response's usage on the four token counters.
 
     This node overrides ``_chat`` and sets no ``_llm``, so it never reaches
-    ``LangChainAdapter`` — without this the provider bills zero. Gemini counts
+    ``LangChainAdapter`` — without this its tokens go uncounted. Gemini counts
     ``prompt_token_count`` with the cached prefix included, so the cache is subtracted
     back out to keep the counters disjoint; ``thoughts_token_count`` is reasoning, which
     Google bills at the output rate.
@@ -63,7 +88,7 @@ def _report_gemini_usage(response: Any, model: str) -> None:
     except Exception as exc:
         debug_usage_failure(exc)
         return
-    report_llm_tokens(fresh_input, output, model=model, cache_read_tokens=cache_read)
+    report_llm_tokens(fresh_input, output, model=model, provider=provider, cache_read_tokens=cache_read)
 
 
 class GeminiNoTextError(Exception):
@@ -74,14 +99,13 @@ class GeminiNoTextError(Exception):
     """
 
 
-class Chat(EgressChat, ChatBase):
+class Chat(ChatBase):
     """
     Google GenAI chat on the Gemini Developer API.
 
     This class provides a standardized interface for interacting with Google's Gemini
     models through the genai library. It inherits from ChatBase and implements
-    the necessary methods for chat functionality. The chat holds no key: the
-    proxy writes the connection's own in.
+    the necessary methods for chat functionality.
 
     Attributes:
         _client (genai.Client): The Google GenAI client instance for API communication
@@ -89,7 +113,7 @@ class Chat(EgressChat, ChatBase):
 
     _client: genai.Client
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str):
         """
         Initialize the Gemini chat bot.
 
@@ -97,29 +121,16 @@ class Chat(EgressChat, ChatBase):
             provider: The node's logical type.
             connConfig: The control's resolved configuration.
             bag: The endpoint bag (read-only; the chat lives on the IGlobal).
-            credential: The node's connection at the egress proxy
-                (``self.server.credential()`` in the IGlobal).
+            apikey: The key of the node's Gemini connection, fetched by the IGlobal.
         """
         super().__init__(provider, connConfig, bag)
 
-        # The client sends to the proxy's URL for the connection, through the
-        # two httpx clients (EgressChat), which google-genai uses as given and
-        # never closes. The SDK requires a key and sends it as x-goog-api-key,
-        # where the type places the connection's: it gets a placeholder, which
-        # the proxy replaces. No timeout is set on the clients: google-genai
-        # sends its own with each request (HttpOptions.timeout, none by default),
-        # as it did before the proxy. vertexai=False: the connection is the
-        # Gemini Developer API, whatever GOOGLE_GENAI_USE_VERTEXAI says
-        self._egress_begin(credential)
-        self._client = genai.Client(
-            vertexai=False,
-            api_key=PLACEHOLDER_KEY,
-            http_options={
-                'base_url': credential.url,
-                'httpx_client': self._http_client,
-                'httpx_async_client': self._http_async_client,
-            },
-        )
+        self._client = genai.Client(api_key=apikey, vertexai=False, http_options=_http_options())
+
+    def close(self) -> None:
+        """Close the google-genai client the chat opened: its sync HTTP client, then its async one."""
+        self._client.close()
+        close_async_client(self._client.aio)
 
     def getTokens(self, value: str | None) -> int:
         """
@@ -183,7 +194,7 @@ class Chat(EgressChat, ChatBase):
         # Before the text check, deliberately: a response that carried no text
         # still burned tokens, and a safety block is exactly the run somebody
         # will be asking about when they look at the bill.
-        _report_gemini_usage(response, model)
+        _report_gemini_usage(response, model, self.usage_provider)
 
         # `.text` is None (not '') when the candidate carried no text parts:
         # safety-blocked, the token budget spent before any visible text (a

@@ -32,13 +32,15 @@ This module works in conjunction with TaskServer to:
 - Handle processing errors and edge cases
 """
 
+import asyncio
 import time
 import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
 
 from ai.account.base import OutOfCreditsError
 from ai.common.dap import DAPConn, TransportBase
+from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
 
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
@@ -61,6 +63,10 @@ if TYPE_CHECKING:
     from ..task_engine import TaskEngine
     from ..task_server import TaskServer
 
+
+#: The engine releases scheduled for pipes whose session ended, held until each finishes (a task with no
+#: reference left can be collected before it runs)
+_ENGINE_RELEASES: Set['asyncio.Task'] = set()
 
 #: The data subcommands only the server sends an engine, never a client: a
 #: ``release`` names a global key that controls of other callers may share
@@ -98,12 +104,15 @@ class _Frame:
             binding; the recorded engine for a frame of an open pipe).
         correlation_id: The server-minted request id of the binding.
         params: The admitted per-call params, per node (an open only).
+        env: The binding's own ``ROCKETRIDE_*`` values, None for the control's
+            (``TaskServer.binding_env``).
     """
 
     engine: 'TaskEngine'
     correlation_id: str
     params: Optional[Dict[str, Dict[str, Any]]] = None
     record: Optional[OpenPipe] = None
+    env: Optional[Dict[str, str]] = None
 
 
 class DataCommands(DAPConn):
@@ -179,9 +188,10 @@ class DataCommands(DAPConn):
 
         Raises:
             PermissionError: The caller has no access, names a pipe that is
-                not open on their control, uses a scoped key on a
-                publication that is not free, or sends a subcommand only the
-                server sends (``release``).
+                not open on their control (or that another caller opened:
+                the same answer, so it says nothing of that pipe), uses a
+                scoped key on a publication that is not free, or sends a
+                subcommand only the server sends (``release``).
             TaskError: The engine could not start, or the params were rejected.
             OutOfCreditsError: The control's paying unit is out of credit.
             SubscriptionRequiredError: The caller has no subscription to a
@@ -214,6 +224,9 @@ class DataCommands(DAPConn):
             # back only while that principal holds the connection, which a
             # refresh of the same person's token with the same rights does
             standing = session_standing(info)
+            # Who the frame is from, as an open pipe compares it: the account
+            # (user and org, or the unattended principal), never the socket
+            caller = caller_stamp.caller_identity(info)
             control = await self._control_for(request, subcommand, pipe_id)
 
             # The control was resolved for that session (an address awaits the
@@ -235,9 +248,12 @@ class DataCommands(DAPConn):
             if pipe_id is None:
                 frame = await self._new_binding(control, arguments, info, epoch)
                 require_session(self, epoch, _SESSION_CHANGED)
-                self._server.admit_binding(control, frame.engine, frame.correlation_id, info)
+                # The deploy dispatch is known by its connection (TaskConn.deploy_dispatch),
+                # never by the credential; a connection that does not say so is not it
+                dispatch = getattr(self, 'deploy_dispatch', False) is True
+                self._server.admit_binding(control, frame.engine, frame.correlation_id, info, dispatch=dispatch)
             else:
-                frame = self._attached_binding(control, pipe_id, arguments.get('traceId'))
+                frame = self._attached_binding(control, pipe_id, arguments.get('traceId'), caller)
 
             # Step 3: forward with the caller stamped, as activity of this
             # control; a close retires its record whatever the engine answered
@@ -262,7 +278,7 @@ class DataCommands(DAPConn):
                 # address learns the id its later frames name. A standalone tool
                 # call was a binding that opened and closed
                 if subcommand == 'open':
-                    kept = self._record_open(control, frame, body)
+                    kept = self._record_open(control, frame, body, caller)
                     if kept:
                         body['controlId'] = control.control_id
                         body['address'] = control.address
@@ -401,11 +417,15 @@ class DataCommands(DAPConn):
         await self._require_credit(control)
 
         # Step 5: a server-minted request id; a client never names another
-        # request's binding (ALB seam 7)
-        return _Frame(engine=engine, correlation_id=uuid.uuid4().hex, params=params)
+        # request's binding (ALB seam 7). The binding's environment values are
+        # its caller's: the run's for its own person, else their own chain
+        env = await self._server.binding_env(control, account)
+        return _Frame(engine=engine, correlation_id=uuid.uuid4().hex, params=params, env=env)
 
     @staticmethod
-    def _attached_binding(control: 'TaskControl', pipe_id: Any, trace_id: Any = None) -> '_Frame':
+    def _attached_binding(
+        control: 'TaskControl', pipe_id: Any, trace_id: Any, caller: Tuple[str, str, str]
+    ) -> '_Frame':
         """
         The binding a write/close/cancel/tool frame names, from the control's open-pipe record.
 
@@ -415,6 +435,15 @@ class DataCommands(DAPConn):
         the subprocess), and the frame goes to the engine the pipe opened on,
         whatever the control holds now: a pipe opened before a restart moved
         the control to another engine finishes on the engine it opened on.
+
+        A pipe answers only the caller who opened it. The control admits more
+        callers than its own person (a teammate, an org admin), so only the
+        records ``caller`` opened are looked at: another caller's pipe is not
+        there for this frame, and the frame gets the very refusal a slot
+        nobody opened gets, which says nothing of the pipe. ``caller`` is the
+        account (``caller_stamp.caller_identity``), not the connection: the
+        opener signed in again on a new connection, as the same user in the
+        same org, is the same caller and reaches the pipe.
 
         A slot is reused: the engine frees it when it reaps a pipe idle, and
         the control's next open may get it. A frame that names the request
@@ -434,17 +463,20 @@ class DataCommands(DAPConn):
             control: The caller's control.
             pipe_id: The slot the frame names.
             trace_id: The ``traceId`` the frame names, or None.
+            caller: Who the frame is from (``caller_stamp.caller_identity``).
 
         Returns:
             The frame on the recorded engine, under the open's request id.
 
         Raises:
-            PermissionError: The slot is not open on this control, is open for
-                another binding than the one the frame was opened as, or (for
-                a frame naming no tree) is open on more than one engine.
+            PermissionError: The slot is not open on this control by this
+                caller, is open for another binding than the one the frame
+                was opened as, or (for a frame naming no tree) is open on more
+                than one engine.
         """
-        # Step 1: the slot's records, open on the caller's control
-        records = control.open_pipes.get(pipe_id) or []
+        # Step 1: the slot's records the caller opened, on the caller's control. Another caller's are left out
+        # before anything below looks at the slot, so each answer is the one it would be without them
+        records = [record for record in control.open_pipes.get(pipe_id) or [] if record.opener == caller]
         if not records:
             raise PermissionError(f'Pipe {pipe_id} is not open on your control for {control.address!r}')
 
@@ -457,7 +489,7 @@ class DataCommands(DAPConn):
                     'answered with on every frame of the pipe, as current SDKs do'
                 )
             record = records[0]
-            return _Frame(engine=record.engine, correlation_id=record.correlation_id, record=record)
+            return _Frame(engine=record.engine, correlation_id=record.correlation_id, record=record, env=record.env)
 
         # Step 3: a frame naming its tree resolves to that tree's record; a record the engine gave no tree to
         # answers for the slot when it is the slot's only one. A reaped pipe's slot serves another now
@@ -470,7 +502,7 @@ class DataCommands(DAPConn):
                 f'Pipe {pipe_id} is not open on your control for {control.address!r}: the pipe this handle '
                 'opened has ended (closed, or reaped idle), and its slot now serves another request'
             )
-        return _Frame(engine=record.engine, correlation_id=record.correlation_id, record=record)
+        return _Frame(engine=record.engine, correlation_id=record.correlation_id, record=record, env=record.env)
 
     async def _forward(
         self,
@@ -499,7 +531,13 @@ class DataCommands(DAPConn):
         # reserved key the client sent is removed, the server's _caller set
         # (the control id on every frame, the control's config on the open)
         stamped = caller_stamp.prepare(
-            self, control, arguments, correlation_id=frame.correlation_id, params=frame.params, caller=caller
+            self,
+            control,
+            arguments,
+            correlation_id=frame.correlation_id,
+            params=frame.params,
+            caller=caller,
+            env=frame.env,
         )
         # An open carries its request id in the clear too: the engine's
         # idempotent open keys on it (ALB seam 7)
@@ -533,12 +571,13 @@ class DataCommands(DAPConn):
             frame.engine.note_activity(control.last_activity)
         return response.get('body')
 
-    def _record_open(self, control: 'TaskControl', frame: '_Frame', body: Any) -> bool:
+    def _record_open(self, control: 'TaskControl', frame: '_Frame', body: Any, opener: Tuple[str, str, str]) -> bool:
         """
-        Record a successful open on the control: the slot, its engine and its request tree.
+        Record a successful open on the control: the slot, its engine, its request tree and who opened it.
 
         The tree is CLAIMED for the control (plan 7.5): its pipe-tagged events
-        route to this control only, the opener connection first.
+        route to this control only, the opener connection first. The opener is
+        recorded so the pipe answers that caller only (``_attached_binding``).
 
         The record goes beside any the slot already has on OTHER engines: an
         engine numbers its own slots, so the pipe a restart left finishing on
@@ -551,6 +590,7 @@ class DataCommands(DAPConn):
             control: The caller's control.
             frame: The binding the open started.
             body: The engine's open response (``pipe_id``, wire ``traceId``).
+            opener: Who opened it (``caller_stamp.caller_identity`` of the open's account).
 
         Returns:
             True when the binding is open on the control now.
@@ -568,7 +608,13 @@ class DataCommands(DAPConn):
 
         # Step 3: the new pipe's record, its count, and its request tree claimed for the control
         control.open_pipes.setdefault(slot, []).append(
-            OpenPipe(engine=frame.engine, trace_id=trace_id, correlation_id=frame.correlation_id)
+            OpenPipe(
+                engine=frame.engine,
+                trace_id=trace_id,
+                correlation_id=frame.correlation_id,
+                opener=opener,
+                env=frame.env,
+            )
         )
         control.stats.totalCount += 1
         self._claim(control, trace_id)
@@ -623,7 +669,9 @@ class DataCommands(DAPConn):
         if trace_id:
             arguments['traceId'] = trace_id
         try:
-            frame = self._attached_binding(control, body['pipeId'], trace_id or None)
+            frame = self._attached_binding(
+                control, body['pipeId'], trace_id or None, caller_stamp.caller_identity(caller)
+            )
         except PermissionError as e:
             # Nothing is recorded under the slot any more (the engine reaped it): nothing to close
             self.debug_message(f'An unanswered open has no record left to close: {e}')
@@ -714,8 +762,11 @@ class DataCommands(DAPConn):
         session that opened it pays for what it did), and its binding ended,
         so its nodes reach no state or files after it. A record the engine
         gave no tree (an engine before traceIds) has no owner entry and is
-        left to the engine's idle reaper, as the engine's slot of every pipe
-        closed here is: nothing is sent to an engine.
+        left to the engine's idle reaper.
+
+        The engine's slot of each pipe retired here is released too, off this
+        path (``_release_engine_slot``): without it the slot stays held until
+        the engine reaps the pipe idle.
 
         Synchronous: ``TaskConn._end_session`` calls it before its first
         await, so no frame of the ending session interleaves with it.
@@ -726,14 +777,84 @@ class DataCommands(DAPConn):
             if control is None:
                 continue
 
-            # Step 2: the tree's record on its control, retired as not completed
-            records = [record for held in control.open_pipes.values() for record in held if record.trace_id == trace_id]
-            for record in records:
+            # Step 2: the tree's record on its control, retired as not completed, and its engine slot released
+            records = [
+                (slot, record)
+                for slot, held in control.open_pipes.items()
+                for record in held
+                if record.trace_id == trace_id
+            ]
+            for slot, record in records:
                 self._retire(control, record, False)
+                self._release_engine_slot(control, slot, record)
 
             # Step 3: a control a restart moved off an engine lets it go once its last pipe there is gone
             if records:
                 self._server.settle_drains_soon(control)
+
+    def _release_engine_slot(self, control: 'TaskControl', slot: Any, record: OpenPipe) -> None:
+        """
+        Schedule the engine's end of a pipe whose session ended, so its slot is free now, not when it is reaped idle.
+
+        Scheduled, never awaited: the session's end runs this before its first
+        await. With no running loop the engine's idle reaper takes the slot,
+        as it did before.
+
+        Args:
+            control: The control the pipe was open on.
+            slot: The slot the engine numbered the pipe with.
+            record: The pipe's record, retired already.
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self._abandon_engine_pipe(control, slot, record))
+        _ENGINE_RELEASES.add(task)
+        task.add_done_callback(_ENGINE_RELEASES.discard)
+
+    async def _abandon_engine_pipe(self, control: 'TaskControl', slot: Any, record: OpenPipe) -> None:
+        """
+        End a pipe nobody will close on its engine: cancel it, then close it, as the engine's idle reaper would.
+
+        A cancel first, so an object the session left part-written fails
+        before any node's close hook could commit it, and no node produces
+        output nobody will receive; the close then returns the slot. Each is
+        matched by the open's request id, so a slot the engine has already
+        reaped and given to another request refuses both. Best effort: a
+        refusal, or an engine that has gone, is logged and swallowed, never
+        raised into the session's end. Each frame is bounded
+        (``CONST_DATA_SHUTDOWN_TIMEOUT``): the data client has no timeout of
+        its own, so an engine that never answers (a node's close hook that
+        hangs) would otherwise hold this task, and the record it keeps, for
+        the life of the server. Cancelled (the server's loop ending cancels
+        what is still pending), it ends cancelled; nothing swallows that.
+
+        Args:
+            control: The control the pipe was open on.
+            slot: The slot the engine numbered the pipe with.
+            record: The pipe's record, retired already.
+        """
+        for subcommand in ('cancel', 'close'):
+            arguments: Dict[str, Any] = {'subcommand': subcommand, 'pipeId': slot}
+            if record.trace_id:
+                arguments['traceId'] = record.trace_id
+            # No session is left to stamp: the stamp carries the open's request id and the control, not the caller
+            arguments['_caller'] = caller_stamp.mint(
+                None, control, correlation_id=record.correlation_id, subcommand=subcommand, pipe_id=slot
+            )
+            try:
+                await asyncio.wait_for(
+                    record.engine._send_data(self.build_request('rrext_process', arguments=arguments)),
+                    CONST_DATA_SHUTDOWN_TIMEOUT,
+                )
+            except asyncio.TimeoutError:
+                self.debug_message(
+                    f'Pipe {slot}, whose session ended: the engine did not answer its {subcommand} '
+                    f'within {CONST_DATA_SHUTDOWN_TIMEOUT:g}s'
+                )
+            except Exception as e:
+                self.debug_message(f'Pipe {slot}, whose session ended: the engine did not take its {subcommand}: {e}')
 
     async def _require_credit(self, control: 'TaskControl') -> None:
         """

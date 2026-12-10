@@ -52,8 +52,10 @@ class IGlobal(IGlobalBase):
         self._chat = Chat(self.config.node.provider, config, bag)
 
     def endGlobal(self):
-        """Clean up global filter state by clearing the chat instance.
+        """Close the chat's clients and let it go.
 
         Called when the filter is being destroyed or reset.
         """
-        self._chat = None
+        chat, self._chat = getattr(self, '_chat', None), None
+        if chat is not None:
+            chat.close()

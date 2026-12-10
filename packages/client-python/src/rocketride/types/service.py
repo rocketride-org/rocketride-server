@@ -181,7 +181,9 @@ class CREDENTIAL_BINDING(TypedDict, total=False):
 
     The lookup a start makes, stopped before any secret is opened. ``status``
     is ``bound`` (a connection is chosen and allows what the node asks for),
-    ``insufficient`` (one is chosen but lacks ``missing``), ``unbound`` (none
+    ``insufficient`` (one is chosen but does not allow all the node needs,
+    ``missing``; a connection the caller cannot view that lists no target for
+    a per-call node is reported so too), ``unbound`` (none
     is usable, ``reason``) or ``unchecked`` (not looked up, ``reason``).
     """
 
@@ -193,7 +195,9 @@ class CREDENTIAL_BINDING(TypedDict, total=False):
         'user', 'team', 'org'
     ]  # Whose connection it is: bound, insufficient, connection_mismatch, lists_no_target
     connection: CREDENTIAL_CONNECTION  # The connection: as level, except at a team the caller's list does not reach (then level alone)
-    missing: List[str]  # The scopes needed beyond the connection's: when insufficient
+    # What the node still needs, when insufficient: what its connection lacks when
+    # the connection is named (connection present), otherwise everything the node needs
+    missing: List[str]
     reason: CREDENTIAL_BINDING_REASON  # Why: when unbound or unchecked
     message: str  # A sentence saying why: with reason
 

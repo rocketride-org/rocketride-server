@@ -75,10 +75,7 @@ GUARDRAILS = {'id': 'guard_1', 'provider': 'guardrails', 'config': {'profile': '
 LLM = {
     'id': 'llm_1',
     'provider': 'llm_openai_api',
-    'config': {
-        'profile': 'custom',
-        'custom': {'model': 'mock-model'},
-    },
+    'config': {'model': 'mock-model'},
 }
 
 QUESTION_PAYLOAD = json.dumps({'questions': [{'text': 'What is the weather today?'}]}).encode('utf-8')
@@ -96,7 +93,7 @@ def _pipeline(components: List[Dict[str, Any]]) -> Dict[str, Any]:
         A pipeline dict ready for `client.use()`, with a fresh `project_id` so
         repeated runs never collide with a still-registered pipeline.
     """
-    return {'project_id': str(uuid.uuid4()), 'source': 'webhook_1', 'components': components}
+    return {'schema': 2, 'project_id': str(uuid.uuid4()), 'source': 'webhook_1', 'components': components}
 
 
 def _chain(hops: List[Tuple[Dict[str, Any], str]], out_lane: str) -> Dict[str, Any]:

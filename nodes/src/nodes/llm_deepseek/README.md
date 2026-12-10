@@ -9,7 +9,7 @@ nodes that need an LLM. It can also be used directly via lanes: send a question 
 receive a generated answer out.
 
 Built on **LangChain's `ChatOpenAI`** client (DeepSeek exposes an OpenAI-compatible
-API), aimed at the DeepSeek API through the egress proxy on the node's connection (see
+API), aimed at the DeepSeek API with the key of the node's connection (see
 Authentication). Requests are made with **temperature 0**, and `max_tokens` is capped
 at the selected model's output-token limit.
 
@@ -65,8 +65,7 @@ The node has no `apikey` field and holds no key. Its service declares a `deepsee
 credential, so the key is the one held by an **Agent Connections** connection of the
 DeepSeek type: add one in Settings → Agent Connections with your DeepSeek API key,
 then choose it for the node (for yourself, your team or the workspace). The node
-reaches the DeepSeek API through the egress proxy, which writes the connection's key
-into each request; the node's client carries only a placeholder key. A pipeline
+fetches its key when the pipeline starts. A pipeline
 started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED`
 naming the node ("no connection chosen").
 

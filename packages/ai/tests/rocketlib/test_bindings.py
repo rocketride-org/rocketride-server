@@ -20,6 +20,7 @@ from rocketlib.filters import BindingLogger, IInstanceBase, freeze_caller  # noq
 
 PIPELINE = {
     'pipeline': {
+        'schema': 2,
         'source': 'prompt_1',
         'components': [
             {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},
@@ -189,10 +190,9 @@ def test_instance_getpipe_joins_its_own_trace(endpoint):
 
 
 def test_instance_getpipe_sets_the_caller_on_the_sub_pipe(endpoint):
-    """The binding's caller context, as the server set it on the pipe, rides the sub-pipe, binds its instances, and dies at putPipe."""
+    """The binding's caller context, as the opener named it to getPipe, rides the sub-pipe, binds its instances, and dies at putPipe."""
     envelope = {'userId': 'u-1', 'params': {}}
-    pipe = endpoint.getPipe('none')
-    pipe.caller = envelope
+    pipe = endpoint.getPipe('none', caller=envelope)
     node = _Node(pipe.next, endpoint)
     node._caller = envelope
     try:
@@ -370,9 +370,8 @@ def test_the_caller_is_in_place_before_begin_instance(monkeypatch):
     loader.beginLoad(PIPELINE)
     try:
         endpoint = loader.target
-        pipe = endpoint.getPipe('none')
+        pipe = endpoint.getPipe('none', caller={'userId': 'u-1', 'params': {}})
         try:
-            pipe.caller = {'userId': 'u-1', 'params': {}}
             instance = _node(pipe, 'response_1').pyInstance
             assert instance._caller == freeze_caller({'userId': 'u-1', 'params': {}})
             assert [caller.userId for caller in seen] == ['u-1']
@@ -384,6 +383,11 @@ def test_the_caller_is_in_place_before_begin_instance(monkeypatch):
             with pytest.raises(AttributeError):
                 instance.caller.userId = 'x'
             assert instance.caller.userId == 'u-1'
+
+            # Nor set the pipe's: the engine's API has no setter for it
+            with pytest.raises(AttributeError):
+                pipe.caller = {'userId': 'u-2'}
+            assert pipe.caller == {'userId': 'u-1', 'params': {}}
         finally:
             endpoint.putPipe(pipe)
 

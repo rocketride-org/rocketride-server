@@ -47,12 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to OpenAI's vision-capable models for image analysis, ",
-		"OCR, visual understanding, and scene description. Supports GPT-4.1 and GPT-4o model families ",
-		"with multimodal capabilities. Features robust error handling, automatic image processing, ",
-		"and flexible prompt configuration for a wide range of vision use cases."
-	],
+	"description": ["A component that connects to OpenAI's vision-capable models for image analysis, ", "OCR, visual understanding, and scene description. Supports GPT-4.1 and GPT-4o model families ", "with multimodal capabilities. Features robust error handling, automatic image processing, ", "and flexible prompt configuration for a wide range of vision use cases."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -83,6 +78,12 @@
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
+		"llm_vision_openai.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"llm_vision_openai.systemPrompt": {
 			"type": "string",
 			"format": "textarea",
@@ -142,41 +143,27 @@
 			"enum": {
 				"gpt-4.1": {
 					"title": "GPT-4.1",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }]
 				},
 				"gpt-4.1-mini": {
 					"title": "GPT-4.1-mini",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }]
 				},
 				"gpt-4.1-nano": {
 					"title": "GPT-4.1-nano",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }]
 				},
 				"gpt-4o": {
 					"title": "GPT-4o",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }]
 				},
 				"gpt-4o-mini": {
 					"title": "GPT-4o-mini",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }]
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": [
-						"llm_vision_openai.customModel",
-						"llm_vision_openai.custom.modelTotalTokens",
-						"llm_vision_openai.custom.modelOutputTokens"
-					]
+					"properties": ["llm_vision_openai.customModel", "llm_vision_openai.custom.modelTotalTokens", "llm_vision_openai.custom.modelOutputTokens"]
 				}
 			}
 		},
@@ -185,13 +172,17 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches OpenAI with: a keyring connection
-	//		of the shared "openai" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its key into each request.
+	//		The field of this node's OpenAI connection: its API key, the node's
+	//		own field defined above on the shared LLM API key definition. The
+	//		node reads it with self.server.credentials('openai') when the
+	//		pipeline starts.
 	//
-	"credentials": { "type": "openai" },
+	"credentials": {
+		"type": "openai",
+		"label": "OpenAI",
+		"description": "The OpenAI API, with an API key.",
+		"properties": ["llm_vision_openai.apikey"]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "openai-4-1",

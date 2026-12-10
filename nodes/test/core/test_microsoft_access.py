@@ -34,11 +34,15 @@ import pytest
 # not on pytest's pythonpath, so import the module by adding its dir to sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'core'))
 from microsoft_access import (  # noqa: E402
+    CONTROL_ACCESS_REFUSED,
     EXCEL,
     ONEDRIVE,
+    OUTLOOK_CALENDAR,
     OUTLOOK_MAIL,
+    WORD,
     MicrosoftAccessError,
     missing_scopes,
+    resolve_control_access,
     resolve_microsoft_access,
 )
 
@@ -109,3 +113,91 @@ def test_excel_readonly_tier_requests_files_readwrite():
     ro = resolve_microsoft_access({'access': 'readonly'}, EXCEL)
     assert ro.scopes == ['Files.ReadWrite']
     assert ro.can_write is False
+
+
+# ==== The control's resolution: the start and the save-time check share it ====
+
+
+@pytest.mark.parametrize('config', [{}, {'access': None}, {'access': ''}, {'access': '   '}])
+def test_a_mapping_the_resolver_did_not_fill_with_no_tier_is_read_only(config):
+    """
+    A direct caller's plain mapping with an absent, None or blank tier is read only.
+
+    A control's start passes the resolved view instead, where an absent or None tier is the schema's default
+    (the cases below); only a blank one reaches this fallback there.
+    """
+    assert resolve_control_access(config, OUTLOOK_MAIL).tier == 'readonly'
+
+
+# ==== Through the resolved view: what a control starts with ====
+
+#: Each service, its spec, and the schema's default tier: what an absent or None access setting starts with
+SERVICES = [
+    ('tool_excel', EXCEL, 'write'),
+    ('tool_onedrive', ONEDRIVE, 'write'),
+    ('tool_word', WORD, 'write'),
+    ('tool_outlook_calendar', OUTLOOK_CALENDAR, 'write'),
+    ('tool_outlook_mail', OUTLOOK_MAIL, 'modify'),
+]
+
+
+def _view(logical_type, stored):
+    """The control's configuration as its start reads it: the stored config through the engine's schema."""
+    from test.framework.controls import control_config
+
+    return control_config(logical_type, stored)
+
+
+@pytest.mark.parametrize('stored', [{}, {'access': None}], ids=['absent', 'none'])
+@pytest.mark.parametrize(('logical_type', 'spec', 'default'), SERVICES, ids=[service[0] for service in SERVICES])
+def test_an_absent_or_none_tier_starts_with_the_schemas_default(logical_type, spec, default, stored):
+    """The resolved view fills the default before the resolution reads it: write, or modify for mail."""
+    assert resolve_control_access(_view(logical_type, stored), spec).tier == default
+
+
+@pytest.mark.parametrize(('logical_type', 'spec', 'default'), SERVICES, ids=[service[0] for service in SERVICES])
+def test_a_stored_readonly_tier_starts_read_only(logical_type, spec, default):
+    access = resolve_control_access(_view(logical_type, {'access': 'readonly'}), spec)
+    assert (access.tier, access.can_write) == ('readonly', False)
+
+
+@pytest.mark.parametrize('stored', [False, True], ids=['false', 'true'])
+def test_a_boolean_tier_never_starts(stored):
+    """A tier stored as false or true is no tier: the view or the resolution refuses it, never a default."""
+    from rocketlib.config import ConfigError
+
+    with pytest.raises((ConfigError, MicrosoftAccessError)):
+        resolve_control_access(_view('tool_onedrive', {'access': stored}), ONEDRIVE)
+
+
+#: Each gate, where it lives, and its schema default (off)
+GATES = [
+    ('tool_onedrive', ONEDRIVE, 'allowPublicSharing'),
+    ('tool_onedrive', ONEDRIVE, 'allowHardDelete'),
+    ('tool_outlook_mail', OUTLOOK_MAIL, 'allowHardDelete'),
+]
+
+
+@pytest.mark.parametrize('stored', ['absent', None, False, True], ids=['absent', 'none', 'false', 'true'])
+@pytest.mark.parametrize(('logical_type', 'spec', 'gate'), GATES, ids=[f'{g[0]}-{g[2]}' for g in GATES])
+def test_a_gate_reads_through_the_resolved_view(logical_type, spec, gate, stored):
+    """Absent and None take the schema's default, off; false and true are read as written."""
+    config = {} if stored == 'absent' else {gate: stored}
+    flags = resolve_control_access(_view(logical_type, config), spec).flags
+    assert flags[gate] is (stored is True)
+
+
+@pytest.mark.parametrize('tier', [False, 0, [], {}, 'admin-tier'])
+def test_a_tier_that_is_not_one_the_service_offers_is_refused_without_its_value(tier):
+    """A falsy non-string tier is refused rather than read as absent, which would reach the widest default."""
+    with pytest.raises(MicrosoftAccessError) as refused:
+        resolve_control_access({'access': tier}, OUTLOOK_MAIL)
+    assert str(refused.value) == CONTROL_ACCESS_REFUSED
+
+
+def test_a_control_gate_is_on_only_for_an_explicit_true():
+    """A gate the configuration holds as anything but True is off, never refused and never on."""
+    flags = resolve_control_access(
+        {'access': 'write', 'allowHardDelete': 'true', 'allowPublicSharing': True}, ONEDRIVE
+    ).flags
+    assert flags == {'allowHardDelete': False, 'allowPublicSharing': True}

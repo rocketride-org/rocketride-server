@@ -56,8 +56,8 @@ Runs **downstream of Parse** — it consumes the `text` lane.
 Neither node holds an API key or a region. Both use a **Landing.ai**
 connection: add one in Settings → Agent Connections with your ADE API key and
 its region, `US (production)` or `EU (eu-west-1)` for EU data residency, then
-choose it for the node. The key never enters the pipeline; the egress proxy
-adds it to each request. A pipe saved with the old API Key and Region fields
+choose it for the node. The node fetches its key when the pipeline starts.
+A pipe saved with the old API Key and Region fields
 loads with the key dropped and a warning naming its region, so you can choose
 a connection of that region.
 

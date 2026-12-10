@@ -82,8 +82,7 @@ def _make_conn(*, account_info=None, server=None, connection_id=1):
     conn.verify_plans = MagicMock(return_value=True)
     conn.get_task = MagicMock()
     conn.get_control = MagicMock()
-    # on_launch replies via send_response; on_terminate reads its token slot.
-    conn.send_response = AsyncMock()
+    # on_terminate reads its token slot.
     conn.get_token_slot = MagicMock(return_value=CONTROL_ID)
     # Bind the REAL org resolver (defined on TaskConn, next to
     # verify_team_permission) so on_execute exercises real membership-based
@@ -403,101 +402,6 @@ async def test_on_execute_passes_a_non_object_pipeline_on_to_the_server_guard(pi
 
 
 # ---------------------------------------------------------------------------
-# on_launch
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_on_launch_starts_task_with_resolved_org():
-    """on_launch resolves org_id from devTeam and delegates to start_task."""
-    server = MagicMock()
-    server.start_task = AsyncMock(return_value={'id': 'task-99', 'token': 'acme.pipe.99'})
-    organization = {'id': 'org-1', 'teams': [{'id': 'team-1'}], 'developerId': 'acme'}
-    conn = _make_conn(account_info=_account_info(organization=organization), server=server)
-
-    await TaskCommands.on_launch(conn, {'arguments': {}})
-
-    server.start_task.assert_awaited_once()
-    assert server.start_task.call_args.kwargs['org_id'] == 'org-1'
-    assert server.start_task.call_args.kwargs['developer_id'] == 'acme'
-    conn.send_response.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_on_launch_replies_via_send_response_and_returns_none():
-    """on_launch sends its reply itself and returns nothing for the dispatcher
-    to send — there is no 'initialized' event any more.
-    """
-    server = MagicMock()
-    server.start_task = AsyncMock(return_value={'id': 'task-99', 'token': 'acme.pipe.99'})
-    conn = _make_conn(account_info=_account_info(), server=server)
-
-    result = await TaskCommands.on_launch(conn, {'arguments': {}})
-
-    assert result is None
-    conn.send_response.assert_awaited_once()
-    assert conn.send_response.call_args.kwargs['body'] == {'id': 'task-99', 'token': 'acme.pipe.99'}
-
-
-@pytest.mark.asyncio
-async def test_on_launch_refuses_without_a_dev_team():
-    """An empty devTeam denies the launch outright.
-
-    Billing must never guess which team a run is charged to, so the refusal
-    lands before the permission check and before any task is started — nothing
-    downstream may ever observe an empty team.
-    """
-    server = MagicMock()
-    server.start_task = AsyncMock()
-    conn = _make_conn(account_info=_account_info(dev_team=''), server=server)
-
-    with pytest.raises(PermissionError, match='No development team') as excinfo:
-        await TaskCommands.on_launch(conn, {'arguments': {}})
-
-    _assert_says_how_to_set_a_dev_team(str(excinfo.value))
-    conn.verify_team_permission.assert_not_called()
-    server.start_task.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_on_launch_rejects_unpermitted_dev_team():
-    """Lacking the launch permission on the development team denies the launch
-    before any task is started.
-    """
-    server = MagicMock()
-    server.start_task = AsyncMock()
-    conn = _make_conn(account_info=_account_info(), server=server)
-    conn.verify_team_permission = MagicMock(side_effect=PermissionError('denied for team'))
-    with pytest.raises(PermissionError, match='denied for team'):
-        await TaskCommands.on_launch(conn, {'arguments': {}})
-    server.start_task.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_on_launch_rejects_client_team_override():
-    """A client-supplied teamId differing from the development team is
-    rejected outright — launch runs always execute under the profile-assigned
-    development team.
-    """
-    server = MagicMock()
-    server.start_task = AsyncMock()
-    conn = _make_conn(account_info=_account_info(dev_team='team-1'), server=server)
-    with pytest.raises(PermissionError, match='development team'):
-        await TaskCommands.on_launch(conn, {'arguments': {'teamId': 'team-foreign'}})
-    server.start_task.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_on_launch_checks_task_debug_on_dev_team():
-    """on_launch verifies task.debug against the development team."""
-    server = MagicMock()
-    server.start_task = AsyncMock(return_value={'id': 'task-1', 'token': 'acme.pipe.1'})
-    conn = _make_conn(account_info=_account_info(dev_team='team-1'), server=server)
-    await TaskCommands.on_launch(conn, {'arguments': {}})
-    conn.verify_team_permission.assert_called_once_with('team-1', 'task.debug')
-
-
-# ---------------------------------------------------------------------------
 # on_terminate
 # ---------------------------------------------------------------------------
 
@@ -540,6 +444,20 @@ async def test_on_terminate_denied_does_not_stop_the_task():
     # on_terminate asked for the wrong right.
     conn.get_control.assert_called_once_with(request, 'task.control')
     server.stop_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_on_terminate_whose_engine_did_not_finish_stopping_is_not_a_success():
+    """A stop that timed out waiting for its engine's teardown fails the request instead of acknowledging it."""
+    server = MagicMock()
+    server.stop_task = AsyncMock(return_value=False)
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.get_control = MagicMock(return_value=SimpleNamespace(key=CONTROL_ID, id=CONTROL_ID))
+
+    with pytest.raises(RuntimeError, match='did not finish stopping'):
+        await TaskCommands.on_terminate(conn, {'arguments': {'token': CONTROL_ID}})
+
+    server.stop_task.assert_awaited_once_with(CONTROL_ID)
 
 
 # ---------------------------------------------------------------------------
@@ -1432,27 +1350,6 @@ async def test_on_execute_starts_with_one_sessions_identity_when_the_org_resolve
 
 
 @pytest.mark.asyncio
-async def test_on_launch_starts_nothing_when_the_session_is_replaced_while_the_org_resolves(monkeypatch):
-    """on_launch has the same shape: a second auth during the org lookup is refused, nothing started or replied."""
-    from ai.account import account as account_mod
-    from ai.modules.task.types import SessionChanged
-
-    server = MagicMock()
-    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
-    conn = _foreign_team_conn(server)
-
-    async def get_team(team_id):
-        _replace_session(conn)
-        return {'orgId': 'org-1'}
-
-    monkeypatch.setattr(account_mod, 'get_team', get_team)
-    with pytest.raises(SessionChanged, match='session changed.*launch it again'):
-        await TaskCommands.on_launch(conn, {'arguments': {}})
-    server.start_task.assert_not_called()
-    conn.send_response.assert_not_called()
-
-
-@pytest.mark.asyncio
 async def test_on_execute_answers_no_one_when_the_session_is_replaced_while_the_run_starts():
     """The start awaits (the wait for running can take seconds): the run is the first session's, and the next
     session never receives its control id and address.
@@ -1472,24 +1369,6 @@ async def test_on_execute_answers_no_one_when_the_session_is_replaced_while_the_
     # The run started for the first session, and nothing carrying it was built for the next
     assert server.start_task.await_args.kwargs['user_id'] == 'user-1'
     conn.build_response.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_on_launch_answers_no_one_when_the_session_is_replaced_while_the_run_starts():
-    """on_launch has the same shape: no reply carrying the run's control id to the next session."""
-    from ai.modules.task.types import SessionChanged
-
-    server = MagicMock()
-    conn = _make_conn(account_info=_account_info(), server=server)
-
-    async def started_then_replaced(*args, **kwargs):
-        _replace_session(conn)
-        return {'token': CONTROL_ID, 'address': 'acme.pipe.src'}
-
-    server.start_task = AsyncMock(side_effect=started_then_replaced)
-    with pytest.raises(SessionChanged, match="session changed.*previous session's"):
-        await TaskCommands.on_launch(conn, {'arguments': {}})
-    conn.send_response.assert_not_called()
 
 
 @pytest.mark.asyncio

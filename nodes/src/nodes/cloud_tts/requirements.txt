@@ -1,3 +1,3 @@
-# Cloud TTS (OpenAI / ElevenLabs / Rime): HTTPS calls to the vendor endpoints through the egress proxy.
-# Declares the dependency only; uses the httpx already present in the engine (ai.egress builds the client).
+# Cloud TTS (OpenAI / ElevenLabs / Rime): direct HTTPS calls to the vendor endpoints.
+# Declares the dependency only; uses the httpx already present in the engine (the node builds the client).
 httpx

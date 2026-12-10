@@ -373,13 +373,13 @@ async def test_describe_component_of_a_connection_node_has_the_connection_readin
 async def test_validate_pipeline_ok_true_when_no_errors(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
-    pipeline = {'source': 'a', 'components': []}
+    pipeline = {'schema': 2, 'source': 'a', 'components': []}
 
     result = await registry.handler('validate_pipeline')(fake_engine, None, {'pipeline': pipeline})
 
     assert result == {'ok': True, 'errors': [], 'warnings': []}
     assert fake_engine.validate_calls == [
-        {'pipeline': {'pipeline': {'source': 'a', 'components': [], 'version': 1}}, 'source': None}
+        {'pipeline': {'pipeline': {'schema': 2, 'source': 'a', 'components': [], 'version': 1}}, 'source': None}
     ]
 
 
@@ -387,7 +387,7 @@ async def test_validate_pipeline_ok_true_when_no_errors(fake_engine):
 async def test_validate_pipeline_wraps_flat_config_exactly_once(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
-    flat = {'source': 'a', 'components': [], 'version': 2}
+    flat = {'schema': 2, 'source': 'a', 'components': [], 'version': 2}
 
     await registry.handler('validate_pipeline')(fake_engine, None, {'pipeline': {'pipeline': flat}})
 
@@ -398,7 +398,7 @@ async def test_validate_pipeline_wraps_flat_config_exactly_once(fake_engine):
 async def test_validate_pipeline_keeps_explicit_version(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
-    flat = {'source': 'a', 'components': [], 'version': 3}
+    flat = {'schema': 2, 'source': 'a', 'components': [], 'version': 3}
 
     await registry.handler('validate_pipeline')(fake_engine, None, {'pipeline': flat})
 
@@ -427,7 +427,7 @@ async def test_validate_pipeline_ok_false_when_errors(fake_engine):
     fake_engine._validate_result = {'errors': [{'type': 'x', 'message': 'bad', 'id': '1'}], 'warnings': []}
     registry = ToolRegistry()
     introspection.register(registry)
-    pipeline = {'source': 'a', 'components': []}
+    pipeline = {'schema': 2, 'source': 'a', 'components': []}
 
     result = await registry.handler('validate_pipeline')(fake_engine, None, {'pipeline': pipeline})
 
@@ -452,6 +452,7 @@ async def test_describe_pipeline_parses_source_and_components(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
     pipeline = {
+        'schema': 2,
         'source': 'my-pipe',
         'components': [
             {'id': 'c1', 'provider': 'ocr', 'input': ['c0']},
@@ -479,6 +480,7 @@ async def test_describe_pipeline_tolerates_unknown_provider(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
     pipeline = {
+        'schema': 2,
         'source': 'my-pipe',
         'components': [
             {'id': 'c1', 'provider': 'not_a_real_provider', 'input': []},
@@ -504,6 +506,7 @@ async def test_describe_pipeline_caches_get_service_per_provider(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
     pipeline = {
+        'schema': 2,
         'source': 'my-pipe',
         'components': [
             {'id': 'c1', 'provider': 'ocr', 'input': []},
@@ -551,7 +554,7 @@ async def test_describe_pipeline_skips_lookup_when_provider_absent(fake_engine):
     """
     registry = ToolRegistry()
     introspection.register(registry)
-    pipeline = {'source': 'my-pipe', 'components': [{'id': 'c1', 'input': []}]}
+    pipeline = {'schema': 2, 'source': 'my-pipe', 'components': [{'id': 'c1', 'input': []}]}
 
     result = await registry.handler('describe_pipeline')(fake_engine, None, {'pipeline': pipeline})
 
@@ -568,6 +571,7 @@ async def test_describe_pipeline_caches_unknown_provider_lookup(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
     pipeline = {
+        'schema': 2,
         'source': 'my-pipe',
         'components': [
             {'id': 'c1', 'provider': 'nope', 'input': []},
@@ -600,7 +604,9 @@ async def test_validate_pipeline_timeout_returns_timeout_envelope(fake_engine, m
     registry = ToolRegistry()
     introspection.register(registry)
 
-    result = await registry.handler('validate_pipeline')(fake_engine, None, {'pipeline': {'components': []}})
+    result = await registry.handler('validate_pipeline')(
+        fake_engine, None, {'pipeline': {'schema': 2, 'components': []}}
+    )
 
     assert result['ok'] is False
     assert result['error_type'] == 'Timeout'
@@ -709,7 +715,7 @@ async def test_validate_pipeline_reports_an_unknown_provider_once(fake_engine):
     fake_engine._validate_result = {'errors': [error], 'warnings': []}
     registry = ToolRegistry()
     introspection.register(registry)
-    pipeline = {'components': [{'id': 'b', 'provider': 'no_such_provider', 'config': {}}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'b', 'provider': 'no_such_provider', 'config': {}}]}
 
     result = await registry.handler('validate_pipeline')(fake_engine, None, {'pipeline': pipeline})
 

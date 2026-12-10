@@ -175,13 +175,13 @@ py::object &IPythonInstanceBase::boundInstance() {
 ///
 ///			IEndpoint		contains an object of the users IEndpoint class
 ///			IGlobal			the users IGlobal object of the binding's
-///							GLOBAL KEY (pipe->caller['globalKey'],
-///							shared by the controls of one resolved
-///							configuration), built by the global on the
-///							first touch
+///							CALLER (its control, org and user, and the
+///							fingerprint of the configuration its frame
+///							carried), built by the global on that
+///							caller's first touch
 ///			instance		this IPythonInstanceBase class which allows
 ///							access to instance functions, through a
-///							handle held to this binding (R325)
+///							handle held to this binding
 ///			_caller			the binding's caller context from the pipe,
 ///							when the opener set one
 ///
@@ -196,13 +196,30 @@ Error IPythonInstanceBase::beginBinding() noexcept {
     if (m_boundError) return m_boundError;
 
     const auto python = localfcn()->Error {
-        // The IGlobal of this binding's global key (plan 4.1 rule 1): built
-        // by the global on the key's first touch of the node, from the
-        // config the open carried, and held until endBinding
+        // This binding's CALLER's IGlobal (plan 4.1 rule 1): built by the
+        // global on that caller's first touch of the node, from the
+        // configuration this frame carried, and held until endBinding
         // While it is built (a model load, perhaps minutes) another builder
         // waiting on this node is never timed out (third round, item 1)
         m_buildingGlobal.store(true);
-        auto slot = m_global.acquireSlot(pipe ? pipe->caller : py::object{});
+        // The key the engine captured when it set this binding's caller,
+        // never the dict node code can reach
+        SlotKey key;
+        py::object carried;
+        if (pipe) {
+            const auto &captured = pipe->callerKey();
+            key = SlotKey{captured.controlId, captured.orgId, captured.userId,
+                          captured.fingerprint};
+            carried = captured.config;
+        }
+        // And the binding goes with it: a node asking for its credential in
+        // beginGlobal is asking for the request that is BUILDING the slot.
+        // Read ONCE into a local: putPipe clears the binding before it waits
+        // for the calls already admitted, so a build running on another
+        // thread can see it present on the test and gone on the read, and
+        // the dereference would be of a null shared_ptr
+        const auto held = pipe ? pipe->binding() : nullptr;
+        auto slot = m_global.acquireSlot(key, carried, held ? *held : Text{});
         m_buildingGlobal.store(false);
         if (!slot) return slot.ccode();
         m_slot = _mv(*slot);
@@ -212,6 +229,12 @@ Error IPythonInstanceBase::beginBinding() noexcept {
 
         // Save the python part of the endpoint
         m_pyInstance.attr("IEndpoint") = m_global.m_pyEndpoint;
+
+        // WHICH NODE this is, the engine's own record of it. An instance
+        // that asks for its credential has to name the node asking, and it
+        // cannot read the IGlobal's copy: the attribute lookup does not
+        // reach through. Written here, where the engine knows it
+        m_pyInstance.attr("_rr_node") = std::string(pipeType.id);
 
         // The global of the binding's configuration - never one built from
         // another configuration
@@ -230,11 +253,14 @@ Error IPythonInstanceBase::beginBinding() noexcept {
         // <deprecated>
 
         // The binding's caller context, when the opener stamped one
-        if (pipe && pipe->caller) m_pyInstance.attr("_caller") = pipe->caller;
+        if (pipe && pipe->caller())
+            m_pyInstance.attr("_caller") = pipe->caller();
 
         // If it has a begin instance, call it
-        if (m_pyMethods & PythonMethod::BeginInstance)
+        if (m_pyMethods & PythonMethod::BeginInstance) {
+            LifecycleScope lifecycle;
             m_pyInstance.attr("beginInstance")();
+        }
         return {};
     };
 
@@ -260,6 +286,21 @@ Error IPythonInstanceBase::beginBinding() noexcept {
 ///		taken off this filter BEFORE endInstance runs, so a node that
 ///		fails on its way out still leaves nothing behind
 //-------------------------------------------------------------------------
+//-------------------------------------------------------------------------
+// THE LIFECYCLE MARK
+//
+// A counter rather than a flag: a lifecycle callback can reach another
+// (endInstance ending a sub-pipe whose own endInstance runs), and an inner
+// scope leaving must not clear the outer's mark
+//-------------------------------------------------------------------------
+namespace {
+thread_local unsigned g_inLifecycle = 0;
+}  // namespace
+
+LifecycleScope::LifecycleScope() noexcept { ++g_inLifecycle; }
+LifecycleScope::~LifecycleScope() noexcept { --g_inLifecycle; }
+bool LifecycleScope::inside() noexcept { return g_inLifecycle != 0; }
+
 Error IPythonInstanceBase::endBinding() noexcept {
     LOGPIPE();
 
@@ -269,8 +310,17 @@ Error IPythonInstanceBase::endBinding() noexcept {
         auto instance = _mv(m_pyInstance);
         m_pyInstance = {};
 
-        if (m_pyMethods & PythonMethod::EndInstance)
+        if (m_pyMethods & PythonMethod::EndInstance) {
+            // TEARDOWN IS NODE CODE TOO. The hook is called here directly,
+            // with no chain mark, so a guard written on InChain::innermost()
+            // does not fire inside it - which let node code in endInstance
+            // name a caller= to getPipe and choose whose IGlobal the new
+            // tree's nodes run on. The mark says "a node's lifecycle
+            // callback is running on this thread" so that guard fires
+            //
+            LifecycleScope lifecycle;
             instance.attr("endInstance")();
+        }
         return {};
     };
 

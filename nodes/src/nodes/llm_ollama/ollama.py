@@ -27,7 +27,10 @@ Ollame binding for the ChatLLM.
 
 from typing import Any, Dict
 from ai.common.chat import KEYLESS_API_KEY, ChatBase, UNBOUND_MODEL
+from rocketlib import warning
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
+from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 
 
 class Chat(ChatBase):
@@ -65,9 +68,49 @@ class Chat(ChatBase):
         if not serverbase.rstrip('/').endswith('/v1'):
             serverbase = serverbase.rstrip('/') + '/v1'
 
-        # Get the llm: one for every call, each request binds its model,
-        # max_tokens, temperature and reasoning effort
-        self._llm = ChatOpenAI(model=UNBOUND_MODEL, base_url=serverbase, api_key=apikey)
+        # The chat's own HTTP client, closed by close(): without one LangChain hands every
+        # chat on the same URL one shared client. The server is the user's own, so its
+        # certificate is checked against the system's trust store, not a bundled one. The
+        # async client the SDK takes for async calls is built the same way, and closed with it
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
+
+        # Every client is built inside the try: a chat that fails to build closes the
+        # clients it built, as the engine calls no endGlobal after a failed start
+        self._http_client = None
+        self._http_async_client = None
+        try:
+            self._http_client = DefaultHttpxClient(**httpx_kwargs(system_store=True), cookies=no_cookies())
+            self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(system_store=True), cookies=no_cookies())
+
+            # Get the llm: one for every call, each request binds its model,
+            # max_tokens, temperature and reasoning effort
+            self._llm = ChatOpenAI(
+                model=UNBOUND_MODEL,
+                base_url=serverbase,
+                api_key=apikey,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+                openai_proxy=None,
+            )
+            # No organization, project or extra header from the engine's environment rides on the key
+            openai_ignores_the_environment(self._llm)
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
+        # A start that failed may have built neither client. A sync close that fails is logged by its
+        # type alone and the async client is still closed: close never raises, so the error that ended
+        # a failed start is the one that goes up
+        try:
+            if self._http_client is not None:
+                self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)
 
     def call_kwargs(self) -> Dict[str, Any]:
         """

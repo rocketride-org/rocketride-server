@@ -4,32 +4,38 @@
 # =============================================================================
 
 """
-The Qdrant node reaches its server through its connection, never through its own config.
+store_qdrant reaches Qdrant on the caller's own connection, holding no address or key of its own.
 
 The node's service declares a ``qdrant`` credential whose scope is the
-collection, chosen per call (``perCall``): the collection is a parameter, as
-before the connection existed, the node is granted every collection its
-connection lists, and it holds no host, port or API key. ``IGlobal.beginGlobal``
-builds one client per control from ``self.server.credential()``: REST only,
-aimed at the egress proxy, with the proxy's httpx hooks and no key of its own;
-every store the control opens shares it, whatever its collection, and
-``endGlobal`` closes it. The server's version is checked on that client in
-the background, and only warns.
+collection, per call: the collection stays a parameter and the node is
+granted every collection its connection lists. ``beginGlobal`` is served the
+caller's connection and builds ONE Qdrant client from its fields; every store
+that caller opens shares it, and ``endGlobal`` closes it.
+
+The node's IGlobal is loaded with the store base and the driver stood in, so
+these run without the engine and without Qdrant: what is checked is which
+values reach the driver's client, not what Qdrant answers.
 """
 
 import importlib.util
-import json
 import sys
 import types
+
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
+from .._operator_ca import certifi_names, common_names, no_operator_ca, operator_ca, private_ca
 from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_qdrant'
 
 #: The package the node's modules are loaded under, so their relative imports resolve to the stubs.
 PACKAGE = '_store_qdrant_under_test'
+
+#: A connection as the server serves it: the Data plane's URL and the key, by their short names.
+FIELDS = {'url': 'https://q.example:6333', 'apikey': 'the-key'}
 
 
 def _service() -> dict:
@@ -40,33 +46,28 @@ def _service() -> dict:
 
 
 class _StoreGlobalBase:
-    """The store base as the node's IGlobal uses it: the two hooks it extends."""
+    """The store base as the node's IGlobal uses it: it fetches the caller's connection and builds one client."""
 
+    CREDENTIAL_TYPE = ''
     began = ended = 0
 
     def beginGlobal(self):
         self.began += 1
+        self.client = self._build_client(self.server.credentials(self.CREDENTIAL_TYPE))
 
     def endGlobal(self):
         self.ended += 1
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()
 
 
-class _EgressAuth:
-    """The proxy's httpx hook, as the node hands it on."""
-
-    def __init__(self, credential):
-        self.credential = credential
-
-    def on_request(self, request):
-        return None
-
-
-def _load_iglobal():
+def _load_iglobal(monkeypatch):
     """
-    Load the node's IGlobal with the store base, the driver and the egress client stood in.
+    Load the node's IGlobal with the store base and the driver stood in.
 
     Returns:
-        ``(IGlobal, QdrantClient, Store)``: the class, and the recorders the driver module holds.
+        ``(IGlobal, driver)``: the class, and the driver module holding the recorders.
     """
     store_base = types.ModuleType('ai.common.store')
     store_base.StoreGlobalBase = _StoreGlobalBase
@@ -74,65 +75,43 @@ def _load_iglobal():
     rocketlib = types.ModuleType('rocketlib')
     rocketlib.warned = []
     rocketlib.warning = rocketlib.warned.append
-    egress_client = types.ModuleType('ai.egress.client')
-    egress_client.EgressAuth = _EgressAuth
     package = types.ModuleType(PACKAGE)
     package.__path__ = []
     driver = types.ModuleType(f'{PACKAGE}.qdrant')
     driver.QdrantClient = MagicMock(name='QdrantClient')
     driver.Store = MagicMock(name='Store')
-    stubs = {
+    for name, module in {
         'rocketlib': rocketlib,
         'ai': MagicMock(),
         'ai.common': MagicMock(),
         'ai.common.store': store_base,
-        'ai.egress': MagicMock(),
-        'ai.egress.client': egress_client,
         PACKAGE: package,
         f'{PACKAGE}.qdrant': driver,
-    }
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
 
-    # The stubs are in place only while the module loads and its lazy imports
-    # run (see _with_stubs); sibling tests in the process never meet them
-    saved = {name: sys.modules.get(name) for name in stubs}
-    sys.modules.update(stubs)
-    try:
-        spec = importlib.util.spec_from_file_location(f'{PACKAGE}.IGlobal', str(NODE / 'IGlobal.py'))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    finally:
-        _restore(saved)
-    # The module rides along for its version check
+    spec = importlib.util.spec_from_file_location(f'{PACKAGE}.IGlobal', str(NODE / 'IGlobal.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
     driver.module = module
-    return module.IGlobal, driver, stubs
+    return module.IGlobal, driver
 
 
-def _restore(saved: dict) -> None:
-    for name, module in saved.items():
-        if module is None:
-            sys.modules.pop(name, None)
-        else:
-            sys.modules[name] = module
+def _begun(monkeypatch, fields=None, refuse=None):
+    """An IGlobal past ``beginGlobal`` on a connection the server served: ``(iglobal, driver, server)``."""
+    from rocketlib.testing.credentials import StandInServer
 
-
-def _begun():
-    """An IGlobal past ``beginGlobal``, on a credential the server resolved: ``(iglobal, driver, credential)``."""
-    IGlobal, driver, stubs = _load_iglobal()
-    credential = types.SimpleNamespace(url='http://127.0.0.1:7480/h/qdrant', key='label', verify=object())
-    server = MagicMock()
-    server.credential.return_value = credential
+    IGlobal, driver = _load_iglobal(monkeypatch)
+    server = StandInServer({'qdrant': dict(FIELDS if fields is None else fields)})
+    if refuse is not None:
+        server.refuse('qdrant', *refuse)
 
     iglobal = object.__new__(IGlobal)
     # ``server`` and ``process`` are properties of the engine's base class; the stand-in base has neither
     iglobal.server = server
     iglobal.process = MagicMock(name='process')
-    saved = {name: sys.modules.get(name) for name in stubs}
-    sys.modules.update(stubs)
-    try:
-        iglobal.beginGlobal()
-    finally:
-        _restore(saved)
-    return iglobal, driver, credential, stubs
+    iglobal.beginGlobal()
+    return iglobal, driver, server
 
 
 # =============================================================================
@@ -141,199 +120,224 @@ def _begun():
 
 
 def test_the_service_declares_a_qdrant_credential_scoped_by_its_collection_per_call():
-    service = _service()
-
-    # Per call: the grant is the connection's whole list, and the proxy judges each request's collection
-    assert service['credentials'] == {'type': 'qdrant', 'scopes': [{'field': 'collection', 'perCall': True}]}
-
-
-def test_the_collection_is_a_per_call_parameter_and_the_node_holds_no_address_or_key():
-    service = _service()
-    text = json.dumps([service['properties'], service['propertyDefinitions']])
-
-    # As before the connection existed: a parameter a call may set, never a tool argument
-    assert {'base': 'vector.collection', 'param': True, 'tool': False} in service['properties']
-    assert 'vector.collection' not in service['properties']
-    assert {'base': 'vector.score', 'param': True} in service['properties']
-    # Where the server is and its key are the connection's
-    for gone in ('host', 'port', 'apikey', 'profile'):
-        assert gone not in text
-
-
-def test_an_old_config_loses_the_address_and_key_it_carried():
-    """A pipe written before the connection existed converts: its host, port and key are dropped, not refused."""
-    legacy = _service()['legacy']
-
-    assert {'host', 'port', 'apikey'} <= set(legacy['dropped'])
-    assert set(legacy['profiles']) == {'local', 'cloud'}
-
-
-def test_the_test_connection_lists_the_collection_the_test_node_reaches():
-    connection = _service()['test']['connection']
-
-    # The default collection is among what the connection allows; the local test Qdrant takes no key, so it holds none
-    assert 'ROCKETRIDE' in connection['fields']['scopes'] and connection['fields']['url']
-    assert 'secretFields' not in connection
-
-
-# =============================================================================
-# The client
-# =============================================================================
-
-
-def test_begin_global_builds_one_rest_client_on_the_connection_through_the_proxy():
-    iglobal, driver, credential, _ = _begun()
-
-    assert iglobal.began == 1
-    iglobal.server.credential.assert_called_once_with()
-    driver.QdrantClient.assert_called_once()
-    assert iglobal.client is driver.QdrantClient.return_value
-    kwargs = driver.QdrantClient.call_args.kwargs
-    auth = kwargs.pop('auth')
-    assert isinstance(auth, _EgressAuth) and auth.credential is credential
-    # The request hook is that same hook's: it strips the proxy's headers off any other origin
-    assert kwargs.pop('event_hooks') == {'request': [auth.on_request]}
-    assert kwargs == {
-        # The proxy's URL for the connection, with no port of Qdrant's own added to it
-        'url': 'http://127.0.0.1:7480/h/qdrant',
-        'port': None,
-        # REST only: the proxy allows a request by the collection in its path
-        'prefer_grpc': False,
-        'timeout': 60,
-        # The SDK's own version check sends a bare httpx.get with none of these settings
-        'check_compatibility': False,
-        'verify': credential.verify,
-        'trust_env': False,
+    """The collection is per call: the node is granted every collection its connection lists."""
+    assert {k: v for k, v in _service()['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'qdrant',
+        'properties': ['qdrant.url', 'qdrant.apikey', 'qdrant.scopes', 'qdrant.caCertificate'],
+        'scopes': [{'field': 'collection', 'perCall': True}],
     }
-    # No key of the node's own: the proxy writes the connection's in
-    assert driver.QdrantClient.call_args.args == ()
-    # The node's own version check runs on this client, on a metered thread, and the start does not wait on it
-    iglobal.process.thread.assert_called_once_with(
-        driver.module.warn_if_incompatible, iglobal.client, name='qdrant-version-check', daemon=True
-    )
 
 
-def _version_check(monkeypatch, server_version, client_version='1.17.1', compatible=True, info_error=None):
-    """Run the node's version check on a stand-in client; returns the warnings it gave."""
-    IGlobal, driver, stubs = _load_iglobal()
-    version_check = types.ModuleType('qdrant_client.common.version_check')
-    version_check.is_compatible = MagicMock(name='is_compatible', return_value=compatible)
-    import importlib.metadata
-
-    monkeypatch.setattr(importlib.metadata, 'version', lambda name: client_version if name == 'qdrant-client' else None)
-    client = MagicMock(name='client')
-    if info_error is not None:
-        client.info.side_effect = info_error
-    else:
-        client.info.return_value = types.SimpleNamespace(version=server_version)
-    warned = stubs['rocketlib'].warned
-    saved = {name: sys.modules.get(name) for name in ('qdrant_client.common.version_check',)}
-    sys.modules['qdrant_client.common.version_check'] = version_check
-    try:
-        driver.module.warn_if_incompatible(client)
-    finally:
-        _restore(saved)
-    return warned, version_check.is_compatible
-
-
-def test_a_compatible_server_gives_no_warning(monkeypatch):
-    warned, is_compatible = _version_check(monkeypatch, '1.17.0')
-
-    assert warned == []
-    is_compatible.assert_called_once_with('1.17.1', '1.17.0')
-
-
-def test_an_incompatible_server_is_warned_of_in_the_sdks_words(monkeypatch):
-    warned, _ = _version_check(monkeypatch, '1.9.0', compatible=False)
-
-    assert warned == [
-        'Qdrant client version 1.17.1 is incompatible with server version 1.9.0. '
-        'Major versions should match and minor version difference must not exceed 1.'
-    ]
-
-
-def test_a_server_that_does_not_answer_or_names_no_version_is_reported_and_never_raises(monkeypatch):
-    unreachable, _ = _version_check(monkeypatch, None, info_error=RuntimeError('403 from the proxy'))
-    unnamed, _ = _version_check(monkeypatch, '')
-
-    message = 'Failed to obtain server version. Unable to check client-server compatibility.'
-    assert unreachable == [message] and unnamed == [message]
-
-
-def test_every_store_the_control_opens_shares_the_controls_client():
-    iglobal, driver, _, stubs = _begun()
-    saved = {name: sys.modules.get(name) for name in stubs}
-    sys.modules.update(stubs)
-    try:
-        first = iglobal._open_store('qdrant', {'collection': 'docs', 'score': 0.7}, {})
-        iglobal._open_store('qdrant', {'collection': 'docs', 'score': 0.4}, {})
-    finally:
-        _restore(saved)
-
-    assert first is driver.Store.return_value
-    assert [call.args[3] for call in driver.Store.call_args_list] == [iglobal.client, iglobal.client]
-    driver.QdrantClient.assert_called_once()
-
-
-def test_a_fixed_collection_and_a_per_call_one_open_stores_on_the_same_client():
-    """A pipe that fixed its collection in config, and a call that names another, each get a store; one client serves both."""
-    iglobal, driver, _, stubs = _begun()
-    saved = {name: sys.modules.get(name) for name in stubs}
-    sys.modules.update(stubs)
-    try:
-        iglobal._open_store('qdrant', {'collection': 'ROCKETRIDE', 'score': 0.7}, {})
-        iglobal._open_store('qdrant', {'collection': 'invoices', 'score': 0.7}, {})
-    finally:
-        _restore(saved)
-
-    assert [call.args[1]['collection'] for call in driver.Store.call_args_list] == ['ROCKETRIDE', 'invoices']
-    assert [call.args[3] for call in driver.Store.call_args_list] == [iglobal.client, iglobal.client]
-    driver.QdrantClient.assert_called_once()
-
-
-def test_end_global_closes_the_client_once_and_survives_one_that_will_not_close():
-    iglobal, driver, _, _ = _begun()
-    client = driver.QdrantClient.return_value
-    client.close.side_effect = RuntimeError('already closed')
-
-    iglobal.endGlobal()
-    iglobal.endGlobal()
-
-    assert iglobal.ended == 2 and iglobal.client is None
-    client.close.assert_called_once_with()
+def test_the_node_holds_no_address_or_key_of_its_own():
+    """A saved pipeline's host, port and key are dropped: they are the connection's now."""
+    legacy = _service()['legacy']
+    assert set(legacy['dropped']) >= {'host', 'port', 'apikey'}
 
 
 # =============================================================================
-# The validator
+# The client, from the connection the server served
 # =============================================================================
 
 
-def _load_validator(warnings: list):
-    """Load the node's IValidator with rocketlib stood in; its warnings land in ``warnings``."""
-    rocketlib = types.ModuleType('rocketlib')
-    rocketlib.IValidatorBase = type('IValidatorBase', (), {})
-    rocketlib.warning = warnings.append
-    saved = {'rocketlib': sys.modules.get('rocketlib')}
-    sys.modules['rocketlib'] = rocketlib
-    try:
-        spec = importlib.util.spec_from_file_location(f'{PACKAGE}_validator', str(NODE / 'IValidator.py'))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    finally:
-        _restore(saved)
-    return module
+def test_begin_global_fetches_the_connection_once_and_builds_one_client_from_its_fields():
+    """The URL and the key reach the driver's client; the SDK's own version check stays off."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        iglobal, driver, server = _begun(monkeypatch)
+
+    assert server.fetches == [('qdrant', ())]
+    assert driver.QdrantClient.call_count == 1
+    sent = driver.QdrantClient.call_args.kwargs
+    assert sent['url'] == FIELDS['url']
+    assert sent['api_key'] == FIELDS['apikey']
+    assert sent['prefer_grpc'] is False
+    assert iglobal.client is driver.QdrantClient.return_value
 
 
-def test_a_save_checks_the_collections_name_and_probes_no_server():
-    warnings: list = []
-    module = _load_validator(warnings)
+def test_the_client_follows_no_proxy_the_environment_names_and_takes_no_roots_from_it():
+    """qdrant_client passes what it does not take itself to httpx, which otherwise reads both."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.example:3128')
+        _iglobal, driver, _server = _begun(monkeypatch)
 
-    for name in ('ROCKETRIDE', 'invoices-2026.v2', 'a_b'):
-        module.check_collection({'collection': name})
-    assert warnings == []
+        assert driver.QdrantClient.call_args.kwargs['trust_env'] is False
 
-    for name in ('', 'my collection', 'a/b', 'x' * 256, None):
-        module.check_collection({'collection': name})
-    assert len(warnings) == 5 and all('Collection name is invalid' in text for text in warnings)
-    # Nothing here builds a client: the connection is the keyring's, which a save does not open
-    assert not hasattr(module, 'probe_connection')
+
+def test_the_sdks_version_check_is_never_started_with_the_environments_proxy_set():
+    """
+    The version check would send the connection's key on a request the node does not build.
+
+    qdrant_client starts it on a thread of its own unless told not to, and sends it with a bare
+    ``httpx.get``: the environment's proxy and CA bundle apply there, and the api-key header goes
+    with it. The node's arguments are handed to the real client, its thread run in line so a
+    check that starts is seen, and ``httpx.get`` stood in: nothing may call it.
+    """
+    from http.cookiejar import CookieJar
+
+    pytest.importorskip('qdrant_client.qdrant_remote')
+    import httpx
+    from qdrant_client import QdrantClient
+    from qdrant_client import qdrant_remote
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        for name in ('HTTPS_PROXY', 'HTTP_PROXY'):
+            # An address nothing answers on: a request through it fails
+            monkeypatch.setenv(name, 'http://127.0.0.1:9')
+        for name in ('REQUESTS_CA_BUNDLE', 'SSL_CERT_FILE'):
+            monkeypatch.setenv(name, str(Path(__file__).parent / 'no-such-bundle.pem'))
+        gets = []
+        monkeypatch.setattr(httpx, 'get', lambda *args, **kwargs: gets.append((args, kwargs)))
+
+        class _InLine:
+            """The SDK's Thread, run where it is started so a version check cannot outlive the test."""
+
+            def __init__(self, target, args=(), daemon=None):
+                self.target, self.args = target, args
+
+            def start(self):
+                self.target(*self.args)
+
+        monkeypatch.setattr(qdrant_remote, 'Thread', _InLine)
+        _iglobal, driver, _server = _begun(monkeypatch)
+        sent = dict(driver.QdrantClient.call_args.kwargs)
+
+        assert sent.get('check_compatibility', True) is False
+        # The stand-in module of the shared helpers gave a stand-in jar; the real client takes a real one
+        sent['cookies'] = CookieJar()
+        client = QdrantClient(**sent)
+        try:
+            assert gets == [], 'the version check sent a request'
+        finally:
+            client.close()
+
+
+def test_a_connection_without_a_key_sends_none():
+    """A Qdrant that takes no key: the client is built with none, not with an empty one."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _iglobal, driver, _server = _begun(monkeypatch, fields={'url': FIELDS['url']})
+
+        assert driver.QdrantClient.call_args.kwargs['api_key'] is None
+
+
+def test_a_key_is_never_sent_in_clear_to_another_machine():
+    """The SDK only warns about this; a key readable in transit is refused before the client is built."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with pytest.raises(Exception) as problem:
+            _begun(monkeypatch, fields={'url': 'http://qdrant.example:6333', 'apikey': FIELDS['apikey']})
+
+    assert 'clear text' in str(problem.value)
+    assert FIELDS['apikey'] not in str(problem.value)
+
+
+def test_a_qdrant_on_this_machine_may_take_a_key_over_plain_http():
+    """Nothing leaves the host, and this is how the node has always been run in development."""
+    for url in ('http://localhost:6333', 'http://127.0.0.1:6333'):
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            _iglobal, driver, _server = _begun(monkeypatch, fields={'url': url, 'apikey': FIELDS['apikey']})
+
+            assert driver.QdrantClient.call_args.kwargs['api_key'] == FIELDS['apikey']
+
+
+def test_a_keyless_connection_over_plain_http_is_left_alone():
+    """There is no key to leak, so the node says nothing about the scheme."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _iglobal, driver, _server = _begun(monkeypatch, fields={'url': 'http://qdrant.example:6333'})
+
+        assert driver.QdrantClient.call_args.kwargs['api_key'] is None
+
+
+def test_a_connection_naming_no_ca_is_verified_against_the_usual_roots():
+    """Verification is never turned off: with no CA of its own, and none on the server, httpx's own default (certifi's)."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        no_operator_ca(monkeypatch)
+        _iglobal, driver, _server = _begun(monkeypatch)
+
+        kwargs = driver.QdrantClient.call_args.kwargs
+        # No context is needed, so none is passed: httpx then verifies against certifi's roots
+        assert 'verify' not in kwargs and kwargs['trust_env'] is False and 'proxy' not in kwargs
+
+
+def test_the_client_goes_through_the_servers_outbound_proxy_trusting_its_ca():
+    """With the server's outbound setting, qdrant_client hands httpx the operator's proxy and its CA."""
+    from .._real_utils import real_utils
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        outbound = real_utils('outbound')
+        monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+        ca = private_ca('Qdrant test operator CA')
+        monkeypatch.setattr(outbound, '_current', outbound.Outbound(proxy='http://proxy.corp.example:3128', ca_pem=ca))
+        _iglobal, driver, _server = _begun(monkeypatch)
+
+        kwargs = driver.QdrantClient.call_args.kwargs
+        assert kwargs['trust_env'] is False and kwargs['proxy'] == 'http://proxy.corp.example:3128'
+        assert common_names(kwargs['verify']) == [*certifi_names(), 'Qdrant test operator CA']
+
+
+def test_the_servers_outbound_ca_and_the_connections_own_are_trusted_beside_the_usual_roots():
+    """The server's CA (its outbound setting) and the connection's are added to the usual roots, never in their place."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        operator_ca(monkeypatch, 'Qdrant test operator CA')
+        fields = {**FIELDS, 'caCertificate': private_ca('Qdrant test connection CA')}
+        _iglobal, driver, _server = _begun(monkeypatch, fields=fields)
+
+        trusted = common_names(driver.QdrantClient.call_args.kwargs['verify'])
+        assert trusted == [*certifi_names(), 'Qdrant test operator CA', 'Qdrant test connection CA']
+
+
+def test_the_servers_outbound_ca_is_trusted_for_a_connection_naming_none():
+    """A Qdrant behind the operator's CA is reached with no CA on its connection."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        operator_ca(monkeypatch, 'Qdrant test operator CA')
+        _iglobal, driver, _server = _begun(monkeypatch)
+
+        trusted = common_names(driver.QdrantClient.call_args.kwargs['verify'])
+        assert trusted == [*certifi_names(), 'Qdrant test operator CA']
+
+
+def test_a_connections_own_ca_is_what_the_client_checks_against():
+    """A CA the connection names is loaded into the client's trust, so a bad one is refused at the start, not ignored."""
+    import ssl
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        no_operator_ca(monkeypatch)
+        bad = {**FIELDS, 'caCertificate': '-----BEGIN CERTIFICATE-----\nnot a certificate\n-----END CERTIFICATE-----\n'}
+        with pytest.raises(ssl.SSLError):
+            _begun(monkeypatch, fields=bad)
+
+
+def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
+    """A refusal is the start's failure: no client is built, and the refusal's code is kept."""
+    from rocketlib.testing.credentials import CredentialRefused
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with pytest.raises(CredentialRefused) as refusal:
+            _begun(monkeypatch, refuse=('connection_not_chosen', 'No Qdrant connection is chosen'))
+
+    assert refusal.value.code == 'connection_not_chosen'
+
+
+# =============================================================================
+# The stores on it, and the end
+# =============================================================================
+
+
+def test_a_store_is_opened_on_the_callers_client():
+    """The store sends on the IGlobal's client: it holds no client of its own."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        iglobal, driver, _server = _begun(monkeypatch)
+
+        store = iglobal._open_store('qdrant', {'collection': 'docs', 'score': 0.5}, {}, iglobal.client)
+
+        assert store is driver.Store.return_value
+        assert driver.Store.call_args.args[3] is iglobal.client
+
+
+def test_end_global_closes_the_callers_client():
+    """The client the caller's control opened is closed when it ends."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        iglobal, driver, _server = _begun(monkeypatch)
+        client = iglobal.client
+
+        iglobal.endGlobal()
+
+        assert client.close.called
+        assert iglobal.client is None

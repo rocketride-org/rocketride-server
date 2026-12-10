@@ -46,7 +46,7 @@ REPLY = {
     'converged': 'none',
 }
 
-PIPELINE = {'project_id': 'docBrain', 'source': 'webhook_1', 'components': []}
+PIPELINE = {'schema': 2, 'project_id': 'docBrain', 'source': 'webhook_1', 'components': []}
 
 
 def _client():
