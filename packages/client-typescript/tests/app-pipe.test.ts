@@ -94,7 +94,7 @@ describe('an app pipe by reference', () => {
 
 	it('refuses app beside a pipeline, a file, a name, a token or an app id, before any request', async () => {
 		const { client, calls } = makeClientShell();
-		const pipeline = { components: [], project_id: 'p' };
+		const pipeline = { schema: 2, components: [], project_id: 'p' };
 		await expect(client.use({ app: APP, pipeline })).rejects.toThrow('exactly one of pipeline, filepath or app');
 		await expect(client.use({ app: APP, filepath: 'x.pipe' })).rejects.toThrow('exactly one of pipeline, filepath or app');
 		await expect(client.use({ app: APP, token: 'renamed' })).rejects.toThrow('takes no token');

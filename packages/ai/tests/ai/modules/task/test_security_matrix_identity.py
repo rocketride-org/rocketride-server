@@ -71,7 +71,6 @@ def _server() -> TaskServer:
     ts._deployment_revoked = {}
     ts._engine_ids = itertools.count(1)
     ts._node_id = 1
-    ts._launched = {}
     ts._engine_restarts = {}
     ts._restart_tasks = set()
     ts._release_tasks = set()
@@ -162,6 +161,7 @@ def _control(
 def _pipeline(*components: str, source='parsePDF', project_id='docBrain'):
     """A minimal pipeline whose components carry the given ids."""
     return {
+        'schema': 2,
         'project_id': project_id,
         'source': source,
         'components': [{'id': cid, 'provider': 'webhook', 'config': {}} for cid in components],
@@ -169,7 +169,7 @@ def _pipeline(*components: str, source='parsePDF', project_id='docBrain'):
 
 
 def _launch_request(pipeline, **extra):
-    return {'command': 'launch', 'arguments': {'pipeline': pipeline, **extra}}
+    return {'command': 'execute', 'arguments': {'pipeline': pipeline, **extra}}
 
 
 # =============================================================================
@@ -445,7 +445,8 @@ async def test_s4_terminating_a_dev_control_leaves_a_new_run_of_the_same_address
 async def test_s4_a_dev_teardown_past_the_timeout_leaves_the_control_for_cleanup():
     """A teardown that never finishes does not hold the caller: stop_task
     returns once the bounded wait expires and the control stays registered
-    for the cleanup pass rather than being removed mid-teardown.
+    for the cleanup pass rather than being removed mid-teardown. The stop
+    says it did not finish, and the control stays marked stopping.
     """
     ts = _server()
     stalled_run = _control(ts)
@@ -455,10 +456,11 @@ async def test_s4_a_dev_teardown_past_the_timeout_leaves_the_control_for_cleanup
 
     stalled_run.task.wait_terminated = AsyncMock(side_effect=never_terminates)
     with patch('ai.modules.task.task_server.CONST_TEARDOWN_WAIT_TIMEOUT', 0.01):
-        await asyncio.wait_for(ts.stop_task(stalled_run.key), timeout=5)
+        finished = await asyncio.wait_for(ts.stop_task(stalled_run.key), timeout=5)
 
     stalled_run.task.stop_task.assert_any_await('user')
     assert ts._task_control.get(stalled_run.key) is stalled_run
+    assert finished is False and stalled_run.stopping == 1
 
 
 # =============================================================================

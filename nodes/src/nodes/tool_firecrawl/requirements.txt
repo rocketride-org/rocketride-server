@@ -1,3 +1,2 @@
-# Firecrawl: HTTPS calls to the Firecrawl v2 API through the egress proxy (firecrawl-py is no longer used).
-# Declares the dependency only; uses the httpx already present in the engine (ai.egress builds the client).
+# Firecrawl: HTTPS calls to the Firecrawl v2 API (firecrawl-py is no longer used).
 httpx

@@ -32,8 +32,7 @@ controls with one global key share one IGlobal per node on that engine.
 Every key here is what a real start computes: each spec is started on a fresh
 server (``_start``), so no registered control is reused and each pair of keys
 comes from its own spec alone. The configs resolve against the small catalog
-the sharing tests use (webhook -> prompt), except for the old-format case,
-which needs the engine's own node definitions and its converter.
+the sharing tests use (webhook -> prompt).
 """
 
 from __future__ import annotations
@@ -42,13 +41,8 @@ import copy
 from typing import Any, Dict, Tuple
 
 import pytest
-import rocketlib
-
-from ai.egress.keyring import AccountRef, set_keyring_backend
-from ai.modules.task.task_server import _require_converted
 
 from . import test_task_engine_sharing as sharing
-from .test_credentials import _Egress, _Keyring
 from .test_stack_index import _renamed, needs_engine
 from .test_task_engine_sharing import _pipeline, _server, _start
 
@@ -57,12 +51,6 @@ catalog = sharing.catalog
 engines = sharing.engines
 deployments = sharing.deployments
 serving = sharing.serving
-
-#: The old-format case converts and resolves against the engine's own definitions.
-needs_definitions = pytest.mark.skipif(
-    rocketlib.getServiceSchema('llm_openai') is None or rocketlib.getServiceSchema('webhook') is None,
-    reason='the engine definitions are not loaded',
-)
 
 # =============================================================================
 # HELPERS
@@ -138,107 +126,7 @@ async def _control_with_env(merged_env: Dict[str, str], pipeline: Dict[str, Any]
 
 
 # =============================================================================
-# a. THE OLD STORED FORMAT AND THE CURRENT FLAT ONE
-# =============================================================================
-
-#: The current flat form of an OpenAI LLM on GPT-5.4: the selector value at its path, defaults never written.
-#: It holds no key: the node reaches OpenAI through its connection.
-CURRENT_LLM = {'model': 'gpt-5.4'}
-
-#: The same configuration as the old editor stored it: a profile name and a profile-named block,
-#: with the key the node held then, which the conversion drops.
-LEGACY_LLM_BLOCK = {'profile': 'openai-5-4', 'openai-5-4': {'apikey': 'sk-test'}}
-
-#: The same again with the profile's key written flat beside the profile name.
-LEGACY_LLM_FLAT = {'profile': 'openai-5-4', 'apikey': 'sk-test'}
-
-#: The current form as a v3 pipe saved it, while the node still took a key: current but for the key.
-CURRENT_LLM_WITH_KEY = {**CURRENT_LLM, 'apikey': 'sk-test'}
-
-#: The connection every person chose for the LLM node.
-OPENAI_ROW = AccountRef('row-openai', 'user', 'openai', 'llm', '', {}, ())
-
-
-@pytest.fixture
-def openai_connection():
-    """A keyring in which every person chose OPENAI_ROW for every node; removed after."""
-    ring = _Keyring(OPENAI_ROW, everyone=OPENAI_ROW.row_id)
-    set_keyring_backend(ring)
-    yield ring
-    set_keyring_backend(None)
-
-
-async def _proxied_keys(ts, pipeline: Dict[str, Any]) -> Tuple[str, str]:
-    """
-    The engine key and the global key a start on ``ts`` computes for ``pipeline``.
-
-    The LLM node declares a credential, whose value names its control, so
-    the global key of each control is its own: the forms are started on one
-    server, where the same spec is the same control.
-
-    Args:
-        ts: A server running the egress proxy.
-        pipeline: The spec.
-
-    Returns:
-        ``(engine key, global key)``.
-    """
-    control = await _start(ts, pipeline)
-    return control.task.engine_key, control.global_key
-
-
-def _llm_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    A webhook -> OpenAI LLM spec on the engine's real nodes, the LLM configured with ``config``.
-
-    Args:
-        config: The LLM component's stored config.
-
-    Returns:
-        The spec.
-    """
-    # The one shape every variant shares; only the stored config differs
-    return {
-        'project_id': 'llmBrain',
-        'name': 'LLM brain',
-        'source': 'webhook_1',
-        'components': [
-            {'id': 'webhook_1', 'provider': 'webhook', 'name': 'Hook', 'config': {}},
-            {
-                'id': 'llm_1',
-                'provider': 'llm_openai',
-                'name': 'LLM',
-                'config': copy.deepcopy(config),
-                'input': [{'lane': 'questions', 'from': 'webhook_1'}],
-            },
-        ],
-    }
-
-
-@needs_definitions
-@pytest.mark.asyncio
-async def test_an_old_format_spec_converts_to_the_current_ones_engine_key_and_global_key(engines, openai_connection):
-    """The start door converts the old format first: what runs, and both keys, are the current spec's."""
-    # The old forms are old (the door rewrites them) and the current form is
-    # current (left as written), each converting to the current config
-    current = _llm_pipeline(CURRENT_LLM)
-    assert _require_converted(copy.deepcopy(current)).touched is False
-    for legacy in (LEGACY_LLM_BLOCK, LEGACY_LLM_FLAT, CURRENT_LLM_WITH_KEY):
-        converted = _require_converted(_llm_pipeline(legacy))
-        assert converted.touched is True
-        assert converted.pipeline['components'][1]['config'] == CURRENT_LLM
-
-    # Started, every form computes the current spec's two keys
-    ts = _server()
-    ts._egress = _Egress()
-    expected = await _proxied_keys(ts, current)
-    assert await _proxied_keys(ts, _llm_pipeline(LEGACY_LLM_BLOCK)) == expected
-    assert await _proxied_keys(ts, _llm_pipeline(LEGACY_LLM_FLAT)) == expected
-    assert await _proxied_keys(ts, _llm_pipeline(CURRENT_LLM_WITH_KEY)) == expected
-
-
-# =============================================================================
-# b. WHAT A PERSON SEES, NOT WHAT RUNS
+# a. WHAT A PERSON SEES, NOT WHAT RUNS
 # =============================================================================
 
 
@@ -257,7 +145,7 @@ async def test_project_id_names_description_and_layout_change_neither_key(catalo
 
 
 # =============================================================================
-# c. OTHER COMPONENT IDS, ANOTHER LISTING ORDER
+# b. OTHER COMPONENT IDS, ANOTHER LISTING ORDER
 # =============================================================================
 
 
@@ -287,7 +175,7 @@ async def test_other_component_ids_and_listing_order_keep_both_keys(catalog, eng
 
 
 # =============================================================================
-# d. A SPELLED-OUT DEFAULT
+# c. A SPELLED-OUT DEFAULT
 # =============================================================================
 
 
@@ -326,7 +214,7 @@ async def test_a_spelled_out_default_keeps_both_keys(catalog, engines):
 
 
 # =============================================================================
-# e. ENVIRONMENT VALUES
+# d. ENVIRONMENT VALUES
 # =============================================================================
 
 
@@ -355,7 +243,7 @@ async def test_an_env_value_the_spec_does_not_name_changes_neither_key(catalog, 
 
 
 # =============================================================================
-# f. ONE CONFIG VALUE
+# e. ONE CONFIG VALUE
 # =============================================================================
 
 
@@ -371,7 +259,7 @@ async def test_one_config_value_apart_moves_only_the_global_key(catalog, engines
 
 
 # =============================================================================
-# g. THE PARAMETERS MAP
+# f. THE PARAMETERS MAP
 # =============================================================================
 
 
@@ -390,7 +278,7 @@ async def test_the_parameters_map_changes_neither_key(catalog, engines):
 
 
 # =============================================================================
-# h. THE SHAPE
+# g. THE SHAPE
 # =============================================================================
 
 
@@ -413,7 +301,7 @@ async def test_wiring_provider_source_and_avoid_mocks_each_move_the_engine_key(c
 
 
 # =============================================================================
-# i. KEY ORDER AND LIST ORDER INSIDE A CONFIG
+# h. KEY ORDER AND LIST ORDER INSIDE A CONFIG
 # =============================================================================
 
 
@@ -441,7 +329,7 @@ async def test_key_order_in_a_config_changes_neither_key_and_list_order_moves_th
 
 
 # =============================================================================
-# j. A TYPED ENV VALUE
+# i. A TYPED ENV VALUE
 # =============================================================================
 
 

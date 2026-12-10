@@ -197,11 +197,19 @@ _WRITE = "'MATCH (n) DETACH DELETE n', {}"
         'ALTER DATABASE neo4j SET ACCESS READ WRITE',
         'PROFILE MATCH (n) RETURN n',
         'MATCH (n) CALL { WITH n USE other MATCH (m) RETURN m } RETURN m',
-        f'UNWIND [1] AS call CALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
-        f'MATCH (n:Call) CALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
-        f'CALL\u200bapoc.cypher.runWrite({_WRITE})',
+        f'UNWIND [1] AS call WITH call, 1 AS x CALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
+        f'MATCH (n) call apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
         'MATCH (n) CALL { WITH n\u180eUSE other MATCH (m) RETURN m } RETURN m',
-        'CALL $p()',
+        rf'MATCH (n) \u0043ALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
+        rf'MATCH (n) CAL\uu004C apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
+        rf'MATCH (n) \u+043AL\u004c apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
+        f'MATCH (n) \\u00\u0664\u0663AL\\u004\uff43 apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
+        r"""RETURN 'x\u0027 AS a CALL apoc.cypher.runWrite("RETURN 1", {}) YIELD value RETURN \u0027y'""",
+        r"""RETURN '\u0027' CALL apoc.cypher.runWrite("RETURN 1", {}) YIELD value RETURN '\u0027'""",
+        r"""WITH 'x\u0027 AS `b\\u0060 q` CALL apoc.cypher.runWrite("RETURN 1", {}) YIELD value RETURN \u0027y' // `""",
+        r"""RETURN 'x\u0027 AS a \u-027\u-fd9 CALL apoc.cypher.runWrite("RETURN 1", {}) YIELD value RETURN value, \u-027\u-fd9 \u0027y'""",
+        f'CALL {{ MATCH (n) RETURN n }} CALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
+        f'MATCH (n) // x\rCALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
     ],
 )
 def test_check_read_cypher_refuses(cypher, engine):
@@ -223,6 +231,7 @@ def test_check_read_cypher_refuses(cypher, engine):
         'MATCH (n) RETURN n UNION ALL MATCH (n) RETURN n',
         'MATCH (call:Call {id: 1})-[:KNOWS|CALL]->(m) WHERE m:Call RETURN call',
         'UNWIND [1, 2] AS call RETURN call',
+        r"RETURN 'Caf\u00e9'",
     ],
 )
 def test_check_read_cypher_passes_reads(cypher, engine):

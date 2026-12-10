@@ -63,14 +63,26 @@ class StoreInstanceBase(VectorStoreToolMixin, IInstanceBase, ABC):
     # engine calls on every node of the pipe before any lane writes to it
     _objectIdsWritten: Set[str]
 
+    def _require_store_open(self) -> None:
+        """Raise when the control's store cache is not open: data arrived after the control ended, or before it began.
+
+        A node whose store belongs to the instance rather than to the IGlobal's
+        cache (``rocketride_vector``, on the instance's vector door) has no
+        cache to check and overrides this, with ``_store``.
+
+        Raises:
+            Exception: ``NO_STORE_MESSAGE``.
+        """
+        if self.IGlobal._stores is None:
+            raise Exception(NO_STORE_MESSAGE)
+
     def _store(self) -> DocumentStoreBase:
         """Return the store for this call's settings: its collection, its threshold, its driver options.
 
         Raises:
             Exception: The control's store cache is not open, or the driver cannot open the store.
         """
-        if self.IGlobal._stores is None:
-            raise Exception(NO_STORE_MESSAGE)
+        self._require_store_open()
         return self.IGlobal.store_for(self.settings)
 
     def open(self, object: Entry) -> None:
@@ -132,8 +144,7 @@ class StoreInstanceBase(VectorStoreToolMixin, IInstanceBase, ABC):
             self.instance.sendText(text)
 
         # Check it: the control's store cache is open (as before, for every object)
-        if self.IGlobal._stores is None:
-            raise Exception(NO_STORE_MESSAGE)
+        self._require_store_open()
 
         # If we do not have a vectorize flag, or we have not vectorized
         # it, allow the next driver to render

@@ -53,6 +53,7 @@ TEAM = '=team/local'
 def make_pipeline(project_id: str) -> dict:
     """A minimal valid pipeline for one throwaway project id."""
     return {
+        'schema': 2,
         'project_id': project_id,
         'name': 'SDK deploy test',
         'components': [
@@ -82,6 +83,7 @@ SCAN_SOURCE = 'files_1'
 def make_scan_pipeline(project_id: str) -> dict:
     """A minimal valid pipeline whose one source is a scan, for schedules and run-now."""
     return {
+        'schema': 2,
         'project_id': project_id,
         'name': 'SDK deploy scan test',
         'components': [

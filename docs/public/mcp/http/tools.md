@@ -6,31 +6,31 @@ description: The RocketRide MCP server exposes 33 tools, 32 on a deployed engine
 
 # Tools
 
-The server exposes **33 tools** — 32 on a deployed engine, where `send_files`
+The server exposes **33 tools**, or 32 on a deployed engine, where `send_files`
 is not offered (see its entry). This page is the full reference; the
 [overview](/connect/mcp/http/) has the one-table summary.
 
 ## How every tool behaves
 
 - **One result, two encodings.** Every tool returns a JSON object, serialized
-  once and delivered both as the text content and as `structuredContent` — they
+  once and delivered both as the text content and as `structuredContent`; they
   can never diverge.
 - **`ok` is the contract.** Success payloads carry `ok: true`. Recoverable
   failures come back in-band as
   `{ok: false, error_type, message, hint}` with the MCP `isError` flag set:
   `BadRequest` (bad or missing arguments), `Timeout` (one engine call ran past
-  its budget — the hint says how to recover), `NotFound`/`TraceExpired` (log
+  its budget; the hint says how to recover), `NotFound`/`TraceExpired` (log
   tools), `Unavailable` (a local-engine-only tool called on a deployed engine),
   `UnknownTool`. Hard failures (lost engine connection, auth) surface
   as MCP protocol errors with the original message preserved.
 - **Timeouts.** Read-side engine calls are budgeted at 30 seconds; the
   execution tools (`run_pipeline`, `run_dropper_pipe`, `send_data`,
   `send_files`, `terminate`) get 120 seconds per engine call.
-- **Per-caller identity.** Tools act as the account behind your credential —
-  your store, your deployments, your environment variables, your run logs.
+- **Per-caller identity.** Tools act as the account behind your credential and use
+  that account's store, deployments, environment variables and run logs.
 - **Pipelines are inline-only.** Every `pipeline` parameter takes the pipeline
   JSON itself (a `{"pipeline": {...}}` wrapper is auto-unwrapped). File paths
-  are rejected — the client reads its own `.pipe` file and sends the contents.
+  are rejected; the client reads its own `.pipe` file and sends the contents.
 - **Every tool carries annotations.** `readOnlyHint`, `destructiveHint` and
   `openWorldHint` are explicit on all 33 tools (32 on a deployed engine,
   where `send_files` is not offered); the table under
@@ -57,11 +57,11 @@ setup).
 
 ### describe_component
 
-Return one component's full service definition — metadata, lanes, and config
-schema — plus a credential-readiness block when the component is a credentialed
+Return one component's full service definition (metadata, lanes, and config
+schema) plus a credential-readiness block when the component is a credentialed
 integration.
 
-- **Parameters:** `name` (string, required) — a component name from
+- **Parameters:** `name` (string, required): a component name from
   `list_components`.
 - **Returns:** the engine's whole service definition at top level, plus
   `ok: true` and, for integrations, `credentials: {status, missing, candidates,
@@ -70,12 +70,12 @@ integration.
 
 ### resolve_config
 
-Show what a component config resolves to at load — the engine applies the
+Show what a component config resolves to at load; the engine applies the
 schema defaults and flattens the selected branch, so the `.pipe` rarely says
 what the node actually receives.
 
-- **Parameters:** `provider` (string, required) — a provider from
-  `list_components`; `config` (object, optional) — the component's config
+- **Parameters:** `provider` (string, required): a provider from
+  `list_components`; `config` (object, optional): the component's config
   block, omitted for pure defaults.
 - **Returns:** `provider`, `resolved` (the config the node would receive, by
   key), `paths` (where each key is stored in the config tree), `params`,
@@ -88,18 +88,18 @@ what the node actually receives.
 
 ### list_integrations
 
-Report credential setup status for integrations — the discovery counterpart to
+Report credential setup status for integrations. This is the discovery counterpart to
 `list_components`, which hides unready ones. Only integrations with a matching
 node on the connected engine are listed.
 
-- **Parameters:** `name` (string, optional) — request full field detail for one
+- **Parameters:** `name` (string, optional): request full field detail for one
   integration.
 - **Returns (bare call):** `{ok, integrations: [{name, title, status,
   missing_count}], note}` with status one of `configured`, `available`
-  (needs setup — no matching variables found), or `unconfirmed` (candidate
+  (needs setup, no matching variables found), or `unconfirmed` (candidate
   variables found for you to confirm, or the variable read failed).
 - **Returns (with `name`):** `{ok, name, title, fields, caller_variables,
-  status, missing, candidates, wiring | setup}` — `setup` carries the
+  status, missing, candidates, wiring | setup}`; `setup` carries the
   suggested variable names, instructions to relay to the user, and a docs
   link.
 - **Nodes that run on a connection:** a node whose definition has a
@@ -115,7 +115,7 @@ node on the connected engine are listed.
   type in Settings > Agent Connections and choose it for the node, and lists
   your usable connections by `id`, `name` and `level` only.
 - **Notable:** only environment-variable **names** and connection ids, names
-  and levels are read and reported — values never transit MCP. Wiring values
+  and levels are read and reported. Values never transit MCP. Wiring values
   are emitted as `${VAR}` placeholder strings for use in a pipeline config.
 
 ## Author pipelines
@@ -138,7 +138,7 @@ completion request to the configured endpoint and for stores connects to the
 configured database. Validate whole pipelines unless you want that probe.
 
 - **Parameters:** `pipeline` (object, required).
-- **Returns:** `{ok, errors: [], warnings: []}` — `ok` is true only when there
+- **Returns:** `{ok, errors: [], warnings: []}`: `ok` is true only when there
   are no errors. A rejection (`ok: false`) sets the MCP `isError` flag but is
   not the shared error envelope.
 
@@ -157,14 +157,14 @@ best-effort engine lookup per provider (title, category).
 ### scaffold_node
 
 Emit a local node skeleton that loads on the first try, with the manifest keys
-and file layout the engine requires. It returns files to write — it writes
+and file layout the engine requires. It returns files to write; it writes
 nothing itself.
 
-- **Parameters:** `name` (string, required) — a lowercase Python identifier;
+- **Parameters:** `name` (string, required): a lowercase Python identifier;
   `lane_in` (string, optional, default `text`); `lane_out` (string, optional,
   defaults to `lane_in`); `class_type` (string, optional, defaults to
   `lane_in`).
-- **Returns:** `{ok, name, provider, files, next_steps}` — `files` maps
+- **Returns:** `{ok, name, provider, files, next_steps}`: `files` maps
   `nodes/<name>/...` paths to file contents.
 - **Notable:** lanes and `class_type` are validated against the connected
   engine's live catalog, so the allowed sets never drift from what is actually
@@ -192,8 +192,8 @@ Load a previously saved pipeline template.
 ## Run pipelines
 
 The three start/send tools share these optional start parameters: `ttl`
-(integer — task TTL in seconds, 0 = no timeout), `use_existing` (boolean —
-reuse an already-running task), `source` (string — source label), `threads`
+(integer: task TTL in seconds, 0 = no timeout), `use_existing` (boolean,
+reuse an already-running task), `source` (string, source label), `threads`
 (integer), and `pipelineTraceLevel` (`none | metadata | summary | full`).
 Runs default to `summary` tracing so the [replay tools](#replay-past-runs)
 have content.
@@ -204,10 +204,10 @@ Start a pipeline from an inline definition, returning its `address`
 (`developerId.pipelineId.source`); optionally send data in the same call and
 get the result back synchronously.
 
-- **Parameters:** `pipeline` (object, required); `inputs` (string, optional —
+- **Parameters:** `pipeline` (object, required); `inputs` (string, optional:
   data to send immediately after start); plus the shared start parameters.
 - **Returns:** `{ok, address, projectId, source, result?, terminated?,
-  terminate_error?}` — `result` only when `inputs` was passed. A run this
+  terminate_error?}`: `result` only when `inputs` was passed. A run this
   call started is then ended: `terminated: true` says it was; `terminated:
   false` with `terminate_error` says the terminate failed and the task may
   still be running until its ttl (call `terminate` yourself). Keep
@@ -267,7 +267,7 @@ Send data to a running task and return its result.
 Upload files from the engine host's local filesystem to a running task by
 address.
 
-- **Availability:** local engines only — the engine binds a loopback host
+- **Availability:** local engines only: the engine binds a loopback host
   (`localhost`, `127.0.0.1`, `::1`), so the engine host is your own machine.
   Any other bind neither lists the tool nor runs it: a call by name returns
   `Unavailable` without looking at the paths. To get files into a pipeline on
@@ -275,12 +275,12 @@ address.
   its `upload_url`.
 - **Parameters:** `address` (string, required); `files` (array of paths on
   the engine host's filesystem, at least one, required).
-- **Returns:** `{ok, result}` — per-file upload results (status, timing,
+- **Returns:** `{ok, result}`: per-file upload results (status, timing,
   processing results).
 
 ### terminate
 
-Terminate a running task by address — also the way to stop a runaway run.
+Terminate a running task by address, also the way to stop a runaway run.
 
 - **Parameters:** `address` (string, required).
 - **Returns:** `{ok, terminated}`.
@@ -290,7 +290,7 @@ Terminate a running task by address — also the way to stop a runaway run.
 ### monitor
 
 Poll a task until it reaches a terminal state or the timeout elapses, then
-return a status snapshot. This is bounded polling, not an event stream — it
+return a status snapshot. This is bounded polling, not an event stream; it
 always returns within the timeout.
 
 - **Parameters:** `address` (string, required); `timeout` (number, optional,
@@ -302,7 +302,7 @@ always returns within the timeout.
 - **Notable:** `state` is an integer enum (0 none, 1 starting,
   2 initializing, 3 running, 4 stopping, 5 completed, 6 cancelled);
   `state_label` is the readable form. Long-lived pipelines (webhook sources)
-  legitimately sit at `running` forever — a timeout then returns the current
+  legitimately sit at `running` forever; a timeout then returns the current
   snapshot with `terminal: false`, which is not an error. Once `monitor`
   reports a terminal state, the server drops the token from its own task
   registry; that is in-memory bookkeeping, not a change to the task.
@@ -312,7 +312,7 @@ always returns within the timeout.
 List the running pipelines on the connected server.
 
 - **Parameters:** none.
-- **Returns:** `{ok, tasks, count}` — task tokens, names, and status, ready to
+- **Returns:** `{ok, tasks, count}`: task tokens, names, and status, ready to
   feed `monitor`, `send_data`, or `terminate`. In MCP Apps hosts the result
   renders as the
   [pipelines-table widget](/connect/mcp/http/resources-and-widgets#widgets).
@@ -333,7 +333,7 @@ Read a text file from the store.
 
 List the entries under a store directory.
 
-- **Parameters:** `path` (string, optional — defaults to the store root).
+- **Parameters:** `path` (string, optional, defaults to the store root).
 - **Returns:** `{ok, path, listing}`.
 
 ### store_stat
@@ -341,15 +341,15 @@ List the entries under a store directory.
 Get metadata for a store file or directory.
 
 - **Parameters:** `path` (string, required).
-- **Returns:** `{ok, path, stat}` — existence, type, size, modified time.
+- **Returns:** `{ok, path, stat}`: existence, type, size, modified time.
 
 ### store_get_url
 
-Get a time-limited signed download URL for a store file — the out-of-band
+Get a time-limited signed download URL for a store file. This is the out-of-band
 counterpart to `store_read` for large or binary files.
 
 - **Parameters:** `path` (string, required); `expires_in` (integer ≥ 1,
-  optional, default 3600 seconds); `download_name` (string, optional —
+  optional, default 3600 seconds); `download_name` (string, optional:
   filename the browser saves as).
 - **Returns:** `{ok, path, url, expires_in}`.
 
@@ -378,27 +378,27 @@ with camelCase fields (`projectId`, `teamId`, `version`, `state`, `schedules`).
 
 Register an inline pipeline as the next version of its project.
 
-- **Parameters:** `pipeline` (object, required — must carry `name` and
-  `project_id`); `comment` (string, optional — a "what changed" note kept with
-  the version); `deploy_to` (string, optional — a target to point at the new
+- **Parameters:** `pipeline` (object, required, must carry `name` and
+  `project_id`); `comment` (string, optional: a "what changed" note kept with
+  the version); `deploy_to` (string, optional: a target to point at the new
   version in the same call: `"@me"`, `"@<team>"`, a row's `teamId`, or `"@public"`;
   a bare team id is refused).
-- **Returns:** `{ok, artifact}` — `artifact.version` is the new version
-  number — plus `deployment` when `deploy_to` was given.
-- **Notable:** every call registers a new version, so it is not idempotent —
-  after a timeout, call `deploy_versions` before retrying.
+- **Returns:** `{ok, artifact}`: `artifact.version` is the new version
+  number, plus `deployment` when `deploy_to` was given.
+- **Notable:** every call registers a new version, so it is not idempotent.
+  After a timeout, call `deploy_versions` before retrying.
 
 ### deploy_list
 
 List the team deployments you can see: your teams and your personal space, or
 the whole organization for an org admin. One row per project per team.
 
-- **Parameters:** all optional — `team_id` (string, restrict to one team);
+- **Parameters:** all optional: `team_id` (string, restrict to one team);
   `page` (integer ≥ 1); `page_size` (integer ≥ 1, server default 50, max 100);
   `search` (string, over `projectId`, `pipelineName`, `teamId`); `filters`
   (object, e.g. `{"state": "enabled"}`); `sort` (array of
   `{field, dir}`; default `updatedAt` descending).
-- **Returns:** `{ok, deployments, count, total, page, pageSize}` — `count` is
+- **Returns:** `{ok, deployments, count, total, page, pageSize}`: `count` is
   the rows on this page, `total` every match.
 
 ### deploy_status
@@ -412,12 +412,12 @@ who deployed it when.
 
 ### deploy_versions
 
-A project's registered versions, newest first — the versions `deploy_to_team`
-can point a team at.
+A project's registered versions, newest first (the versions `deploy_to_team`
+can point a team at).
 
 - **Parameters:** `project_id` (string, required); `page`, `page_size`
   (integers, optional).
-- **Returns:** `{ok, project_id, versions, count, total, page, pageSize}` —
+- **Returns:** `{ok, project_id, versions, count, total, page, pageSize}`:
   each row carries `version`, `pipelineName`, `comment`, `publishedAt`,
   `publishedBy`.
 
@@ -435,9 +435,9 @@ are all this call. Deploying to a removed deployment revives it.
 Set or clear the cron schedule of one source on a team's deployment.
 
 - **Parameters:** `project_id` (string, required); `source_id` (string,
-  required — a source component of the deployed version); `schedule` (string,
-  required — a 5-field cron expression, or `"manual"` to clear it); `team_id`
-  (string, required); `ttl` (integer seconds, optional — a fixed run window;
+  required: a source component of the deployed version); `schedule` (string,
+  required: a 5-field cron expression, or `"manual"` to clear it); `team_id`
+  (string, required); `ttl` (integer seconds, optional, a fixed run window;
   omit to run until the pipeline finishes).
 - **Returns:** `{ok, deployment}`.
 - **Notable:** the team must already be deployed (`deploy_to_team`), and
@@ -464,8 +464,8 @@ versions and audit history are kept, and `deploy_to_team` revives it.
 
 ## Replay past runs
 
-The run-log (DVR) tools are keyed by **`projectId` + `source`** — the values
-`run_pipeline`/`run_dropper_pipe` return — never by task token, so they work
+The run-log (DVR) tools are keyed by **`projectId` + `source`** (the values
+`run_pipeline`/`run_dropper_pipe` return), never by task token, so they work
 for runs that have already finished. All four accept `teamId` (string,
 optional) to address a team's deploy continuum instead of your own dev stream.
 
@@ -475,7 +475,7 @@ chapters and console output but empty traces.
 
 ### log_chapters
 
-List the recorded runs (chapters) for a pipeline — begin/end times, outcome,
+List the recorded runs (chapters) for a pipeline: begin/end times, outcome,
 and each chapter's `beginSeq`. Works for past and live runs.
 
 - **Parameters:** `projectId`, `source` (strings, required); `teamId`
@@ -486,23 +486,23 @@ and each chapter's `beginSeq`. Works for past and live runs.
 
 Read raw run-log events, cursor-paged.
 
-- **Parameters:** the key parameters; `fromSeq` (integer, optional — sequence
-  to start from); `cursor` (integer, optional — from a previous `nextCursor`);
+- **Parameters:** the key parameters; `fromSeq` (integer, optional: sequence
+  to start from); `cursor` (integer, optional: from a previous `nextCursor`);
   `maxEvents` (integer, optional, default and maximum 200); `types` (array of
-  strings, optional — event-type filter, e.g. `["output"]` for console lines
+  strings, optional, event-type filter, e.g. `["output"]` for console lines
   only).
 - **Returns:** `{ok, events, nextCursor, truncatedAtSeq}`.
 - **Notable:** pages are additionally capped at 1 MiB.
 
 ### log_traces
 
-List per-object trace summaries — one per file or document that traveled the
-pipeline — for the latest run or a specific past run.
+List per-object trace summaries, one per file or document that traveled the
+pipeline, for the latest run or a specific past run.
 
 - **Parameters:** the key parameters; `n` (integer, optional, default 20,
-  clamped 1–100); `chapterBeginSeq` (integer, optional — address a specific
+  clamped 1–100); `chapterBeginSeq` (integer, optional: address a specific
   past run by its chapter `beginSeq` from `log_chapters`).
-- **Returns:** `{ok, traces, open, context, note?}` — `traces` are finished
+- **Returns:** `{ok, traces, open, context, note?}`: `traces` are finished
   journeys, `open` are still in flight; each summary carries `beginSeq`, the
   permanent trace id. In MCP Apps hosts the result renders in the
   [trace-viewer widget](/connect/mcp/http/resources-and-widgets#widgets).
@@ -512,7 +512,7 @@ pipeline — for the latest run or a specific past run.
 Fetch one object's full begin-to-end journey: every component enter/leave with
 lane data, plus node narration.
 
-- **Parameters:** the key parameters; `beginSeq` (integer, required — a trace
+- **Parameters:** the key parameters; `beginSeq` (integer, required: a trace
   id from `log_traces`).
 - **Returns:** `{ok, beginSeq, summary, events, context}`.
 - **Errors:** a trace below the retention horizon returns

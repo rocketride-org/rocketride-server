@@ -10,7 +10,7 @@ Saving a GLM node checks its shape and leaves the process for nothing (R418).
 schema check (the resolver: a config that does not fit is a hard
 ``ConfigError``) and calls nothing: no request to Z.ai, no SDK client, no
 ``depends``. A refused key or an unknown model is named by the first call
-instead (``test_llm_glm_egress``). The node had no local check beside the
+instead. The node had no local check beside the
 schema (its probe was the only other check), so none is kept here.
 """
 

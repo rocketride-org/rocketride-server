@@ -24,39 +24,74 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task.
 #
-# Sits on the shared store base like store_postgres, differing only in how it
-# connects: there are no host/user/password fields; the task engine delivers
-# the authorized DSN for this node's scope / target. The base supplies the
-# lifecycle (open a store per call settings from the bounded cache; the tool
-# switches are read per call) and, through StoreInstanceBase, the agent tools.
+# It holds configuration only (R7 C7). The store is the instance's: each
+# IInstance builds one Store on its own vector door (self.vector, scoped by the
+# config's scope word), because one IGlobal serves every caller of a pipeline
+# configuration and a door names the binding it serves. Nothing here opens,
+# caches or connects: the server holds the database and its credential.
 #
-# The table is the team's managed database, so the whole tool surface is
-# opt-in through the expose_tools setting (off by default), and the write tools
-# (upsert, delete, soft_delete, restore) also need the allow_write setting (off
-# by default). The data lanes are always available.
+# The table is a managed database, so the whole tool surface is opt-in through
+# the expose_tools setting (off by default), and the write tools (upsert,
+# delete, soft_delete, restore) also need the allow_write setting (off by
+# default). Both are the node's configuration, read here once, so no call can
+# turn them on. The data lanes are always available.
 # ------------------------------------------------------------------------------
-from typing import Any, Dict, Mapping
+from rocketlib import IGlobalBase
 
-from ai.common.store import StoreGlobalBase
+from ai.common.door_scope_words import scope_problem
+
+from .IValidator import table_problem
 
 
-class IGlobal(StoreGlobalBase):
+class IGlobal(IGlobalBase):
+    """The node's configuration: the tool switches, read once; no store, no connection."""
+
+    # The label tool messages carry, when a call sets no serverName.
     serverName: str = 'rrvector'
 
-    # Read by VectorStoreToolMixin when the engine lists or dispatches tools.
-    # A call's expose_tools setting decides; this class default
-    # keeps the tool surface off when nothing is configured, because objdir
-    # and get together return the whole table of the team's managed database
-    # to any caller of the pipeline's tool path.
+    #: The table every call reads and writes, trimmed (the node's Table setting, never a call's)
+    collection: str = ''
+
+    #: Whether the node offers its tool functions at all (the node's setting). Read by
+    #: IInstance when the engine lists or dispatches tools; off unless the config turns
+    #: it on, because objdir and get together return the whole table of the managed
+    #: database to any caller of the pipeline's tool path.
     expose_tools: bool = False
 
-    # Read by VectorStoreToolMixin before a write tool runs. A call's
-    # allow_write setting decides; this class default keeps writes off
-    # when nothing is configured.
+    #: Whether the write tools (upsert, delete, soft_delete, restore) may change the
+    #: table (the node's setting). Read by IInstance before a write tool runs; off
+    #: unless the config turns it on.
     allow_write: bool = False
 
-    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any]):
-        """Return the driver's Store, imported lazily so the validator path never loads the driver."""
-        from .rocketride_vector import Store
+    def beginGlobal(self) -> None:
+        """
+        Refuse a scope that is not one of the resolver's words, read and check the table, and read the two tool switches.
 
-        return Store(logical_type, config, bag)
+        The scope is configuration, never a parameter (C3), so it is checked
+        once here. A value from before the doors (``org``, ``team``, ``user``)
+        is refused like any other: nothing rewrites a stored value, and the
+        sentence names every form the setting takes instead.
+
+        Raises:
+            ValueError: The configured scope is not a scope word, or the
+                configured table is absent, blank or not a valid table name.
+        """
+        config = self.config
+        problem = scope_problem(config['scope'])
+        if problem is not None:
+            raise ValueError(problem)
+
+        # The table is the node's setting, not a param: a call cannot reach another table in the
+        # scope's database. It is interpolated into the server's DDL, so an absent, None, blank or
+        # invalid name fails the start; the message names the setting and the rule, never the value
+        collection = config.get('collection')
+        problem = table_problem(collection)
+        if problem is not None:
+            raise ValueError(f'rocketride_vector: the Table setting is not a valid table name. {problem}')
+        self.collection = collection.strip()
+
+        # The tool switches are the node's settings, not params: a call cannot open the
+        # table to tools or turn writes on. Each is on only when it reads exactly true; a
+        # switch the stored config leaves absent or None reads as its schema default, off
+        self.expose_tools = config.get('expose_tools') is True
+        self.allow_write = config.get('allow_write') is True

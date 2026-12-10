@@ -62,7 +62,6 @@ import { registerValidateCommands } from './commands/validate';
 import { registerAppCommands } from './commands/app';
 import { registerDeployCommands } from './commands/deploy';
 import { registerPipeCommands } from './commands/pipe';
-import { registerNodeCommands } from './commands/node';
 import { registerProfileCommands } from './commands/profile';
 import { disconnectAll, takeInterrupt } from './common';
 import { SDK_VERSION } from '../client/constants';
@@ -141,7 +140,6 @@ Run 'rocketride <command> --help' for details, e.g. 'rocketride app --help'.`,
 	registerStoreCommands(program);
 	registerAppCommands(program);
 	registerPipeCommands(program);
-	registerNodeCommands(program);
 	registerDeployCommands(program);
 	registerProfileCommands(program);
 	return program;

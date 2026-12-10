@@ -34,6 +34,7 @@ import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
 import { BillingApi } from './billing.js';
 import { CredentialsApi } from './credentials.js';
+import { DoorsApi } from './doors.js';
 import { DatabaseApi } from './database.js';
 import { DeployApi } from './deploy.js';
 import { LogApi } from './log.js';
@@ -48,6 +49,53 @@ const NO_AUTH_HINT =
 
 // Global counter for generating unique client IDs
 let clientId = 0;
+
+/** The first wait before a refused monitor restore is asked for again (R403); it doubles on each refusal. */
+const MONITOR_RESTORE_RETRY_FIRST_MS = 1000;
+
+/** The longest wait between two asks for a refused monitor restore (R403). */
+const MONITOR_RESTORE_RETRY_MAX_MS = 30_000;
+
+/** How many times a refused monitor restore is asked for again before the SDK gives up until the next login (R403): after 1, 2, 4, 8, 16 and 30 s. */
+const MONITOR_RESTORE_RETRY_ATTEMPTS = 6;
+
+/**
+ * The refusal codes that asking again cannot change (R403): the caller may not
+ * watch what the key names (TASK_PERMISSION_DENIED, F67: no such control, not
+ * the caller's, a team or org it may not watch, a missing task.monitor), the
+ * key names no registered run (TASK_NOT_REGISTERED), or the key itself is
+ * malformed (TASK_INVALID_ARGUMENT). Any other refusal is told from a passing
+ * failure only by the attempt limit. TASK_PERMISSION_DENIED counts only for a
+ * key whose token is a control id (MONITOR_CONTROL_KEY_PREFIX).
+ */
+const MONITOR_RESTORE_FINAL_CODES: ReadonlySet<string> = new Set(['TASK_PERMISSION_DENIED', 'TASK_NOT_REGISTERED', 'TASK_INVALID_ARGUMENT']);
+
+/**
+ * The registry string of a key whose token is a control id. Control ids are random and never reused,
+ * so a permission refusal for one never changes on that connection. Any other key (an address in the token
+ * slot, the wildcard, a project key) resolves afresh each time, and its permission refusal can pass: the run
+ * that answers may change, as when the caller's own run starts. Its refusal is asked for again within the
+ * attempt limit, then reported as one that ran out.
+ */
+const MONITOR_CONTROL_KEY_PREFIX = 't:=control/';
+
+/**
+ * Whether two monitor type lists hold the same types, in any order.
+ *
+ * @param a - One list.
+ * @param b - The other.
+ * @returns True when they hold the same types.
+ */
+function sameMonitorTypes(a: readonly string[], b: readonly string[]): boolean {
+	return a.length === b.length && a.every((type) => b.includes(type));
+}
+
+/** One key's pending restore retry (R403): its timer while it waits, which retry it is (1 to MONITOR_RESTORE_RETRY_ATTEMPTS), and the restore generation it belongs to. */
+interface MonitorRetry {
+	timer?: ReturnType<typeof setTimeout>;
+	attempt: number;
+	generation: number;
+}
 
 /** The refusal of the retired per-call `team` option (plan 11.1 B44); the server words it the same way. */
 const TEAM_OPTION_RETIRED = 'team= is retired: write a rooted address, @<team>/... or =team/<tid>/...';
@@ -620,6 +668,75 @@ export class RocketRideClient extends DAPClient {
 	/** Reference-counted monitor subscriptions: keyString → Map<eventType, refCount> */
 	private _monitorKeys = new Map<string, Map<string, number>>();
 
+	/**
+	 * Which addMonitor call each of a key's references belongs to, per type,
+	 * oldest first (F77): a removeMonitor gives up the oldest reference whose
+	 * add landed (the oldest of all only when none has), and a refused
+	 * addMonitor takes back only its own, if a remove has not already. So a
+	 * refusal takes back its own reference, never one a later add holds, and
+	 * a remove never strands one. keyString → type → call ids.
+	 */
+	private _monitorAdds = new Map<string, Map<string, number[]>>();
+
+	/** The addMonitor calls (in `_monitorAdds`) whose request was answered with success (F77). */
+	private _monitorAddsLanded = new Set<number>();
+
+	/** The last addMonitor call id (F77). */
+	private _monitorAddId = 0;
+
+	/**
+	 * The monitor keys whose restore the server refused after a login, each
+	 * waiting to be asked for again (R403): keyString → its retry. One entry
+	 * per key, so a key never has two retries; a retry whose entry is gone or
+	 * replaced stops.
+	 */
+	private _monitorRetries = new Map<string, MonitorRetry>();
+
+	/** Moved on by every monitor restore and every disconnect; a retry from an older one stops (R403). */
+	private _monitorRestoreGeneration = 0;
+
+	/**
+	 * The monitor session (R403): moved on by logout, the start of a login,
+	 * a detach and a replaced or lost transport. An answer counts only in
+	 * the session its request was sent in.
+	 */
+	private _monitorSession = 0;
+
+	/**
+	 * Whether the server accepted this monitor session's login: set when the auth is answered with
+	 * success, before the login replay, and cleared whenever the session ends (logout, the start of a
+	 * login, a detach, a lost or replaced transport). While it is clear, no monitor request goes out: an
+	 * explicit call records in the registry only, as it does while disconnected, and the next accepted
+	 * login's replay sends the set. The server ends an unauthenticated socket that sends one.
+	 */
+	private _monitorSessionLive = false;
+
+	/**
+	 * How many monitor requests each key has sent and not yet had answered in this session, of any kind:
+	 * an explicit call's (addMonitor, removeMonitor, clearAllMonitors), a restore, a retry or a resync.
+	 * When the count comes back to zero the key's requests have drained, and _monitorDrained checks it.
+	 */
+	private _monitorInFlight = new Map<string, number>();
+
+	/**
+	 * The keys that had two or more requests in flight together since they last drained, in this session.
+	 * The server may answer such requests in another order than it commits them, so at the drain the last
+	 * answered set is not trusted and the registry's set goes once (_monitorDrained).
+	 */
+	private _monitorOverlapped = new Set<string>();
+
+	/**
+	 * The type set of the last monitor request each key had answered with success in this session, of
+	 * any kind: what the server holds for the key, as far as the answers tell. A key with no entry holds
+	 * nothing; an answer that carried `[]` removes the entry.
+	 *
+	 * It records the last ANSWER, not the last commit: two requests for one key in flight together could
+	 * be committed in one order and answered in the other. So it is read only when the key's requests have
+	 * drained (_monitorDrained), and only when no two of them overlapped since the last drain: a lone
+	 * request's answer is its commit. After an overlap the drain does not trust it (_monitorOverlapped).
+	 */
+	private _monitorAcked = new Map<string, string[]>();
+
 	/** Lazily-created account API namespace. */
 	private _account?: AccountApi;
 
@@ -628,6 +745,9 @@ export class RocketRideClient extends DAPClient {
 
 	/** Lazily-created credentials API namespace. */
 	private _credentials?: CredentialsApi;
+
+	/** Lazily-created doors API namespace. */
+	private _doors?: DoorsApi;
 
 	/** Lazily-created database API namespace. */
 	private _database?: DatabaseApi;
@@ -805,6 +925,22 @@ export class RocketRideClient extends DAPClient {
 			}
 
 			const body = (response.body ?? {}) as unknown as ServerInfoResult;
+			// `version` is a string in every released type, and the server sends an OBJECT there:
+			// rocketlib.getVersion() returns { version, hash, stamp }. So the string is taken out
+			// of it and the object is kept whole under `build`. A server that sends a plain string
+			// is left alone and gets no `build`, which is what an older one does. Nothing invents a
+			// version: a probe without one stays without one, rather than reporting an empty string
+			// as though the server had answered.
+			const reported: unknown = body.version;
+			if (reported !== null && typeof reported === 'object') {
+				body.build = reported as ServerInfoResult['build'];
+				const inner = (reported as { version?: unknown }).version;
+				if (typeof inner === 'string') {
+					body.version = inner;
+				} else {
+					delete (body as { version?: unknown }).version;
+				}
+			}
 			// Resolve the endpoints HERE, where the probed URI is known, so
 			// consumers always receive absolute URLs and never branch on
 			// presence — a pre-endpoints server or an 'origin' sentinel both
@@ -991,6 +1127,21 @@ export class RocketRideClient extends DAPClient {
 		}
 	}
 
+	/**
+	 * A bound transport was replaced or discarded (attach to another endpoint,
+	 * a login's new endpoint, a discarded login, a disconnect): its monitor
+	 * restore retries go with it, so none asks on the transport that follows
+	 * (R403); the next login restores every monitor. Then the pending
+	 * requests on the old transport are failed, as before.
+	 *
+	 * @param epoch - The invalidated transport epoch.
+	 * @param reason - Why it was invalidated.
+	 */
+	protected _onTransportEpochInvalidated(epoch: number, reason: Error): void {
+		this._endMonitorSession();
+		super._onTransportEpochInvalidated(epoch, reason);
+	}
+
 	private async _discardTransport(transport?: TransportWebSocket, reason = 'Transport discarded'): Promise<void> {
 		if (!transport) return;
 		if (this._transport === transport) {
@@ -1030,8 +1181,8 @@ export class RocketRideClient extends DAPClient {
 		operation.onConnectedPublished = true;
 		const connectionInfo = operation.endpoint;
 		// The SDK's own sessions first (the monitors have been asked for
-		// again by now; one the server refused is reported and stays
-		// unsubscribed until the next login): a DVR session reads the disk
+		// again by now; one the server refused is reported and asked for
+		// again in the background, R403): a DVR session reads the disk
 		// for what was recorded while the connection was down. A listener's
 		// failure never reaches the login or the next listener, and neither
 		// does a failure to report it (the debug channel ends in the
@@ -1086,6 +1237,8 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	private async _runLoginOperation(operation: LoginLifecycleOperation, priorCleanup: Promise<void>, timeout?: number): Promise<void> {
+		// A login is a new monitor session: the old one's retries and reconciles end, and its replay restores every monitor (R403)
+		this._endMonitorSession();
 		try {
 			await priorCleanup;
 			this._assertCurrentOperation(operation);
@@ -1109,6 +1262,8 @@ export class RocketRideClient extends DAPClient {
 			}
 
 			const result = response.body as unknown as ConnectResult;
+			// The server accepted the login: monitor requests may go out again, the replay's first
+			this._monitorSessionLive = true;
 			await this._resubscribeAllMonitors(operation);
 			this._assertCurrentOperation(operation);
 
@@ -1331,6 +1486,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	private async _detach(deauthenticate: boolean): Promise<void> {
 		this._clearReconnectTimer();
+		this._endMonitorSession();
 		const operation = this._lifecycleOperation;
 		const ownerGeneration = this._lifecycleGeneration;
 		const inFlight = Boolean(operation && !operation.settled);
@@ -1394,6 +1550,8 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async logout(): Promise<void> {
 		this._clearReconnectTimer();
+		// No restore retry or reconcile may ask after the deauth (the server ends an unauthenticated socket that does) (R403)
+		this._endMonitorSession();
 		const operation = this._lifecycleOperation;
 		const endpoint = operation?.endpoint ?? this._uri;
 		const wasAuthenticated = this._authenticated;
@@ -1626,6 +1784,9 @@ export class RocketRideClient extends DAPClient {
 	 * `pipeline`, as on {@link use}): the server loads it from the app's
 	 * version exactly as a run does, and checks its connections, and records
 	 * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
+	 * A by-reference validate answers its diagnostics only (no `pipeline`,
+	 * `component` or `converted`): the pipe is the publisher's, not the caller's;
+	 * its text is the app's own file (`pipe`), read from the app's source.
 	 *
 	 * @param options.pipeline - Pipeline configuration to validate (XOR with app)
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
@@ -1782,7 +1943,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.useExisting - Attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
 	 * @param options.args - Command line arguments to pass to pipeline
 	 * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
-	 * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
+	 * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
 	 * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
 	 *
@@ -1814,7 +1975,7 @@ export class RocketRideClient extends DAPClient {
 			useExisting?: boolean;
 			args?: string[];
 			ttl?: number;
-			/** Pipeline trace level. When set, captures every lane write and invoke call in the response under '_trace'. */
+			/** Pipeline trace level. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field. */
 			pipelineTraceLevel?: PipelineTraceLevel;
 			/** Optional display name for the task (e.g. shown in dashboard). */
 			name?: string;
@@ -2218,22 +2379,31 @@ export class RocketRideClient extends DAPClient {
 	 * The control id is what terminate, restart, send and the status verbs
 	 * take. Use it to find a control another session started (the id a
 	 * `use()` or `submit()` returned stays valid across a restart).
-	 * Returns undefined if no task is currently running for the given project/source.
 	 *
 	 * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;
 	 * omit it to resolve your own dev run.
 	 *
+	 * THROWS when there is no such run, and when there is one the caller may
+	 * not see: the server resolves the run and checks `task.monitor` through
+	 * one path, so a missing run and a refused one both come back as an error
+	 * rather than as a value. There is no "not found" return to read -- a
+	 * successful answer always carries the control id.
+	 *
 	 * @param options.projectId - The project identifier.
 	 * @param options.source - The source component identifier.
 	 * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+	 * @returns The control id.
+	 * @throws CommandException - No such run, or one this caller may not monitor.
 	 */
-	async getTaskToken(options: { projectId: string; source: string; teamId?: string }): Promise<string | undefined> {
+	async getTaskToken(options: { projectId: string; source: string; teamId?: string }): Promise<string> {
 		const body = await this.call('rrext_get_token', {
 			projectId: options.projectId,
 			source: options.source,
 			...(options.teamId ? { teamId: options.teamId } : {}),
 		});
-		return body?.token as string | undefined;
+		// A successful answer always carries it: the server's handler returns the control id in the
+		// token slot, and a run it cannot resolve raises instead of answering without one.
+		return body.token as string;
 	}
 
 	/**
@@ -2246,7 +2416,12 @@ export class RocketRideClient extends DAPClient {
 	 * A run of another organization's published pipeline is refused: only the
 	 * publisher's organization reads a published pipeline's source.
 	 *
-	 * @returns The unresolved pipeline dict, or undefined if the task is not found.
+	 * THROWS when there is no such task, and when there is one the caller may not
+	 * see: the server resolves the control and checks `task.monitor` through one
+	 * path, so a missing task and a refused one both come back as an error.
+	 *
+	 * @returns The unresolved pipeline dict, or undefined when the control carries
+	 * no pipeline -- which is a control's state, not a lookup failure.
 	 */
 	async getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined> {
 		const body = await this.call('rrext_get_pipeline', undefined, { token });
@@ -2774,6 +2949,8 @@ export class RocketRideClient extends DAPClient {
 	 * then consults ``_desiredState`` to decide whether to reconnect.
 	 */
 	async onDisconnected(reason: string, hasError: boolean): Promise<void> {
+		// The next login restores every monitor, so no restore retry or reconcile outlives the connection (R403)
+		this._endMonitorSession();
 		const ownerGeneration = this._lifecycleGeneration;
 		const operation = this._lifecycleOperation;
 		if (operation && this._isCurrentOperation(operation) && !operation.cancellationReason) {
@@ -2833,28 +3010,49 @@ export class RocketRideClient extends DAPClient {
 			this._monitorKeys.set(keyStr, refCounts);
 		}
 
-		// Increment reference counts
+		// Increment reference counts, each one this call's own (F77)
+		const id = ++this._monitorAddId;
+		let owners = this._monitorAdds.get(keyStr);
+		if (!owners) {
+			owners = new Map();
+			this._monitorAdds.set(keyStr, owners);
+		}
 		for (const t of types) {
 			refCounts.set(t, (refCounts.get(t) ?? 0) + 1);
+			const held = owners.get(t);
+			if (held) held.push(id);
+			else owners.set(t, [id]);
 		}
 
-		// Send merged types to server — rollback on failure
+		// Send merged types to server at once — on failure, take back only this call's references. The types
+		// are this call's, taken now: a later call's change is its own request's
+		const sending = Array.from(refCounts.keys());
+		const session = this._monitorSession;
 		try {
-			await this._syncMonitor(key, refCounts);
+			const landed = await this._sendMonitor(keyStr, key, sending);
+			this._markMonitorAddLanded(keyStr, id);
+			// Landed in this session: the server holds this key's subscription now, so a pending restore retry has nothing left to do
+			if (landed) this._cancelMonitorRetry(keyStr);
+			this._monitorDrained(keyStr, key, session);
 		} catch (error) {
-			for (const t of types) {
-				const current = refCounts.get(t) ?? 0;
-				if (current <= 1) {
-					refCounts.delete(t);
-				} else {
-					refCounts.set(t, current - 1);
-				}
-			}
-			if (refCounts.size === 0) {
-				this._monitorKeys.delete(keyStr);
-			}
+			// Refused: the registry gives back only this call's references, and once the key's requests drain the
+			// server is brought to the registry's set if it holds another (a request that carried these types may land)
+			this._takeBackMonitorAdd(keyStr, types, id);
+			this._monitorDrained(keyStr, key, session);
 			throw error;
 		}
+	}
+
+	/**
+	 * Records that an addMonitor call's request was answered with success (F77), while the key still holds
+	 * one of its references: a removeMonitor then gives up such a reference before one still unanswered.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param id - The call's id.
+	 */
+	private _markMonitorAddLanded(keyStr: string, id: number): void {
+		const owners = this._monitorAdds.get(keyStr);
+		if (owners && Array.from(owners.values()).some((held) => held.includes(id))) this._monitorAddsLanded.add(id);
 	}
 
 	/**
@@ -2869,7 +3067,8 @@ export class RocketRideClient extends DAPClient {
 		const refCounts = this._monitorKeys.get(keyStr);
 		if (!refCounts) return;
 
-		// Decrement reference counts
+		// Decrement reference counts; each gives up the oldest reference whose add landed, or the oldest when none has (F77, N2)
+		const owners = this._monitorAdds.get(keyStr);
 		for (const t of types) {
 			const current = refCounts.get(t) ?? 0;
 			if (current <= 1) {
@@ -2877,15 +3076,92 @@ export class RocketRideClient extends DAPClient {
 			} else {
 				refCounts.set(t, current - 1);
 			}
+			const held = owners?.get(t);
+			if (held && held.length > 0) {
+				const at = Math.max(0, held.findIndex((id) => this._monitorAddsLanded.has(id)));
+				const [given] = held.splice(at, 1);
+				this._forgetMonitorAddIfUnheld(owners!, given);
+				if (held.length === 0) owners!.delete(t);
+			}
 		}
 
-		// Send merged types (or unsubscribe if empty)
-		await this._syncMonitor(key, refCounts);
+		const session = this._monitorSession;
+		try {
+			// Send merged types (or unsubscribe if empty) at once, as this call leaves them
+			const landed = await this._sendMonitor(keyStr, key, Array.from(refCounts.keys()));
+			// The sync landed in this session, or nothing is left to restore: a pending restore retry has nothing left to do
+			if (landed || refCounts.size === 0) this._cancelMonitorRetry(keyStr);
+		} finally {
+			// Clean up empty keys, refused or not (N3): the map this call changed, not one a clear and a later
+			// add put in its place. A refused remove keeps its local change; once the key's requests drain, the
+			// server is brought to it
+			if (refCounts.size === 0 && this._monitorKeys.get(keyStr) === refCounts) {
+				this._monitorKeys.delete(keyStr);
+				this._dropMonitorAdds(keyStr);
+			}
+			this._monitorDrained(keyStr, key, session);
+		}
+	}
 
-		// Clean up empty keys
+	/**
+	 * Forgets that an add call landed once the key holds none of its references (F77).
+	 *
+	 * @param owners - The key's owners, by type.
+	 * @param id - The call's id.
+	 */
+	private _forgetMonitorAddIfUnheld(owners: Map<string, number[]>, id: number | undefined): void {
+		if (id === undefined) return;
+		if (!Array.from(owners.values()).some((held) => held.includes(id))) this._monitorAddsLanded.delete(id);
+	}
+
+	/**
+	 * Drops a key's owner lists, and the landed marks of the calls in them (F77).
+	 *
+	 * @param keyStr - The key's registry string.
+	 */
+	private _dropMonitorAdds(keyStr: string): void {
+		const owners = this._monitorAdds.get(keyStr);
+		if (!owners) return;
+		for (const held of owners.values()) for (const id of held) this._monitorAddsLanded.delete(id);
+		this._monitorAdds.delete(keyStr);
+	}
+
+	/**
+	 * Takes back a refused addMonitor call's references (F77): for each type,
+	 * only if the key still holds that call's reference. A removeMonitor since
+	 * may have given it up, and then a later add's reference stays. A key left
+	 * with no type is dropped.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param types - The types the call added.
+	 * @param id - The call's id.
+	 * @returns True when it took back a reference.
+	 */
+	private _takeBackMonitorAdd(keyStr: string, types: string[], id: number): boolean {
+		const refCounts = this._monitorKeys.get(keyStr);
+		const owners = this._monitorAdds.get(keyStr);
+		if (!refCounts || !owners) return false;
+		let tookBack = false;
+		for (const t of types) {
+			const held = owners.get(t);
+			const at = held ? held.indexOf(id) : -1;
+			if (!held || at < 0) continue;
+			tookBack = true;
+			held.splice(at, 1);
+			if (held.length === 0) owners.delete(t);
+			const current = refCounts.get(t) ?? 0;
+			if (current <= 1) {
+				refCounts.delete(t);
+			} else {
+				refCounts.set(t, current - 1);
+			}
+		}
+		this._monitorAddsLanded.delete(id);
 		if (refCounts.size === 0) {
 			this._monitorKeys.delete(keyStr);
+			this._dropMonitorAdds(keyStr);
 		}
+		return tookBack;
 	}
 
 	/**
@@ -2896,18 +3172,33 @@ export class RocketRideClient extends DAPClient {
 	 * shell when an app unmounts so the next app starts with a clean slate.
 	 */
 	async clearAllMonitors(): Promise<void> {
-		const emptyMap = new Map<string, number>();
-		for (const [keyStr] of this._monitorKeys) {
+		this._cancelMonitorRetries();
+		// The map is emptied before the first request (R403). A key added while the clear is under way is not
+		// cleared by it, whether or not the clear held it before: when the loop reaches a key that is back in
+		// the registry, the add (or a remove after it) sent its own request with the key's set, so the clear
+		// skips it, and that request's answer drains the key. A key re-added and removed again before the loop
+		// reaches it is gone, and gets []
+		const keys = Array.from(this._monitorKeys.keys());
+		this._monitorKeys.clear();
+		this._monitorAdds.clear();
+		this._monitorAddsLanded.clear();
+		// The clear stops once its session ends (logout, a new login, a detach, a lost transport): a
+		// monitor request after a deauth would have the server close the socket, and a deauth already
+		// drops every monitor on the server
+		const session = this._monitorSession;
+		for (const keyStr of keys) {
+			if (session !== this._monitorSession) break;
+			if (this._monitorKeys.has(keyStr)) continue;
 			const key = this._monitorStringToKey(keyStr);
 			if (key) {
 				try {
-					await this._syncMonitor(key, emptyMap);
+					await this._sendMonitor(keyStr, key, []);
 				} catch {
-					// Best-effort — server may have already cleared
+					// Best-effort — server may have already cleared; the drain below follows a refusal up
 				}
+				this._monitorDrained(keyStr, key, session);
 			}
 		}
-		this._monitorKeys.clear();
 	}
 
 	/**
@@ -2924,15 +3215,154 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
-	 * Send the merged type list for a monitor key to the server.
+	 * Sends one monitor request for a key, of any kind (an explicit call's, a restore, a retry or a resync),
+	 * and counts it in flight until it is answered (_monitorInFlight). Answered with success in the
+	 * session it was sent in, its set becomes the key's last answered set (_monitorAcked). The caller makes
+	 * its own registry change for the answer, then calls _monitorDrained.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param key - The key.
+	 * @param types - The types to send, as the caller took them.
+	 * @returns True when it was sent and answered with success in the session it was sent in; its refusal is thrown.
 	 */
-	private async _syncMonitor(key: MonitorKey, refCounts: Map<string, number>): Promise<void> {
-		if (!this.isConnected()) return;
+	private async _sendMonitor(keyStr: string, key: MonitorKey, types: string[]): Promise<boolean> {
+		if (!this._monitorRequestsGo()) return false;
+		const session = this._monitorSession;
+		const inFlight = (this._monitorInFlight.get(keyStr) ?? 0) + 1;
+		this._monitorInFlight.set(keyStr, inFlight);
+		if (inFlight > 1) this._monitorOverlapped.add(keyStr);
+		try {
+			await this._syncMonitor(key, types);
+		} finally {
+			if (session === this._monitorSession) {
+				const left = (this._monitorInFlight.get(keyStr) ?? 0) - 1;
+				if (left > 0) this._monitorInFlight.set(keyStr, left);
+				else this._monitorInFlight.delete(keyStr);
+			}
+		}
+		if (session !== this._monitorSession) return false;
+		if (types.length > 0) this._monitorAcked.set(keyStr, types);
+		else this._monitorAcked.delete(keyStr);
+		return true;
+	}
 
-		const mergedTypes = Array.from(refCounts.keys());
+	/**
+	 * The one rule that keeps the server in step with the registry. Once the last request in flight for a
+	 * key is answered, with success or refused (an explicit call's, a restore, a retry or a resync alike),
+	 * and the set the server last answered for the key (_monitorAcked) is not the registry's set, the
+	 * registry's set goes once more (_resyncMonitor). That send is a request for the key too, so its own
+	 * answer drains the key and is checked the same way.
+	 *
+	 * When two or more requests for the key were in flight together since it was last drained, the
+	 * registry's set goes once even if the last answered set matches it: the server may answer overlapping
+	 * requests in another order than it commits them (_monitorOverlapped). The resync alone overlaps
+	 * nothing, so its own answer gets the plain check, and the rule ends.
+	 *
+	 * Otherwise nothing goes out while the session has moved on or no login is accepted (the next login
+	 * replays the registry), while another request for the key is unanswered (its answer drains the key),
+	 * or when the answer being handled is the server refusing this very set to a restore, a retry or a
+	 * resync: asking again at once cannot help, and a retry, if one is due, asks later. A request the server
+	 * never answers holds its key's drain until the session ends; a requestTimeout bounds that wait.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param key - The key.
+	 * @param session - The monitor session the answered request was sent in.
+	 * @param refused - The set a refused restore, retry or resync carried, when that refusal is the answer handled.
+	 */
+	private _monitorDrained(keyStr: string, key: MonitorKey, session: number, refused?: string[]): void {
+		if (session !== this._monitorSession || !this._monitorRequestsGo()) return;
+		if ((this._monitorInFlight.get(keyStr) ?? 0) > 0) return;
+		const current = this._monitorKeys.get(keyStr);
+		const want = current ? Array.from(current.keys()) : [];
+		// Requests that overlapped may have been answered in another order than the server committed them, so
+		// the last answer need not be what the server holds: the registry's set goes once, whatever it says
+		if (!this._monitorOverlapped.delete(keyStr)) {
+			if (sameMonitorTypes(want, this._monitorAcked.get(keyStr) ?? [])) return;
+			if (refused && sameMonitorTypes(want, refused)) return;
+		}
+		// The target is the one the registry entry names, not the caller's key object, which it may have changed since
+		void this._resyncMonitor(keyStr, this._monitorStringToKey(keyStr) ?? key, want);
+	}
+
+	/**
+	 * Sends the registry's set for a key whose requests drained while the server held another
+	 * (_monitorDrained). It is sent at once, so it is in flight before anything else can drain the key,
+	 * and its answer drains the key again. A refusal is reported once; the same set is not asked for again
+	 * (a later change of the key's set is). It never rejects.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param key - The key.
+	 * @param types - The registry's set, as _monitorDrained read it.
+	 */
+	private async _resyncMonitor(keyStr: string, key: MonitorKey, types: string[]): Promise<void> {
+		const session = this._monitorSession;
+		try {
+			await this._sendMonitor(keyStr, key, types);
+		} catch (error) {
+			if (session !== this._monitorSession) return;
+			this._reportMonitorRestore(`Monitor ${keyStr} was not reconciled: ${error}; it is not asked for again`);
+			this._monitorDrained(keyStr, key, session, types);
+			return;
+		}
+		// Landed alone with the set the registry still holds: the server holds it, so a restore retry pending for the
+		// key has nothing left to do. Not when the registry moved on meanwhile, or another request overlapped it
+		// (the server may hold another set, and the drain below follows up; the retry stays as the fallback)
+		if (session === this._monitorSession && (this._monitorInFlight.get(keyStr) ?? 0) === 0 && !this._monitorOverlapped.has(keyStr)) {
+			const current = this._monitorKeys.get(keyStr);
+			if (sameMonitorTypes(types, current ? Array.from(current.keys()) : [])) this._cancelMonitorRetry(keyStr);
+		}
+		this._monitorDrained(keyStr, key, session);
+	}
+
+	/**
+	 * Whether a refused restore or retry for a key is moot, because a newer update for the key owns it: a
+	 * clear or remove dropped the key from the registry meanwhile, or another request landed the
+	 * registry's set (the key's last answered set is the registry's).
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @returns True when the refusal is moot.
+	 */
+	private _monitorRefusalMoot(keyStr: string): boolean {
+		const current = this._monitorKeys.get(keyStr);
+		return !current || current.size === 0 || sameMonitorTypes(Array.from(current.keys()), this._monitorAcked.get(keyStr) ?? []);
+	}
+
+	/**
+	 * Ends the monitor session (R403): its restore retries end, and what it counted in flight and last
+	 * answered starts again (a deauth drops every monitor on the server, and the next login replays the
+	 * registry). A request of the ended session that is answered later neither counts nor drains its key.
+	 * For logout, the start of a login, a detach and a replaced or lost transport; not for clearAllMonitors.
+	 */
+	private _endMonitorSession(): void {
+		this._monitorSession++;
+		this._monitorSessionLive = false;
+		this._monitorInFlight.clear();
+		this._monitorOverlapped.clear();
+		this._monitorAcked.clear();
+		this._cancelMonitorRetries();
+	}
+
+	/**
+	 * Whether a monitor request may go out now: connected, and the server accepted this session's login.
+	 *
+	 * @returns True when it may.
+	 */
+	private _monitorRequestsGo(): boolean {
+		return this.isConnected() && this._monitorSessionLive;
+	}
+
+	/**
+	 * Send a type list for a monitor key to the server.
+	 *
+	 * @param key - The key.
+	 * @param mergedTypes - The types, as the caller took them.
+	 */
+	private async _syncMonitor(key: MonitorKey, mergedTypes: string[]): Promise<void> {
+		// Nothing goes out unless connected and the server accepted this session's login
+		if (!this._monitorRequestsGo()) return;
 
 		if ('token' in key) {
-			await this.call('rrext_monitor', { types: mergedTypes }, { token: key.token });
+			await this._callMonitor({ types: mergedTypes }, key.token);
 		} else {
 			const args: Record<string, unknown> = {
 				projectId: key.projectId,
@@ -2954,29 +3384,219 @@ export class RocketRideClient extends DAPClient {
 			if (key.version !== undefined) {
 				args.version = key.version;
 			}
-			await this.call('rrext_monitor', args);
+			await this._callMonitor(args);
 		}
+	}
+
+	/**
+	 * Sends one rrext_monitor request the way call() does, but checks the monitor session once more after the
+	 * trace callback has run, right before the write. A trace callback that ends the session (a logout) must
+	 * not have the request go out after it: the server ends an unauthenticated socket that sends one. A
+	 * request that does not go out resolves without an answer; its session has ended, so nothing counts it.
+	 *
+	 * @param args - The request's arguments.
+	 * @param token - The task token, for a key that names one.
+	 * @throws CommandException if the server refuses it; `code` says why, when the server sends one.
+	 */
+	private async _callMonitor(args: Record<string, unknown>, token?: string): Promise<void> {
+		const session = this._monitorSession;
+		const message = this.buildRequest('rrext_monitor', { arguments: args, token });
+		this._onTrace?.(TraceType.Request, redactProtocolMessage(message));
+		if (session !== this._monitorSession || !this._monitorRequestsGo()) return;
+		const response = await this.request(message);
+		if (response.success === false) {
+			this._onTrace?.(TraceType.Error, redactProtocolMessage(response));
+			throw new CommandException({ ...response, message: response.message || 'rrext_monitor failed' });
+		}
+		this._onTrace?.(TraceType.Success, redactProtocolMessage(response));
 	}
 
 	/**
 	 * Replay all active monitor subscriptions to the server.
 	 * Called automatically after reconnection.
+	 *
+	 * A restore the server refuses is reported on the debug channel as a
+	 * failure and asked for again in the background (R403), so the key does
+	 * not stay without live events until the next login: at most
+	 * MONITOR_RESTORE_RETRY_ATTEMPTS times, and not at all when the refusal
+	 * says asking again cannot help (MONITOR_RESTORE_FINAL_CODES). This
+	 * restore replaces every retry an earlier connection left, and stops
+	 * before its next key once it is superseded (clearAllMonitors, logout, a
+	 * disconnect, a replaced transport or a newer restore), so it never
+	 * subscribes a key again after the registry was cleared. Each answer
+	 * drains its key (_monitorDrained); a refusal is moot when another request
+	 * for the key landed the registry's set meanwhile (_monitorRefusalMoot).
 	 */
 	private async _resubscribeAllMonitors(operation: LoginLifecycleOperation): Promise<void> {
-		for (const [keyStr, refCounts] of this._monitorKeys) {
+		this._cancelMonitorRetries();
+		const generation = this._monitorRestoreGeneration;
+		for (const keyStr of Array.from(this._monitorKeys.keys())) {
 			this._assertCurrentOperation(operation);
-			if (refCounts.size === 0) continue;
+			if (generation !== this._monitorRestoreGeneration) return;
 			const key = this._monitorStringToKey(keyStr);
-			if (key) {
-				try {
-					await this._syncMonitor(key, refCounts);
-				} catch (error) {
-					this._assertCurrentOperation(operation);
-					this.debugMessage(`Failed to resubscribe monitor ${keyStr}: ${error}`);
-				}
+			const current = this._monitorKeys.get(keyStr);
+			if (!key || !current || current.size === 0) continue;
+			const session = this._monitorSession;
+			const types = Array.from(current.keys());
+			try {
+				await this._sendMonitor(keyStr, key, types);
+				this._monitorDrained(keyStr, key, session);
+			} catch (error) {
 				this._assertCurrentOperation(operation);
+				if (session === this._monitorSession) {
+					if (this._monitorRefusalMoot(keyStr)) this._reportMonitorOwned(keyStr, error);
+					else if (generation === this._monitorRestoreGeneration && this._monitorRestoreRefused(keyStr, error, 0)) {
+						this._scheduleMonitorRetry(keyStr, MONITOR_RESTORE_RETRY_FIRST_MS, 1, generation);
+					}
+					this._monitorDrained(keyStr, key, session, types);
+				}
 			}
+			this._assertCurrentOperation(operation);
 		}
+	}
+
+	/**
+	 * Reports a refused monitor restore on the debug channel and says whether
+	 * to ask again (R403). Not when the refusal's code says asking again
+	 * cannot help (MONITOR_RESTORE_FINAL_CODES), and not after the last of
+	 * MONITOR_RESTORE_RETRY_ATTEMPTS retries; either is reported once, as
+	 * giving up until the next login.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param error - The refusal.
+	 * @param attempt - Which retry was refused: 0 for the restore itself.
+	 * @returns True when the key is to be asked for again.
+	 */
+	private _monitorRestoreRefused(keyStr: string, error: unknown, attempt: number): boolean {
+		const code = (error as { code?: unknown } | null)?.code;
+		if (typeof code === 'string' && MONITOR_RESTORE_FINAL_CODES.has(code) && (code !== 'TASK_PERMISSION_DENIED' || keyStr.startsWith(MONITOR_CONTROL_KEY_PREFIX))) {
+			this._reportMonitorRestore(`Monitor ${keyStr} was not restored: ${error}; asking again cannot help (${code}), so it waits for the next login`);
+			return false;
+		}
+		if (attempt >= MONITOR_RESTORE_RETRY_ATTEMPTS) {
+			this._reportMonitorRestore(`Monitor ${keyStr} was not restored after ${attempt} attempts: ${error}; giving up until the next login`);
+			return false;
+		}
+		this._reportMonitorRestore(`Monitor ${keyStr} was not restored: ${error}; asking again in ${this._monitorRetryDelay(attempt + 1) / 1000} s`);
+		return true;
+	}
+
+	/**
+	 * The wait before a retry of a refused monitor restore: 1 s, doubling, at most MONITOR_RESTORE_RETRY_MAX_MS.
+	 *
+	 * @param attempt - Which retry (1 for the first).
+	 * @returns The wait, in ms.
+	 */
+	private _monitorRetryDelay(attempt: number): number {
+		return Math.min(MONITOR_RESTORE_RETRY_FIRST_MS * 2 ** (attempt - 1), MONITOR_RESTORE_RETRY_MAX_MS);
+	}
+
+	/**
+	 * Reports a refused restore or retry that another request for the key overtook: it landed the registry's
+	 * set meanwhile and owns the key, so the refusal is not asked for again.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param error - The refusal.
+	 */
+	private _reportMonitorOwned(keyStr: string, error: unknown): void {
+		this._reportMonitorRestore(`Monitor ${keyStr} was not restored: ${error}; a newer update for it went out meanwhile and owns it, so it is not asked for again`);
+	}
+
+	/**
+	 * Says one line about a monitor restore on the debug channel. A caller's
+	 * debug callback that throws must not end a retry (R403), so its failure
+	 * is caught here and goes no further.
+	 *
+	 * @param message - The line.
+	 */
+	private _reportMonitorRestore(message: string): void {
+		try {
+			this.debugMessage(message);
+		} catch {
+			// The caller's own debug callback failed; the restore goes on without its report
+		}
+	}
+
+	/**
+	 * Asks for a refused monitor restore again after a wait (R403). Replaces
+	 * any retry the key already has, so one key never has two; a retry from
+	 * an older restore generation neither replaces nor cancels anything.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param delay - The wait, in ms.
+	 * @param attempt - Which retry this is (1 for the first).
+	 * @param generation - The restore generation the retry belongs to.
+	 */
+	private _scheduleMonitorRetry(keyStr: string, delay: number, attempt: number, generation: number): void {
+		if (generation !== this._monitorRestoreGeneration) return;
+		this._cancelMonitorRetry(keyStr);
+		const retry: MonitorRetry = { attempt, generation };
+		retry.timer = setTimeout(() => {
+			retry.timer = undefined;
+			void this._retryMonitorRestore(keyStr, retry);
+		}, delay);
+		this._monitorRetries.set(keyStr, retry);
+	}
+
+	/**
+	 * One retry of a refused monitor restore. It stops when its entry was
+	 * cancelled or replaced, when a newer restore, clearAllMonitors or the
+	 * end of the session (logout, a new login, a detach, a lost or replaced
+	 * transport) moved the generation on, when the key was dropped, or when
+	 * the connection is gone. Its answer drains the key (_monitorDrained); a
+	 * refusal is moot when another request for the key landed the registry's
+	 * set meanwhile (_monitorRefusalMoot). A refusal of its own is reported and, unless _monitorRestoreRefused
+	 * gives up, asked for again after the next wait. It never rejects.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param retry - The retry's entry, as `_monitorRetries` held it when it was scheduled.
+	 */
+	private async _retryMonitorRestore(keyStr: string, retry: MonitorRetry): Promise<void> {
+		const live = (): boolean => this._monitorRetries.get(keyStr) === retry && retry.generation === this._monitorRestoreGeneration;
+		const key = this._monitorStringToKey(keyStr);
+		const current = this._monitorKeys.get(keyStr);
+		if (!live() || !key || !current || current.size === 0 || !this.isConnected()) {
+			if (this._monitorRetries.get(keyStr) === retry) this._monitorRetries.delete(keyStr);
+			return;
+		}
+		const session = this._monitorSession;
+		const types = Array.from(current.keys());
+		try {
+			await this._sendMonitor(keyStr, key, types);
+			if (live()) {
+				this._monitorRetries.delete(keyStr);
+				this._reportMonitorRestore(`Monitor ${keyStr} restored on a retry`);
+			}
+			this._monitorDrained(keyStr, key, session);
+		} catch (error) {
+			// Still this key's current retry: not replaced, cancelled, or ended with its restore generation
+			const current = live();
+			if (this._monitorRetries.get(keyStr) === retry) this._monitorRetries.delete(keyStr);
+			if (session !== this._monitorSession) return;
+			if (this._monitorRefusalMoot(keyStr)) this._reportMonitorOwned(keyStr, error);
+			else if (current && this._monitorRestoreRefused(keyStr, error, retry.attempt)) {
+				this._scheduleMonitorRetry(keyStr, this._monitorRetryDelay(retry.attempt + 1), retry.attempt + 1, retry.generation);
+			}
+			this._monitorDrained(keyStr, key, session, types);
+		}
+	}
+
+	/**
+	 * Ends one key's restore retry, if it has one.
+	 *
+	 * @param keyStr - The key's registry string.
+	 */
+	private _cancelMonitorRetry(keyStr: string): void {
+		const retry = this._monitorRetries.get(keyStr);
+		if (!retry) return;
+		if (retry.timer !== undefined) clearTimeout(retry.timer);
+		this._monitorRetries.delete(keyStr);
+	}
+
+	/** Ends every restore retry and moves the generation on, so a retry already asking stops when its answer comes. */
+	private _cancelMonitorRetries(): void {
+		this._monitorRestoreGeneration++;
+		for (const keyStr of Array.from(this._monitorRetries.keys())) this._cancelMonitorRetry(keyStr);
 	}
 
 	/**
@@ -3321,14 +3941,25 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
-	 * Delete a file.
+	 * Delete a file; with `options.ifVersion`, only while it is at that version.
 	 *
 	 * @param path - Relative path within the account store
-	 * @throws Error if file does not exist or delete fails
+	 * @param options - `ifVersion`: a version {@link fsReadJsonVersioned}
+	 *   returned. The server then deletes the file only while it is still at
+	 *   that version (a file that is gone is a mismatch too). On S3 the version
+	 *   is checked and then the file deleted, not in one atomic step: a writer
+	 *   that replaces the file between the two can have its file deleted. The
+	 *   version is an OPAQUE string: compare it for equality only, never parse
+	 *   it. A server that predates versions ignores it and deletes
+	 *   unconditionally.
+	 * @throws CommandException if the file does not exist or the delete fails;
+	 *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
+	 *   or gone (the refused attempt deleted nothing)
 	 */
-	async fsDelete(path: string): Promise<void> {
+	async fsDelete(path: string, options?: { ifVersion?: string }): Promise<void> {
 		this.validateStorePath(path);
-		await this.call('rrext_store', { subcommand: 'fs_delete', path });
+		const ifVersion = options?.ifVersion;
+		await this.call('rrext_store', ifVersion === undefined ? { subcommand: 'fs_delete', path } : { subcommand: 'fs_delete', path, ifVersion });
 	}
 
 	/**
@@ -3750,6 +4381,34 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
+	 * Read a JSON file with the version of exactly what was read.
+	 *
+	 * ONE round trip, like {@link fsReadJson}. Pass the version back as
+	 * `ifVersion` to {@link fsWriteJson} / {@link fsWriteJsonVersioned} (or
+	 * {@link fsDelete}) to have the server refuse the write when another
+	 * writer changed the file in between.
+	 *
+	 * The version is an OPAQUE string: whatever the server's storage backend
+	 * uses (an object store's ETag, a filesystem modification time). Compare
+	 * it for equality only and never parse it.
+	 *
+	 * @param path - Relative path within the account store
+	 * @returns The parsed value, and its version. The `version` KEY says
+	 *   whether the server has versions: a server that does always answers
+	 *   it (a string, or `null` when it has none to tell for this file), and
+	 *   a server that predates versions never does, so `version` is then
+	 *   absent (`'version' in result` is false). Absent means writes to that
+	 *   server are never conditional.
+	 */
+	async fsReadJsonVersioned<T = any>(path: string): Promise<{ value: T; version?: string | null }> {
+		this.validateStorePath(path);
+		const body = await this.call('rrext_store', { subcommand: 'fs_get_json', path, withVersion: true });
+		if (!body || !('version' in body)) return { value: body?.value as T };
+		const version = body.version;
+		return { value: body.value as T, version: typeof version === 'string' && version ? version : null };
+	}
+
+	/**
 	 * Write an object as JSON.
 	 *
 	 * ONE round trip (`fs_put_json`). The handle sequence this used to run —
@@ -3764,12 +4423,56 @@ export class RocketRideClient extends DAPClient {
 	 * documents (it always was — the object is serialised in full either
 	 * way). Large payloads still belong on the streaming handle API.
 	 *
+	 * `options.ifVersion` makes the write conditional, as for
+	 * {@link fsWriteJsonVersioned}, which also returns the file's new version.
+	 *
 	 * @param path - Relative path within the account store
 	 * @param obj - Any JSON-serialisable value
+	 * @param options - `ifVersion`: see {@link fsWriteJsonVersioned}
+	 * @throws CommandException when the write fails; `code` is
+	 *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
+	 *   (the refused attempt wrote nothing; an earlier request whose answer
+	 *   was lost, or on S3 an earlier attempt of the same call, may already
+	 *   have stored the bytes, and another writer may since have replaced them)
 	 */
-	async fsWriteJson(path: string, obj: any): Promise<void> {
+	async fsWriteJson(path: string, obj: any, options?: { ifVersion?: string | null }): Promise<void> {
+		await this.fsWriteJsonVersioned(path, obj, options);
+	}
+
+	/**
+	 * Write an object as JSON in ONE round trip and return the file's new version.
+	 *
+	 * @param path - Relative path within the account store
+	 * @param obj - Any JSON-serialisable value
+	 * @param options - `ifVersion`: left out (or undefined), the write
+	 *   replaces whatever is there, as {@link fsWriteJson} always has. A version
+	 *   string (as {@link fsReadJsonVersioned} returned it): only while the file
+	 *   is still at that version. `null`: only while no file is there. The
+	 *   server decides atomically (on a filesystem store, among the writers
+	 *   that take the store's lock, which the versioned calls do). The version
+	 *   is an OPAQUE string: compare it for equality only, never parse it.
+	 * @returns Three different answers:
+	 *   - a string: the file's new version;
+	 *   - `null`: the server has versions but none to tell for this write (an
+	 *     unconditional write, or a create whose bytes another writer replaced
+	 *     already or that could not be read back). A caller that conditions
+	 *     its next write reads the version first;
+	 *   - `undefined`: the server predates versions. It also ignored
+	 *     `ifVersion` and wrote unconditionally, so nothing written to it is
+	 *     conditional; a caller that must not overwrite reads before writing.
+	 * @throws CommandException when the write fails; `code` is
+	 *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
+	 *   (the refused attempt wrote nothing; an earlier request whose answer
+	 *   was lost, or on S3 an earlier attempt of the same call, may already
+	 *   have stored the bytes, and another writer may since have replaced them)
+	 */
+	async fsWriteJsonVersioned(path: string, obj: any, options?: { ifVersion?: string | null }): Promise<string | null | undefined> {
 		this.validateStorePath(path);
-		await this.call('rrext_store', { subcommand: 'fs_put_json', path, value: obj });
+		const ifVersion = options?.ifVersion;
+		const body = await this.call('rrext_store', ifVersion === undefined ? { subcommand: 'fs_put_json', path, value: obj } : { subcommand: 'fs_put_json', path, value: obj, ifVersion });
+		if (!body || !('version' in body)) return undefined;
+		const version = body.version;
+		return typeof version === 'string' && version ? version : null;
 	}
 
 	// ============================================================================
@@ -4200,6 +4903,23 @@ export class RocketRideClient extends DAPClient {
 			this._credentials = new CredentialsApi(this);
 		}
 		return this._credentials;
+	}
+
+	/**
+	 * Lazily-initialised doors API namespace: the on-demand Test of the
+	 * RocketRide cloud database nodes' doors, for the signed-in person.
+	 *
+	 * @example
+	 * ```typescript
+	 * const result = await client.doors.probe({ door: 'graph', scope: '@org', graph: 'rocketride' });
+	 * if (!result.ok) console.log(result.results?.find((row) => !row.ok)?.message);
+	 * ```
+	 */
+	get doors(): DoorsApi {
+		if (!this._doors) {
+			this._doors = new DoorsApi(this);
+		}
+		return this._doors;
 	}
 
 	/**

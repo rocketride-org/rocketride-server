@@ -167,7 +167,7 @@ async def test_on_receive_allows_auth_before_authentication():
 async def test_on_receive_rejects_non_auth_when_unauthenticated():
     """Any non-auth command before auth is rejected with an error and disconnect."""
     conn = _make_conn(authenticated=False)
-    await TaskConn.on_receive(conn, {'type': 'request', 'command': 'launch'})
+    await TaskConn.on_receive(conn, {'type': 'request', 'command': 'execute'})
 
     conn.build_error.assert_called_once()
     args, _ = conn.build_error.call_args
@@ -181,7 +181,7 @@ async def test_on_receive_increments_inbound_counter_and_activity():
     """Every received message updates `_messages_in` and `_last_activity`."""
     conn = _make_conn(authenticated=False)
     before = conn._messages_in
-    await TaskConn.on_receive(conn, {'type': 'request', 'command': 'launch'})
+    await TaskConn.on_receive(conn, {'type': 'request', 'command': 'execute'})
     assert conn._messages_in == before + 1
     assert conn._last_activity > 0
 
@@ -193,6 +193,30 @@ async def test_on_receive_handles_none_message():
     await TaskConn.on_receive(conn, None)
     # Empty dict -> type != 'request' -> falls to !authenticated branch.
     conn.build_error.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_on_receive_refuses_launch_as_an_unsupported_command():
+    """The DAP ``launch`` command is gone (R7): it is answered as any unknown command, and nothing starts."""
+    server = MagicMock()
+    server.start_task = AsyncMock()
+    conn = _make_conn(account_info=_make_account_info(), server=server)
+    request = {
+        'type': 'request',
+        'command': 'launch',
+        'seq': 7,
+        'arguments': {'pipeline': {'schema': 2, 'components': []}},
+    }
+
+    assert not hasattr(TaskConn, 'on_launch')
+    await TaskConn.on_receive(conn, request)
+
+    # TaskConn.on_command answers it with an error naming the command; the connection stays open
+    conn.build_error.assert_called_once_with(request, 'Unsupported command: launch')
+    conn._transport.send.assert_awaited_once()
+    assert conn._transport.send.await_args.args[0]['success'] is False
+    conn._transport.disconnect.assert_not_called()
+    server.start_task.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -406,18 +430,18 @@ def test_has_permission_returns_false_without_account_info(monkeypatch):
     """An unauthenticated connection lacks all permissions."""
     conn = _make_conn(authenticated=False)
     assert conn.has_permission('task.control') is False
-    assert conn.has_permission(['task.control', 'task.debug']) is False
+    assert conn.has_permission(['task.control', 'task.data']) is False
 
 
 def test_has_permission_resolves_team_permissions(monkeypatch):
     """has_permission delegates to ``resolve_team_permissions`` and matches any granted perm."""
     from ai.modules.task import task_conn as tc_mod
 
-    monkeypatch.setattr(tc_mod, 'resolve_team_permissions', lambda info, team: {'task.control', 'task.debug'})
+    monkeypatch.setattr(tc_mod, 'resolve_team_permissions', lambda info, team: {'task.control', 'task.data'})
 
     conn = _make_conn(account_info=_make_account_info())
     assert conn.has_permission('task.control') is True
-    assert conn.has_permission(['task.monitor', 'task.debug']) is True
+    assert conn.has_permission(['task.monitor', 'task.data']) is True
     assert conn.has_permission('task.admin') is False
 
 
@@ -606,7 +630,7 @@ def test_verify_plans_returns_true_when_validation_succeeds(monkeypatch):
     monkeypatch.setattr(tc_mod, 'AccountPipelineValidation', lambda: fake_validator)
 
     conn = _make_conn()
-    assert conn.verify_plans(_make_account_info(), {'source': 's', 'components': []}) is True
+    assert conn.verify_plans(_make_account_info(), {'schema': 2, 'source': 's', 'components': []}) is True
 
 
 def test_verify_plans_raises_when_validation_fails(monkeypatch):

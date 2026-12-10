@@ -11,6 +11,40 @@ ALLOWED_ENV_PREFIX = 'ROCKETRIDE_'
 # A ``${NAME}`` placeholder in the serialized pipeline
 PLACEHOLDER = re.compile(r'\$\{([^}]+)\}')
 
+#: The pipeline format marker: every pipeline document carries it as its root ``schema``.
+PIPELINE_FORMAT_SCHEMA = 2
+
+#: The refusal of a pipeline in hand (validate, start, publish) without the marker.
+FORMAT_MARKER_MISSING = 'This pipeline was saved without its format marker: add "schema": 2 to the pipeline'
+
+#: The refusal of a registry version's start without the marker.
+FORMAT_MARKER_MISSING_VERSION = (
+    'This pipeline version was saved without its format marker: add "schema": 2 to the pipeline and publish it again'
+)
+
+
+def format_marker_problem(pipeline: Any, version: bool = False) -> Optional[str]:  # noqa: ANN401
+    """
+    Why a pipeline cannot be taken for its format, or None when it carries the marker.
+
+    The marker is the root ``schema`` member, exactly the number
+    :data:`PIPELINE_FORMAT_SCHEMA` (a bool is no number here). A pipeline
+    without it was saved in an older format, which the server no longer
+    reads.
+
+    Args:
+        pipeline: The pipeline document (flat: the root holds ``components``).
+        version: The pipeline is a registry version being started, whose
+            refusal says to publish again.
+
+    Returns:
+        The refusal sentence, or None.
+    """
+    marker = pipeline.get('schema') if isinstance(pipeline, dict) else None
+    if type(marker) is int and marker == PIPELINE_FORMAT_SCHEMA:
+        return None
+    return FORMAT_MARKER_MISSING_VERSION if version else FORMAT_MARKER_MISSING
+
 
 class MultipleSourcesError(ValueError):
     """Source inference requires an explicit choice between multiple source components."""
@@ -183,7 +217,7 @@ def engine_env_macro_errors(pipeline: Dict[str, Any]) -> list:
     The engine expands every string of a task's JSON, so a value starting with ``$ENV[NAME]`` would become
     the task process's value of NAME: on a hosted engine, whatever the platform left in a task's
     environment. Keys and values are both read, at any depth, in the whole pipeline (components, their
-    config and secure parameters, and the pipeline's own fields), each named by its component and path,
+    config, and the pipeline's own fields), each named by its component and path,
     never by its text: a key that holds the macro is named ``<key N>`` (its 0-based position in its
     mapping), in its own entry and in the path of everything under it.
 
@@ -232,6 +266,53 @@ def references_env(pipeline: Dict[str, Any]) -> bool:
     return any(name.startswith(ALLOWED_ENV_PREFIX) for name in PLACEHOLDER.findall(json.dumps(pipeline)))
 
 
+def _json_kind(value: Any) -> str:  # noqa: ANN401
+    """What a JSON value is, as a sentence names it (``null``, an array, a string, a number, a boolean)."""
+    if value is None:
+        return 'null'
+    if isinstance(value, bool):
+        return 'a boolean'
+    if isinstance(value, (int, float)):
+        return 'a number'
+    if isinstance(value, str):
+        return 'a string'
+    if isinstance(value, list):
+        return 'an array'
+    return 'an object' if isinstance(value, dict) else type(value).__name__
+
+
+def component_config(component: Any, position: int) -> Dict[str, Any]:  # noqa: ANN401
+    """
+    A pipeline component's ``config``: the object it holds, or an empty one when it has none or holds ``null``.
+
+    ``null`` reads as empty here, as the validator's own config check (``cmd_misc``) reads it, so the source
+    search passes over it; the engine's validate, which every validate and every start runs, then refuses a
+    component whose config is not an object, naming it. Any other value that is not an object is malformed,
+    and is refused here.
+
+    Args:
+        component: One entry of the pipeline's ``components``.
+        position: The entry's place in that list, counted from 1, which names a component with no id.
+
+    Returns:
+        The component's config object.
+
+    Raises:
+        ValueError: The component is not an object, or its ``config`` is neither an object nor ``null``. The
+            sentence names the component, never a value of its config.
+    """
+    if not isinstance(component, dict):
+        raise ValueError(f'Pipeline component {position} must be an object, not {_json_kind(component)}')
+    config = component.get('config')
+    if config is None:
+        return {}
+    if not isinstance(config, dict):
+        component_id = component.get('id')
+        name = f'"{component_id}"' if isinstance(component_id, str) and component_id else str(position)
+        raise ValueError(f'Pipeline component {name}: its "config" must be an object, not {_json_kind(config)}')
+    return config
+
+
 def resolve_implied_source(pipeline: Dict[str, Any]) -> Optional[str]:
     """Find the implied source component from a pipeline's components list.
 
@@ -241,12 +322,12 @@ def resolve_implied_source(pipeline: Dict[str, Any]) -> Optional[str]:
         The source component ID, or None if no source component found.
 
     Raises:
-        ValueError: If multiple source components are found.
+        ValueError: If multiple source components are found, or a component or its config is not an object.
     """
     seen_source = False
     source_id = None
-    for component in pipeline.get('components', []):
-        config = component.get('config', {})
+    for position, component in enumerate(pipeline.get('components', []), start=1):
+        config = component_config(component, position)
         if config.get('mode', '') == 'Source':
             if seen_source:
                 raise MultipleSourcesError('Pipeline has multiple source components, please specify one explicitly')
