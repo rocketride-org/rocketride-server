@@ -20,10 +20,15 @@ from ai.common.avi.descriptor import (
 )
 from ai.common.schema import DocMetadata
 
-# Canonical key fixture — a cross-language contract in the shared testdata corpus (also
-# synced into the engtest `datasets` folder, so the C++ builder-conformance test reads the
-# same file). From this test, parents[6] is the repo root.
+# Canonical key fixture — the cross-language contract in the shared testdata corpus,
+# which the two PRODUCERS of a descriptor are held to: this module and the parse node's
+# Java extractor (TestMediaDescriptorPayload reads the same file). The C++
+# builder-conformance half went with the engine's builder. parents[6] is the repo root.
 _FIXTURE = Path(__file__).resolve().parents[6] / 'testdata' / 'contracts' / 'descriptor_keys.json'
+
+#: The object path a receiver fills in from its instance (DocMetadata.parent), which is
+#: where a derived name's stem comes from now that no descriptor carries the object's.
+CLIP = '/inbox/BBC - Tear down this wall.mp4'
 
 
 # ---------------------------------------------------------------------------
@@ -331,18 +336,24 @@ def test_attach_source_noop_without_descriptor():
 
 
 def test_attach_name_one_to_many():
-    """One-to-many: <stem>.<marker><index>.<ext>."""
-    md = DocMetadata(objectId='doc1', chunkId=0)
+    """One-to-many: <stem>.<marker><index>.<ext>, the stem from the document's own object.
+
+    The metadata carries `parent` because a receiver fills it from the instance
+    (DocMetadata.defaultMetadata), and that is where the object's path is read from now
+    - the engine used to put the same path in the descriptor, and no longer describes
+    streams at all.
+    """
+    md = DocMetadata(objectId='doc1', chunkId=0, parent=CLIP)
     D.attach_name(md, _video_descriptor(), index=0, marker='frame', ext='png')
     assert md.name == 'BBC - Tear down this wall.frame0.png'
 
 
 def test_attach_name_one_to_one_and_extensionless():
     """One-to-one swaps to <stem>.<ext>; no ext yields an extensionless name."""
-    md = DocMetadata(objectId='doc1', chunkId=0)
+    md = DocMetadata(objectId='doc1', chunkId=0, parent=CLIP)
     D.attach_name(md, _video_descriptor(), ext='png')
     assert md.name == 'BBC - Tear down this wall.png'
-    md2 = DocMetadata(objectId='doc2', chunkId=0)
+    md2 = DocMetadata(objectId='doc2', chunkId=0, parent=CLIP)
     D.attach_name(md2, _video_descriptor(), index=3, marker='frame')
     assert md2.name == 'BBC - Tear down this wall.frame3'
 
@@ -355,19 +366,81 @@ def test_attach_name_prefers_resource_name():
 
 
 def test_attach_name_noop_without_source_name():
-    """No descriptor -> no name (never a bare '.frame0.png')."""
+    """No descriptor and no object path -> no name (never a bare '.frame0.png')."""
     md = DocMetadata(objectId='doc1', chunkId=0)
     D.attach_name(md, None, index=0, ext='png')
     assert getattr(md, 'name', None) is None
 
 
+def test_the_objects_path_names_a_stream_that_names_itself_nothing():
+    """A stream carrying no name of its own is named after the object it came from.
+
+    This is the half of the engine's removal that is easy to lose. The engine injected
+    the object's path as `parent` into every descriptor, and the name helpers derived
+    their stem from it; with the injection gone a producer that sends no name - a TTS
+    clip, an attachment, an upload - would leave every document derived from it
+    nameless. The path is the same path, read from the object instead.
+    """
+    nameless = D.build_stream_descriptor(None, 'audio', origin='generated', size=10, stream_index=0)
+
+    md = DocMetadata(objectId='doc1', chunkId=0, parent='/inbox/minutes.wav')
+    D.attach_name(md, nameless, index=2, marker='segment', ext='txt')
+    assert md.name == 'minutes.segment2.txt'
+
+    # and with nothing naming the object either, still no name rather than a bare one
+    bare = DocMetadata(objectId='doc2', chunkId=0)
+    D.attach_name(bare, nameless, index=2, marker='segment', ext='txt')
+    assert getattr(bare, 'name', None) is None
+
+    # NO descriptor is not the same case: nothing described the stream, so naming the
+    # output after the object would invent provenance that never arrived
+    none_at_all = DocMetadata(objectId='doc3', chunkId=0, parent='/inbox/minutes.wav')
+    D.attach_name(none_at_all, None, index=2, marker='segment', ext='txt')
+    assert getattr(none_at_all, 'name', None) is None
+
+
+def test_a_descriptors_own_parent_no_longer_names_anything():
+    """`parent` on a descriptor is not a name source: it was the engine's key, not a stream's.
+
+    A descriptor written by an older engine still carries it, and a receiver reading it
+    would be taking the object's identity from a copy instead of from the object - which
+    is the whole point of the removal. So the caller's path decides, and a `parent` left
+    in the metadata is ignored.
+    """
+    older = _video_descriptor()  # carries parent='/inbox/BBC - Tear down this wall.mp4'
+    assert getattr(older.metadata, 'parent', None) == CLIP
+
+    assert D.derived_name(older, index=0, marker='frame', ext='png') is None
+    assert D.derived_name(older, index=0, marker='frame', ext='png', fallback_path='/other/clip.mp4') == (
+        'clip.frame0.png'
+    )
+
+
+def test_current_object_path_reads_either_shape_and_never_raises():
+    """The path is read off a node or off the binding it holds, defensively."""
+    binding = SimpleNamespace(currentObject=SimpleNamespace(path='/inbox/a.mp4'))
+    assert D.current_object_path(SimpleNamespace(instance=binding)) == '/inbox/a.mp4'
+    assert D.current_object_path(binding) == '/inbox/a.mp4'
+
+    # a run with no current object, and an owner that is not one at all
+    assert D.current_object_path(SimpleNamespace(instance=SimpleNamespace(currentObject=None))) is None
+    assert D.current_object_path(SimpleNamespace()) is None
+    assert D.current_object_path(None) is None
+
+
 def test_derived_name_string_forms():
-    """derived_name returns the same string attach_name would set (or None)."""
+    """derived_name returns the same string attach_name would set (or None).
+
+    The stem comes from the object's path, which the caller passes: attach_name reads it
+    off the document it is filling, and a node naming a stream off its current object.
+    """
     d = _video_descriptor()
-    assert D.derived_name(d, index=0, marker='frame', ext='png') == 'BBC - Tear down this wall.frame0.png'
-    assert D.derived_name(d, index=2, marker='segment', ext='txt') == 'BBC - Tear down this wall.segment2.txt'
-    assert D.derived_name(d, index=5, marker='frame') == 'BBC - Tear down this wall.frame5'  # extensionless
-    assert D.derived_name(d, ext='png') == 'BBC - Tear down this wall.png'  # one-to-one
+    at = {'fallback_path': CLIP}
+    assert D.derived_name(d, index=0, marker='frame', ext='png', **at) == 'BBC - Tear down this wall.frame0.png'
+    assert D.derived_name(d, index=2, marker='segment', ext='txt', **at) == 'BBC - Tear down this wall.segment2.txt'
+    assert D.derived_name(d, index=5, marker='frame', **at) == 'BBC - Tear down this wall.frame5'  # extensionless
+    assert D.derived_name(d, ext='png', **at) == 'BBC - Tear down this wall.png'  # one-to-one
+    assert D.derived_name(None, index=0, ext='png', **at) == 'BBC - Tear down this wall.frame0.png'  # path alone
     assert D.derived_name(None, index=0, ext='png') is None
 
 
@@ -511,8 +584,15 @@ def test_image_dims_reads_header_else_none():
 def test_inherited_or_derived_name():
     """One-to-one name inherits the input's name, else derives <stem>.<ext>; None-safe."""
     assert D.inherited_or_derived_name(_image_descriptor(), ext='png') == 'BBC.frame0.png'  # inherited
-    # no name on the input -> derive from the source stem
-    assert D.inherited_or_derived_name(_video_descriptor(), ext='png') == 'BBC - Tear down this wall.png'
+    # no name on the input -> derive from the object's path, which the caller supplies
+    assert (
+        D.inherited_or_derived_name(_video_descriptor(), ext='png', fallback_path=CLIP)
+        == 'BBC - Tear down this wall.png'
+    )
+    # an inherited name wins over the object's path, so a chain keeps its own names
+    assert D.inherited_or_derived_name(_image_descriptor(), ext='png', fallback_path='/other/x.mp4') == 'BBC.frame0.png'
+    # and with neither, no name
+    assert D.inherited_or_derived_name(_video_descriptor(), ext='png') is None
     assert D.inherited_or_derived_name(None, ext='png') is None
 
 

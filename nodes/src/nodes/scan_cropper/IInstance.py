@@ -29,6 +29,7 @@ from rocketlib import AVI_ACTION, Entry, IInstanceBase, error
 
 
 from ai.common.avi.descriptor import (
+    current_object_path,
     derived_name,
     descriptor_from_payload,
     forward_enriched_image,
@@ -169,7 +170,16 @@ class IInstance(IInstanceBase):
             crop: One entry from ``split_scan``'s crops list.
             regions: The regions list, mutated in place to record the name.
         """
-        name = derived_name(self._source_descriptor, index=self._crop_index, marker='crop', ext='jpg')
+        # The stem comes from the scan's own name when it has one, else from the object
+        # this node is reading, which is where `parent` came from before the engine
+        # stopped describing streams
+        name = derived_name(
+            self._source_descriptor,
+            index=self._crop_index,
+            marker='crop',
+            ext='jpg',
+            fallback_path=current_object_path(self),
+        )
         payload = image_begin_payload(
             self._source_descriptor,
             size=len(crop['data']),
