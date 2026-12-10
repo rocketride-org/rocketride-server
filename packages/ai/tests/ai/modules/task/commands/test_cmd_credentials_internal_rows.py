@@ -76,7 +76,8 @@ async def test_an_internal_row_named_by_its_id_is_no_callers_to_change(keyring, 
 async def test_a_nodes_fetch_of_the_internal_type_is_refused_before_anything_is_read():
     with pytest.raises(Exception) as refused:
         await node_credentials._answer(None, {'node': 'node_1', 'type': RUN_LOG_KEY_TYPE})
-    assert getattr(refused.value, 'code', None) == 'not_declared'
+    # The refusal's code rides its message, as the node reads it: "credential.get: <code>: <sentence>"
+    assert str(refused.value).startswith('credential.get: not_declared: ')
     assert node_credentials._read_row('run-log-key', RUN_LOG_KEY_TYPE) is None
 
 

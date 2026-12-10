@@ -370,8 +370,9 @@ class TestSegmentCodec:
         decoded_by_seq = {
             m['body']['logSeq']: m for m in decoded if isinstance(m.get('body'), dict) and 'logSeq' in m['body']
         }
+        # ... with the seal stamp every record a writer of this version stores carries
         for original in appended:
-            assert decoded_by_seq[original['body']['logSeq']] == original
+            assert decoded_by_seq[original['body']['logSeq']] == {**original, run_log.SEAL_STAMP: run_log.SEAL_VERSION}
 
     @pytest.mark.asyncio
     async def test_cross_segment_leave_stored_full(self, istore, spool_root, monkeypatch):

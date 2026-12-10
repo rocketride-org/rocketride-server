@@ -711,10 +711,15 @@ def _forms(value):
 
 
 def _logged(engine):
-    """A run-log writer stand-in per holder, recording each appended record (the run log is no store here)."""
+    """
+    A run-log writer stand-in per holder, recording each appended record (the run log is no store here).
+
+    Its runs resolve under no org (``seal_scope``), so there is no run-log key: what it stores is the masked copy.
+    """
     engine._run_log_failed = set()
     engine._run_logs = {
-        key: MagicMock(name=f'run-log {key}', last_offered_seq=0, chapter_begin_seq=0) for key in engine.holds
+        key: MagicMock(name=f'run-log {key}', last_offered_seq=0, chapter_begin_seq=0, seal_scope=('', ''))
+        for key in engine.holds
     }
     return list(engine._run_logs.values())
 
@@ -793,8 +798,8 @@ async def test_a_trace_over_its_cap_is_capped_before_it_is_masked(catalog, engin
 
 
 @pytest.mark.asyncio
-async def test_status_info_is_consumed_not_shown_and_is_delivered_unaltered(catalog, engines):
-    """Info values are read by what consumes them (a port, an address); masking could change them."""
+async def test_status_info_is_kept_as_it_is_by_the_server_and_reaches_clients_masked(catalog, engines):
+    """The server reads an info value as the node set it; a client receives pipeline data with a held value masked."""
     from ai.modules.task import credential_scrub
 
     ts = _server()
@@ -808,12 +813,13 @@ async def test_status_info_is_consumed_not_shown_and_is_delivered_unaltered(cata
         credential_scrub.release_control(control.key)
 
     assert control.task.info == {'value': HANDED_OUT}
-    assert HANDED_OUT in _everything_sent(task_events, server_events)
+    sent = _everything_sent(task_events, server_events)
+    assert HANDED_OUT not in sent and '***' in sent
 
 
 @pytest.mark.asyncio
-async def test_a_data_event_holding_a_handed_out_credential_is_delivered_unaltered(catalog, engines):
-    """The negative control: masking never alters pipeline data, where a value equal to a secret may be legitimate."""
+async def test_a_data_event_holding_a_handed_out_credential_reaches_clients_masked(catalog, engines):
+    """Pipeline data crosses the server-to-client boundary with every value the control holds read as ***."""
     from ai.modules.task import credential_scrub
 
     ts = _server()
@@ -826,7 +832,8 @@ async def test_a_data_event_holding_a_handed_out_credential_is_delivered_unalter
     finally:
         credential_scrub.release_control(control.key)
 
-    assert HANDED_OUT in _everything_sent(task_events, server_events)
+    sent = _everything_sent(task_events, server_events)
+    assert HANDED_OUT not in sent and '***' in sent
 
 
 @pytest.mark.asyncio
