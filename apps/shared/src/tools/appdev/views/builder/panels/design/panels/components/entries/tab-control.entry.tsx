@@ -111,5 +111,8 @@ export const tabControlEntry: IGalleryEntry = {
 		{ name: 'trailing', type: 'ReactNode', dir: 'in', note: 'TabControl - right-aligned slot (e.g. an id note or expand icon).' },
 		{ name: 'panels', type: 'Record<string, { content: ReactNode }>', dir: 'in', required: true, note: 'TabPanel - map of panel id to content. Hidden panels measure 0x0: canvases must lazy-mount on first activation.' },
 		{ name: 'onSelect', type: '(id: string) => void', dir: 'out', required: true, note: 'TabControl - fired with an entry id when the user selects it.' },
+		{ name: 'onClose', type: '(id: string) => void', dir: 'out', note: 'TabControl - shows a close button beside each tab, and Delete closes the focused tab. The host removes the entry and picks the next active one.' },
+		{ name: 'onAdd', type: '() => void', dir: 'out', note: 'TabControl - shows an add button after the tabs.' },
+		{ name: 'addLabel', type: 'string', dir: 'in', note: "TabControl - the add button's accessible name and tooltip (default 'Add tab')." },
 	],
 };
