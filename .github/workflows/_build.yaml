@@ -72,7 +72,9 @@ on:
 jobs:
   build:
     name: ${{ matrix.label }}
-    timeout-minutes: 90
+    # Ubuntu also runs container:test, whose node run through the docker runtime
+    # takes about 20 minutes: at 90 a run was cancelled with its node tests at 73 %
+    timeout-minutes: ${{ matrix.platform == 'ubuntu' && 150 || 90 }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
