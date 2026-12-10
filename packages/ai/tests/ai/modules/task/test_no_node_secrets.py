@@ -209,6 +209,11 @@ WHEN_EXCUSED = {
         'reads it only to refuse a password set beside the connection at the start, so the connection never '
         'serves a call that uses it'
     ),
+    'nodes/src/nodes/tool_redis/services.json: password': (
+        'the password of the settings mode; with Sign in with a connection (authMode: [connection]) the global '
+        'reads it only to refuse a password set beside the connection at the start, so the connection never '
+        'serves a call that uses it'
+    ),
 }
 
 
