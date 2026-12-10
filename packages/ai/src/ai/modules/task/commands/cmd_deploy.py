@@ -1161,7 +1161,7 @@ class DeployCommands(_DeployBase):
             rows = [self._describe(r) if r.get('teamId') else r for r in body['rows']]
             # A failure row says here that the version failed and when, never why: its record is read through
             # `failures`, under the rule that guards the version's artifact, and the trail needs org membership only
-            rows = [_without_failure_data(r) for r in rows]
+            rows = [_without_unknown_user(_without_failure_data(r)) for r in rows]
             body = {**body, 'rows': [self._with_audience_handle(r) for r in rows]}
         return self.build_response(request, body=body)
 
@@ -1208,6 +1208,8 @@ class DeployCommands(_DeployBase):
         else:
             # The same envelope as any list, paging included (the page and size asked for, or the defaults)
             body = paginate_rows([], args)
+        if isinstance(body, dict) and isinstance(body.get('rows'), list):
+            body = {**body, 'rows': [_without_unknown_user(r) for r in body['rows']]}
         # The gate's answer is the session it read: a principal that took the connection meanwhile gets nothing
         if not standing_holds(self, standing):
             raise SessionChanged(_DEPLOY_READ_SESSION_CHANGED)
@@ -1250,6 +1252,22 @@ def _without_data_matching(args: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(sort, list):
         out['sort'] = kept_sort
     return out
+
+
+def _without_unknown_user(row: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    A failure row as the reads answer it: its actor with no ``userId`` key when it has none.
+
+    The engine writes a failure row as its own actor, which has no user (``deployment_failures.SYSTEM_ACTOR``), and
+    a hosted row may hold NULL there. The clients' type reads the actor's ``userId`` as a string when present, so the
+    key is left out rather than answered as null. The stored row is unchanged.
+    """
+    if not isinstance(row, dict) or row.get('action') != FAILURE_ACTION:
+        return row
+    actor = row.get('actor')
+    if isinstance(actor, dict) and 'userId' in actor and actor['userId'] is None:
+        return {**row, 'actor': {key: value for key, value in actor.items() if key != 'userId'}}
+    return row
 
 
 def _without_failure_data(row: Dict[str, Any]) -> Dict[str, Any]:

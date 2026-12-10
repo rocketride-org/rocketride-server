@@ -2713,6 +2713,25 @@ class TestFailures:
 
         assert answers[0] == answers[1]
 
+    @pytest.mark.asyncio
+    async def test_a_failure_rows_engine_actor_has_no_user_id_key_in_either_read(self, account_stub, monkeypatch):
+        """
+        Failing first: a failure row's actor is the engine, which has no user, and both reads answered its userId
+        as null, which the clients' DeployActor (userId a string when present) does not allow. Now both leave the
+        key out; the rest of the actor is unchanged.
+        """
+        monkeypatch.setitem(FAILURE, 'actor', {'userId': None, 'display': 'RocketRide'})
+        # The failures read, for a monitor of the pointer's team
+        _trail_with_failures(account_stub)
+        failures = (await _caller({'team-1': ['task.monitor']})._deploy_failures({}, {'projectId': 'proj-1'}))['body']
+        # The generic trail, for any member
+        account_stub.deployments_history = AsyncMock(return_value={'rows': [FAILURE], 'total': 1})
+        trail = (await _caller({'team-1': []})._deploy_history({}, {'projectId': 'proj-1'}))['body']
+
+        assert failures['rows'] and trail['rows']
+        for row in (*failures['rows'], *trail['rows']):
+            assert row['actor'] == {'display': 'RocketRide'}
+
     def test_failures_is_a_read(self):
         from ai.modules.task.commands.cmd_deploy import _READ_SUBCOMMANDS
 
