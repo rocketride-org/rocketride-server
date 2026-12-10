@@ -2627,8 +2627,8 @@ class TestFailures:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         'asked_version, sent, rows',
-        [(2, [2], []), ([3, 9], [3], [FAILURE]), ([9], None, [])],
-        ids=['one-readable', 'list-narrowed', 'none-readable'],
+        [(2, [2], []), ([3, 9], [3], [FAILURE]), ([9], None, []), ('3', [3], [FAILURE])],
+        ids=['one-readable', 'list-narrowed', 'none-readable', 'sent-as-text'],
     )
     async def test_a_version_filter_narrows_the_readable_versions(self, account_stub, asked_version, sent, rows):
         # Failing first: the readable versions replaced the caller's own version filter, so asking for version 2 got
