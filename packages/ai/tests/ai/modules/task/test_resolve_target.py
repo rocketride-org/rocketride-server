@@ -623,6 +623,33 @@ async def test_a_promotion_repoints_the_callers_run_on_its_next_call(catalog, en
     )
 
 
+async def test_a_repointed_runs_new_spec_is_never_seen_under_its_old_version(
+    monkeypatch, catalog, engines, deployments
+):
+    """The version and listing go on with the spec: the swap's teardown awaits never show version 2's spec as 1."""
+    from ai.modules.task.task_control import TaskControl
+
+    _promote(deployments, 1, 'v1')
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    control = await _resolve(ts, ADDRESS, reader, 'task.data')
+
+    put_spec = TaskControl.put_spec
+    seen = []
+
+    def observed(self, spec):
+        put_spec(self, spec)
+        # What a concurrent task list reads at the swap's first await
+        if self is control:
+            seen.append((self.version, _instructions(self)))
+
+    monkeypatch.setattr(TaskControl, 'put_spec', observed)
+    _promote(deployments, 2, 'v2')
+    assert await _resolve(ts, ADDRESS, reader, 'task.data') is control
+
+    assert seen == [(2, ['v2'])]
+
+
 async def test_a_repointed_runs_usage_follows_the_version_that_answered(catalog, engines, deployments):
     """A request open on version 1 keeps version 1 on its usage; one opened after is version 2's; same payer, app."""
     _promote(deployments, 1, 'v1')

@@ -3048,15 +3048,16 @@ class TaskServer(DAPBase):
             # Another call repointed it meanwhile
             return control
 
-        # Step 4: the spec goes on the control in place, and with it the version and its listing; the listeners
-        # hear of a move as on a restart
+        # Step 4: the spec goes on the control in place, and with it the version and its listing, set first so no
+        # await in the swap's teardown shows the new spec under the old version; the listeners hear of a move as
+        # on a restart
         restarting = asyncio.Event()
         control.restarting = restarting
         try:
-            moved = await self._apply_spec(control, candidate, shape)
             control.version = pin.version
             control.listing = listing or Listing()
             control.subscription_allowed_at = confirmed_at
+            moved = await self._apply_spec(control, candidate, shape)
             if moved == 'engine':
                 await self._announce_moved(control)
             elif not control.moved and control.task is not None and control.task.is_live:
