@@ -42,9 +42,11 @@ def _make_conn():
     conn._server = MagicMock()
     conn._server._target = MagicMock()
     conn.debug_message = MagicMock()
-    # The tables __init__ makes: the request-id index of open pipes, and the bindings whose close is in flight
+    # The tables __init__ makes: the request-id index of open pipes, the bindings whose close is in flight, and
+    # what runs once a request's reply has been sent
     conn._open_by_correlation = {}
     conn._closing = {}
+    conn._after_reply = {}
     return conn
 
 
@@ -2829,6 +2831,133 @@ def test_a_c_runtime_this_cannot_reach_counts_as_not_drained(monkeypatch):
     monkeypatch.setattr(data_conn, 'sys', SimpleNamespace(platform='linux'))
     monkeypatch.setattr(data_conn, 'ctypes', SimpleNamespace(CDLL=unreachable))
     assert data_conn._flush_c_stdio() is False
+
+
+def _waiting_conn():
+    """A connection whose slots are all taken: an open or a borrowed call waits at the semaphore."""
+    conn = _make_conn()
+    conn._pipe_sem = asyncio.Semaphore(0)
+    conn._thread_count = 1
+    conn._pipe_map = {}
+    conn._after_reply = {}
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+    return conn
+
+
+async def _until_waiting(task):
+    """Let ``task`` run up to the semaphore it waits at."""
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not task.done()
+
+
+@pytest.mark.asyncio
+async def test_an_open_waiting_for_a_slot_holds_back_its_controls_release_mark(monkeypatch):
+    """
+    An open accepted for the control and waiting for a pipe slot counts for it: a full release that arrives
+    meanwhile writes no mark, since the open would bind with the caller's configuration after it. Its mark goes
+    once the open ends without taking a pipe.
+    """
+    events, _ = _descriptors(monkeypatch)
+    conn = _waiting_conn()
+    caller = {'controlId': _MARKED, 'userId': 'u1'}
+    opening = asyncio.ensure_future(
+        conn._open(
+            {'command': 'rrext_process', 'seq': 3, 'arguments': {}}, {'object': {'name': 'x'}, '_caller': caller}
+        )
+    )
+    await _until_waiting(opening)
+
+    await _release_marked(_RELEASE_ID)
+    assert events == [('release', _MARKED)], 'an open waits for a slot: no mark yet'
+
+    opening.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
+    assert events[-2:] == [('write', 1, _MARK_LINE), ('write', 2, _MARK_LINE)]
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_tool_call_waiting_for_a_slot_holds_back_the_mark_until_it_ends(monkeypatch):
+    """The same for a tool call that borrows a pipe: counted from its admission; a cancelled wait gives it back."""
+    events, _ = _descriptors(monkeypatch)
+    conn = _waiting_conn()
+    caller = {'controlId': _MARKED, 'userId': 'u1'}
+    calling = asyncio.ensure_future(
+        conn._tool(
+            {'command': 'rrext_process', 'seq': 4, 'arguments': {}},
+            {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': caller},
+        )
+    )
+    await _until_waiting(calling)
+
+    await _release_marked(_RELEASE_ID)
+    assert events == [('release', _MARKED)], 'a borrowed call waits for a slot: no mark yet'
+
+    calling.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await calling
+    assert events[-2:] == [('write', 1, _MARK_LINE), ('write', 2, _MARK_LINE)]
+    assert conn._after_reply == {}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_borrowed_tool_calls_mark_waits_for_its_error_reply_to_be_sent(monkeypatch):
+    """
+    A borrowed call that fails: its pipe is back, but the control's mark waits until the reply carrying the
+    error's text has been sent, so that text reaches the server while the control's values still mask it.
+    """
+    events, _ = _descriptors(monkeypatch)
+    conn = _make_conn()
+    conn._pipe_sem = asyncio.Semaphore(1)
+    conn._thread_count = 1
+    conn._after_reply = {}
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._emit_tool_trace = lambda *a, **k: None
+    monkeypatch.setattr(conn, '_record_hold', lambda started, bytes_in, trace_id=None: None)
+    sent = []
+    conn._transport = SimpleNamespace(send=AsyncMock(side_effect=lambda message: sent.append(message)))
+
+    pipe = MagicMock(pipeId=2, traceId=77)
+    pipe.pipeType.id = 'tool_1'
+    pipe.next = None
+
+    def invoke(param):
+        # The control's release arrives while the call is out; then the call fails
+        data_conn._CONTROL_PIPES.mark(_MARKED, _RELEASE_ID)
+        raise RuntimeError('the provider refused key placeholder-KEY')
+
+    pipe.pyInstance.invoke = invoke
+    conn._server._target.getPipe.return_value = pipe
+    caller = {'controlId': _MARKED, 'userId': 'u1'}
+    request = {'command': 'rrext_process', 'seq': 9, 'arguments': {}}
+
+    with pytest.raises(RuntimeError):
+        await conn._tool(request, {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': caller})
+    assert not [event for event in events if event[0] == 'write' and event[2] == _MARK_LINE], 'no reply yet: no mark'
+
+    # The reply goes, then the mark
+    await conn.send({'type': 'response', 'request_seq': 9, 'success': False, 'message': 'failed'})
+    assert sent and events[-2:] == [('write', 1, _MARK_LINE), ('write', 2, _MARK_LINE)]
+    assert conn._after_reply == {}
+    data_conn._TRACE_BINDINGS.pop(77, None)
+
+
+def test_a_control_hold_counts_once_and_gives_back_once():
+    from ai.modules.data.data_conn import _ControlHold, _ControlPipes
+
+    pipes = _ControlPipes()
+    original = data_conn._CONTROL_PIPES
+    data_conn._CONTROL_PIPES = pipes
+    try:
+        hold = _ControlHold({'controlId': _MARKED})
+        assert pipes._out == {_MARKED: 1}
+        hold.give_back()
+        hold.give_back()
+        assert pipes._out == {}
+    finally:
+        data_conn._CONTROL_PIPES = original
 
 
 def test_a_closed_pipe_counts_back_after_its_put_back_and_its_hold(monkeypatch):
