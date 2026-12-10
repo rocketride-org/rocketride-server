@@ -5597,6 +5597,49 @@ def test_a_parameter_spelled_as_the_connection_helper_is_not_the_helper(tmp_path
     assert rules(node) == ['http-client']
 
 
+def test_the_outbound_module_imported_inside_a_function_gives_its_helpers(tmp_path):
+    # Failing first: a local `from ai.common.utils import outbound` was taken for another import of that name, so a
+    # client built with outbound.connection_httpx_kwargs inside that function was refused as reading the environment
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+
+                def open_client(ca):
+                    from ai.common.utils import outbound
+
+                    return httpx.Client(**outbound.connection_httpx_kwargs(ca), cookies=no_cookies())
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_parameter_spelled_as_the_aiohttp_connection_helper_is_not_the_helper(tmp_path):
+    # Failing first: with the aiohttp helper imported, a parameter of its spelling was taken for it, so a request
+    # spreading the parameter's answer let its session through as taking the operator's proxy and CA
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import aiohttp
+
+                from ai.common.utils.outbound import connection_aiohttp_kwargs
+
+
+                def open_session(url, connection_aiohttp_kwargs=lambda: {}):
+                    session = aiohttp.ClientSession()
+                    return session.get(url, **connection_aiohttp_kwargs())
+            """
+        },
+    )
+    assert rules(node) == ['outbound-client']
+
+
 def test_the_connection_helper_imported_inside_a_function_is_the_helper(tmp_path):
     # A local import of the helper binds the helper itself, so the client built with it reads no environment
     node = write_node(

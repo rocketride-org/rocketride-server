@@ -1643,6 +1643,85 @@ def _bound_names(target: Optional[ast.AST]) -> Set[str]:
     return {name for t in flat_targets(target) for name in assigned_names(t)}
 
 
+def _imports_outbound(sub: ast.AST, name: str) -> Optional[bool]:
+    """
+    Whether an import statement binds ``name`` to the outbound module or one of its helpers (True), binds it to
+    something else (False), or does not bind it (None).
+    """
+    if isinstance(sub, ast.ImportFrom):
+        for alias in sub.names:
+            if (alias.asname or alias.name) != name:
+                continue
+            if sub.level == 0 and sub.module == OUTBOUND_MODULE and alias.name in (*HTTPX_HELPERS, *AIOHTTP_HELPERS):
+                return True
+            # ``from ai.common.utils import outbound``: the module itself
+            return sub.level == 0 and sub.module == OUTBOUND_MODULE.rsplit('.', 1)[0] and alias.name == 'outbound'
+    elif isinstance(sub, ast.Import):
+        for alias in sub.names:
+            if (alias.asname or alias.name.split('.')[0]) == name:
+                return alias.name == OUTBOUND_MODULE
+    return None
+
+
+def _scope_binds(scope: ast.AST, name: str) -> Optional[bool]:
+    """
+    What a function or lambda makes ``name`` in its own body: the outbound module or a helper of it (True: a local
+    import of one, or a global declaration, so the file's import), something else (False: a parameter, an assignment,
+    a definition or another import of that spelling), or None when it does not bind the name.
+    """
+    nodes = list(own_nodes(scope))
+    if any(isinstance(sub, ast.Global) and name in sub.names for sub in nodes):
+        return True
+    params = scope.args
+    declared = [*params.posonlyargs, *params.args, *params.kwonlyargs, params.vararg, params.kwarg]
+    if name in {a.arg for a in declared if a}:
+        return False
+    in_comprehension = comprehension_targets(scope)
+    for sub in nodes:
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id == name:
+            if id(sub) not in in_comprehension:
+                return False
+        elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and sub.name == name:
+            return False
+        elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+            found = _imports_outbound(sub, name)
+            if found is not None:
+                return found
+    return None
+
+
+def outbound_import_at(name: str, node: ast.AST, parents: Dict[ast.AST, ast.AST]) -> bool:
+    """
+    Whether ``name`` (a helper's spelling, or the outbound module's) read at ``node`` is the outbound import, not a
+    comprehension's, function's or lambda's own binding of that spelling (a parameter defaulting to a stand-in, say).
+
+    Walked from ``node`` out: a comprehension whose ``for`` binds the name decides (its first iterable runs in the
+    scope around it); a function or lambda that binds it decides, by what it binds it to (a default or decorator runs
+    in the scope around its function). Reaching the module, it is the file's import.
+
+    Args:
+        name: The first part of the spelling at the call (``connection_httpx_kwargs``, or ``outbound``).
+        node: Where it is read (the helper's call).
+        parents: Every node's parent in the file.
+
+    Returns:
+        True when the name there is the outbound import.
+    """
+    child, parent = node, parents.get(node)
+    while parent is not None:
+        if isinstance(parent, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            in_first = any(sub is node for sub in ast.walk(parent.generators[0].iter))
+            if not in_first and any(name in _bound_names(gen.target) for gen in parent.generators):
+                return False
+        elif isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            in_header = child is parent.args or child in getattr(parent, 'decorator_list', [])
+            found = None if in_header else _scope_binds(parent, name)
+            if found is not None:
+                return found
+        child, parent = parent, parents.get(parent)
+    return True
+
+
 def identity_taint(func: ast.AST) -> Dict[int, FrozenSet[str]]:
     """
     The names holding a caller identity where each node of ``func`` runs, followed in statement order.
@@ -2773,7 +2852,7 @@ class FileLint:
                 owner = dict_owner(node, parents)
                 for key_node, value in zip(node.keys, node.values):
                     if key_node is None:
-                        aiohttp_spread = aiohttp_spread or self.is_aiohttp_kwargs(value, imports)
+                        aiohttp_spread = aiohttp_spread or self.is_aiohttp_kwargs(value, imports, parents)
                         continue
                     key = key_node.value if isinstance(key_node, ast.Constant) else None
                     if key in OUTBOUND_KEYWORDS or (
@@ -2787,7 +2866,8 @@ class FileLint:
             name = dotted_name(node.func)
             full = resolve_imported(name, imports)
             spreads = any(
-                keyword.arg is None and self.is_aiohttp_kwargs(keyword.value, imports) for keyword in node.keywords
+                keyword.arg is None and self.is_aiohttp_kwargs(keyword.value, imports, parents)
+                for keyword in node.keywords
             )
             if full == 'aiohttp.ClientSession':
                 aiohttp_sessions.append(
@@ -2855,7 +2935,7 @@ class FileLint:
                 continue
             self.add('outbound-client', session, f'{written}() in node code: {OUTBOUND_AIOHTTP_ADVICE}')
 
-    def is_aiohttp_kwargs(self, value: ast.AST, imports: Dict[str, str]) -> bool:
+    def is_aiohttp_kwargs(self, value: ast.AST, imports: Dict[str, str], parents: Dict[ast.AST, ast.AST]) -> bool:
         """
         Whether a spread (``**value``) is the answer of one of the aiohttp helpers (``AIOHTTP_HELPERS``): the call
         itself, or a name or attribute this file binds from that call (``self._outbound = aiohttp_kwargs(...)``, then
@@ -2863,17 +2943,30 @@ class FileLint:
         augmented, unpacked into, a loop or ``with`` target) is not the helper's answer, whichever binding a
         request sees.
 
+        A helper's call counts only where its name is the outbound import: a parameter or local of that spelling
+        (outbound_import_at) is not the helper, whatever the file imports.
+
         Args:
             value: The spread's value.
             imports: The file's imports (file_imports).
+            parents: Every node's parent in the file.
 
         Returns:
             True when the spread carries an aiohttp helper's answer.
         """
+        helpers = {f'{OUTBOUND_MODULE}.{name}' for name in AIOHTTP_HELPERS}
+
+        def is_helper_call(call: Optional[ast.AST]) -> bool:
+            # The helper's call, its name the outbound import where it is called
+            if not isinstance(call, ast.Call):
+                return False
+            spelled = dotted_name(call.func)
+            return resolve_imported(spelled, imports) in helpers and outbound_import_at(
+                spelled.split('.')[0], call, parents
+            )
+
         if isinstance(value, ast.Call):
-            return resolve_imported(dotted_name(value.func), imports) in {
-                f'{OUTBOUND_MODULE}.{name}' for name in AIOHTTP_HELPERS
-            }
+            return is_helper_call(value)
         name = dotted_name(value)
         if not name:
             return False
@@ -2881,7 +2974,6 @@ class FileLint:
         if bound is None:
             helper: Set[str] = set()
             other: Set[str] = set()
-            helpers = {f'{OUTBOUND_MODULE}.{name}' for name in AIOHTTP_HELPERS}
 
             def names(target: ast.AST) -> List[str]:
                 # A target's dotted names; an unpacking binds each of its elements
@@ -2892,9 +2984,7 @@ class FileLint:
                 spelled = dotted_name(target)
                 return [spelled] if spelled else []
 
-            def is_helper_call(value: Optional[ast.AST]) -> bool:
-                return isinstance(value, ast.Call) and resolve_imported(dotted_name(value.func), imports) in helpers
-
+            # A name bound from the helper's call, its name the outbound import there (is_helper_call, above)
             for node in ast.walk(self.tree):
                 if isinstance(node, ast.Assign):
                     for target in node.targets:
@@ -3116,61 +3206,10 @@ class FileLint:
                     if alias.name == OUTBOUND_MODULE:
                         outbound_helpers.update(f'{alias.asname or alias.name}.{helper}' for helper in HTTPX_HELPERS)
 
-        # Every node's parent, so a helper's name is resolved where it is called
-        parents: Dict[int, ast.AST] = {
-            id(child): node for node in ast.walk(self.tree) for child in ast.iter_child_nodes(node)
+        # Every node's parent, so a helper's name is resolved where it is called (outbound_import_at)
+        parents: Dict[ast.AST, ast.AST] = {
+            child: node for node in ast.walk(self.tree) for child in ast.iter_child_nodes(node)
         }
-
-        def binding_in(scope: ast.AST, name: str) -> Optional[str]:
-            """
-            What ``scope`` (a function or lambda) makes ``name``: ``'helper'`` (it imports the outbound helper, or
-            declares the name the module's), ``'other'`` (a parameter, an assignment, a definition or another import
-            of that spelling), or None (it does not bind it, so the scope around it decides).
-            """
-            nodes = list(own_nodes(scope))
-            if any(isinstance(sub, ast.Global) and name in sub.names for sub in nodes):
-                return 'helper'
-            params = scope.args
-            declared = [*params.posonlyargs, *params.args, *params.kwonlyargs, params.vararg, params.kwarg]
-            if name in {a.arg for a in declared if a}:
-                return 'other'
-            in_comprehension = comprehension_targets(scope)
-            for sub in nodes:
-                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id == name:
-                    if id(sub) not in in_comprehension:
-                        return 'other'
-                elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and sub.name == name:
-                    return 'other'
-                elif isinstance(sub, ast.ImportFrom) and node_imports(sub, name):
-                    return 'helper' if sub.level == 0 and sub.module == OUTBOUND_MODULE else 'other'
-                elif isinstance(sub, ast.Import) and any((a.asname or a.name.split('.')[0]) == name for a in sub.names):
-                    return 'helper' if any(a.name == OUTBOUND_MODULE for a in sub.names) else 'other'
-            return None
-
-        def node_imports(sub: ast.ImportFrom, name: str) -> bool:
-            """Whether a from-import binds ``name``."""
-            return any((alias.asname or alias.name) == name for alias in sub.names)
-
-        def is_the_helper(name: str, node: ast.AST) -> bool:
-            """
-            Whether ``name`` read at ``node`` is the module's import: no comprehension, function or lambda around it
-            binds that spelling to something else (a parameter defaulting to a stand-in, say).
-            """
-            child, parent = node, parents.get(id(node))
-            while parent is not None:
-                if isinstance(parent, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-                    # The first iterable runs in the enclosing scope; anywhere else the comprehension's targets bind
-                    in_first = any(sub is node for sub in ast.walk(parent.generators[0].iter))
-                    if not in_first and any(name in _bound_names(gen.target) for gen in parent.generators):
-                        return False
-                elif isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                    # A default or decorator runs in the enclosing scope, so only the body is read with the function's
-                    in_header = child is parent.args or child in getattr(parent, 'decorator_list', [])
-                    found = None if in_header else binding_in(parent, name)
-                    if found is not None:
-                        return found == 'helper'
-                child, parent = parent, parents.get(id(parent))
-            return True
 
         def takes_outbound(call: ast.Call) -> bool:
             """
@@ -3184,7 +3223,7 @@ class FileLint:
             for k in call.keywords:
                 if k.arg is None and isinstance(k.value, ast.Call):
                     name = dotted_name(k.value.func)
-                    if name in outbound_helpers and is_the_helper(name.split('.')[0], k.value):
+                    if name in outbound_helpers and outbound_import_at(name.split('.')[0], k.value, parents):
                         return True
             return False
 
