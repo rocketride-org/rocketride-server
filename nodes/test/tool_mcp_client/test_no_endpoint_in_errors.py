@@ -426,8 +426,8 @@ def test_a_line_still_arriving_is_not_quoted_until_its_end_is_known():
     finally:
         stream.release()
 
-    assert 'server started' in quoted
     assert token[:10] not in quoted
+    assert 'server started' in quoted
 
 
 # ---------------------------------------------------------------------------
