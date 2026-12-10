@@ -79,6 +79,11 @@ describe('history store — two realms, one key', () => {
 		b.emitRun('conn', run('from-b', 2));
 		settle();
 		assert.deepEqual(stored('conn'), ['from-b', 'from-a']);
+		b.store.removeEntry('conn', 'from-a');
+		settle();
+		a.emitRun('conn', run('later', 3));
+		settle();
+		assert.deepEqual(stored('conn'), ['later', 'from-b']);
 	});
 
 	it('keeps a removal and a switch-off the other realm made', () => {
@@ -93,17 +98,23 @@ describe('history store — two realms, one key', () => {
 		assert.deepEqual(stored('conn'), ['new']);
 		assert.deepEqual(stored('private'), []);
 		assert.deepEqual(values['sql.historyRecording'], { private: false });
+		b.emitRun('private', run('later', 4));
+		settle();
+		assert.deepEqual(stored('private'), []);
 	});
 
 	it('drops a held run when the other realm switched recording off while it was detached', () => {
+		values['sql.history'] = { conn: [run('old', 1)] };
 		const a = realm();
 		const b = realm();
 		// B detaches before its batch fires, so the run stays in its memory.
 		b.emitRun('private', run('held', 1));
 		detach.pop()!();
+		a.store.removeEntry('conn', 'old');
 		a.store.setRecording('private', false);
 		detach.push(b.store.attachPrefs(api));
 		settle();
 		assert.deepEqual(stored('private'), []);
+		assert.deepEqual(stored('conn'), []);
 	});
 });
