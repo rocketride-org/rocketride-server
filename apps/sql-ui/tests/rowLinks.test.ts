@@ -92,6 +92,10 @@ describe('holdToFilters', () => {
 		const stmts = buildPageStatements('postgres', 'shipments', SHIPMENTS, holdToFilters(user, { order_no: ['7'] }));
 		assert.match(stmts.count, /WHERE "order_no" IN \(\$1, \$2\) AND "order_no" IN \(\$3\)$/);
 		assert.deepEqual(stmts.params, ['1', '2', '7']);
+		// A real column named like a held filter keeps its own name.
+		const real: SqlSchemaTable = { columns: [{ column: 'order_no__eq', type: 'INTEGER' }] };
+		const own = buildPageStatements('postgres', 't', real, { page: 1, size: 50, sort: [], filters: { order_no__eq: ['7'] } });
+		assert.match(own.count, /WHERE "order_no__eq" IN \(\$1\)$/);
 	});
 });
 
