@@ -184,6 +184,123 @@ def test_a_row_of_an_escaped_text_and_an_emoji_json_holds_no_more_than_its_charg
     assert peak <= charged
 
 
+# ==== A column read as a str is charged at its widest before the str is made ======
+
+
+def _array_reader(on_row: Callable[[int], None]) -> Any:
+    """A chunked reader of one text[] column (read as a str: no shaper from its bytes), as the cursor reads it."""
+    reader = db._Rows.__new__(db._Rows)
+    reader._plans = [db._Plan('array', None, db._Plan('text', None))]
+    reader._cursor = None
+    reader._names = ['c0']
+    reader._mode = db._CHUNKED
+    reader._strip = db._GUARD_WIDTH[db._CHUNKED]
+    reader._parts = db._Parts()
+    reader.sizes = db._Sizes(1)
+    reader._raw = set()
+    reader._utf8 = set()
+    reader.on_row = on_row
+    return reader
+
+
+def _shape_array_row(text: str) -> Tuple[int, int, List[Tuple[int, int]], bytes]:
+    """
+    One chunked text[] row read through the reader's own ``_read`` from its parts and shaped, under tracemalloc.
+
+    Returns:
+        The peak held while it was joined and shaped (beyond what was held before its first part), the row's
+        charge (its first part and every top-up), each reservation with what was held when it was asked, and the
+        row's reply bytes.
+    """
+    wire = text.encode('utf-8')
+    length = len(wire)
+    parts = [
+        binascii.b2a_base64(wire[start : start + _PART], newline=False).decode('ascii')
+        for start in range(0, length, _PART)
+    ]
+    del wire
+    count = len(parts)
+    moments: List[Tuple[int, int]] = []
+    row: Any = None
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+
+        def on_row(size: int) -> None:
+            moments.append((size, tracemalloc.get_traced_memory()[0] - before))
+
+        reader = _array_reader(on_row)
+        for index in range(count):
+            part = parts[index]
+            parts[index] = None
+            # The node's column (NULL on a part), then the guard's: flag, part, parts, lengths, part's bytes, size
+            read = reader._read((None, 'f', str(index + 1), str(count), '{%d}' % length, part, None))
+            part = None
+            if read is not db._PARTIAL:
+                row = read
+        assert row.__class__ is db._Charged
+        shaped = reader.encode(row, MAX_RESULT_BYTES)
+        assert shaped is not None
+        values, size = shaped
+        shaped = None
+        written, _ = db._as_row(values, size, reader._names, 0, 'list')
+        values = None
+        peak = tracemalloc.get_traced_memory()[1] - before
+    finally:
+        tracemalloc.stop()
+    assert row.charge == sum(size for size, _ in moments)
+    return peak, row.charge, moments, bytes(written)
+
+
+def test_a_non_ascii_array_is_charged_at_its_widest_before_its_str_is_made():
+    # Failing first: an array is read as a str, charged CHARGE_JSON (3.0) at its first part; one character past
+    # U+FFFF made CPython hold that str at four bytes a character, and the JSON written from it as wide, while only
+    # three times its bytes were counted
+    element = 'k' * (MIB - 8) + '\U0001f600'
+    peak, charged, moments, written = _shape_array_row('{"' + element + '"}')
+    length = len(element.encode('utf-8')) + 4
+    print(f'\n[text[] emoji] wire {length} peak {peak / length:.2f}x charged {charged / length:.2f}x')
+    assert peak <= charged, f'held {peak} against {charged} charged ({peak / length:.2f}x the wire)'
+    # The top-up came after the first part's charge and before the str: then only the column's buffer was held
+    assert len(moments) == 2 and moments[0][0] == row_charge([('array', length)])
+    assert moments[1][1] < length + 256 * 1024
+    assert written == json.dumps([[element]], ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+
+
+def test_an_ascii_array_keeps_its_charge_with_no_top_up():
+    # The mutation pair: nothing past ASCII, nothing reserved past the first part's CHARGE_JSON
+    element = 'k' * (MIB - 4)
+    _, charged, moments, written = _shape_array_row('{"' + element + '"}')
+    assert len(moments) == 1 and charged == row_charge([('array', MIB)])
+    assert written == json.dumps([[element]], ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+
+
+def test_a_non_ascii_array_the_pool_cannot_top_up_is_refused_before_its_str_is_made():
+    calls: List[int] = []
+
+    def on_row(size: int) -> None:
+        calls.append(size)
+        if len(calls) > 1:
+            raise DoorMemoryFailure(KIND_BUSY, 'the pool is full')
+
+    reader = _array_reader(on_row)
+    text = '{"' + 'k' * (_PART * 2) + '\U0001f600"}'
+    wire = text.encode('utf-8')
+    parts = [
+        binascii.b2a_base64(wire[start : start + _PART], newline=False).decode('ascii')
+        for start in range(0, len(wire), _PART)
+    ]
+    made: List[Any] = []
+    real = db._Rows._from_texts
+    reader._from_texts = lambda texts: made.append(texts) or real(reader, texts)
+    with pytest.raises(DoorMemoryFailure):
+        for index, part in enumerate(parts):
+            reader._read((None, 'f', str(index + 1), str(len(parts)), '{%d}' % len(wire), part, None))
+    # Refused at the join, after the first part's charge, with no str of the column made
+    assert len(calls) == 2 and made == []
+
+
 # ==== The text shaper from bytes is json's own, byte for byte ====================
 
 
