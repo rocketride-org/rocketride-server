@@ -102,11 +102,12 @@ def test_a_bad_collection_name_still_warns_with_its_words(no_network, warnings):
     ]
 
 
-def test_a_list_holding_a_placeholder_is_a_warning_not_an_exception(no_network, warnings):
-    """The resolver skips the type check for any value holding a ${...}; .strip() of the list used to raise."""
-    _validator(collection=['${ROCKETRIDE_COLLECTION}']).validateConfig()
+def test_a_list_holding_a_placeholder_is_refused_by_the_schema(no_network, warnings):
+    """A value holding ${...} is type-checked as written: the schema refuses a list, naming the field."""
+    with pytest.raises(ConfigError, match='"collection" expects string, got list'):
+        _validator(collection=['${ROCKETRIDE_COLLECTION}']).validateConfig()
 
-    assert warnings == ['Collection name must be text']
+    assert warnings == []
 
 
 @pytest.mark.parametrize(
