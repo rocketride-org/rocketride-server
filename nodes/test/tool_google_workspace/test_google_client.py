@@ -690,8 +690,12 @@ def test_the_broker_refresh_keeps_the_operators_proxy_whatever_no_proxy_says(mon
     assert request.headers.get('Proxy-authorization', '').startswith('Basic ')
 
 
-def test_the_broker_refresh_never_sends_an_https_proxys_credentials_in_clear(monkeypatch):
+def test_the_broker_refresh_goes_through_an_https_proxy_over_tls_and_says_nothing(monkeypatch):
+    # Failing first: with an https:// operator proxy the refresh went direct to the broker, and warned
+    import urllib.error
     import urllib.request
+
+    from .._operator_ca import dialed
 
     warned = []
     rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
@@ -700,5 +704,10 @@ def test_the_broker_refresh_never_sends_an_https_proxys_credentials_in_clear(mon
     google_client._warn_once.cache_clear()
     _outbound_setting(monkeypatch, proxy='https://proxy.corp.example:8443', proxy_auth='ops:pw')
     opener = google_client._broker_opener()
-    assert [h for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)] == []
-    assert len(warned) == 1 and 'clear' in warned[0]
+    [handler] = [h for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)]
+    assert handler.proxies == {'http': 'https://ops:pw@proxy.corp.example:8443', 'https': handler.proxies['http']}
+    sockets = dialed(monkeypatch)
+    with pytest.raises(urllib.error.URLError):
+        opener.open(urllib.request.Request('https://oauth2.rocketride.ai/refresh', data=b'{}'), timeout=5)
+    assert sockets == [('proxy.corp.example', 8443)]
+    assert warned == []

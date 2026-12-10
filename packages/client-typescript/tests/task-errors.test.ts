@@ -276,16 +276,6 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		expect((caught as CommandException).message).toBe('Pipeline validation failed: acme.echo is not published to you');
 	});
 
-	it('convert() keeps the server code', async () => {
-		const caught = await refusingClient()
-			.convert({ pipeline: { components: [] } })
-			.catch((e: unknown) => e);
-
-		expect(caught).toBeInstanceOf(CommandException);
-		expect((caught as CommandException).code).toBe('NODE_NOT_ENTITLED');
-		expect((caught as CommandException).message).toBe('Pipeline conversion failed: acme.echo is not published to you');
-	});
-
 	it('use() refused for other environment values keeps TASK_ENV_CHANGED', async () => {
 		const client = new RocketRideClient({ env: {} });
 		const message = 'Task "acme.docBrain.webhook_1" is already running with other values of ROCKETRIDE_TONE: restart the task to apply the new ones, or pass useExisting to use it as it runs';

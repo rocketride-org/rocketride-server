@@ -101,15 +101,13 @@ inspection, and the database's collection list and status. It has no scopes: it
 reaches every database and collection the key can. A private deployment behind
 its own CA, which `REQUESTS_CA_BUNDLE` supplied before, takes that CA's PEM
 certificate in the connection's **CA certificate** (a self-signed certificate
-is given as its own CA); it is trusted beside the usual roots.
+is given as its own CA). With it, the connection trusts this CA and the server's
+outbound CA only, not the public roots.
 
 The node read its endpoint from its **API URL** before, and earlier from
-`HYDRA_DB_BASE_URL` in the engine's environment. Neither is read now. A pipe
-saved with an API URL still opens: the conversion drops it and names it, so the
-connection can be given that endpoint, and drops the stored key without naming
-it. Its notice says the key, whether the pipe held its own or read it from the
-account variable `ROCKETRIDE_GRAPH_HYDRADB_APIKEY`, is now the connection's: that
-variable no longer supplies the node's key. While the engine's environment
+`HYDRA_DB_BASE_URL` in the engine's environment. Neither is read now: give the
+connection that endpoint. The key is the connection's too: the account variable
+`ROCKETRIDE_GRAPH_HYDRADB_APIKEY` no longer supplies the node's key. While the engine's environment
 still sets `HYDRA_DB_BASE_URL` to an endpoint other than the public one, a pipe
 holding the node is refused before it starts, naming the variable (the server
 checks it; the node reads no environment variable): neither can see which
@@ -120,8 +118,7 @@ A redirect is followed only on the connection itself (a trailing slash, another
 path under its endpoint). A Custom endpoint that starts with `http://` is
 reached exactly as written: a deployment that answers it with a redirect to
 `https://` is not followed there, as the node's requests session followed it
-before, since that would leave the connection. Give the `https://` address; a
-converted pipe's notice says so when the address it held starts with `http://`.
+before, since that would leave the connection. Give the `https://` address.
 
 ## Limitations
 

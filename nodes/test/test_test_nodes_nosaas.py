@@ -95,3 +95,58 @@ def test_every_test_node_service_declares_nosaas() -> None:
     assert {str(f.relative_to(NODES_SRC)).replace('\\', '/') for f in files} >= set(REQUIRED)
     missing = [str(f.relative_to(NODES_SRC)) for f in files if NOSAAS not in _capabilities(f)]
     assert not missing, f'these test node services do not declare "{NOSAAS}": {missing}'
+
+
+#: Every service that carries the test-node pair (task_engine.CONST_TEST_NODE_CAPABILITIES), by name: an engine
+#: outside a development layout refuses each of them, so a node that gains the pair must be added here on purpose
+TEST_NODE_PAIR = {'internal', 'experimental'}
+MARKED_AS_TEST_NODES = {
+    'test_crash/services.json',
+    'test_doors/services.json',
+    'test_doors_source/services.listen.json',
+    'test_doors_source/services.scan.json',
+}
+
+
+def test_exactly_the_named_services_carry_the_test_node_pair() -> None:
+    """A shipped node that gains both marks would run only in a development layout: it fails here, never silently."""
+    marked = set()
+    for service_file in Path(NODES_SRC).glob('*/service*.json'):
+        if TEST_NODE_PAIR <= set(_capabilities(service_file)):
+            marked.add(str(service_file.relative_to(NODES_SRC)).replace('\\', '/'))
+    assert marked == MARKED_AS_TEST_NODES
+
+
+# ---------------------------------------------------------------------------
+# test_credentials: a test-tree node, never a shipped one
+# ---------------------------------------------------------------------------
+
+#: The credential masking test's node: it writes its connection's secret out on purpose, so it lives in the test
+#: tree and the live test copies it into its own server's node root for the run (test_credential_masking_live)
+TEST_TREE_NODE = Path(__file__).resolve().parent / 'test_nodes' / 'test_credentials'
+
+
+def test_the_secret_writing_test_node_lives_in_the_test_tree_and_declares_nosaas() -> None:
+    service = TEST_TREE_NODE / 'services.json'
+    assert service.is_file(), f'{service} is missing'
+    data = parse_service_json(service)
+    assert data is not None and NOSAAS in [str(cap).lower() for cap in data.get('capabilities') or []]
+
+
+def test_the_secret_writing_test_node_is_never_tracked_among_the_shipped_nodes() -> None:
+    """A copy the live test left behind (a crashed run) is git-ignored; it must never be committed under nodes/src."""
+    import subprocess
+
+    root = Path(__file__).resolve().parents[2]
+    try:
+        tracked = subprocess.run(
+            ['git', 'ls-files', '--', 'nodes/src/nodes/test_credentials'],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        pytest.skip(f'git is not available here: {e}')
+    assert tracked == '', f'test_credentials is tracked under nodes/src: {tracked}'
