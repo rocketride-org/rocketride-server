@@ -263,8 +263,11 @@ class IGlobal(GraphGlobalBase):
         """Re-reflect the graph this call addresses, past the gateway's cache, and return it.
 
         The gateway holds the only cache, so the refresh asks it to reflect
-        again; the next ``schema_for`` reads that reflection. A missing graph,
-        or a failed reflection, raises.
+        again; the next ``schema_for`` reads that reflection. The gateway drops
+        its entry first and reflects best-effort: a failed label listing comes
+        back as an empty schema (not cached), a failed sample as a label with no
+        properties (cached). Only a missing graph or a reflection past its time
+        raises, and the old entry is not kept.
 
         Args:
             settings: The calling instance's ``self.settings``.
@@ -299,7 +302,8 @@ class IGlobal(GraphGlobalBase):
         Args:
             graph: The AGE graph; None reflects the default graph.
             session: The instance's graph door for the configured scope.
-            strict: Reflect again past the gateway's cache (``refresh_schema``).
+            strict: Reflect again past the gateway's cache (``refresh_schema``);
+                the gateway's reflection stays best-effort either way.
 
         Returns:
             Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``.

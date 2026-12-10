@@ -301,9 +301,9 @@ class GraphInstanceBase(IInstanceBase, ABC):
 
         The refreshed schema is also what ``get_data`` and ``get_query``
         describe to the LLM. Declares no input; anything passed is ignored.
-        A failure raises and the node keeps serving the schema it had, as the
-        database nodes' ``refresh_schema`` does; a refusal is returned as
-        ``error``, as ``get_schema`` returns one.
+        A failure the global raises is raised as ``Schema refresh failed``,
+        and a refusal is returned as ``error``, as ``get_schema`` returns one.
+        What the global raises and keeps is its own (``IGlobal.refresh_schema``).
         """
         try:
             refreshed = self.IGlobal.refresh_schema(self.settings, **self._session_args())

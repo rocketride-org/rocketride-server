@@ -255,7 +255,9 @@ class GraphGlobalBase(IGlobalBase, ABC):
         Reflection is best-effort: return whatever the engine exposes and warn on
         failure rather than raising — a missing schema degrades the generated
         query, it does not break the node. With ``strict`` (``refresh_schema``),
-        a failed listing or sample raises instead, so nothing partial is published.
+        a failed listing or sample raises instead, so nothing partial is published,
+        where the driver reflects itself; rocketride_graph only passes it to the
+        gateway, whose reflection stays best-effort.
         """
 
     @abstractmethod
