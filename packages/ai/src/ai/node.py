@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import sys
 import asyncio
 import threading
@@ -443,13 +444,19 @@ def _solve_published_requirements() -> None:
     """
     import importlib.util
 
+    # The server names the run's published folders; a run with none (the rail off included) solves nothing here
+    try:
+        published = json.loads(os.environ.get('RR_PUBLISHED_NODES') or '{}')
+    except ValueError:
+        published = {}
+    if not isinstance(published, dict) or not published:
+        return
+
     from depends import RequirementsConflict, ensure_run_constraints
 
-    with open(sys.argv[1], encoding='utf-8') as file:
-        components = json.load(file)['config']['pipeline'].get('components', [])
     dirs = set()
-    for provider in {str(c.get('provider', '')).lower() for c in components if isinstance(c, dict)}:
-        spec = importlib.util.find_spec('nodes.' + provider.replace('.', '__')) if '.' in provider else None
+    for module in published:
+        spec = importlib.util.find_spec(f'nodes.{module}')
         if spec and spec.submodule_search_locations:
             dirs.add(list(spec.submodule_search_locations)[0])
     if not dirs:

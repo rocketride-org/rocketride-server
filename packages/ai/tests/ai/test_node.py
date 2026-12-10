@@ -830,11 +830,12 @@ def test_a_server_that_ends_before_listening_is_never_announced(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _task_file(tmp_path, monkeypatch, components):
-    """Write the task file the engine hands the run, as argv[1]."""
-    path = tmp_path / 'task.json'
-    path.write_text(json.dumps({'config': {'pipeline': {'components': components}}}), encoding='utf-8')
-    monkeypatch.setattr(sys, 'argv', ['node.py', str(path)])
+def _published(monkeypatch, folders):
+    """What the server sets for the run: its published folders and their digests."""
+    if folders is None:
+        monkeypatch.delenv('RR_PUBLISHED_NODES', raising=False)
+    else:
+        monkeypatch.setenv('RR_PUBLISHED_NODES', json.dumps({folder: 'sha' for folder in folders}))
 
 
 def _published_node(tmp_path, monkeypatch, module):
@@ -846,11 +847,12 @@ def _published_node(tmp_path, monkeypatch, module):
     return str(folder)
 
 
-def test_a_run_solves_the_requirements_of_its_published_nodes_only(monkeypatch, tmp_path):
+def test_a_run_solves_the_requirements_of_the_published_nodes_the_server_names(monkeypatch, tmp_path):
     import depends
 
     echo = _published_node(tmp_path, monkeypatch, 'acme__echo')
-    _task_file(tmp_path, monkeypatch, [{'provider': 'webhook'}, {'provider': 'ACME.Echo'}, {'provider': 'acme.gone'}])
+    _published_node(tmp_path, monkeypatch, 'acme__other')
+    _published(monkeypatch, ['acme__echo', 'acme__gone'])
     solved = []
     monkeypatch.setattr(depends, 'ensure_run_constraints', solved.append)
 
@@ -859,10 +861,16 @@ def test_a_run_solves_the_requirements_of_its_published_nodes_only(monkeypatch, 
     assert solved == [[echo]]
 
 
-def test_a_run_without_a_published_node_solves_nothing(monkeypatch, tmp_path):
+@pytest.mark.parametrize('value', [None, '', '{}', '[]', 'not json'])
+def test_a_run_the_server_names_no_published_node_solves_nothing_and_reads_no_task_file(monkeypatch, tmp_path, value):
     import depends
 
-    _task_file(tmp_path, monkeypatch, [{'provider': 'webhook'}, {'provider': 'response'}])
+    if value is None:
+        _published(monkeypatch, None)
+    else:
+        monkeypatch.setenv('RR_PUBLISHED_NODES', value)
+    # A task file the engine's own parser would refuse is never opened here
+    monkeypatch.setattr(sys, 'argv', ['node.py', str(tmp_path / 'missing.json')])
     monkeypatch.setattr(depends, 'ensure_run_constraints', lambda dirs: pytest.fail('nothing to solve'))
 
     node._solve_published_requirements()
@@ -872,7 +880,7 @@ def test_a_run_whose_published_nodes_cannot_be_installed_together_stops_and_name
     import depends
 
     _published_node(tmp_path, monkeypatch, 'acme__a')
-    _task_file(tmp_path, monkeypatch, [{'provider': 'acme.a'}])
+    _published(monkeypatch, ['acme__a'])
 
     def conflict(dirs):
         raise depends.RequirementsConflict('acme__a cannot be installed with the server: Because shared==1')
