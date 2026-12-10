@@ -1,14 +1,12 @@
 """
 Unit tests for small ai.account helpers.
 
-Covers three files that are too small for their own test modules:
+Covers two files that are too small for their own test modules:
 
 - ``ai/account/base.py`` — ``init_account`` no-op and the OSS defaults
   that raise NotImplementedError for SaaS-only operations.
 - ``ai/account/report.py`` — the ``Reporter`` class: ``LS_REPORT`` env
   toggles real HTTP POSTs vs. silent no-op; exceptions are swallowed.
-- ``ai/account/keystore.py`` — in-memory token map: reserve, map_to_node,
-  add_token, remove_token, get_tokens with ownership checks.
 """
 
 from __future__ import annotations

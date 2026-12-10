@@ -39,19 +39,25 @@ variable the program needs goes in the node's setting.
 (``${ROCKETRIDE_*}`` in any config value), so a program gets nothing its pipe
 could not name, and because the MCP client node's own default server
 (``python -m rocketride_mcp``) reads ``ROCKETRIDE_URI`` and its key there. Two
-exceptions keep what the engine was handed for its own use out: the task's
-database credential map (``ROCKETRIDE_DB_DSNS``) passes only when the node's
-own setting names it, and a ``PYTHON*``, ``UV_*`` or ``PIP_*`` name that looks
+exceptions: the database credential map's name (``ROCKETRIDE_DB_DSNS``, which
+an operator's environment may still carry) passes only when the node's own
+setting names it, and a ``PYTHON*``, ``UV_*`` or ``PIP_*`` name that looks
 like a secret (``UV_PUBLISH_TOKEN``, ``UV_INDEX_<NAME>_PASSWORD``; the rule the
 hosted task filter uses, ``ai.common.secret_names``) does not pass.
 Only a self-hosted engine starts such a program: RocketRide Cloud refuses the
 stdio transport.
+
+The home names (HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA, LOCALAPPDATA,
+XDG_*) are read from the engine's own environment, never from the server's, so
+the program gets the home its engine has: on a self-hosted engine the
+operator's, and on a hosted one the launch's own fresh folder,
+which the engine's end removes; none of the operator's values reaches such an
+engine at all (``ai.modules.task.task_home``).
 """
 
 import os
 from typing import Dict, Mapping, Optional
 
-from ai.common.rocketride_db import DB_DSNS_ENV
 from ai.common.secret_names import looks_like_a_secret
 
 # ==== Constants ==================================================================
@@ -128,9 +134,10 @@ CHILD_ENVIRONMENT_PREFIXES = ('PYTHON', 'UV_', 'PIP_', 'VIRTUAL_ENV', 'LC_', 'XD
 #: secret (``ai.common.secret_names``): uv's publish token and an index's password live under them.
 CHILD_ENVIRONMENT_TOOLING_PREFIXES = ('PYTHON', 'UV_', 'PIP_')
 
-#: The names a prefix admits that never pass by it: the task's database credential map, which the engine is
-#: handed for its own nodes (``ai.common.rocketride_db``). The node's own setting may still name it.
-CHILD_ENVIRONMENT_NEVER = frozenset({DB_DSNS_ENV})
+#: The names a prefix admits that never pass by it: the database credential map's name, which no engine is handed
+#: any more (the nodes reach the platform database through the doors) but an operator's environment may still carry.
+#: The node's own setting may still name it.
+CHILD_ENVIRONMENT_NEVER = frozenset({'ROCKETRIDE_DB_DSNS'})
 
 #: Whether environment names are case-insensitive here (Windows), so a node's ``Path`` replaces an inherited
 #: ``PATH``; on POSIX ``Path`` and ``PATH`` are two variables.

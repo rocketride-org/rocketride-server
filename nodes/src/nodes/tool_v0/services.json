@@ -9,7 +9,7 @@
 	"prefix": "v0",
 	"icon": "vercel.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_v0",
-	"description": ["A component that connects to Vercel's v0 API to generate React + Tailwind CSS UI ", "components from natural-language prompts. Supports generate_ui (create a new component ", "from a description) and refine_ui (iterate on a previous generation with follow-up ", "instructions). Experimental: API availability and behavior may change. ", "The API key is the node's v0 connection's (Agent Connections), which the egress proxy writes into each request."],
+	"description": ["A component that connects to Vercel's v0 API to generate React + Tailwind CSS UI ", "components from natural-language prompts. Supports generate_ui (create a new component ", "from a description) and refine_ui (iterate on a previous generation with follow-up ", "instructions). Experimental: API availability and behavior may change. ", "The API key is the node's v0 connection's (Agent Connections), fetched when the pipeline starts."],
 	"tile": ["Tool: v0 UI Generation"],
 	"lanes": {},
 	//
@@ -17,18 +17,28 @@
 	//		Local property definitions: none. The key is the node's connection's
 	//		(see "credentials"), never its config's.
 	//
-	"propertyDefinitions": {},
+	"propertyDefinitions": {
+		"v0.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		}
+	},
 	"properties": ["type"],
 	//
 	// Optional:
-	//		The connection this node reaches the v0 Platform API with: a keyring
-	//		connection of the shared "v0" type (core/services.credentials.json),
-	//		which holds the API key. The node's config names none and holds no
-	//		key: each level (a person, a team, the workspace) chooses a
-	//		connection for the node, and the egress proxy writes its key into
-	//		each request.
+	//		The fields of this node's v0 connection: its API key. They are
+	//		this node's own fields, defined above; beginGlobal reads them with
+	//		self.server.credentials('v0').
 	//
-	"credentials": { "type": "v0" },
+	"credentials": {
+		"type": "v0",
+		"label": "v0",
+		"description": "The v0 API, with an API key.",
+		"properties": ["v0.apikey"]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",

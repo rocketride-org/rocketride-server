@@ -44,9 +44,9 @@ they don't leak into the parent pipeline. The node has no external Python depend
 
 | Function | Description |
 |---|---|
-| `tool_pipe.run_pipe` | Runs the connected inline pipeline with required non-empty `data` and returns `result` |
+| `run_pipe` | Runs the connected inline pipeline with required non-empty `data` and returns `result` |
 
-`tool_pipe` is the default server-name prefix. The response is a string from
+Pipeline agents call it as `<node id>.run_pipe`, where the node id is this node's id in the pipeline (for example `tool_pipe_1.run_pipe` for a node with id `tool_pipe_1`). The response is a string from
 the configured return lane; missing input raises an error, while a pipeline
 that produces no selected response returns an empty result.
 

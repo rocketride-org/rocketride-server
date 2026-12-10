@@ -53,7 +53,6 @@ from ai.common.schema import Question
 from rocketlib import AVI_ACTION
 from rocketlib.process import ProcessApi
 
-from ._egress import egress_credential
 from .framework.controls import assert_config_refuses, assert_params, bind_call, control_config
 
 # ==== The schemas ================================================================
@@ -403,14 +402,30 @@ def _openai_sdk(sent):
         def __init__(self, **kwargs):
             self.chat = SimpleNamespace(completions=self)
 
-        def create(self, model, messages, max_completion_tokens=None):
+        def create(self, model, messages, max_completion_tokens=None, timeout=None):
             system = [message['content'] for message in messages if message['role'] == 'system']
             sent.append({'model': model, 'system': system[0] if system else '', 'max_tokens': max_completion_tokens})
             return _reply('seen')
 
+        def close(self):
+            pass
+
+    class DefaultHttpxClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def close(self):
+            pass
+
     errors = {'RateLimitError': type('RateLimitError', (Exception,), {})}
     errors['APIConnectionError'] = type('APIConnectionError', (Exception,), {})
-    return 'openai_vision', {'openai': _module('openai', OpenAI=OpenAI, **errors)}
+    return 'openai_vision', {
+        'openai': _module('openai', OpenAI=OpenAI, DefaultHttpxClient=DefaultHttpxClient, **errors)
+    }
+
+
+async def _aclose():
+    """The close of a stand-in client's async side, which holds nothing."""
 
 
 def _gemini_sdk(sent):
@@ -419,6 +434,13 @@ def _gemini_sdk(sent):
     class Client:
         def __init__(self, api_key, vertexai=None, http_options=None):
             self.models = self
+            self.aio = SimpleNamespace(aclose=_aclose)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
 
         def generate_content(self, model, contents, config=None):
             config = config or {}
@@ -447,6 +469,8 @@ def _mistral_sdk(sent):
     class Mistral:
         def __init__(self, **kwargs):
             self.chat = self
+            # The node turns the SDK's telemetry off on its configuration
+            self.sdk_configuration = type('SDKConfiguration', (), {})()
 
         def complete(self, **request):
             system = [message['content'][0]['text'] for message in request['messages'] if message['role'] == 'system']
@@ -464,11 +488,14 @@ def _mistral_sdk(sent):
 
 
 def _ollama_sdk(sent):
-    """``langchain_openai.ChatOpenAI`` as ollama_vision uses it: one client per request."""
+    """``langchain_openai.ChatOpenAI`` as ollama_vision uses it: one llm, each request binds its call's model."""
 
     class ChatOpenAI:
         def __init__(self, **kwargs):
             self.kwargs = kwargs
+
+        def bind(self, **kwargs):
+            return ChatOpenAI(**{**self.kwargs, **kwargs})
 
         def invoke(self, messages):
             # The system message is the plain text one; the human message carries the image parts
@@ -482,11 +509,28 @@ def _ollama_sdk(sent):
             )
             return SimpleNamespace(content='seen')
 
+    class DefaultHttpxClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def close(self):
+            pass
+
+    class DefaultAsyncHttpxClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def aclose(self):
+            pass
+
     messages = _module(
         'langchain_core.messages', HumanMessage=lambda content: content, SystemMessage=lambda content: content
     )
     return 'ollama_vision', {
         'langchain_openai': _module('langchain_openai', ChatOpenAI=ChatOpenAI),
+        'openai': _module(
+            'openai', DefaultHttpxClient=DefaultHttpxClient, DefaultAsyncHttpxClient=DefaultAsyncHttpxClient
+        ),
         'langchain_core.messages': messages,
     }
 
@@ -514,18 +558,13 @@ def _load_driver(monkeypatch, node: str, module: str, fakes) -> types.ModuleType
 #: The drivers that run each request on a thread they start through the ``process`` their IGlobal passes
 THREADED_DRIVERS = {'llm_vision_openai', 'llm_vision_gemini', 'llm_vision_ollama'}
 
-#: The drivers whose IGlobal passes the node's connection at the egress proxy (``self.server.credential()``),
-#: each with the proxy's URL for its connection type
-EGRESS_DRIVERS = {
-    'llm_vision_openai': 'http://127.0.0.1:7480/h/openai/v1',
-    'llm_vision_gemini': 'http://127.0.0.1:7480/h/gemini',
-    'llm_vision_mistral': 'http://127.0.0.1:7480/h/mistral',
-}
+#: The drivers whose IGlobal passes the key of the node's connection
+KEY_DRIVERS = {'llm_vision_openai', 'llm_vision_gemini', 'llm_vision_mistral'}
 
 
 def _driver_chat(driver: types.ModuleType, node: str, config):
     """The driver's chat over the control's config, as its IGlobal builds it."""
-    connection = {'credential': egress_credential(EGRESS_DRIVERS[node])} if node in EGRESS_DRIVERS else {}
+    connection = {'apikey': 'k1'} if node in KEY_DRIVERS else {}
     if node in THREADED_DRIVERS:
         return driver.Chat('test', config, {}, process=ProcessApi(), **connection)
     return driver.Chat('test', config, {}, **connection)
@@ -594,7 +633,7 @@ def test_the_context_window_is_the_one_the_call_resolved(monkeypatch, node):
 def test_a_vision_chat_outside_a_call_refuses_to_guess_its_model(monkeypatch):
     module, fakes = PROVIDERS['llm_vision_openai']([])
     chat = _load_driver(monkeypatch, 'llm_vision_openai', module, fakes).Chat(
-        'test', _vision_config('llm_vision_openai'), {}, egress_credential(), process=ProcessApi()
+        'test', _vision_config('llm_vision_openai'), {}, 'k1', process=ProcessApi()
     )
     with pytest.raises(RuntimeError, match='no call is being served'):
         chat.chat(_image_question())

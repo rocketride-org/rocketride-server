@@ -139,6 +139,18 @@ def test_unconfigured_env_raises_no_cloud_db_error(monkeypatch):
         _resolve('tenant-1')
 
 
+def test_the_open_source_account_raises_the_same_no_cloud_db_error(monkeypatch):
+    # The OSS edition keeps the base's broker call: an override there that answered without a configured
+    # broker would hand the doors a database no server set up
+    from ai.account.oss import Account as OssAccount
+
+    monkeypatch.delenv('RR_DB_BROKER_URL', raising=False)
+    monkeypatch.delenv('RR_DB_BROKER_TOKEN', raising=False)
+    account = OssAccount.__new__(OssAccount)
+    with pytest.raises(NotImplementedError, match='no RocketRide cloud database is configured on this server'):
+        asyncio.run(account.resolve_db_dsn('tenant-1'))
+
+
 @pytest.mark.parametrize(
     ('url', 'token', 'missing'),
     [

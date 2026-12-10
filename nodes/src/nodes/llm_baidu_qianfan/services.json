@@ -47,12 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to Baidu Qianfan ERNIE large language models through ",
-		"Qianfan's OpenAI-compatible chat-completions API. It supports chat-based text generation, ",
-		"question answering, summarization, and Chinese-language enterprise AI workflows, on a Baidu ",
-		"Qianfan connection of either region (China or international)."
-	],
+	"description": ["A component that connects to Baidu Qianfan ERNIE large language models through ", "Qianfan's OpenAI-compatible chat-completions API. It supports chat-based text generation, ", "question answering, summarization, and Chinese-language enterprise AI workflows, on a Baidu ", "Qianfan connection of either region (China or international)."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -82,6 +77,22 @@
 	//		connection's (see "credentials"), not the node's.
 	//
 	"propertyDefinitions": {
+		"llm_baidu_qianfan.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
+		"llm_baidu_qianfan.region": {
+			"type": "string",
+			"title": "Region",
+			"description": "Which Qianfan API the key belongs to: China mainland (qianfan.baidubce.com) or International (api.baiduqianfan.ai).",
+			"enum": [
+				["china", "China (mainland)"],
+				["global", "International"]
+			],
+			"default": "china"
+		},
 		"llm_baidu_qianfan.customModel": {
 			"param": true,
 			"tool": false,
@@ -146,27 +157,25 @@
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": [
-						"llm_baidu_qianfan.customModel",
-						"llm_baidu_qianfan.custom.modelTotalTokens",
-						"llm_baidu_qianfan.custom.modelOutputTokens"
-					]
+					"properties": ["llm_baidu_qianfan.customModel", "llm_baidu_qianfan.custom.modelTotalTokens", "llm_baidu_qianfan.custom.modelOutputTokens"]
 				}
 			}
 		}
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Qianfan with: a keyring connection of
-	//		the shared "qianfan" type (core/services.credentials.json), which holds
-	//		the API key and its region: China (https://qianfan.baidubce.com/v2, the
-	//		default) or international (https://api.baiduqianfan.ai/v1), each origin
-	//		with its own API version. The node's config names none and holds no
-	//		key: each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its key into each request it
-	//		sends to that region.
+	//		The fields of this node's Qianfan connection: its API key and the
+	//		region whose API the key belongs to. They are this node's own
+	//		fields, defined above; the API key is written on the shared LLM API
+	//		key definition. The node reads them with
+	//		self.server.credentials('qianfan') when the pipeline starts.
 	//
-	"credentials": { "type": "qianfan" },
+	"credentials": {
+		"type": "qianfan",
+		"label": "Baidu Qianfan",
+		"description": "The Baidu Qianfan API, with an API key.",
+		"properties": ["llm_baidu_qianfan.apikey", "llm_baidu_qianfan.region"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
@@ -223,11 +232,7 @@
 				"modelOutputTokens": 4096
 			}
 		},
-		"dropped": [
-			"apikey",
-			"modelSource",
-			"serverbase"
-		],
+		"dropped": ["apikey", "modelSource", "serverbase"],
 		"renamed": {
 			"custom.model": "customModel"
 		},
@@ -237,20 +242,7 @@
 			{
 				"key": "serverbase",
 				// Each regional API however it was written: its version path or the bare origin, :443 or http
-				"notIn": [
-					"https://qianfan.baidubce.com/v2",
-					"https://qianfan.baidubce.com",
-					"https://qianfan.baidubce.com:443/v2",
-					"https://qianfan.baidubce.com:443",
-					"http://qianfan.baidubce.com/v2",
-					"http://qianfan.baidubce.com",
-					"https://api.baiduqianfan.ai/v1",
-					"https://api.baiduqianfan.ai",
-					"https://api.baiduqianfan.ai:443/v1",
-					"https://api.baiduqianfan.ai:443",
-					"http://api.baiduqianfan.ai/v1",
-					"http://api.baiduqianfan.ai"
-				],
+				"notIn": ["https://qianfan.baidubce.com/v2", "https://qianfan.baidubce.com", "https://qianfan.baidubce.com:443/v2", "https://qianfan.baidubce.com:443", "http://qianfan.baidubce.com/v2", "http://qianfan.baidubce.com", "https://api.baiduqianfan.ai/v1", "https://api.baiduqianfan.ai", "https://api.baiduqianfan.ai:443/v1", "https://api.baiduqianfan.ai:443", "http://api.baiduqianfan.ai/v1", "http://api.baiduqianfan.ai"],
 				"message": "this node now reaches only Baidu Qianfan's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
 			}
 		],

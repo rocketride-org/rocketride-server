@@ -41,19 +41,18 @@ only when **Allow direct query execution** is enabled.
 
 ## As a tool
 
-The functions are registered under the `neo4j` service prefix: for example,
-`neo4j.get_data`. There is no configurable tool-server-name field.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `graph_neo4j_1.get_data` for a node with id `graph_neo4j_1`).
 
 | Function | Description |
 | --- | --- |
-| `neo4j.get_data` | Turn a natural-language request into a read-only Cypher query, run it, and return rows. |
-| `neo4j.read_query` | Run Cypher you wrote, read-only, and return rows with the nodes, relationships, and paths they hold. Console-only. |
-| `neo4j.get_schema` | Return the reflected labels, properties, and relationship types. |
-| `neo4j.refresh_schema` | Re-read the schema, replace the cache, and return it. |
-| `neo4j.get_query` | Return generated read-only Cypher without executing it. |
-| `neo4j.execute` | Run raw Cypher only when direct execution is enabled. |
-| `neo4j.dialect` | Return `{"dialect": "neo4j"}`. |
-| `neo4j.get_cypher` | Deprecated compatibility alias for `get_query`; it also includes the statement under `cypher`. |
+| `get_data` | Turn a natural-language request into a read-only Cypher query, run it, and return rows. |
+| `read_query` | Run Cypher you wrote, read-only, and return rows with the nodes, relationships, and paths they hold. Console-only. |
+| `get_schema` | Return the reflected labels, properties, and relationship types. |
+| `refresh_schema` | Re-read the schema, replace the cache, and return it. |
+| `get_query` | Return generated read-only Cypher without executing it. |
+| `execute` | Run raw Cypher only when direct execution is enabled. |
+| `dialect` | Return `{"dialect": "neo4j"}`. |
+| `get_cypher` | Deprecated compatibility alias for `get_query`; it also includes the statement under `cypher`. |
 
 `get_data`, `get_query`, and `get_cypher` require a non-empty `question` and
 accept an optional integer `limit`; absent or invalid limits resolve to 250 and
@@ -123,6 +122,7 @@ agent and lane traffic: generated reads pass the Cypher safety gate and use a
 READ access-mode session. Turn it on only for a trusted caller that must issue
 raw Cypher through `execute` or `QuestionType.EXECUTE`, because that path skips
 both LLM translation and the read-only gate and can write to the database.
+It is the node's setting, not a per-call parameter, so a call cannot turn it on.
 Raw execution is still limited to **Max execute rows**; exceeding that limit
 raises an error and rolls the statement back, so nothing is saved and a retry
 is safe. Batched statements are the exception: `CALL { ... } IN TRANSACTIONS`
@@ -189,7 +189,12 @@ clauses; `PROFILE`, which runs the query (`EXPLAIN` and `CYPHER` options pass);
 any statement, `UNION` branch or `CALL { ... }` subquery that does not open with
 `MATCH`, `OPTIONAL MATCH`, `WITH`, `UNWIND`, `RETURN` or `CALL`, so admin
 commands (`SHOW`, `GRANT`, `TERMINATE`, ...) and `USE`; and any procedure not on
-the read list (see **Extra read procedures**). The actual read query has a
+the read list (see **Extra read procedures**). Neo4j decodes `\uXXXX`
+escapes before it parses (Neo4j 4.4, and 5.x unless its ANTLR parser is on, also
+`\uuXXXX` with any number of u's; the ANTLR parser reads the four characters as
+Java's `Integer.parseInt` does, so a sign or fullwidth and other Unicode digits,
+as in `\u+043`, count too), so the check reads the query both as written
+and with its escapes decoded, and refuses it if either reading fails. The actual read query has a
 30-second timeout and the implementation returns one row beyond the requested
 limit to report `truncated` correctly.
 

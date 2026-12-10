@@ -75,9 +75,9 @@ def fake_smb():
             self._buf += s
 
     smbclient_mod = types.ModuleType('smbclient')
-    smbclient_mod.stat = lambda path: (_ for _ in ()).throw(_SMBOSError(errno.ENOENT, 'not found'))
-    smbclient_mod.makedirs = lambda path, exist_ok=False: rec.makedirs.append(path)
-    smbclient_mod.open_file = lambda path, mode='r', encoding=None: _Writable(path)
+    smbclient_mod.stat = lambda path, **kw: (_ for _ in ()).throw(_SMBOSError(errno.ENOENT, 'not found'))
+    smbclient_mod.makedirs = lambda path, exist_ok=False, **kw: rec.makedirs.append(path)
+    smbclient_mod.open_file = lambda path, mode='r', encoding=None, **kw: _Writable(path)
 
     with patch.dict(
         sys.modules,
@@ -89,7 +89,11 @@ def fake_smb():
 def _make_instance(target_object_path, server='fileserver'):
     inst = IInstance()
     inst.instance = _Stub(targetObjectPath=target_object_path)
-    inst.IEndpoint = _Stub(smb_server=server, settings_changed=False)
+    inst.IEndpoint = _Stub(
+        smb_server=server,
+        settings_changed=False,
+        smb_session_args=lambda: {'username': 'DOMAIN\\user', 'password': 'secret'},
+    )
     inst.TRANFORM_KEY_TAG_NAME = f'text-output://{server}/status'
     inst.target_dir_path = None
     return inst

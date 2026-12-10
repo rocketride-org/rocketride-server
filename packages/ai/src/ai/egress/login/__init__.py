@@ -22,18 +22,8 @@
 # =============================================================================
 
 """
-The login lane for customer databases (egress proxy plan, E6; panda R75).
+A database login's client side, for the database doors' PostgreSQL gate.
 
-A database node keeps its own driver and connects to a proxy listener that
-speaks the database's wire protocol. It logs in as ``<type>/<label>``, with
-the engine's per-launch token as the password under spawn. The proxy proves
-the engine from that login, resolves the label to the keyring connection,
-logs in UPSTREAM with the connection's own user and password, and relays the
-bytes. So no password a node holds reaches its database, and the driver keeps
-COPY, LISTEN/NOTIFY, cursors and prepared statements.
-
-- :mod:`.lane`: what every protocol shares: the login's refusals, the upstream
-  it names, its TLS policy, and the open sessions a revocation closes.
-- :mod:`.postgres`: the Postgres terminator.
-- :mod:`.mysql`: the MySQL terminator, which also serves MariaDB.
+- :mod:`.lane`: the upstream a login names, its TLS policy, and the checks on a login connection's fields.
+- :mod:`.postgres`: the PostgreSQL protocol's client half: TLS, the login (SCRAM, MD5, cleartext) and its messages.
 """

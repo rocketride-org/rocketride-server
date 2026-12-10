@@ -69,7 +69,7 @@ def backend(store):
 
 ACTOR = {'userId': 'user-1', 'display': 'Rod C', 'email': 'rod@example.com'}
 OTHER = {'userId': 'user-2', 'display': 'M Harris', 'email': 'mh@example.com'}
-PIPE = {'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': []}
+PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': []}
 
 
 # ============================================================================
@@ -201,6 +201,52 @@ class TestPublish:
                 await backend.publish('org-1', bad, PIPE, ACTOR)
             with pytest.raises(ValueError):
                 await backend.publish(bad, 'acme.proj-1', PIPE, ACTOR)
+
+    @pytest.mark.asyncio
+    async def test_a_pipe_without_its_format_marker_is_refused(self, backend):
+        """A pipe with no root ``schema: 2`` is refused with the format sentence, and no version is stored."""
+        # Deferred, as the backend's own import is: the task package's init pulls the task server
+        from ai.modules.task.pipeline import FORMAT_MARKER_MISSING
+
+        unmarked = {key: value for key, value in PIPE.items() if key != 'schema'}
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', unmarked, ACTOR)
+
+        assert str(refused.value) == FORMAT_MARKER_MISSING
+        assert await backend.versions('org-1', 'acme.proj-1') == []
+
+    @pytest.mark.asyncio
+    async def test_a_component_with_no_config_is_published_as_a_start_takes_it(self, backend):
+        """A start gives a component with no config an empty one, so publish takes it too, and stores it as sent."""
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            'components': [{'id': 'chat_1', 'provider': 'chat'}],
+        }
+
+        entry = await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        artifact = await backend.artifact('org-1', 'acme.proj-1', entry['version'])
+        assert artifact['components'] == [{'id': 'chat_1', 'provider': 'chat'}]
+
+    @pytest.mark.asyncio
+    async def test_a_config_its_node_refuses_is_refused_at_publish_by_the_check_a_start_makes(self, backend):
+        """Publish runs the start's component check on real nodes: a setting the node does not declare is refused."""
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            # old shape on purpose: the refusal of a key the node does not declare
+            'components': [{'id': 'chat_1', 'provider': 'chat', 'config': {'notASetting': 1}}],
+        }
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        assert str(refused.value).startswith('chat: ') and 'unknown config key "notASetting"' in str(refused.value)
+        assert await backend.versions('org-1', 'acme.proj-1') == []
 
 
 # ============================================================================

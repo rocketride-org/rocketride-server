@@ -68,10 +68,8 @@
 			"default": ""
 		},
 		"scraper.urlAllowList": {
-			"param": true,
-			"tool": false,
 			"title": "URL allow-list",
-			"description": "Optional. When one or more patterns are set, a URL (and every redirect target) must match at least one. Empty allows every public URL; private and local addresses are always blocked.",
+			"description": "Optional. When one or more patterns are set, a URL (and every redirect target) must match at least one. Empty allows every public URL; private and local addresses are always blocked. The node's setting: a call cannot change it.",
 			"type": "array",
 			"minItems": 0,
 			"item": {

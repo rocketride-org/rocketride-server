@@ -83,7 +83,7 @@ export function ToolPrefsProvider({ store, children }: { store: PrefsStore; chil
 	const api = useMemo<IPrefsApi>(
 		() => ({ getPref: (key) => store.get(key), setPref: (key, value) => store.set(key, value) }),
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[store, snapshot],
+		[store, snapshot]
 	);
 
 	const ready = isReady(store);

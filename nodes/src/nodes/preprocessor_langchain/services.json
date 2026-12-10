@@ -247,6 +247,9 @@
 		},
 		"dropped": [
 			"pipeline"
+		],
+		"keepEmpty": [
+			"separator"
 		]
 	}
 }

@@ -30,7 +30,7 @@ const path = require('path');
 const { existsSync } = require('node:fs');
 const { readdir } = require('node:fs/promises');
 const { createAppModule } = require('../../../scripts/lib/appModule');
-const { execCommand, execLocalBin } = require('../../../scripts/lib');
+const { execCommand, execLocalBin, NODE_TEST_CONCURRENCY_ARGS } = require('../../../scripts/lib');
 
 const APP_ROOT = path.join(__dirname, '..');
 const TESTS_DIR = path.join(APP_ROOT, 'tests');
@@ -99,6 +99,7 @@ mod.actions.push({
 					'--import',
 					'tsx',
 					'--test',
+					...NODE_TEST_CONCURRENCY_ARGS,
 					'--test-reporter=spec',
 					...testFiles,
 				],
