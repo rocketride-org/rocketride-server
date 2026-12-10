@@ -1381,7 +1381,8 @@ test("deploy_app waits for the version it uploaded, not a teammate's newer one",
 	// the upload reply names v5; a teammate's v6 lands beside it and is built first
 	const listings = [[row(4)], [row(6, 'building'), row(5, 'queued'), row(4)], [row(6), row(5, 'building'), row(4)], [row(6), row(5), row(4)]];
 	const { client, calls } = scriptedClient({ developerStatus: DEVELOPER, 'deploy.add': { artifact: { registryVersion: 5, buildStatus: 'queued' } }, listDeployments: () => (listings.length > 1 ? listings.shift() : listings[0]) });
-	const tools = new AppToolkit(() => client, hostFor(new MemoryWorkspace(ALPHA)), { pollMs: 0, buildWaitMs: 50 });
+	// step: a build wait a busy machine does not run out; it ends at the build's OK, so its length costs time only when the code is wrong
+	const tools = new AppToolkit(() => client, hostFor(new MemoryWorkspace(ALPHA)), { pollMs: 0, buildWaitMs: 10_000 });
 	assert.equal(await toolOf(tools, 'deploy_app').execute({ app: 'a-ui', message: 'Mine' }), 'Deployed v5; server build OK.');
 	const listed = calls.filter(([method]) => method === 'listDeployments').map(([, params]) => params[0]);
 	assert.ok(listed.length > 1 && listed.every((id) => id === 'dev7.a'), `the rail is read under the registry id: ${listed.join()}`);
@@ -2875,7 +2876,9 @@ test('check_app asks its boot card again right before it builds when the agent c
 	assert.deepEqual([asked.cards.length, leases], [4, 2], 'the declined check leased no preview');
 });
 
-test("check_app's build wait starts once the rebuild's approval is given, and a build already running that ends while the approval waits is not the check's result", async () => {
+test("check_app's build wait starts once the rebuild's approval is given, and a build already running that ends while the approval waits is not the check's result", async (t) => {
+	// step: a mocked clock, moved 1 ms at a time, so every step below lands at its own time however busy the machine is
+	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const source = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
 	const watchers = new Set<(s: WatchStatus) => void>();
 	const emit = (s: WatchStatus): void => {
@@ -2906,7 +2909,18 @@ test("check_app's build wait starts once the rebuild's approval is given, and a 
 		if (asks > 1) await new Promise((resolve) => setTimeout(resolve, 120));
 	};
 	const toolkit = new AppCheckToolkit(hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lent(session) }), async () => source, () => undefined, { build: { buildWaitMs: 60, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 }, confirmBuild });
-	const text = await toolOf(toolkit, 'check_app').execute({ app: 'daybook' });
+	const check = toolOf(toolkit, 'check_app').execute({ app: 'daybook' });
+	let ended = false;
+	check.then(
+		() => (ended = true),
+		() => (ended = true)
+	);
+	for (let ms = 0; ms < 1000 && !ended; ms++) {
+		await new Promise((resolve) => setImmediate(resolve));
+		t.mock.timers.tick(1);
+	}
+	assert.ok(ended, 'the check ended');
+	const text = await check;
 	assert.equal(asks, 2);
 	assert.match(text, /^CHECK FAILED: daybook\n/, 'the requested build is the result: not the running build that ended during the approval, and not a timeout');
 	assert.match(text, /- \[fail\] build: .*\n {2}Build failed: Unexpected token/);
