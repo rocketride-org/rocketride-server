@@ -299,6 +299,13 @@ standalone catalog nodes.
    Agent-facing behaviour does not go through that list: decorate `IInstance`
    methods with `@tool_function` (or `@invoke_function` for control-plane ops) and
    `IInstanceBase.invoke()` dispatches to them by name.
+   `@tool_function(console_only=True)` adds `console_only: true` to the tool's
+   descriptor, and the in-engine agent host leaves the tool out of every agent's
+   tool list and refuses it by name (`ToolNotFoundError`). The node's own
+   `tool.query` still lists it and DAP clients can still invoke it by name, so
+   it is a visibility marker (the Pipeline Builder's browser agent is a DAP client, so it
+   can still call one by name), not access control. The engine's MCP server lists its own fixed tool
+   registry, not pipeline node tools, so the flag has no MCP effect.
 
    **What a node reads, and where it keeps what must survive a call.** The
    IGlobal holds caches, never state: the balancer sends one pipeline's calls to

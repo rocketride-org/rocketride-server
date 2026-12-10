@@ -57,6 +57,7 @@ class ToolDescriptor(TypedDict, total=False):
     description: str
     inputSchema: Dict[str, Any]
     outputSchema: Dict[str, Any]
+    console_only: bool
 
 
 def invoke_function(fn: Callable) -> Callable:
@@ -78,11 +79,17 @@ def tool_function(
     input_schema: Any = None,
     description: Any = None,
     output_schema: Any = None,
+    console_only: bool = False,
 ) -> Callable:
     """Mark a method as a tool entry point.
 
     The method name becomes the bare tool ID.  Each parameter accepts either
     a static value or a ``callable(self)`` evaluated at ``tool.query`` time.
+
+    ``console_only=True`` marks the descriptor so the in-engine agent host
+    leaves the tool out of an agent's tool list and refuses it by name.  The
+    node's own ``tool.query`` still lists it and DAP clients can still invoke
+    it by name: a visibility marker, not access control.
 
     ``@tool_function`` implicitly registers the method as an invoke handler
     for the ``tool.*`` ops — no separate ``@invoke_function`` needed::
@@ -96,6 +103,7 @@ def tool_function(
             'input_schema': input_schema,
             'description': description,
             'output_schema': output_schema,
+            'console_only': console_only,
         }
         return fn
 
@@ -2248,6 +2256,10 @@ class IInstanceBase:
             output_schema = output_schema(self) if callable(output_schema) else output_schema
             if output_schema:
                 descriptor['outputSchema'] = output_schema
+
+            # .get(): test doubles stamp __tool_meta__ without this key.
+            if meta.get('console_only'):
+                descriptor['console_only'] = True
 
             descriptors.append(descriptor)
         return descriptors
