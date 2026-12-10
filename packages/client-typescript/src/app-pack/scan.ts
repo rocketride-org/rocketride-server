@@ -275,6 +275,23 @@ export async function findApp(workspaceRoot: string, ref?: string, cwd: string =
  */
 const SERVER_ASSET_CHARS = /^[A-Za-z0-9_\-./ ]+$/;
 
+/**
+ * The characters python's `str.strip()` removes, which is the SERVER's own normalization: it strips
+ * the declaration before it validates or looks anything up (`_safe_asset_rel`). Written out,
+ * because JavaScript's `trim()` is NOT that set and differs in BOTH directions:
+ *
+ *   U+FEFF          is JS whitespace and is NOT python whitespace
+ *   U+001C-U+001F   are python whitespace and are NOT JS whitespace
+ *   U+0085          is python whitespace and is NOT JS whitespace
+ *
+ * So `trim()` removed a byte-order mark the server keeps: verify looked up a name the server never
+ * reads, found the file and passed an asset that is skipped at publish. And it left a U+001C the
+ * server strips, so the character rule below refused a declaration the server carries without
+ * complaint. A regex over `\s` is no fix -- `\s` carries U+FEFF too -- so the set is spelled out.
+ */
+const SERVER_STRIP_CHARS =
+	/^[\t\n\v\f\r\x1C-\x1F \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+|[\t\n\v\f\r\x1C-\x1F \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$/g;
+
 export function appAssetFile(appFolder: string, declared: string): { path?: string; why?: string } {
 	// What the SERVER will carry, asked BEFORE anything is resolved. The pack carries the
 	// declaration as the manifest wrote it, and the server validates it again on the other side
@@ -282,7 +299,7 @@ export function appAssetFile(appFolder: string, declared: string): { path?: stri
 	// publishes without the icon its manifest promises -- the one failure a verify is for.
 	// Resolving first hid two of these: `path.resolve` collapses `missing/../icon.png` into a file
 	// that does exist, and an absolute path pointing INSIDE the folder resolves to itself.
-	const spelled = declared.replace(/\\/g, '/').trim();
+	const spelled = declared.replace(/\\/g, '/').replace(SERVER_STRIP_CHARS, '');
 	const segments = spelled.split('/').filter((part) => part !== '' && part !== '.');
 	if (spelled.startsWith('/') || spelled.includes(':')) {
 		return { why: 'is an absolute path, and the server carries only a path inside the app folder' };

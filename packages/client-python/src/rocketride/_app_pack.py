@@ -130,6 +130,11 @@ def app_asset_file(app_abs: str, declared: str) -> tuple[Optional[str], str]:
     # publishes without the icon its manifest promises -- the one failure a verify is for.
     # Resolving first hid two of these: ``abspath`` collapses ``missing/../icon.png`` into a file
     # that does exist, and an absolute path pointing INSIDE the folder resolves to itself.
+    # ``strip()`` here IS the server's normalization, which is why this side needed no change: the
+    # server calls the same ``str.strip()`` in ``_safe_asset_rel``. The TypeScript twin cannot say
+    # it that briefly -- JavaScript's ``trim()`` removes U+FEFF, which python does not, and leaves
+    # U+001C-U+001F and U+0085, which python strips -- so it spells the set out in
+    # SERVER_STRIP_CHARS (scan.ts). Anything changed here has to move with it.
     spelled = declared.replace('\\', '/').strip()
     segments = [part for part in spelled.split('/') if part not in ('', '.')]
     if spelled.startswith('/') or ':' in spelled:

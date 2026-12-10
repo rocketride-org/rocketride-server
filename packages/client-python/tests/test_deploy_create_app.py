@@ -902,3 +902,47 @@ def test_an_asset_the_pack_carries_still_passes(key, tmp_path):
 
     assert check.ok is True, check.note
     assert check.note == f'{key} "icon.png" exists'
+
+
+# ---------------------------------------------------------------------------
+# A declared asset is stripped the way the server strips it
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_an_asset_carrying_a_byte_order_mark_is_refused(key, tmp_path):
+    """U+FEFF is NOT whitespace to python, so the server keeps it and its character rule refuses it.
+
+    This client agrees with the server already, by using ``str.strip()`` as ``_safe_asset_rel``
+    does; the case is here as the pin for the pair, because the TypeScript client's ``trim()``
+    removes the BOM and so used to verify ``icon.png`` and pass an asset the server skips. Both
+    cases in this pair are green here before and after that fix -- the divergence is that SDK's.
+    """
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', key: '\ufefficon.png'})
+    with open(os.path.join(folder, 'icon.png'), 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == key)
+
+    assert check.ok is False, 'a byte-order mark the server refuses passed verification'
+    assert 'uses a character the server refuses' in check.note, check.note
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_an_asset_carrying_a_file_separator_is_accepted(key, tmp_path):
+    """And the other way: U+001C IS whitespace to python, so the server strips it and reads the file.
+
+    JavaScript's ``\s`` does not carry U+001C, so the TypeScript client used to refuse a
+    declaration the server carries without complaint. Refusing what the server accepts is the same
+    class of defect as accepting what it refuses, so the pair is pinned in both directions.
+    """
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', key: '\x1cicon.png'})
+    with open(os.path.join(folder, 'icon.png'), 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == key)
+
+    assert check.ok is True, check.note
+    assert check.note == f'{key} "\x1cicon.png" exists'
