@@ -50,9 +50,20 @@ private:
 
     //-----------------------------------------------------------------
     ///	@details
+    ///		Hashes a lane name of any string type, so a lookup by a view
+    ///		does not build a std::string
+    //-----------------------------------------------------------------
+    struct LaneHash {
+        using is_transparent = void;
+        size_t operator()(std::string_view lane) const noexcept { return std::hash<std::string_view>{}(lane); }
+    };
+
+    //-----------------------------------------------------------------
+    ///	@details
     ///		Contains the bound methods for this instance
     //-----------------------------------------------------------------
-    std::unordered_map<std::string, std::unique_ptr<std::vector<IServiceFilterInstance *>>> methodMap;
+    std::unordered_map<std::string, std::unique_ptr<std::vector<IServiceFilterInstance *>>, LaneHash, std::equal_to<>>
+        methodMap;
 
 public:
     static constexpr std::array<const char *, 16> MethodNames = {"open",
@@ -87,7 +98,7 @@ public:
     virtual Error bind(const std::string &methodName, IServiceFilterInstance *pInstance) noexcept;
     virtual bool isPipeline() noexcept;
     virtual std::vector<std::string> getListeners() noexcept;
-    virtual bool hasListener(const std::string &methodName) noexcept;
+    virtual bool hasListener(std::string_view methodName) noexcept;
 
     static Error callMethods(Binder *pThis, const std::string &methodName,
                              std::function<Error(IServiceFilterInstance *)> fcn,
@@ -99,8 +110,8 @@ public:
     //-----------------------------------------------------------------
     virtual Error open(Entry &entry) noexcept;
     virtual Error writeTag(const TAG *pTag) noexcept;
-    virtual Error writeText(const Utf16View &text) noexcept;
-    virtual Error writeTable(const Utf16View &text) noexcept;
+    virtual Error writeText(const TextBlock &text) noexcept;
+    virtual Error writeTable(const TextBlock &text) noexcept;
     virtual Error writeWords(const WordVector &textWords) noexcept;
     virtual Error writeJson(const json::Value &jsonData) noexcept;
     virtual Error writeAudio(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept;

@@ -41,7 +41,7 @@ using PyPayload = python::PyPayload;
 // the binder
 //-------------------------------------------------------------------------
 
-bool FilterCallbacks::hasListener(Self &self, std::string lane) {
+bool FilterCallbacks::hasListener(Self &self, std::string_view lane) {
     // Check to make sure target mode
     if (self.endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
         throw APERR(Ec::InvalidParam, "You must be in target mode to use hasListener");
@@ -57,7 +57,7 @@ std::vector<std::string> FilterCallbacks::getListeners(Self &self) {
     return self.binder.getListeners();
 }
 
-std::vector<std::string> FilterCallbacks::getControllerNodeIds(Self &self, std::string &classType) {
+std::vector<std::string> FilterCallbacks::getControllerNodeIds(Self &self, std::string_view classType) {
     // Check to make sure target mode
     if (self.endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
         throw APERR(Ec::InvalidParam, "You must be in target mode to use getControllerNodeIds");
@@ -73,7 +73,7 @@ std::vector<std::string> FilterCallbacks::getControllerNodeIds(Self &self, std::
     return result;
 }
 
-void FilterCallbacks::control(Self &self, std::string &classType, py::object &control, std::string nodeId) {
+void FilterCallbacks::control(Self &self, std::string_view classType, py::object &control, std::string_view nodeId) {
     Error ccode;
 
     // Check to make sure target mode
@@ -85,7 +85,7 @@ void FilterCallbacks::control(Self &self, std::string &classType, py::object &co
 
     // If we don't have any, throw
     if (controls == self.controller.end())
-        throw APERR(Ec::InvalidParam, "No control listeners registered for ", classType);
+        throw APERR(Ec::InvalidParam, "No control listeners registered for ", TextView{classType});
 
     // Get the trace level
     auto traceLevel = self.endpoint->config.pipelineTraceLevel;
@@ -97,13 +97,13 @@ void FilterCallbacks::control(Self &self, std::string &classType, py::object &co
         for (auto filterId : controls->second) {
             ServiceInstance filter = self.endpoint->m_instanceStacks[self.pipeId][filterId];
 
-            if (filter->pipeType.id != nodeId) continue;
+            if (filter->pipeType.id != TextView{nodeId}) continue;
 
             // Build enter trace
             json::Value enterTrace;
             if (traceLevel >= PIPELINE_TRACE_LEVEL::METADATA) {
                 enterTrace["lane"] = "invoke";
-                enterTrace["invoke"] = classType.c_str();
+                enterTrace["invoke"] = Text(classType);
 
                 if (traceLevel >= PIPELINE_TRACE_LEVEL::FULL)
                     enterTrace["data"] = python::pyjson::dictToJson(control.attr("model_dump")());
@@ -117,7 +117,7 @@ void FilterCallbacks::control(Self &self, std::string &classType, py::object &co
             json::Value leaveTrace;
             if (traceLevel >= PIPELINE_TRACE_LEVEL::METADATA) {
                 leaveTrace["lane"] = "invoke";
-                leaveTrace["invoke"] = classType.c_str();
+                leaveTrace["invoke"] = Text(classType);
                 leaveTrace["result"] = ccode ? "error" : "continue";
 
                 if (ccode && ccode.code() != Ec::PreventDefault) leaveTrace["error"] = ccode.message();
@@ -132,7 +132,8 @@ void FilterCallbacks::control(Self &self, std::string &classType, py::object &co
             return;
         }
 
-        throw APERR(Ec::InvalidParam, "Node '", nodeId, "' not found for control type '", classType, "'");
+        throw APERR(Ec::InvalidParam, "Node '", TextView{nodeId}, "' not found for control type '", TextView{classType},
+                    "'");
     }
 
     // ---- Chain dispatch: walk all filters until one succeeds
@@ -144,7 +145,7 @@ void FilterCallbacks::control(Self &self, std::string &classType, py::object &co
         json::Value enterTrace;
         if (traceLevel >= PIPELINE_TRACE_LEVEL::METADATA) {
             enterTrace["lane"] = "invoke";
-            enterTrace["invoke"] = classType.c_str();
+            enterTrace["invoke"] = Text(classType);
 
             if (traceLevel >= PIPELINE_TRACE_LEVEL::FULL)
                 enterTrace["data"] = python::pyjson::dictToJson(control.attr("model_dump")());
@@ -161,7 +162,7 @@ void FilterCallbacks::control(Self &self, std::string &classType, py::object &co
             json::Value leaveTrace;
             if (traceLevel >= PIPELINE_TRACE_LEVEL::METADATA) {
                 leaveTrace["lane"] = "invoke";
-                leaveTrace["invoke"] = classType.c_str();
+                leaveTrace["invoke"] = Text(classType);
                 leaveTrace["result"] = "continue";
 
                 if (traceLevel >= PIPELINE_TRACE_LEVEL::FULL)
@@ -179,7 +180,7 @@ void FilterCallbacks::control(Self &self, std::string &classType, py::object &co
             json::Value leaveTrace;
             if (traceLevel >= PIPELINE_TRACE_LEVEL::METADATA) {
                 leaveTrace["lane"] = "invoke";
-                leaveTrace["invoke"] = classType.c_str();
+                leaveTrace["invoke"] = Text(classType);
                 leaveTrace["result"] = "skip";
 
                 if (traceLevel >= PIPELINE_TRACE_LEVEL::FULL)
@@ -196,7 +197,7 @@ void FilterCallbacks::control(Self &self, std::string &classType, py::object &co
         json::Value leaveTrace;
         if (traceLevel >= PIPELINE_TRACE_LEVEL::METADATA) {
             leaveTrace["lane"] = "invoke";
-            leaveTrace["invoke"] = classType.c_str();
+            leaveTrace["invoke"] = Text(classType);
             leaveTrace["result"] = "error";
             leaveTrace["error"] = ccode.message();
         }
@@ -206,7 +207,7 @@ void FilterCallbacks::control(Self &self, std::string &classType, py::object &co
     }
 
     // If we got here, we didn't get a valid response from any of the filters
-    throw APERR(Ec::InvalidParam, "No driver accepted the ", classType, " invoke command");
+    throw APERR(Ec::InvalidParam, "No driver accepted the ", TextView{classType}, " invoke command");
 }
 
 void FilterCallbacks::open(Self &self, std::shared_ptr<Entry> entry) {
@@ -423,7 +424,7 @@ void FilterCallbacks::writeTag(Self &self, py::bytes data) {
     if (auto ccode = self.binder.writeTag(tag)) throw ccode;
 }
 
-void FilterCallbacks::writeText(Self &self, const std::u16string &text) {
+void FilterCallbacks::writeText(Self &self, std::string_view text) {
     // Check to make sure target mode
     if (self.endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
         throw APERR(Ec::InvalidParam, "You must be in target mode to use writeText");
@@ -432,11 +433,11 @@ void FilterCallbacks::writeText(Self &self, const std::u16string &text) {
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = self.binder.writeText(text)) throw ccode;
+        if (auto ccode = self.binder.writeText(TextView{text})) throw ccode;
     }
 }
 
-void FilterCallbacks::writeTable(Self &self, const std::u16string &text) {
+void FilterCallbacks::writeTable(Self &self, std::string_view text) {
     // Check to make sure target mode
     if (self.endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
         throw APERR(Ec::InvalidParam, "You must be in target mode to use writeTable");
@@ -445,7 +446,7 @@ void FilterCallbacks::writeTable(Self &self, const std::u16string &text) {
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = self.binder.writeTable(text)) throw ccode;
+        if (auto ccode = self.binder.writeTable(TextView{text})) throw ccode;
     }
 }
 

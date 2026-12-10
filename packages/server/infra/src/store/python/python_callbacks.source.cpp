@@ -206,7 +206,7 @@ void FilterCallbacks::sendTagData(Self &self, py::object &data) {
     throw APERR(Ec::InvalidParam, "Invalid sendTagData type");
 }
 
-void FilterCallbacks::sendText(Self &self, const std::u16string &text) {
+void FilterCallbacks::sendText(Self &self, std::string_view text) {
     // Check to make sure source mode
     if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendText");
@@ -215,11 +215,11 @@ void FilterCallbacks::sendText(Self &self, const std::u16string &text) {
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = self.sendText(*self.m_pTarget, text)) throw ccode;
+        if (auto ccode = self.sendText(*self.m_pTarget, TextView{text})) throw ccode;
     }
 }
 
-void FilterCallbacks::sendTable(Self &self, const std::u16string &text) {
+void FilterCallbacks::sendTable(Self &self, std::string_view text) {
     // Check to make sure source mode
     if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendTable");
@@ -228,7 +228,7 @@ void FilterCallbacks::sendTable(Self &self, const std::u16string &text) {
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = self.sendTable(*self.m_pTarget, text)) throw ccode;
+        if (auto ccode = self.sendTable(*self.m_pTarget, TextView{text})) throw ccode;
     }
 }
 

@@ -32,7 +32,7 @@ using rocketride::python::IJson;
 ///	@param[in] text
 ///		The text we parsed (usually from Tika)
 //-------------------------------------------------------------------------
-Error IPythonInstanceBase::writeText(const Utf16View &text) noexcept {
+Error IPythonInstanceBase::writeText(const TextBlock &text) noexcept {
     Error ccode;
 
     LOGPIPE();
@@ -40,14 +40,13 @@ Error IPythonInstanceBase::writeText(const Utf16View &text) noexcept {
     // If TEXT API is not implemented, push it down
     if (!(m_pyMethods & PythonMethod::WriteText)) return Parent::writeText(text);
 
-    // Convert utf16 to utf8
-    Utf8 textU8;
-    utf8::unchecked::utf16to8(text.begin(), text.end(), std::back_inserter(textU8));
+    // Python takes UTF-8
+    auto textU8 = text.utf8();
 
     // Define the Python lambda that needs to be called
     auto python = localfcn()->Error {
         // Get the input text as a Python string
-        auto pyText = py::str(textU8);
+        auto pyText = py::str(textU8.data(), textU8.size());
 
         // Call the Python function
         m_pyInstance.attr("writeText")(pyText);
@@ -70,7 +69,7 @@ Error IPythonInstanceBase::writeText(const Utf16View &text) noexcept {
 ///	@param[in] text
 ///		The text we parsed (usually from Tika)
 //-------------------------------------------------------------------------
-Error IPythonInstanceBase::writeTable(const Utf16View &text) noexcept {
+Error IPythonInstanceBase::writeTable(const TextBlock &text) noexcept {
     Error ccode;
 
     LOGPIPE();
@@ -78,14 +77,13 @@ Error IPythonInstanceBase::writeTable(const Utf16View &text) noexcept {
     // If TEXT API is not implemented, push it down
     if (!(m_pyMethods & PythonMethod::WriteTable)) return Parent::writeTable(text);
 
-    // Convert utf16 to utf8
-    Utf8 textU8;
-    utf8::unchecked::utf16to8(text.begin(), text.end(), std::back_inserter(textU8));
+    // Python takes UTF-8
+    auto textU8 = text.utf8();
 
     // Define the Python lambda that needs to be called
     auto python = localfcn()->Error {
         // Get the input text as a Python string
-        auto pyText = py::str(textU8);
+        auto pyText = py::str(textU8.data(), textU8.size());
 
         // Call the Python function
         m_pyInstance.attr("writeTable")(pyText);

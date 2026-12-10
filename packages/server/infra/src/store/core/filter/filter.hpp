@@ -144,8 +144,8 @@ public:
     virtual Error sendTagData(ServicePipe &target, size_t size, const void *pData) noexcept;
     virtual Error sendTagEndStream(ServicePipe &target) noexcept;
     virtual Error sendTagEndObject(ServicePipe &target, Error completionCode) noexcept;
-    virtual Error sendText(ServicePipe &target, const Utf16View &text) noexcept;
-    virtual Error sendTable(ServicePipe &target, const Utf16View &text) noexcept;
+    virtual Error sendText(ServicePipe &target, const TextBlock &text) noexcept;
+    virtual Error sendTable(ServicePipe &target, const TextBlock &text) noexcept;
     virtual Error sendWords(ServicePipe &target, const WordVector &textWords) noexcept;
     virtual Error sendJson(ServicePipe &target, const json::Value &jsonData) noexcept;
     virtual Error sendAudio(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
@@ -175,8 +175,8 @@ public:
     virtual Error control(const Payload &control) noexcept { return {}; };
     virtual Error open(Entry &entry) noexcept;
     virtual Error writeTag(const TAG *pTag) noexcept { return binder.writeTag(pTag); }
-    virtual Error writeText(const Utf16View &text) noexcept { return binder.writeText(text); }
-    virtual Error writeTable(const Utf16View &text) noexcept { return binder.writeTable(text); };
+    virtual Error writeText(const TextBlock &text) noexcept { return binder.writeText(text); }
+    virtual Error writeTable(const TextBlock &text) noexcept { return binder.writeTable(text); };
     virtual Error writeWords(const WordVector &textWords) noexcept { return binder.writeWords(textWords); }
     virtual Error writeJson(const json::Value &jsonData) noexcept { return binder.writeJson(jsonData); }
     virtual Error writeAudio(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept {
@@ -228,7 +228,7 @@ public:
     /// @details
     ///		Keeps track of all of our control/invoke interfaces
     //-----------------------------------------------------------------
-    std::map<std::string, std::vector<int>> controller;
+    std::map<std::string, std::vector<int>, std::less<>> controller;
 
     //-----------------------------------------------------------------
     /// @details

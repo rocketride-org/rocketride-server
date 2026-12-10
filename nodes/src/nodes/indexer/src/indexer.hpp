@@ -395,7 +395,7 @@ public:
     virtual Error beginFilterInstance() noexcept override;
     virtual Error renderObject(ServicePipe &target, Entry &object) noexcept override;
     virtual Error open(Entry &object) noexcept override;
-    virtual Error writeText(const Utf16View &text) noexcept override;
+    virtual Error writeText(const TextBlock &text) noexcept override;
     virtual Error closing() noexcept override;
     virtual Error endFilterInstance() noexcept override;
 

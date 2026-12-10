@@ -253,8 +253,8 @@ public:
     // Public API	: python_instance.text.cpp
     //		Supports text lane
     //-----------------------------------------------------------------
-    virtual Error writeText(const Utf16View &text) noexcept override;
-    virtual Error writeTable(const Utf16View &text) noexcept override;
+    virtual Error writeText(const TextBlock &text) noexcept override;
+    virtual Error writeTable(const TextBlock &text) noexcept override;
 
     //-----------------------------------------------------------------
     // Public API	: python_instance.words.cpp

@@ -94,7 +94,7 @@ Error IFilterInstance::open(Entry &entry) noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::writeText(const Utf16View &text) noexcept {
+Error IFilterInstance::writeText(const TextBlock &text) noexcept {
     LOGPIPE();
 
     // If we are already indexed, we don't need to do this
@@ -104,7 +104,7 @@ Error IFilterInstance::writeText(const Utf16View &text) noexcept {
     }
 
     // Let the tokenize split it up
-    if (auto ccode = m_tokenizer.writeText(text)) return ccode;
+    if (auto ccode = m_tokenizer.writeText(text.utf16())) return ccode;
 
     // Forward it on
     return Parent::writeText(text);

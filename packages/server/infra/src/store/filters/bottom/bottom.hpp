@@ -124,10 +124,10 @@ public:
     virtual Error sendTagEndObject(ServicePipe &target, Error completionCode) noexcept override {
         return filterError("sendTagEndObject"_tv);
     }
-    virtual Error sendText(ServicePipe &target, const Utf16View &text) noexcept override {
+    virtual Error sendText(ServicePipe &target, const TextBlock &text) noexcept override {
         return target->writeText(text);
     }
-    virtual Error sendTable(ServicePipe &target, const Utf16View &text) noexcept override {
+    virtual Error sendTable(ServicePipe &target, const TextBlock &text) noexcept override {
         return target->writeTable(text);
     }
     virtual Error sendJson(ServicePipe &target, const json::Value &jsonData) noexcept override {
@@ -170,8 +170,8 @@ public:
     virtual Error control(const Payload &control) noexcept override { return {}; }
     virtual Error open(Entry &entry) noexcept override { return {}; }
     virtual Error writeTag(const TAG *pTag) noexcept override { return {}; }
-    virtual Error writeText(const Utf16View &text) noexcept override { return {}; }
-    virtual Error writeTable(const Utf16View &text) noexcept override { return {}; }
+    virtual Error writeText(const TextBlock &text) noexcept override { return {}; }
+    virtual Error writeTable(const TextBlock &text) noexcept override { return {}; }
     virtual Error writeWords(const WordVector &textWords) noexcept override { return {}; }
     virtual Error writeJson(const json::Value &jsonData) noexcept override { return {}; }
     virtual Error writeAudio(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept override {

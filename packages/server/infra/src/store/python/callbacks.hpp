@@ -37,8 +37,8 @@ public:
     static void sendTagBeginObject(Self &self);
     static void sendTagBeginStream(Self &self);
     static void sendTagData(Self &self, py::object &data);
-    static void sendText(Self &self, const std::u16string &text);
-    static void sendTable(Self &self, const std::u16string &text);
+    static void sendText(Self &self, std::string_view text);
+    static void sendTable(Self &self, std::string_view text);
     static void sendJson(Self &self, python::IJson json);
     static void sendAudio(Self &self, const AVI_ACTION action, Text &mimeType, const Bytes &streamData);
     static void sendVideo(Self &self, const AVI_ACTION action, Text &mimeType, const Bytes &streamData);
@@ -62,17 +62,17 @@ public:
                              py::object groupMembers = py::none());
 
     // Target mode: python_callbacks.target.cpp
-    static bool hasListener(Self &self, std::string lane);
+    static bool hasListener(Self &self, std::string_view lane);
     static std::vector<std::string> getListeners(Self &self);
-    static std::vector<std::string> getControllerNodeIds(Self &self, std::string &classType);
-    static void control(Self &self, std::string &classType, py::object &control, std::string nodeId = "");
+    static std::vector<std::string> getControllerNodeIds(Self &self, std::string_view classType);
+    static void control(Self &self, std::string_view classType, py::object &control, std::string_view nodeId = "");
     static void open(Self &self, std::shared_ptr<Entry> entry);
     static void writeTagBeginObject(Self &self);
     static void writeTagBeginStream(Self &self);
     static void writeTagData(Self &self, py::object &data);
     static void writeTag(Self &self, py::bytes data);
-    static void writeText(Self &self, const std::u16string &text);
-    static void writeTable(Self &self, const std::u16string &text);
+    static void writeText(Self &self, std::string_view text);
+    static void writeTable(Self &self, std::string_view text);
     static void writeWords(Self &self, const WordVector &textWords);
     static void writeJson(Self &self, python::IJson json);
     static void writeAudio(Self &self, const AVI_ACTION action, Text &mimeType, const Bytes &streamData);

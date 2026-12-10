@@ -447,6 +447,7 @@ typedef Text Backtrace;
 #include <rocketride/node_api.h>
 #include "factory/factory.h"
 #include "string/transform.hpp"
+#include "string/text_block.hpp"
 #include "memory/view_allocator.hpp"
 #include "string/cast.hpp"
 

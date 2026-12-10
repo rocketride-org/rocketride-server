@@ -207,7 +207,7 @@ std::vector<std::string> Binder::getListeners() noexcept {
  * @return true if at least one listener is registered for the method, false
  * otherwise.
  */
-bool Binder::hasListener(const std::string &methodName) noexcept {
+bool Binder::hasListener(std::string_view methodName) noexcept {
     // Always return true if not in pipeline mode
     if (!isPipeline()) return true;
 
@@ -252,12 +252,12 @@ Error Binder::writeTag(const TAG *pTag) noexcept {
  * @param text The text to write.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeText(const Utf16View &text) noexcept {
+Error Binder::writeText(const TextBlock &text) noexcept {
     auto call = localfcn(auto pInstance)->Error { return pInstance->writeText(text); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::METADATA) out["length"] = (int)text.length();
-        if (level >= PIPELINE_TRACE_LEVEL::FULL) out["text"] = _tr<Text>(text).substr(0, 2000);
+        if (level >= PIPELINE_TRACE_LEVEL::FULL) out["text"] = Text(text.utf8()).substr(0, 2000);
     };
 
     return callMethods(this, "text", call, serializeTrace);
@@ -269,12 +269,12 @@ Error Binder::writeText(const Utf16View &text) noexcept {
  * @param text The table data as text.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeTable(const Utf16View &text) noexcept {
+Error Binder::writeTable(const TextBlock &text) noexcept {
     auto call = localfcn(auto pInstance)->Error { return pInstance->writeTable(text); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::METADATA) out["length"] = (int)text.length();
-        if (level >= PIPELINE_TRACE_LEVEL::FULL) out["table"] = _tr<Text>(text).substr(0, 2000);
+        if (level >= PIPELINE_TRACE_LEVEL::FULL) out["table"] = Text(text.utf8()).substr(0, 2000);
     };
 
     return callMethods(this, "table", call, serializeTrace);

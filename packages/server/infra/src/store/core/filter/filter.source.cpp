@@ -165,7 +165,7 @@ Error IServiceFilterInstance::sendTagEndObject(ServicePipe &target, Error comple
     return sendTag(target, &objectEnd);
 }
 
-Error IServiceFilterInstance::sendText(ServicePipe &target, const Utf16View &text) noexcept {
+Error IServiceFilterInstance::sendText(ServicePipe &target, const TextBlock &text) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -174,7 +174,7 @@ Error IServiceFilterInstance::sendText(ServicePipe &target, const Utf16View &tex
     return pDown->sendText(target, text);
 }
 
-Error IServiceFilterInstance::sendTable(ServicePipe &target, const Utf16View &text) noexcept {
+Error IServiceFilterInstance::sendTable(ServicePipe &target, const TextBlock &text) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
