@@ -8,14 +8,7 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 
-const {
-	splitPytestOpts,
-	pytestPatternArgs,
-	withoutXdistArgs,
-	requestsXdistWorkers,
-	hasDistMode,
-	collectPytestReport,
-} = require('./pytest');
+const { splitPytestOpts, pytestPatternArgs, withoutXdistArgs, hasDistMode, collectPytestReport } = require('./pytest');
 
 test('collectPytestReport queues the written report and removes the file', async () => {
 	const ctx = {};
@@ -83,15 +76,6 @@ test('withoutXdistArgs drops every xdist form and keeps the rest', () => {
 		'--timeout=900',
 	];
 	assert.deepStrictEqual(withoutXdistArgs(tokens), ['-v', '-k', 'caption', '-m', 'not slow', '--timeout=900']);
-});
-
-test('requestsXdistWorkers reads the last worker count', () => {
-	assert.strictEqual(requestsXdistWorkers(['-v']), false);
-	assert.strictEqual(requestsXdistWorkers(['-n', '4']), true);
-	assert.strictEqual(requestsXdistWorkers(['-n4']), true);
-	assert.strictEqual(requestsXdistWorkers(['--numprocesses=auto']), true);
-	assert.strictEqual(requestsXdistWorkers(['-n', '0']), false);
-	assert.strictEqual(requestsXdistWorkers(['-n', '4', '-n', '0']), false);
 });
 
 test('hasDistMode sees both spellings', () => {

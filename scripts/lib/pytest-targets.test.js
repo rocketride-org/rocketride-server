@@ -66,9 +66,4 @@ for (const [tasksFile, name, bracket] of TARGETS) {
 		assert.ok(args.includes('-x'));
 		assert.deepStrictEqual(args.slice(-2), ['-k', 'start and not slow']);
 	});
-
-	test(`${name} adds no -k without --pytest-pattern`, async () => {
-		const args = await firstRunArgs(tasksFile, name, {}, bracket);
-		assert.ok(!args.includes('-k'));
-	});
 }

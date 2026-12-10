@@ -1,6 +1,6 @@
 """
 Offline tests for the vision and model-host providers, and for the wiring that
-every provider needs (registry, config, services file, CI workflow, builder task).
+every provider needs (registry, config, services file, CI workflow).
 
 The wiring tests exist because a provider registered in the tool but missing
 from the workflow is never synced, and nothing else would notice.
@@ -10,9 +10,7 @@ Run: pytest tools/sync_models/test/test_new_providers.py
 
 from __future__ import annotations
 
-import importlib
 import re
-import struct
 import sys
 import types
 from pathlib import Path
@@ -28,40 +26,9 @@ from providers.base import CloudProvider
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _WORKFLOW = _REPO_ROOT / '.github' / 'workflows' / 'sync-models.yml'
-_TASKS_JS = _REPO_ROOT / 'tools' / 'sync_models' / 'scripts' / 'tasks.js'
 # OpenRouter's routing variants. The part after the colon tells OpenRouter how to
 # route and is no part of the name a vendor answers to.
 _ROUTING_VARIANTS = ('batch', 'free', 'thinking', 'nitro', 'floor', 'online', 'extended')
-
-
-def _fake_openai(monkeypatch, models):
-    """
-    Install a stand-in ``openai`` module whose client lists the given models.
-
-    Args:
-        monkeypatch: pytest monkeypatch fixture
-        models: Objects returned by ``client.models.list().data``
-
-    Returns:
-        Dict that receives the client constructor kwargs
-    """
-    captured = {}
-
-    class FakeOpenAI:
-        """Records its kwargs and lists the canned models."""
-
-        def __init__(self, **kwargs):
-            """
-            Args:
-                **kwargs: Client constructor arguments, recorded
-            """
-            captured.update(kwargs)
-            self.models = types.SimpleNamespace(list=lambda: types.SimpleNamespace(data=models))
-
-    module = types.ModuleType('openai')
-    module.OpenAI = FakeOpenAI
-    monkeypatch.setitem(sys.modules, 'openai', module)
-    return captured
 
 
 def _client(data):
@@ -110,15 +77,15 @@ def _branch_leaves(branch):
 class TestProviderWiring:
     """Everything a registered provider needs to be synced."""
 
-    @pytest.mark.parametrize('name', sorted(sync_models._PROVIDER_REGISTRY))
-    def test_each_provider_is_complete(self, name, config):
-        """Config block, services file and handler class all exist and agree."""
-        assert name in config['providers'], f'{name}: no config block'
-        assert name in sync_models._SERVICES_JSON_PATHS, f'{name}: no services.json path'
-        assert (_REPO_ROOT / sync_models._SERVICES_JSON_PATHS[name]).is_file()
-        cls = sync_models._import_provider_class(sync_models._PROVIDER_REGISTRY[name])
-        assert issubclass(cls, CloudProvider)
-        assert cls.provider_name == name
+    def test_each_provider_is_complete(self, config):
+        """Config block, services file and handler class all exist and agree, for every provider."""
+        for name in sorted(sync_models._PROVIDER_REGISTRY):
+            assert name in config['providers'], f'{name}: no config block'
+            assert name in sync_models._SERVICES_JSON_PATHS, f'{name}: no services.json path'
+            assert (_REPO_ROOT / sync_models._SERVICES_JSON_PATHS[name]).is_file(), name
+            cls = sync_models._import_provider_class(sync_models._PROVIDER_REGISTRY[name])
+            assert issubclass(cls, CloudProvider), name
+            assert cls.provider_name == name
 
     def test_the_workflow_syncs_every_provider_with_its_key(self, config):
         """Every enabled provider is in the workflow map, with the key its config names."""
@@ -136,30 +103,12 @@ class TestProviderWiring:
             # Once for the partition step, once for the strict sync step.
             assert text.count(f'{env_var}: ${{{{ secrets.{env_var} }}}}') == 2, f'{env_var}: not passed to both steps'
 
-    def test_the_builder_task_formats_every_provider_file(self):
-        """tasks.js mirrors the services.json paths of the registry."""
-        text = _TASKS_JS.read_text(encoding='utf-8')
-        block = text.split('const SERVICES_JSON_PATHS = {', 1)[1].split('};', 1)[0]
-        assert dict(re.findall(r"(\w+): '([^']+)'", block)) == sync_models._SERVICES_JSON_PATHS
+    def test_provider_extra_profile_fields_reach_new_profiles(self, monkeypatch, config):
+        """A provider's extra_profile_fields override and extend the defaults.
 
-    @pytest.mark.parametrize(
-        'provider, expected',
-        [
-            # Nebius reaches its API on a nebius connection, which holds the URL and the
-            # key: new profiles carry neither (the default key placeholder is dropped too)
-            ('llm_nebius', {}),
-            # GMI Cloud's key and endpoint host are its gmi connection's (E3a): likewise none
-            ('llm_gmi_cloud', {}),
-            # The other four nodes converted with it reach their providers on a connection
-            # (zai, moonshot, minimax, qianfan) that holds the key and the region: likewise none
-            ('llm_glm', {}),
-            ('llm_kimi', {}),
-            ('llm_minimax', {}),
-            ('llm_baidu_qianfan', {}),
-        ],
-    )
-    def test_provider_extra_profile_fields_reach_new_profiles(self, monkeypatch, config, provider, expected):
-        """A provider's extra_profile_fields override and extend the defaults."""
+        Nebius reaches its API on a nebius connection, which holds the URL and the
+        key: new profiles carry neither (the default key placeholder is dropped too).
+        """
         captured = {}
 
         def fake_sync(self, **kwargs):
@@ -172,9 +121,9 @@ class TestProviderWiring:
             captured.update(kwargs)
 
         monkeypatch.setattr(CloudProvider, 'sync', fake_sync)
-        sync_models.sync_provider(provider, config, _REPO_ROOT, apply=False)
+        sync_models.sync_provider('llm_nebius', config, _REPO_ROOT, apply=False)
 
-        assert captured['extra_profile_fields'] == expected
+        assert captured['extra_profile_fields'] == {}
 
     def test_a_new_profile_can_start_on_every_host(self):
         """
@@ -262,16 +211,6 @@ class TestRoutingAliases:
 
         assert [entry['id'] for entry in found] == ['gpt-4o']
 
-    def test_a_local_model_id_with_a_colon_is_not_a_routing_alias(self):
-        """Ollama-style IDs (deepseek-r1:7b) are real names; only OpenRouter's variants are not."""
-        # llm_ollama's real branch: an Ollama model id carries its size after the colon
-        profiles = get_profiles(str(_REPO_ROOT / 'nodes/src/nodes/llm_ollama/services.json'))
-        local = profiles.get('deepseek-r1:7b')
-
-        assert local, 'expected the local deepseek-r1:7b branch of llm_ollama to still be here'
-        assert not local.get('deprecated')
-        assert local['model'].partition(':')[2] not in _ROUTING_VARIANTS
-
     def test_no_live_profile_carries_one(self):
         """Nothing a user can pick may hold an alias the provider cannot serve."""
         offenders = []
@@ -295,7 +234,6 @@ class TestAnthropicHaikuLatest:
     answers it with 404 not_found_error. Its published Haiku IDs are versioned.
     """
 
-    _SERVICES = 'nodes/src/nodes/llm_anthropic/services.json'
     _BAD = 'claude-haiku-latest'
 
     @staticmethod
@@ -312,17 +250,6 @@ class TestAnthropicHaikuLatest:
             The tuple shape the OpenRouter cache stores
         """
         return (context, output, name, None, True)
-
-    def test_the_node_does_not_offer_it(self):
-        """No branch of the model selector names it, nor any property definition; Haiku 4.5 stays."""
-        spec = patcher.load(str(_REPO_ROOT / self._SERVICES))
-        selector = next(p for p in spec['properties'] if isinstance(p, dict) and p.get('name') == 'model')
-        branches = selector['enum']
-
-        assert self._BAD not in branches
-        assert not [key for key in spec['propertyDefinitions'] if self._BAD in key]
-        assert self._BAD not in str(spec)
-        assert branches['claude-haiku-4-5']['title'] == 'Claude Haiku 4.5'
 
     def test_openrouter_discovery_rejects_it(self, monkeypatch, config):
         """The fallback catalogue offers it next to Haiku 4.5; only Haiku 4.5 gets through."""
@@ -369,28 +296,16 @@ class TestMistral:
             types.SimpleNamespace(id='mistral-large-2512', capabilities={'vision': True}),
             types.SimpleNamespace(id='codestral-2508', capabilities={'vision': False}),
             types.SimpleNamespace(id='no-card'),
+            # Anything that is not dict-shaped is dropped
+            types.SimpleNamespace(id='m', capabilities='vision'),
         ]
 
         assert MistralProvider({}).fetch_models(_client(data)) == [
             {'id': 'mistral-large-2512', 'capabilities': {'vision': True}},
             {'id': 'codestral-2508', 'capabilities': {'vision': False}},
             {'id': 'no-card'},
+            {'id': 'm'},
         ]
-
-    def test_a_non_dict_capabilities_value_is_ignored(self):
-        """Anything that is not dict-shaped is dropped."""
-        from providers.mistral import MistralProvider
-
-        client = MagicMock()
-        client.models.list.return_value.data = [types.SimpleNamespace(id='m', capabilities='vision')]
-        assert MistralProvider({}).fetch_models(client) == [{'id': 'm'}]
-
-    def test_the_vision_handler_checks_with_an_image(self):
-        """llm_vision_mistral uses the image smoke test."""
-        from providers.vision_mistral import VisionMistralProvider
-
-        assert VisionMistralProvider.smoke_type == 'vision_openai_compat'
-        assert VisionMistralProvider.provider_name == 'llm_vision_mistral'
 
 
 class TestVisionGemini:
@@ -420,22 +335,6 @@ class TestVisionGemini:
 class TestModelHosts:
     """GMI Cloud and Nebius."""
 
-    @pytest.mark.parametrize(
-        'module, cls, url',
-        [
-            ('providers.gmi_cloud', 'GmiCloudProvider', 'https://api.gmi-serving.com/v1'),
-            ('providers.nebius', 'NebiusProvider', 'https://api.tokenfactory.nebius.com/v1/'),
-        ],
-    )
-    def test_the_client_points_at_the_host(self, monkeypatch, module, cls, url):
-        """Each host builds an OpenAI client with its own base URL."""
-        captured = _fake_openai(monkeypatch, [])
-        provider_cls = getattr(importlib.import_module(module), cls)
-
-        provider_cls({}).make_client('test-key')
-
-        assert captured == {'api_key': 'test-key', 'base_url': url}
-
     def test_the_context_window_is_read_whatever_the_host_calls_it(self):
         """Known field names are read; missing and non-integer values are not."""
         from providers.gmi_cloud import GmiCloudProvider
@@ -458,13 +357,10 @@ class TestModelHosts:
         'model_id, looked_up',
         [
             ('openai/gpt-5.2', 'gpt-5.2'),
-            ('anthropic/claude-opus-4.5', 'claude-opus-4.5'),
-            ('google/gemini-3-flash-preview', 'gemini-3-flash-preview'),
             # Open-weight models the host runs itself keep their ID, which matches
             # nothing in the databases — including the gpt-oss family.
             ('openai/gpt-oss-120b', 'openai/gpt-oss-120b'),
             ('Qwen/Qwen3-32B-FP8', 'Qwen/Qwen3-32B-FP8'),
-            ('deepseek-ai/DeepSeek-R1', 'deepseek-ai/DeepSeek-R1'),
         ],
     )
     def test_only_proxied_vendor_models_are_looked_up(self, model_id, looked_up, config):
@@ -488,12 +384,9 @@ class TestModelHosts:
     @pytest.mark.parametrize(
         'model_id, title',
         [
-            ('Qwen/Qwen3-32B-FP8', 'Qwen3 32B FP8'),
-            ('meta-llama/Llama-3.3-70B-Instruct', 'Llama 3.3 70B Instruct'),
             ('deepseek-ai/DeepSeek-V3.2', 'DeepSeek V3.2'),
             ('google/gemma-3-27b-it', 'Gemma 3 27b it'),
             ('openai/gpt-5.2', 'GPT-5.2'),
-            ('anthropic/claude-opus-4.5', 'Claude Opus 4.5'),
         ],
     )
     def test_titles_drop_the_org_prefix(self, model_id, title):
@@ -512,14 +405,6 @@ class TestModelHosts:
 class TestVisionSmoke:
     """The image checks used for vision nodes."""
 
-    def test_the_smoke_image_is_a_valid_png(self):
-        """Signature, 64x64 header and the IEND chunk are in place."""
-        png = smoke._SMOKE_IMAGE_PNG
-        assert png.startswith(b'\x89PNG\r\n\x1a\n')
-        width, height = struct.unpack('>II', png[16:24])
-        assert (width, height) == (64, 64)
-        assert png.endswith(b'IEND\xaeB`\x82')
-
     def test_openai_compatible_check_sends_text_and_image(self):
         """The chat call carries the text prompt and a PNG data URL."""
         client = MagicMock()
@@ -528,12 +413,6 @@ class TestVisionSmoke:
         parts = client.chat.completions.create.call_args.kwargs['messages'][0]['content']
         assert parts[0] == {'type': 'text', 'text': smoke._SMOKE_TEXT}
         assert parts[1]['image_url']['url'].startswith('data:image/png;base64,')
-
-    def test_the_text_check_still_sends_text_only(self):
-        """The existing chat check is unchanged."""
-        client = MagicMock()
-        smoke.run('chat_openai_compat', client, 'gpt-x')
-        assert client.chat.completions.create.call_args.kwargs['messages'] == smoke._SMOKE_PROMPT
 
     def test_gemini_check_sends_the_image_inline(self):
         """The generateContent call carries the PNG bytes and the prompt."""

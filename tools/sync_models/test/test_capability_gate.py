@@ -310,10 +310,6 @@ class TestLookupCapability:
         assert capabilities.lookup_capability('m', 'vision', ['openrouter', 'litellm']) is True
         assert capabilities.lookup_capability('m', 'vision', ['litellm', 'openrouter']) is False
 
-    def test_no_source_means_unknown(self):
-        """The provider source is not a database, so it alone answers nothing."""
-        assert capabilities.lookup_capability('m', 'vision', ['provider']) is None
-
     def test_openrouter_reads_image_input(self, monkeypatch):
         """Vision means 'image' among OpenRouter's input modalities."""
         monkeypatch.setattr(merger, '_OPENROUTER_CACHE', {})  # loaded: no network

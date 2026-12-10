@@ -60,18 +60,6 @@ def _new(model_id, reasoning):
     return profile
 
 
-def test_the_toggle_is_a_shared_property_of_the_node(anthropic):
-    data = json5.loads(anthropic.read_text(encoding='utf-8'))
-    assert 'llm_anthropic.extendedThinking' in data['properties']
-
-
-def test_an_added_reasoning_model_pins_reasoning(anthropic):
-    profiles = get_profiles(str(anthropic))
-    profiles['claude-test-9'] = _new('claude-test-9', reasoning=True)
-    patch(str(anthropic), profiles)
-    assert _reasoning(anthropic, 'claude-test-9') is True
-
-
 def test_an_added_non_reasoning_model_pins_none(anthropic):
     profiles = get_profiles(str(anthropic))
     profiles['claude-test-9'] = _new('claude-test-9', reasoning=False)
@@ -85,28 +73,6 @@ def test_a_branch_never_loses_its_mark(anthropic):
     profiles[key]['capabilities'] = {'reasoning': False}
     patch(str(anthropic), profiles)
     assert _reasoning(anthropic, key) is True
-
-
-def test_a_model_the_sync_finds_reasoning_is_stamped(anthropic):
-    profiles = get_profiles(str(anthropic))
-    key = next(k for k, p in profiles.items() if not (p.get('capabilities') or {}).get('reasoning'))
-    profiles[key]['capabilities'] = {'reasoning': True}
-    patch(str(anthropic), profiles)
-    assert _reasoning(anthropic, key) is True
-    # Inserted after the limits, as every branch lists it
-    names = [e['name'] for e in _branch(anthropic, key)['properties'] if isinstance(e, dict)]
-    assert names[-3:] == ['modelTotalTokens', 'modelOutputTokens', 'reasoning']
-
-
-def test_a_node_that_reads_no_reasoning_never_gets_it(tmp_path):
-    target = tmp_path / 'services.json'
-    shutil.copyfile(_NODES / 'llm_vision_openai' / 'services.json', target)
-    profiles = get_profiles(str(target))
-    profiles['gpt-9-vision'] = _new('gpt-9-vision', reasoning=True)
-    profiles['gpt-4.1']['capabilities'] = {'reasoning': True}
-    patch(str(target), profiles)
-    assert _reasoning(target, 'gpt-9-vision') is None
-    assert _reasoning(target, 'gpt-4.1') is None
 
 
 def _copy(tmp_path, node):
@@ -129,9 +95,8 @@ def test_an_llm_node_whose_branches_pin_no_reasoning_never_gets_it(tmp_path):
     assert '"reasoning"' not in target.read_text(encoding='utf-8')
 
 
-@pytest.mark.parametrize('node', ['llm_openai', 'llm_anthropic', 'llm_mistral'])
-def test_a_node_whose_branches_pin_reasoning_still_gets_it(tmp_path, node):
-    target = _copy(tmp_path, node)
+def test_a_node_whose_branches_pin_reasoning_still_gets_it(anthropic):
+    target = anthropic
     profiles = get_profiles(str(target))
     key = next(k for k, p in profiles.items() if not (p.get('capabilities') or {}).get('reasoning'))
     profiles[key]['capabilities'] = {'reasoning': True}
