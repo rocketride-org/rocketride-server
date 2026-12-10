@@ -391,24 +391,18 @@ private:
         if (!m_pipe) return;
         if (m_pipe->inflight.fetch_sub(1) != 1) return;
 
-        // TEMPORARY, B73: prove that the give-back of a kept-back pipe always
-        // runs under the GIL, which is what lets the endpoint's onPipeFreed
-        // report reach Python from givePipeBack. It is read here rather than
-        // in givePipeBack because this is the only path the PRODUCT takes to
-        // it: a C++ test drives givePipeBack directly and holds whatever GIL
-        // state it happens to hold, and aborting on that would say nothing.
-        // NOT an ASSERTD: the engine builds Release, where one compiles out
-        // and would answer "never tripped" without having looked. Comes out
-        // before the change is committed.
-        //
-        // Py_IsInitialized() first, as endPipeCalls does: a standalone engine
-        // with no interpreter holds no GIL and asks for none
-        if (Py_IsInitialized() && !PyGILState_Check()) {
-            LOG(Always,
-                "B73: a pipe's count-out was reached without the GIL");
-            std::abort();
-        }
-
+        // THE GIL IS HELD HERE, which is what lets the endpoint's onPipeFreed
+        // report reach Python from givePipeBack. It is a property of this path
+        // rather than something checked: BoundCall is constructed only inside
+        // the pybind trampoline (its two call sites below), and a bound method
+        // that releases the GIL does so with a scoped UnlockPython INSIDE
+        // itself, so by the time this destructor runs the GIL is held again.
+        // Proved by measurement before the claim was relied on: an always-on
+        // check here (not an ASSERTD, which this Release build would compile
+        // out) ran through a full engine window - engtest, aptest, every node
+        // and Python group, and a parse pipeline - and never fired once. It
+        // came out with that answer; a std::abort does not belong on a
+        // production path
         if (m_endpoint)
             m_endpoint->givePipeBack(m_pipe);
         else
