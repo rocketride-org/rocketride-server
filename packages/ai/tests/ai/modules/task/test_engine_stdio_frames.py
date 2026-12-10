@@ -601,9 +601,15 @@ async def test_a_teardown_inside_the_window_reports_nothing_more_and_leaves_no_t
 
 
 class _DevEngine(_ReportingEngine):
-    """A dev engine's event dispatch: on_event and the activity it reads and writes."""
+    """
+    A dev engine's event dispatch: on_event and the activity it reads and writes.
+
+    on_event takes a release's mark out of a line before anything else (_take_release_mark). This engine sent no
+    release, so no line carries a mark and the mark is never settled.
+    """
 
     on_event = TaskEngine.on_event
+    _take_release_mark = TaskEngine._take_release_mark
     _cancel_refusal_reports = TaskEngine._cancel_refusal_reports
 
     def __init__(self):
