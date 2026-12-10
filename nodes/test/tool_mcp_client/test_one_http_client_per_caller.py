@@ -365,12 +365,13 @@ def test_the_sse_reader_streams_on_the_real_client():
                 assert client.call_tool(name='note', arguments={}) == {'content': [{'type': 'text', 'text': 'ok'}]}
             finally:
                 client.stop()
+            # stop() itself ended its reader: the server still holds the stream open, the pool is not closed yet
+            assert len(readers) == 1 and not readers[0].is_alive()
         finally:
             http.close()
 
-    # The stream was opened once, through send(stream=True), and stop() ended its reader
+    # The stream was opened once, through send(stream=True)
     assert [path for method, path, _c in server.seen if method == 'GET'] == ['/sse']
-    assert len(readers) == 1 and not readers[0].is_alive()
 
 
 def _start_both_transports(server, headers):
