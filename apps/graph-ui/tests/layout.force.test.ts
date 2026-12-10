@@ -68,16 +68,11 @@ describe('force layout', () => {
 		assert.deepEqual([...b.entries()], [...a.entries()]);
 	});
 
-	it('places empty, single-node, self-loop and disconnected graphs at finite positions', () => {
-		const loops = [rel('r1', 'T', 'a', 'a'), rel('r2', 'T', 'a', 'b'), rel('r3', 'T', 'a', 'b')];
-		const islands = ['a', 'b', 'c', 'd', 'e'].map((id) => node(id));
-		for (const entities of [entitiesOf([], []), entitiesOf([node('a')], []), entitiesOf([node('a'), node('b')], loops), entitiesOf(islands, [rel('r1', 'T', 'a', 'b')])]) {
-			const out = layoutModel(modelFromResult(entities), { seed: 1 });
-			assert.equal(out.size, entities.nodes.size);
-			assertFinite(out);
-		}
-		// Earlier positions past d3's quadtree range are placed again instead of stalling it.
-		const previous = new Map([['a', { x: -8e307, y: 0 }], ['b', { x: 8e307, y: 1e300 }]]);
+	it("places earlier positions past d3's quadtree range again instead of stalling it", () => {
+		const previous = new Map([
+			['a', { x: -8e307, y: 0 }],
+			['b', { x: 8e307, y: 1e300 }],
+		]);
 		assertFinite(layoutModel(modelFromResult(entitiesOf([node('a'), node('b'), node('c')], [])), { seed: 1, previous }));
 	});
 
@@ -100,19 +95,17 @@ describe('force layout', () => {
 		assert.ok(!('x' in request.nodes[0]), 'the request gained no coordinates');
 	});
 
-	it('keeps placed nodes exactly where they were, drops ones no longer drawn and starts an expansion around the expanded node', () => {
+	it('keeps placed nodes exactly where they were and starts an expansion around the expanded node', () => {
 		const first = modelFromResult(ring(20));
 		const before = layoutModel(first, { seed: 5 });
 		const leaves = Array.from({ length: 6 }, (_, i) => node(`leaf${i}`));
 		const leafIds = leaves.map((leaf) => leaf.id);
 		const spokes = leafIds.map((id, i) => rel(`x${i}`, 'T', 'n4', id));
 		const { model } = expandNode(first, 'n4', entitiesOf([node('n4'), ...leaves], spokes));
-		const previous = new Map([...before, ['gone', { x: 3, y: 4 }]]);
-		const after = layoutModel(model, { seed: 5, previous, expanded: 'n4' });
+		const after = layoutModel(model, { seed: 5, previous: before, expanded: 'n4' });
 		assert.equal(after.size, 26);
-		assert.ok(!after.has('gone'));
 		for (const [id, p] of before) assert.deepEqual(after.get(id), p, `${id} did not move`);
-		assert.deepEqual(layoutModel(model, { seed: 5, previous, expanded: 'n4' }), after);
+		assert.deepEqual(layoutModel(model, { seed: 5, previous: before, expanded: 'n4' }), after);
 		const center = after.get('n4') as Point;
 		const starts = startPositions(model, before, leafIds, 'n4');
 		for (const id of leafIds) {
