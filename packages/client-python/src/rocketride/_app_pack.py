@@ -90,9 +90,19 @@ def app_slug_of(manifest_id: Any) -> str:
     return manifest_id.rsplit('.', 1)[-1]
 
 
+#: The characters the SERVER allows in a manifest asset path, mirrored from ``_safe_asset_rel``
+#: (ai/account/app_build.py). A path using anything else is refused there and the asset is
+#: skipped, so it is refused here instead, where the developer can still fix it.
+SERVER_ASSET_CHARS = re.compile(r'^[A-Za-z0-9_\-./ ]+$')
+
+
 def app_asset_file(app_abs: str, declared: str) -> tuple[Optional[str], str]:
     """
     The file a manifest asset names, or None and the reason it names no file.
+
+    Asked in two halves: first whether the SERVER will carry the declaration as spelled (it
+    validates it again, and skips an asset it refuses without a word), then whether the path
+    names a file inside the app folder at all.
 
     Existence was the whole test, and three things pass existence that the pack cannot carry.
     ``../icon.png`` names a real file OUTSIDE the app folder, which is not packed, so the app
@@ -114,6 +124,24 @@ def app_asset_file(app_abs: str, declared: str) -> tuple[Optional[str], str]:
         The absolute path and an empty string, or None and the reason as a fragment that follows
         the asset's name in a message.
     """
+    # What the SERVER will carry, asked BEFORE anything is resolved. The pack carries the
+    # declaration as the manifest wrote it, and the server validates it again on the other side
+    # (``_safe_asset_rel``); an asset it refuses is SKIPPED there without a word, so the app
+    # publishes without the icon its manifest promises -- the one failure a verify is for.
+    # Resolving first hid two of these: ``abspath`` collapses ``missing/../icon.png`` into a file
+    # that does exist, and an absolute path pointing INSIDE the folder resolves to itself.
+    spelled = declared.replace('\\', '/').strip()
+    segments = [part for part in spelled.split('/') if part not in ('', '.')]
+    if spelled.startswith('/') or ':' in spelled:
+        return None, 'is an absolute path, and the server carries only a path inside the app folder'
+    if '..' in segments:
+        return None, 'has a ".." segment, which the server refuses, so the asset would be dropped'
+    if spelled and not SERVER_ASSET_CHARS.match(spelled):
+        return None, (
+            'uses a character the server refuses in an asset path, which carries letters, digits, '
+            '"_", "-", ".", "/" and spaces'
+        )
+
     root = os.path.abspath(app_abs)
     resolved = os.path.abspath(os.path.join(root, declared.removeprefix('./')))
     if resolved == root:
@@ -123,6 +151,9 @@ def app_asset_file(app_abs: str, declared: str) -> tuple[Optional[str], str]:
     except ValueError:  # another drive on Windows has no common path at all
         inside = False
     if not inside:
+        # Unreachable while the rules above hold: a declaration with no `..` segment and no
+        # absolute root cannot resolve outside the folder, and the resolve is lexical. Kept as
+        # the one check that does not depend on those rules being right.
         return None, 'is not inside the app folder, so the pack would not carry it'
     if os.path.isdir(resolved):
         return None, 'is a folder, not a file'
