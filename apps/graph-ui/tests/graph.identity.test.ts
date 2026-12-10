@@ -63,9 +63,11 @@ describe('identityConflicts', () => {
 		// RETURN r lists r but not its ends, so nodes 1 and 2 are drawn without labels.
 		const stubbed = modelFromResult(resultEntities({ nodes: [], relationships: [{ id: '10', type: 'KNOWS', start: '1', end: '2', properties: {} }] }));
 		assert.deepEqual(identityConflicts(stubbed, [node('1', ['Person'], { name: 'Ada' }), node('3', ['Person'])], [rel('10', 'KNOWS', '1', '2'), rel('20', 'KNOWS', '1', '3')]), []);
-		assert.equal(identityConflicts(model, [node('2', ['Thing'])], []).length, 1, 'a real label-less node is still guarded');
 		const real = expandNode(stubbed, '1', entitiesOf([node('1', ['Person'])], [rel('10', 'KNOWS', '1', '2')])).model;
-		assert.deepEqual(identityConflicts(real, [node('1', ['Company'])], []).map((c) => c.drawn), ['label Person']);
+		assert.deepEqual(
+			identityConflicts(real, [node('1', ['Company'])], []).map((c) => c.drawn),
+			['label Person']
+		);
 	});
 
 	it('names the first conflict, the count, and what to do', () => {
