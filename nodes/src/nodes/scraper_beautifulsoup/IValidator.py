@@ -29,8 +29,8 @@ resolver (``self.config``), and the semantic check is the URL allow-list
 grammar, which no schema can express: every pattern must pin the scheme and
 host. A bad pattern is reported as a warning while the user is still editing
 the node; :func:`allow_patterns` is the same rule ``IGlobal.build_fetcher``
-applies, so the source's own validation, its scan and every tool call fail
-with the same message. The ``sources`` JSON is checked by the source's
+applies, so the source's own validation and its scan fail with the same
+message, and the tool control's start fails naming the setting. The ``sources`` JSON is checked by the source's
 ``IEndpoint.validateConfig``: parsing it imports bs4, a requirement of the
 node that this import-light module must not depend on.
 """
@@ -67,11 +67,11 @@ class IValidator(IValidatorBase):
         Raises:
             ConfigError: The stored configuration does not fit the schema.
         """
-        self.config
+        config = self.config
         if syntaxOnly:
             return
-        # urlAllowList is a param of the tool service, which self.config refuses: the stored value is in the full view
+        # urlAllowList is configuration in both services, never a param, so the node's view serves it
         try:
-            allow_patterns(self._resolved())
+            allow_patterns(config)
         except Exception as e:
             warning(str(e))

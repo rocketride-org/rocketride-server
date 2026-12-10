@@ -69,6 +69,12 @@ IPythonEndpointBase::IPythonEndpointBase(const FactoryArgs &args) noexcept
         // Initialize the python endpoint with this host service
         m_pyEndpoint.attr("endpoint") =
             py::cast(static_cast<IServiceEndpoint *>(this));
+
+        // WHICH NODE this is, the engine's own record of it. A self-driven
+        // source may ask for its credential in beginEndpoint, and the
+        // request has to name the node asking; without this the endpoint
+        // has no node to name and the call is refused before it is sent
+        m_pyEndpoint.attr("_rr_node") = std::string(pipeType.id);
         return {};
     };
 
@@ -118,8 +124,13 @@ Error IPythonEndpointBase::beginEndpoint(OPEN_MODE openMode_) noexcept {
 
         // Define this so we can set a breakpoint if we need to
         auto python = localfcn()->Error {
-            if (py::hasattr(m_pyEndpoint, "beginEndpoint"))
+            // A lifecycle callback is node code the engine calls directly,
+            // with no chain mark: marked so the caller restriction in
+            // getPipe fires inside it as it does on a lane
+            if (py::hasattr(m_pyEndpoint, "beginEndpoint")) {
+                LifecycleScope lifecycle;
                 m_pyEndpoint.attr("beginEndpoint")();
+            }
             return {};
         };
 
@@ -209,8 +220,10 @@ Error IPythonEndpointBase::endEndpoint() noexcept {
             if (Txticmp(taskType, task::commitScan::Task::Type) != 0) {
                 // This may actually fail, so grab the return code
                 ccode = _callChk([&] {
-                    if (py::hasattr(m_pyEndpoint, "endEndpoint"))
+                    if (py::hasattr(m_pyEndpoint, "endEndpoint")) {
+                        LifecycleScope lifecycle;
                         m_pyEndpoint.attr("endEndpoint")();
+                    }
                     return Error{};
                 });
             }

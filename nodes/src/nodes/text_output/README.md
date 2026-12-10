@@ -18,13 +18,13 @@ The node consumes text, writes non-empty output as UTF-8 `.txt` files on the con
 
 ## Configuration
 
-Configure the SMB server and destination path first. Authentication is optional for a guest-accessible share; anonymization settings only matter when sensitive content should be masked before export.
+Configure the SMB server, destination path, user name and password first; anonymization settings only matter when sensitive content should be masked before export.
 
 ### SMB destination
 
 The node validates the server name as a hostname or IP address and requires a store path between 3 and 256 characters. The first store-path segment identifies the share; it may be followed by folders. The path cannot be rooted, contain empty or dot folders, or contain `<>:"|?*`.
 
-At action startup, the node configures SMB credentials only when both username and password are supplied, verifies the share, and checks the full destination path. Use a `DOMAIN\\user` username when credentials are needed; supplying only one credential fails validation. Choose a share that the running task can reach, because configuration validation deliberately does not make the SMB connection.
+At action startup, the node refuses to start without both a username and a password, then signs in to the server as that user, verifies the share, and checks the full destination path. Use a `DOMAIN\\user` username. Choose a share that the running task can reach.
 
 ### Anonymization
 
@@ -34,7 +34,9 @@ Enable **anonymize all** when every classified match should become a fixed three
 
 ## Authentication
 
-Credentials are optional. For a protected SMB share, set both username and password; the username must contain a domain-like prefix and the password may be at most 127 characters. For a guest-accessible share, leave both blank. Credentials are registered against the configured server only, so two endpoints pointing at different servers never overwrite each other's credentials.
+A username and password are both required; the username must contain a domain-like prefix and the password may be at most 127 characters. An empty username or password, or one of only whitespace, fails validation and stops the node at start, and no write reaches the share without both: the node never signs in with the engine's own account. The password names no environment variable; it is stored with the pipeline beside its username and server. Every SMB call the node makes names the configured user and runs on a session the endpoint opened for itself: each endpoint keeps its connections and sessions apart from every other endpoint in the process, even one naming the same server and user, and closes them when it ends, or at once when its start fails. The validation probe opens its own session the same way and closes it when the probe finishes, so validation leaves no session behind.
+
+Guest shares are not supported: a share that takes no username or password cannot be written to. An existing pipeline whose username or password is blank now fails at start, where it used to connect with the engine's own account; set both and run it again.
 
 Configuration validation probes the target, and treats the two failure kinds differently. A rejected or expired credential, a share the account may not enter, or a share name that does not exist fails validation, because each is a configuration mistake to fix. A target that is merely unreachable — no route, refused connection, timeout, dropped transport — is reported as a warning and does not reject the configuration: validation also runs on the Platform host, which often has no network path to the customer's share, and a transient failure such as the share being locked by another process is treated the same way. The store path itself is exempt, since it is created on first write; only the share it lives under has to be reachable and permitted.
 
@@ -62,7 +64,7 @@ For each object, the node derives a target path, hash-truncates over-long path c
 | `anonymize` |  |  |  |
 | `text_output.password` | `string` | **Password**<br/>Password for the SMB user name above. |  |
 | `text_output.server` | `string` | **Server Name**<br/>Host name or IP address of the SMB server hosting the share, e.g. files.example.com or 10.0.0.12. |  |
-| `text_output.username` | `string` | **User Name**<br/>User name used to authenticate against the SMB share. Leave the user name and password empty to connect with the engine's own credentials. |  |
+| `text_output.username` | `string` | **User Name**<br/>User name used to authenticate against the SMB share, with its domain prefix. A user name and password are both required; the node never connects with the engine's own account. |  |
 
 ## Dependencies
 

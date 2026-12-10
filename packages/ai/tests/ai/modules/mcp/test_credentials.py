@@ -266,9 +266,10 @@ def test_a_credential_path_collision_degrades_that_node_instead_of_failing(caplo
     )
 
 
-def test_configured_wiring_is_nested_where_the_resolver_and_encrypt_walk_read():
+def test_configured_wiring_is_nested_where_the_resolver_reads():
     """A caller copying `wiring` into config.parameters must land the secret at
-    its nested path: that is where the engine's encrypt walk looks for it.
+    its nested path: that is where the resolver looks for it, so a flat key is
+    a setting the node never sees.
     """
     state = creds.evaluate(_nested_spec(), ['ROCKETRIDE_THING_APIKEY'])
     assert state['status'] == 'configured'
@@ -276,9 +277,9 @@ def test_configured_wiring_is_nested_where_the_resolver_and_encrypt_walk_read():
 
 
 def test_resolver_refuses_a_flat_dotted_leaf_so_the_wiring_must_nest():
-    """Pins WHY the wiring is nested: the engine's encrypt walk descends object by
-    object, so a secret written as one flat dotted key would stay plaintext. The
-    resolver therefore refuses the flat form outright; nesting is the only shape.
+    """Pins WHY the wiring is nested: every reader addressed by path descends object
+    by object, so a value written as one flat dotted key is never reached. The
+    resolver refuses the flat form outright; nesting is the only shape.
     """
     from rocketlib.config import ConfigError, resolveConfig
 

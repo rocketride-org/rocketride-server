@@ -91,7 +91,7 @@ def test_translate_posts_to_v2_translate_through_the_controls_client(mod, captur
 
     assert cap['path'] == '/v2/translate'
     assert cap['client'] is _CLIENT
-    # No key, and no Authorization of any kind: the proxy writes the connection's
+    # No key in the call's own headers: the client carries the connection's
     assert {name.lower() for name in cap['headers']} == {'content-type'}
 
 

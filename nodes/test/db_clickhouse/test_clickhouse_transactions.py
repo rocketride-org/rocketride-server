@@ -14,6 +14,7 @@ The same connector's ``close()`` does nothing either, and clickhouse-driver's cl
 engine disconnects the client whenever SQLAlchemy closes a connection: a pipe that ends leaves no socket open.
 """
 
+import contextlib
 import importlib
 import sys
 import types
@@ -27,32 +28,46 @@ from ai.common.database import DatabaseInstanceBase
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'db_clickhouse'
 
 
-@pytest.fixture(scope='module')
-def node():
+@contextlib.contextmanager
+def _load_node():
     """Load db_clickhouse's IGlobal and IInstance without running the package ``__init__``.
 
     The ``__init__`` calls ``depends()`` for the package; a bare package module with the node directory as its
-    path lets ``IInstance``'s relative import of ``IGlobal`` resolve, and ``sys.modules`` is restored afterwards.
+    path lets ``IInstance``'s relative import of ``IGlobal`` resolve. Every ``db_clickhouse`` entry (or its
+    absence) is recorded before anything loads; the registered ones are set aside through monkeypatch, so the
+    load builds fresh modules from the node directory and the real objects come back when it ends, and a
+    ``db_clickhouse`` module the load added is removed again. Modules imported for the first time from outside
+    the node are real and stay, as after any import: removing them would make the next importer build a copy.
 
     Yields:
         The two classes, as ``node.IGlobal`` and ``node.IInstance``.
     """
-    names = ('db_clickhouse', 'db_clickhouse.IGlobal', 'db_clickhouse.IInstance')
-    saved = {name: sys.modules.get(name) for name in names}
     package = types.ModuleType('db_clickhouse')
     package.__path__ = [str(NODE_DIR)]
-    sys.modules['db_clickhouse'] = package
-    try:
-        # IInstance imports IGlobal, so both are loaded from the node directory
-        instance_module = importlib.import_module('db_clickhouse.IInstance')
-        global_module = importlib.import_module('db_clickhouse.IGlobal')
-        yield types.SimpleNamespace(IGlobal=global_module.IGlobal, IInstance=instance_module.IInstance)
-    finally:
-        for name, module in saved.items():
-            if module is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = module
+    with pytest.MonkeyPatch.context() as mp:
+        before = set(sys.modules)
+        for name in [name for name in before if name == 'db_clickhouse' or name.startswith('db_clickhouse.')]:
+            mp.delitem(sys.modules, name)
+        mp.setitem(sys.modules, 'db_clickhouse', package)
+        try:
+            # IInstance imports IGlobal, so both are loaded from the node directory
+            instance_module = importlib.import_module('db_clickhouse.IInstance')
+            global_module = importlib.import_module('db_clickhouse.IGlobal')
+            yield types.SimpleNamespace(IGlobal=global_module.IGlobal, IInstance=instance_module.IInstance)
+        finally:
+            for name in [name for name in sys.modules if name.startswith('db_clickhouse.') and name not in before]:
+                del sys.modules[name]
+
+
+@pytest.fixture(scope='module')
+def node():
+    """Load db_clickhouse's IGlobal and IInstance without running the package ``__init__``.
+
+    Yields:
+        The two classes, as ``node.IGlobal`` and ``node.IInstance``.
+    """
+    with _load_node() as loaded:
+        yield loaded
 
 
 def _describe(inst, name):

@@ -47,12 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to Mistral AI's advanced language models for natural language processing. ",
-		"Supports a wide range of models from large (256K context) to small (32K context), including specialized ",
-		"models for reasoning and technical tasks. Features high-quality chat completions with robust error handling ",
-		"and automatic token management."
-	],
+	"description": ["A component that connects to Mistral AI's advanced language models for natural language processing. ", "Supports a wide range of models from large (256K context) to small (32K context), including specialized ", "models for reasoning and technical tasks. Features high-quality chat completions with robust error handling ", "and automatic token management."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -82,6 +77,12 @@
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
+		"llm_mistral.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"llm_mistral.customModel": {
 			"param": true,
 			"tool": false,
@@ -428,13 +429,17 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Mistral AI with: a keyring connection
-	//		of the shared "mistral" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its key into each request.
+	//		The field of this node's Mistral AI connection: its API key, the
+	//		node's own field defined above on the shared LLM API key definition.
+	//		The node reads it with self.server.credentials('mistral') when the
+	//		pipeline starts.
 	//
-	"credentials": { "type": "mistral" },
+	"credentials": {
+		"type": "mistral",
+		"label": "Mistral AI",
+		"description": "The Mistral AI API, with an API key.",
+		"properties": ["llm_mistral.apikey"]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "mistral-large",
@@ -757,13 +762,7 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"deprecated",
-			"migration",
-			"modelSource"
-		],
+		"dropped": ["apikey", "capabilities", "deprecated", "migration", "modelSource"],
 		"renamed": {
 			"custom.model": "customModel"
 		}

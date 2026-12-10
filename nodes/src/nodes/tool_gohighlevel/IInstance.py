@@ -95,9 +95,8 @@ _ENCODED_SEPARATOR = re.compile(r'%(2f|5c)', re.IGNORECASE)
 def _path_is_on_the_api(path: str) -> bool:
     """Whether a ``request`` path can only address GoHighLevel's API, under the connection's URL.
 
-    The path is appended to the connection's URL at the egress proxy, and the session sends to the
-    proxy's origin only; this refuses, before anything is sent, every spelling that could still
-    steer a URL parser (the node's, the proxy's or GoHighLevel's) toward another host or path
+    The path is appended to GoHighLevel's API URL; this refuses, before anything is sent, every
+    spelling that could steer a URL parser (the node's or GoHighLevel's) toward another host or path
     root: a scheme or an absolute URL, a ``//host`` prefix, a backslash (read as a slash by some
     parsers), a ``#`` (a fragment, which the session drops before sending, so the path checked would
     not be the path sent), an ``@`` before the query (userinfo), a ``..`` segment and an encoded
@@ -160,11 +159,14 @@ class IInstance(
            ever fail on are 40 tools' worth of wasted context.
            ``GoHighLevelToolsBase._require_write`` still guards invoke, both as defence in
            depth and because the raw ``request`` tool carries no stamp at all.
+
+        All three settings are the node's (``IGlobal``), never a call's, so no call can
+        publish a group, a write tool or the raw request tool the node did not.
         """
         methods = super()._collect_tool_methods()
-        enabled = self._options().tool_groups
-        allow_raw = self._options().allow_raw_request
-        read_only = self._options().read_only
+        enabled = self.IGlobal.tool_groups
+        allow_raw = self.IGlobal.allow_raw_request
+        read_only = self.IGlobal.read_only
 
         published: dict[str, Callable] = {}
         for name, method in methods.items():
@@ -276,7 +278,7 @@ class IInstance(
             # case-insensitively.
             route = urlsplit(path).path
             normalized = posixpath.normpath(re.sub(r'/+', '/', '/' + unquote(route))).lstrip('/').lower()
-            if 'message_sending' not in self._options().tool_groups and normalized.startswith('conversations/messages'):
+            if 'message_sending' not in self.IGlobal.tool_groups and normalized.startswith('conversations/messages'):
                 raise ValueError(
                     'This operation is not permitted: writes under /conversations/messages require the '
                     'message_sending tool group'
@@ -293,6 +295,5 @@ class IInstance(
             raise ValueError('request: "version" must be a string such as "2021-07-28"')
 
         # The only tool that returns a response this node has not projected through a key
-        # allowlist. The node holds no token to mask in it any more: the egress proxy
-        # writes the connection's into the request and never hands it to the node
+        # allowlist.
         return self._call_envelope(method, path, params=params, body=body, version=version or None)

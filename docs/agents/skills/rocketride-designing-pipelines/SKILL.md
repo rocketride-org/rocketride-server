@@ -27,7 +27,7 @@ per-node schemas**. If a node you expect is missing from it, check `list_integra
    that could plausibly contribute. Don't stop at the first match. The archetypes:
    `source` (chat/webhook/dropper/filesys/telegram) · `data`/parse (parse/llamaparse/reducto/
    landing_ai_parse/landing_ai_extract) · `text` (extract_data/ner/anonymize_text/dictionary/prompt/summarization) ·
-   `preprocessor` · `image` · `audio` · `video` · `embedding` · `llm` (14 providers) · `store`
+   `preprocessor` · `image` · `audio` · `video` · `embedding` · `llm` · `store`
    (vector DBs) · `database` (db_*) · `agent` · `tool` (tool_*) · `memory` · `rerank` · `search` ·
    `guard` · `infrastructure`/`target`/`response_*` (terminals).
    For each relevant archetype, list the candidate nodes you see in the index.

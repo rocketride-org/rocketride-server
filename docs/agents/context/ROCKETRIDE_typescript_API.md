@@ -95,12 +95,13 @@ ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 
 **A provider key is a connection, not a placeholder.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and an `apikey` written there is dropped on conversion with a warning. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
 
-**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the proxy judges each request's collection. The service's server and key are the connection's, chosen in Settings > Agent Connections.
+**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the node checks each call's collection against that list. The service's server and key are the connection's, chosen in Settings > Agent Connections.
 
 **Example pipeline configuration (real providers):**
 
 ```typescript
 const pipeline = {
+	schema: 2,
 	project_id: '{guid}', // Replace with your unique GUID
 	source: 'webhook_1',
 	components: [
@@ -329,7 +330,11 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 - `useExisting?: boolean` — attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
 - `args?: string[]` — extra command-line flags appended to the run's engine process (see the note below); not a data channel
 - `ttl?: number` — idle time-to-live in seconds (server default when omitted; `0` = no timeout)
-- `pipelineTraceLevel?: 'none' | 'metadata' | 'summary' | 'full'` — when set, captures every lane write and invoke call in the response under `_trace`
+- `pipelineTraceLevel?: 'none' | 'metadata' | 'summary' | 'full'`: when set to anything other than `'none'`, the run emits flow events (`apaevt_flow`) and records per-object traces, from lane writes to invoke calls; read them with a `'flow'` monitor subscription or the run-log trace calls (the `use()` result has no `_trace` field).
+  - `'metadata'` records components, lanes and sizes without payloads.
+  - `'summary'` adds JSON sizes, classification counts and the final response.
+  - `'full'` adds payloads such as model requests, tool input and output, and answers.
+  - A `use()` that reuses a running control (`reused` is true, as with `useExisting: true`) keeps that control's trace level and ignores this one; terminate the run and start it again to change the level
 - `name?: string` — display name for the task (shown in dashboards); derived from the filename when `filepath` is used
 - `env?: Record<string, string>` — per-call substitution values merged over the client's filtered `ROCKETRIDE_*` environment (per-call values are not filtered)
 - `appId?: string` — the app this pipeline is run for: its registry name `developerId.slug` (see "Running a pipeline for an app" below; in an app on the shell, the app's client adds it). Omit it outside an app
@@ -415,7 +420,7 @@ A Node script has no workspace to read the id from: it passes the app's registry
 ```typescript
 // From a .pipe file / from a flat config / reusing an existing pipeline:
 const result = await client.use({ filepath: './chat.pipe' });
-const result2 = await client.use({ pipeline: { components: [/* ... */], source: 'chat_1', project_id: '...' } });
+const result2 = await client.use({ pipeline: { components: [/* ... */], schema: 2, source: 'chat_1', project_id: '...' } });
 const result3 = await client.use({ filepath: './chat.pipe', useExisting: true, ttl: 3600 });
 console.log(`Pipeline started with token: ${result.token}`);
 ```
@@ -458,7 +463,7 @@ if (token) {
 
 One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Options: exactly one of `name`, `pipeline`, `filepath` (Node only) or `app` (an app's own pipe by reference, as on `use()`), plus `source?`, `params?`, `data?`, `objinfo?`, `mimetype?`, `onSSE?`, `threads?`, `args?`, `ttl?`, `env?`, `pipelineTraceLevel?`, `appId?` (the app a spec is run for, as on `use()`; spec calls only).
 
-- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) parses and is permission-checked but is refused as not yet supported, and `@org/...` is refused the same way until the org rung serves. The per-call `team` option is retired: write the root instead. A published rung starts from its artifact when nothing is live. `threads`/`args`/`env`/`ttl` are ignored on a name call and listed in `ignored`.
+- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then your active organization's `@org` publication, then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other), and `@org/...` or `=org/<oid>/...` (your active organization only); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) runs that registry version on the rung that answers (`@spec` refuses one): the rung's published version is an ordinary call, any other version needs `task.control` on that rung (an org admin on `@org`), and `@public` serves only `ready` versions; a pinned run is a control of its own. The per-call `team` option is retired: write the root instead. A published rung starts from its artifact when nothing is live. On a team rung, a pipe whose source runs on its own (a listener or a scan, not a webhook or other request source) is started by name only for a caller holding `task.control` on that team; with `task.data` alone the call is refused. A request source starts on `task.data`. `threads`/`args`/`env`/`ttl` are ignored on a name call and listed in `ignored`.
 - **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone. When the reused control runs with other `ROCKETRIDE_*` values than this call resolves (its `env`, or a changed saved setting), they are put on it in place, as a restart would, and the request runs with them under the same `token`.
 - Data up to `SUBMIT_INLINE_MAX` (1 MiB) travels inline in the one request; larger data, and every call with `onSSE`, streams through a pipe on the control the server answered with. Same result either way.
 - No timeout of its own, on either side: the request runs until the pipeline answers or fails (a request timeout configured on the client still applies, as your own bound). To stop a request, stream it through your own `pipe()` and call `cancel()` on it. The pipeline stays up afterwards and expires on its idle ttl.
@@ -476,7 +481,7 @@ await client.submit({ filepath: './docBrain.pipe', data: '...' });
 
 ### `terminate(token: string): Promise<void>`
 
-Terminate a running pipeline. `token` is the control id; the control is removed at once and its id is dead afterwards.
+Terminate a running pipeline. `token` is the control id; the control is removed at once and its id is dead afterwards. Termination is immediate and final. When no other control holds the pipeline's engine, the server stops the engine at once: it signals the engine process to stop and kills it if it has not exited within 5 seconds. Nothing waits for items in flight, and an object still open on the control (an upload, for example) can no longer be written or closed. When other controls hold the same engine, only this control goes and the engine keeps serving them. Start a new pipeline for further processing.
 
 ### `getTaskStatus(token: string, options?: { timeout?: number | false }): Promise<TASK_STATUS>`
 
@@ -496,9 +501,9 @@ for (;;) {
 }
 ```
 
-### `getTaskToken(options): Promise<string | undefined>`
+### `getTaskToken(options): Promise<string>`
 
-Resolve a running task's control id from its project ID and source component — the id `terminate()`, `restart()`, `send()` and the status verbs take. Use it to find a control another session started (the id `use()` or `submit()` gave you stays valid across a restart). Returns `undefined` when no task is running for that project/source. Options: `projectId`, `source`; `teamId?` resolves the team's DEPLOYED run, omit it for your own dev run (the scope IS the kind).
+Resolve a running task's control id from its project ID and source component — the id `terminate()`, `restart()`, `send()` and the status verbs take. Use it to find a control another session started (the id `use()` or `submit()` gave you stays valid across a restart). **Throws** when there is no such run, and when there is one you may not see: the server resolves the run and checks `task.monitor` through one path, so a missing run and a refused one both come back as an error rather than as a value. There is no "not found" return to read -- a successful answer always carries the control id. Options: `projectId`, `source`; `teamId?` resolves the team's DEPLOYED run, omit it for your own dev run (the scope IS the kind).
 
 ```typescript
 const token = await client.getTaskToken({ projectId: 'proj-123', source: 'webhook_1' });
@@ -506,7 +511,7 @@ const token = await client.getTaskToken({ projectId: 'proj-123', source: 'webhoo
 
 ### `getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined>`
 
-Return the **unresolved** pipeline configuration for a running task — `${ROCKETRIDE_*}` placeholders are not substituted, so no secrets are included. Returns `undefined` if the task is not found. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (a `PermissionError` from the server), and the `rrext_get_tasks` row of that run carries `pipeline: null`.
+Return the **unresolved** pipeline configuration for a running task — `${ROCKETRIDE_*}` placeholders are not substituted, so no secrets are included. **Throws** when there is no such task, and when there is one you may not see, for the reason above. `undefined` means something else: the control carries no pipeline, which is a control's state rather than a lookup failure. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (a `PermissionError` from the server), and the `rrext_get_tasks` row of that run carries `pipeline: null`.
 
 ### `interfaces(address: string): Promise<PipeInterfaces>`
 
@@ -547,7 +552,7 @@ if (result.errors.length > 0) {
 }
 ```
 
-When the pipeline is in the OLD node-config format (a `profile` key, a profile-named block, flat keys), the server converts it before validating and the result carries `converted` (the rewritten pipeline) and `conversion` (what changed, per component). A component the converter cannot map is one of the result's `errors`, naming the key.
+A whole pipeline without its format marker (`"schema": 2` at its root) is refused: the call fails with `This pipeline was saved without its format marker: add "schema": 2 to the pipeline`. Nothing converts a pipeline saved in the old node-config format any more; the single-component form carries no marker.
 
 ### `convert(options): Promise<ConvertResult>`
 
@@ -764,7 +769,7 @@ Every authenticated account has a private server-side file store. All paths are 
 
 ### Whole-File & Directory Operations
 
-- `fsDelete(path: string): Promise<void>` — delete a file
+- `fsDelete(path: string, options?: { ifVersion?: string }): Promise<void>` — delete a file; with `ifVersion`, only while the file is at that version (else `STORE_VERSION_MISMATCH`: this request deleted nothing; a file that is gone is a mismatch too). On S3 the version is checked and then the file deleted, not in one atomic step: a writer that replaces the file between the two can have its file deleted
 - `fsListDir(path?: string): Promise<{ entries: Array<{ name: string; type: 'file' | 'dir'; size?: number; modified?: number }>; count: number }>` — list immediate children (default: account root)
 - `fsMkdir(path: string): Promise<void>` — create a directory
 - `fsRmdir(path: string, recursive?: boolean): Promise<void>` — remove a directory; `recursive: true` deletes contents (default false — non-empty directories fail)
@@ -780,13 +785,29 @@ These handle open/read-loop/close internally:
 - `fsReadString(path: string): Promise<string>` — read a file as UTF-8 text
 - `fsWriteString(path: string, text: string): Promise<void>` — write UTF-8 text
 - `fsReadJson<T>(path: string): Promise<T>` — read and `JSON.parse`
-- `fsWriteJson(path: string, obj: unknown): Promise<void>` — `JSON.stringify` (pretty-printed) and write
+- `fsWriteJson(path: string, obj: unknown, options?: { ifVersion?: string | null }): Promise<void>` — `JSON.stringify` (pretty-printed) and write; `ifVersion` as below
+- `fsReadJsonVersioned<T>(path: string): Promise<{ value: T; version?: string | null }>` — read with the version of exactly what was read
+- `fsWriteJsonVersioned(path: string, obj: unknown, options?: { ifVersion?: string | null }): Promise<string | null | undefined>` — write and return the new version
 
 ```typescript
 await client.fsMkdir('reports');
 await client.fsWriteJson('reports/summary.json', { total: 42 });
 const summary = await client.fsReadJson<{ total: number }>('reports/summary.json');
 const url = await client.fsGetUrl('reports/summary.json', 600);
+```
+
+**Write only if unchanged.** Read with `fsReadJsonVersioned`, then pass `ifVersion: version` to `fsWriteJson` / `fsWriteJsonVersioned` (or `fsDelete`): the server's storage refuses the write atomically when another writer changed the file in between, throwing `CommandException` with `code === 'STORE_VERSION_MISMATCH'` (the refused attempt wrote nothing; an earlier request whose answer was lost, or on S3 an earlier attempt of the same call, may already have stored the bytes and another writer may since have replaced them: read again and decide). On a filesystem store the check holds among the writers that take the store's lock, which the versioned calls do; an unconditional write from an older client is not ordered against it. `ifVersion: null` is only for creating a file that must not exist yet (it writes only while no file is there), and a write conditions on a version string only; leaving it out is the unconditional write. The version is an **opaque string** (ETag, modification time): compare it for equality only, never parse it. A server that predates versions answers none (`version` absent from the read, `undefined` from the write) and ignores `ifVersion`; a write returning `null` came from a server with versions that had none to tell, so read the version again before the next conditional write.
+
+```typescript
+const { value, version } = await client.fsReadJsonVersioned<{ total: number }>('reports/summary.json');
+// Only a version string conditions the write: absent makes it unconditional, null asks for a create
+if (typeof version !== 'string') throw new Error('no version to write against: read again, or stop');
+try {
+	await client.fsWriteJsonVersioned('reports/summary.json', { total: value.total + 1 }, { ifVersion: version });
+} catch (err) {
+	if (!(err instanceof CommandException) || err.code !== 'STORE_VERSION_MISMATCH') throw err;
+	// changed by someone else since the read: the refused attempt wrote nothing
+}
 ```
 
 ---
@@ -1083,7 +1104,7 @@ The automation layer under the App Builder UI: the same scaffold, version rail, 
 - `withdrawApp(appId, registryVersion): Promise<{ artifact }>` — the developer's own cancel: flips `'submit'` → `'private'` (leaves the review queue, back to draft; history records `'withdrawn'`). Only a version in `'submit'` withdraws
 - `replyApp(appId, message, registryVersion?): Promise<{ replied: boolean; appId: string }>` — append a developer message to the app's review thread. It rides the app's deployment history as a `'reply'` row (side `'developer'`), the same stream `client.deploy.history()` reads
 - `buildLog(appId, registryVersion): Promise<{ appId; version; log }>` — one version's durable server build log, the full phase-by-phase output. Long logs serve their tail; `''` means no log exists. Developer-org gated
-- `publishApp(appId, registryVersion, target): Promise<{ publish }>` — bind a deployment to an audience. First publish, update, promote, and rollback are all this one verb ("repoint, never rebuild"). `target` is `'@me'`, `'@<team>'` (a team by name), `'@public'`, or a pin's `audience` (`'=team/<tid>'`) passed back unchanged; the retired `'@team/...'` and `'@user'` are refused naming their replacement, and `'@org'` until the org rung serves. `'@public'` requires the deployment be `'ready'` (approved), `'@me'` and a team accept any non-`'failed'` deployment
+- `publishApp(appId, registryVersion, target): Promise<{ publish }>` — bind a deployment to an audience. First publish, update, promote, and rollback are all this one verb ("repoint, never rebuild"). `target` is `'@me'`, `'@<team>'` (a team by name), `'@public'`, or a pin's `audience` (`'=team/<tid>'`) passed back unchanged; `'@org'` (or the active organization's `'=org/<oid>'`) is the org rung, which org admins publish to; the retired `'@team/...'` and `'@user'` are refused naming their replacement. `'@public'` requires the deployment be `'ready'` (approved), `'@me'` and a team accept any non-`'failed'` deployment
 - `removeAppPublish(appId, target): Promise<{ publish }>` — remove an audience binding (the app stops serving there). SOFT: registry versions and audit history survive; publishing again revives it
 - `disableAppPublish(appId, target): Promise<{ publish }>` — disable an audience binding: serving stops, but the row STAYS in the where-live listing marked `'disabled'` (a visible off switch), unlike remove which hides it. Publishing any version to that audience re-enables it
 - `whereApp(appId): Promise<Array<{ rung, handle, audience, version, appVersion, state, deployedAt? }>>` — the reverse index: which audiences serve which version (show `handle`; pass `audience` back unchanged as the publish/remove target)
@@ -1120,7 +1141,7 @@ Typed wrapper for profile, organization, API keys, members, teams, and environme
 
 **Members:** `listMembers(orgId): Promise<MemberRecord[]>` · `invite(orgId, { email, givenName, familyName, role, teamAssignments?, devTeamId? }): Promise<InvitedMember>` (returns `{ userId, displayName, email, role, status, devTeamId, teamOrder }` — `devTeamId` is the invitee's HOME team, the first of their team order; `inviteMember` is the deprecated form that returns nothing) · `updateMemberRole(orgId, userId, role)` · `removeMember(orgId, userId)` · `resendInvite(orgId, userId)`
 
-**Teams:** `listTeams(orgId): Promise<TeamRecord[]>` · `getTeamDetail(orgId, teamId): Promise<TeamDetail>` (includes members) · `createTeam(orgId, name)` · `deleteTeam(orgId, teamId)` · `addTeamMember(orgId, { teamId, userId, permissions })` · `updateTeamMemberPerms(orgId, { teamId, userId, permissions })` · `removeTeamMember(orgId, { teamId, userId })`
+**Teams:** `listTeams(orgId): Promise<TeamRecord[]>` · `getTeamDetail(orgId, teamId): Promise<TeamDetail>` (includes members) · `createTeam(orgId, name)` (a new team's name is at most 32 characters, counted after trimming and Unicode NFC normalization, and may not match another team's name in the organization ignoring case or how a character is encoded; the server stores the NFC form; teams made before this rule keep their names, however long) · `deleteTeam(orgId, teamId)` · `addTeamMember(orgId, { teamId, userId, permissions })` · `updateTeamMemberPerms(orgId, { teamId, userId, permissions })` · `removeTeamMember(orgId, { teamId, userId })`
 
 **Environment secrets** (the layered `ROCKETRIDE_*` store, merged server-side at auth):
 
@@ -1162,13 +1183,13 @@ Typed wrapper for subscriptions, Stripe checkout, credit wallets, and usage.
 
 ### `client.credentials` (Agent Connections)
 
-The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `types(): Promise<CredentialTypeInfo[]>` (each `{ type, label, description, fields, sendingFields? }`: `sendingFields` names the fields that decide where the type's key goes, `[]` for a fixed-origin type) · `list(filter?: { type?, scope?, status? }): Promise<CredentialRecord[]>` (each with `id`, `type`, `fields`, `canEdit`, ...) · `create(params: CreateCredentialParams)` · `update(credentialId, changes: UpdateCredentialParams): Promise<CredentialRecord>` (`{ name?, fields?, secretFields?, destination?, status?, scopesLoaded? }`) · `delete(credentialId)` · `allow(credentialId, scopes)` · `test(credentialId, scopes?)` · `choose(agentKey, nodeId, changes)` · `agents()` · `context()`. `create` needs no `destination`.
+The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `types(): Promise<CredentialTypeInfo[]>` (each `{ type, label, description, fields, sendingFields? }`: `sendingFields` names the fields that decide where the type's key goes: every non-secret field but `scopes`, `[]` for a type whose only other fields are secret) · `list(filter?: { type?, scope?, status? }): Promise<CredentialRecord[]>` (each with `id`, `type`, `fields`, `canEdit`, ...) · `create(params: CreateCredentialParams)` · `update(credentialId, changes: UpdateCredentialParams): Promise<CredentialRecord>` (`{ name?, fields?, secretFields?, destination?, status?, scopesLoaded? }`) · `delete(credentialId)` · `allow(credentialId, scopes)` · `test(credentialId, scopes?, node?)` · `choose(agentKey, nodeId, changes)` · `agents()` · `context()`. `create` needs no `destination`. `test` answers "not available" (`available: false`) for every type: a node reaches its provider itself, so a wrong key shows on the node's first call.
 
 #### Updating a connection's key
 
-An `update` that sends `secretFields` (a new key, or `{}` to clear one) must also send `destination`: the connection's sending fields as you read them, `{ field: value }`. The server refuses the key when the connection will send it anywhere else after this update, so a member who moved the connection after you read it never receives your key. When the same update writes `fields` (they replace the connection's fields whole), `destination` is where the connection will send the key after it: the sending fields among those new `fields`, and for one left blank what the connection reads there then: the URL, region or labels of the origin it was saved with, as `list()` shows them for a connection saved before its type had the field, otherwise the field's default. A type with no sending fields (`sendingFields` empty) needs none; `{}` is accepted there.
+An `update` that sends `secretFields` (a new key, or `{}` to clear one) must also send `destination`: the connection's sending fields as you read them, `{ field: value }`. The server refuses the key when the connection will send it anywhere else after this update, so a member who moved the connection after you read it never receives your key. When the same update writes `fields` (they replace the connection's fields whole), `destination` is where the connection will send the key after it: the sending fields among those new `fields`, and for one left blank the field's declared default. `list()` shows a connection's fields as they are stored. A type with no sending fields (`sendingFields` empty) needs none; `{}` is accepted there.
 
-An `update` whose `fields` change a sending field of a connection that holds a key, without a new key, is refused: `field` `'fields.url'` (the first such field; `fields` names every one) and `requires` `'secretFields'`, "Changing url needs the key entered again: a connection's key goes only where it was entered for". Nothing was written. Send the key again in `secretFields` (with `destination` stating the new place); `{}` does not satisfy it, since clearing the key would leave the new place for the next key to go to unseen. A connection that holds no key moves without one.
+An `update` whose `fields` change a sending field of a connection that holds a key, without a new key, is refused. Every non-secret field but `scopes` is a sending field, so this holds for a change of `url`, `region`, `user`, `accessKeyId` or any other such field: only the name and the scopes list change without the key. The refusal names the first such field (`field` `'fields.url'` for a changed URL; `fields` names every one) and `requires` `'secretFields'`, "Changing url needs the key entered again: a connection's key goes only where it was entered for". Nothing was written. Send the key again in `secretFields` (with `destination` stating the new place); `{}` does not satisfy it, since clearing the key would leave the new place for the next key to go to unseen. A connection that holds no key moves without one.
 
 A script must read the connection, take its sending fields (named by `types()`, valued by `list()`; one the row leaves blank is read as its declared default, the `default` of its entry in the type's `fields`, so take that), check they point where it means the key to go, and send them back as `destination`. Echoing them unchecked states whatever someone else last set: a script that reads the connection and sends its fields back unchecked gets no protection from this rule. Check the address before you send a key, as the example below does.
 
@@ -1236,7 +1257,8 @@ A `query` is a standalone tool call: one statement, committed when it succeeds. 
 - **Idle reap:** the server reaps a pipe that receives no call for 60 seconds and rolls its transaction back; like `rollback()`, that undoes only what the database itself can roll back. The SDK sends no keepalive: keep a transaction's statements together and never hold one open across a wait for a person. After a reap the next call fails with the server's error
 - **The insert lanes join it; a generated query is refused.** Nothing on the pipe waits for the transaction to end: the node's insert lanes run inside the open transaction and see its uncommitted writes, each batch in a savepoint released when the whole batch succeeds and rolled back to when it fails, which undoes what the database itself can roll back (as for `rollback()`). The node's generated-query tools (`get_data`, `get_sql`) and its questions lane are refused while the transaction is open, on every database, before the LLM is asked: send the transaction's SQL with `tx.query()`, or commit or roll back first. After a failed statement has aborted the transaction, nothing more runs in it until you roll back
 - `beginTransaction(...)`, `commit({ token, sessionId, ... })`, `rollback({ token, sessionId, ... })` — **removed**: kept because the frozen contract requires the members; each rejects naming `transaction()`, `tx.commit()` and `tx.rollback()`, and sends nothing
-- `dialect(options: { token: string; nodeId?: string }): Promise<DatabaseDialect>` — discover the underlying engine (`DatabaseDialect.POSTGRES | MYSQL | NEO4J`); branch on SQL syntax differences or detect a graph DB
+- `dialect(options: { token: string; nodeId?: string }): Promise<DatabaseDialect>` — discover the underlying engine (`DatabaseDialect.POSTGRES | MYSQL | NEO4J`); branch on SQL syntax differences or detect a graph DB. A database the enum does not list (ArangoDB) is refused with a message that names `dialectName()`
+- `dialectName(options: { token: string; nodeId?: string }): Promise<string>` — the same `dialect` call, returning the node's identifier as a plain string (`'postgres'`, `'mysql'`, `'neo4j'`, `'arango'`, or any identifier a later database node reports); rejects when the node reports no identifier
 
 ##### `drizzle(options): PgDatabase` (from `rocketride/drizzle`)
 
@@ -1429,8 +1451,9 @@ interface TASK_STATUS {
 	serviceUp: boolean;        // ready to process requests
 	exitCode: number;          // 0 = success (exitMessage carries detail)
 	pipeflow: { totalPipes: number; byPipe: Record<number, string[]> };
-	metrics: TASK_METRICS;     // cpu_percent, cpu_memory_mb, gpu_memory_mb + peaks/averages
-	tokens: TASK_TOKENS;       // cumulative billing tokens (cpu/memory/gpu/custom/total)
+	metrics: TASK_METRICS;     // cpu_percent, cpu_memory_mb, gpu_memory_mb + peaks (the avg_* fields read 0)
+	tokens: TASK_TOKENS;       // cumulative billing tokens: cpu_utilization, gpu_inference, gpu_memory, custom, total (cpu_memory reads 0)
+	advisoryUsage?: Record<string, number>; // counts measured and not charged: LLM tokens by llm.<kind>:<provider>:<model>
 	awaitingRequestAfterRestart?: boolean; // true only on a control a restart moved off its engine
 	// plus size counters, run analytics (componentStats, slowestDocs, ...) when tracing is on
 }
@@ -1503,9 +1526,10 @@ LoginAttemptCancelledError        // extends Error directly — control flow, no
 
 Every `DAPException` also exposes the packet's structured fields, so a caller classifies a failure without matching the message (written for people, and reworded at will):
 
-- `code?: string` — the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, ...).
+- `code?: string` — the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, `STORE_VERSION_MISMATCH` for a conditional store write or delete whose file moved on, ...).
 - `hint?: string` — troubleshooting text the SDK attached for a developer.
 - `names?: readonly string[]` — the names the error carries; the constructor always sets it, to an empty array when the packet has none (optional in the type only so the frozen contract floors stay assignable). `TASK_ENV_CHANGED` carries the `ROCKETRIDE_*` variables whose values differ (never a value), so a UI can list them.
+- `missing?: readonly MissingCredential[]` — the nodes a `TASK_AUTH_REQUIRED` refusal names (read it as `err.missing ?? []`), beside `pipelineKey?` (the agent) and `authUrl?`. Each has `node`, `type`, `reason`, `scopes?`, and, for a chosen connection that does not allow what the node needs, `credentialId?` (that connection's id), with `scopes` then what it is missing. `credentialId` is absent when the connection chosen for the node is not one the person can view (their credentials `list` does not show it, or the run is another person's); `scopes` is then everything the node needs, read from the pipeline. `text?` is the node's sentence, as the refusal's message words it (absent from an older server). A per-call node's `scopes` can hold `/per-call`: a marker for any target its connection lists, never a name to allow (the credentials `allow` command refuses it). For a connection the person can view that lists no target, it is the whole of `scopes`: the connection must list a target, or another be chosen. `authUrl` is absent on a server with no public web address (`RR_APP_URL` unset), where a client opens its own connection settings instead; `pipelineKey` is absent when the refusal names no agent, and `authUrl` then opens the Agents page.
 
 ```typescript
 import { CommandException } from 'rocketride';

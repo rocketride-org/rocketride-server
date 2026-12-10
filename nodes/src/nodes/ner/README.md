@@ -63,7 +63,7 @@ This node declares GPU capability. It initializes its recognizer once at pipelin
 
 ### Result handling
 
-Each recognized item is formatted with `entity_group`, `word`, `score`, `start`, and `end`. Empty or whitespace-only text yields no entities. If recognition raises an exception, the node reports the error and returns an empty list, while text and documents continue through their normal lane handling.
+Each recognized item is formatted with `entity_group`, `word`, `score`, `start`, and `end`. Empty or whitespace-only text yields no entities. If recognition raises an exception (the model or model server fails), the node logs it and raises it, so the object fails instead of passing on with no entities.
 
 ### Text and document behavior
 

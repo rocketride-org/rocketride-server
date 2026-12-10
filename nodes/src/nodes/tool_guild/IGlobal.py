@@ -31,26 +31,59 @@ options from the resolved node config. Tool logic lives on IInstance via
 
 from __future__ import annotations
 
+from typing import Any
 
 from rocketlib import IGlobalBase
 
+from . import guild_client
+
 DEFAULT_BASE_URL = 'https://app.guild.ai'
+
+#: The session cap when the configuration gives none (the schema's default).
+DEFAULT_MAX_SESSIONS = 10
+
+#: The highest session cap the node accepts (the schema's maximum).
+MAX_SESSIONS = 1000
+
+
+def read_max_sessions(value: Any) -> int:
+    """
+    The per-request session cap from the node's ``maxSessions`` setting.
+
+    Args:
+        value: The configured value; absent or None is the schema's default.
+
+    Returns:
+        The cap, from 1 to ``MAX_SESSIONS``.
+
+    Raises:
+        ValueError: The value is not a whole number in that range; the message names the setting, not the value.
+    """
+    if value is None:
+        return DEFAULT_MAX_SESSIONS
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_SESSIONS:
+        raise ValueError(f'tool_guild: maxSessions must be a whole number from 1 to {MAX_SESSIONS}')
+    return value
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_guild."""
+    """Global state for tool_guild: one caller's HTTP session to Guild, built once and closed in endGlobal."""
 
     base_url: str = DEFAULT_BASE_URL
-    key_id: str = ''
-    key_secret: str = ''
     owner: str = ''
     workspace: str = ''
+    #: Whether every request verifies the server's TLS certificate (the node's setting)
+    verify_tls: bool = True
+    #: How many Guild sessions one request may start (the node's setting); a call cannot raise it
+    max_sessions: int = DEFAULT_MAX_SESSIONS
+    #: The caller's one ``requests.Session``, carrying the trigger key as Basic auth
+    http: Any = None
 
     def beginGlobal(self) -> None:
         # The resolved config: the key halves, owner and workspace required by the
-        # schema (agent, resultMode, timeout, maxSessions and verifyTls are per call),
-        # no process-env fallback (the
-        # credentials arrive as ${ROCKETRIDE_GUILD_*} references resolved per call)
+        # schema, the TLS switch and the session cap (agent, resultMode and timeout are
+        # per call), no process-env fallback (the credentials arrive as
+        # ${ROCKETRIDE_GUILD_*} references resolved per call)
         cfg = self.config
 
         # NOTE: deliberately NOT validated via validate_public_url - Guild offers
@@ -60,8 +93,8 @@ class IGlobal(IGlobalBase):
         # guild_client.safe_segment.
         self.base_url = cfg.baseUrl.strip().rstrip('/')
 
-        self.key_id = str(cfg.apiKeyId or '').strip()
-        self.key_secret = str(cfg.apiKeySecret or '').strip()
+        key_id = str(cfg.apiKeyId or '').strip()
+        key_secret = str(cfg.apiKeySecret or '').strip()
         # Required by the schema, but a whitespace-only value passes `required` and would
         # build /api/workspaces//...: refuse it here, naming the field.
         self.owner = cfg.owner.strip()
@@ -71,11 +104,25 @@ class IGlobal(IGlobalBase):
         if not self.workspace:
             raise ValueError('tool_guild: workspace must not be blank')
 
+        # TLS verification is the node's setting, not a param: a call cannot turn it off. Fail safe:
+        # only an explicit false turns it off; an absent or None value (a config the schema's default
+        # did not fill) verifies
+        self.verify_tls = cfg.verifyTls is not False
+
         # Guild bills per automation (100/month on the free tier), so the node
-        # caps how many sessions one REQUEST may start (the instance keeps the
-        # count, plan 12 B: a budget on the shared global let one caller
-        # exhaust every other caller's)
+        # caps how many sessions one request may start. The cap is the node's
+        # setting, not a param: a call cannot raise it and spend more of the
+        # key's automations. The count is the instance's, so one caller's
+        # requests never exhaust another's. An absent or None cap is the
+        # schema's default; anything else outside 1..MAX_SESSIONS fails the start
+        self.max_sessions = read_max_sessions(cfg.get('maxSessions'))
+
+        # One HTTP session for every call this caller makes, with the key as Basic
+        # auth; a blank key half still fails each call by name, as it always did
+        self.http = guild_client.open_http_session(key_id, key_secret)
 
     def endGlobal(self) -> None:
-        self.key_id = ''
-        self.key_secret = ''
+        """Close the caller's HTTP session."""
+        http, self.http = self.http, None
+        if http is not None:
+            http.close()
