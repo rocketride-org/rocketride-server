@@ -32,6 +32,7 @@ from ai.common.utils.outbound import (
     PROXY_VARIABLE,
     Outbound,
     PINNED_REFUSAL,
+    PROXY_CERTIFICATE_UNTRUSTED,
     aiohttp_kwargs,
     OutboundSettingError,
     ca_problem,
@@ -684,6 +685,40 @@ def test_a_server_signed_by_the_connections_ca_is_reached_pinned_and_not_on_cert
             assert client.get(url).status_code > 0
     finally:
         server.shutdown()
+
+
+def _pinned_through(tunnel, connection_ca):
+    """A pinned httpx client (the connection's CA ``connection_ca``) asking the tunnel's target, through its proxy."""
+    with httpx.Client(**connection_httpx_kwargs(connection_ca, base='certifi', pinned=True)) as client:
+        return client.get(f'https://127.0.0.1:{tunnel.target_port}/')
+
+
+def test_a_pinned_connection_behind_an_untrusted_https_proxy_is_told_about_the_proxy_not_its_ca(tunnel):
+    # Failing first: the proxy's own untrusted certificate was reported as PINNED_REFUSAL, telling the person to clear
+    # the connection's CA field, which cannot mend the proxy's trust. The operator's CA file here vouches for the
+    # target only, so the proxy's TLS is the one refused
+    _through(tunnel, ca_pem=tunnel.target_pem)
+    with pytest.raises(httpx.ConnectError) as refused:
+        _pinned_through(tunnel, tunnel.target_pem)
+    assert str(refused.value) == PROXY_CERTIFICATE_UNTRUSTED
+    assert tunnel.proxy.heads == []
+
+
+def test_a_pinned_connection_whose_target_its_ca_does_not_sign_still_hears_so_through_a_trusted_proxy(tunnel, tmp_path):
+    # The mutation pair: the proxy is trusted and the tunnel opens; the target's chain is the one refused, which is
+    # the connection's CA's business. (A pinned context trusts the operator's CA file too, so it holds the proxy's
+    # certificate only)
+    other, _ = tls_test_server.make_cert(tmp_path / 'other', 'Another CA')
+    _through(tunnel, ca_pem=tunnel.proxy_pem)
+    with pytest.raises(httpx.ConnectError) as refused:
+        _pinned_through(tunnel, Path(other).read_text(encoding='ascii'))
+    assert str(refused.value) == PINNED_REFUSAL
+    assert len(tunnel.proxy.heads) == 1
+
+
+def test_a_pinned_connection_through_a_trusted_https_proxy_reaches_its_target(tunnel):
+    _through(tunnel, ca_pem=tunnel.proxy_pem)
+    assert _pinned_through(tunnel, tunnel.target_pem).text == 'target-ok'
 
 
 # ==== Each type moved onto the connection helper trusts exactly what it trusted before ======================

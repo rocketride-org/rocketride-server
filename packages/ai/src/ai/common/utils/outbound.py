@@ -637,15 +637,37 @@ def _pinned_transport(context: ssl.SSLContext, proxy: Any) -> Any:
     """An httpx transport on a pinned context that says :data:`PINNED_REFUSAL` for a chain it does not trust."""
     import httpx
 
+    # Through an https:// proxy two TLS sessions open: the proxy's own, then the target's inside the tunnel
+    https_proxy = str(getattr(proxy, 'url', proxy) or '').lower().startswith('https://')
+
     class _PinnedTransport(httpx.HTTPTransport):
         """Sends as httpx does; a connect that fails on an untrusted chain says why, in words."""
 
         def handle_request(self, request: Any) -> Any:
-            """Send; an untrusted chain is raised again as :data:`PINNED_REFUSAL`, the original kept as its cause."""
+            """
+            Send; an untrusted chain is raised again in words, the original kept as its cause.
+
+            The words are :data:`PINNED_REFUSAL` for the target's chain, the connection's CA's business, and
+            :data:`PROXY_CERTIFICATE_UNTRUSTED` for an https:// proxy's own, which clearing the connection's CA
+            cannot mend. httpcore tells the two apart in its trace events: the target's TLS inside a proxy tunnel is
+            ``proxy.start_tls``, the proxy's own ``connection.start_tls``, so a failure before any
+            ``proxy.start_tls`` began is the proxy's.
+            """
+            started: list = []
+            caller_trace = request.extensions.get('trace')
+
+            def trace(event: str, info: Any) -> None:
+                started.append(event)
+                if caller_trace is not None:
+                    caller_trace(event, info)
+
+            request.extensions['trace'] = trace
             try:
                 return super().handle_request(request)
             except httpx.ConnectError as error:
                 if chain_untrusted(error):
+                    if https_proxy and 'proxy.start_tls.started' not in started:
+                        raise httpx.ConnectError(PROXY_CERTIFICATE_UNTRUSTED, request=request) from error
                     raise httpx.ConnectError(PINNED_REFUSAL, request=request) from error
                 raise
 
