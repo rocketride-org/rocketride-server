@@ -195,6 +195,7 @@ def _install_stubs() -> None:
     utils = types.ModuleType('ai.common.utils')
     utils.parse_bool = config_utils.parse_bool
     utils.config_int = config_utils.config_int
+    utils.json_number = _load_from_path('ai.common.json_numbers', _UTILS_DIR / 'json_numbers.py').json_number
 
     sys.modules.update(
         {
@@ -428,10 +429,15 @@ def test_the_iglobal_holds_only_its_scope_word_and_execute_gate():
     assert set(vars(glb)) - {'config'} == {'scope', 'allow_execute'}
 
 
-@pytest.mark.parametrize('word', ['', '@me', '@team', '@org', '@Development'])
+@pytest.mark.parametrize('word', ['@me', '@team', '@org', '@Development'])
 def test_every_scope_word_is_kept_as_written(word):
-    """The IGlobal keeps the word as configured; '' (an old pipe's, which the pipe conversion rewrites to @org) too."""
+    """The IGlobal keeps the word as configured."""
     assert _global(word).scope == word
+
+
+def test_an_empty_scope_is_kept_as_org_never_the_callers_own():
+    """An empty scope is read as @org, as the setting says: the instances' doors get '@org', not the empty word."""
+    assert _global('').scope == '@org'
 
 
 def test_the_node_reads_no_dsn_no_environment_and_runs_no_age_itself():
@@ -494,13 +500,19 @@ def test_the_iglobal_opens_nothing_and_has_no_driver_session():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('word', ['', '@me', '@team', '@org', '@Development'])
-def test_the_session_is_the_instances_door_for_the_configured_scope(word):
-    """Before: AttributeError, the instance had no _graph_session and the IGlobal held the connection."""
+@pytest.mark.parametrize(
+    ('word', 'door_word'),
+    [('', '@org'), ('@me', '@me'), ('@team', '@team'), ('@org', '@org'), ('@Development', '@Development')],
+)
+def test_the_session_is_the_instances_door_for_the_configured_scope(word, door_word):
+    """Before: AttributeError, the instance had no _graph_session and the IGlobal held the connection.
+
+    An empty scope reaches the door as @org, as the setting says, never as the empty word (the caller's own).
+    """
     door = _FakeGraphDoor()
     inst = _instance(door, scope=word)
     assert inst._graph_session() is door
-    assert door.scopes == [word]
+    assert door.scopes == [door_word]
 
 
 def test_a_call_cannot_switch_the_scope():

@@ -14,7 +14,17 @@ const path = require('node:path');
 const fs = require('node:fs');
 const AdmZip = require('adm-zip');
 
-const { packageNode, contentDigest, syncNodes, NODES_CONTRACT } = require('./tasks');
+const { packageNode, contentDigest, syncNodes, isTestNode, NODES_CONTRACT, capture } = require('./tasks');
+
+// What every test node declares in each of its services files, and no packaged node may declare
+// together: a test node added under another name fails here rather than in a release
+const TEST_NODE_MARKS = ['internal', 'experimental'];
+
+// Whether a definition (the index's plain JSON text) declares itself a test node
+const marksTestNode = (text) => {
+	const capabilities = JSON.parse(text).capabilities ?? [];
+	return TEST_NODE_MARKS.every((mark) => capabilities.includes(mark));
+};
 
 function makeNode() {
 	const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'rr-node-')), 'demo');
@@ -201,6 +211,109 @@ test('a node may import a node that imports a third', async () => {
 	const packages = await syncNodes({}, sync);
 
 	assert.deepStrictEqual(packages.tool_z.requires, ['embed_y', 'llm_x']);
+});
+
+test('a test node ships in no packaged build: not the archive, the index, the server or its requirements', async () => {
+	const { root, sync, forgotten } = makeTree();
+	const names = [...sync.srcNodeDirs.keys(), 'test_probe'];
+	sync.srcNodeDirs = new Map(names.map((name) => [name, path.join(root, 'src')]));
+	const write = (file, text = '') => {
+		fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+		fs.writeFileSync(path.join(root, file), text);
+	};
+	write(
+		'src/test_probe/services.json',
+		'{"protocol": "test_probe://", "capabilities": ["internal", "experimental"]}'
+	);
+	write('src/test_probe/IGlobal.py', 'from nodes.embed_y import c\n');
+	write('src/test_probe/requirements.txt', 'requests\n');
+	// What an older build left: the node in the server, and its requirement file
+	write('dist/server/nodes/test_probe/IGlobal.py');
+	write('dist/server/nodes/node-requirements/test_probe/requirements.txt');
+
+	const packages = await syncNodes({}, sync);
+
+	assert.ok(!('test_probe' in packages));
+	const index = JSON.parse(fs.readFileSync(path.join(root, 'dist', 'nodes', 'index.json'), 'utf8'));
+	assert.deepStrictEqual(Object.keys(index.nodes).sort(), ['embed_y', 'llm_x']);
+	const entries = new AdmZip(path.join(root, 'dist', 'nodes', index.archive)).getEntries();
+	assert.deepStrictEqual(
+		entries.map((e) => e.entryName).filter((name) => name.startsWith('test_probe/')),
+		[]
+	);
+	const listed = (dir) => fs.readdirSync(path.join(root, dir)).sort();
+	assert.deepStrictEqual(listed('dist/server/nodes'), [
+		'__init__.py',
+		'core',
+		'cpp_x',
+		'index.json',
+		'node-requirements',
+	]);
+	assert.deepStrictEqual(listed('dist/server/nodes/node-requirements'), ['llm_x']);
+	// Or server:package still lists the older build's copy
+	assert.ok(forgotten.includes(path.join(root, 'src', 'test_probe')));
+});
+
+test('in this tree every test node is left out, and no node left in declares itself one', async () => {
+	const srcDir = path.join(__dirname, '..', 'src', 'nodes');
+	const names = fs.readdirSync(srcDir).filter((name) => fs.statSync(path.join(srcDir, name)).isDirectory());
+	const tests = names.filter(isTestNode);
+	// test_crash, test_doors and test_doors_source at least
+	assert.ok(tests.length >= 3, `test nodes found: ${tests.join(', ')}`);
+
+	// The real packaging over the real folders, into a scratch dist; a node with a CMakeLists.txt
+	// stands for the C++ nodes the server keeps
+	const out = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-real-'));
+	const packages = await syncNodes(
+		{},
+		{
+			srcNodeDirs: new Map(names.map((name) => [name, srcDir])),
+			distDir: path.join(out, 'server', 'nodes'),
+			packagesDir: path.join(out, 'nodes'),
+			archiveName: async () => 'rocketride-nodes-v0.zip',
+			libraryOf: async (name, src) => (fs.existsSync(path.join(src, 'CMakeLists.txt')) ? `${name}.lib` : null),
+			copyFile: async () => {},
+			copyNode: async () => {},
+			forget: async () => {},
+		}
+	);
+
+	const index = JSON.parse(fs.readFileSync(path.join(out, 'nodes', 'index.json'), 'utf8'));
+	const archived = new Set(
+		new AdmZip(path.join(out, 'nodes', index.archive)).getEntries().map((e) => e.entryName.split('/')[0])
+	);
+	for (const name of tests) {
+		assert.ok(!(name in index.nodes), `${name} is in the index`);
+		assert.ok(!archived.has(name), `${name} is in the archive`);
+		// The other direction: the marks name a test node, so each test node carries them
+		const { entry } = await packageNode(name, path.join(srcDir, name));
+		for (const [file, text] of Object.entries(entry.services)) {
+			assert.ok(marksTestNode(text), `${name}/${file} does not declare ${TEST_NODE_MARKS.join(' and ')}`);
+		}
+	}
+	for (const [name, entry] of Object.entries(packages)) {
+		for (const [file, text] of Object.entries(entry.services)) {
+			assert.ok(!marksTestNode(text), `${name}/${file} declares itself a test node but is not named test_*`);
+		}
+	}
+	// Every other node is still packaged (or kept by the server)
+	const kept = names.filter((name) => name === 'core' || fs.existsSync(path.join(srcDir, name, 'CMakeLists.txt')));
+	assert.deepStrictEqual(
+		Object.keys(index.nodes).sort(),
+		names.filter((name) => !isTestNode(name) && !kept.includes(name)).sort()
+	);
+	fs.rmSync(out, { recursive: true, force: true });
+});
+
+test('a command that does not finish by its deadline is killed and reported', async () => {
+	const started = Date.now();
+	const result = await capture(process.execPath, ['-e', 'setTimeout(() => {}, 1e6)'], { timeout: 200 });
+	assert.ok(Date.now() - started < 5000);
+	assert.strictEqual(result.timedOut, true);
+	assert.notStrictEqual(result.code, 0);
+	assert.notStrictEqual(result.code, -1);
+	assert.match(result.stderr, /did not answer within 0\.2 s/);
+	assert.strictEqual((await capture(process.execPath, ['-e', 'process.stdout.write("ok")'])).stdout, 'ok');
 });
 
 test('the index contract is the one the engine reads', () => {

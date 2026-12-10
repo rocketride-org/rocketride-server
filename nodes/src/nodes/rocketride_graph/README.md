@@ -187,12 +187,6 @@ with a sentence that says which and why. A pipeline exposed through a public
 link resolves each visitor's words in the visitor's own organization; with an
 endpoint key, the caller is the key's owner.
 
-A pipeline saved with the older Organization, Team or Personal values is
-converted when it is opened: Organization becomes `@org`, Team `@team`,
-Personal `@me`, and an empty scope `@org`. A pipeline that named a team's
-database by id becomes `=team/<its id>`; one that named a user's database by id
-cannot be converted and is refused, naming the node.
-
 Saving or validating the pipeline does not check the scope. To check it before
 a run, press **Test** in the node's settings. The server opens the graph door
 for the scope and graph name in the form, as you, and says whether it answers.

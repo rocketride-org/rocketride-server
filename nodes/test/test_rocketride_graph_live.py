@@ -345,6 +345,7 @@ def rr_env(_own_modules_isolated, monkeypatch):
     utils = types.ModuleType('ai.common.utils')
     utils.parse_bool = config_utils.parse_bool
     utils.config_int = config_utils.config_int
+    utils.json_number = _load_from_path('ai.common.json_numbers', _UTILS_DIR / 'json_numbers.py').json_number
     for fn in ('normalize_tool_input', 'require_str', 'require_dict', 'require_int', 'optional_int', 'optional_str'):
         setattr(utils, fn, getattr(tool_args, fn))
     monkeypatch.setitem(sys.modules, 'ai.common.utils', utils)

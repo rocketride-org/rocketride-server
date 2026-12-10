@@ -119,11 +119,11 @@ The reverse direction needs no special node: any RocketRide pipeline with a `web
 
 ### Environment variables
 
-Either set fields in the node config or use env vars:
+The node reads no environment variable: set **n8n Base URL** and **API Key (X-N8N-API-KEY)** in the node config. A field can hold a `${ROCKETRIDE_*}` reference instead of the value, which the server fills in from your stored values (and, on a self-hosted install, the server's own `ROCKETRIDE_*` environment):
 
-```bash
-ROCKETRIDE_N8N_URL=http://localhost:5678
-ROCKETRIDE_N8N_KEY=...   # n8n public API key
+```json
+"baseUrl": "${ROCKETRIDE_N8N_URL}",
+"apiKey": "${ROCKETRIDE_N8N_KEY}"
 ```
 
 ## Upstream docs
