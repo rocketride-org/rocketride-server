@@ -1,0 +1,726 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""
+What a credential fetch handed out, masked in text and never in pipeline data.
+
+Every form a value is masked in has a case here (``credential_scrub.FORMS``, and the values a fetch derives:
+a JSON secret's members, a multi-line secret's lines, an HTTP Basic pair). Pipeline data is never masked, and each
+masking entry point has a case proving it. The scrubber writes nothing to any log, a miss and a failure included.
+The scan's cost per line is bounded against a plain substring pass over the same forms.
+"""
+
+import base64
+import io
+import json
+import logging
+import uuid
+from contextlib import redirect_stderr, redirect_stdout
+from statistics import median
+from time import perf_counter, thread_time
+
+import pytest
+
+from ai.modules.task import credential_scrub
+
+#: A secret long enough to be held, with characters the encodings treat apart: a space, both quotes, a slash, a plus,
+#: an ampersand and a non-ASCII letter (and its base64 holds a / or +, which base64's URL-safe form changes)
+SECRET = 'sk-tést/0123+abcd ef"gh\'ij&kl=mn?~~~'
+
+
+@pytest.fixture
+def control():
+    """A fresh control key, its values dropped afterwards."""
+    key = 'control-' + uuid.uuid4().hex
+    yield key
+    credential_scrub.release_control(key)
+
+
+def _value(n):
+    """A distinct test value long enough to be held."""
+    return f'placeholder-token-{n:06d}'
+
+
+# ---------------------------------------------------------------------------
+# Every form, one case each
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(('name', 'encode'), credential_scrub.FORMS, ids=[name for name, _ in credential_scrub.FORMS])
+def test_a_value_is_masked_in_each_form_it_leaves_in(control, name, encode):
+    """Each way out of FORMS: the value written that way, inside other text, reads *** and the text around it stays."""
+    credential_scrub.register_values(control, [SECRET])
+    line = f'request failed: {encode(SECRET)} was refused'
+
+    assert credential_scrub.mask(line, [control]) == 'request failed: *** was refused', name
+
+
+def test_every_form_but_the_first_changes_the_test_secret_so_each_case_tests_an_encoding():
+    """The cases above are not the plain value again: every form but "as given" writes the test secret differently."""
+    for name, encode in credential_scrub.FORMS[1:]:
+        assert encode(SECRET) != SECRET, name
+
+
+def test_a_value_quote_escaped_by_the_repr_of_a_longer_string_is_masked(control):
+    """
+    The value's own repr picks double quotes and escapes nothing, but a longer string that also holds a double quote
+    is written single-quoted with each ' escaped: an exception's args, printed by a node, are such a string.
+    """
+    password = "Pa'ssw0rd!x"
+    credential_scrub.register_values(control, [password])
+    printed = repr(ValueError('login failed for "bob" with ' + password).args)
+    assert "Pa\\'ssw0rd!x" in printed, 'the case writes the value as the repr does'
+
+    masked = credential_scrub.mask(printed, [control])
+
+    assert 'ssw0rd' not in masked and '***' in masked
+
+
+def test_a_value_with_a_backslash_quote_escaped_by_a_longer_strings_repr_is_masked(control):
+    """The same repr doubles the value's own backslashes too."""
+    password = "C:\\s3cr'et-key"
+    credential_scrub.register_values(control, [password])
+    printed = repr(('says "no" to ' + password,))
+
+    assert 's3cr' not in credential_scrub.mask(printed, [control])
+
+
+def test_two_held_values_that_overlap_in_the_text_are_both_masked_whole(control):
+    """One pass over the original text: the first value's mask never cuts into an overlapping second value."""
+    credential_scrub.register_values(control, ['AAAA1111BBBB'])
+    credential_scrub.register_values(control, ['BBBB2222CCCC'])
+
+    assert credential_scrub.mask('x AAAA1111BBBB2222CCCC y', [control]) == 'x *** y'
+
+
+def test_a_value_that_repeats_itself_is_masked_whole_where_the_line_repeats_it(control):
+    """Occurrences one period apart run together: the whole run is masked, and nothing past it."""
+    credential_scrub.register_values(control, ['xy' * 20])
+
+    assert credential_scrub.mask('pre ' + 'xy' * 55 + ' post', [control]) == 'pre *** post'
+    assert credential_scrub.mask('pre ' + 'xy' * 55 + 'x post', [control]) == 'pre ***x post'
+
+
+def test_two_occurrences_overlapping_at_a_shift_that_is_no_multiple_of_the_period_are_masked_whole(control):
+    """
+    ``a*10 b a*10`` matches itself at shifts 11 and 12: occurrences 12 apart overlap by nine characters, and the run
+    one period apart (11) is not what joins them. Both are masked, as one span.
+    """
+    value = 'a' * 10 + 'b' + 'a' * 10
+    credential_scrub.register_values(control, [value])
+    text = 'a' * 10 + 'b' + 'a' * 11 + 'b' + 'a' * 10
+
+    assert text.find(value) == 0 and text.find(value, 1) == 12
+    assert credential_scrub.mask(f'x {text} y', [control]) == 'x *** y'
+
+
+def test_a_value_that_overlaps_itself_all_along_a_line_costs_no_more_than_one_occurrence_of_it():
+    """
+    One long value of one repeated character, in two lines of the same length: once, then filler; and a line of the
+    same character, where it occurs at every one of 49153 offsets. Both lines pay the same setup for the value (its
+    period, built once per line it occurs in), so only the scan differs. Searching again after every match costs the
+    value's length at each of those offsets; a scan that only extends the run costs about one pass over the line, as
+    the single occurrence does. 4x allows noise.
+    """
+    key = 'control-' + uuid.uuid4().hex
+    value = 'a' * 16384
+    try:
+        credential_scrub.register_values(key, [value])
+
+        def once(line):
+            assert credential_scrub.mask(line, [key]) == '***' + 'b' * 49152
+
+        def overlapping(line):
+            assert credential_scrub.mask(line, [key]) == '***'
+
+        single, repeated = _medians((once, [value + 'b' * 49152]), (overlapping, ['a' * 65536]))
+        assert repeated < 4 * single, (single, repeated)
+    finally:
+        credential_scrub.release_control(key)
+
+
+def test_a_capped_traces_preview_cut_inside_a_value_has_that_tail_masked(control):
+    """A trace over its cap keeps a preview cut at a byte count: the start of a value the cut split is masked."""
+    credential_scrub.register_values(control, [SECRET])
+    body = {
+        'trace': {'truncated': True, 'originalBytes': 2_000_000, 'preview': '{"data": "lots of text ' + SECRET[:12]}
+    }
+
+    credential_scrub.mask_event('apaevt_trace', body, [control])
+
+    assert body['trace']['preview'] == '{"data": "lots of text ***'
+    assert body['trace']['originalBytes'] == 2_000_000
+
+
+def test_an_event_takes_the_held_forms_once_however_many_strings_it_holds(control, monkeypatch):
+    """The lock and the merge are paid once per event, never per string a trace or a status carries."""
+    credential_scrub.register_values(control, [SECRET])
+
+    class _CountingLock:
+        """The module's lock, counting each time it is taken."""
+
+        def __init__(self, lock):
+            self.lock, self.taken = lock, 0
+
+        def __enter__(self):
+            self.taken += 1
+            return self.lock.__enter__()
+
+        def __exit__(self, *exc):
+            return self.lock.__exit__(*exc)
+
+    counting = _CountingLock(credential_scrub._lock)
+    monkeypatch.setattr(credential_scrub, '_lock', counting)
+    body = {'trace': {'rows': [{'text': f'row {n} {SECRET}'} for n in range(200)]}}
+
+    credential_scrub.mask_event('apaevt_trace', body, [control])
+
+    assert counting.taken == 1, counting.taken
+    assert all(row['text'].endswith('***') for row in body['trace']['rows'])
+
+
+def test_a_member_of_a_secret_that_is_a_json_document_is_masked_on_its_own(control):
+    """A key file's private key printed alone, not the whole document."""
+    document = json.dumps({'type': 'service_account', 'private_key': 'placeholder-private-key-body', 'n': 3})
+    credential_scrub.register_values(control, credential_scrub.handed_forms([document], []))
+
+    assert credential_scrub.mask('key placeholder-private-key-body', [control]) == 'key ***'
+
+
+def test_a_line_of_a_multi_line_secret_is_masked_on_its_own(control):
+    """A PEM body line, printed alone (engine output arrives a line per event); the armour line is common text."""
+    # Built from parts and a placeholder body: no key-shaped text in the source for a secret scanner to flag
+    kind = ' '.join(('PRIVATE', 'KEY'))
+    begin, end = f'-----BEGIN {kind}-----', f'-----END {kind}-----'
+    body = 'placeholder-pem-body-line-0123456789-abcdefghijklmnop'
+    pem = f'{begin}\n{body}\n{end}'
+    credential_scrub.register_values(control, credential_scrub.handed_forms([pem], []))
+
+    assert credential_scrub.mask(f'line: {body}', [control]) == 'line: ***'
+    assert credential_scrub.mask(begin, [control]) == begin
+
+
+def test_a_user_and_secret_in_an_http_basic_header_are_masked(control):
+    """base64 of user:password in an Authorization header: the pair is held, in its base64 form among the rest."""
+    credential_scrub.register_values(control, credential_scrub.handed_forms(['placeholder-password'], ['svc-user']))
+    header = 'Authorization: Basic ' + base64.b64encode(b'svc-user:placeholder-password').decode('ascii')
+
+    assert credential_scrub.mask(header, [control]) == 'Authorization: Basic ***'
+
+
+def test_a_value_shorter_than_the_floor_is_not_held(control):
+    """A short value would mask common text."""
+    credential_scrub.register_values(control, ['short'])
+
+    assert credential_scrub.held_count(control) == 0
+    assert credential_scrub.mask('a short line', [control]) == 'a short line'
+
+
+def test_another_controls_values_never_mask_this_controls_text(control):
+    other = 'control-' + uuid.uuid4().hex
+    credential_scrub.register_values(other, [SECRET])
+    try:
+        assert credential_scrub.mask(f'x {SECRET}', [control]) == f'x {SECRET}'
+    finally:
+        credential_scrub.release_control(other)
+
+
+# ---------------------------------------------------------------------------
+# Text is masked; pipeline data never is
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(('event', 'member'), sorted((e, m[0]) for e, m in credential_scrub.TEXT_MEMBERS.items()))
+def test_each_text_event_is_masked_where_the_server_reads_it(control, event, member):
+    credential_scrub.register_values(control, [SECRET])
+    body = {member: f'saw {SECRET}', 'traceId': 7}
+
+    credential_scrub.mask_event(event, body, [control])
+
+    assert body == {member: 'saw ***', 'traceId': 7}
+
+
+@pytest.mark.parametrize('event', ['apaevt_flow', 'apaevt_sse', 'apaevt_status_info', 'apaevt_status_update', 'data'])
+def test_an_event_that_carries_pipeline_data_or_values_read_by_code_is_never_masked(control, event):
+    """Negative control: the same value in data reads as it was written."""
+    credential_scrub.register_values(control, [SECRET])
+    body = {'message': SECRET, 'output': SECRET, 'data': {'text': SECRET}}
+
+    credential_scrub.mask_event(event, body, [control])
+
+    assert body == {'message': SECRET, 'output': SECRET, 'data': {'text': SECRET}}
+
+
+def test_a_reply_masks_its_own_two_error_members_and_never_its_answer(control):
+    """
+    The close's error (the top of the body) and the tool result's error are failure text and are masked. Every other
+    member is the pipeline's output: a field named ``error`` anywhere inside it is data and arrives as written.
+    """
+    credential_scrub.register_values(control, [SECRET])
+    body = {
+        'error': f'the object failed: {SECRET}',
+        'result': {'answer': SECRET, 'error': f'the API said {SECRET}', 'rows': [{'error': SECRET}]},
+        'items': [{'error': SECRET}],
+        'answer': {'error': SECRET},
+    }
+
+    masked = credential_scrub.mask_errors(body, [control])
+
+    assert masked == {
+        'error': 'the object failed: ***',
+        'result': {'answer': SECRET, 'error': 'the API said ***', 'rows': [{'error': SECRET}]},
+        'items': [{'error': SECRET}],
+        'answer': {'error': SECRET},
+    }
+    assert body['result']['error'] == f'the API said {SECRET}', 'the body itself is not changed'
+
+
+def test_status_notes_are_masked_member_by_member_and_their_keys_kept(control):
+    credential_scrub.register_values(control, [SECRET])
+    body = {'notes': [{'text': SECRET, 'level': 2}, SECRET]}
+
+    credential_scrub.mask_event('apaevt_status_user', body, [control])
+
+    assert body == {'notes': [{'text': '***', 'level': 2}, '***']}
+
+
+# ---------------------------------------------------------------------------
+# Nothing written to any log, a miss and a failure included
+# ---------------------------------------------------------------------------
+
+
+def test_the_scrubber_writes_nothing_anywhere_a_miss_and_a_failure_included(control, caplog, monkeypatch):
+    """Registering, masking, missing and failing print and log nothing, so no value can leave through the scrubber."""
+    caplog.set_level(logging.DEBUG)
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        credential_scrub.register_values(control, credential_scrub.handed_forms([SECRET], ['svc-user']))
+        credential_scrub.mask(f'hit {SECRET}', [control])
+        # A miss: a value nobody registered, in a control's text
+        credential_scrub.mask('miss placeholder-unregistered-value', [control])
+        credential_scrub.mask_event('output', {'output': SECRET}, [control])
+        credential_scrub.mask_errors({'error': SECRET}, [control])
+
+        # A failure: the scan cannot run; the text is withheld whole, never returned or logged as it was
+        def broken(_keys):
+            raise RuntimeError(f'cannot read {SECRET}')
+
+        monkeypatch.setattr(credential_scrub, '_snapshot', broken)
+        assert credential_scrub.mask(f'fail {SECRET}', [control]) == credential_scrub.WITHHELD
+        body = {'output': f'fail {SECRET}'}
+        credential_scrub.mask_event('output', body, [control])
+        assert body == {'output': credential_scrub.WITHHELD}
+
+    assert out.getvalue() == '' and err.getvalue() == ''
+    assert caplog.records == []
+
+
+# ---------------------------------------------------------------------------
+# How long values are held
+# ---------------------------------------------------------------------------
+
+
+def test_a_control_holds_at_most_its_cap_of_fetches_and_the_oldest_go_first(control, monkeypatch):
+    monkeypatch.setattr(credential_scrub, 'MAX_GROUPS_PER_CONTROL', 3)
+    for n in range(5):
+        credential_scrub.register_values(control, [_value(n)])
+
+    assert credential_scrub.mask(_value(0), [control]) == _value(0)
+    assert credential_scrub.mask(_value(1), [control]) == _value(1)
+    assert [credential_scrub.mask(_value(n), [control]) for n in (2, 3, 4)] == ['***'] * 3
+
+
+def test_a_value_fetched_again_moves_to_the_newest_place_and_outlives_the_cap(control, monkeypatch):
+    monkeypatch.setattr(credential_scrub, 'MAX_GROUPS_PER_CONTROL', 2)
+    credential_scrub.register_values(control, [_value(0)])
+    credential_scrub.register_values(control, [_value(1)])
+    credential_scrub.register_values(control, [_value(0)])  # an IGlobal built again
+    credential_scrub.register_values(control, [_value(2)])
+
+    assert credential_scrub.mask(_value(0), [control]) == '***'
+    assert credential_scrub.mask(_value(1), [control]) == _value(1)
+
+
+def test_a_form_two_fetches_share_stays_until_the_last_of_them_goes(control, monkeypatch):
+    monkeypatch.setattr(credential_scrub, 'MAX_GROUPS_PER_CONTROL', 2)
+    shared, other = 'placeholder-shared-password', 'placeholder-other-token'
+    credential_scrub.register_values(control, [shared])
+    credential_scrub.register_values(control, [shared, other])
+    credential_scrub.register_values(control, [_value(9)])  # the first group goes
+
+    assert credential_scrub.mask(f'{shared} {other}', [control]) == '*** ***'
+
+
+def test_the_held_forms_stay_longest_first_as_they_come_and_go(control, monkeypatch):
+    monkeypatch.setattr(credential_scrub, 'MAX_GROUPS_PER_CONTROL', 4)
+    for n, length in enumerate((12, 40, 9, 25, 31, 18)):
+        credential_scrub.register_values(control, [('x' * (length - 4)) + f'{n:04d}'])
+
+    ordered = credential_scrub._held[control].ordered
+    assert [len(form) for form in ordered] == sorted((len(form) for form in ordered), reverse=True)
+    assert credential_scrub.held_count(control) == len(ordered)
+
+
+def test_masking_a_line_with_several_controls_values_sorts_nothing(monkeypatch):
+    """The per-line cost: forms are merged from each control's ordered list, never sorted at the line."""
+    first, second = 'control-' + uuid.uuid4().hex, 'control-' + uuid.uuid4().hex
+    short, longer = 'placeholder-abc-123', 'placeholder-abc-123-and-more'
+    credential_scrub.register_values(first, [short])
+    credential_scrub.register_values(second, [longer])
+
+    def no_sort(*args, **kwargs):
+        raise AssertionError('a masked line sorted the held forms')
+
+    monkeypatch.setattr(credential_scrub, 'sorted', no_sort, raising=False)
+    try:
+        # The longer form is masked whole, before the shorter one inside it
+        assert credential_scrub.mask(f'got {longer} and {short}', [first, second]) == 'got *** and ***'
+    finally:
+        credential_scrub.release_control(first)
+        credential_scrub.release_control(second)
+
+
+def test_a_controls_values_outlive_its_end_while_an_engine_may_print_them(control):
+    """An engine pins its holders: their values mask its text until the engine lets go, then they are dropped."""
+    credential_scrub.register_values(control, [SECRET])
+    credential_scrub.pin(control, 'engine-a')
+    credential_scrub.pin(control, 'engine-b')
+
+    credential_scrub.release_control(control)
+    assert credential_scrub.mask(SECRET, [control]) == '***', 'the control ended; two engines may still print it'
+
+    credential_scrub.unpin(control, 'engine-a')
+    assert credential_scrub.mask(SECRET, [control]) == '***', 'one engine still may'
+
+    credential_scrub.unpin(control, 'engine-b')
+    assert credential_scrub.held_count(control) == 0
+
+
+# ---------------------------------------------------------------------------
+# The cost of a masked line, against a plain pass
+# ---------------------------------------------------------------------------
+
+
+def _connection_forms():
+    """What a realistic connection registers: three secrets (one a JSON key file) and four plain fields."""
+    key_file = json.dumps({'client_email': 'svc@example.invalid', 'private_key': 'placeholder-' + 'k' * 64})
+    # Placeholder values built from parts: no key-shaped literal in the source for a secret scanner to flag
+    api_key, client_secret = 'placeholder-' + 'api-key-0123456789', 'placeholder-' + 'client-secret-abcdef'
+    fields = {
+        'apikey': api_key,
+        'clientSecret': client_secret,
+        'keyFile': key_file,
+        'user': 'svc-user',
+        'clientId': 'client-id-0123',
+        'host': 'db.example.invalid',
+        'port': '5432',
+    }
+    secrets = ('apikey', 'clientSecret', 'keyFile')
+    return credential_scrub.handed_forms(
+        [fields[name] for name in secrets], credential_scrub.user_values(fields, secrets)
+    )
+
+
+def _service_account_key():
+    """
+    The worst realistic key: a service account's JSON key file, its private key a 28-line PEM.
+
+    Built from placeholder text: no key-shaped value in the source for a secret scanner to flag.
+    """
+    kind = ' '.join(('PRIVATE', 'KEY'))
+    body = '\n'.join(f'placeholder{n:02d}' + 'x' * 53 for n in range(26)) + '\nplaceholdertail=='
+    pem = f'-----BEGIN {kind}-----\n{body}\n-----END {kind}-----\n'
+    return json.dumps(
+        {
+            'type': 'service_account',
+            'project_id': 'placeholder-project-123',
+            'private_key_id': 'placeholder' + '0' * 29,
+            'private_key': pem,
+            'client_email': 'svc-account@placeholder-project-123.iam.gserviceaccount.com',
+            'client_id': '123456789012345678901',
+            'auth_uri': 'https://accounts.google.com/o/oauth2/auth',
+            'token_uri': 'https://oauth2.googleapis.com/token',
+            'auth_provider_x509_cert_url': 'https://www.googleapis.com/oauth2/v1/certs',
+            'client_x509_cert_url': 'https://www.googleapis.com/robot/v1/metadata/x509/svc-account',
+            'universe_domain': 'googleapis.com',
+        }
+    )
+
+
+def test_a_service_account_key_registers_a_bounded_number_of_forms(control):
+    """
+    The count the scan pays per line: the key, its non-URL members, its PEM's lines, each in every form.
+
+    No Basic pair (a service account connection has no user-like plain field), and the four URL members are not
+    held. About 40 values in up to 8 forms each, deduplicated: a few hundred forms at most.
+    """
+    fields = {'serviceAccountKey': _service_account_key(), 'projectId': 'placeholder-project-123'}
+    values = credential_scrub.handed_forms(
+        [fields['serviceAccountKey']], credential_scrub.user_values(fields, ['serviceAccountKey'])
+    )
+    credential_scrub.register_values(control, values)
+
+    held = credential_scrub.held_count(control)
+    assert not any(value.startswith('https://') for value in values), 'URL members are public and not held'
+    # The PEM's lines come twice (the key file's own escaped lines and its member's), once when held
+    assert 25 <= len(set(values)) <= 45, len(set(values))
+    assert held <= 300, held
+
+
+def test_a_key_files_public_members_are_never_held_and_its_secret_ones_are(control):
+    """
+    Only the secret members of a key file are held (its private key): the account type, the project id, the key's id,
+    the client's email and the domain read as written in every diagnostic of the control.
+    """
+    key_file = _service_account_key()
+    credential_scrub.register_values(control, credential_scrub.handed_forms([key_file], []))
+    key_id = json.loads(key_file)['private_key_id']
+    diagnostic = (
+        'POST https://bigquery.googleapis.com/v2: 403 caller is not a service_account user of placeholder-project-123 '
+        f'(svc-account@placeholder-project-123.iam.gserviceaccount.com, key {key_id})'
+    )
+
+    assert credential_scrub.mask(diagnostic, [control]) == diagnostic
+    body_line = json.loads(key_file)['private_key'].splitlines()[1]
+    assert credential_scrub.mask(f'pem {body_line}', [control]) == 'pem ***'
+
+
+#: Real key-file shapes, each with the member whose value is secret (built from parts: no key-shaped literal)
+_P = 'placeholder-'
+KEY_FILE_SHAPES = [
+    (
+        'aws credential process',
+        {'AccessKeyId': 'AKIA' + 'X' * 16, 'SecretAccessKey': _P + 'aws-secret-1'},
+        'aws-secret-1',
+    ),
+    ('aws session', {'AccessKeyId': 'ASIA' + 'X' * 16, 'SessionToken': _P + 'aws-session-1'}, 'aws-session-1'),
+    (
+        'aws snake case',
+        {'aws_access_key_id': 'AKIA' + 'Y' * 16, 'aws_secret_access_key': _P + 'aws-snake-1'},
+        'aws-snake-1',
+    ),
+    ('aws snake session', {'aws_session_token': _P + 'aws-snake-session'}, 'aws-snake-session'),
+    ('auth token', {'auth_token': _P + 'auth-token-1', 'account': 'acme'}, 'auth-token-1'),
+    ('secret key', {'access_key': _P + 'access-key-1', 'secret_key': _P + 'secret-key-1'}, 'secret-key-1'),
+    ('passphrase', {'passphrase': _P + 'pass-phrase-1', 'user': 'svc'}, 'pass-phrase-1'),
+    ('client key', {'client_key': _P + 'client-key-body-1', 'host': 'db.example.invalid'}, 'client-key-body-1'),
+    (
+        'oauth client',
+        {'installed': {'client_id': '1234.apps.example', 'client_secret': _P + 'client-secret-1'}},
+        'client-secret-1',
+    ),
+    ('authorized user', {'refresh_token': _P + 'refresh-1', 'type': 'authorized_user'}, 'refresh-1'),
+]
+
+
+@pytest.mark.parametrize(('name', 'document', 'secret'), KEY_FILE_SHAPES, ids=[shape[0] for shape in KEY_FILE_SHAPES])
+def test_the_secret_member_of_each_real_key_file_shape_is_held(control, name, document, secret):
+    credential_scrub.register_values(control, credential_scrub.handed_forms([json.dumps(document)], []))
+
+    assert credential_scrub.mask(f'printed {_P}{secret}', [control]) == 'printed ***', name
+
+
+def test_a_key_files_hostname_account_type_project_and_ids_read_as_written(control):
+    """Names ending in id, uri or url, and URL values, are public whatever they sit under."""
+    document = {
+        'type': 'service_account',
+        'project_id': 'placeholder-project-123',
+        'client_id': '123456789012345678901',
+        'aws_access_key_id': 'AKIA' + 'Z' * 16,
+        'token_uri': 'https://oauth2.example.invalid/token',
+        'host': 'db.example.invalid',
+        'token': {'access_token': _P + 'tok-1', 'scope': 'https://www.example.invalid/auth/cloud-platform'},
+    }
+    credential_scrub.register_values(control, credential_scrub.handed_forms([json.dumps(document)], []))
+    diagnostic = (
+        'service_account of placeholder-project-123, client 123456789012345678901, key AKIA' + 'Z' * 16 + ' via '
+        'https://oauth2.example.invalid/token on db.example.invalid, scope https://www.example.invalid/auth/cloud-platform'
+    )
+
+    assert credential_scrub.mask(diagnostic, [control]) == diagnostic
+    assert credential_scrub.mask(f'bearer {_P}tok-1', [control]) == 'bearer ***'
+
+
+@pytest.mark.parametrize(
+    ('secret', 'trace_of'),
+    [
+        # JSON text in a tool's args: the value escaped once in the trace string, twice in the capped preview
+        ('pa"ss\\word1', lambda pw: {'args': json.dumps({'password': pw}), 'blob': 'x' * 1_100_000}),
+        # An exception's repr in a trace string
+        ("it'sAsecret99", lambda pw: {'err': repr(('bad "x" ' + pw,)), 'blob': 'x' * 1_100_000}),
+    ],
+    ids=['json-args', 'exception-repr'],
+)
+def test_a_value_escaped_inside_a_trace_string_is_masked_in_the_capped_preview(control, secret, trace_of):
+    """The capped preview serializes the trace, escaping every string once more: each form's escaped form is masked."""
+    from ai.modules.task.task_engine import cap_trace_payload
+
+    credential_scrub.register_values(control, [secret])
+    body = {'trace': cap_trace_payload(trace_of(secret))}
+    assert body['trace'].get('truncated'), 'the trace is over its cap, as the case needs'
+
+    credential_scrub.mask_event('apaevt_trace', body, [control])
+
+    preview = body['trace']['preview']
+    core = secret[-6:]
+    assert core not in preview, preview[:200]
+    assert '***' in preview
+
+
+def test_masking_a_line_with_a_service_account_key_costs_a_bounded_ratio_of_a_plain_pass(control):
+    """
+    The worst realistic key, against the least any value scan does: one substring test per held form, same set.
+    The 3x ratio allows the lock, the merge and noise. Trace lines are long: half the lines are 2 KB, so the searches
+    themselves dominate both sides. The least of many short alternated passes (``_least``), which load cannot move.
+    """
+    fields = {'serviceAccountKey': _service_account_key()}
+    credential_scrub.register_values(control, credential_scrub.handed_forms([fields['serviceAccountKey']], []))
+    forms = list(credential_scrub._held[control].ordered)
+    lines = [f'trace {n}: ' + 'node output, nothing secret here ' * 64 for n in range(25)]
+    lines += [f'2026-12-09 01:00:{n:02d} INFO node wrote line {n}, nothing secret' for n in range(25)]
+
+    def plain(line):
+        for form in forms:
+            if form in line:
+                pass
+
+    def masked(line):
+        credential_scrub.mask(line, [control])
+
+    plain_time, masked_time = _least((plain, lines), (masked, lines))
+    assert masked_time < 3 * plain_time, (len(forms), plain_time, masked_time)
+
+
+def _least(*cases, rounds=101):
+    """
+    The least wall time of one pass over each ``(run, lines)`` case, over ``rounds`` passes alternated on this worker.
+
+    Load only ever adds time to a pass (another process takes the core, the cache comes back cold), never takes it
+    away, so the least of many short passes is the one load did not touch, on each side alike, and the ratio of the
+    two is the code's own. A pass is a fraction of a millisecond to a few milliseconds, well inside a scheduler's
+    slice, so many of them run untouched even beside a heavy run; one wall-clock pair, or a median of three long
+    chunks, is moved by whatever ran beside it.
+    """
+    for run, lines in cases:
+        _pass_time(run, lines)
+    least = [float('inf')] * len(cases)
+    for _ in range(rounds):
+        for index, (run, lines) in enumerate(cases):
+            least[index] = min(least[index], _pass_time(run, lines))
+    return least
+
+
+def _pass_time(run, lines):
+    """The wall time of one pass of ``run`` over ``lines`` (a high-resolution clock: a pass is short)."""
+    started = perf_counter()
+    for line in lines:
+        run(line)
+    return perf_counter() - started
+
+
+def _measure(run, lines, repetitions):
+    started = thread_time()
+    for _ in range(repetitions):
+        for line in lines:
+            run(line)
+    return thread_time() - started
+
+
+def _medians(*cases):
+    """
+    The median thread time of each ``(run, lines)`` case, alternated on this worker with the same repetitions.
+
+    Thread CPU time excludes scheduling delays from other workers; enough repetitions to span several Windows
+    CPU-clock ticks (which can be 15.6 ms), the same count for every case.
+    """
+    for run, lines in cases:
+        _measure(run, lines, 1)
+    repetitions = 1
+    while _measure(*cases[0], repetitions) < 0.125:
+        repetitions *= 2
+    samples = [[] for _ in cases]
+    for _ in range(3):
+        for index, (run, lines) in enumerate(cases):
+            samples[index].append(_measure(run, lines, repetitions))
+    return [median(sample) for sample in samples]
+
+
+def test_masking_a_line_costs_a_bounded_ratio_of_a_plain_pass_over_the_same_forms(control):
+    """
+    The scan runs on every text line a node writes, so its cost is bounded against the least any value scan does:
+    one substring test per held form. Most lines quote nothing; one in ten here quotes a value.
+
+    Measured with the least of many short alternated passes (``_least``), which load cannot move. The scan costs
+    about 3.2-3.6x the plain pass: per line, the lock, a copy of the 33 forms, and per form one search, a test and
+    the loop's own steps. Before unfound forms were skipped at once it cost 3.8-4.2x, and a scan that builds one
+    pattern of all forms for each line costs 68-77x. 6x passes the scan with room for noise and fails anything that
+    doubles its per-form work.
+    """
+    credential_scrub.register_values(control, _connection_forms())
+    forms = list(credential_scrub._held[control].ordered)
+    # Three secrets in every form the scan holds, and the key file's secret member in its own: 33 today
+    assert len(forms) > 30, 'a realistic connection holds dozens of forms'
+    lines = [f'2026-12-08 12:00:{n:02d} INFO node wrote line {n} of its output, nothing secret here' for n in range(90)]
+    lines += [f'error: the API refused placeholder-api-key-0123456789 at step {n}' for n in range(10)]
+
+    def plain(line):
+        for form in forms:
+            if form in line:
+                pass
+
+    def masked(line):
+        credential_scrub.mask(line, [control])
+
+    plain_time, masked_time = _least((plain, lines), (masked, lines))
+    assert masked_time < 6 * plain_time, (plain_time, masked_time)
+
+
+def test_masking_grows_linearly_with_the_line(control):
+    """Four times the line must not approach quadratic (16x) growth; 8x allows normal noise."""
+    credential_scrub.register_values(control, _connection_forms())
+    short = ['node output, nothing secret here ' * 8 for _ in range(50)]
+    long = ['node output, nothing secret here ' * 32 for _ in range(50)]
+
+    def masked(line):
+        credential_scrub.mask(line, [control])
+
+    small, large = _medians((masked, short), (masked, long))
+    assert large < 8 * small, (small, large)
+
+
+def test_a_control_that_holds_nothing_costs_less_than_reading_the_line(control):
+    """
+    A run with no credential (most runs) pays one quick check per text event, nothing per form: less than the
+    plain pass the server already makes over every engine line, parsing it as a JSON frame. 2x allows noise.
+    """
+    frames = [
+        json.dumps({'event': 'output', 'body': {'output': f'node output line {n}, nothing secret'}}) for n in range(200)
+    ]
+
+    def parse(frame):
+        json.loads(frame)
+
+    def masked(frame):
+        credential_scrub.mask_event('output', {'output': frame}, [control])
+
+    parse_time, masked_time = _medians((parse, frames), (masked, frames))
+    assert masked_time < 2 * parse_time, (parse_time, masked_time)

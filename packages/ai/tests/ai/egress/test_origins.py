@@ -163,3 +163,14 @@ def test_a_key_rotation_on_a_legacy_row_is_compared_with_the_url_the_node_is_han
 
 def test_values_answer_where_a_rows_key_goes_its_defaults_filled_and_blanks_left_out():
     assert _guard().values(_row(url='https://a.example', ca='')) == {'url': 'https://a.example', 'region': 'eu'}
+
+
+def test_a_stored_field_the_type_no_longer_declares_is_served_as_stored():
+    """A row keeps a field its type has since dropped (an S3 row's retired verifyCertificate): nothing deletes it,
+    and it is served as stored, so the engine is what ignores it.
+    """
+    s3 = parse_type('s3', {'label': 'S3', 'properties': [field('endpoint'), field('secretAccessKey')]})
+    row = AccountRef(
+        'row-1', 'user', 's3', 'work', '', {'endpoint': 'https://minio.example', 'verifyCertificate': False}, ()
+    )
+    assert effective_fields(s3, row) == {'endpoint': 'https://minio.example', 'verifyCertificate': False}

@@ -103,12 +103,34 @@ struct SharePointCppConfig : public MsConfig {
                              "clientSecret", msConfig->m_clientSecret))
             return ccode;
 
-        if (!msConfig->m_clientId)
-            return APERR(Ec::InvalidParam, "Missing required clientId");
-        if (!msConfig->m_clientSecret)
-            return APERR(Ec::InvalidParam, "Missing required clientSecret");
+        // WHERE THE APP REGISTRATION COMES FROM, a root setting of the node
+        // and not one of its parameters, because a connection is decided at
+        // validate and at start (the credentials block's `when` keys on it)
+        // and a per-call value would switch modes after that. Absent means
+        // the node's own settings, which is what every stored pipeline has
+        Text authMode;
+        serviceConfig.serviceConfig.lookupAssign("authMode", authMode);
+        msConfig->m_fromConnection = authMode.lowerCase() == "connection"_tv;
+
+        // THE TENANT IS THE NODE'S IN BOTH MODES. It says which directory
+        // this source reads, so it stays where a person set it, and a
+        // connection minted for another tenant is refused rather than
+        // followed (the endpoint checks that where it fetches)
         if (!msConfig->m_tenantId)
             return APERR(Ec::InvalidParam, "Missing required tenantId");
+
+        // The two the connection supplies are required of the SETTINGS mode
+        // only, and refused there exactly as before. In connection mode a
+        // stored value is ignored rather than refused: a pipeline that
+        // carried one before it was pointed at a connection keeps working,
+        // and the fetch overwrites both
+        if (!msConfig->m_fromConnection) {
+            if (!msConfig->m_clientId)
+                return APERR(Ec::InvalidParam, "Missing required clientId");
+            if (!msConfig->m_clientSecret)
+                return APERR(Ec::InvalidParam,
+                             "Missing required clientSecret");
+        }
 
         // Done
         return {};

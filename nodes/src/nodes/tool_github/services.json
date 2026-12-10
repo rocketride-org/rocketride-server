@@ -245,46 +245,5 @@
 		"description": "The GitHub REST and GraphQL API (api.github.com), with a personal access token. The connection reaches every repository and organization the token can: give the token only the repositories and permissions the node needs.",
 		"properties": ["github.pat"],
 		"when": { "authType": ["pat"], "credentialMap": [null] }
-	},
-	//
-	// Optional:
-	//		A pipe saved with a token and no credential map converts: the token is
-	//		dropped with a warning (a person chooses a connection for the node).
-	//		With a credential map the token is kept and read as before, and no
-	//		notice names it. GitHub App settings and the map's rows are kept.
-	//
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "GitHub",
-				"authType": "pat",
-				"token": "",
-				"appId": "",
-				"privateKey": "",
-				"installationId": "",
-				"credentialMap": [],
-				"defaultRepo": "",
-				"readOnly": false,
-				"tools": [],
-				"graphqlAllowMutations": false,
-				"graphqlMaxResponseBytes": 4194304,
-				"rateLimitBudgetSeconds": 60,
-				"rateLimitMaxRetries": 3
-			}
-		},
-		"dropped": [{ "key": "token", "when": { "credentialMap": [null] } }],
-		"warn": [
-			// The token is never named, but its loss is: a secret rule (no {value})
-			// tells every pipe that stored one, an old profile included, whose
-			// dropped keys otherwise go without a word. A map pipe keeps its token
-			// (the entry's "when" is false), so no notice names it there
-			{
-				"key": "token",
-				"secret": true,
-				"message": "tool_github no longer holds a personal access token without a credential map: the token this pipe stored, its own or a variable's, is not read. Create a GitHub connection with that token and choose it for this node (Settings > Agent Connections). GitHub App settings and credential map rows are kept."
-			}
-		]
 	}
 }

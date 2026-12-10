@@ -20,11 +20,10 @@ the query embedding must match the ingest embedding.
 
 ## ❌ Guessing a config field
 > Setting `"max_tokens": 4096` on `llm_openai`.
-The real field is `modelTotalTokens`, and the key nests under the profile.
+The real field is `modelTotalTokens`, a constant of each named model; only the `custom` model takes one.
 **Wrong:** `validate()` rejects unknown field / the limit is ignored.
-**Right:** fetch the schema (`describe_component llm_openai` / the shim), read `Pipe.schema` +
-`dependencies.profile.oneOf`, set
-`{"profile":"openai-4o","openai-4o":{"modelTotalTokens":4096}}`.
+**Right:** fetch the schema (`describe_component llm_openai` / the shim), read each field's `path`, set
+`{"model":"custom","custom":{"customModel":"gpt-4o","modelTotalTokens":4096}}`.
 
 ## ❌ Putting the control array on the agent
 > `agent_rocketride` config lists its `llm` and `tools`.
@@ -45,7 +44,7 @@ quote it. Submitted ≠ succeeded.
 
 ## ❌ Hardcoding a secret
 > `"apikey": "sk-..."` (or `"apikey": "${ROCKETRIDE_OPENAI_KEY}"`)
-**Wrong:** a literal leaks the key into the pipe file; either way the node no longer takes an `apikey`, so conversion drops it with a warning.
+**Wrong:** a literal leaks the key into the pipe file; either way the node takes no `apikey`, so validate refuses it.
 **Right:** the key is a connection: the user adds it in Settings > Agent Connections and chooses it for the node (over MCP, `list_integrations` gives the setup steps to relay). The config names no key.
 
 ## ❌ Blocking the event loop when running

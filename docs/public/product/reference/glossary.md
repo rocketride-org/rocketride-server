@@ -23,7 +23,7 @@ embed text, query a store, run a tool). Has a unique `id`, a
 ## Provider
 
 What a component _is_: the value that determines its behaviour (e.g.
-`llm_openai`, `qdrant`, `webhook`). Swapping providers is a config change, not a
+`llm_openai`, `llm_anthropic`, `qdrant`, `webhook`). Swapping providers is a config change, not a
 code change.
 
 ## Connector
@@ -62,7 +62,9 @@ another pipeline). Tools have no data lanes; they are wired by `control`.
 
 ## Memory
 
-State an agent carries across turns (`memory_internal`, `memory_persistent`).
+Working state an agent keeps while it answers one question (`memory_internal`).
+It does not carry a conversation between messages; send history with each
+question for that.
 Only `agent_rocketride` has a memory port.
 
 ## Engine

@@ -65,7 +65,7 @@ function main() {
 		'    { "id": "in", "provider": "webhook", "config": {} },',
 		'    {',
 		'      "id": "out",',
-		'      "provider": "response",',
+		'      "provider": "response_text",',
 		'      "config": { "laneName": "text" },',
 		'      "input": [{ "lane": "text", "from": "in" }]',
 		'    }',
