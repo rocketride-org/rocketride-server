@@ -5484,3 +5484,208 @@ def test_a_comprehension_target_of_a_module_names_spelling_is_not_the_methods_lo
         },
     )
     assert _instance_shared(node) == ['IInstance.py:8']
+
+
+def test_an_append_inside_a_comprehension_to_its_own_target_is_not_the_module_registrys(tmp_path):
+    # Failing first: the comprehension's target was left out of the method's locals (so an append outside it is
+    # refused, above), but a receiver inside the comprehension was then resolved to the module name, so an append to
+    # the comprehension's own list was reported as one to the shared registry
+    node = write_node(
+        tmp_path,
+        {
+            'registry.py': """
+                BINDINGS = []
+            """,
+            'IInstance.py': """
+                from .registry import BINDINGS
+
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        return [BINDINGS.append(self) for BINDINGS in ([],)]
+            """,
+        },
+    )
+    assert _instance_shared(node) == []
+
+
+# ==== The connection trust helpers are outbound helpers like the rest ====================================
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        # The helper's answer carries ssl and proxy, which aiohttp takes per request: spread on each call
+        'session = aiohttp.ClientSession()\n    return session.get(url, **connection_aiohttp_kwargs(ca, base="system", pinned=True))',
+        'session = aiohttp.ClientSession()\n    return session.get(url, **outbound.connection_aiohttp_kwargs(ca))',
+    ],
+)
+def test_an_aiohttp_session_given_the_connection_helpers_kwargs_passes(tmp_path, body):
+    source = f"""
+import aiohttp
+
+from ai.common.utils import outbound
+from ai.common.utils.outbound import connection_aiohttp_kwargs
+
+
+def open_session(url, ca):
+    {body}
+"""
+    assert outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source})) == []
+
+
+def test_an_aiohttp_session_built_with_the_connection_helpers_kwargs_is_refused(tmp_path):
+    # ClientSession takes no ssl keyword, so a session built with the connection helper's answer raises once a CA is
+    # named, as one built with aiohttp_kwargs() does
+    source = """
+import aiohttp
+
+from ai.common.utils.outbound import connection_aiohttp_kwargs
+
+
+def open_session(ca):
+    return aiohttp.ClientSession(**connection_aiohttp_kwargs(ca, base="system", pinned=True))
+"""
+    messages = outbound_messages(named_node(tmp_path, 'fixture_node', {'client.py': source}))
+    assert any('takes no ssl keyword' in message for message in messages)
+
+
+def test_an_httpx_client_given_the_connection_helpers_kwargs_reads_no_environment(tmp_path):
+    # The connection helper answers trust_env=False as httpx_kwargs does, under either import spelling
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies, outbound
+                from ai.common.utils.outbound import connection_httpx_kwargs
+
+
+                class IGlobal:
+                    def beginGlobal(self):
+                        self.one = httpx.Client(**connection_httpx_kwargs(self.ca, base='certifi'), cookies=no_cookies())
+                        self.two = httpx.Client(**outbound.connection_httpx_kwargs(self.ca, pinned=True), cookies=no_cookies())
+
+                    def endGlobal(self):
+                        self.one.close()
+                        self.two.close()
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_parameter_spelled_as_the_connection_helper_is_not_the_helper(tmp_path):
+    # Failing first: with the helper imported, a parameter of its spelling was taken for it, so a client built
+    # from the parameter's answer was let through without trust_env=False
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+                from ai.common.utils.outbound import connection_httpx_kwargs
+
+
+                def open_client(connection_httpx_kwargs=lambda: {}):
+                    return httpx.Client(**connection_httpx_kwargs(), cookies=no_cookies())
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_the_outbound_module_imported_inside_a_function_gives_its_helpers(tmp_path):
+    # Failing first: a local `from ai.common.utils import outbound` was taken for another import of that name, so a
+    # client built with outbound.connection_httpx_kwargs inside that function was refused as reading the environment
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+
+                def open_client(ca):
+                    from ai.common.utils import outbound
+
+                    return httpx.Client(**outbound.connection_httpx_kwargs(ca), cookies=no_cookies())
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_parameter_spelled_as_the_aiohttp_connection_helper_is_not_the_helper(tmp_path):
+    # Failing first: with the aiohttp helper imported, a parameter of its spelling was taken for it, so a request
+    # spreading the parameter's answer let its session through as taking the operator's proxy and CA
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import aiohttp
+
+                from ai.common.utils.outbound import connection_aiohttp_kwargs
+
+
+                def open_session(url, connection_aiohttp_kwargs=lambda: {}):
+                    session = aiohttp.ClientSession()
+                    return session.get(url, **connection_aiohttp_kwargs())
+            """
+        },
+    )
+    assert rules(node) == ['outbound-client']
+
+
+def test_the_connection_helper_imported_inside_a_function_is_the_helper(tmp_path):
+    # A local import of the helper binds the helper itself, so the client built with it reads no environment
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+
+                def open_client(ca):
+                    from ai.common.utils.outbound import connection_httpx_kwargs
+
+                    return httpx.Client(**connection_httpx_kwargs(ca), cookies=no_cookies())
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+@pytest.mark.parametrize(
+    'rebound, found',
+    [('self._outbound = {}', [10]), ('self._outbound = connection_aiohttp_kwargs(self.ca)', [])],
+    ids=['rebound', 'only-the-helper'],
+)
+def test_a_saved_mapping_from_the_connection_helper_counts_only_while_every_binding_is_a_helpers_answer(
+    tmp_path, rebound, found
+):
+    # The rule holds for every helper in AIOHTTP_HELPERS: a mapping saved from the connection helper and rebound to
+    # anything else is refused; saved only from a helper, it passes
+    source = f"""
+import aiohttp
+
+from ai.common.utils.outbound import connection_aiohttp_kwargs
+
+
+class Client:
+    def start(self):
+        self._outbound = connection_aiohttp_kwargs(self.ca)
+        self.session = aiohttp.ClientSession()
+
+    def reset(self):
+        {rebound}
+
+    async def fetch(self, url):
+        return await self.session.get(url, **self._outbound)
+"""
+    assert _lines(outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source}))) == found

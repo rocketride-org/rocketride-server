@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-10T08:52:31.023Z
-// Source commit: aa8fa0d9bb88cc611e86eb00b6000159ab909111
+// Generated:     2026-12-10T11:39:06.250Z
+// Source commit: 8fd71ed9ebb782dc8fc887f3b7e56eea8efba927
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1800,6 +1800,12 @@ export interface CredentialRecord extends CredentialSummary {
      * still listed, and may still be changed or deleted.
      */
     problem?: string;
+    /** On a `get` answer, the names of the secret fields it holds, sorted, never a value; absent otherwise and when `heldUnknown`. */
+    secretFieldsHeld?: string[];
+    /** On a `get` answer, set when the server cannot say which secret fields it holds (not active, or a saved secret that does not open); never beside `secretFieldsHeld`. */
+    heldUnknown?: boolean;
+    /** Why `heldUnknown`, in words a person reads. */
+    heldUnknownReason?: string;
 }
 /** Which of the person's credentials a list answers: each filter is optional. */
 export interface CredentialListFilter {
@@ -1825,6 +1831,13 @@ export interface UpdateCredentialParams {
      * nothing (a connection's secret is removed by deleting the connection).
      */
     secretFields?: Record<string, string>;
+    /**
+     * Held optional secret fields to remove, by path, at least one, none of
+     * them in `secretFields`. A required one is refused: it can only be
+     * replaced. One the credential does not hold removes nothing; `get` says
+     * which it holds.
+     */
+    clearSecretFields?: string[];
     /**
      * Beside `secretFields`, on a type whose fields decide where
      * its key goes: those sending fields as the person entering the key sees
@@ -2531,11 +2544,12 @@ export interface DeployFailureData {
     kind?: "failed_to_start" | "stopped_unexpectedly" | "exited_with_error" | "schedule_refused";
     /** The fixed sentence for the kind. */
     sentence?: string;
-    /** The real text of the failure (at most 2 KB). Present only when the run
-        that failed was the publishing side's own; otherwise `startedBy` is. */
+    /** At most 2,048 characters: the engine's own text of a failed start
+        the publishing side started, or the server's own refusal of a
+        scheduled run. Absent on a crash and an error exit. */
     text?: string;
-    /** Who started the engine, in place of `text`, when a caller outside the
-        publishing team started it. */
+    /** On a failed start, in place of `text`, when a caller outside the
+        publishing team started the engine. Absent on every other kind. */
     startedBy?: string;
     /** The audience the run resolved through. */
     audience?: string;
@@ -5836,6 +5850,17 @@ declare class CredentialsApi {
      */
     list(filter?: CredentialListFilter): Promise<CredentialRecord[]>;
     /**
+     * One credential the caller can see, as {@link list} shows it, with which
+     * secret fields it holds: `secretFieldsHeld` (names, sorted, never a
+     * value), or `heldUnknown` with `heldUnknownReason` when the server cannot
+     * say (a credential not active, or a saved secret that does not open),
+     * never both. One the caller cannot see is refused as an id no credential has.
+     *
+     * @param credentialId - The credential's id, from {@link list}.
+     * @returns The credential; it never carries a secret.
+     */
+    get(credentialId: string): Promise<CredentialRecord>;
+    /**
      * Changes a credential: renames it, seals new secret fields, changes its
      * fields, or enables or disables it. Their own needs no role,
      * a team's `team.admin` on it, the org's an org admin; the server refuses
@@ -6696,17 +6721,20 @@ declare class DeployApi {
      * or exited with an error, or why its schedule was refused.
      *
      * Each row is a history row (action `engine_failed`) with its record in
-     * `data`: `kind`, `sentence`, and when known `text` (the real text, only
-     * when the run that failed was the publishing side's own), `startedBy`
-     * (in place of `text` when a caller outside the publishing team started
-     * the engine), `audience`, `source` and `repeated`. `history` shows the
-     * same rows without `data`.
+     * `data`: `kind`, `sentence`, `text` (the engine's own text of a failed
+     * start the publishing side started, or the server's own refusal of a
+     * scheduled run) or `startedBy` (in its place, on a failed start a caller
+     * outside the publishing team started), `audience`, `source` and
+     * `repeated`. A crash or an error exit carries neither `text` nor
+     * `startedBy`. `history` shows the same rows without `data`.
      *
-     * A version's rows are readable by an org admin, the version's
-     * publisher, or a member with `task.monitor` on a team the deployment is
-     * published to. With `version`, a caller who may not read it is answered
-     * as for a version that does not exist; without it, the rows are those
-     * of every version the caller may read.
+     * A version's rows are readable by an org admin. Any other caller needs
+     * `task.monitor` on at least one team, and then reads a version it
+     * published itself, or every version of a deployment that someone else
+     * pointed (a deploy or a rollback) at a team it monitors; a pointer the
+     * caller set does not count. With `version`, a caller who may not read
+     * it is answered as for a version that does not exist; without it, the
+     * rows are those of every version the caller may read.
      *
      * @param projectId - The project whose failures to read.
      * @param params - Optional version + list-API params (`filters.at__gte`
@@ -18824,6 +18852,14 @@ interface INodeConfigFormProps {
      * Optional.
      */
     onHeldSecretsChange?: (held: readonly string[]) => void;
+    /**
+     * The held secret field paths the person may remove (an Agent Connection's
+     * optional secrets it is known to hold). Such a field shows Remove beside
+     * Replace; Remove drops it from the held list, as a cleared upload does,
+     * and the host sends the removal when it saves. Absent: no Remove.
+     * Optional.
+     */
+    removableSecrets?: readonly string[];
 }
 /**
  * Renders the node configuration form.

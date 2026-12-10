@@ -135,13 +135,8 @@
 			"type": "string",
 			"title": "CA certificate (optional)",
 			"description": "The PEM certificate of the CA that issued the storage account's own certificate, for a store behind a private CA (MinIO, Ceph, an internal gateway). It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
-			"format": "textarea"
-		},
-		"azure_blob.verifyCertificate": {
-			"type": "boolean",
-			"title": "Verify the storage account's certificate",
-			"description": "Leave on. Turned off, nothing checks who answers at the endpoint: anyone between the server and the storage account can pose as it and read and change the data both ways. The key itself is never sent (each request is signed), but the data is. Only for a self-signed storage account whose CA you cannot give above.",
-			"default": true
+			"format": "textarea",
+			"role": "ca"
 		},
 		"azure_blob.scopes": {
 			"type": "array",
@@ -208,7 +203,7 @@
 		"type": "azure_blob",
 		"label": "Azure Blob Storage",
 		"description": "An Azure storage account's Blob service: its endpoint, name and access key, and the containers the connection may reach. Each request is signed with the key (Shared Key); the key itself is never sent.",
-		"properties": ["azure_blob.endpoint", "azure_blob.account", "azure_blob.accountKey", "azure_blob.caCertificate", "azure_blob.verifyCertificate", "azure_blob.scopes"],
+		"properties": ["azure_blob.endpoint", "azure_blob.account", "azure_blob.accountKey", "azure_blob.caCertificate", "azure_blob.scopes"],
 		"matches": { "account": "parameters.account" },
 		"scopes": [{ "field": "containers" }]
 	}

@@ -1196,10 +1196,17 @@ class DeployCommands(_DeployBase):
         # A version filter the caller sent narrows the readable versions; it never widens them, and the readable
         # list never replaces it
         asked = (args.get('filters') or {}).get('version')
-        if asked is not None:
-            # Compared as text, as the list convention reads a filter: a version sent as "3" is version 3
-            wanted = {str(v) for v in (asked if isinstance(asked, (list, tuple, set)) else [asked])}
-            readable = [number for number in readable if str(number) in wanted]
+        if asked is not None and readable:
+            # Matched by the list convention itself (paginate_rows' filter), so it reads the filter as every list
+            # does: an empty value ([] or '') is the filter off, and "3" or "3.0" is version 3
+            matched = paginate_rows(
+                [{'version': number} for number in readable],
+                {'filters': {'version': asked}, 'page': 1, 'page_size': len(readable)},
+                default_sort=('version', 'asc'),
+                tiebreak_key='version',
+                max_size=len(readable),
+            )
+            readable = [row['version'] for row in matched['rows']]
 
         # Step 2: those versions' failure rows, paged in the backend. A caller who may read none gets an empty page
         filters = {**(args.get('filters') or {}), 'action': FAILURE_ACTION, 'version': readable}
