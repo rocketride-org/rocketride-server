@@ -98,7 +98,11 @@ test("B sees only B's workspace, republished at once; the same user again keeps 
 	await release('B');
 	assert.deepEqual(shown(store), AS_B, 'the attached realm is read again as B');
 
+	// A's still-mounted chrome toggles the theme while first-time C's read is in flight: dropped.
+	state.hold = new Set([GLOBAL]);
 	await becomeUser('C');
+	store.updatePrefs({ theme: 'A-dark' });
+	await release('C');
 	assert.deepEqual(shown(store).slice(0, 4), [{}, {}, {}, undefined]);
 });
 
@@ -144,9 +148,12 @@ test("A's writes never reach B; B's own edits during B's read land after it, ove
 	// prefsHost awaits the partition before a realm's write.
 	const realm = Promise.all([SHELL, HOME].map((p) => store.ensurePartition(p).then(() => store.setPref(p, 'realm', 'B'))));
 	store.setPref(TOOL, 'theme', 'B');
+	store.setAppStateKey(TOOL, 'k', 'B');
+	store.updateSetting(TOOL, 's', 'B');
 	await release('B');
 	await realm;
 	aView.updateAppState((prev) => ({ ...prev, documents: 'A-docs' }));
+	aView.updatePrefs({ owner: 'A-prefs' } as never);
 	bView.updatePrefs({ activeView: 'B' });
 	t.mock.timers.tick(1000);
 	await settle();
@@ -154,5 +161,5 @@ test("A's writes never reach B; B's own edits during B's read land after it, ove
 	const asB = writes.filter((w) => w.user === 'B');
 	assert.deepEqual(asB.map((w) => w.path).sort(), [TOOL_FILE, GLOBAL, HOME_FILE], "one save each, after B's read");
 	assert.ok(!JSON.stringify(asB).includes('A-'), "nothing of A's is written as B");
-	assert.deepEqual(asB.find((w) => w.path === TOOL_FILE)?.body, { prefs: { owner: 'B', theme: 'B' }, appState: { doc: 'B' } });
+	assert.deepEqual(asB.find((w) => w.path === TOOL_FILE)?.body, { prefs: { owner: 'B', theme: 'B' }, appState: { doc: 'B', k: 'B' }, settings: { s: 'B' } });
 });
