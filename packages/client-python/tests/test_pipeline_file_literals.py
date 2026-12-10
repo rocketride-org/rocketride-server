@@ -627,10 +627,10 @@ def _plain_pass(text: str) -> int:
     return count
 
 
-def _best_of(call, *args, rounds: int = 3) -> float:
+def _best_of(call, *args) -> float:
     """The lowest of several timings: one timing on a shared machine is mostly scheduler noise."""
     best = None
-    for _ in range(rounds):
+    for _ in range(3):
         started = time.perf_counter()
         call(*args)
         took = time.perf_counter() - started

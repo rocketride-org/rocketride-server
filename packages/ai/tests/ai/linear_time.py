@@ -5,8 +5,9 @@
 
 """A CPU-time check that an operation grows linearly with its input.
 
-No engine imports, so node tests can load it by path as well
-(``nodes/test/linear_time.py``).
+No engine imports, so node tests and the Python client's tests load it by path as well
+(``nodes/test/linear_time.py``, ``packages/client-python/tests/linear_time.py``). Its TypeScript twin is
+``expectLinearTime`` in packages/client-typescript/tests/app-pack-workspace.test.ts: a change to the rule here changes it there too.
 """
 
 from __future__ import annotations

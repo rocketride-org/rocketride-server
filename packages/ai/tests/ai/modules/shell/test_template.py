@@ -156,6 +156,7 @@ def test_a_run_of_open_braces_renders_in_linear_time():
     templates = ['{{' * 1_000, '{{' * 4_000]
     for tpl in templates:
         assert render(tpl, {}) == tpl
+    assert render('{{' * 100_000, {}) == '{{' * 100_000  # 200 KB: a long run stays within the render's budgets
     assert_linear_time(lambda tpl: render(tpl, {}), *templates)
 
 

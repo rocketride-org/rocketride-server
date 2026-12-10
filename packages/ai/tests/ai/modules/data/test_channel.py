@@ -239,8 +239,8 @@ def test_request_sync_gives_up_when_the_server_loop_never_runs_it(monkeypatch):
         started = time.monotonic()
         with pytest.raises(ChannelError, match='timeout'):
             stalled.request_sync('echo', timeout=0.05)
-        # Only a hang trips this; the call itself gives up after 0.05 s
-        assert time.monotonic() - started < 60
+        # The call gives up after the patched 0.05 s; 15 s is half the unpatched 30 s a wrong wait would take
+        assert time.monotonic() - started < 15
     finally:
         # The loop was handed the request and never ran it. Let it take the
         # queued call now: it finds the request cancelled and drops it, so the
