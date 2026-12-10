@@ -668,11 +668,7 @@ class IEndpoint(IEndpointBase):
             # that reads the class without the engine). A module-level import
             # breaks that load outright; media_inspect imports the same
             # helpers inside its method for the same reason
-            from ai.common.avi.descriptor import (
-                audio_begin_payload,
-                image_begin_payload,
-                video_begin_payload,
-            )
+            from ai.common.avi.descriptor import description_to_payload
 
             # ONE WHOLE OBJECT AS ONE STREAM, so its number is 0 and its name
             # is the object's, which a receiver reads off the current object
@@ -685,8 +681,8 @@ class IEndpoint(IEndpointBase):
                 pipe.writeImage(
                     AVI_ACTION.BEGIN,
                     mime_type,
-                    image_begin_payload(
-                        None, size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    description_to_payload(
+                        size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
                     ),
                 )
                 pipe.writeImage(AVI_ACTION.WRITE, mime_type, file_data)
@@ -695,8 +691,8 @@ class IEndpoint(IEndpointBase):
                 pipe.writeAudio(
                     AVI_ACTION.BEGIN,
                     mime_type,
-                    audio_begin_payload(
-                        None, size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    description_to_payload(
+                        size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
                     ),
                 )
                 pipe.writeAudio(AVI_ACTION.WRITE, mime_type, file_data)
@@ -705,8 +701,8 @@ class IEndpoint(IEndpointBase):
                 pipe.writeVideo(
                     AVI_ACTION.BEGIN,
                     mime_type,
-                    video_begin_payload(
-                        None, size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    description_to_payload(
+                        size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
                     ),
                 )
                 pipe.writeVideo(AVI_ACTION.WRITE, mime_type, file_data)

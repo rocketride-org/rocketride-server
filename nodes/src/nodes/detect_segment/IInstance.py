@@ -38,7 +38,7 @@ import time
 from rocketlib import IInstanceBase, AVI_ACTION, debug, warning
 
 from ai.common.image import ImageProcessor
-from ai.common.avi.descriptor import descriptor_from_payload, forward_enriched_image, index_after_forwarded
+from ai.common.avi.descriptor import description_from_payload, forward_enriched_image, index_after_forwarded
 
 from .IGlobal import IGlobal
 
@@ -246,7 +246,7 @@ class IInstance(IInstanceBase):
         """
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the source stream descriptor (provenance), not image bytes.
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
             self._image_data = bytearray()
         elif action == AVI_ACTION.WRITE:
             self._image_data += buffer

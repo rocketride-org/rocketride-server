@@ -318,16 +318,20 @@ public class EmbeddedContentExtractor {
      * @param fields        buildMediaDescriptorPayload's object, or null when none
      */
     static byte[] wrapInDescriptor(String mediaMimeType, int streamIndex, byte[] fields) {
-        String streamType = streamTypeFor(mediaMimeType);
-        if (streamType == null)
+        // Not a media mime at all: nothing of ours to say about it
+        if (streamTypeFor(mediaMimeType) == null)
             return fields != null ? fields : new byte[0];
 
         String inner = fields == null ? "" : new String(fields, StandardCharsets.UTF_8).trim();
         if (inner.startsWith("{") && inner.endsWith("}"))
             inner = inner.substring(1, inner.length() - 1).trim();
 
+        // ONE FLAT OBJECT. There is no envelope and no type marker: the keys this node
+        // chose sit at the top level, and the LANE already says whether these bytes are
+        // an image, audio or video. A receiver reads whichever key it wants, with a
+        // default, and the parse node's README says which ones this node sends.
         StringBuilder sb = new StringBuilder(inner.length() + 128);
-        sb.append("{\"type\":\"").append(escape(streamType)).append("\",\"metadata\":{");
+        sb.append("{");
         boolean[] first = { true };
         if (!inner.isEmpty()) {
             sb.append(inner);
@@ -337,7 +341,7 @@ public class EmbeddedContentExtractor {
         }
         comma(sb, first);
         sb.append("\"stream_index\":").append(streamIndex);
-        sb.append("}}");
+        sb.append("}");
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 

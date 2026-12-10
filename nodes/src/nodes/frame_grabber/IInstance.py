@@ -37,12 +37,13 @@ from rocketlib import IInstanceBase, AVI_ACTION, Entry, error, warning
 from .IGlobal import IGlobal
 from ai.common.schema import DocMetadata, Doc
 from ai.common.avi.descriptor import (
-    descriptor_from_payload,
+    description_from_payload,
     attach_source,
     attach_name,
     current_object_path,
     derived_name,
-    image_begin_payload,
+    description_to_payload,
+    nested_source,
     next_stream_index,
     image_dims,
 )
@@ -226,7 +227,7 @@ class IInstance(IInstanceBase):
         # and per-frame provenance, then hand the reader the buffer unchanged
         # (writeAVI ignores the BEGIN payload, so descriptor bytes never reach ffmpeg).
         if action == AVI_ACTION.BEGIN:
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
 
             # A new video stream: its timestamps start again from 0, and the frame cap
             # counts per stream as ffmpeg's own does
@@ -238,30 +239,39 @@ class IInstance(IInstanceBase):
         self._reader.writeAVI(action, mimeType, buffer)
 
     @staticmethod
-    def _source_label(md: DocMetadata) -> str:
-        """Build the watermark source label from the stream descriptor.
+    def _source_label(description: dict, container_path: str) -> str:
+        """Build the watermark source label from what the video's producer said.
 
         For media extracted from a container it reads 'file @ container' (e.g. the
         file inside a zip); for a standalone file it is just the file name.
 
+        Every key is read with a default, because a producer need not say any of them:
+        a video described with nothing at all leaves the label to the container's own
+        name, and a video described with nothing and no container leaves no label.
+
+        THE CONTAINER IS THE CALLER'S TO SUPPLY. This used to read `parent` off the
+        description - the object's path, which a description has no business carrying.
+        The object is where that is true, and only the caller has it.
+
         Args:
-            md (DocMetadata): The stream descriptor metadata.
+            description (dict): What the video's producer said about its stream, or {}.
+            container_path (str): The current object's path, or None.
 
         Returns:
-            str: The source label, or None if no name is available.
+            str: The source label, or None if nothing names it.
         """
 
         def base(path):
             """The last segment of a slash- or backslash-separated path; '' for none."""
-            return path.replace('\\', '/').rsplit('/', 1)[-1] if path else ''
+            return str(path).replace('\\', '/').rsplit('/', 1)[-1] if path else ''
 
-        inner = base(getattr(md, 'resource_name', None))
-        container = base(md.parent)
-        if inner and container and getattr(md, 'origin', None) == 'extracted':
+        inner = base(description.get('resource_name'))
+        container = base(container_path)
+        if inner and container and description.get('origin') == 'extracted':
             return f'{inner} @ {container}'
         return inner or container or None
 
-    def _image_begin_payload(self, frame_ordinal: int, image_size: int, width=None, height=None) -> bytes:
+    def _frame_description(self, frame_ordinal: int, image_size: int, width=None, height=None) -> bytes:
         """Build the ImageStream BEGIN enrichment for an extracted frame.
 
         Mirrors the documents lane: top level describes the image stream itself
@@ -283,8 +293,8 @@ class IInstance(IInstanceBase):
         Returns:
             bytes: UTF-8 JSON enrichment for the image BEGIN.
         """
-        # One-to-many: per-frame name '<stem>.frame<N>.png'. image_begin_payload projects the
-        # source video under `source` (nesting any existing chain) and omits absent dims.
+        # One-to-many: per-frame name '<stem>.frame<N>.png'. The source video nests under
+        # `source` (bringing any existing chain with it) and absent dims are left out.
         # The stem comes from the video's own name when it has one, else from the object
         # this node is reading - which is where the engine used to read it for the
         # descriptor's `parent`, and the only place it is true now
@@ -295,14 +305,16 @@ class IInstance(IInstanceBase):
             ext='png',
             fallback_path=current_object_path(self),
         )
-        return image_begin_payload(
-            self._source_descriptor,
+        return description_to_payload(
             size=image_size,
             source_mime='image/png',
+            origin='extracted',
             stream_index=next_stream_index(self, 'image'),
             width=width,
             height=height,
             name=name,
+            # The video this frame came from, nested under `source`
+            source=nested_source(self._source_descriptor) or None,
         )
 
     def _frame_callback(self, image: bytes, frame_number: int, time_stamp: float):
@@ -393,7 +405,7 @@ class IInstance(IInstanceBase):
             self.instance.writeImage(
                 AVI_ACTION.BEGIN,
                 'image/png',
-                self._image_begin_payload(self._frame_ordinal, len(image), width, height),
+                self._frame_description(self._frame_ordinal, len(image), width, height),
             )
             self.instance.writeImage(AVI_ACTION.WRITE, 'image/png', image)
             self.instance.writeImage(AVI_ACTION.END, 'image/png')
@@ -415,9 +427,7 @@ class IInstance(IInstanceBase):
         # Compose the label from the enabled parts (source label + timestamp).
         # The source label is derived from the stored descriptor (single source of truth).
         parts = []
-        source_label = (
-            self._source_label(self._source_descriptor.metadata) if self._source_descriptor is not None else None
-        )
+        source_label = self._source_label(self._source_descriptor or {}, current_object_path(self))
         if self._wm_filename and source_label:
             parts.append(source_label)
         if self._wm_timestamp:

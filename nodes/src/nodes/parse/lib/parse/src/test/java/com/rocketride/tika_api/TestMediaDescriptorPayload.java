@@ -4,9 +4,6 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -30,16 +27,6 @@ import org.apache.tika.metadata.Metadata;
  */
 class TestMediaDescriptorPayload {
 
-    /** The canonical key fixture, found by walking up to the repository root. */
-    private static Path fixture() {
-        Path at = Paths.get("").toAbsolutePath();
-        for (int up = 0; up < 12 && at != null; up++, at = at.getParent()) {
-            Path candidate = at.resolve("testdata/contracts/descriptor_keys.json");
-            if (Files.isRegularFile(candidate))
-                return candidate;
-        }
-        return null;
-    }
 
     private static String payloadOf(String mime, int index, byte[] fields) {
         return new String(EmbeddedContentExtractor.wrapInDescriptor(mime, index, fields),
@@ -201,51 +188,4 @@ class TestMediaDescriptorPayload {
         return (int) method.invoke(processor, mime);
     }
 
-    @Test
-    void every_key_the_extractor_sends_is_one_the_contract_declares() throws Exception {
-        Path path = fixture();
-        assertNotNull(path, "descriptor_keys.json not found above " + Paths.get("").toAbsolutePath());
-        String contract = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
-
-        Metadata metadata = new Metadata();
-        metadata.set("resourceName", "clip.mp4");
-        metadata.set("xmpDM:duration", "12.5");
-        metadata.set("xmpDM:videoFrameRate", "30");
-        metadata.set("tiff:ImageWidth", "1280");
-        metadata.set("tiff:ImageLength", "720");
-        metadata.set("xmpDM:audioSampleRate", "48000");
-        metadata.set("xmpDM:audioChannelType", "Stereo");
-        metadata.set("xmpDM:audioCompressor", "aac");
-
-        byte[] fields = EmbeddedContentExtractor.buildMediaDescriptorPayload(
-                metadata, "extracted", "video/mp4", "application/pdf");
-        String sent = payloadOf("video/mp4", 1, fields);
-
-        // The contract is the one both producers are held to (the other is
-        // ai.common.avi.descriptor): every key sent is declared there, or the two
-        // languages have drifted apart, which is the whole reason the file exists.
-        for (String key : keysOf(sent)) {
-            if (key.equals("type") || key.equals("metadata") || key.equals("origin"))
-                continue;  // the wrapper's own two, and origin, which the contract lists separately
-            assertTrue(contract.contains("\"" + key + "\""),
-                    "key " + key + " is not in descriptor_keys.json: " + sent);
-        }
-
-        // and the three the contract requires of every stream are all sendable from here
-        assertTrue(sent.contains("\"source_mime\":"), sent);
-        assertTrue(sent.contains("\"stream_index\":"), sent);
-    }
-
-    /** Every JSON object key in the text, which is this class's own output. */
-    private static List<String> keysOf(String json) {
-        List<String> keys = new ArrayList<>();
-        int at = 0;
-        while ((at = json.indexOf("\":", at)) >= 0) {
-            int open = json.lastIndexOf('"', at - 1);
-            if (open >= 0)
-                keys.add(json.substring(open + 1, at));
-            at += 2;
-        }
-        return keys;
-    }
 }

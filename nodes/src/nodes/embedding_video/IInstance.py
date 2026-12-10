@@ -23,7 +23,7 @@
 
 from rocketlib import Entry, IInstanceBase, AVI_ACTION, debug, warning
 from ai.common.schema import Doc, DocMetadata
-from ai.common.avi.descriptor import descriptor_from_payload, attach_source, attach_name
+from ai.common.avi.descriptor import description_from_payload, attach_source, attach_name
 from .IGlobal import IGlobal
 
 # Supported video MIME types and their corresponding file extensions.
@@ -88,7 +88,7 @@ class IInstance(IInstanceBase):
         """
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the stream descriptor (source provenance), not video bytes.
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
             self._video_data = bytearray()
             self._mime_type = mimeType
 

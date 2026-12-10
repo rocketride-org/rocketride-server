@@ -28,7 +28,7 @@ import base64
 
 from rocketlib import IInstanceBase, IJson
 from ai.common.schema import Doc, Question, Answer
-from ai.common.avi.descriptor import descriptor_from_payload, source_media_detail
+from ai.common.avi.descriptor import description_from_payload, nested_source
 from rocketlib import AVI_ACTION, Entry
 
 from .IValidator import TOKENS_RESULT_KEY, configured_keys, reserved_key_error
@@ -329,7 +329,7 @@ class IInstance(IInstanceBase):
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the stream descriptor, not media bytes.
             self._media_buffers[lane] = bytearray()
-            self._media_descriptors[lane] = descriptor_from_payload(data)
+            self._media_descriptors[lane] = description_from_payload(data)
 
         elif action == AVI_ACTION.WRITE:
             self._media_buffers[lane] += data
@@ -355,9 +355,12 @@ class IInstance(IInstanceBase):
         payload = base64.b64encode(self._media_buffers.get(lane, bytearray())).decode('utf-8')
         self._media_buffers[lane] = bytearray()
 
-        # source_media_detail() strips the identity/security backlink from the response.
+        # WHAT THE PRODUCER SENT, as it sent it: this node does not curate a stream's
+        # description, because there is no shape to curate it into. A caller sees the keys
+        # that producer chose, no `metadata` key at all for a producer that described
+        # nothing, and the object's identity keys stripped if one ever arrives carrying them
         entry = {'mime_type': mimeType, lane: payload}
-        detail = source_media_detail(self._media_descriptors.get(lane))
+        detail = nested_source(self._media_descriptors.get(lane))
         if detail:
             entry['metadata'] = detail
         self.instance.currentObject.response[key].append(entry)
