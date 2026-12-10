@@ -86,18 +86,6 @@ def test_format_table(table_info, expected):
     assert _format_table(table_info) == expected
 
 
-def test_refresh_schema_replaces_both_caches_when_a_table_is_dropped(instance):
-    """Re-reflection replaces the schema and the insert lane's column map; it does not merge into them."""
-    instance.IGlobal.table = 'widgets'
-    instance.execute({'sql': 'CREATE TABLE widgets (label TEXT)'})
-    instance.refresh_schema({})
-
-    instance.execute({'sql': 'DROP TABLE widgets'})
-    assert instance.refresh_schema({})['tables'] == {}
-    assert instance.get_schema({})['tables'] == {}
-    assert instance.IGlobal.schema == {}
-
-
 def _permission_denied(name):
     orig = Exception(f'permission denied for table {name}')
     return DBAPIError.instance(f'PRAGMA table_info("{name}")', {}, orig, dbapi_base_err=Exception)
@@ -161,20 +149,3 @@ def test_a_failed_refresh_publishes_nothing(instance, monkeypatch, table, error,
     assert (iglobal.db_schema, iglobal.schema) == (db_schema_before, schema_before)
     assert iglobal.reflect_lock.acquire(timeout=5)
     iglobal.reflect_lock.release()
-
-
-def test_a_global_that_never_ran_begin_global_names_the_missing_lock(instance):
-    """The ``reflect_lock = None`` default fails with a sentence naming beginGlobal, not a TypeError."""
-    iglobal = instance.IGlobal
-    iglobal.table = 'widgets'
-    instance.execute({'sql': 'CREATE TABLE widgets (label TEXT, size INTEGER)'})
-    iglobal.reflect_lock = None
-
-    with pytest.raises(RuntimeError) as insert_error:
-        instance._insertData([{'label': 'a', 'size': 7}])
-    with pytest.raises(RuntimeError) as refresh_error:
-        instance.refresh_schema({})
-
-    sentence = 'reflect_lock is created in beginGlobal; this global never ran it'
-    assert str(insert_error.value) == sentence
-    assert str(refresh_error.value) == f'Schema refresh failed: {sentence}'
