@@ -216,6 +216,12 @@ def test_no_media_begin_is_sent_without_a_descriptor():
     ``descriptor_from_payload`` answers None for empty bytes and the receiving node adds no
     ``metadata`` key. A producer that genuinely cannot build one says why on the line, with
     ``begin-payload-ok:``, and the reason has to be about the send and not about taste.
+
+    NOTHING IN THE TREE USES THAT ESCAPE TODAY, deliberately: the one site that did was a
+    node carrying on with an empty ``BEGIN`` when its own platform library would not
+    import, which is a second behaviour nobody runs, and it was deleted rather than
+    excused. So this rule currently has no exceptions, and the next person adding one is
+    adding the first.
     """
     _sites_found, bare = _sites()
     named = [f'{site.where}:{site.line} ({site.lane}) - {reason}: {site.text[:80]}' for site, reason in bare]

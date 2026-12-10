@@ -28,7 +28,7 @@ from __future__ import annotations
 import shutil
 import tempfile
 from pathlib import Path
-from rocketlib import AVI_ACTION, warning, debug
+from rocketlib import AVI_ACTION, warning
 from ._support.instance import MediaInstance
 from ._support import media as common_media
 from ._support.config import as_bool
@@ -127,33 +127,28 @@ class IInstance(MediaInstance):
         One stream per picture is what every image node expects (the stock
         frame grabber emits frames the same way), so a consumer sees N images
         rather than one N-frame stream, numbered on this lane in the order they
-        are sent. The BEGIN carries the whole descriptor when the engine's
-        helpers are importable and an empty payload when they are not.
+        are sent. The BEGIN carries the whole descriptor, always: there is no
+        longer an engine behind it to build one, so a picture sent without one
+        reaches a receiver describing nothing.
         """
         self._emit_text_line(name)
         mime = 'image/jpeg'
-        try:
-            from ai.common.avi.descriptor import image_begin_payload, image_dims, next_stream_index
+        # Imported here rather than at module scope: `ai.common.avi` pulls its frame
+        # extractor in its package __init__, which imports rocketlib's own names, and a
+        # module-level import breaks a standalone load of this node outright
+        from ai.common.avi.descriptor import image_begin_payload, image_dims, next_stream_index
 
-            width, height = image_dims(data)
-            payload = image_begin_payload(
-                None,
-                size=len(data),
-                source_mime=mime,
-                stream_index=next_stream_index(self, 'image'),
-                width=width,
-                height=height,
-                name=name,
-                origin='extracted',
-            )
-        except Exception as exc:  # noqa: BLE001
-            # begin-payload-ok: this node is loaded standalone against a stubbed rocketlib
-            # by its own tests, where ai.common.avi is not importable (the import above is
-            # inside the method for that reason). Inside the engine it always imports, so
-            # an empty BEGIN is not a product path - and the engine no longer fills one in,
-            # which is why the import failing is logged rather than passed over quietly
-            debug(f'{NODE}: no image descriptor for {name}: {exc}')
-            payload = b''
+        width, height = image_dims(data)
+        payload = image_begin_payload(
+            None,
+            size=len(data),
+            source_mime=mime,
+            stream_index=next_stream_index(self, 'image'),
+            width=width,
+            height=height,
+            name=name,
+            origin='extracted',
+        )
         chunk_bytes = int(self.settings.chunk_kb) * 1024
         self.instance.writeImage(AVI_ACTION.BEGIN, mime, payload)
         try:
