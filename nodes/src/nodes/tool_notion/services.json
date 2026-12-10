@@ -59,31 +59,5 @@
 				"text": "test query"
 			}
 		]
-	},
-	//
-	// Optional:
-	//		A pipe saved with a key converts: the key is dropped with a warning
-	//		(a person chooses a connection for the node). Notion has one API
-	//		host, so there is no stored region or endpoint to name.
-	//
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Notion"
-			}
-		},
-		"dropped": ["apikey"],
-		"warn": [
-			// The secret is never named, but its loss is: a secret rule (no {value})
-			// tells every pipe that stored one, an old profile included, whose
-			// dropped keys otherwise go without a word
-			{
-				"key": "apikey",
-				"secret": true,
-				"message": "tool_notion no longer holds a Notion integration secret: the secret this pipe stored, its own or a variable's, is not read. Create a Notion connection with that secret and choose it for this node (Settings > Agent Connections)"
-			}
-		]
 	}
 }

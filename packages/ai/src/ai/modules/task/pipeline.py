@@ -138,9 +138,9 @@ ENGINE_ENV_MACRO = '$env['
 #: as able to stand for any text.
 _ENGINE_VAR_MACRO = re.compile(r'%[^%]*%')
 
-#: Why a hosted engine refuses an environment macro. Fixed: it names the component and the field, never a value.
+#: Why every engine refuses an environment macro. Fixed: it names the component and the field, never a value.
 ENGINE_ENV_MACRO_REFUSED = (
-    '{where} holds $ENV[...], which the engine would read from its own environment; a hosted engine never takes '
+    '{where} holds $ENV[...], which the engine would read from its own environment; no engine takes '
     'one. Put the value in the node’s settings or its connection, or name a ROCKETRIDE_ variable of your org, '
     'team or user as ${{ROCKETRIDE_NAME}}.'
 )
@@ -212,11 +212,11 @@ _ENGINE_ENV_SPELLINGS = _engine_env_spellings()
 
 def engine_env_macro_errors(pipeline: Dict[str, Any]) -> list:
     """
-    Every place a pipeline holds the engine's ``$ENV[...]`` macro (R468 (b)): a hosted engine refuses them.
+    Every place a pipeline holds the engine's ``$ENV[...]`` macro: every engine refuses them.
 
     The engine expands every string of a task's JSON, so a value starting with ``$ENV[NAME]`` would become
     the task process's value of NAME: on a hosted engine, whatever the platform left in a task's
-    environment. Keys and values are both read, at any depth, in the whole pipeline (components, their
+    environment; on a self-hosted one, the operator's. A pipeline reads neither. Keys and values are both read, at any depth, in the whole pipeline (components, their
     config, and the pipeline's own fields), each named by its component and path,
     never by its text: a key that holds the macro is named ``<key N>`` (its 0-based position in its
     mapping), in its own entry and in the path of everything under it.

@@ -117,9 +117,7 @@ key to the client itself. A pipe that relied on
 `LLAMA_CLOUD_BASE_URL` for the EU or its own LlamaCloud needs a connection for
 that region, or one with that address as its Custom endpoint.
 
-The node fetches its key when the pipeline starts. A run with no connection chosen for the node is refused before it starts. A
-pipe saved with a key still opens: the stored key is dropped when it is
-converted, with a warning, and a person chooses a connection.
+The node fetches its key when the pipeline starts. A run with no connection chosen for the node is refused before it starts.
 
 Saving the node checks its configuration locally and never calls LlamaParse;
 a connection's key is tested in Agent Connections. When LlamaParse refuses the
