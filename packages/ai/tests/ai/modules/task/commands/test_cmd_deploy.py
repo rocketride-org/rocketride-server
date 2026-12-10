@@ -2621,6 +2621,63 @@ class TestFailures:
         assert failure['action'] == 'engine_failed' and 'data' not in failure and failure['version'] == 3
         assert 'data' in deploy
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'lever',
+        [
+            {'filters': {'action': ['engine_failed'], 'data': 'secret'}},
+            {'filters': {'data': 'secret'}},
+            {'sort': [{'field': 'data', 'dir': 'asc'}]},
+            {'search': 'secret'},
+        ],
+        ids=['data-filter', 'data-filter-alone', 'data-sort', 'search'],
+    )
+    async def test_the_generic_trail_answers_the_same_whatever_a_failure_rows_record_holds(self, account_stub, lever):
+        """
+        Failing first (the data filter and the data sort): the file backend matched a filter or a sort on `data`
+        before the trail took the failure record off, so a member who may not read the record learned from the
+        rows, the total and the order whether it held what the member sent. Now the generic trail answers the same
+        whatever the record holds. Search reads `action` and `teamId` only, so it already did: pinned here.
+        """
+        from ai.common.list_rows import paginate_rows
+
+        def trail(texts):
+            rows = [
+                {'seq': 0, 'action': 'deploy', 'teamId': '', 'version': 3, 'data': None},
+                *(
+                    {
+                        'seq': i + 1,
+                        'action': 'engine_failed',
+                        'teamId': '',
+                        'version': 3,
+                        'data': {**FAILURE['data'], 'text': text},
+                    }
+                    for i, text in enumerate(texts)
+                ),
+            ]
+
+            async def history(org_id, project_id, team_id=None, list_args=None):
+                # As the file backend lists it (DeploymentBackend.history)
+                return paginate_rows(
+                    rows,
+                    list_args or {},
+                    searchable_keys=('action', 'teamId'),
+                    default_sort=('seq', 'desc'),
+                    tiebreak_key='seq',
+                )
+
+            return AsyncMock(side_effect=history)
+
+        conn = _caller({'team-1': []})
+        answers = []
+        # One record holds the text the member sends, then none does (and the two records' order by text flips)
+        for texts in (['a secret', 'b other'], ['c plain', 'b other']):
+            account_stub.deployments_history = trail(texts)
+            body = (await conn._deploy_history({}, {'projectId': 'proj-1', **lever}))['body']
+            answers.append(([row['seq'] for row in body['rows']], body['total']))
+
+        assert answers[0] == answers[1]
+
     def test_failures_is_a_read(self):
         from ai.modules.task.commands.cmd_deploy import _READ_SUBCOMMANDS
 

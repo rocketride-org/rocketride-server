@@ -86,7 +86,7 @@ from ai.account.pipe_bundle import (
     write_pipe_content,
 )
 from ai.common.dap import DAPConn, TransportBase
-from ai.common.list_rows import paginate_rows
+from ai.common.list_rows import paginate_rows, split_range_suffix
 
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
@@ -1150,7 +1150,9 @@ class DeployCommands(_DeployBase):
 
         # Paging happens in the BACKEND (SQL on saas): the trail is
         # append-only and unbounded, so it is never fully materialized here.
-        body = await account.deployments_history(self._org_id(), project_id, team_id, args)
+        # A failure row's record is not this read's, so nothing of it may decide the answer: a filter or a sort on
+        # `data` is left out before the backend matches (_without_data_matching)
+        body = await account.deployments_history(self._org_id(), project_id, team_id, _without_data_matching(args))
 
         # A pointer row names its audience: it carries the reader's rung and
         # handle like a deployment row; an org-wide row ('' teamId) none. A
@@ -1201,6 +1203,33 @@ class DeployCommands(_DeployBase):
         if not standing_holds(self, standing):
             raise SessionChanged(_DEPLOY_READ_SESSION_CHANGED)
         return self.build_response(request, body=body)
+
+
+def _without_data_matching(args: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    The generic trail's list arguments with every filter and sort on ``data`` left out.
+
+    The trail needs org membership only, and a failure row's record (its ``data``) is read through ``failures``
+    under the version's own rule. The rows are stripped of it after the backend answers, but the backend matches
+    first: a filter or a sort on ``data`` would let the rows, the total or the order say whether a record the caller
+    may not read holds what the caller sent. So neither reaches the backend, whatever its suffix (``data__gte``).
+    Search reads ``action`` and ``teamId`` only, on both backends, and the hosted backend matches five columns, none
+    of them ``data``, so this changes nothing there.
+
+    Args:
+        args: The request's list arguments.
+
+    Returns:
+        The same arguments without a ``data`` filter or sort.
+    """
+    filters = args.get('filters')
+    sort = args.get('sort')
+    out = dict(args)
+    if isinstance(filters, dict):
+        out['filters'] = {key: value for key, value in filters.items() if split_range_suffix(key)[0] != 'data'}
+    if isinstance(sort, list):
+        out['sort'] = [s for s in sort if not (isinstance(s, dict) and s.get('field') == 'data')]
+    return out
 
 
 def _without_failure_data(row: Dict[str, Any]) -> Dict[str, Any]:
