@@ -91,10 +91,13 @@ from rocketlib import warning
 
 # ==== Constants ==================================================================
 
-#: The names that tell a process where its user's home is, compared case-insensitively. On a hosted engine
-#: none of the operator's values passes, by default or by any opt-in (task_engine
-#: ``_passing_subprocess_env``); the launch's own take their place (``task_home_env``).
-CONST_TASK_HOME_NAMES = frozenset({'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA'})
+#: The names that tell a process where its user's home and temporary folder are, compared case-insensitively. On
+#: a hosted engine none of the operator's values passes, by default or by any opt-in (task_engine
+#: ``_passing_subprocess_env``); a spawn launch's own take their place (``task_home_env``), and a container or a
+#: pod keeps its image's.
+CONST_TASK_HOME_NAMES = frozenset(
+    {'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'TMPDIR', 'TMP', 'TEMP'}
+)
 
 #: The name prefixes of the same kind: the XDG base directories, which default to folders under the home. On a
 #: hosted engine no operator's XDG_* value passes (XDG_RUNTIME_DIR, XDG_SESSION_TYPE and the rest
