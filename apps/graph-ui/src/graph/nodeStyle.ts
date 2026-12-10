@@ -47,7 +47,7 @@ export const CAPTION_MAX_CHARS = 28;
 /** Fill of a node with no label. */
 export const NEUTRAL_FILL = 'var(--rr-bg-widget)';
 
-/** Circle diameter per size, in canvas units (M matches the layout's collision radius). */
+/** Circle diameter per size, in canvas units; the layout spaces nodes for L. */
 const DIAMETERS: Record<LabelSize, number> = { S: 40, M: NODE_RADIUS * 2, L: 72 };
 
 /** One legend entry. */
