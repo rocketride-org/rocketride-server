@@ -77,8 +77,9 @@ On the `image` lane, for the cleaned image:
 - `height` — pixel height; best-effort, read from the bytes
 - `name` — a name for this output; the input's name, kept; else derived from the object
 
-A description this node received is nested under `source`, with the object's identity
-keys removed. The chain goes as deep as the pipeline is long.
+A description this node received is nested under `source`, exactly as its producer sent
+it: nothing is filtered out of it. The chain goes as deep as the pipeline is long, and
+a key in there is that producer's statement about its own stream, not this node's.
 
 ## Upstream docs
 

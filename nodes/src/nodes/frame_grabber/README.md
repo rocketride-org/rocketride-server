@@ -163,8 +163,9 @@ On the `image` lane, for each frame it extracts:
 - `height` — pixel height; best-effort: absent when the frame cannot be read
 - `name` — a name for this output; `<stem>.frame<N>.png`, from the video's own name or from the object; absent when nothing names either
 
-A description this node received is nested under `source`, with the object's identity
-keys removed. The chain goes as deep as the pipeline is long.
+A description this node received is nested under `source`, exactly as its producer sent
+it: nothing is filtered out of it. The chain goes as deep as the pipeline is long, and
+a key in there is that producer's statement about its own stream, not this node's.
 
 ## Upstream docs
 
