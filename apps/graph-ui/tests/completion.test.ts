@@ -75,6 +75,7 @@ describe('suggestAt', () => {
 
 	it('offers the properties of the variable\'s label after `var.`', () => {
 		assert.deepEqual(inserts(NEO, 'MATCH (p:Person) WHERE p.'), ['`first name`', 'name']);
+		assert.deepEqual(inserts(model('age'), 'MATCH (p:Person) WHERE p.'), ['name']);
 		assert.deepEqual(labels(NEO, 'MATCH (p:Person)--(m:Movie) RETURN m.ti'), ['title']);
 		// An unbound variable gets every key; a relationship variable (typed or not) or a namespace gets none.
 		assert.deepEqual(labels(NEO, 'MATCH (x) RETURN x.'), ['first name', 'name', 'title']);
