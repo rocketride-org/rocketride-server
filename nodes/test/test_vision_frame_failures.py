@@ -218,7 +218,7 @@ def _stubs(package):
         # when it does every case in this file dies at import on a name, which says
         # nothing about the node under test (36 cases did, on index_after_forwarded)
         'ai.common.avi.descriptor': avi_descriptor_stub(
-            descriptor_from_payload=_inbound_descriptor,
+            description_from_payload=_inbound_descriptor,
             forward_enriched_image=_forward_enriched_image,
             # A number no other path produces, so the success case below can tell the
             # helper's answer from a 0 the node invented or got from a different helper.
