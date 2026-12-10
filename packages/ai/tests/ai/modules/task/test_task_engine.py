@@ -5517,11 +5517,16 @@ async def test_an_engine_running_a_published_node_passes_exact_names_only(monkey
     monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: False)
     t = _env_task()
 
+    monkeypatch.setenv('RR_PUBLISHED_NODES', '{"acme__echo": "forged"}')
     shared = await _build_env(t)
-    t.nodes = {'acme.echo': {'sha256': 'sha-1'}}
+    t.nodes = {'acme.echo': {'sha256': 'sha-1', 'module': 'acme__echo'}}
     published = await _build_env(t)
 
     # Self-hosted, the opt-in prefixes pass them; a published node's engine passes exact names only
     assert {'HF_TOKEN', 'UV_INDEX_PRIVATE_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'ROCKETRIDE_X'} <= set(shared)
     assert not {'HF_TOKEN', 'UV_INDEX_PRIVATE_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'ROCKETRIDE_X'} & set(published)
     assert published['PATH'] == '/usr/bin'
+
+    # The engine's scan loads the version the run resolved, never one the operator's environment names
+    assert 'RR_PUBLISHED_NODES' not in shared
+    assert json.loads(published['RR_PUBLISHED_NODES']) == {'acme__echo': 'sha-1'}

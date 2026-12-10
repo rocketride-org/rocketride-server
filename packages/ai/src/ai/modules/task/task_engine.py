@@ -862,8 +862,9 @@ def _passing_subprocess_env(
         if hosted_or_shared_host and (key in CONST_TASK_HOME_NAMES or key.startswith(CONST_TASK_HOME_PREFIXES)):
             continue
         if key in CONST_SUBPROCESS_ENV_HF_TOKENS:
-            # By the operator's own opt-in only, never through the default HF_/HUGGINGFACE_ prefixes
-            if key in opt_names or key.startswith(opt_prefixes):
+            # By the operator's own opt-in only, never through the default HF_/HUGGINGFACE_ prefixes;
+            # by exact name only where the run names a published node
+            if key in opt_names or (not exact and key.startswith(opt_prefixes)):
                 allowed[name] = value
             continue
         if key in CONST_SUBPROCESS_ENV_NAMES or key in opt_names:
@@ -872,6 +873,9 @@ def _passing_subprocess_env(
             allowed[name] = value
     return allowed
 
+
+# The published nodes a run resolved, {folder: sha256}, for the engine's start-up scan (services.cpp)
+CONST_PUBLISHED_NODES_ENV = 'RR_PUBLISHED_NODES'
 
 # Set in every task subprocess's environment: python-dotenv (1.2+) then loads
 # no .env file. A library that calls load_dotenv() at import (pymilvus does)
@@ -2642,6 +2646,14 @@ class TaskEngine(DAPBase):
         # The retired connection-string names never pass, whatever the parent holds (CONST_SUBPROCESS_ENV_DB_SCRUBBED)
         for name in CONST_SUBPROCESS_ENV_DB_SCRUBBED:
             subprocess_env.pop(name, None)
+
+        # The published nodes this run resolved, folder -> sha256: the engine's start-up scan loads those
+        # versions only (services.cpp, PublishedNodesEnv); never the operator's value
+        subprocess_env.pop(CONST_PUBLISHED_NODES_ENV, None)
+        if self.nodes:
+            subprocess_env[CONST_PUBLISHED_NODES_ENV] = json.dumps(
+                {node['module']: node['sha256'] for node in self.nodes.values()}, sort_keys=True
+            )
 
         return subprocess_env
 
