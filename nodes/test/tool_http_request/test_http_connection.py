@@ -345,6 +345,30 @@ def test_a_connection_with_its_own_ca_verifies_every_call_against_it_and_the_ope
     assert not bundle.exists() and control.ca_bundle is None and control.ca_pem == ''
 
 
+def test_a_start_that_fails_after_the_ca_file_is_written_removes_it(node_modules, monkeypatch, tmp_path):
+    # Failing first: a step after the connection was fetched failed the start after the CA file was written (a rate
+    # limit _limit refuses, such as an empty one the resolver lets through; stood in for here so the case does not
+    # rest on what the resolver passes), and since a failed start gets no endGlobal, each retry left another file
+    _http_client, iglobal, _iinstance = node_modules
+    _outbound_stand_in(monkeypatch)
+    real = iglobal.tempfile.NamedTemporaryFile
+    created: list = []
+
+    def in_tmp(*args, **kwargs):
+        out = real(*args, dir=tmp_path, **kwargs)
+        created.append(Path(out.name))
+        return out
+
+    def refused_limit(self, config):
+        raise ValueError('rateLimitPerSecond must be a whole number of zero or more')
+
+    monkeypatch.setattr(iglobal.tempfile, 'NamedTemporaryFile', in_tmp)
+    monkeypatch.setattr(iglobal.IGlobal, '_build_rate_limits', refused_limit)
+    with pytest.raises(ValueError, match='rateLimitPerSecond'):
+        _connected(monkeypatch, iglobal, {**CONNECTION, 'caCertificate': CA_PEM})
+    assert len(created) == 1 and not created[0].exists()
+
+
 def test_a_ca_file_that_cannot_be_written_fails_the_start_and_is_not_left_behind(node_modules, monkeypatch, tmp_path):
     _http_client, iglobal, _iinstance = node_modules
     _outbound_stand_in(monkeypatch)

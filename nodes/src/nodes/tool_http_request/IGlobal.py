@@ -301,23 +301,36 @@ class IGlobal(IGlobalBase):
         else:
             self.config_auth = self._build_config_auth(config, self.auth_type)
 
-        # The allowed methods and the rate limits are the node's settings: a call cannot enable a
-        # method or raise, or turn off, the limits it is counted against. A switch the stored
-        # config leaves absent or None reads as the schema's default (GET, POST, PUT, PATCH and
-        # DELETE default to on; HEAD and OPTIONS to off), as does an absent or None limit
-        self.enabled_methods = frozenset(self._build_methods(config))
-        self.limits = self._build_rate_limits(config)
+        # A step below that fails ends the start: the engine then drops this global without calling endGlobal, so
+        # what the connection left on it (its credential, and the CA file a connection with a CA wrote) is let go
+        # here, or each failed start would leave another file behind
+        try:
+            # The allowed methods and the rate limits are the node's settings: a call cannot enable a
+            # method or raise, or turn off, the limits it is counted against. A switch the stored
+            # config leaves absent or None reads as the schema's default (GET, POST, PUT, PATCH and
+            # DELETE default to on; HEAD and OPTIONS to off), as does an absent or None limit
+            self.enabled_methods = frozenset(self._build_methods(config))
+            self.limits = self._build_rate_limits(config)
 
-        # A configured credential refuses the start without a pinned whitelist, before any call. A connection's
-        # credential is pinned by the connection's origin instead (checked on every call), so a whitelist there is
-        # optional and only narrows it
-        if self.origin is None:
-            self._require_pinned_whitelist(
-                list(self.url_patterns), 'authType is set' if self.auth_type != 'none' else None
-            )
+            # A configured credential refuses the start without a pinned whitelist, before any call. A connection's
+            # credential is pinned by the connection's origin instead (checked on every call), so a whitelist there
+            # is optional and only narrows it
+            if self.origin is None:
+                self._require_pinned_whitelist(
+                    list(self.url_patterns), 'authType is set' if self.auth_type != 'none' else None
+                )
+        except BaseException:
+            # The node's own part of endGlobal only: the base's teardown is for a start that finished
+            self._let_connection_go()
+            raise
 
     def endGlobal(self) -> None:
         """Let the connection's credential and origin go with the control (set on the instance in that mode only)."""
+        self._let_connection_go()
+        super().endGlobal()
+
+    def _let_connection_go(self) -> None:
+        """Drop the credential, the origin and the CA held on the instance, and remove the CA file a connection wrote."""
         bundle = self.__dict__.get('ca_bundle')
         for name in ('config_auth', 'origin', 'ca_pem', 'ca_bundle'):
             self.__dict__.pop(name, None)
@@ -326,7 +339,6 @@ class IGlobal(IGlobalBase):
                 os.remove(bundle)
             except OSError:
                 pass
-        super().endGlobal()
 
     def _pin_connection_ca(self, ca_pem: str) -> None:
         """
